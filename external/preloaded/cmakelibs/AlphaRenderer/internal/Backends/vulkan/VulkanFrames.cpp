@@ -1,0 +1,514 @@
+#include "VulkanFrames.hpp"
+#include <chrono>
+#include <bit>
+#include "Record.hpp"
+#include "VulkanCheck.hpp"
+
+#include <bit>
+
+namespace Alpha::Engine::Render {
+namespace {
+
+struct Commands {
+    VkDevice device;
+    VkCommandPool pool{};
+    std::vector<VkCommandBuffer> buffers;
+    std::size_t used{};
+
+    explicit Commands(VkDevice dev) : device(dev) {}
+    ~Commands() { vkDestroyCommandPool(device, pool, nullptr); }
+    Commands(const Commands&) = delete;
+    Commands& operator=(const Commands&) = delete;
+
+    Status init(std::uint32_t family) {
+        const VkCommandPoolCreateInfo create{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+            VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, family};
+        return createHandle(pool, "Create command pool", vkCreateCommandPool, device, &create);
+    }
+
+    Status reset() {
+        if (!used) return {};
+        if (auto status = check(vkResetCommandPool(device, pool, 0), "Reset command pool"); !status)
+            return status;
+        used = 0;
+        return {};
+    }
+
+    Result<VkCommandBuffer> take(VkCommandBufferLevel level) {
+        if (used == buffers.size()) {
+            const VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                nullptr, pool, level, 1};
+            VkCommandBuffer buffer{};
+            auto status = check(vkAllocateCommandBuffers(device, &alloc, &buffer), "Allocate command buffer");
+            if (!status) return std::unexpected(std::move(status).error());
+            buffers.push_back(buffer);
+        }
+        return buffers[used++];
+    }
+};
+
+}
+
+struct VulkanFrames::Frame {
+    std::shared_ptr<const TextureBatch> textures;
+    Pipeline::Batch programs, depthPrograms;
+    Fullscreen::Batch effects;
+    struct Scene {
+        GraphTargets::View view;
+        const Pipeline* pipeline;
+        const Pipeline::Batch* variants;
+        std::size_t first, count;
+        bool depth;
+    };
+    struct Job { std::size_t scene, first, end; };
+    std::vector<Scene> scenes;
+    std::vector<Job> jobs;
+    std::vector<Pipeline::DrawRange> colorRanges, depthRanges;
+    Commands primary;
+    std::vector<std::unique_ptr<Commands>> workers;
+    std::vector<VkCommandBuffer> secondary;
+    VkCommandBuffer command{};
+    VkSemaphore acquired{};
+    VkFence fence{};
+    std::uint64_t completion{};
+
+    Frame(VkDevice device, std::size_t count) : primary(device), workers(count) {}
+
+    Status init(const VulkanDevice& gpu, bool timeline) {
+        if (auto status = primary.init(gpu.family); !status) return status;
+        const VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+        auto status = createHandle(acquired, "Create acquire semaphore", vkCreateSemaphore, gpu.device, &create);
+        if (!status) return status;
+        if (!timeline) {
+            const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+            return createHandle(fence, "Create frame fence", vkCreateFence, gpu.device, &info);
+        }
+        return {};
+    }
+
+    ~Frame() {
+        vkDestroyFence(primary.device, fence, nullptr);
+        vkDestroySemaphore(primary.device, acquired, nullptr);
+    }
+
+    Status reuse(const VulkanDevice& gpu, VkSemaphore timeline) {
+        if (completion) {
+            if (timeline) {
+                const VkSemaphoreWaitInfoKHR wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR, nullptr,
+                    0, 1, &timeline, &completion};
+                const auto result = gpu.waitSemaphores(gpu.device, &wait, UINT64_MAX);
+                if (auto status = check(result, "Wait for frame timeline"); !status) return status;
+            } else {
+                const auto result = vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX);
+                if (auto status = check(result, "Wait for frame fence"); !status) return status;
+                if (auto status = check(vkResetFences(gpu.device, 1, &fence), "Reset frame fence"); !status)
+                    return status;
+            }
+            completion = 0;
+            textures.reset();
+            programs.retained.clear();
+            depthPrograms.retained.clear();
+            effects.clear();
+        }
+        if (auto status = primary.reset(); !status) return status;
+        for (auto& worker : workers) {
+            if (!worker) continue;
+            if (auto status = worker->reset(); !status) return status;
+        }
+        return {};
+    }
+};
+
+VulkanFrames::VulkanFrames(const JobService& jobs, const std::uint32_t& msaaSamples, const VulkanDevice& gpu, VkSurfaceKHR surface,
+                           VkDescriptorSetLayout layout)
+    : jobs_(jobs), msaaSamples_(msaaSamples), gpu_(gpu), display_(gpu, surface), textureLayout_(layout) {}
+
+Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
+    if (auto status = display_.checkSupport(); !status) return status;
+    if (gpu_.waitSemaphores) {
+        const VkSemaphoreTypeCreateInfoKHR type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO_KHR,
+            nullptr, VK_SEMAPHORE_TYPE_TIMELINE_KHR, 0};
+        const VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type, 0};
+        VkSemaphore handle{};
+        if (vkCreateSemaphore(gpu_.device, &create, nullptr, &handle) == VK_SUCCESS) timeline_ = handle;
+    }
+    info_.timelineSemaphore = timeline_ != VK_NULL_HANDLE;
+    info_.synchronization2 = gpu_.submit2 != nullptr;
+    for (auto& frame : frames_) {
+        frame = std::make_unique<Frame>(gpu_.device, jobs_.workerCount);
+        if (auto status = frame->init(gpu_, info_.timelineSemaphore); !status) return status;
+    }
+    return resize(size, mode, nullptr);
+}
+
+VulkanFrames::~VulkanFrames() {
+    vkDeviceWaitIdle(gpu_.device);
+    clearTargets();
+    vkDestroySemaphore(gpu_.device, timeline_, nullptr);
+}
+
+void VulkanFrames::clearTargets() noexcept {
+    for (auto& target : targets_) {
+        vkDestroyFramebuffer(gpu_.device, target.framebuffer, nullptr);
+        target.depth.destroy(gpu_.device);
+        target.color.destroy(gpu_.device);
+    }
+    targets_.clear();
+    post_.reset();
+    graph_.reset();
+}
+
+Status VulkanFrames::selectAttachments(bool effects) {
+    const auto supported = [&](VkFormat format, VkImageUsageFlags usage) -> Result<VkSampleCountFlags> {
+        VkImageFormatProperties properties{};
+        const auto result = vkGetPhysicalDeviceImageFormatProperties(gpu_.physical, format,
+            VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties);
+        if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) return 0u;
+        if (auto status = check(result, "Query attachment sample counts"); !status)
+            return std::unexpected(std::move(status).error());
+        if (display_.extent.width > properties.maxExtent.width || display_.extent.height > properties.maxExtent.height)
+            return 0u;
+        return properties.sampleCounts;
+    };
+
+    colorFormat_ = display_.format;
+    if (effects) {
+        colorFormat_ = VK_FORMAT_UNDEFINED;
+        constexpr auto features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                  VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+        constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        for (auto format : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
+            VkFormatProperties props{};
+            vkGetPhysicalDeviceFormatProperties(gpu_.physical, format, &props);
+            if ((props.optimalTilingFeatures & features) != features) continue;
+            auto counts = supported(format, usage);
+            if (!counts) return std::unexpected(std::move(counts).error());
+            if (*counts & VK_SAMPLE_COUNT_1_BIT) {
+                colorFormat_ = format;
+                break;
+            }
+        }
+        if (colorFormat_ == VK_FORMAT_UNDEFINED) return fail("No filterable Vulkan post-process attachment");
+    }
+
+    VkSampleCountFlags allowed = VK_SAMPLE_COUNT_1_BIT, stencilCounts = VK_SAMPLE_COUNT_1_BIT;
+    if (msaaSamples_ > 1) {
+        auto color = supported(colorFormat_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        if (!color) return std::unexpected(std::move(color).error());
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(gpu_.physical, &properties);
+        const auto& limits = properties.limits;
+        stencilCounts = limits.framebufferStencilSampleCounts;
+        const auto maximum = std::bit_floor(std::min(msaaSamples_, 64u));
+        allowed |= *color & limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts &
+                   (2 * maximum - 1);
+    }
+    VkSampleCountFlags best{};
+    auto chooseDepth = [&](std::span<const VkFormat> formats, VkSampleCountFlags mask) -> Status {
+        for (auto format : formats) {
+            auto depth = supported(format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            if (!depth) return std::unexpected(std::move(depth).error());
+            const auto count = std::bit_floor(mask & *depth);
+            if (count <= best) continue;
+            best = count;
+            depthFormat_ = format;
+            if (best == std::bit_floor(mask)) break;
+        }
+        return {};
+    };
+    if (auto status = chooseDepth(depthStencilFormats, allowed & stencilCounts); !status) return status;
+    if (!best) {
+        constexpr VkFormat depthOnly[]{VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM};
+        if (auto status = chooseDepth(depthOnly, allowed); !status) return status;
+    }
+    if (!best) return fail("No Vulkan depth attachment format");
+    samples_ = static_cast<VkSampleCountFlagBits>(best);
+    return {};
+}
+
+Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle* style) {
+    if (!size.width || !size.height) {
+        dirty_ = true;
+        return {};
+    }
+    bool rebuild = dirty_ || requested_.width != size.width || requested_.height != size.height;
+    auto selected = display_.activeMode;
+    if (rebuild || mode != requestedMode_) {
+        auto choice = display_.choosePresentMode(mode);
+        if (!choice) return std::unexpected(std::move(choice).error());
+        requestedMode_ = mode;
+        selected = *choice;
+        rebuild = rebuild || selected != display_.activeMode;
+    }
+    const bool graph = style && style->graph;
+    const bool effects = !graph && style && !style->effects.empty();
+    const bool offscreen = graph || effects;
+    const bool reroute = offscreen != (graph_ || post_);
+    const bool rebind = graph ? !graph_ || !graph_->adopt(style->graph) : static_cast<bool>(graph_);
+    if (!rebuild && !reroute && !rebind) return {};
+    if (display_.swapchain) {
+        if (rebuild) {
+            auto status = check(vkDeviceWaitIdle(gpu_.device), "Wait before swapchain recreation");
+            if (!status) return status;
+        } else {
+            for (auto& frame : frames_)
+                if (auto status = frame->reuse(gpu_, timeline_); !status) return status;
+        }
+    }
+    clearTargets();
+    if (rebuild) {
+        requested_ = size;
+        auto ready = display_.resize(size, selected);
+        if (!ready) return std::unexpected(std::move(ready).error());
+        dirty_ = !*ready;
+        if (dirty_) {
+            pipeline_.reset();
+            return {};
+        }
+    }
+    const auto oldFormat = colorFormat_;
+    const auto oldDepth = depthFormat_;
+    const auto oldSamples = samples_;
+    if (auto status = selectAttachments(offscreen); !status) return status;
+    if (!pipeline_ || reroute || oldFormat != colorFormat_ || oldDepth != depthFormat_ || oldSamples != samples_) {
+        pipeline_ = std::make_unique<Pipeline>(gpu_.device);
+        auto status = pipeline_->init(colorFormat_, textureLayout_, depthFormat_, samples_, offscreen);
+        if (!status) return status;
+    }
+    info_.activeMsaaSamples = static_cast<std::uint16_t>(samples_);
+    if (graph) {
+        graph_ = std::make_unique<GraphTargets>(gpu_, display_, *pipeline_);
+        return graph_->init(style->graph, textureLayout_, colorFormat_, depthFormat_, samples_);
+    }
+    if (effects) {
+        post_ = std::make_unique<PostProcess>(gpu_, display_);
+        if (auto status = post_->init(colorFormat_, textureLayout_); !status) return status;
+    }
+    targets_.reserve(display_.views.size());
+    const bool resolve = samples_ != VK_SAMPLE_COUNT_1_BIT;
+    for (std::size_t i = 0; i < display_.views.size(); ++i) {
+        const auto view = post_ ? post_->sceneView(i) : display_.views[i];
+        auto& target = targets_.emplace_back();
+        auto depth = target.depth.create(gpu_, display_.extent, depthFormat_, samples_,
+                                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        if (!depth) return depth;
+        if (resolve) {
+            auto color = target.color.create(gpu_, display_.extent, colorFormat_, samples_,
+                                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+            if (!color) return color;
+        }
+        const VkImageView attachments[]{resolve ? target.color.view : view, target.depth.view, view};
+        const VkFramebufferCreateInfo create{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0,
+            pipeline_->renderPass, resolve ? 3u : 2u, attachments, display_.extent.width, display_.extent.height, 1};
+        auto status = createHandle(target.framebuffer, "Create framebuffer", vkCreateFramebuffer, gpu_.device, &create);
+        if (!status) return status;
+    }
+    return {};
+}
+
+Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const std::shared_ptr<const TextureBatch>& textures,
+                            bool upload, const FrameStyle* style) {
+    if (static_cast<bool>(graph_) != (style && style->graph) ||
+        static_cast<bool>(post_) != (!graph_ && style && !style->effects.empty()))
+        return fail("Vulkan frame effects changed after image acquisition");
+    auto& frame = *frames_[submitted_ % frames_.size()];
+    frame.textures = textures;
+    frame.scenes.clear();
+    frame.jobs.clear();
+    frame.colorRanges.clear();
+    frame.depthRanges.clear();
+
+    const auto ui = OverlayRange::select(quads, window, [](const Quad& quad) { return quad.overlayWindow; });
+    const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
+    const auto workload = adaptive ? std::bit_width(quads.size()) : 0;
+    if (workload != workload_) {
+        workload_ = workload;
+        recording_ = detail::DispatchPolicy(std::max<std::size_t>(1, jobs_.workerCount));
+    }
+    const auto addRange = [&](std::size_t first, std::size_t end) {
+        auto& scene = frame.scenes.back();
+        auto& ranges = scene.depth ? frame.depthRanges : frame.colorRanges;
+        ranges.push_back({first, end});
+        const auto size = end - first;
+        const auto count = std::min((size + 63) / 64, recording_.participants());
+        const auto index = frame.scenes.size() - 1;
+        scene.count += count;
+        for (std::size_t i = 0; i < count; ++i)
+            frame.jobs.push_back({index, first + i * size / count, first + (i + 1) * size / count});
+    };
+    const auto addScene = [&](GraphTargets::View view, bool depth, std::size_t first, std::size_t end) {
+        frame.scenes.push_back({view, depth ? graph_->depthPipeline() : pipeline_.get(),
+                                depth ? &frame.depthPrograms : &frame.programs, frame.jobs.size(), 0, depth});
+        addRange(first, end);
+    };
+    if (graph_) {
+        if (auto status = graph_->begin(*image_, style->background); !status) return status;
+        const auto& nodes = style->graph->nodes;
+        const auto offset = [&](std::uint64_t pass) -> std::size_t {
+            return std::ranges::lower_bound(quads, pass, {}, &Quad::pass) - quads.begin();
+        };
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const auto& node = nodes[i];
+            if (node.kind == GraphKind::Fullscreen || node.kind == GraphKind::Compute) continue;
+            const std::uint64_t first = node.firstPass;
+            addScene(graph_->scene(i), node.kind == GraphKind::Depth, offset(first), offset(first + node.passCount));
+        }
+    } else {
+        addScene({display_.extent, targets_[*image_].framebuffer, {}}, false, 0, ui.sceneEnd);
+        if (!post_ && ui.first != ui.end) addRange(ui.first, ui.end);
+    }
+    const auto prepare = [&](Pipeline& pipeline, Pipeline::Batch& batch, const auto& ranges) -> Status {
+        if (!textures->needsVariants() || ranges.empty()) return pipeline.prepare({}, *textures, batch);
+        return pipeline.prepare(quads, *textures, batch, ranges);
+    };
+    if (auto status = prepare(*pipeline_, frame.programs, frame.colorRanges); !status) return status;
+    if (!frame.depthRanges.empty()) {
+        auto status = prepare(*graph_->depthPipeline(), frame.depthPrograms, frame.depthRanges);
+        if (!status) return status;
+    }
+    const auto count = frame.jobs.size();
+    frame.secondary.assign(count, VK_NULL_HANDLE);
+    const auto recordRange = [&](std::size_t index) noexcept -> Status {
+        const auto worker = jobs_.workerIndex();
+        if (worker >= frame.workers.size()) return fail("Invalid Vulkan worker index");
+        auto& pool = frame.workers[worker];
+        if (!pool) {
+            auto candidate = std::make_unique<Commands>(gpu_.device);
+            if (auto status = candidate->init(gpu_.family); !status) return status;
+            pool = std::move(candidate);
+        }
+        auto cmd = pool->take(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+        if (!cmd) return std::unexpected(std::move(cmd).error());
+        const auto [scene, first, end] = frame.jobs[index];
+        const auto& pass = frame.scenes[scene];
+        auto status = recordBatch(*cmd, *pass.pipeline, pass.view, display_.extent, quads.subspan(first, end - first),
+                                  *textures, *pass.variants, first);
+        if (!status) return status;
+        frame.secondary[index] = *cmd;
+        return {};
+    };
+    using Clock = std::chrono::steady_clock;
+    const auto start = adaptive ? Clock::now() : Clock::time_point{};
+    if (auto status = jobs_.parallelFor(count, recordRange, 1); !status) return status;
+    if (count && adaptive)
+        recording_.observe(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+    if (std::ranges::contains(frame.secondary, VK_NULL_HANDLE))
+        return fail("Incomplete command recording");
+    const auto workers = std::ranges::count_if(frame.workers, [](auto& p) { return p && p->used; });
+    info_.peakRecordingWorkers = std::max(info_.peakRecordingWorkers, static_cast<std::uint32_t>(workers));
+    info_.peakCommandBuffers = std::max(info_.peakCommandBuffers, static_cast<std::uint32_t>(count));
+
+    auto command = frame.primary.take(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+    if (!command) return std::unexpected(std::move(command).error());
+    frame.command = *command;
+    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+    if (auto status = check(vkBeginCommandBuffer(frame.command, &begin), "Begin primary command buffer"); !status)
+        return status;
+    if (upload) textures->upload(frame.command);
+    const auto background = style ? style->background : FrameStyle{}.background;
+    const auto color = clearColor(colorFormat_, background);
+    const auto execute = [&](const Frame::Scene& scene) {
+        VkClearValue values[]{color, {}};
+        values[1].depthStencil = {1.f, 0};
+        if (scene.depth) values[0].color = {{1, 1, 1, 1}};
+        const VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, scene.pipeline->renderPass,
+            scene.view.framebuffer, {{0, 0}, scene.view.extent}, 2, values};
+        vkCmdBeginRenderPass(frame.command, &pass, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+        if (scene.count) vkCmdExecuteCommands(frame.command, static_cast<std::uint32_t>(scene.count),
+                                              frame.secondary.data() + scene.first);
+        vkCmdEndRenderPass(frame.command);
+    };
+    const Fullscreen::Overlay overlay{quads.subspan(ui.first, ui.end - ui.first),
+                                      textures->descriptors().subspan(ui.first, ui.end - ui.first)};
+    if (graph_) {
+        const auto& nodes = style->graph->nodes;
+        std::size_t scene{};
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            if (nodes[i].kind == GraphKind::Fullscreen) {
+                if (auto status = graph_->fullscreen(frame.command, i, frame.effects, overlay); !status) return status;
+            } else if (nodes[i].kind == GraphKind::Compute) {
+                graph_->dispatch(frame.command, i);
+            } else {
+                execute(frame.scenes[scene++]);
+            }
+        }
+        graph_->finish();
+    } else {
+        execute(frame.scenes.front());
+    }
+    if (post_) {
+        auto status = post_->record(frame.command, *pipeline_, *image_, *style, frame.effects, overlay);
+        if (!status) return status;
+    }
+    return check(vkEndCommandBuffer(frame.command), "End primary command buffer");
+}
+
+Status VulkanFrames::submit(Frame& frame, VkSemaphore signal) {
+    const auto next = submitted_ + 1;
+    const auto signalCount = timeline_ ? 2u : 1u;
+    if (gpu_.submit2) {
+        const VkSemaphoreSubmitInfoKHR wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR, nullptr,
+            frame.acquired, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, 0};
+        const VkSemaphoreSubmitInfoKHR signals[]{
+            {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR, nullptr, signal, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR, 0},
+            {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR, nullptr, timeline_, next, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT_KHR, 0}};
+        const VkCommandBufferSubmitInfoKHR command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR,
+            nullptr, frame.command, 0};
+        const VkSubmitInfo2KHR submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2_KHR, nullptr, 0,
+            1, &wait, 1, &command, signalCount, signals};
+        const auto result = gpu_.submit2(gpu_.queue, 1, &submit, frame.fence);
+        if (auto status = check(result, "vkQueueSubmit2KHR"); !status) return status;
+    } else {
+        const VkSemaphore signals[]{signal, timeline_};
+        const std::uint64_t values[]{0, next};
+        const VkTimelineSemaphoreSubmitInfoKHR timelineInfo{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR,
+            nullptr, 1, values, signalCount, values};
+        const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        const VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO, timeline_ ? &timelineInfo : nullptr,
+            1, &frame.acquired, &stage, 1, &frame.command, signalCount, signals};
+        const auto result = vkQueueSubmit(gpu_.queue, 1, &submit, frame.fence);
+        if (auto status = check(result, "vkQueueSubmit"); !status) return status;
+    }
+    frame.completion = ++submitted_;
+    return {};
+}
+
+Status VulkanFrames::acquire(VkExtent2D size, PresentMode mode, const FrameStyle* style) {
+    if (auto status = resize(size, mode, style); !status) return status;
+    if (dirty_) return {};
+
+    auto& frame = *frames_[submitted_ % frames_.size()];
+    if (auto status = frame.reuse(gpu_, timeline_); !status) return status;
+    std::uint32_t index{};
+    const auto acquired = vkAcquireNextImageKHR(gpu_.device, display_.swapchain,
+        50'000'000, frame.acquired, VK_NULL_HANDLE, &index);
+    if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY) return {};
+    if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
+        dirty_ = true;
+        return {};
+    }
+    if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
+        return check(acquired, "Acquire swapchain image");
+    image_ = index;
+    dirty_ = acquired == VK_SUBOPTIMAL_KHR;
+    return {};
+}
+
+Status VulkanFrames::present() {
+    if (!image_) return {};
+    const auto index = *image_;
+    image_.reset();
+    auto& frame = *frames_[submitted_ % frames_.size()];
+    if (auto status = submit(frame, display_.finished[index]); !status) return status;
+    const VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &display_.finished[index],
+        1, &display_.swapchain, &index, nullptr};
+    const auto result = vkQueuePresentKHR(gpu_.presentQueue, &present);
+    dirty_ = dirty_ || result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR;
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) return {};
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return check(result, "Present frame");
+    ++info_.presentedFrames;
+    return {};
+}
+
+}

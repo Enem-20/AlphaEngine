@@ -1,0 +1,189 @@
+#pragma once
+
+#include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Engine/GameLimits.hpp>
+#if !ALPHA_PS1
+#include <Alpha/Engine/Material.hpp>
+#include <deque>
+#endif
+#include <Alpha/Engine/detail/GameBuffer.hpp>
+
+namespace Alpha::Engine {
+
+namespace detail { struct GameSession; }
+
+class GameFrame {
+#if ALPHA_PS1
+    friend struct detail::GameSession;
+    void clip(unsigned width, unsigned height) noexcept {
+        encoder_.clipWidth_ = int(width * 256);
+        encoder_.clipHeight_ = int(height * 256);
+    }
+#endif
+    static constexpr unsigned capacity = GameLimits::dynamic ? 0 : GameLimits::drawCommands;
+    detail::GameBuffer<DrawCommand, capacity> commands_;
+    detail::GameBuffer<TexturePage, GameLimits::dynamic ? 0 : 3> pages_;
+    unsigned pageCount_{};
+#if !ALPHA_PS1
+    std::deque<Material> styles_;
+    std::vector<RenderObject> objects_;
+#endif
+    FrameEncoder encoder_{commands_.data(), capacity};
+
+    bool prepare() noexcept {
+        if constexpr (GameLimits::dynamic) {
+            if (encoder_.size_ < encoder_.capacity_) return true;
+            if (encoder_.size_ == ~0u || !commands_.ensure(encoder_.size_ + 1)) return false;
+            encoder_.commands_ = commands_.data();
+            encoder_.capacity_ = encoder_.size_ + 1;
+        }
+        return true;
+    }
+
+public:
+    GameFrame() noexcept = default;
+    GameFrame(const GameFrame&) = delete;
+    GameFrame& operator=(const GameFrame&) = delete;
+
+    void begin(TexturePage atlas = {}) noexcept {
+        encoder_.begin(atlas);
+        pageCount_ = 0;
+#if !ALPHA_PS1
+        styles_.clear();
+        objects_.clear();
+#endif
+    }
+#if !ALPHA_PS1
+    [[nodiscard]] Status submitObject(const auto& object) {
+        auto material = object.material();
+        if (!material) return fail(material.error());
+        objects_.push_back({object.id(), &object.transform(), object.components(), {
+            object.template getComponent<Rectangle>(), object.template getComponent<MeshRenderer>(),
+            object.template getComponent<Camera3D>(), object.template getComponent<Drawable>(),
+            object.template getComponent<GraphicsProfile>(), object.template getComponent<RenderLayer>(),
+            *material, object.template getComponent<VertexAttributes>()}});
+        return {};
+    }
+    const Material* style(Material&& material) {
+        return &styles_.emplace_back(static_cast<Material&&>(material));
+    }
+#endif
+    [[nodiscard]] Result<unsigned short> bind(TexturePage page) {
+        if (!page.valid()) return fail("Invalid material texture");
+        if (!encoder_.atlas_.valid()) {
+            setAtlas(page);
+            return 0;
+        }
+        auto same = [&](const TexturePage& p) {
+            return p.pixels == page.pixels && p.rgba == page.rgba && p.revision == page.revision &&
+                   p.width == page.width && p.height == page.height;
+        };
+        if (same(encoder_.atlas_)) return 0;
+        for (unsigned i = 0; i < pageCount_; ++i)
+            if (same(pages_[i])) return static_cast<unsigned short>(i + 1);
+        if (pageCount_ == 65535 || !pages_.ensure(pageCount_ + 1))
+            return fail("Texture page capacity exceeded");
+        pages_[pageCount_++] = page;
+        return static_cast<unsigned short>(pageCount_);
+    }
+    void setAtlas(TexturePage atlas) noexcept { encoder_.atlas_ = atlas; }
+    const TexturePage* texture(unsigned index) const noexcept {
+        if (!index) return &encoder_.atlas_;
+        return index <= pageCount_ ? &pages_[index - 1] : nullptr;
+    }
+    RenderFrame frame(std::uint32_t window = 0) const noexcept {
+        auto result = encoder_.frame(window);
+        result.pages = pageCount_ ? &pages_[0] : nullptr;
+        result.pageCount = pageCount_;
+#if !ALPHA_PS1
+        result.objects = objects_.data();
+        result.objectCount = static_cast<unsigned>(objects_.size());
+#endif
+        return result;
+    }
+    template<class Emit> [[nodiscard]] Status batch(Emit&& emit) {
+        const auto original = encoder_.atlas_;
+        const auto count = pageCount_;
+#if !ALPHA_PS1
+        const auto styles = styles_.size(), objects = objects_.size();
+#endif
+        auto status = encoder_.batch(emit);
+        if (!status) {
+            encoder_.atlas_ = original;
+            pageCount_ = count;
+#if !ALPHA_PS1
+            styles_.resize(styles);
+            objects_.resize(objects);
+#endif
+        }
+        return status;
+    }
+    [[nodiscard]] bool aliases(const RenderFrame& source) const noexcept {
+        auto contains = [](const auto* data, unsigned count, const auto* address) {
+            if (!count || !address) return false;
+            const auto offset = reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(data);
+            return offset / sizeof(*data) < count;
+        };
+        if (source.count && contains(encoder_.commands_, encoder_.size_, source.commands)) return true;
+        if (source.pageCount && pageCount_ && contains(&pages_[0], pageCount_, source.pages)) return true;
+#if !ALPHA_PS1
+        if (source.objectCount && contains(objects_.data(), static_cast<unsigned>(objects_.size()), source.objects))
+            return true;
+#endif
+        return false;
+    }
+    [[nodiscard]] Status append(const RenderFrame& frame) {
+        if (aliases(frame)) return fail("Frame cannot append its own buffers");
+        if ((frame.count && !frame.commands) || (frame.pageCount && !frame.pages))
+            return fail("Invalid frame buffers");
+#if !ALPHA_PS1
+        if (frame.objectCount && !frame.objects) return fail("Missing render objects");
+        for (unsigned i = 0; i < frame.objectCount; ++i)
+            if (!frame.objects[i].transform) return fail("Missing render transform");
+#endif
+        return batch([&]() -> Status {
+            for (unsigned i = 0; i < frame.count; ++i) {
+                auto command = frame.commands[i];
+                if (command.textured()) {
+                    const auto* texture = frame.texture(command.surface.page);
+                    if (!texture) return fail("Invalid frame texture page");
+                    auto page = bind(*texture);
+                    if (!page) return fail(page.error());
+                    command.surface.page = *page;
+                }
+                if (!submit(command)) return fail("Frame exceeds draw command budget");
+            }
+#if !ALPHA_PS1
+            if (frame.objectCount)
+                objects_.insert(objects_.end(), frame.objects, frame.objects + frame.objectCount);
+#endif
+            return {};
+        });
+    }
+#if ALPHA_PS1
+    [[nodiscard]] bool submit(const DrawCommand& command) { return encoder_.submit(command); }
+#else
+    [[nodiscard]] bool submit(DrawCommand command) { return prepare() && encoder_.submit(command); }
+#endif
+    [[nodiscard]] bool fill(int x, int y, int width, int height, unsigned rgb) {
+        return prepare() && encoder_.fill(x, y, width, height, rgb);
+    }
+    [[nodiscard]] bool draw(const Transform& transform, const Rectangle& rectangle) {
+        return prepare() && encoder_.draw(transform, rectangle);
+    }
+    [[nodiscard]] bool draw(const Transform& transform, const Sprite& sprite) {
+        return prepare() && encoder_.draw(transform, sprite);
+    }
+    [[nodiscard]] bool drawQuad(const Transform& transform, float width, float height, unsigned tint, Sprite uv = {},
+                                DrawSurface surface = {}) {
+        return prepare() && encoder_.quad(transform.position.x, transform.position.y,
+                                         FrameEncoder::scaled(width, transform.scale.x),
+                                         FrameEncoder::scaled(height, transform.scale.y),
+                                         transform.rotation.z, tint, uv, surface, texture(surface.page));
+    }
+    template<class Scene> [[nodiscard]] Status process(Scene& scene) {
+        return FrameEncoder::encode(scene, *this);
+    }
+};
+
+}

@@ -1,0 +1,16 @@
+{
+    "AlphaEngine material": {
+        "scope": "slang",
+        "prefix": "alpha",
+        "isFileTemplate": true,
+        "description": "AlphaEngine graphics shader with the material bindings",
+        "body": [
+            "#include \"AlphaEngine.slangh\"",
+            "",
+            "float4 shade(float2 uv, float4 tint) {",
+            "    return ${1:albedo.Sample(uv) * tint};",
+            "}",
+            "$0"
+        ]
+    }
+}

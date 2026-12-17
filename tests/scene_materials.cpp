@@ -1,0 +1,255 @@
+#include "Check.hpp"
+#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/Material.hpp>
+#include <Alpha/Engine/Drawable.hpp>
+#include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/detail/SceneMaterials.hpp>
+
+using namespace Alpha::Engine;
+
+namespace {
+namespace ship = GameMaterials::shipMaterial;
+constexpr Drawable quad{.space = "screen", .shape = "quad", .width = 20, .height = 12};
+const Material material{.source = "materials/ship.material.json", .r = .5f};
+
+struct Spark {
+    static constexpr auto shader = "shaders/spark.slang";
+    static constexpr auto texture = "materials/ship.amaterial";
+    float speed = 1.25f;
+};
+
+struct Glow {
+    static constexpr auto shader = "shaders/glow.slang";
+};
+
+struct Wind { static constexpr auto type = "Wind"; float speed = 1; };
+struct Tint { static constexpr auto type = "Tint"; float amount = 1; };
+struct Mist { static constexpr auto type = "Mist"; float density = 1; };
+
+void checkSelection(auto&& resources) {
+    detail::SceneObjects scene;
+    GameFrame frame;
+    auto* object = MUST(scene.createObject("sail"));
+    MUST(object->addComponent(quad));
+    auto render = [&] {
+        frame.begin();
+        return detail::renderScene(scene, frame, resources);
+    };
+    MUST(object->addComponent<Wind>());
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0x80ffff);
+    MUST(object->addComponent<Tint>());
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0xff80ff);
+    MUST(object->addComponent<Mist>());
+    CHECK_ERROR(render());
+    CHECK(!frame.frame().count);
+    MUST(object->addComponent(Material{.source = "materials/wind_mist.mat"}));
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0xffff80);
+}
+
+void checkGeometry(auto&& resources) {
+    const AssetRef<Model> ref{"models/triangle.obj"};
+    auto model = MUST(ref.load(resources));
+    CHECK(model->vertices.size() == 3 && model->indices.size() == 3);
+    CHECK(model->vertices[2].u == .5f && model->vertices[2].nz == 1);
+    CHECK(MUST(resources.template loadAsync<Model>(ref.path).get()).get() == model.get());
+    MUST(resources.unload(ref.path));
+    CHECK(model->vertices[0].x == -1 && MUST(ref.load(resources)).version() != model.version());
+    CHECK_ERROR(resources.template load<Model>("models/missing.obj"));
+
+    detail::SceneObjects scene;
+    GameFrame frame;
+    GameMeshRenderer meshes;
+    auto* object = MUST(scene.createObject("triangle"));
+    auto render = [&] {
+        frame.begin();
+        return detail::renderScene(scene, frame, resources, &meshes, 320, 240);
+    };
+    MUST(object->addComponent(MeshRenderer{ref}));
+    MUST(object->addComponent(material));
+    MUST(render());
+    CHECK(frame.frame().count == 1);
+    auto cmd = frame.frame().commands[0];
+    CHECK(cmd.mapping.mapped && cmd.mapping.corners[2].u == 2 && cmd.mapping.corners[2].v == 2);
+    MUST(object->removeComponent<MeshRenderer>());
+    auto* drawable = MUST(object->addComponent(Drawable{.model = ref}));
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].points[0].x == cmd.points[0].x);
+    *drawable = Drawable{.shape = "quad"};
+    MUST(render());
+    CHECK(frame.frame().count == 2);
+    drawable->clear();
+    auto* fields = MUST(object->addComponent<VertexAttributes>());
+    for (auto v : model->vertices) {
+        MUST(drawable->addVertex(v.x, v.y, v.z, v.u, v.v));
+        MUST(fields->append("flow", v.u, v.v));
+    }
+    MUST(drawable->addTriangle(0, 1, 2));
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].points[0].x == cmd.points[0].x);
+    MUST(fields->append("flow", 0, 0));
+    CHECK_ERROR(render());
+    CHECK(!frame.frame().count);
+}
+
+void checkClasses(auto&& resources) {
+    detail::SceneObjects scene;
+    GameFrame frame;
+    auto* object = MUST(scene.createObject("spark"));
+    MUST(object->addComponent(quad));
+    auto* spark = MUST(object->addComponent<Spark>());
+    auto render = [&] { return detail::renderScene(scene, frame, resources); };
+    MUST(render());
+    const auto& cmd = frame.frame().commands[0];
+    CHECK(cmd.w == 4 && cmd.h == 2 && cmd.surface.material && cmd.surface.material->shader == Spark::shader);
+#if ALPHA_HAS_STATIC_REFLECTION
+    const auto reader = cmd.surface.components;
+    auto fields = reader.find(reader.context, "Spark");
+    CHECK(fields.instance == spark && fields.count == 2 && fields.fields[1].kind == FieldKind::Float);
+    CHECK(reader.find(reader.context, cmd.surface.material->components[0].c_str()).schema == fields.schema);
+    FieldValue value;
+    spark->speed = 3.5f;
+    CHECK(fields.fields[1].read(fields.instance, value) && value.numbers[0] == 3.5f);
+#endif
+    frame.begin();
+    MUST(object->addComponent<Glow>());
+    CHECK_ERROR(render());
+    CHECK(!frame.frame().count && !frame.frame().atlas.valid());
+    auto* surface = MUST(object->addComponent(Material{.source = "materials/paint.mat"}));
+    MUST(surface->setFloat("speed", 4.f));
+    MUST(render());
+    const auto& paint = frame.frame().commands[0];
+    CHECK(paint.color == 0x802000 && paint.u == 2 && paint.w == 2 && paint.h == 2);
+    const auto* style = paint.surface.material;
+    CHECK(style && style->blend == "additive" && style->filter == "nearest" && style->state);
+    CHECK(style->state->depth == Compare::LessEqual && style->components.size() == 2 && style->variants.size() == 1);
+    CHECK(style->parameters.size() == 3 && style->parameters[0].numbers[0] == 4.f);
+    CHECK(style->r == 1.f && style->offsetU == 0 && style->texture.empty() && style->source.empty());
+    frame.begin();
+    *surface = Material{.source = "materials/plain.mat", .g = .5f};
+    MUST(render());
+    CHECK(!frame.frame().commands[0].textured() && frame.frame().commands[0].color == 0xff8040);
+
+    MUST(object->removeComponent<Drawable>());
+    MUST(object->addComponent(GameMesh<3, 3>{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}}));
+    frame.begin();
+    *surface = Material{.source = "materials/paint.mat"};
+    GameMeshRenderer meshes;
+    MUST(detail::renderScene(scene, frame, resources, &meshes, 320, 240));
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0x802000);
+    CHECK(frame.frame().commands[0].surface.material && frame.frame().commands[0].w == 2);
+}
+
+void checkAssets(auto&& resources) {
+    const char* path = "materials/paint.mat";
+    const AssetRef<Texture> ref{"materials/ship.material.json"};
+    auto image = MUST(ref.load(resources));
+    auto texture = MUST(resources.template loadAsync<Texture>(ship::path).get());
+    CHECK(image.get() == texture.get() && image->width == 4 && image->height == 2);
+    CHECK(image->pixels.size() == 32 && image->pixels[0] == 255 && !image->pixels[7]);
+    auto descriptor = MUST(resources.template load<Material>(ship::path));
+    CHECK(descriptor->texture == ship::path);
+    MUST(resources.unload(ref.path));
+    CHECK(image->pixels[0] == 255 && MUST(ref.load(resources)).version() != image.version());
+    auto paint = MUST(resources.template load<Material>(path));
+    auto copy = MUST(resources.template loadAsync<Material>(path).get());
+    CHECK(copy.get() == paint.get() && paint.version() && copy.version() == paint.version());
+    CHECK(paint->valid() && paint->texture == "materials/ship.amaterial" && paint->parameters.size() == 3);
+    MUST(resources.unload(path));
+    CHECK(paint->parameters[0].numbers[0] == 2.5f);
+    CHECK(MUST(resources.template load<Material>(path)).version() != paint.version());
+    CHECK_ERROR(resources.template load<Material>("materials/unknown.mat"));
+    unsigned char bytes[4096];
+    auto size = MUST(GameArchive::save(bytes, sizeof(bytes), *paint));
+    Material roundTrip;
+    MUST(GameArchive::load(bytes, size, roundTrip));
+    CHECK(roundTrip.valid() && roundTrip.parameters == paint->parameters && roundTrip.variants == paint->variants);
+    CHECK(roundTrip.state == paint->state && roundTrip.components == paint->components);
+}
+
+void checkFrame(auto&& resources) {
+    detail::SceneObjects scene;
+    GameFrame frame;
+    auto* first = MUST(scene.createObject("ship"));
+    first->transform().position = {100, 50, 0};
+    auto* draw = MUST(first->addComponent(quad));
+    auto* paint = MUST(first->addComponent(material));
+    auto* second = MUST(scene.createObject("star"));
+    MUST(second->addComponent(Sprite{1, 0, 2, 2}));
+    auto* alias = MUST(second->addComponent(Material{.source = ship::path}));
+    auto render = [&] { return detail::renderScene(scene, frame, resources); };
+    MUST(render());
+    const auto output = frame.frame();
+    CHECK(output.count == 2 && output.atlas.valid());
+    CHECK(output.atlas.width == 4 && output.atlas.height == 2);
+    CHECK(output.atlas.rgba[0] == 255 && output.atlas.rgba[7] == 0);
+    const auto& command = output.commands[0];
+    CHECK(command.color == 0x808000 && command.w == 4 && command.h == 2);
+    CHECK(command.points[0].x == 90 && command.points[0].y == 44);
+    CHECK(command.points[2].x == 110 && command.points[2].y == 56);
+    CHECK(output.commands[1].u == 1 && output.commands[1].w == 2 && output.commands[1].color == 0xff8000);
+    CHECK(MUST(ship::get(resources))->texture().rgba == output.atlas.rgba);
+
+    frame.begin();
+    CHECK(frame.fill(0, 0, 2, 2, 0));
+    alias->source = "materials/star.material.json";
+    CHECK_ERROR(render());
+    CHECK(frame.frame().count == 1 && !frame.frame().atlas.valid() && !frame.frame().pageCount);
+    *second->getComponent<Sprite>() = Sprite{0, 0, 1, 1};
+    MUST(render());
+    CHECK(frame.frame().pageCount == 1 && frame.frame().count == 3);
+    CHECK(frame.frame().commands[1].surface.page == 0 && frame.frame().commands[2].surface.page == 1);
+    CHECK(frame.frame().texture(1)->width == 1 && !frame.frame().texture(2));
+    frame.begin();
+    CHECK(frame.fill(0, 0, 2, 2, 0));
+    second->setActive(false);
+    paint->offsetU = .5f;
+    CHECK_ERROR(render());
+    paint->scaleU = .5f;
+    MUST(render());
+    CHECK(frame.frame().count == 2 && frame.frame().commands[1].u == 2 && frame.frame().commands[1].w == 2);
+    frame.begin(MUST(GameMaterials::starMaterial::get(resources))->texture());
+    MUST(render());
+    CHECK(frame.frame().atlas.width == 1 && frame.frame().pageCount == 1);
+    CHECK(frame.frame().commands[0].surface.page == 1 && frame.frame().texture(1)->width == 4);
+    frame.begin();
+    draw->shape = "cube";
+    CHECK_ERROR(render());
+    *draw = quad;
+    *paint = Material{.g = .5f};
+    MUST(render());
+    CHECK(frame.frame().count == 1 && !frame.frame().commands[0].textured());
+    CHECK(frame.frame().commands[0].color == 0xff80ff);
+}
+}
+
+int main(int, char** argv) {
+    auto config = MUST(Game::configuration(argv[0]));
+    config.headless = true;
+    config.silent = true;
+    auto game = MUST(Game::create(argv[0], config));
+    checkFrame(game.resources());
+    checkAssets(game.resources());
+    checkClasses(game.resources());
+    checkSelection(game.resources());
+    checkGeometry(game.resources());
+    auto* object = MUST(game.createObject("ship"));
+    MUST(object->addComponent(quad));
+    auto* paint = MUST(object->addComponent(material));
+    MUST(game.tick(.01f));
+    MUST(game.resources().unload(ship::path));
+    MUST(game.tick(.01f));
+    MUST(game.resources().unload(ship::path));
+    paint->source = "materials/missing.material.json";
+    CHECK_ERROR(game.tick(.01f));
+    *paint = material;
+    unsigned char bytes[512];
+    const auto size = MUST(GameArchive::save(bytes, sizeof(bytes), *paint));
+    paint->source.clear();
+    MUST(GameArchive::load(bytes, size, *paint));
+    CHECK(paint->source == "materials/ship.material.json" && paint->r == .5f);
+    MUST(game.tick(.01f));
+    MUST(game.shutdown());
+}

@@ -1,0 +1,72 @@
+set(backends "${CMAKE_CURRENT_SOURCE_DIR}/internal/Backends")
+add_library(AlphaRendererCore OBJECT
+    internal/Backends/DesktopRenderer.cpp
+    internal/Backends/Shader.cpp
+    internal/Backends/WindowSet.cpp
+    internal/Backends/opengl/OpenGL.cpp)
+target_include_directories(AlphaRendererCore PUBLIC "${backends}")
+target_link_libraries(AlphaRendererCore PRIVATE Alpha::Contracts PUBLIC SDL3::SDL3 Threads::Threads)
+set_target_properties(AlphaRendererCore PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+target_compile_options(AlphaRendererCore PRIVATE $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+if(NOT ALPHA_BUILD_VULKAN)
+    return()
+endif()
+
+set(src "${ALPHA_RENDERER_SOURCE_DIR}/internal")
+set(log "${ALPHA_LOGGER_SOURCE_DIR}/internal")
+if(NOT EXISTS "${src}/Vulkan/VulkanResourceLoader.cpp" OR NOT EXISTS "${log}/Chronicler.cpp")
+    message(FATAL_ERROR
+        "Set ALPHA_RENDERER_SOURCE_DIR and ALPHA_LOGGER_SOURCE_DIR to the AlphaRenderer "
+        "and AlphaMetaLogger source directories, or use -DALPHA_BUILD_VULKAN=OFF for OpenGL only.")
+endif()
+
+if(NOT ALPHA_DOCUMENT_FORMATS)
+    message(FATAL_ERROR
+        "AlphaRenderer requires C++26 reflection (-freflection, e.g. GCC 16). "
+        "Use -DALPHA_BUILD_VULKAN=OFF for OpenGL only.")
+endif()
+
+if(NOT TARGET Vulkan::Headers AND EXISTS "${ALPHA_VULKAN_HEADERS_DIR}/CMakeLists.txt")
+    set(VULKAN_HEADERS_ENABLE_MODULE OFF)
+    add_subdirectory("${ALPHA_VULKAN_HEADERS_DIR}" "${PROJECT_BINARY_DIR}/external/Vulkan-Headers" EXCLUDE_FROM_ALL)
+endif()
+if(TARGET Vulkan::Headers)
+    find_program(Vulkan_GLSLC_EXECUTABLE glslc HINTS "$ENV{VULKAN_SDK}/bin" "$ENV{VULKAN_SDK}/Bin"
+        NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+else()
+    find_package(Vulkan REQUIRED COMPONENTS glslc)
+endif()
+set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/vulkan/shaders")
+file(MAKE_DIRECTORY "${shader_dir}")
+foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
+    set(source "${backends}/vulkan/shaders/${shader}")
+    add_custom_command(OUTPUT "${shader_dir}/${shader}.inc"
+        COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -mfmt=c
+                "${source}" -o "${shader_dir}/${shader}.inc"
+        DEPENDS "${source}" VERBATIM)
+    target_sources(AlphaRendererCore PRIVATE "${shader_dir}/${shader}.inc")
+endforeach()
+
+
+target_sources(AlphaRendererCore PRIVATE
+    "${src}/ErrorHandling/ErrorCtx.cpp"
+    "${src}/Vulkan/VulkanExtensionBuilder.cpp"
+    "${src}/Vulkan/VulkanResourceLoader.cpp"
+    internal/Backends/vulkan/VulkanBackend.cpp
+    internal/Backends/vulkan/VulkanFrames.cpp
+    internal/Backends/vulkan/Textures.cpp
+    internal/Backends/vulkan/Pipeline.cpp
+    internal/Backends/vulkan/PostProcess.cpp
+    internal/Backends/vulkan/GraphTargets.cpp
+    internal/Backends/vulkan/Compute.cpp
+    internal/Backends/vulkan/Presentation.cpp
+    internal/Backends/RendererLogger.cpp)
+target_include_directories(AlphaRendererCore PRIVATE "${src}" "${shader_dir}")
+target_link_libraries(AlphaRendererCore PUBLIC AlphaMetaLogger Vulkan::Headers Alpha::Resolver)
+target_compile_options(AlphaRendererCore PRIVATE -include "${backends}/vulkan/VulkanCalls.hpp")
+target_compile_definitions(AlphaRendererCore PUBLIC ALPHA_HAS_VULKAN=1)
+target_compile_definitions(AlphaRendererCore PRIVATE
+    ALPHA_RENDERER_VERSION_MAJOR=0 ALPHA_RENDERER_VERSION_MINOR=0 ALPHA_RENDERER_VERSION_PATCH=1
+    ENGINE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    ENGINE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    ENGINE_VERSION_PATCH=${PROJECT_VERSION_PATCH})

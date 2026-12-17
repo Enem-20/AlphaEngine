@@ -1,0 +1,18 @@
+#pragma once
+
+#include_next <chrono>
+
+namespace std::chrono {
+
+struct steady_clock {
+    using rep = long long;
+    using period = ratio<1, 300>;
+    using duration = chrono::duration<rep, period>;
+    using time_point = chrono::time_point<steady_clock, duration>;
+    static constexpr bool is_steady = true;
+    static time_point now() noexcept;
+};
+
+using high_resolution_clock = steady_clock;
+
+}

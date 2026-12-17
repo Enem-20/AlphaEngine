@@ -1,0 +1,33 @@
+{
+    "background": [0.039216, 0.066667, 0.12549, 1],
+    "passes": [
+        {
+            "name": "geometry", "target": "scene",
+            "draws": [
+                { "space": "world" },
+                { "space": "screen", "layer": "default" },
+                { "space": "screen", "layer": "center" }
+            ]
+        },
+        {
+            "name": "highlights", "input": "scene", "target": "bright", "scale": 0.5,
+            "shader": "shaders/bright.slang", "params": [0.65, 0.95, 0, 0]
+        },
+        {
+            "name": "blurX", "input": "bright", "target": "horizontal", "scale": 0.5,
+            "shader": "shaders/blur.slang", "params": [2, 0, 0, 0]
+        },
+        {
+            "name": "blurY", "input": "horizontal", "target": "blurred", "scale": 0.5,
+            "shader": "shaders/blur.slang", "params": [0, 2, 0, 0]
+        },
+        {
+            "name": "bloom", "inputs": { "albedo": "scene", "glow": "blurred" }, "target": "lit",
+            "shader": "shaders/composite.slang", "params": [0.26, 0, 0, 0]
+        },
+        {
+            "name": "fxaa", "input": "lit", "target": "screen",
+            "shader": "shaders/fxaa.slang", "params": [0.125, 0.03125, 8, 1]
+        }
+    ]
+}

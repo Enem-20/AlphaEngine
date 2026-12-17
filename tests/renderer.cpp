@@ -1,0 +1,455 @@
+#include "Check.hpp"
+#include "Fields.hpp"
+#include <Alpha/Engine/Drawable.hpp>
+#include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Contracts/Rectangle.hpp>
+#include <Alpha/Engine/Material.hpp>
+#include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/Runtime.hpp>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_video.h>
+#include <bit>
+#include <iostream>
+#include <vector>
+
+using namespace Alpha::Engine;
+
+namespace {
+void writeTexture(const std::filesystem::path& root, unsigned char green) {
+    const unsigned char bmp[]{
+        'B','M',62,0,0,0, 0,0,0,0,54,0,0,0,
+        40,0,0,0,1,0,0,0,2,0,0,0,1,0,24,0,
+        0,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        255,green,0,0,0,0,255,0
+    };
+    MUST(writeDocumentFile(root / "tile.bmp", {reinterpret_cast<const char*>(bmp), sizeof(bmp)}));
+}
+
+void writeGraphics(const std::filesystem::path& root) {
+#if ALPHA_TEST_FXAA
+    MUST(writeDocumentFile(root / "fxaa.ashader", MUST(readDocumentFile("fxaa.ashader"))));
+#endif
+    constexpr auto profile = R"({
+        "background":[0.05,0.1,0.2,1],
+        "passes":[
+            {"space":"screen","layer":"backdrop"},
+            {"space":"world"},
+            {"space":"screen","layer":"default"}
+        ],
+        "effects":[)"
+#if ALPHA_TEST_FXAA
+        R"({"shader":"fxaa","params":[0.125,0.03125,8,1]},
+           {"name":"middle","shader":"fxaa","params":[0.25,0.0625,4,1]},
+           {"shader":"fxaa","params":[0.125,0.03125,8,1]})"
+#endif
+        "]}";
+    MUST(writeDocumentFile(root / "graphics.json", profile));
+    MUST(writeDocumentFile(root / "flat.mat", R"({"r":0.5, "blend":"opaque"})"));
+    MUST(writeDocumentFile(root / "flat.json",
+        R"({"passes":[{"space":"world","material":"flat.mat"},{"space":"screen","layer":"default"}]})"));
+#if ALPHA_TEST_GRAPH
+    for (const auto* name : {"shadow.ashader", "composite.ashader", "buffer.compute.ashader",
+                             "readback.compute.ashader", "split.compute.ashader"})
+        MUST(writeDocumentFile(root / name, MUST(readDocumentFile(name))));
+    MUST(writeDocumentFile(root / "graph.json", R"({
+        "background":[0.05,0.1,0.2,1],
+        "passes":[
+            {"target":"screen","inputs":["rgb","luma"],"shader":"composite","params":[0.25,0,0,0]},
+            {"type":"compute","name":"split","input":"restored","targets":["rgb","luma"],
+             "shader":"split.compute","fallback":["fxaa","fxaa"],"params":[0.125,0.03125,8,1]},
+            {"type":"compute","input":"pixels","target":"restored","shader":"readback.compute",
+             "fallback":"fxaa","params":[0.125,0.03125,8,1]},
+            {"type":"compute","input":"combined","target":"pixels","shader":"buffer.compute",
+             "fallback":"fxaa","params":[0.125,0.03125,8,1]},
+            {"target":"combined","shader":"composite","params":[0.25,0,0,0],
+             "inputs":{"glow":"tapB","albedo":"scene"}},
+            {"target":"scene","type":"scene","input":"depth",
+             "draws":[{"space":"world"},{"space":"screen","layer":"default"}]},
+            {"target":"depth","type":"depth","shader":"shadow","resolution":[256,256],
+             "camera":{"position":[1,2,5],"verticalFov":75}},
+            {"target":"back","space":"screen","layer":"backdrop","scale":0.5},
+            {"target":"tapA","type":"fullscreen","input":"back","scale":0.5},
+            {"target":"tapB","type":"fullscreen","input":"tapA","scale":0.5}
+        ]
+    })"));
+#endif
+}
+
+SDL_WindowID nativeWindow(std::string_view title, int expectedCount) {
+    int count{};
+    auto** list = SDL_GetWindows(&count);
+    CHECK(list && count == expectedCount);
+    SDL_WindowID result{};
+    for (int i = 0; i < count; ++i)
+        if (title == SDL_GetWindowTitle(list[i])) result = SDL_GetWindowID(list[i]);
+    SDL_free(list);
+    CHECK(result);
+    return result;
+}
+
+void checkPresentation(const Window& window, std::string_view requested, bool vulkan) {
+    CHECK(MUST(window.presentMode()) == requested);
+    CHECK(MUST(window.vsync()) == (requested != "immediate"));
+    const auto active = MUST(window.activePresentMode());
+    if (vulkan) {
+        CHECK(active == requested || active == "fifo" || (requested == "immediate" && active == "mailbox"));
+    } else {
+        CHECK(active == "fifo" || active == "immediate");
+    }
+    CHECK(!MUST(window.fullscreen()) && !MUST(window.isFullscreen()));
+}
+
+void checkWindows(Runtime& runtime, const char* renderer, GraphicsProfile& profile, std::uint32_t requestedSamples) {
+    const auto windows = runtime.windows();
+    const auto main = MUST(windows.main());
+    const bool vulkan = MUST(runtime.graphicsInfo()).backend == GraphicsBackend::Vulkan;
+    checkPresentation(main, "fifo", vulkan);
+    CHECK(windows.count() == 1);
+    CHECK_ERROR(windows.create("invalid", 0, 100));
+    CHECK_ERROR(windows.create("invalid", 200, UINT32_MAX));
+    CHECK_ERROR(windows.create(std::string_view("a\0b", 3), 200, 100));
+    CHECK_ERROR(main.setCamera(0, 0, -1));
+    CHECK_ERROR(main.setPresentMode("invalid"));
+    CHECK_ERROR(main.setPresentMode(std::string_view("fifo\0", 5)));
+    CHECK(MUST(main.presentMode()) == "fifo");
+    const auto cancelled = MUST(windows.create("cancelled", 200, 100));
+    MUST(cancelled.close());
+    CHECK_ERROR(cancelled.close());
+    CHECK(!cancelled.isOpen());
+
+    WindowId ids[2]{};
+    MUST(runtime.jobs().parallelFor(2, [&](std::size_t i) {
+        auto window = MUST(windows.create("Duplicate", 240, 160));
+        ids[i] = window.id();
+        MUST(window.setCamera(10, 20, 1.f + i));
+    }));
+    CHECK(ids[0] != ids[1] && ids[0] != cancelled.id());
+    auto overview = MUST(windows.get(ids[0]));
+    auto preview = MUST(windows.get(ids[1]));
+    CHECK(windows.count() == 3);
+    CHECK(MUST(overview.presentMode()) == "immediate" && !MUST(preview.vsync()));
+    CHECK_ERROR(overview.activePresentMode());
+    CHECK_ERROR(overview.isFullscreen());
+    MUST(runtime.tick(0.01f));
+    nativeWindow("Duplicate", 3);
+    const auto previous = MUST(overview.activePresentMode());
+    MUST(runtime.jobs().parallelFor(2, [&](std::size_t i) {
+        if (i == 0) MUST(overview.setPresentMode("mailbox"));
+        else MUST(overview.setFullscreen(true));
+    }));
+    CHECK(MUST(overview.presentMode()) == "mailbox" && MUST(overview.fullscreen()));
+    CHECK(MUST(overview.activePresentMode()) == previous && !MUST(overview.isFullscreen()));
+    CHECK(!MUST(preview.fullscreen()) && !MUST(preview.vsync()) && MUST(main.vsync()));
+    MUST(overview.setFullscreen(false));
+    auto settings = MUST(runtime.currentSettings());
+    CHECK(!settings.graphics.fullscreen && settings.graphics.mode() == PresentMode::Fifo);
+    settings.graphics.fullscreen = true;
+    settings.graphics.presentMode = "invalid";
+    CHECK_ERROR(runtime.applySettings(settings));
+    CHECK(!MUST(main.fullscreen()) && MUST(main.vsync()));
+    settings.graphics.presentMode = "immediate";
+    MUST(runtime.applySettings(settings));
+    CHECK(MUST(main.fullscreen()) && !MUST(main.vsync()));
+    MUST(main.setFullscreen(false));
+    const auto snapshot = MUST(runtime.currentSettings()).graphics;
+    CHECK(!snapshot.fullscreen && snapshot.mode() == PresentMode::Immediate && !snapshot.vsync);
+    MUST(preview.setVsync(true));
+#if ALPHA_TEST_GRAPH
+    profile.source = "graph.json";
+    profile.postProcessing = true;
+    for (int i = 0; i < 3; ++i) {
+        MUST(profile.setEffectParams("split", .125f, .03125f, 8.f, .5f + .25f * i));
+        MUST(runtime.tick(0.01f));
+    }
+    const auto beforeResize = MUST(overview.presentedFrames());
+#endif
+    MUST(overview.setSize(300, 210));
+    MUST(overview.setSize(330, 220));
+    MUST(preview.setTitle("Preview"));
+    MUST(main.setTitle("Primary"));
+    for (int i = 0; i < 4; ++i) MUST(runtime.tick(0.01f));
+    CHECK(MUST(overview.presentedFrames()) && MUST(preview.presentedFrames()));
+    CHECK(MUST(overview.width()) == 330 && MUST(overview.height()) == 220);
+    checkPresentation(main, "immediate", vulkan);
+    checkPresentation(overview, "mailbox", vulkan);
+    checkPresentation(preview, "fifo", vulkan);
+    const auto samples = MUST(runtime.graphicsInfo()).activeMsaaSamples;
+    CHECK(std::has_single_bit(samples) && samples <= requestedSamples);
+#if ALPHA_TEST_GRAPH
+    CHECK(MUST(overview.presentedFrames()) > beforeResize);
+    const auto beforeSwitch = MUST(preview.presentedFrames());
+    profile.source = "graphics.json";
+    for (int i = 0; i < 4; ++i) MUST(runtime.tick(0.01f));
+    CHECK(MUST(preview.presentedFrames()) > beforeSwitch);
+#endif
+
+    MUST(preview.setFullscreen(true));
+    MUST(runtime.loadModule(renderer));
+    CHECK(main.id() == MUST(windows.main()).id() && windows.count() == 3);
+    CHECK(MUST(preview.fullscreen()) && !MUST(main.fullscreen()));
+    CHECK_ERROR(preview.activePresentMode());
+    CHECK_ERROR(preview.isFullscreen());
+    MUST(preview.setFullscreen(false));
+    for (int i = 0; i < 3; ++i) MUST(runtime.tick(0.01f));
+    checkPresentation(main, "immediate", vulkan);
+    checkPresentation(overview, "mailbox", vulkan);
+    checkPresentation(preview, "fifo", vulkan);
+    CHECK(MUST(preview.camera()) == Camera2D{10, 20, 2});
+    CHECK(MUST(preview.presentedFrames()) && MUST(overview.presentedFrames()));
+    const auto target = nativeWindow("Preview", 3);
+    SDL_PumpEvents();
+    SDL_Event event{};
+    event.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+    event.window.windowID = target;
+    CHECK(SDL_PushEvent(&event));
+    event.type = SDL_EVENT_KEY_DOWN;
+    event.key.windowID = target;
+    event.key.scancode = SDL_SCANCODE_A;
+    CHECK(SDL_PushEvent(&event));
+    MUST(runtime.tick(0.01f));
+    CHECK(MUST(windows.focused()).id() == preview.id() && preview.isFocused());
+    CHECK(!main.isFocused() && !main.isKeyPressed(SDL_SCANCODE_A));
+    CHECK(preview.isKeyDown(SDL_SCANCODE_A) && preview.isKeyPressed(SDL_SCANCODE_A));
+    event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    event.window.windowID = target;
+    CHECK(SDL_PushEvent(&event));
+    MUST(runtime.tick(0.01f));
+    CHECK(!preview.isFocused() && !preview.isKeyDown(SDL_SCANCODE_A));
+    event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+    CHECK(SDL_PushEvent(&event));
+    MUST(runtime.tick(0.01f));
+    CHECK(!runtime.shouldQuit() && windows.count() == 2 && !preview.isOpen());
+    CHECK_ERROR(windows.get(preview.id()));
+    CHECK_ERROR(preview.setTitle("gone"));
+    CHECK_ERROR(preview.width());
+    CHECK_ERROR(preview.setVsync(false));
+    CHECK_ERROR(preview.setFullscreen(true));
+    CHECK_ERROR(preview.presentMode());
+    CHECK_ERROR(preview.activePresentMode());
+    MUST(runtime.jobs().submit([overview] { return overview.close(); }).get());
+    MUST(runtime.tick(0.01f));
+    CHECK(!runtime.shouldQuit() && windows.count() == 1);
+    nativeWindow("Primary", 1);
+    MUST(runtime.unloadModule("AlphaRenderer"));
+    CHECK(!main.isOpen() && windows.count() == 0);
+    MUST(runtime.loadModule(renderer));
+    CHECK(main.id() != MUST(windows.main()).id());
+    MUST(runtime.tick(0.01f));
+    event.window.windowID = nativeWindow("AlphaEngine", 1);
+    CHECK(SDL_PushEvent(&event));
+    MUST(runtime.tick(0.01f));
+    CHECK(runtime.shouldQuit());
+}
+}
+
+int main(int argc, char** argv) {
+    CHECK(argc == 7);
+    const std::string_view mode = argv[2];
+    const std::filesystem::path root = "renderer-" + std::string(mode);
+    writeTexture(root, 10);
+    writeGraphics(root);
+    constexpr auto surface = R"({"texture":"tile.bmp","filter":"nearest","scaleU":2})";
+    MUST(writeDocumentFile(root / "tile.mat", surface));
+    constexpr auto triangle = "v -1 -1 0\nv 1 -1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0.5 1\nf 1/1 2/2 3/3\n";
+    MUST(writeDocumentFile(root / "triangle.obj", triangle));
+#if ALPHA_TEST_FIELDS
+    const auto shader = MUST(readDocumentFile("fields.ashader"));
+    MUST(writeDocumentFile(root / "fields.ashader", shader));
+    MUST(writeDocumentFile(root / "large.ashader", MUST(readDocumentFile("large.ashader"))));
+#if ALPHA_TEST_SLANG
+    for (auto* file : {"layered.ashader", "push_constants.ashader", "push_only.ashader"})
+        MUST(writeDocumentFile(root / file, MUST(readDocumentFile(file))));
+#endif
+    MUST(writeDocumentFile(root / "alpha.materials", "auto.mat\nmesh.mat\n"));
+    MUST(writeDocumentFile(root / "auto.mat", R"({"shader":"fields","components":["Water","Wind"]})"));
+    MUST(writeDocumentFile(root / "mesh.mat", R"({"shader":"large","texture":"tile.bmp",
+        "blend":"opaque","components":["MeshRenderer","Water","Wind"]})"));
+#endif
+    Config config{.workers = mode == "vk10" ? 1u : 4u, .assetRoot = root, .width = 400, .height = 300,
+                  .headless = mode == "headless"};
+    if (mode == "vk10" || mode == "gl21" || config.headless) config.msaaSamples = 4;
+    if (mode == "sync2" || mode == "gl32") config.msaaSamples = 64;
+    using enum GraphicsBackend;
+    if (mode == "vk10" || mode == "timeline" || mode == "sync2" || mode == "vulkan") {
+        config.graphics = {Vulkan, mode == "vulkan" || mode == "timeline", mode == "vulkan" || mode == "sync2"};
+    } else if (mode == "gl33") config.graphics.backend = OpenGL33;
+    else if (mode == "gl32") config.graphics.backend = OpenGL32;
+    else if (mode == "gl30") config.graphics.backend = OpenGL30;
+    else if (mode == "gl21") config.graphics.backend = OpenGL21;
+    else CHECK(mode == "fallback" || config.headless);
+
+    if (config.headless) {
+        auto forced = config;
+        forced.graphics.backend = PlayStation;
+        auto probe = MUST(Runtime::create(forced));
+        CHECK_ERROR(probe.loadModule(argv[1]));
+    }
+
+    if (mode == "fallback") {
+        auto forced = config;
+        forced.graphics.backend = Vulkan;
+        auto probe = MUST(Runtime::create(forced));
+        auto forcedResult = probe.loadModule(argv[1]);
+        CHECK(!forcedResult && forcedResult.error().starts_with("AlphaRenderer: "));
+        CHECK(!forcedResult.error().ends_with("Initialization failed"));
+        CHECK(!MUST(probe.hasModule("AlphaRenderer")));
+        CHECK(MUST(probe.graphicsInfo()).backend == None);
+        CHECK(!probe.shouldQuit());
+    }
+
+    auto runtime = MUST(Runtime::create(config));
+    for (int i = 3; i < argc; ++i) MUST(runtime.loadModule(argv[i]));
+    CHECK(!runtime.windows().count());
+    CHECK_ERROR(runtime.windows().create("unavailable", 80, 60));
+    CHECK(MUST(runtime.graphicsInfo()).backend == None);
+    std::vector<GameObject*> tiles;
+    auto* camera = MUST(runtime.createObject("camera"));
+    camera->transform().position.z = 5;
+    MUST(camera->addComponent<Camera3D>());
+    auto* profile = MUST(camera->addComponent<GraphicsProfile>());
+    auto* backdrop = MUST(runtime.createObject("backdrop"));
+    MUST(backdrop->addComponent(RenderLayer{.name="backdrop"}));
+    MUST(backdrop->addComponent(Drawable{.space="screen", .shape="circle", .width=280, .height=240}));
+    MUST(backdrop->addComponent(Material{.r=.2f, .g=.4f}));
+    backdrop->transform().position = {200, 150, 0};
+    auto* excluded = MUST(runtime.createObject("excluded"));
+    MUST(excluded->addComponent(RenderLayer{.name="excluded"}));
+    MUST(excluded->addComponent(Drawable{.space="screen", .model={"excluded.obj"}}));
+    auto* cube = MUST(runtime.createObject("cube"));
+    MUST(cube->addComponent(Drawable{.space="world", .shape="cube"}));
+    cube->transform().position = {0, 0, 1};
+    auto* overlay = MUST(runtime.createObject("overlay"));
+    overlay->transform().position = {100, 80, .5f};
+    auto* polygon = MUST(overlay->addComponent(Drawable{.space="screen"}));
+    const auto a = MUST(polygon->addVertex(-30, -20, 0, 0, 0));
+    const auto b = MUST(polygon->addVertex(30, -20, 0, 1, 0));
+    const auto c = MUST(polygon->addVertex(0, 20, 0, .5f, 1));
+    MUST(polygon->addTriangle(a, b, c));
+#if ALPHA_TEST_SLANG
+    auto* pushed = MUST(overlay->addComponent(Material{.shader="push_constants.slang"}));
+    MUST(pushed->setVec3("color", .5f, 1.f, .25f));
+    MUST(pushed->setFloat("opacity", .8f));
+    MUST(pushed->setFloat("gain", 1.f));
+    auto* paint = MUST(cube->addComponent(Material{.shader="push_only.slang"}));
+    MUST(paint->setVec4("factor", .25f, .5f, 1.f, 1.f));
+#endif
+    for (int i = 0; i < 6; ++i) {
+        auto* object = MUST(runtime.createObject("3D"));
+        MUST(object->addComponent(MeshRenderer{.model={"triangle.obj"}}));
+        object->transform().position = {float(i) * .5f - 1.f, 0, -.1f * i};
+        if (i == 0) MUST(object->addComponent(Material{.texture="tile.bmp", .blend="alpha"}));
+#if ALPHA_TEST_FIELDS
+        if (i > 1) {
+            MUST(object->addComponent(Water{.strength = i * .1}));
+            MUST(object->addComponent<Wind>());
+#if ALPHA_TEST_SLANG
+            if (i == 2) MUST(object->addComponent(Material{.texture="tile.bmp", .shader="layered.slang",
+                                                          .components={"Water", "Wind"}}));
+#endif
+        }
+#endif
+    }
+    for (int i = 0; i < 1024; ++i) {
+        auto* object = MUST(runtime.createObject("tile"));
+        MUST(object->addComponent(Rectangle{6, 6, 255, 180, 90, 177}));
+        if (i % 4 == 0) MUST(object->addComponent(Material{.source = "tile.mat"}));
+        if (i % 4 == 1) MUST(object->addComponent(Material{
+            .texture = "tile.bmp", .a = 0.6f, .offsetU = 1, .scaleU = -1, .blend = "additive"}));
+        if (i % 4 == 2) MUST(object->addComponent(Material{.r = 0.3f, .blend = "opaque"}));
+#if ALPHA_TEST_FIELDS
+        if (i % 8 == 3) {
+            MUST(object->addComponent<Water>());
+            MUST(object->addComponent<Wind>());
+        }
+#endif
+        object->transform().position = {float(i % 40) * 10, float(i / 40) * 10, float(i % 3)};
+        tiles.push_back(object);
+    }
+
+    for (int generation = 0; generation < 3; ++generation) {
+        MUST(runtime.loadModule(argv[1]));
+        CHECK(MUST(runtime.hasModule("AlphaRenderer")));
+        auto info = MUST(runtime.graphicsInfo());
+        CHECK(info.backend == (config.headless ? None : mode == "fallback" ? OpenGL21 : config.graphics.backend));
+        CHECK(std::has_single_bit(info.activeMsaaSamples) && info.activeMsaaSamples <= config.msaaSamples);
+        if (config.headless) CHECK(info.activeMsaaSamples == 1);
+        CHECK(info.presentedFrames == 0);
+        if (!config.graphics.timelineSemaphore) CHECK(!info.timelineSemaphore);
+        if (!config.graphics.synchronization2) CHECK(!info.synchronization2);
+        for (int frame = 0; frame < 16; ++frame) {
+            profile->postProcessing = frame % 2 != 0;
+            MUST(profile->setEffectEnabled("middle", frame % 4 == 3));
+            MUST(profile->setEffectParams("fxaa", .125f, .03125f, 8.f, float(frame) / 15));
+            profile->source = frame == 5 || frame == 6 ? "flat.json" : "graphics.json";
+#if ALPHA_TEST_GRAPH
+            if (generation && frame >= 8 && frame <= 10) profile->source = "graph.json";
+#endif
+            MUST(polygon->setVertex(c, float(frame), 20, 0, .5f, 1));
+#if ALPHA_TEST_SLANG
+            MUST(pushed->setFloat("gain", .25f + frame / 32.f));
+#endif
+            cube->transform().rotation.y += 5;
+            if (frame == 2 || frame == 9) {
+                writeTexture(root, static_cast<unsigned char>(10 * frame + generation));
+                MUST(runtime.invalidateResource("tile.bmp"));
+            }
+            if (frame == 3 || frame == 4) {
+                MUST(writeDocumentFile(root / "tile.mat", frame == 3 ? "broken" : surface));
+                MUST(runtime.invalidateResource("tile.mat"));
+            }
+            if (frame == 10) MUST(runtime.loadModule(argv[5]));
+            if (frame == 11 || frame == 12) {
+                MUST(writeDocumentFile(root / "triangle.obj", frame == 11 ? "" : triangle));
+                MUST(runtime.invalidateResource("triangle.obj"));
+            }
+            if (frame == 13) MUST(runtime.loadModule(argv[6]));
+            camera->transform().rotation.y += .1f;
+#if ALPHA_TEST_FIELDS
+            if (frame == 5 || frame == 6) {
+                MUST(writeDocumentFile(root / "fields.ashader", frame == 5 ? "truncated" : shader));
+                MUST(runtime.invalidateResource("fields.ashader"));
+            }
+            tiles[3]->getComponent<Water>()->strength = frame / 16.;
+#endif
+            for (auto* tile : tiles) {
+                tile->setActive(frame != 7);
+                tile->transform().rotation.z += 5;
+            }
+            if (frame >= 7 && frame <= 11) {
+                std::uint16_t pixels[]{0, pixel(0xff8800), pixel(unsigned(frame) << 12), pixel(0x44eeff)};
+                DrawCommand queue[2];
+                FrameEncoder encoder(queue, 2);
+                encoder.begin({pixels, 2, 2, unsigned(frame)});
+                CHECK(encoder.fill(2, 2, 20, 20, 0x503366));
+                CHECK(encoder.draw(Transform{.position={12,12,0}}, Sprite{0,0,2,2,8}));
+                MUST(runtime.tick(.01f, encoder.frame()));
+            } else MUST(runtime.tick(.01f));
+        }
+        CHECK(!runtime.shouldQuit());
+        info = MUST(runtime.graphicsInfo());
+        CHECK(std::has_single_bit(info.activeMsaaSamples) && info.activeMsaaSamples <= config.msaaSamples);
+        if (!config.headless) CHECK(info.presentedFrames > 0);
+        if (info.backend == Vulkan) {
+            CHECK(info.peakCommandBuffers >= 2);
+#if ALPHA_TEST_GRAPH
+            if (generation) CHECK(info.peakCommandBuffers > config.workers * 2);
+#endif
+            CHECK(info.peakRecordingWorkers >= 1 && info.peakRecordingWorkers <= config.workers);
+        }
+        std::cout << backendName(info.backend) << ", presented " << info.presentedFrames
+                  << ", MSAA " << info.activeMsaaSamples << "x of " << config.msaaSamples << "x"
+                  << ", workers " << info.peakRecordingWorkers << ", buffers " << info.peakCommandBuffers
+                  << ", timeline " << info.timelineSemaphore << ", sync2 " << info.synchronization2 << '\n';
+    }
+    if (config.headless) {
+        CHECK(!runtime.windows().count());
+        CHECK_ERROR(runtime.windows().main());
+        CHECK_ERROR(runtime.windows().create("unavailable", 80, 60));
+    } else checkWindows(runtime, argv[1], *profile, config.msaaSamples);
+    MUST(runtime.tick(0.01f));
+    MUST(runtime.destroyObject(tiles.back()->id()));
+    MUST(runtime.destroyObject(overlay->id()));
+    MUST(runtime.unloadModule("AlphaRenderer"));
+    CHECK(MUST(runtime.graphicsInfo()).backend == None);
+    CHECK(runtime.shouldQuit() == !config.headless);
+}

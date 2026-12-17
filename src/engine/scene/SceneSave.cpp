@@ -1,0 +1,444 @@
+#include "core/World.hpp"
+#include <Alpha/Engine/detail/SceneArchive.hpp>
+
+#include <algorithm>
+#include <limits>
+#include <unordered_set>
+
+namespace Alpha::Engine {
+namespace {
+
+template<class Payload> struct ComponentRecord {
+    std::string kind;
+    Payload data;
+};
+
+template<class Payload> struct ScriptState {
+    bool active;
+    Payload data;
+};
+
+template<class Payload> struct ScriptRecord {
+    std::uint64_t handle;
+    std::string kind, argument;
+    bool enabled;
+    std::optional<ScriptState<Payload>> state;
+};
+
+template<class Payload> struct ObjectRecord {
+    std::uint64_t id;
+    std::string name;
+    Transform transform;
+    bool active;
+    std::vector<ComponentRecord<Payload>> components;
+    std::vector<ScriptRecord<Payload>> behaviours;
+};
+
+template<class Payload> struct Scene {
+    static constexpr auto type = "Alpha.Scene.v1";
+    std::uint64_t nextId;
+    Payload progress;
+    std::vector<ObjectRecord<Payload>> objects;
+};
+
+bool append(void* context, const char* data, std::size_t length) noexcept {
+    auto& out = *static_cast<std::string*>(context);
+    if ((!data && length) || length > binary::maxBytes - out.size()) return false;
+    if (length) out.append(data, length);
+    return true;
+}
+
+#if ALPHA_DOCUMENT_FORMATS
+struct ScriptedFields {
+    bool awake{}, active{}, started{};
+    Json::Object fields;
+};
+
+template<class Payload> Status captureFields(const detail::Data& data, Payload& out) {
+    const auto& codec = data.descriptor->second;
+    if (!codec.toDocument) return fail("Missing script component codec");
+    Value value;
+    if (auto status = codec.toDocument(data.value.get(), value); !status) return status;
+    auto* fields = value.getIf<Json::Object>();
+    if (!fields) return fail("Expected component fields");
+    if (data.extensions) fields->insert(data.extensions->fields.begin(), data.extensions->fields.end());
+    auto document = toValue(ScriptedFields{data.awake, data.active, data.started, std::move(*fields)});
+    if (!document) return std::unexpected(std::move(document).error());
+    if constexpr (std::same_as<Payload, Value>) out = std::move(*document);
+    else {
+        auto bytes = encodeDocument(*document, "cbor");
+        if (!bytes) return std::unexpected(std::move(bytes).error());
+        out = std::move(*bytes);
+    }
+    return {};
+}
+
+template<class Payload>
+Status restoreFields(detail::ObjectState& object, const detail::Codecs::value_type& descriptor, const Payload& bytes) {
+    const auto& codec = descriptor.second;
+    if (!codec.fromDocument || !codec.toDocument || !codec.create) return fail("Missing script component codec");
+    auto saved = [&]() -> Result<ScriptedFields> {
+        if constexpr (std::same_as<Payload, Value>) return fromValue<ScriptedFields>(bytes);
+        else {
+            auto document = decodeDocument(bytes, "cbor");
+            if (!document) return std::unexpected(std::move(document).error());
+            return fromValue<ScriptedFields>(*document);
+        }
+    }();
+    if (!saved) return std::unexpected(std::move(saved).error());
+    detail::Data::Storage initial(codec.create(), codec.destroy);
+    if (!initial) return fail("Cannot allocate component defaults");
+    Value defaults;
+    if (auto status = codec.toDocument(initial.get(), defaults); !status) return status;
+    auto* fields = defaults.getIf<Json::Object>();
+    if (!fields) return fail("Expected component fields");
+    for (auto& [key, value] : *fields)
+        if (auto node = saved->fields.extract(key)) value = std::move(node.mapped());
+    auto decoded = codec.fromDocument(defaults);
+    if (!decoded || !*decoded) return fail("Invalid fields for " + descriptor.first);
+    auto inserted = object.insertData(descriptor, detail::Data::Storage(*decoded, codec.destroy));
+    if (!inserted) return std::unexpected(std::move(inserted).error());
+    auto& data = *object.lowerBound(descriptor.first);
+    data.awake = saved->awake;
+    data.active = saved->active;
+    data.started = saved->started;
+    if (!saved->fields.empty()) {
+        data.extensions = std::make_unique<detail::Data::Extensions>();
+        data.extensions->fields = std::move(saved->fields);
+    }
+    return {};
+}
+#endif
+
+template<class Payload> Result<ObjectRecord<Payload>> capture(const detail::ObjectState& object) {
+    ObjectRecord<Payload> record{object.id, object.name, object.transform, object.active, {}, {}};
+    record.components.reserve(object.components.size());
+    for (const auto& data : object.components) {
+        const auto& [kind, codec] = *data.descriptor;
+        auto& component = record.components.emplace_back(kind, Payload{});
+#if ALPHA_DOCUMENT_FORMATS
+        if (data.script()) {
+            if (auto status = captureFields(data, component.data); !status)
+                return std::unexpected(std::move(status).error());
+            continue;
+        }
+        if constexpr (std::same_as<Payload, Value>) {
+            if (!codec.toDocument) return fail("Missing document codec for " + kind);
+            auto status = codec.toDocument(data.value.get(), component.data);
+            if (!status) return std::unexpected(std::move(status).error());
+        } else
+#endif
+        {
+            auto bytes = codec.encode(data.value.get());
+            if (!bytes) return std::unexpected(std::move(bytes).error());
+            component.data = std::move(*bytes);
+        }
+    }
+
+    record.behaviours.reserve(object.behaviours.size());
+    for (const auto& b : object.behaviours) {
+        auto& script = record.behaviours.emplace_back(b->handle, b->type, b->argument, b->enabled, std::nullopt);
+        const auto* instance = b->instance.get();
+        if (!instance) return fail("Cannot save unloaded behaviour " + b->type);
+        if (instance->awake && instance->api->save) {
+            auto& state = script.state.emplace();
+            state.active = instance->active;
+#if ALPHA_DOCUMENT_FORMATS
+            if constexpr (std::same_as<Payload, Value>) {
+                auto bytes = instance->snapshot(true);
+                if (!bytes) return std::unexpected(std::move(bytes).error());
+                auto document = decodeDocument(*bytes, "json");
+                if (!document) return std::unexpected(std::move(document).error());
+                state.data = std::move(*document);
+            } else
+#endif
+            {
+                auto bytes = instance->snapshot();
+                if (!bytes) return std::unexpected(std::move(bytes).error());
+                state.data = std::move(*bytes);
+            }
+        }
+    }
+    return record;
+}
+
+template<class Payload> Status validate(detail::World& world, const Scene<Payload>& scene) {
+    if (!scene.nextId || scene.nextId == std::numeric_limits<std::uint64_t>::max())
+        return fail("Invalid next object ID");
+    std::unordered_set<std::uint64_t> ids;
+    auto checkId = [&](std::uint64_t id) -> Status {
+        if (!id || id >= scene.nextId || !ids.insert(id).second)
+            return fail("Invalid or duplicate object ID or behaviour handle");
+        return {};
+    };
+    for (const auto& object : scene.objects) {
+        if (auto status = checkId(object.id); !status) return status;
+        for (const auto& component : object.components) {
+            if (auto status = world.resolveComponent(component.kind); !status) return status;
+        }
+        for (const auto& script : object.behaviours) {
+            if (auto status = checkId(script.handle); !status) return status;
+            const auto* api = world.modules.findBehaviour(script.kind);
+            if (!api) return fail("Missing behaviour " + script.kind);
+            if (script.state && !api->load)
+                return fail("Behaviour no longer supports saved state: " + script.kind);
+            if (script.argument.find('\0') != std::string::npos)
+                return fail("Invalid behaviour argument");
+        }
+    }
+    return {};
+}
+
+template<class Payload> Status restoreData(const detail::World& world, detail::ObjectState& object, const ObjectRecord<Payload>& record) {
+    object.active = record.active;
+    object.transform = record.transform;
+    object.components.reserve(record.components.size());
+    for (const auto& [kind, bytes] : record.components) {
+        auto found = world.codecs.find(kind);
+        if (found == world.codecs.end()) return fail("Unknown component " + kind);
+        const auto& codec = found->second;
+        detail::Data::Storage data(nullptr, codec.destroy);
+#if ALPHA_DOCUMENT_FORMATS
+        if (codec.native && codec.native->script) {
+            if (auto status = restoreFields(object, *found, bytes); !status) return status;
+            continue;
+        }
+        if constexpr (std::same_as<Payload, Value>) {
+            if (!codec.fromDocument) return fail("Missing document codec for " + kind);
+            auto decoded = codec.fromDocument(bytes);
+            if (!decoded) return std::unexpected(std::move(decoded).error());
+            data.reset(*decoded);
+        } else
+#endif
+        {
+            auto decoded = codec.decode(bytes);
+            if (!decoded) return std::unexpected(std::move(decoded).error());
+            data.reset(*decoded);
+        }
+        if (!data)
+            return fail("Invalid component data for " + kind + " on " + object.name);
+        auto inserted = object.insertData(*found, std::move(data));
+        if (!inserted) return std::unexpected(std::move(inserted).error());
+    }
+    return {};
+}
+
+template<class Payload> Status restoreScripts(detail::ObjectState& object, const ObjectRecord<Payload>& record) {
+    auto& world = object.world;
+    object.behaviours.reserve(record.behaviours.size());
+    for (const auto& script : record.behaviours) {
+        auto b = std::make_unique<detail::Attachment>();
+        b->handle = script.handle;
+        b->type = script.kind;
+        b->argument = script.argument;
+        b->enabled = script.enabled;
+        b->restoringState = script.state.has_value();
+        const auto& api = *world.modules.findBehaviour(script.kind);
+        auto instance = detail::Instance::make(api, world.host, b->argument);
+        if (!instance) return std::unexpected(std::move(instance).error());
+        b->instance = std::move(*instance);
+        object.behaviours.push_back(std::move(b));
+        ++object.compositionRevision;
+    }
+    auto view = object.view();
+    for (std::size_t i = 0; i < record.behaviours.size(); ++i) {
+        const auto& script = record.behaviours[i];
+        const auto& b = object.behaviours[i];
+        if (script.state) {
+#if ALPHA_DOCUMENT_FORMATS
+            if constexpr (std::same_as<Payload, Value>) {
+                auto bytes = encodeDocument(script.state->data, "json");
+                if (!bytes) return std::unexpected(std::move(bytes).error());
+                if (auto status = b->instance->restore(view, *bytes, true); !status) return status;
+            } else
+#endif
+            {
+                if (auto status = b->instance->restore(view, script.state->data); !status) return status;
+            }
+        }
+    }
+    return {};
+}
+
+#if ALPHA_DOCUMENT_FORMATS
+struct SceneDocument {
+    std::string schema;
+    bool hasProgress;
+    Scene<Value> scene;
+};
+#endif
+
+}
+
+Status detail::World::resolveComponent(std::string_view type) {
+    if (codecs.contains(type)) return {};
+    const ComponentFactory* match = nullptr;
+    for (auto* entry = gameComponents; entry; entry = entry->next) {
+        if (!entry->type || type != entry->type) continue;
+        if (match && *match->make().identity != *entry->make().identity)
+            return fail("Conflicting component type: " + std::string(type));
+        match = entry;
+    }
+    if (!match) return fail("Unknown component: " + std::string(type));
+    auto added = registerCodec(match->make());
+    if (!added) return std::unexpected(std::move(added).error());
+    return {};
+}
+
+Result<std::string> detail::Instance::snapshot(bool document) const {
+    std::string bytes;
+    const auto save = document ? api->saveDocument : api->save;
+    if (!save || !save(state, append, &bytes))
+        return fail(std::string("Cannot save behaviour ") + api->type);
+    return bytes;
+}
+
+Status detail::Instance::restore(Object& object, std::string_view bytes, bool document) {
+    const auto load = document ? api->loadDocument : api->load;
+    if (!load || !load(state, &object, bytes.data(), bytes.size()))
+        return fail(std::string("Cannot restore behaviour ") + api->type + " on " + object.name);
+    return {};
+}
+
+Result<std::string> detail::SceneArchive::snapshot(std::string_view format, std::string progress,
+                                                   const Json::Value* document) const {
+    if (auto status = world_->requireOwner(); !status)
+        return std::unexpected(std::move(status).error());
+    auto collect = [&]<class Payload>(Payload extra) -> Result<Scene<Payload>> {
+        Scene<Payload> scene{world_->scene.nextId, std::move(extra), {}};
+        scene.objects.resize(world_->scene.objects.size());
+        auto status = world_->scene.parallelObjects(world_->jobs, world_->modules, [&](std::size_t i) -> Status {
+            auto record = capture<Payload>(*world_->scene.objects[i]->state_);
+            if (!record) return std::unexpected(std::move(record).error());
+            scene.objects[i] = std::move(*record);
+            return {};
+        }, 16);
+        if (!status) return std::unexpected(std::move(status).error());
+        return scene;
+    };
+    if (format.empty() || format == "asav") {
+        auto scene = collect(std::move(progress));
+        if (!scene) return std::unexpected(std::move(scene).error());
+        return serialize(*scene);
+    }
+#if ALPHA_DOCUMENT_FORMATS
+    auto scene = collect(document ? *document : Value{});
+    if (!scene) return std::unexpected(std::move(scene).error());
+    SceneDocument file{Scene<Value>::type, document != nullptr, std::move(*scene)};
+    return serialize(file, format);
+#else
+    (void)document;
+    return fail("Document formats unavailable in this build");
+#endif
+}
+
+Status detail::SceneArchive::restore(std::string_view bytes, std::string_view format, const ProgressReader& progress) {
+    if (auto status = world_->requireOwner(); !status) return status;
+    auto apply = [&]<class Payload>(Scene<Payload>& scene, bool hasProgress) -> Status {
+        if (auto status = validate(*world_, scene); !status) return status;
+        if (bool(progress) != hasProgress)
+            return fail("Use the same game-wide progress type when saving and loading");
+        if (progress) {
+            Status status;
+            if constexpr (std::is_same_v<Payload, std::string>) status = progress(scene.progress, nullptr);
+            else status = progress({}, &scene.progress);
+            if (!status) return status;
+        }
+
+        std::vector<std::unique_ptr<GameObject>> pending(scene.objects.size());
+        auto restored = world_->jobs.parallelFor(pending.size(), [&](std::size_t i) {
+            auto& record = scene.objects[i];
+            pending[i].reset(new GameObject(*world_, record.id, std::move(record.name),
+                                            i % world_->host.objectGroupCount));
+            pending[i]->state_->staging = true;
+            return restoreData(*world_, *pending[i]->state_, record);
+        }, 16);
+        if (!restored) return restored;
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            if (auto status = restoreScripts(*pending[i]->state_, scene.objects[i]); !status) return status;
+        }
+
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            pending[i]->state_->staging = false;
+            const auto& attached = pending[i]->state_->behaviours;
+            for (std::size_t j = 0; j < attached.size(); ++j) {
+                if (const auto& state = scene.objects[i].behaviours[j].state) {
+                    attached[j]->restoringState = false;
+                    auto& instance = *attached[j]->instance;
+                    instance.awake = instance.started = true;
+                    instance.active = state->active;
+                }
+            }
+        }
+        world_->scene.restore(pending, scene.nextId);
+        ++world_->host.sceneRevision;
+        return {};
+    };
+    if (format.empty() || format == "asav") {
+        auto scene = deserialize<Scene<std::string>>(bytes);
+        if (!scene) return std::unexpected(std::move(scene).error());
+        return apply(*scene, !scene->progress.empty());
+    }
+#if ALPHA_DOCUMENT_FORMATS
+    auto file = deserialize<SceneDocument>(bytes, format);
+    if (!file) return std::unexpected(std::move(file).error());
+    if (file->schema != Scene<Value>::type) return fail("Unsupported scene schema");
+    return apply(file->scene, file->hasProgress);
+#else
+    return fail("Document formats unavailable in this build");
+#endif
+}
+
+Result<std::string> detail::SceneArchive::serializeGame(std::string_view format) const {
+    return snapshot(format, {}, nullptr);
+}
+
+Status detail::SceneArchive::deserializeGame(std::string_view bytes, std::string_view format) {
+    return restore(bytes, format, {});
+}
+
+Status detail::SceneArchive::writeSlot(const std::filesystem::path& path, std::string_view bytes, bool document) {
+    return document ? writeDocumentFile(path, bytes) : writeSaveFile(path, bytes);
+}
+
+Status detail::SceneArchive::saveGame(const std::filesystem::path& path) const {
+    auto format = detail::slotFormat(path);
+    if (!format) return std::unexpected(std::move(format).error());
+    auto bytes = serializeGame(*format);
+    if (!bytes) return std::unexpected(std::move(bytes).error());
+    return writeSlot(path, *bytes, !format->empty());
+}
+
+std::future<Status> detail::SceneArchive::saveGameAsync(std::filesystem::path path) {
+    auto format = detail::slotFormat(path);
+    if (!format) return failedSave(std::move(format).error());
+    return queueSave(std::move(path), serializeGame(*format), !format->empty());
+}
+
+std::future<Status> detail::SceneArchive::failedSave(std::string message) {
+    std::promise<Status> result;
+    result.set_value(fail(std::move(message)));
+    return result.get_future();
+}
+
+std::future<Status> detail::SceneArchive::queueSave(std::filesystem::path path, Result<std::string> bytes, bool document) {
+    if (!bytes) return failedSave(std::move(bytes).error());
+    return world_->jobs.submit([path = std::move(path), bytes = std::move(*bytes), document] {
+        return writeSlot(path, bytes, document);
+    });
+}
+
+Status detail::SceneArchive::loadSlot(const std::filesystem::path& path, const ProgressReader& progress) {
+    if (auto status = world_->requireOwner(); !status) return status;
+    auto format = detail::slotFormat(path);
+    if (!format) return std::unexpected(std::move(format).error());
+    auto bytes = format->empty() ? readSaveFile(path) : readDocumentFile(path);
+    if (!bytes) return std::unexpected(std::move(bytes).error());
+    return restore(*bytes, *format, progress);
+}
+
+Status detail::SceneArchive::loadGame(const std::filesystem::path& path) {
+    return loadSlot(path, {});
+}
+
+}

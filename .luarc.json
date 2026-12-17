@@ -1,0 +1,6 @@
+{
+    "runtime.version": "LuaJIT",
+    "workspace.library": ["./build/lua"],
+    "workspace.useGitIgnore": false,
+    "workspace.ignoreDir": ["build/*", "!build/lua", "external", ".cache"]
+}

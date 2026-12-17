@@ -1,0 +1,17 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "@GAME_NAME@ (Debug)",
+            "type": "cppdbg",
+            "request": "launch",
+            "preLaunchTask": "Build Debug",
+            "program": "${workspaceFolder}/build/bin/@GAME_NAME@",
+            "windows": {
+                "program": "${workspaceFolder}/build/bin/@GAME_NAME@.exe"
+            },
+            "cwd": "${workspaceFolder}/build/bin",
+            "MIMode": "gdb"
+        }
+    ]
+}

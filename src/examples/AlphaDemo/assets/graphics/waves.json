@@ -1,0 +1,29 @@
+{
+    "background": [0.008, 0.055, 0.18, 1],
+    "passes": [
+        {
+            "name": "ocean", "type": "scene", "space": "world", "target": "scene"
+        },
+        {
+            "name": "split", "type": "compute", "input": "scene", "targets": ["colors", "highlights"],
+            "shader": "shaders/split.compute.slang", "params": [0.77, 0.97, 0, 0],
+            "fallback": ["shaders/copy.slang", "shaders/bright.slang"]
+        },
+        {
+            "name": "blurX", "input": "highlights", "target": "horizontal", "scale": 0.5,
+            "shader": "shaders/blur.slang", "params": [2, 0, 0, 0]
+        },
+        {
+            "name": "blurY", "input": "horizontal", "target": "blurred", "scale": 0.5,
+            "shader": "shaders/blur.slang", "params": [0, 2, 0, 0]
+        },
+        {
+            "name": "bloom", "inputs": { "albedo": "colors", "glow": "blurred" }, "target": "lit",
+            "shader": "shaders/composite.slang", "params": [0.34, 0, 0, 0]
+        },
+        {
+            "name": "fxaa", "input": "lit", "target": "screen",
+            "shader": "shaders/fxaa.slang", "params": [0.125, 0.03125, 8, 1]
+        }
+    ]
+}

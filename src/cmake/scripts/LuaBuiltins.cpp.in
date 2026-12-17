@@ -1,0 +1,53 @@
+#include <Alpha/Engine/Module.hpp>
+#include <Alpha/Engine/Material.hpp>
+#include <Alpha/Engine/detail/LuaFields.hpp>
+#include <array>
+#include <string>
+
+namespace Alpha::Engine::detail {
+namespace {
+template<class T> consteval void describe(std::string& out) {
+#if ALPHA_HAS_STATIC_REFLECTION
+    out += assetMembers<T, true>().hints;
+#else
+    out += "AlphaAPI1:asset\t";
+    out += T::assetType;
+    lua::assetFields<T>([&]<auto, class V, bool sequence>(const char* name) {
+        out += "\nfield\t";
+        out += name;
+        out += '\t';
+        if constexpr (std::same_as<V, bool>) out += "boolean";
+        else if constexpr (std::is_integral_v<V> || std::is_enum_v<V>) out += "integer";
+        else if constexpr (std::is_floating_point_v<V>) out += "number";
+        else out += "string";
+        if constexpr (sequence) out += "[]";
+    });
+#endif
+    out += '\0';
+}
+
+consteval std::string records() {
+    std::string record = "AlphaAPI1:transform\tTransform";
+    for (auto axis : lua::axes) {
+        record += "\naxis\t";
+        record += axis.name;
+    }
+    for (std::size_t i = 0; i < lua::vectors.size(); ++i) {
+        record += "\nvector\t";
+        record += lua::vectors[i].name;
+        record += '\t';
+        record += lua::setterNames[i].data();
+    }
+    record += '\0';
+@ALPHA_BUILTIN_ASSETS@
+    return record;
+}
+}
+
+extern const auto luaBuiltins = [] consteval {
+    std::array<char, records().size()> result{};
+    auto record = records();
+    std::copy(record.begin(), record.end(), result.begin());
+    return result;
+}();
+}

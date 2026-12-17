@@ -1,0 +1,4 @@
+{
+    "shader": "shaders/gem",
+    "blend": "opaque"
+}

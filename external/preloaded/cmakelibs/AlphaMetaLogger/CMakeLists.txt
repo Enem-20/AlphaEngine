@@ -1,0 +1,7 @@
+set(log "${ALPHA_LOGGER_SOURCE_DIR}/internal")
+set(headers "${CMAKE_CURRENT_BINARY_DIR}/include")
+configure_file("${log}/Chronicler.hpp" "${headers}/Alpha/MetaLogger/Chronicler.hpp" COPYONLY)
+add_library(AlphaMetaLogger STATIC "${log}/Chronicler.cpp")
+target_compile_features(AlphaMetaLogger PUBLIC cxx_std_23)
+target_include_directories(AlphaMetaLogger PUBLIC "$<BUILD_INTERFACE:${headers}>")
+set_target_properties(AlphaMetaLogger PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)

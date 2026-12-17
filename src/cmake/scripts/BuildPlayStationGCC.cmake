@@ -1,0 +1,118 @@
+cmake_minimum_required(VERSION 3.30)
+if(NOT CMAKE_HOST_LINUX)
+    message(FATAL_ERROR "BuildPlayStationGCC requires a Linux host. Otherwise set ALPHA_PS1_GXX to a prebuilt cross compiler.")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../PlayStationSDK.cmake")
+set(target mipsel-none-elf)
+set(version 16.1.0)
+set(root "${CMAKE_SOURCE_DIR}/build/tools/ps1/gcc16")
+set(prefix "${root}/install")
+set(compiler "${prefix}/bin/${target}-g++")
+set(stdlib "${root}/stdlib")
+set(stdlib_revision "")
+foreach(script BuildPlayStationStdlib.cmake PlayStationMeta.cmake PlayStationContainers.cmake
+               PlayStationText.cmake PlayStationFormat.py PlayStationErrors.py PlayStationPath.py
+               PlayStationFilesystem.hpp.in PlayStationStreams.hpp.in)
+    file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/${script}" recipe)
+    string(APPEND stdlib_revision ":${recipe}")
+endforeach()
+set(have_gcc OFF)
+file(MAKE_DIRECTORY "${root}")
+file(LOCK "${root}/compiler.lock" GUARD PROCESS TIMEOUT 3600)
+if(EXISTS "${compiler}")
+    execute_process(COMMAND "${compiler}" -dumpfullversion OUTPUT_VARIABLE installed
+        OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result)
+    if(result EQUAL 0 AND installed VERSION_EQUAL version)
+        message(STATUS "GCC ${installed} available at ${compiler}")
+        set(have_gcc ON)
+        if(EXISTS "${stdlib}/ready-${version}" AND EXISTS "${stdlib}/lib/libstdc++.a"
+           AND EXISTS "${stdlib}/lib/libsupc++.a" AND EXISTS "${stdlib}/include/c++/${version}/expected"
+           AND EXISTS "${stdlib}/include/c++/${version}/meta"
+           AND EXISTS "${stdlib}/include/c++/${version}/map"
+           AND EXISTS "${stdlib}/include/c++/${version}/chrono"
+           AND EXISTS "${stdlib}/include/c++/${version}/format"
+           AND EXISTS "${stdlib}/include/c++/${version}/filesystem"
+           AND EXISTS "${stdlib}/include/c++/${version}/fstream")
+            file(READ "${stdlib}/ready-${version}" installed_revision)
+            if(installed_revision STREQUAL stdlib_revision)
+                return()
+            endif()
+        endif()
+    endif()
+endif()
+
+find_program(make_tool NAMES gmake make REQUIRED)
+if(NOT DEFINED ALPHA_PS1_GCC_JOBS)
+    cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES)
+    cmake_host_system_information(RESULT memory QUERY AVAILABLE_PHYSICAL_MEMORY)
+    math(EXPR jobs "${memory} / 1024")
+    if(jobs LESS 1)
+        set(jobs 1)
+    elseif(jobs GREATER 12)
+        set(jobs 12)
+    endif()
+    if(cores GREATER 0 AND jobs GREATER cores)
+        set(jobs "${cores}")
+    endif()
+    set(ALPHA_PS1_GCC_JOBS "${jobs}")
+elseif(NOT ALPHA_PS1_GCC_JOBS MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "ALPHA_PS1_GCC_JOBS must be a positive integer")
+endif()
+
+foreach(tool as ld)
+    if(NOT EXISTS "${ps1_root}/bin/${target}-${tool}")
+        message(FATAL_ERROR "Missing ${target}-${tool} under ${ps1_root}/bin")
+    endif()
+endforeach()
+set(archive "${root}/gcc-${version}.tar.xz")
+set(digest b3454958891ab47e1e5b6cb9396c0ad3b04f32fe2a7bf1153a143f21013fdb6b295ca94c98964698a688e4c1d7555ffd8ffbc20187507cce6b1c32cbcc09897a)
+if(EXISTS "${archive}")
+    file(SHA512 "${archive}" cached)
+endif()
+if(NOT cached STREQUAL digest)
+    file(DOWNLOAD "https://gcc.gnu.org/pub/gcc/releases/gcc-${version}/gcc-${version}.tar.xz"
+        "${archive}.part" EXPECTED_HASH "SHA512=${digest}" TLS_VERIFY ON INACTIVITY_TIMEOUT 90 SHOW_PROGRESS)
+    file(RENAME "${archive}.part" "${archive}")
+endif()
+message(STATUS "Extracting GCC ${version}")
+file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${root}")
+set(work "${root}/obj")
+file(MAKE_DIRECTORY "${work}")
+set(ENV{PATH} "${ps1_root}/bin:$ENV{PATH}")
+set(ENV{CFLAGS} "-O0 -g0 -pipe")
+set(ENV{CXXFLAGS} "-O0 -g0 -pipe")
+find_program(lld ld.lld)
+if(lld)
+    set(ENV{LDFLAGS} "-fuse-ld=lld")
+endif()
+
+function(gcc_step step)
+    set(log "${root}/${step}.log")
+    message(STATUS "GCC ${version} ${step}, log at ${log}")
+    execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${work}" OUTPUT_FILE "${log}" ERROR_FILE "${log}"
+        RESULT_VARIABLE code)
+    if(NOT code EQUAL 0)
+        file(SIZE "${log}" length)
+        if(length GREATER 3500)
+            math(EXPR offset "${length} - 3500")
+        else()
+            set(offset 0)
+        endif()
+        file(READ "${log}" tail OFFSET ${offset})
+        message(FATAL_ERROR "GCC ${step} failed (${code}), see ${log}\n${tail}")
+    endif()
+endfunction()
+
+if(NOT have_gcc)
+    gcc_step(configure "../gcc-${version}/configure"
+        "--target=${target}" "--prefix=${prefix}" --enable-languages=c,c++ --without-headers
+        --disable-bootstrap --disable-multilib --disable-werror --disable-nls --disable-libssp
+        --disable-libgomp --disable-libatomic --disable-libquadmath --disable-libsanitizer --disable-libitm
+        --disable-libvtv --disable-libstdcxx --disable-libcc1 --disable-analyzer --disable-lto
+        --disable-fixincludes --disable-plugin --without-isl --enable-checking=release
+        "--with-build-time-tools=${ps1_root}/${target}/bin" --with-gnu-as --with-gnu-ld)
+    gcc_step(build "${make_tool}" "-j${ALPHA_PS1_GCC_JOBS}" all-gcc)
+    gcc_step(install "${make_tool}" "-j${ALPHA_PS1_GCC_JOBS}" install-gcc)
+    execute_process(COMMAND "${compiler}" --version COMMAND_ERROR_IS_FATAL ANY)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/BuildPlayStationStdlib.cmake")

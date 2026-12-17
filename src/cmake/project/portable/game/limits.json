@@ -1,0 +1,12 @@
+{
+    "objects": 128,
+    "widgets": 32,
+    "vertices": 256,
+    "triangles": 256,
+    "drawCommands": 256,
+    "luaBytes": 65536,
+    "resources": 32,
+    "resourceBytes": 16384,
+    "desktop": { "dynamic": true },
+    "ps1": { "dynamic": false, "luaInstances": 1 }
+}

@@ -1,0 +1,22 @@
+uniform vec3 colorGain;
+uniform float strength;
+uniform vec2 drift;
+uniform int layer;
+uniform bool shine;
+uniform vec4 maskColor;
+uniform vec4 ambient;
+uniform vec4 highlight;
+uniform sampler2D foam;
+uniform sampler2D mapA;
+uniform sampler2D mapB;
+uniform sampler2D mapC;
+uniform sampler2D mapD;
+
+vec4 shade(vec2 uv, vec4 tint) {
+    vec4 pattern = texture2D(foam, uv + drift * float(layer));
+    vec4 maps = texture2D(mapA, uv) + texture2D(mapB, uv) + texture2D(mapC, uv) + texture2D(mapD, uv);
+    float lighting = clamp(alphaNormal.z + 0.1 * alphaPosition.x, 0.0, 1.0);
+    vec4 color = mix(ambient, highlight, lighting) * (maps * 0.25 + pattern) * 0.5;
+    if (shine) color.rgb += colorGain * strength;
+    return texture2D(albedo, uv) * tint * maskColor * color;
+}

@@ -1,0 +1,10 @@
+{
+    "ps1": {
+        "objects": 8,
+        "componentBytes": 4096,
+        "vertices": 961,
+        "triangles": 1800,
+        "drawCommands": 1800,
+        "resourceBytes": 4096
+    }
+}

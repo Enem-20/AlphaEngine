@@ -1,0 +1,98 @@
+#pragma once
+
+#include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/Material.hpp>
+#include <Alpha/Engine/UI.hpp>
+
+namespace Alpha::Engine::@entry_namespace@ {
+
+@declarations@
+inline constexpr bool canWatchModules = @can_watch@;
+inline constexpr bool hasLua = $<TARGET_EXISTS:Alpha::Lua>;
+inline constexpr bool hasRenderer = $<TARGET_EXISTS:Alpha::Renderer>;
+inline constexpr bool hasUI = $<TARGET_EXISTS:Alpha::UI>;
+
+#if ALPHA_HAS_STATIC_REFLECTION && defined(ALPHA_NATIVE_METADATA)
+[[gnu::used]] inline constexpr auto materialMetadata =
+    detail::metadata::recordType<Material, true>("Material");
+#endif
+
+[[nodiscard]] inline Result<Config> configuration(const char* executable, std::filesystem::path path = {}) {
+    Config config;
+    if (path.empty()) {
+        auto bin = detail::executableDirectory(executable);
+        if (!bin) return std::unexpected(std::move(bin).error());
+#if ALPHA_DOCUMENT_FORMATS
+        config.settingsFile = *bin / "settings.json";
+#else
+        config.settingsFile = *bin / "settings.asav";
+#endif
+        std::error_code error;
+        if (!std::filesystem::exists(config.settingsFile, error)) {
+            if (error) return fail("Cannot check game settings: " + error.message());
+            return config;
+        }
+    } else {
+        std::error_code error;
+        config.settingsFile = std::filesystem::absolute(path, error);
+        if (error) return fail("Cannot resolve game settings: " + error.message());
+    }
+    auto data = loadSettings(config.settingsFile);
+    if (!data) return fail("Cannot read game settings: " + data.error());
+    if (auto status = config.applySettings(*data); !status) return std::unexpected(std::move(status).error());
+    return config;
+}
+
+[[nodiscard]] inline Result<@entry_type@> create(const char* executable, Config config) {
+    auto bin = detail::executableDirectory(executable);
+    if (!bin) return std::unexpected(std::move(bin).error());
+    config.assetRoot = *bin / config.assetRoot;
+    if (!hasRenderer) config.headless = true;
+
+    auto runtime = @entry_type@::create(std::move(config));
+    if (!runtime) return runtime;
+    auto&& loader = @module_service@;
+#if @dynamic@
+    const auto modules = *bin / "modules";
+    constexpr const char* libraries[]{
+#else
+    struct Builtin { ModuleEntry entry; ModuleApiEntry api; };
+    constexpr Builtin libraries[]{
+#endif
+@libraries@    };
+#if @dynamic@
+    for (const auto* library : libraries) {
+        if (auto status = loader.loadModule(modules / library); !status)
+            return std::unexpected(std::move(status).error());
+    }
+#else
+    for (const auto& library : libraries) {
+        if (auto status = loader.loadBuiltin(library.entry, library.api); !status)
+            return std::unexpected(std::move(status).error());
+    }
+#endif
+#if @watch@
+    if (auto status = loader.watchDirectory(modules); !status)
+        return std::unexpected(std::move(status).error());
+#endif
+    constexpr auto hints = "@lua_module_hints@";
+    if constexpr (*hints) {
+        if (auto status = loader.enableLuaHints(*bin / hints); !status)
+            return std::unexpected(std::move(status).error());
+    }
+    return runtime;
+}
+
+[[nodiscard]] inline Result<@entry_type@> create(const char* executable) {
+    auto config = configuration(executable);
+    if (!config) return std::unexpected(std::move(config).error());
+    return create(executable, std::move(*config));
+}
+
+template<class T> requires std::same_as<T, GameSettings>
+[[nodiscard]] inline Result<@entry_type@> create(const char* executable, const T& settings, Config config = {}) {
+    if (auto status = config.applySettings(settings); !status) return std::unexpected(std::move(status).error());
+    return create(executable, std::move(config));
+}
+
+}

@@ -1,0 +1,5 @@
+uniform float brightness;
+
+vec4 shade(vec2 uv, vec4 tint) {
+    return texture2D(albedo, uv) * tint * vec4(vec3(brightness), 1.0);
+}

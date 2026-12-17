@@ -1,0 +1,38 @@
+{
+    "type": "Column",
+    "anchor": "left",
+    "x": 40,
+    "width": 322,
+    "padding": 26,
+    "gap": 12,
+    "background": "#081928F1",
+    "referenceWidth": 1280,
+    "referenceHeight": 720,
+    "children": [
+        {
+            "type": "Text", "text": "ПАЛИТРА ОКЕАНА",
+            "fontSize": 14, "color": "#64DFCB", "align": "left"
+        },
+        {
+            "type": "Text", "text": "{title}",
+            "fontSize": 38, "align": "left"
+        },
+        {
+            "type": "Button", "text": "Сменить цвет", "onClick": "nextColor",
+            "normal": "#107576", "highlight": "#0C9895", "active": "#055359"
+        },
+        {
+            "type": "Text", "text": "Высота волн    {height:percent}",
+            "fontSize": 17, "color": "#C9DCE9", "align": "left"
+        },
+        { "type": "Slider", "id": "height", "value": "{height}" },
+        {
+            "type": "Button", "text": "{pauseTitle}", "onClick": "togglePause",
+            "normal": "#213B50", "highlight": "#345B79", "active": "#102535"
+        },
+        {
+            "type": "Text", "text": "Tab   Выбор      Enter   Применить",
+            "fontSize": 14, "color": "#A4BDCF"
+        }
+    ]
+}

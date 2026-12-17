@@ -1,0 +1,90 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AlphaEngine settings",
+    "type": "object",
+    "properties": {
+        "hotReload": {
+            "type": "object",
+            "description": "Правила автоматического обновления в пределах возможностей сборки. Все поля необязательны.",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Общий переключатель для модулей, ресурсов и настроек. После отключения примените изменения вручную или перезапустите игру."
+                },
+                "modules": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Автоматически заменять динамические модули. Явная загрузка через loadModule остаётся доступна."
+                },
+                "resources": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Обновлять ресурсы при изменении файлов. Явное обновление через invalidateResource остаётся доступно."
+                },
+                "settings": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Следить за файлом настроек. Если отключено, примените следующую правку через reloadSettings или перезапуск игры."
+                },
+                "groups": {
+                    "type": "object",
+                    "description": "Правила для группы систем и их ресурсов. Более точные правила имеют приоритет.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "graphics": { "type": "boolean", "description": "Рендерер, текстуры, модели и материалы." },
+                        "scripts": { "type": "boolean", "description": "AlphaLua и GameScripts." },
+                        "ui": { "type": "boolean", "description": "AlphaUI, разметка и шрифты." },
+                        "audio": { "type": "boolean", "description": "AlphaAudio и звуковые файлы." },
+                        "other": { "type": "boolean", "description": "AlphaResources, пользовательские модули и остальные ресурсы." }
+                    }
+                },
+                "systems": {
+                    "type": "object",
+                    "description": "Ключом служит имя системы из дескриптора модуля. Допускаются свои системы. Правило важнее группы.",
+                    "properties": {
+                        "AlphaRenderer": { "type": "boolean", "description": "Рендерер, графические профили и шейдеры." },
+                        "AlphaTexture": { "type": "boolean", "description": "Загрузчик текстур и текстуры." },
+                        "AlphaMaterial": { "type": "boolean", "description": "Загрузчик материалов, материалы и каталог." },
+                        "AlphaModel": { "type": "boolean", "description": "Загрузчик моделей и модели." },
+                        "AlphaLua": { "type": "boolean", "description": "Модуль LuaJIT и сценарии Lua." },
+                        "GameScripts": { "type": "boolean", "description": "Модуль игровых сценариев C++." },
+                        "AlphaUI": { "type": "boolean", "description": "Игровой интерфейс, разметка и шрифты." },
+                        "AlphaAudio": { "type": "boolean", "description": "Аудиомодуль и звуковые файлы." },
+                        "AlphaResources": { "type": "boolean", "description": "Менеджер ресурсов и файлы без отдельного обработчика." }
+                    },
+                    "patternProperties": {
+                        "^(?!\\.{1,2}$| +$)[^/\\\\:*?\\x00-\\x1f\\x7f]+$": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                },
+                "assets": {
+                    "type": "object",
+                    "description": "Правила по типу ресурса важнее правил системы и группы. Они не меняют порядок обновления DLL.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "lua": { "type": "boolean", "description": "Сценарии .lua." },
+                        "shaders": { "type": "boolean", "description": "Файлы .ashader, .slang, .slangh и .shade." },
+                        "graphics": { "type": "boolean", "description": "Профили graphics.json, graphics.cbor и документы в graphics/." },
+                        "textures": { "type": "boolean", "description": "Изображения PNG, JPEG и BMP за исключением атласов шрифтов." },
+                        "materials": { "type": "boolean", "description": "Файлы .mat и .materials." },
+                        "models": { "type": "boolean", "description": "Модели .obj и .fbx." },
+                        "ui": { "type": "boolean", "description": "Документы JSON и CBOR в ui/." },
+                        "fonts": { "type": "boolean", "description": "Файлы .fnt, ui/FiraSans.png и PNG-атласы в fonts/ и ui/fonts/." },
+                        "audio": { "type": "boolean", "description": "Файлы .wav." },
+                        "other": { "type": "boolean", "description": "Прочие ресурсы." }
+                    }
+                },
+                "files": {
+                    "type": "object",
+                    "description": "Точный путь относительно assets с учётом регистра, например ui/menu.json. Используйте / между папками. Правило важнее типа ресурса, системы и группы.",
+                    "patternProperties": {
+                        "^(?!.*(?:^|/)(?:\\.{1,2}| *)(?:/|$))[^\\\\:*?\\x00-\\x1f\\x7f]+$": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }
+    }
+}

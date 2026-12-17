@@ -1,0 +1,133 @@
+#pragma once
+
+#include <Alpha/Engine/detail/RuntimeServices.hpp>
+
+namespace Alpha::Engine {
+
+namespace UI { class Page; }
+
+namespace api {
+
+template<class Services>
+class Runtime final {
+    friend class UI::Page;
+    using Name = detail::RuntimeName;
+    using Path = detail::RuntimePath;
+    using Id = typename Services::ObjectId;
+    using Configuration = typename Services::Configuration;
+    using SettingsData = typename Services::SettingsData;
+
+    Services services_;
+    explicit Runtime(Services&& services) noexcept : services_(static_cast<Services&&>(services)) {}
+
+public:
+    Runtime(Runtime&&) noexcept = default;
+    ~Runtime() = default;
+    Runtime(const Runtime&) = delete;
+    Runtime& operator=(const Runtime&) = delete;
+
+    [[nodiscard]] static Result<Runtime> create(Configuration config = {}) {
+        return create(static_cast<Configuration&&>(config), nullptr);
+    }
+    [[nodiscard]] static Result<Runtime> create(Configuration config, const char* executable) {
+        auto services = Services::create(static_cast<Configuration&&>(config), executable);
+        if (!services) return fail(services.error());
+        return Runtime(static_cast<Services&&>(*services));
+    }
+
+    auto& jobs() noexcept { return services_.device().jobs(); }
+    [[nodiscard]] Shared shared() const noexcept { return services_.device().shared(); }
+    [[nodiscard]] auto windows() const noexcept { return services_.device().windows(); }
+    [[nodiscard]] Settings settings() const noexcept { return services_.device().settings(); }
+    [[nodiscard]] auto currentSettings() const { return services_.device().currentSettings(); }
+    [[nodiscard]] Status applySettings(SettingsData settings) {
+        return services_.device().applySettings(static_cast<SettingsData&&>(settings));
+    }
+    [[nodiscard]] Status saveSettings() const { return services_.device().saveSettings(); }
+    [[nodiscard]] Status reloadSettings() { return services_.device().reloadSettings(); }
+
+    [[nodiscard]] auto resources() const { return services_.resources(); }
+    [[nodiscard]] auto loadResource(Name path) { return resources().loadResource(static_cast<Name&&>(path)); }
+    [[nodiscard]] Status invalidateResource(const Name& path) { return resources().invalidateResource(path); }
+
+    [[nodiscard]] auto createObject(Name name) { return services_.scene().createObject(static_cast<Name&&>(name)); }
+    auto* findObject(Id id) noexcept { return services_.scene().findObject(id); }
+    [[nodiscard]] Status destroyObject(Id id) { return services_.scene().destroyObject(id); }
+
+    template<class... T> [[nodiscard]] Status registerComponents() {
+        return services_.scene().template registerComponents<T...>();
+    }
+    template<class... T, class F> void each(F&& visit) {
+        services_.scene().template each<T...>(static_cast<F&&>(visit));
+    }
+
+    [[nodiscard]] auto serializeGame(detail::SharedKey format = {}) const {
+        return services_.archive().serializeGame(format);
+    }
+    [[nodiscard]] Status deserializeGame(detail::SharedKey bytes, detail::SharedKey format = {}) {
+        return services_.archive().deserializeGame(bytes, format);
+    }
+    [[nodiscard]] Status saveGame(const Path& path) const { return services_.archive().saveGame(path); }
+    [[nodiscard]] auto saveGameAsync(Path path) {
+        return services_.archive().saveGameAsync(static_cast<Path&&>(path));
+    }
+    [[nodiscard]] Status loadGame(const Path& path) { return services_.archive().loadGame(path); }
+
+    template<class T> [[nodiscard]] Status saveGame(const Path& path, const T& progress) const {
+        return services_.archive().saveGame(path, progress);
+    }
+    template<class T> [[nodiscard]] auto saveGameAsync(Path path, const T& progress) {
+        return services_.archive().saveGameAsync(static_cast<Path&&>(path), progress);
+    }
+    template<class T> [[nodiscard]] Status loadGame(const Path& path, T& progress) {
+        return services_.archive().loadGame(path, progress);
+    }
+
+    [[nodiscard]] Status loadModule(const Path& path) { return services_.device().modules().loadModule(path); }
+    [[nodiscard]] Status loadBuiltin(ModuleEntry entry, ModuleApiEntry api = nullptr) {
+        return services_.device().modules().loadBuiltin(entry, api);
+    }
+    [[nodiscard]] Result<bool> hasModule(detail::SharedKey name) const {
+        return services_.device().modules().hasModule(name);
+    }
+    [[nodiscard]] Status unloadModule(detail::SharedKey name) {
+        return services_.device().modules().unloadModule(name);
+    }
+    [[nodiscard]] Status enableLuaHints(const Path& path) {
+        return services_.device().modules().enableLuaHints(path);
+    }
+    [[nodiscard]] Status watchDirectory(const Path& path) {
+        return services_.device().modules().watchDirectory(path);
+    }
+    [[nodiscard]] Status watchModules() { return services_.device().watchModules(); }
+
+    [[nodiscard]] auto capabilities() const { return services_.device().capabilities(); }
+    [[nodiscard]] Result<GraphicsInfo> graphicsInfo() const { return services_.device().graphicsInfo(); }
+    [[nodiscard]] auto input(unsigned port = 0) const { return services_.device().input(port); }
+    auto& audio() noexcept { return services_.device().audio(); }
+    auto& ui() noexcept { return services_.presentation().ui(); }
+    auto& draw() noexcept { return services_.presentation().frame; }
+    auto& overlay() noexcept { return services_.presentation().overlay(); }
+    auto& meshes() noexcept { return services_.presentation().meshes(); }
+    template<class T> [[nodiscard]] Result<const T*> useAtlas(const char* path) {
+        return services_.presentation().template useAtlas<T>(path, resources());
+    }
+
+    [[nodiscard]] Status tick(float deltaSeconds) { return services_.tick(deltaSeconds); }
+    [[nodiscard]] Status tick(float deltaSeconds, const RenderFrame& frame) {
+        return services_.tick(deltaSeconds, frame);
+    }
+    template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate) {
+        return services_.tick(dt, simulate, static_cast<F&&>(afterUpdate));
+    }
+    [[nodiscard]] Status tick(float dt, bool simulate) { return tick(dt, simulate, [] {}); }
+    bool shouldQuit() const noexcept { return services_.shouldQuit(); }
+    void requestQuit() noexcept { services_.device().requestQuit(); }
+    [[nodiscard]] Status shutdown() { return services_.shutdown(); }
+};
+
+}
+
+using Runtime = api::Runtime<detail::RuntimeServices>;
+
+}

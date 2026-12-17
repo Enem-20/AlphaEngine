@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.30)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    project(AlphaDemo LANGUAGES CXX)
+    find_package(AlphaEngine CONFIG REQUIRED)
+endif()
+
+alpha_add_game(AlphaDemo CUSTOM_ENTRY)
+option(ALPHA_DEMO_CPP_MOVE "Use C++ for the center animation even when Lua is enabled" OFF)
+if(ALPHA_DEMO_CPP_MOVE)
+    target_compile_definitions(AlphaDemo PRIVATE ALPHA_DEMO_CPP_MOVE=1)
+endif()

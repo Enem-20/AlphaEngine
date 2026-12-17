@@ -1,0 +1,5 @@
+{
+    "texture": "materials/crystal.png",
+    "shader": "shaders/shimmer",
+    "components": ["Glow", "Shimmer"]
+}

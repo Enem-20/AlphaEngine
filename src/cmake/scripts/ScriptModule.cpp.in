@@ -1,0 +1,25 @@
+#include <Alpha/Engine/detail/ScriptDiscovery.hpp>
+
+namespace Alpha::Engine::detail::scripts {
+@declarations@
+static Exports descriptors() {
+    Exports entries;
+    entries.behaviours.reserve(@file_count@);
+    entries.nativeScripts.reserve(@file_count@);
+@registrations@    return entries;
+}
+}
+
+ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
+    static const auto entries = Alpha::Engine::detail::scripts::descriptors();
+    static const auto bindings = entries.bindings();
+    static const Alpha::Engine::Module module{
+        .name = "@module_name@", .behaviours = entries.behaviours.data(),
+        .behaviourCount = entries.behaviours.size(),
+        .bindings = bindings.typeCount || bindings.functionCount || bindings.constantCount ? &bindings : nullptr,
+        .nativeScripts = entries.nativeScripts.empty() ? nullptr : entries.nativeScripts.data(),
+        .settings = entries.settings.empty() ? nullptr : entries.settings.data(),
+        .settingsCount = entries.settings.size()
+    };
+    return &module;
+}

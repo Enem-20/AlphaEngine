@@ -1,0 +1,5 @@
+{
+  "pixels": ["abba", "baab"],
+  "palette": {"a": "#ffaa88", "b": null},
+  "tint": "#ff8000"
+}

@@ -1,0 +1,14 @@
+{
+    "texture": "materials/ship.amaterial",
+    "r": 0.5,
+    "g": 0.25,
+    "offsetU": 0.5,
+    "scaleU": 0.5,
+    "blend": "additive",
+    "filter": "nearest",
+    "shader": "shaders/spark",
+    "components": ["Spark", "Light"],
+    "parameters": {"speed": 2.5, "active": true, "pivot": [1, 2]},
+    "state": {"depth": "lessEqual"},
+    "variants": [{"shader": "shaders/simple", "requires": ["opengl"]}]
+}

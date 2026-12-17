@@ -1,0 +1,14 @@
+uniform vec3 colorGain;
+uniform float strength;
+uniform vec2 drift;
+uniform int layer;
+uniform bool shine;
+uniform vec4 maskColor;
+uniform sampler2D foam;
+
+vec4 shade(vec2 uv, vec4 tint) {
+    vec4 surface = tint * texture2D(albedo, uv);
+    vec4 pattern = texture2D(foam, uv + drift * float(layer));
+    if (shine) surface.rgb += colorGain * strength;
+    return surface * maskColor * pattern;
+}

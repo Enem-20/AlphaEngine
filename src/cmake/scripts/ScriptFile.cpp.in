@@ -1,0 +1,33 @@
+#include "@source@"
+#if @scene_script@
+#include <Alpha/Engine/detail/SceneColumns.hpp>
+#include <Alpha/Engine/detail/SceneScriptDiscovery.hpp>
+#else
+#include <Alpha/Engine/detail/ScriptDiscovery.hpp>
+#endif
+
+namespace Alpha::Engine::detail::scripts {
+
+#if @scene_script@
+[[maybe_unused]] static const bool file_@id@ = [] {
+    [[maybe_unused]] auto& entries = SceneScriptCatalog::head;
+#else
+void file_@id@([[maybe_unused]] Exports& out) {
+    [[maybe_unused]] auto& entries = out.behaviours;
+#endif
+#if ALPHA_HAS_STATIC_REFLECTION
+#line 1 "@source@"
+    static constexpr auto symbols = discover(__FILE__, @module_api@);
+#line 22 "@id@.cpp"
+    template for (constexpr auto symbol : symbols) @publish@;
+#else
+#include "@id@.inc"
+#endif
+#if @scene_script@
+    return true;
+}();
+#else
+}
+#endif
+
+}

@@ -1,0 +1,13 @@
+{
+    "cmake.useCMakePresets": "always",
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+    "json.schemas": [
+        { "fileMatch": ["/settings.json"], "url": "./.vscode/alpha-settings.schema.json" },
+        { "fileMatch": ["/assets/ui/*.json"], "url": "./.vscode/alpha-ui.schema.json" }
+    ],
+    "slang.additionalSearchPaths": [
+        "${workspaceFolder}/external/preloaded/implibs/AlphaEngine/lib/cmake/AlphaEngine/scripts",
+        "${workspaceFolder}/assets/shaders/modules"
+    ]
+}

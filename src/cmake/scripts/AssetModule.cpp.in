@@ -1,0 +1,14 @@
+#include <Alpha/Engine/Module.hpp>
+#include "@source@"
+
+ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
+    static constexpr auto formats = assets.formats;
+    static constexpr auto api = [] {
+        auto module = assets.options;
+        module.name = "@module_name@";
+        module.loaders = formats.data();
+        module.loaderCount = formats.size();
+        return module;
+    }();
+    return &api;
+}

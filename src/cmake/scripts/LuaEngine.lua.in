@@ -1,0 +1,142 @@
+---@meta
+
+---@class Alpha.Self
+---@field id integer GameObject ID.
+---@field name string GameObject name.
+---@field state table<string|number, any> Saved per behaviour. Use booleans, finite numbers, strings and plain tables.
+self = {}
+
+@ALPHA_TRANSFORM@
+
+---@alias Alpha.Transform.Key "Transform"
+@ALPHA_COMPONENT_NAMES@
+---@alias Alpha.ComponentName string|Alpha.Transform.Key@ALPHA_COMPONENT_KEYS@
+
+@ALPHA_COMPONENT_OVERLOADS@
+---@overload fun(self: Alpha.Self, name: Alpha.Transform.Key): Alpha.Transform
+---@overload fun(name: Alpha.Transform.Key): Alpha.Transform
+---@overload fun(name: Alpha.ComponentName): any
+---@param name Alpha.ComponentName
+---@return any component A live reference, or nil if unavailable.
+function self:getComponent(name) end
+
+@ALPHA_COMPONENT_OVERLOADS@
+---@param name Alpha.ComponentName
+---@return any component
+---@return string? error
+function self:addComponent(name) end
+
+---@param name Alpha.ComponentName
+---@return boolean? success
+---@return string? error
+function self:removeComponent(name) end
+
+---@param name Alpha.ComponentName
+---@return boolean
+function self:hasComponent(name) end
+
+---@class Alpha.ScriptContext
+ctx = {}
+
+---@return Alpha.Resources
+function ctx.resources() end
+
+@ALPHA_CONTEXT_OVERLOADS@
+---@overload fun(name: Alpha.Transform.Key): Alpha.Transform
+---@overload fun(name: Alpha.ComponentName): any
+---@param name Alpha.ComponentName
+---@return any component A live reference, or nil if unavailable.
+function ctx.getComponent(name) end
+
+---@class Alpha.Resource
+---@field type string Registered asset type.
+---@field path string Path relative to the asset root.
+---@field version integer Version of the current decoded snapshot.
+---@field error? string Last failed watch update. Cleared on success.
+local Resource = {}
+
+---@alias Alpha.Asset Alpha.Texture|Alpha.AudioClip|Alpha.Model|Alpha.MaterialAsset@ALPHA_ASSET_TYPES@|Alpha.Resource
+
+---@return Alpha.Asset? snapshot
+---@return string? reason
+function Resource:reload() end
+
+---@class Alpha.MaterialAsset : Alpha.Resource
+---@field type 'Material'
+---@field blend 'alpha'|'opaque'|'additive'|'premultiplied'|'multiply'|'screen'
+---@field filter 'nearest'|'linear'
+local MaterialAsset = {}
+
+---@class Alpha.Texture : Alpha.Resource
+---@field type 'Texture'
+local Texture = {}
+
+---@param x integer
+---@param y integer
+---@return integer r
+---@return integer g
+---@return integer b
+---@return integer a
+function Texture:pixel(x, y) end
+
+---@class Alpha.AudioClip : Alpha.Resource
+---@field type 'AudioClip'
+---@field frames integer
+local AudioClip = {}
+
+---@param frame integer From 1 to frames.
+---@param channel integer From 1 to channels.
+---@return number sample Normalized to the range [-1, 1].
+function AudioClip:sample(frame, channel) end
+
+---@class Alpha.Model : Alpha.Resource
+---@field type 'Model'
+---@field vertexCount integer
+---@field indexCount integer
+local Model = {}
+
+---@param i integer From 1 to indexCount.
+---@return integer vertexIndex One-based index for vertex().
+function Model:index(i) end
+
+---@param i integer From 1 to vertexCount.
+---@return number x
+---@return number y
+---@return number z
+---@return number nx
+---@return number ny
+---@return number nz
+---@return number u
+---@return number v
+function Model:vertex(i) end
+
+---@class Alpha.Resources
+Resources = {}
+
+---@param path string Path relative to the asset root.
+---@return Alpha.Asset? snapshot
+---@return string? reason
+function Resources.load(path) end
+
+---@param path string Path relative to the asset root.
+---@return Alpha.Asset? watch
+---@return string? reason Initial load error.
+function Resources.watch(path) end
+
+---@type nil|fun()
+Awake = nil
+
+---@type nil|fun()
+OnEnable = nil
+
+---@type nil|fun()
+Start = nil
+
+---@type nil|fun(dt: number)
+Update = nil
+
+---@type nil|fun()
+OnDisable = nil
+
+---@type nil|fun()
+OnDestroy = nil

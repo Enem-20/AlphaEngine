@@ -1,0 +1,8 @@
+{
+    "recommendations": [
+        "ms-vscode.cmake-tools",
+        "ms-vscode.cpptools",
+        "sumneko.lua",
+        "shader-slang.slang-language-extension"
+    ]
+}

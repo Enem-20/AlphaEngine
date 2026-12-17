@@ -1,0 +1,109 @@
+#pragma once
+
+#include <filesystem>
+#include <string>
+
+namespace std {
+
+using streamoff = long long;
+using streampos = streamoff;
+using streamsize = ptrdiff_t;
+
+class ios_base {
+public:
+    using openmode = unsigned;
+    using iostate = unsigned;
+    static constexpr openmode in = 1, binary = 2, ate = 4, out = 8, app = 16, trunc = 32, noreplace = 64;
+    static constexpr iostate goodbit = 0, badbit = 1, eofbit = 2, failbit = 4;
+    enum seekdir { beg, cur, end };
+};
+
+class ios : public ios_base {
+    iostate _M_state{};
+public:
+    using char_type = char;
+    using traits_type = char_traits<char>;
+    using int_type = traits_type::int_type;
+    using off_type = streamoff;
+    using pos_type = streampos;
+
+    bool good() const noexcept { return _M_state == goodbit; }
+    bool eof() const noexcept { return _M_state & eofbit; }
+    bool bad() const noexcept { return _M_state & badbit; }
+    bool fail() const noexcept { return _M_state & (failbit | badbit); }
+    explicit operator bool() const noexcept { return !fail(); }
+    bool operator!() const noexcept { return fail(); }
+    iostate rdstate() const noexcept { return _M_state; }
+    void clear(iostate state = goodbit) noexcept { _M_state = state; }
+    void setstate(iostate state) noexcept { _M_state |= state; }
+};
+
+class __file_stream : public ios {
+    struct _File;
+    _File* _M_file{};
+    streamsize _M_count{};
+    void _M_open(const char*, openmode);
+    void _M_card(const char*, openmode);
+    bool _M_ready(openmode = in);
+    void _M_seek(off_type, seekdir, openmode);
+    void _M_commit();
+    void _M_cancel();
+    int_type _M_next();
+    void _M_back();
+    __file_stream& _M_line(char*, streamsize, char, bool);
+    friend __file_stream& getline(__file_stream&, string&, char);
+public:
+    __file_stream() = default;
+    __file_stream(const __file_stream&) = delete;
+    __file_stream& operator=(const __file_stream&) = delete;
+    __file_stream(__file_stream&& other) noexcept { swap(other); }
+    __file_stream& operator=(__file_stream&& other) noexcept;
+    ~__file_stream();
+    void swap(__file_stream&) noexcept;
+    bool is_open() const noexcept { return _M_file != nullptr; }
+    void open(const char*, openmode mode = in);
+    void open(const string&, openmode mode = in);
+    void open(const filesystem::path& name, openmode mode = in) { open(name.native(), mode); }
+    void close();
+    pos_type tellp();
+    __file_stream& seekp(pos_type pos) { return seekp(pos, beg); }
+    __file_stream& seekp(off_type, seekdir);
+    __file_stream& write(const char*, streamsize);
+    __file_stream& put(char c) { return write(&c, 1); }
+    __file_stream& flush();
+    streamsize gcount() const noexcept { return _M_count; }
+    pos_type tellg();
+    __file_stream& seekg(pos_type pos) { return seekg(pos, beg); }
+    __file_stream& seekg(off_type, seekdir);
+    __file_stream& read(char*, streamsize);
+    int_type peek();
+    int_type get();
+    __file_stream& get(char&);
+    __file_stream& get(char* dst, streamsize count, char delim = '\n') { return _M_line(dst, count, delim, false); }
+    __file_stream& getline(char* dst, streamsize count, char delim = '\n') { return _M_line(dst, count, delim, true); }
+};
+
+template<ios::openmode _Mode>
+class __basic_file_stream : public __file_stream {
+    static constexpr openmode _Default = _Mode ? _Mode : in | out;
+    static constexpr openmode _S_mode(openmode mode) {
+        if (_Mode == in && (mode & (out | app | trunc))) return 0;
+        return mode | _Mode;
+    }
+public:
+    __basic_file_stream() = default;
+    explicit __basic_file_stream(const char* name, openmode mode = _Default) { open(name, mode); }
+    explicit __basic_file_stream(const string& name, openmode mode = _Default) { open(name, mode); }
+    explicit __basic_file_stream(const filesystem::path& name, openmode mode = _Default) { open(name, mode); }
+    void open(const char* name, openmode mode = _Default) { __file_stream::open(name, _S_mode(mode)); }
+    void open(const string& name, openmode mode = _Default) { __file_stream::open(name, _S_mode(mode)); }
+    void open(const filesystem::path& name, openmode mode = _Default) { open(name.native(), mode); }
+    friend void swap(__basic_file_stream& a, __basic_file_stream& b) noexcept { a.swap(b); }
+};
+
+using ifstream = __basic_file_stream<ios::in>;
+using ofstream = __basic_file_stream<ios::out>;
+using fstream = __basic_file_stream<0>;
+__file_stream& getline(__file_stream&, string&, char delim = '\n');
+
+}

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.30)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    project(AlphaPS1 LANGUAGES CXX)
+    find_package(AlphaEngine CONFIG REQUIRED)
+endif()
+alpha_add_game(AlphaPS1)

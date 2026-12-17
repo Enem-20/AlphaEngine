@@ -1,0 +1,15 @@
+#pragma once
+
+#include_next <string>
+#include <charconv>
+
+namespace std {
+
+template<class T> requires is_integral_v<T>
+inline string to_string(T number) {
+    char text[3 * sizeof(T) + 2];
+    const auto result = to_chars(text, text + sizeof(text), +number);
+    return string(text, result.ptr);
+}
+
+}

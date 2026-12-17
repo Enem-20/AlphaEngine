@@ -1,0 +1,16 @@
+#include <Alpha/Engine/detail/ScriptDiscovery.hpp>
+
+namespace Alpha::Engine::detail::scripts {
+@declarations@
+static Exports moduleExports() {
+    Exports entries;
+@registrations@    return entries;
+}
+}
+
+@entry@ {
+    static const auto entries = Alpha::Engine::detail::scripts::moduleExports();
+    static const Alpha::Engine::NativeApi api{entries.bindings(), @hints@,
+        entries.settings.data(), entries.settings.size()};
+    return &api;
+}

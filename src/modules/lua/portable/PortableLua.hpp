@@ -1,0 +1,58 @@
+#pragma once
+
+#include <Alpha/Contracts/Result.hpp>
+#include <Alpha/Contracts/Transform.hpp>
+#include <Alpha/Contracts/Event.hpp>
+#include <cstddef>
+
+struct lua_State;
+
+namespace Alpha::Engine {
+
+template<bool Reading> class FixedArchive;
+struct Material;
+
+class PortableLua {
+    struct Block;
+    Block* first_{};
+    lua_State* vm_{};
+    unsigned used_{};
+    bool awake_{}, enabled_{}, started_{};
+    char error_[160]{};
+
+    static void* allocate(void*, void*, std::size_t, std::size_t);
+    static int prepare(lua_State*);
+    [[nodiscard]] Status event(Event, float dt = 0);
+    [[nodiscard]] Status failure();
+    [[nodiscard]] Status readTable(FixedArchive<true>&, bool complete);
+    [[nodiscard]] Status writeTable(FixedArchive<false>&);
+    void release();
+
+public:
+    struct Bindings {
+        void* object;
+        bool (*field)(void*, const char*, const char*, double&, bool, bool*);
+        unsigned id;
+        bool (*text)(void*, const char*, const char*, const char*&, std::size_t&, bool){};
+        Material* (*material)(void*){};
+    };
+    PortableLua() = default;
+    PortableLua(const PortableLua&) = delete;
+    PortableLua& operator=(const PortableLua&) = delete;
+    ~PortableLua();
+
+    [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                              const Bindings* deferred = nullptr);
+    [[nodiscard]] Status setEnabled(bool enabled);
+    [[nodiscard]] Status update(float dt);
+    [[nodiscard]] Result<unsigned> saveState(void* bytes, unsigned capacity);
+    [[nodiscard]] Status loadState(const void* bytes, unsigned size);
+    [[nodiscard]] Status write(FixedArchive<false>&);
+    [[nodiscard]] Status read(FixedArchive<true>&);
+    [[nodiscard]] static Status verify(FixedArchive<true>&);
+    [[nodiscard]] Status close();
+    [[nodiscard]] bool active() const noexcept { return vm_ != nullptr; }
+    [[nodiscard]] unsigned used() const noexcept { return used_; }
+};
+
+}

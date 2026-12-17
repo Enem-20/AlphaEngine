@@ -1,0 +1,56 @@
+#pragma once
+
+#include <Alpha/Contracts/Graphics.hpp>
+#include <Alpha/Contracts/Result.hpp>
+#include <vulkan/vulkan_core.h>
+#include <cstdint>
+#include <vector>
+
+namespace Alpha::Engine::Render {
+
+class VulkanDevice final {
+public:
+    VulkanDevice() = default;
+    ~VulkanDevice();
+    VulkanDevice(const VulkanDevice&) = delete;
+    VulkanDevice& operator=(const VulkanDevice&) = delete;
+    Status init(VkInstance instance, VkSurfaceKHR surface, const GraphicsOptions& options);
+
+    VkPhysicalDevice physical{};
+    VkDevice device{};
+    VkQueue queue{};
+    VkQueue presentQueue{};
+    std::uint32_t family{}, presentFamily{};
+    bool compute{}, geometry{}, tessellation{}, wireframe{};
+    PFN_vkWaitSemaphoresKHR waitSemaphores{};
+    PFN_vkQueueSubmit2KHR submit2{};
+};
+
+class Presentation final {
+public:
+    Presentation(const VulkanDevice& gpu, VkSurfaceKHR surface) : gpu_(gpu), surface_(surface) {}
+    ~Presentation();
+    Presentation(const Presentation&) = delete;
+    Presentation& operator=(const Presentation&) = delete;
+    Status checkSupport() const;
+    Result<PresentMode> choosePresentMode(PresentMode requested) const;
+
+    Result<bool> resize(VkExtent2D desired, PresentMode mode);
+
+    VkExtent2D extent{};
+    VkFormat format{};
+    VkSwapchainKHR swapchain{};
+    PresentMode activeMode = PresentMode::Fifo;
+    bool canReadback{};
+    std::vector<VkImage> images;
+    std::vector<VkImageView> views;
+    std::vector<VkSemaphore> finished;
+
+private:
+    const VulkanDevice& gpu_;
+    VkSurfaceKHR surface_{};
+    Result<bool> createSwapchain(VkExtent2D desired, PresentMode mode);
+    void releaseSwapchain() noexcept;
+};
+
+}

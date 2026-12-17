@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.30)
+project(@GAME_NAME@ LANGUAGES CXX)
+
+set(preloaded "${CMAKE_CURRENT_SOURCE_DIR}/external/preloaded")
+set(AlphaEngine_DIR "${preloaded}/implibs/AlphaEngine/lib/cmake/AlphaEngine")
+set(ALPHA_SHADER_TOOLS_DIR "${preloaded}/shader-tools")
+find_package(AlphaEngine CONFIG REQUIRED NO_DEFAULT_PATH)
+
+alpha_add_game(${PROJECT_NAME} CUSTOM_ENTRY MAIN src/main.cpp SCRIPTS src/scripts/cpp LUA src/scripts/lua)

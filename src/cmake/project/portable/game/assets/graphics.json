@@ -1,0 +1,13 @@
+{
+    "passes": [
+        { "space": "screen", "layer": "frame" }
+    ],
+    "effects": [
+        {
+            "name": "fxaa",
+            "shader": "shaders/fxaa.slang",
+            "params": [0.125, 0.03125, 8, 1],
+            "optional": true
+        }
+    ]
+}

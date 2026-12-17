@@ -1,0 +1,117 @@
+#pragma once
+
+#include <Alpha/Contracts/Rectangle.hpp>
+#include <Alpha/Contracts/ComponentView.hpp>
+#include <Alpha/Contracts/Transform.hpp>
+#if !ALPHA_PS1
+#include <tuple>
+#endif
+
+namespace Alpha::Engine {
+struct Sprite {
+    static constexpr auto type = "Alpha.Sprite.v1";
+    unsigned char u{}, v{};
+    unsigned short w{}, h{};
+    unsigned char scale = 1;
+    unsigned tint = 0xffffff;
+};
+
+constexpr std::uint16_t pixel(unsigned rgb) {
+    return 0x8000 | ((rgb >> 19) & 31) | ((rgb >> 6) & 0x3e0) | ((rgb << 7) & 0x7c00);
+}
+
+struct TexturePage {
+    const std::uint16_t* pixels{};
+    unsigned width{}, height{}, revision{};
+    const std::uint8_t* rgba{};
+    static constexpr std::uint16_t pack(const std::uint8_t* p) noexcept {
+        return p[3] < 128 ? 0 : pixel((unsigned(p[0]) << 16) | (unsigned(p[1]) << 8) | p[2]);
+    }
+    static constexpr void expand(std::uint16_t p, std::uint8_t* out) noexcept {
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto five = (p >> (5 * i)) & 31u;
+            out[i] = static_cast<std::uint8_t>((five << 3) | (five >> 2));
+        }
+        out[3] = p ? 255 : 0;
+    }
+    constexpr bool valid() const {
+        if (bool(pixels) == bool(rgba)) return false;
+        return width && height && width <= 256 && height <= 256 && revision;
+    }
+};
+
+namespace detail {
+constexpr unsigned modulate(unsigned color, unsigned tint) noexcept {
+    if (tint == 0xffffff) return color;
+    if (color == 0xffffff) return tint;
+    auto channel = [&](unsigned shift) {
+        const unsigned product = ((color >> shift) & 255) * ((tint >> shift) & 255) + 127;
+        return ((product + 1 + (product >> 8)) >> 8) << shift;
+    };
+    return channel(16) | channel(8) | channel(0);
+}
+}
+
+struct DrawSurface {
+    unsigned short page{};
+#if ALPHA_PS1
+    unsigned char blend{};
+#else
+    const Material* material{};
+    ComponentReader components{};
+#endif
+};
+
+struct DrawCommand {
+    struct Point { short x{}, y{}; };
+    struct TriangleUV {
+        struct Texel { unsigned char u, v; };
+        Texel corners[3]{};
+        bool mapped{};
+    };
+    Point points[4]{};
+    unsigned color{};
+    unsigned char u{}, v{};
+    unsigned short w{}, h{};
+    DrawSurface surface{};
+    TriangleUV mapping{};
+    bool textured() const noexcept { return w != 0; }
+};
+
+#if !ALPHA_PS1
+struct MeshRenderer;
+struct Camera3D;
+struct Drawable;
+struct GraphicsProfile;
+struct RenderLayer;
+struct VertexAttributes;
+
+struct RenderObject {
+    std::uint64_t id;
+    const Transform* transform;
+    ComponentReader components;
+    std::tuple<const Rectangle*, const MeshRenderer*, const Camera3D*, const Drawable*,
+               const GraphicsProfile*, const RenderLayer*, const Material*, const VertexAttributes*> inputs;
+
+    template<class T> const T* get() const noexcept { return std::get<const T*>(inputs); }
+};
+#endif
+
+struct RenderFrame {
+    TexturePage atlas;
+    const DrawCommand* commands;
+    unsigned count;
+    std::uint32_t window{};
+    const TexturePage* pages{};
+    unsigned pageCount{};
+#if !ALPHA_PS1
+    const RenderObject* objects{};
+    unsigned objectCount{};
+#endif
+    const TexturePage* texture(unsigned index) const noexcept {
+        if (!index) return &atlas;
+        return pages && index <= pageCount ? &pages[index - 1] : nullptr;
+    }
+};
+
+}

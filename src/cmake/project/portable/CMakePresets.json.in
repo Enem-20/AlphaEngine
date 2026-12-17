@@ -1,0 +1,58 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 30, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "installDir": "${sourceDir}/build/dist/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+                "CMAKE_CXX_SCAN_FOR_MODULES": false,
+                "AlphaEngine_DIR": "${sourceDir}/external/preloaded/implibs/AlphaEngine/${presetName}/lib/cmake/AlphaEngine"
+            }
+        },
+        {
+            "name": "desktop",
+            "displayName": "PC — Vulkan and OpenGL",
+            "inherits": "base",
+            "cacheVariables": {
+                "ALPHA_SHADER_TOOLS_DIR": "${sourceDir}/external/preloaded/shader-tools"
+            }
+        },
+        {
+            "name": "ps1",
+            "displayName": "PlayStation 1",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_PROJECT_INCLUDE_BEFORE": "${sourceDir}/external/preloaded/implibs/AlphaEngine/ps1/lib/cmake/AlphaEngine/PlayStation.cmake",
+                "ALPHA_BUILD_PS1_GCC": true,
+                "BUILD_TESTING": true
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "desktop", "configurePreset": "desktop", "jobs": 5 },
+        { "name": "ps1", "configurePreset": "ps1", "jobs": 5 }
+    ],
+    "testPresets": [
+        { "name": "ps1", "configurePreset": "ps1", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
+    ],
+    "workflowPresets": [
+        {
+            "name": "desktop",
+            "steps": [{ "type": "configure", "name": "desktop" }, { "type": "build", "name": "desktop" }]
+        },
+        {
+            "name": "ps1",
+            "steps": [
+                { "type": "configure", "name": "ps1" },
+                { "type": "build", "name": "ps1" },
+                { "type": "test", "name": "ps1" }
+            ]
+        }
+    ]
+}

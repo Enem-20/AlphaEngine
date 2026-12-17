@@ -1,0 +1,15 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "@GAME_NAME@ (Desktop)",
+            "type": "cppdbg",
+            "request": "launch",
+            "preLaunchTask": "Build Desktop",
+            "program": "${workspaceFolder}/build/desktop/bin/@GAME_NAME@",
+            "windows": { "program": "${workspaceFolder}/build/desktop/bin/@GAME_NAME@.exe" },
+            "cwd": "${workspaceFolder}/build/desktop/bin",
+            "MIMode": "gdb"
+        }
+    ]
+}

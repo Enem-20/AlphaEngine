@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.lua text eol=lf
+*.dll binary
+*.dll.a binary
+*.png binary

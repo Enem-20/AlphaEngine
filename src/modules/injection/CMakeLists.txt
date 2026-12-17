@@ -1,0 +1,7 @@
+alpha_library(AlphaResolver Resolver LINKED DependencyResolver.cpp DependencyJson.cpp)
+alpha_system_headers(AlphaResolver DependencyResolver.hpp DependencyJson.hpp)
+target_compile_features(AlphaResolver PUBLIC cxx_std_26)
+if(ALPHA_FLAG_REFLECTION)
+    target_compile_options(AlphaResolver PUBLIC -freflection)
+endif()
+target_link_libraries(AlphaResolver PUBLIC Alpha::Json)

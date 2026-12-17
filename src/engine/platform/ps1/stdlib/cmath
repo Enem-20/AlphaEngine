@@ -1,0 +1,66 @@
+#pragma once
+
+#include <type_traits>
+#include <limits>
+
+namespace std {
+
+template<class T> requires is_arithmetic_v<T>
+constexpr bool isfinite(T x) noexcept {
+    if constexpr (is_integral_v<T>) return true;
+    else return __builtin_isfinite(x);
+}
+template<class T> requires is_arithmetic_v<T>
+constexpr bool isnan(T x) noexcept { return x != x; }
+template<class T> requires is_arithmetic_v<T>
+constexpr bool isinf(T x) noexcept { return !isfinite(x) && !isnan(x); }
+template<class T> requires is_arithmetic_v<T>
+constexpr bool signbit(T x) noexcept {
+    if constexpr (is_integral_v<T>) return x < 0;
+    else return __builtin_signbit(x);
+}
+
+template<class T> requires is_arithmetic_v<T>
+constexpr T abs(T x) noexcept {
+    if constexpr (is_floating_point_v<T>) return signbit(x) ? -x : x;
+    else return x < 0 ? -x : x;
+}
+
+double sin(double) noexcept;
+double cos(double) noexcept;
+double sqrt(double) noexcept;
+double floor(double) noexcept;
+double fmod(double, double) noexcept;
+
+inline float sin(float x) noexcept { return static_cast<float>(sin(double(x))); }
+inline float cos(float x) noexcept { return static_cast<float>(cos(double(x))); }
+inline float sqrt(float x) noexcept { return static_cast<float>(sqrt(double(x))); }
+inline float floor(float x) noexcept { return static_cast<float>(floor(double(x))); }
+inline float fmod(float x, float y) noexcept { return static_cast<float>(fmod(double(x), double(y))); }
+
+template<class T> requires is_integral_v<T>
+inline double sin(T x) noexcept { return sin(double(x)); }
+template<class T> requires is_integral_v<T>
+inline double cos(T x) noexcept { return cos(double(x)); }
+template<class T> requires is_integral_v<T>
+inline double sqrt(T x) noexcept { return sqrt(double(x)); }
+template<class T> requires is_integral_v<T>
+inline double floor(T x) noexcept { return double(x); }
+
+template<class T, class U> requires (is_arithmetic_v<T> && is_arithmetic_v<U>)
+inline double fmod(T x, U y) noexcept { return fmod(double(x), double(y)); }
+
+template<class T> requires is_arithmetic_v<T>
+inline auto ceil(T x) noexcept { return -floor(-static_cast<conditional_t<is_integral_v<T>, double, T>>(x)); }
+
+template<class T> requires is_arithmetic_v<T>
+inline long lround(T x) noexcept {
+    const double value = static_cast<double>(x);
+    constexpr long min = numeric_limits<long>::min(), max = numeric_limits<long>::max();
+    if (!(value > min - 0.5 && value < max + 0.5)) return min;
+    const long whole = static_cast<long>(value);
+    const auto fraction = value - whole;
+    return whole + (fraction >= 0.5) - (fraction <= -0.5);
+}
+
+}

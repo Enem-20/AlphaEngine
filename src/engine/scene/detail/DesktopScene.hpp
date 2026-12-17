@@ -1,0 +1,36 @@
+#pragma once
+
+#include <Alpha/Engine/GameObject.hpp>
+
+namespace Alpha::Engine::detail {
+
+class ALPHA_API DesktopScene final {
+    World* world_;
+    [[nodiscard]] Status registerCodec(ComponentCodec);
+    void eachObject(void* context, void (*visit)(void*, GameObject&));
+public:
+    explicit DesktopScene(World& world) noexcept : world_(&world) {}
+    [[nodiscard]] Result<GameObject*> createObject(std::string name);
+    GameObject* findObject(std::uint64_t id) const noexcept;
+    [[nodiscard]] Status destroyObject(std::uint64_t id);
+
+    template<class... T> [[nodiscard]] Status registerComponents() {
+        Status result;
+        auto add = [&](ComponentCodec codec) {
+            if (result) result = registerCodec(codec);
+        };
+        (add(componentCodec<T>()), ...);
+        return result;
+    }
+
+    template<class... T, class F> void each(F&& visit) {
+        auto match = [&](T*... components) {
+            if ((components && ...)) visit(*components...);
+        };
+        eachObject(&match, [](void* context, [[maybe_unused]] GameObject& object) {
+            (*static_cast<decltype(match)*>(context))(object.getComponent<T>()...);
+        });
+    }
+};
+
+}

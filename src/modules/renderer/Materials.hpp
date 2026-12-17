@@ -1,0 +1,69 @@
+#pragma once
+
+#include "RenderTypes.hpp"
+#include <Alpha/Engine/Drawable.hpp>
+#include <map>
+#include <string>
+#include <tuple>
+
+namespace Alpha::Engine::Render {
+
+struct MaterialServices {
+    ResourceAccess resources;
+    JobService jobs;
+    std::span<const OverlayQuad> overlay;
+
+    MaterialServices(const Host& host) noexcept : resources(host), jobs(host.jobs),
+        overlay(host.overlay ? host.overlay(host.context) : std::span<const OverlayQuad>{}) {}
+};
+
+class Materials {
+    struct Key {
+        std::string source, texture, shader;
+        std::vector<std::string> components;
+        std::vector<MaterialVariant> variants;
+    };
+    struct Less {
+        using is_transparent = void;
+        static auto view(const auto& m) { return std::tie(m.source, m.texture, m.shader, m.components, m.variants); }
+        bool operator()(const auto& a, const auto& b) const { return view(a) < view(b); }
+    };
+    struct Use {
+        std::size_t index;
+        bool inheritBlend, inheritFilter, inheritState;
+        ComponentReader reader;
+        const VertexAttributes* attributes;
+        std::span<const MaterialParameter> parameters;
+    };
+    using Bin = std::map<Key, std::vector<Use>, Less>;
+    struct Binding {
+        Asset<Material> base;
+        Asset<Texture> texture;
+        ShaderPlan plan;
+        std::shared_ptr<ShaderPacket> previous;
+        std::string diagnostic;
+        std::uint64_t checked{};
+        ShaderLimits capabilities{};
+        std::optional<RasterState> selectedState;
+        std::size_t slot = SIZE_MAX;
+
+        Status refresh(const ResourceAccess&, const Key&, bool vulkan, ShaderLimits, std::span<const Bin>, Snapshot&,
+                       std::shared_ptr<ShaderPacket>& packet);
+    };
+    using Cache = std::map<Key, Binding, Less>;
+
+    std::vector<Bin> bins_;
+    Cache cache_;
+    std::vector<Cache::value_type*> active_;
+    struct OverlayRun { std::size_t first, end, slot; };
+    std::vector<OverlayRun> overlayRuns_;
+
+    std::size_t activate(const Key&);
+    Status appendOverlay(Snapshot&, std::span<const OverlayQuad>);
+public:
+    explicit Materials(std::size_t workers) : bins_(workers) {}
+    Status apply(std::size_t worker, std::size_t index, Quad&, const Material&, ComponentReader = {}, const VertexAttributes* = nullptr);
+    Status resolve(const MaterialServices&, Snapshot&, bool vulkan = false, ShaderLimits limits = {});
+};
+
+}

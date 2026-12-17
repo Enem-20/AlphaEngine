@@ -1,0 +1,13 @@
+uniform vec3 glowColor;
+uniform float strength;
+uniform float phase;
+uniform float tilt;
+
+vec4 shade(vec2 uv, vec4 tint) {
+    vec4 gem = texture2D(albedo, uv) * tint;
+    float center = 0.5 + 0.85 * sin(phase);
+    float distanceToLight = abs(uv.x + (uv.y - 0.5) * tilt - center);
+    float highlight = 1.0 - smoothstep(0.01, 0.16, distanceToLight);
+    gem.rgb += glowColor * (highlight * strength);
+    return gem;
+}

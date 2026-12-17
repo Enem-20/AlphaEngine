@@ -1,0 +1,11 @@
+{
+    "ps1": {
+        "objects": 448,
+        "componentBytes": 98304,
+        "drawCommands": 512,
+        "vertices": 672,
+        "triangles": 384,
+        "resourceBytes": 49152,
+        "luaInstances": 2
+    }
+}

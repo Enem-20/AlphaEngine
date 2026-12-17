@@ -1,0 +1,1 @@
+return { defense = 12 }

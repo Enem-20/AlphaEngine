@@ -1,0 +1,39 @@
+{
+    "palette": {
+        ".": null,
+        "a": "#161530",
+        "b": "#4872ba",
+        "c": "#52dded",
+        "d": "#fff2d4",
+        "e": "#ffba51",
+        "f": "#ff5f5b",
+        "g": "#fffee0",
+        "h": "#ffb352"
+    },
+    "pixels": [
+        ".......................hh.......",
+        "....aa.................hh.......",
+        "....aba...............hhhh......",
+        "....abba..............hhhh......",
+        "..aaabbaa............hhhhhh.....",
+        "...abccccaaa.........hhgghh.....",
+        "..abccddeeffaa.....hhhgggghhh...",
+        "aaabbcddfffffaa..hhhhgggggghhhh.",
+        ".aabbccccbbbbbaa.hhhhgggggghhhh.",
+        "...aaabbbbbbaaa....hhhgggghhh...",
+        ".....aaaaaaa.........hhgghh.....",
+        "....abba.............hhhhhh.....",
+        "...abba...............hhhh......",
+        "..aaaa................hhhh......",
+        ".......................hh.......",
+        ".......................hh......."
+    ],
+    "colors": [
+        "#ffda78",
+        "#ff8a60",
+        "#fff2d4",
+        "#9c4e88",
+        "#173557",
+        "#275379"
+    ]
+}

@@ -1,0 +1,4 @@
+#pragma once
+namespace Alpha::Engine::LuaBindings {
+inline constexpr char environmentCode[] = R"lua(@alpha_lua_environment@)lua";
+}

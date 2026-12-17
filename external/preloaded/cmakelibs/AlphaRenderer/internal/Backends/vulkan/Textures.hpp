@@ -1,0 +1,120 @@
+#pragma once
+
+#include "Presentation.hpp"
+#include "../RenderTypes.hpp"
+
+#include <array>
+#include <memory>
+#include <unordered_map>
+
+namespace Alpha::Engine::Render {
+
+struct SampledImage;
+struct MaterialArena;
+
+struct MaterialLayout {
+    explicit MaterialLayout(VkDevice dev) : device(dev) {}
+    MaterialLayout(const MaterialLayout&) = delete;
+    MaterialLayout& operator=(const MaterialLayout&) = delete;
+    ~MaterialLayout();
+    Status init(VkDescriptorSetLayout albedo, const ShaderProgram&);
+    VkDevice device;
+    VkDescriptorSetLayout descriptors{};
+    VkPipelineLayout pipeline{};
+};
+
+struct MeshBuffer {
+    explicit MeshBuffer(VkDevice dev) : device(dev) {}
+    MeshBuffer(const MeshBuffer&) = delete;
+    MeshBuffer& operator=(const MeshBuffer&) = delete;
+    ~MeshBuffer();
+    VkDevice device;
+    VkBuffer buffer{};
+    VkDeviceMemory memory{};
+    VkDeviceSize indexOffset{};
+    std::uint32_t indexCount{};
+};
+
+class TextureBatch {
+public:
+    using Samplers = std::array<VkDescriptorSet, 3>;
+    struct MaterialSet {
+        VkPipelineLayout pipeline{};
+        VkDescriptorSet set{};
+        std::uint32_t offset{};
+    };
+    explicit TextureBatch(VkDevice device) : device_(device) {}
+    ~TextureBatch();
+    TextureBatch(const TextureBatch&) = delete;
+    TextureBatch& operator=(const TextureBatch&) = delete;
+    void upload(VkCommandBuffer command) const;
+    std::span<const VkDescriptorSet> descriptors() const { return descriptors_; }
+    bool needsVariants() const { return needsVariants_; }
+    const Samplers& samplers(std::size_t index) const { return samplers_[index]; }
+    const MaterialSet& material(std::size_t index) const { return materials_[index]; }
+    const MeshBuffer& mesh(std::size_t index) const { return *meshes_[index]; }
+    VkBuffer stream(std::size_t index) const { return streams_.empty() ? VK_NULL_HANDLE : streams_[index]; }
+    std::shared_ptr<const MaterialLayout> materialLayout(std::uint64_t version) const {
+        auto it = layouts_.find(version);
+        return it == layouts_.end() ? nullptr : it->second;
+    }
+
+private:
+    friend class Textures;
+    struct Copy {
+        VkImage image;
+        VkBufferImageCopy region;
+    };
+    VkDevice device_;
+    VkBuffer staging_{};
+    VkDeviceMemory memory_{};
+    std::vector<Copy> copies_;
+    std::vector<std::shared_ptr<SampledImage>> images_;
+    std::vector<VkDescriptorSet> descriptors_;
+    std::vector<Samplers> samplers_;
+    std::shared_ptr<MaterialArena> arena_;
+    std::vector<MaterialSet> materials_;
+    std::unordered_map<std::uint64_t, std::shared_ptr<MaterialLayout>> layouts_;
+    std::unordered_map<std::uint64_t, std::shared_ptr<MeshBuffer>> models_;
+    std::vector<const MeshBuffer*> meshes_;
+    std::vector<VkBuffer> streams_;
+    std::vector<std::pair<VkBuffer, VkBufferCopy>> geometryCopies_;
+    bool needsVariants_{};
+};
+
+class Textures {
+public:
+    explicit Textures(const VulkanDevice& gpu) : gpu_(gpu) {}
+    ~Textures();
+    Textures(const Textures&) = delete;
+    Textures& operator=(const Textures&) = delete;
+    Status init();
+    VkDescriptorSetLayout layout() const { return layout_; }
+    ShaderLimits limits() const noexcept { return limits_; }
+    Result<std::shared_ptr<const TextureBatch>> prepare(std::span<const Quad> quads);
+
+private:
+    const VulkanDevice& gpu_;
+    VkPhysicalDeviceMemoryProperties memory_{};
+    std::uint32_t maxSize_{};
+    std::uint32_t maxIndex_{};
+    ShaderLimits limits_{0, 0};
+    VkDeviceSize alignment_{};
+    VkDescriptorSetLayout layout_{};
+    VkSampler samplers_[2]{};
+    std::unordered_map<std::uint64_t, std::shared_ptr<SampledImage>> images_;
+    std::unordered_map<std::uint64_t, std::shared_ptr<MaterialLayout>> layouts_;
+    std::unordered_map<std::uint64_t, std::shared_ptr<MeshBuffer>> models_;
+    std::vector<std::shared_ptr<MaterialArena>> arenas_;
+
+    struct MaterialPlan;
+    struct GeometryUpload {
+        std::span<const std::byte> vertices;
+        std::span<const std::uint32_t> indices;
+    };
+    Status create(SampledImage& image, VkExtent3D size);
+    Status stage(TextureBatch& batch, VkDeviceSize bytes, std::span<const Texture* const> sources,
+                 std::span<const GeometryUpload> geometry);
+};
+
+}

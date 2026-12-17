@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.30)
+
+set(module "${CMAKE_CURRENT_LIST_DIR}/../src/cmake/GameLimits.cmake")
+set(project "${CMAKE_CURRENT_BINARY_DIR}/game-limits")
+set(output "${project}/build")
+file(MAKE_DIRECTORY "${project}")
+file(WRITE "${project}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.30)
+project(Limits NONE)
+include("${MODULE}")
+add_library(game OBJECT CMakeLists.txt)
+set_property(TARGET game PROPERTY LINKER_LANGUAGE CXX)
+if(CAPACITY)
+    add_library(Alpha::Renderer INTERFACE IMPORTED)
+    set_property(TARGET Alpha::Renderer PROPERTY ALPHA_PS1_PRIMITIVES "${CAPACITY}")
+endif()
+alpha_game_limits(game generated "${LIMITS}")
+get_directory_property(files CMAKE_CONFIGURE_DEPENDS)
+if(LIMITS AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/${LIMITS}" IN_LIST files)
+    message(FATAL_ERROR "Limits file missing from CMAKE_CONFIGURE_DEPENDS")
+endif()
+]=])
+
+function(configure capacity limits expected_error)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${project}" -B "${output}"
+        "-DMODULE=${module}" "-DCAPACITY=${capacity}" "-DLIMITS=${limits}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE error)
+    if(expected_error)
+        string(REGEX REPLACE "[ \t\r\n]+" " " error "${error}")
+        if(NOT status OR NOT error MATCHES "${expected_error}")
+            message(FATAL_ERROR "Expected '${expected_error}' in configuration errors. ${log} ${error}")
+        endif()
+        return()
+    endif()
+    if(status)
+        message(FATAL_ERROR "Limits configuration failed. ${log} ${error}")
+    endif()
+    file(READ "${output}/generated/Alpha/Engine/detail/GameBudget.inc" generated)
+    foreach(setting IN LISTS ARGN)
+        string(FIND "${generated}" "${setting};" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Expected ${setting} in ${generated}")
+        endif()
+    endforeach()
+endfunction()
+
+file(REMOVE "${project}/limits.json")
+configure("" "" "" "dynamic = true")
+configure("" "absent.json" "file not found")
+file(WRITE "${project}/limits.json" [=[
+{
+    "objects": 41, "widgets": 9, "drawCommands": 2048,
+    "desktop": { "dynamic": false, "widgets": 25 },
+    "ps1": { "objects": 18, "drawCommands": 63, "luaInstances": 3, "objectNameBytes": 40 }
+}
+]=])
+configure("" "" "" "dynamic = false" "objects = 41" "widgets = 25" "drawCommands = 2048")
+configure(64 "" "" "dynamic = false" "objects = 18" "widgets = 9" "drawCommands = 63" "luaInstances = 3" "objectNameBytes = 40")
+configure(62 "" "drawCommands exceeds")
+file(WRITE "${project}/custom.json" [=[{"luaBytes":32768,"resources":21}]=])
+configure("" "custom.json" "" "dynamic = true" "luaBytes = 32768" "resources = 21")
+
+function(reject json message)
+    file(WRITE "${project}/invalid.json" "${json}")
+    configure(256 invalid.json "${message}")
+endfunction()
+
+reject("[" "JSON object")
+reject("[]" "JSON object")
+reject([=[{"ps1":false}]=] "must be an object")
+reject([=[{"other":1}]=] "unknown game limit")
+reject([=[{"desktop":{"objects2":1}}]=] "unknown game limit")
+reject([=[{"dynamic":1}]=] "must be a boolean")
+reject([=[{"ps1":{"dynamic":true}}]=] "must be false")
+reject([=[{"dynamic":true}]=] "requires static storage")
+foreach(value IN ITEMS 0 -1 1.5 4294967296 false null "\"2\"")
+    reject("{\"objects\":${value}}" "positive 32-bit integer")
+endforeach()

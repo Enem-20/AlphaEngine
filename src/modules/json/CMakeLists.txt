@@ -1,0 +1,6 @@
+alpha_library(AlphaJson Json LINKED Parser.cpp Serializer.cpp)
+alpha_system_headers(AlphaJson Json.hpp Utf8.hpp)
+target_compile_features(AlphaJson PUBLIC cxx_std_23)
+if(ALPHA_DOCUMENT_FORMATS)
+    target_link_libraries(AlphaSDK INTERFACE Alpha::Json)
+endif()

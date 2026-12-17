@@ -1,0 +1,155 @@
+#pragma once
+
+#include <bits/fs_fwd.h>
+#include <bits/fs_path.h>
+#include <bits/ranges_base.h>
+
+namespace std::filesystem {
+
+class file_status {
+    file_type _M_type;
+    perms _M_permissions;
+public:
+    file_status() noexcept : file_status(file_type::none) {}
+    explicit file_status(file_type t, perms p = perms::unknown) noexcept : _M_type(t), _M_permissions(p) {}
+    file_type type() const noexcept { return _M_type; }
+    perms permissions() const noexcept { return _M_permissions; }
+    void type(file_type t) noexcept { _M_type = t; }
+    void permissions(perms p) noexcept { _M_permissions = p; }
+    friend bool operator==(file_status, file_status) noexcept = default;
+};
+
+inline bool status_known(file_status s) noexcept { return s.type() != file_type::none; }
+inline bool exists(file_status s) noexcept { return status_known(s) && s.type() != file_type::not_found; }
+inline bool is_regular_file(file_status s) noexcept { return s.type() == file_type::regular; }
+inline bool is_directory(file_status s) noexcept { return s.type() == file_type::directory; }
+
+file_status status(const path&, error_code&) noexcept;
+inline file_status status(const path& p) { error_code ec; return status(p, ec); }
+inline file_status symlink_status(const path& p, error_code& ec) noexcept { return status(p, ec); }
+inline file_status symlink_status(const path& p) { return status(p); }
+inline bool exists(const path& p, error_code& ec) noexcept {
+    auto s = status(p, ec);
+    if (status_known(s)) ec.clear();
+    return exists(s);
+}
+inline bool exists(const path& p) { return exists(status(p)); }
+inline bool is_regular_file(const path& p, error_code& ec) noexcept { return is_regular_file(status(p, ec)); }
+inline bool is_regular_file(const path& p) { return is_regular_file(status(p)); }
+inline bool is_directory(const path& p, error_code& ec) noexcept { return is_directory(status(p, ec)); }
+inline bool is_directory(const path& p) { return is_directory(status(p)); }
+uintmax_t file_size(const path&, error_code&) noexcept;
+inline uintmax_t file_size(const path& p) { error_code ec; return file_size(p, ec); }
+bool is_empty(const path&, error_code&);
+inline bool is_empty(const path& p) { error_code ec; return is_empty(p, ec); }
+inline path current_path() { return "/"; }
+inline path current_path(error_code& ec) { ec.clear(); return current_path(); }
+inline path absolute(const path& p, error_code& ec) {
+    if (p.empty()) { ec = make_error_code(errc::invalid_argument); return {}; }
+    ec.clear();
+    return current_path() / p;
+}
+inline path absolute(const path& p) { error_code ec; return absolute(p, ec); }
+inline path canonical(const path& p, error_code& ec) {
+    if (!exists(status(p, ec))) return {};
+    return absolute(p, ec).lexically_normal();
+}
+inline path canonical(const path& p) { error_code ec; return canonical(p, ec); }
+
+inline namespace __cxx11 {
+template<bool> class __directory_iterator;
+class directory_entry {
+    template<bool> friend class __directory_iterator;
+    filesystem::path _M_path;
+    file_status _M_status;
+    uintmax_t _M_bytes{};
+public:
+    directory_entry() noexcept = default;
+    explicit directory_entry(const filesystem::path& p) : _M_path(p) { refresh(); }
+    directory_entry(const filesystem::path& p, error_code& ec) : _M_path(p) {
+        refresh(ec);
+        if (ec) _M_path.clear();
+    }
+    const filesystem::path& path() const noexcept { return _M_path; }
+    operator const filesystem::path&() const noexcept { return path(); }
+    void refresh(error_code&) noexcept;
+    void refresh() { error_code ec; refresh(ec); }
+    void assign(const filesystem::path& p, error_code& ec) { _M_path = p; refresh(ec); }
+    void assign(const filesystem::path& p) { _M_path = p; refresh(); }
+    file_status status() const { return _M_status; }
+    file_status status(error_code& ec) const noexcept {
+        if (filesystem::exists(_M_status)) { ec.clear(); return _M_status; }
+        return filesystem::status(path(), ec);
+    }
+    bool exists() const { return filesystem::exists(_M_status); }
+    bool exists(error_code& ec) const noexcept { return filesystem::exists(status(ec)); }
+    bool is_regular_file() const { return filesystem::is_regular_file(_M_status); }
+    bool is_regular_file(error_code& ec) const noexcept { return filesystem::is_regular_file(status(ec)); }
+    bool is_directory() const { return filesystem::is_directory(_M_status); }
+    bool is_directory(error_code& ec) const noexcept { return filesystem::is_directory(status(ec)); }
+    uintmax_t file_size(error_code& ec) const noexcept {
+        if (!is_regular_file()) return filesystem::file_size(path(), ec);
+        ec.clear();
+        return _M_bytes;
+    }
+    uintmax_t file_size() const { error_code ec; return file_size(ec); }
+    bool operator==(const directory_entry& other) const noexcept { return path() == other.path(); }
+    auto operator<=>(const directory_entry& other) const noexcept { return path() <=> other.path(); }
+};
+
+template<bool _Recursive> class __directory_iterator {
+    path _M_base;
+    string _M_parent;
+    directory_entry _M_entry;
+    unsigned _M_index = ~0u, _M_root{};
+    int _M_depth{};
+    directory_options _M_options{};
+    bool _M_recurse = true;
+
+    void _M_start(error_code&);
+    void _M_next(error_code&);
+    void _M_skip(error_code&);
+public:
+    using iterator_category = input_iterator_tag;
+    using value_type = directory_entry;
+    using difference_type = ptrdiff_t;
+    using pointer = const directory_entry*;
+    using reference = const directory_entry&;
+
+    __directory_iterator() noexcept = default;
+    explicit __directory_iterator(const path& p, directory_options opts = directory_options::none)
+        : _M_base(p), _M_options(opts) { error_code ec; _M_start(ec); }
+    __directory_iterator(const path& p, error_code& ec)
+        : __directory_iterator(p, directory_options::none, ec) {}
+    __directory_iterator(const path& p, directory_options opts, error_code& ec)
+        : _M_base(p), _M_options(opts) { _M_start(ec); }
+    reference operator*() const noexcept { return _M_entry; }
+    pointer operator->() const noexcept { return &_M_entry; }
+    bool operator==(const __directory_iterator& other) const noexcept {
+        return _M_index == other._M_index && (_M_index == ~0u || _M_entry == other._M_entry);
+    }
+    __directory_iterator& increment(error_code&);
+    __directory_iterator& operator++() { error_code ec; return increment(ec); }
+    __directory_iterator operator++(int) { auto old = *this; ++*this; return old; }
+    int depth() const requires _Recursive { return _M_depth; }
+    directory_options options() const requires _Recursive { return _M_options; }
+    bool recursion_pending() const requires _Recursive { return _M_recurse; }
+    void disable_recursion_pending() requires _Recursive { _M_recurse = false; }
+    void pop(error_code& ec) requires _Recursive {
+        if (!_M_depth) { _M_index = ~0u; ec.clear(); }
+        else { _M_skip(ec); _M_next(ec); }
+    }
+    void pop() requires _Recursive { error_code ec; pop(ec); }
+    friend __directory_iterator begin(__directory_iterator it) noexcept { return it; }
+    friend __directory_iterator end(const __directory_iterator&) noexcept { return {}; }
+};
+
+using directory_iterator = __directory_iterator<false>;
+using recursive_directory_iterator = __directory_iterator<true>;
+}
+}
+
+namespace std::ranges {
+template<bool R> inline constexpr bool enable_borrowed_range<filesystem::__directory_iterator<R>> = true;
+template<bool R> inline constexpr bool enable_view<filesystem::__directory_iterator<R>> = true;
+}

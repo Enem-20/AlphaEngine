@@ -1,0 +1,29 @@
+{
+    "graphics": {
+        "backend": "auto",
+        "vsync": false,
+        "presentMode": "auto",
+        "maxFps": 0,
+        "msaaSamples": 1,
+        "fullscreen": false,
+        "width": 1280,
+        "height": 720
+    },
+    "performance": {
+        "workers": 0,
+        "adaptive": true
+    },
+    "hotReload": {
+        "enabled": true,
+        "modules": true,
+        "resources": true,
+        "settings": true,
+        "groups": {},
+        "systems": {},
+        "assets": {},
+        "files": {}
+    },
+    "game": {
+        "controls": { "sensitivity": 1.0 }
+    }
+}

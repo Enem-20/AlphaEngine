@@ -1,0 +1,8 @@
+[submodule "SDL3"]
+	path = external/submodules/cmakelibs/SDL3
+	url = https://github.com/libsdl-org/SDL.git
+	shallow = true
+[submodule "Vulkan-Headers"]
+	path = external/submodules/cmakelibs/Vulkan-Headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+	shallow = true

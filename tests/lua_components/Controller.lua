@@ -1,0 +1,16 @@
+function Start()
+    assert(not self:hasComponent("Health"))
+    local hp = assert(self:addComponent("Health"))
+    assert(hp.current == 100 and hp.alive and hp.label == "hero")
+    hp:damage(25)
+    assert(not self:addComponent("Health"))
+    assert(self:hasComponent("Health") and self:getComponent("Health").current == 75)
+    assert(not self:removeComponent("Transform"))
+    assert(not self:addComponent("Unknown"))
+    local armor = assert(self:addComponent("Armor"))
+    assert(armor.defense == 12)
+    assert(self:removeComponent("Armor"))
+    assert(not self:hasComponent("Armor"))
+    local rect = assert(self:addComponent("Rectangle"))
+    rect.width = 52
+end

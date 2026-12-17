@@ -1,0 +1,145 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AlphaUI Column",
+    "type": "object",
+    "required": ["type", "children"],
+    "additionalProperties": false,
+    "properties": {
+        "$schema": { "type": "string", "minLength": 1 },
+        "type": { "const": "Column" },
+        "anchor": {
+            "enum": ["topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight"],
+            "default": "center"
+        },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "default": 320 },
+        "padding": { "type": "number", "minimum": 0, "default": 22 },
+        "gap": { "type": "number", "minimum": 0, "default": 10 },
+        "background": { "$ref": "#/definitions/color" },
+        "referenceWidth": { "$ref": "#/definitions/positive" },
+        "referenceHeight": { "$ref": "#/definitions/positive" },
+        "window": { "type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0 },
+        "order": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647, "default": 0 },
+        "children": {
+            "type": "array",
+            "items": {
+                "oneOf": [
+                    { "$ref": "#/definitions/Text" },
+                    { "$ref": "#/definitions/Button" },
+                    { "$ref": "#/definitions/Slider" },
+                    { "$ref": "#/definitions/ProgressBar" },
+                    { "$ref": "#/definitions/Image" }
+                ]
+            }
+        }
+    },
+    "dependencies": {
+        "referenceWidth": ["referenceHeight"],
+        "referenceHeight": ["referenceWidth"]
+    },
+    "definitions": {
+        "id": {
+            "description": "Unique key for accessing this control in the panel.",
+            "type": "string", "minLength": 1, "pattern": "^[^\\x00]+$"
+        },
+        "asset": {
+            "description": "Path relative to the game's assets directory.",
+            "type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^:/\\\\\\x00]+(?:/[^:/\\\\\\x00]+)*$"
+        },
+        "positive": { "type": "number", "exclusiveMinimum": 0 },
+        "color": {
+            "description": "Hex color in #RRGGBB or #RRGGBBAA format.",
+            "type": "string", "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "caption": {
+            "description": "UTF-8 text with optional {field} or {field:percent} substitutions.",
+            "type": "string", "pattern": "^[^\\x00]*$"
+        },
+        "fontSize": { "type": "number", "exclusiveMinimum": 0, "maximum": 65535, "default": 18 },
+        "align": { "enum": ["left", "center", "right"], "default": "center" },
+        "value": {
+            "description": "A number in the specified range, or a model field such as {volume}.",
+            "oneOf": [
+                { "type": "number" },
+                { "type": "string", "pattern": "^\\{[^{}: \\t\\n\\r\\x00]+\\}$" }
+            ]
+        },
+        "Text": {
+            "type": "object", "required": ["type", "text"], "additionalProperties": false,
+            "properties": {
+                "type": { "const": "Text" },
+                "id": { "$ref": "#/definitions/id" },
+                "script": { "$ref": "#/definitions/asset" },
+                "height": { "$ref": "#/definitions/positive" },
+                "text": { "$ref": "#/definitions/caption" },
+                "fontSize": { "$ref": "#/definitions/fontSize" },
+                "font": { "$ref": "#/definitions/asset" },
+                "align": { "$ref": "#/definitions/align" },
+                "color": { "$ref": "#/definitions/color" }
+            }
+        },
+        "Button": {
+            "type": "object", "required": ["type", "text"], "additionalProperties": false,
+            "properties": {
+                "type": { "const": "Button" },
+                "id": { "$ref": "#/definitions/id" },
+                "script": { "$ref": "#/definitions/asset" },
+                "height": { "$ref": "#/definitions/positive" },
+                "text": { "$ref": "#/definitions/caption" },
+                "fontSize": { "$ref": "#/definitions/fontSize" },
+                "font": { "$ref": "#/definitions/asset" },
+                "align": { "$ref": "#/definitions/align" },
+                "color": { "$ref": "#/definitions/color" },
+                "onClick": { "type": "string", "minLength": 1, "description": "Name of the action to invoke on click." },
+                "interactable": { "type": "boolean", "default": true },
+                "normal": { "$ref": "#/definitions/color" },
+                "highlight": { "$ref": "#/definitions/color" },
+                "active": { "$ref": "#/definitions/color" },
+                "disabled": { "$ref": "#/definitions/color" }
+            }
+        },
+        "Slider": {
+            "type": "object", "required": ["type"], "additionalProperties": false,
+            "properties": {
+                "type": { "const": "Slider" },
+                "id": { "$ref": "#/definitions/id" },
+                "script": { "$ref": "#/definitions/asset" },
+                "height": { "$ref": "#/definitions/positive" },
+                "value": { "$ref": "#/definitions/value" },
+                "min": { "type": "number", "default": 0 },
+                "max": { "type": "number", "default": 1 },
+                "step": { "type": "number", "exclusiveMinimum": 0, "description": "Keyboard increment in the same units as value." },
+                "interactable": { "type": "boolean", "default": true },
+                "track": { "$ref": "#/definitions/color" },
+                "fill": { "$ref": "#/definitions/color" },
+                "handle": { "$ref": "#/definitions/color" }
+            }
+        },
+        "ProgressBar": {
+            "type": "object", "required": ["type"], "additionalProperties": false,
+            "properties": {
+                "type": { "const": "ProgressBar" },
+                "id": { "$ref": "#/definitions/id" },
+                "script": { "$ref": "#/definitions/asset" },
+                "height": { "$ref": "#/definitions/positive" },
+                "value": { "$ref": "#/definitions/value" },
+                "min": { "type": "number", "default": 0 },
+                "max": { "type": "number", "default": 1 },
+                "track": { "$ref": "#/definitions/color" },
+                "fill": { "$ref": "#/definitions/color" }
+            }
+        },
+        "Image": {
+            "type": "object", "required": ["type"], "additionalProperties": false,
+            "properties": {
+                "type": { "const": "Image" },
+                "id": { "$ref": "#/definitions/id" },
+                "script": { "$ref": "#/definitions/asset" },
+                "height": { "$ref": "#/definitions/positive" },
+                "texture": { "$ref": "#/definitions/asset" },
+                "color": { "$ref": "#/definitions/color" }
+            }
+        }
+    }
+}

@@ -1,0 +1,369 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 30,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "Engine and demo with hot reload",
+      "inherits": "base",
+      "cacheVariables": {
+        "ALPHA_PROFILE": "Development",
+        "BUILD_TESTING": false
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Engine, demo and tests",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": true
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release engine and demo",
+      "inherits": "dev",
+      "cacheVariables": {
+        "ALPHA_PROFILE": "Release"
+      }
+    },
+    {
+      "name": "ps1",
+      "displayName": "PlayStation 1 static engine and disc image",
+      "inherits": "base",
+      "cacheVariables": {
+        "ALPHA_PLATFORM": "PS1",
+        "ALPHA_BUILD_PS1_GCC": true,
+        "ALPHA_PS1_PRIMITIVES": "512"
+      }
+    },
+    {
+      "name": "sdk",
+      "displayName": "Development SDK",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build/engine-${presetName}",
+      "installDir": "${sourceDir}/build/engine-${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_BUILD_EXAMPLE": false,
+        "ALPHA_BUNDLE_RUNTIME": true
+      }
+    },
+    {
+      "name": "sdk-ps1",
+      "displayName": "PlayStation 1 SDK",
+      "inherits": "ps1",
+      "binaryDir": "${sourceDir}/build/engine-${presetName}",
+      "installDir": "${sourceDir}/build/engine-${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_BUILD_EXAMPLE": false,
+        "BUILD_TESTING": false
+      }
+    },
+    {
+      "name": "sdk-release",
+      "displayName": "Release SDK",
+      "inherits": "sdk",
+      "cacheVariables": {
+        "ALPHA_PROFILE": "Release"
+      }
+    },
+    {
+      "name": "game",
+      "displayName": "Example games with development SDK",
+      "inherits": "base",
+      "installDir": "${sourceDir}/build/${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_DEMO_SDK": "${sourceDir}/build/engine-sdk/install",
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "game-release",
+      "displayName": "Example games with release SDK",
+      "inherits": "base",
+      "installDir": "${sourceDir}/build/${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_DEMO_SDK": "${sourceDir}/build/engine-sdk-release/install"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "build",
+      "hidden": true,
+      "jobs": 5
+    },
+    {
+      "name": "debug",
+      "inherits": "build",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "dev",
+      "inherits": "build",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "release",
+      "inherits": "build",
+      "configurePreset": "release"
+    },
+    {
+      "name": "ps1",
+      "inherits": "build",
+      "configurePreset": "ps1"
+    },
+    {
+      "name": "sdk",
+      "inherits": "build",
+      "configurePreset": "sdk",
+      "targets": [
+        "install"
+      ]
+    },
+    {
+      "name": "sdk-release",
+      "inherits": "sdk",
+      "configurePreset": "sdk-release"
+    },
+    {
+      "name": "sdk-ps1",
+      "inherits": "sdk",
+      "configurePreset": "sdk-ps1"
+    },
+    {
+      "name": "project-portable",
+      "inherits": "build",
+      "configurePreset": "sdk",
+      "targets": [
+        "AlphaPortableProject"
+      ]
+    },
+    {
+      "name": "project",
+      "inherits": "build",
+      "configurePreset": "sdk",
+      "targets": [
+        "AlphaProject"
+      ]
+    },
+    {
+      "name": "game",
+      "inherits": "build",
+      "configurePreset": "game"
+    },
+    {
+      "name": "game-release",
+      "inherits": "build",
+      "configurePreset": "game-release"
+    },
+    {
+      "name": "assets",
+      "inherits": "game",
+      "targets": [
+        "AlphaDemoAssets"
+      ]
+    },
+    {
+      "name": "scripts",
+      "inherits": "game",
+      "targets": [
+        "GameScripts"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "ps1",
+      "configurePreset": "ps1",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "jobs": 4
+      }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "dev",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "dev"
+        },
+        {
+          "type": "build",
+          "name": "dev"
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "release"
+        },
+        {
+          "type": "build",
+          "name": "release"
+        }
+      ]
+    },
+    {
+      "name": "ps1",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "ps1"
+        },
+        {
+          "type": "build",
+          "name": "ps1"
+        },
+        {
+          "type": "test",
+          "name": "ps1"
+        }
+      ]
+    },
+    {
+      "name": "check",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "debug"
+        },
+        {
+          "type": "build",
+          "name": "debug"
+        },
+        {
+          "type": "test",
+          "name": "debug"
+        }
+      ]
+    },
+    {
+      "name": "sdk",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk"
+        },
+        {
+          "type": "build",
+          "name": "sdk"
+        }
+      ]
+    },
+    {
+      "name": "sdk-ps1",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk-ps1"
+        },
+        {
+          "type": "build",
+          "name": "sdk-ps1"
+        }
+      ]
+    },
+    {
+      "name": "project-portable",
+      "displayName": "Create a game for PC and PlayStation 1",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk"
+        },
+        {
+          "type": "build",
+          "name": "project-portable"
+        }
+      ]
+    },
+    {
+      "name": "project",
+      "displayName": "Build SDK and create a VS Code game project",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk"
+        },
+        {
+          "type": "build",
+          "name": "project"
+        }
+      ]
+    },
+    {
+      "name": "game",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "game"
+        },
+        {
+          "type": "build",
+          "name": "game"
+        }
+      ]
+    },
+    {
+      "name": "sdk-release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk-release"
+        },
+        {
+          "type": "build",
+          "name": "sdk-release"
+        }
+      ]
+    },
+    {
+      "name": "game-release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "game-release"
+        },
+        {
+          "type": "build",
+          "name": "game-release"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,353 @@
+#pragma once
+
+#include <Alpha/Engine/Camera3D.hpp>
+#include <Alpha/Engine/FixedScene.hpp>
+#include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Engine/detail/GameBuffer.hpp>
+#include <Alpha/Engine/detail/Primitive.hpp>
+#include <Alpha/Renderer/detail/MeshBackend.hpp>
+#include <type_traits>
+
+namespace Alpha::Engine {
+
+template<unsigned Vertices, unsigned Indices>
+struct FixedMesh {
+    static_assert(Vertices && Indices && Indices % 3 == 0);
+    Vec3 vertices[Vertices]{};
+    std::conditional_t<(Vertices <= 65536), std::uint16_t, unsigned> indices[Indices]{};
+    unsigned tint{0xffffff};
+    bool cullBack{};
+};
+
+template<unsigned MaxVertices, unsigned MaxTriangles>
+class FixedMeshRenderer {
+    static_assert(bool(MaxVertices) == bool(MaxTriangles));
+    using Point = DrawCommand::Point;
+    using Axes = detail::MeshAxes;
+    using UV = detail::MeshUV;
+    using Backend = detail::MeshBackend<MaxVertices, MaxTriangles>;
+    struct Corner { Vec3 point; UV uv; };
+    DrawSurface surface_{};
+    Sprite uv_{};
+    unsigned tint_ = 0xffffff;
+
+    Backend backend_;
+    unsigned accelerated_{};
+    detail::GameBuffer<unsigned char, MaxVertices> outside_;
+    detail::GameBuffer<detail::MeshTriangle, MaxTriangles> faces_;
+    unsigned count_{};
+    Vec3 eye_;
+    Axes view_;
+    float halfW_{}, halfH_{}, focal_{}, near_{}, far_{};
+
+    static bool valid(Vec3 v, float limit = 1e30f) { return Backend::valid(v, limit); }
+
+    static Axes rotation(Vec3 v) {
+        if (!v.x && !v.y && !v.z) return {{1,0,0}, {0,1,0}, {0,0,1}};
+        const float sx = detail::fixedSine(v.x), sy = detail::fixedSine(v.y), sz = detail::fixedSine(v.z);
+        const float cx = detail::fixedSine(90 + v.x), cy = detail::fixedSine(90 + v.y), cz = detail::fixedSine(90 + v.z);
+        return {{cz*cy, sz*cy, -sy},
+                {cz*sy*sx - sz*cx, sz*sy*sx + cz*cx, cy*sx},
+                {cz*sy*cx + sz*sx, sz*sy*cx - cz*sx, cy*cx}};
+    }
+
+    static float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+
+    Vec3 camera(Vec3 v) const {
+        return {dot(v, view_.x) * focal_, -dot(v, view_.y) * focal_, -dot(v, view_.z)};
+    }
+
+    float distance(Vec3 v, unsigned plane) const {
+        switch (plane) {
+            case 0: return v.z - near_;
+            case 1: return far_ - v.z;
+            case 2: return halfW_ * v.z + v.x;
+            case 3: return halfW_ * v.z - v.x;
+            case 4: return halfH_ * v.z + v.y;
+            default: return halfH_ * v.z - v.y;
+        }
+    }
+
+    Point project(Vec3 v) const {
+        auto coordinate = [](float x, float half) {
+            return short(x <= -half ? 0 : x >= half ? half * 2 : half + x + .5f);
+        };
+        return {coordinate(v.x / v.z, halfW_), coordinate(v.y / v.z, halfH_)};
+    }
+
+    bool emit(unsigned& count, Point p, Point q, Point r, float depth, unsigned tint, bool cull,
+              UV a, UV b, UV c) {
+        const int area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        if (area && (!cull || area < 0)) {
+            if (count == ~0u || !faces_.ensure(count + 1)) return false;
+            DrawCommand::TriangleUV mapping;
+            if (uv_.w) mapping = {{detail::meshTexel(uv_, a), detail::meshTexel(uv_, b), detail::meshTexel(uv_, c)}, true};
+            faces_[count++] = {{{p, q, r, r}, detail::modulate(tint, tint_), uv_.u, uv_.v,
+                                uv_.w, uv_.h, surface_, mapping}, depth};
+        }
+        return true;
+    }
+
+    bool triangle(unsigned& count, Corner a, Corner b, Corner c, unsigned planes, unsigned tint, bool cull) {
+        if (!planes)
+            return emit(count, project(a.point), project(b.point), project(c.point), a.point.z + b.point.z + c.point.z,
+                        tint, cull, a.uv, b.uv, c.uv);
+        Corner input[9]{a,b,c}, output[9];
+        auto* src = input;
+        auto* dst = output;
+        unsigned size = 3;
+        for (unsigned plane = 0; plane < 6; ++plane) {
+            if (!(planes & (1u << plane))) continue;
+            unsigned written = 0;
+            auto previous = src[size - 1];
+            float d = distance(previous.point, plane);
+            for (unsigned i = 0; i < size; ++i) {
+                const auto next = src[i];
+                const float e = distance(next.point, plane);
+                if ((d < 0 && e > 0) || (d > 0 && e < 0)) {
+                    if (written == 9) return false;
+                    const float t = d / (d - e);
+                    Vec3 edge{previous.point.x * (1 - t) + next.point.x * t,
+                              previous.point.y * (1 - t) + next.point.y * t,
+                              previous.point.z * (1 - t) + next.point.z * t};
+                    if (plane == 0 || edge.z < near_) edge.z = near_;
+                    if (plane == 1) edge.z = far_;
+                    UV uv{};
+                    if (uv_.w) {
+                        uv.u = previous.uv.u * (1 - t) + next.uv.u * t;
+                        uv.v = previous.uv.v * (1 - t) + next.uv.v * t;
+                    }
+                    dst[written++] = {edge, uv};
+                }
+                if (e >= 0) {
+                    if (written == 9) return false;
+                    dst[written++] = next;
+                }
+                previous = next;
+                d = e;
+            }
+            if (written < 3) return true;
+            size = written;
+            auto* swap = src;
+            src = dst;
+            dst = swap;
+        }
+        const auto p = project(src[0].point);
+        auto q = project(src[1].point);
+        for (unsigned i = 2; i < size; ++i) {
+            const auto r = project(src[i].point);
+            const auto depth = src[0].point.z + src[i - 1].point.z + src[i].point.z;
+            if (!emit(count, p, q, r, depth, tint, cull, src[0].uv, src[i-1].uv, src[i].uv)) return false;
+            q = r;
+        }
+        return true;
+    }
+
+public:
+    void setSurface(DrawSurface surface, Sprite uv, unsigned tint) noexcept {
+        surface_ = surface;
+        uv_ = uv;
+        tint_ = tint;
+    }
+
+    unsigned acceleratedVertices() const noexcept { return accelerated_; }
+
+    [[nodiscard]] Status begin(unsigned width, unsigned height, Transform view = {.position={0,0,5}, .rotation={}},
+                               Camera3D lens = {}, float nearPlane = .1f, float farPlane = 4096) {
+        count_ = 0;
+        if constexpr (requires { backend_.begin(); }) backend_.begin();
+        accelerated_ = 0;
+        focal_ = 0;
+        if (!width || width > 16383 || !height || height > 16383 ||
+            !valid(view.position) || !valid(view.rotation, 1e7f) ||
+            !(lens.verticalFov > 0 && lens.verticalFov < 180 &&
+              nearPlane > 0 && farPlane > nearPlane && farPlane <= 1e30f))
+            return fail("Invalid mesh camera");
+        const float half = lens.verticalFov * .5f;
+        const float s = detail::fixedSine(half);
+        if (!(s > 0)) return fail("Invalid field of view");
+        const float focal = (height * .5f) * detail::fixedSine(90 - half) / s;
+        if (!(focal > 0 && focal <= 1e30f)) return fail("Invalid focal length");
+        eye_ = view.position;
+        view_ = rotation(view.rotation);
+        halfW_ = width * .5f;
+        halfH_ = height * .5f;
+        focal_ = focal;
+        near_ = nearPlane;
+        far_ = farPlane;
+        return {};
+    }
+
+    template<class Vertex, class Index>
+    [[nodiscard]] Status draw(const Transform& t, const Vertex* vertices, unsigned vertexCount,
+                              const Index* indices, unsigned indexCount, unsigned tint = 0xffffff,
+                              bool cullBack = false, bool screen = false) {
+        static_assert(std::is_unsigned_v<Index> && sizeof(Index) <= sizeof(unsigned));
+        if (!focal_ || !vertices || !indices || !vertexCount ||
+            !indexCount || indexCount % 3 || !valid(t.rotation, 1e7f) || !valid(t.position) || !valid(t.scale))
+            return fail("Invalid mesh or transform");
+        auto validFace = [&](unsigned i) {
+            const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+            return a < vertexCount && b < vertexCount && c < vertexCount && a != b && b != c && c != a;
+        };
+        if constexpr (MaxVertices) {
+            if (vertexCount > MaxVertices) {
+                if constexpr (MaxVertices >= 3 && std::is_same_v<Vertex, ModelVertex>) {
+                    constexpr unsigned batch = MaxVertices < 24 ? MaxVertices / 3 * 3 : 24;
+                    ModelVertex corners[batch];
+                    Index local[batch];
+                    for (unsigned i = 0; i < batch; ++i) local[i] = static_cast<Index>(i);
+                    const auto before = count_, fast = accelerated_;
+                    for (unsigned start = 0; start < indexCount;) {
+                        const unsigned n = indexCount - start < batch ? indexCount - start : batch;
+                        for (unsigned i = 0; i < n; i += 3) {
+                            if (!validFace(start + i)) {
+                                count_ = before;
+                                accelerated_ = fast;
+                                return fail("Invalid mesh index");
+                            }
+                            for (unsigned j = 0; j < 3; ++j) corners[i + j] = vertices[indices[start + i + j]];
+                        }
+                        if (auto status = draw(t, corners, n, local, n, tint, cullBack, screen); !status) {
+                            count_ = before;
+                            accelerated_ = fast;
+                            return status;
+                        }
+                        start += n;
+                    }
+                    return {};
+                }
+                return fail("Mesh vertex capacity exceeded");
+            }
+        }
+        Axes basis;
+        Vec3 p;
+        auto transform = [&] {
+            const auto axes = rotation(t.rotation);
+            basis = screen ? axes : Axes{camera(axes.x), camera(axes.y), camera(axes.z)};
+            p = screen ? Vec3{t.position.x - halfW_, t.position.y - halfH_, near_} :
+                camera({t.position.x - eye_.x, t.position.y - eye_.y, t.position.z - eye_.z});
+        };
+        if constexpr (requires { backend_.transform(t, screen, basis, p, transform); })
+            backend_.transform(t, screen, basis, p, transform);
+        else transform();
+
+        const auto& [x, y, z] = basis;
+        unsigned count = count_;
+        if constexpr (requires { backend_.project({}, vertices, vertexCount); }) {
+            if (!screen && backend_.project({x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2),
+                                             near_, far_}, vertices, vertexCount)) {
+                auto status = backend_.emit(vertices, vertexCount, indices, indexCount, uv_, surface_,
+                                            detail::modulate(tint, tint_), cullBack, faces_.data(), count);
+                if (!status) return status;
+                count_ = count;
+                accelerated_ += vertexCount;
+                return {};
+            }
+        }
+        auto* v = backend_.positions(vertexCount);
+        if (!v || !outside_.ensure(vertexCount)) return fail("Mesh vertex allocation failed");
+        for (unsigned i = 0; i < vertexCount; ++i) {
+            const auto& source = vertices[i];
+            const float a = source.x * t.scale.x, b = source.y * t.scale.y, c = source.z * t.scale.z;
+            auto& vertex = v[i];
+            vertex = {p.x + a*x.x + b*y.x + c*z.x,
+                      p.y + a*x.y + b*y.y + c*z.y,
+                      p.z + a*x.z + b*y.z + c*z.z};
+            if (screen) vertex = {vertex.x * near_, vertex.y * near_, near_};
+            if (!valid(vertex)) return fail("Invalid mesh vertex");
+            unsigned mask = 0;
+            for (unsigned plane = 0; plane < 6; ++plane)
+                if (distance(vertex, plane) < 0) mask |= 1u << plane;
+            outside_[i] = static_cast<unsigned char>(mask);
+        }
+        for (unsigned i = 0; i < indexCount; i += 3) {
+            const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+            if (!validFace(i)) return fail("Invalid mesh index");
+            UV ta{0,0}, tb{1,0}, tc{1,1};
+            if constexpr (requires { vertices[a].u; vertices[a].v; }) {
+                if (uv_.w) {
+                    auto sample = [&](unsigned i) { return UV{float(vertices[i].u), float(vertices[i].v)}; };
+                    ta = sample(a); tb = sample(b); tc = sample(c);
+                    if (!valid({ta.u, tb.u, tc.u}) || !valid({ta.v, tb.v, tc.v})) return fail("Invalid mesh UV");
+                }
+            }
+            if (outside_[a] & outside_[b] & outside_[c]) continue;
+            const auto planes = outside_[a] | outside_[b] | outside_[c];
+            if (!triangle(count, {v[a], ta}, {v[b], tb}, {v[c], tc}, planes, tint, cullBack))
+                return fail("Mesh clipping or triangle capacity exceeded");
+        }
+        count_ = count;
+        return {};
+    }
+
+    template<class Vertex, unsigned N, class Index, unsigned M>
+    [[nodiscard]] Status draw(const Transform& t, const Vertex (&vertices)[N], const Index (&indices)[M],
+                              unsigned tint = 0xffffff, bool cullBack = false) {
+        return draw(t, vertices, N, indices, M, tint, cullBack);
+    }
+
+    template<unsigned N, unsigned M>
+    [[nodiscard]] Status draw(const Transform& t, const FixedMesh<N, M>& mesh) {
+        return draw(t, mesh.vertices, mesh.indices, mesh.tint, mesh.cullBack);
+    }
+
+    unsigned size() const { return count_; }
+
+    template<class Scene, class Encoder, class Paint = std::nullptr_t>
+    [[nodiscard]] Status process(const Scene& scene, Encoder& encoder,
+                                 unsigned width, unsigned height, float nearPlane = .1f, float farPlane = 4096,
+                                 Paint paint = nullptr) {
+        Camera3D camera;
+        Transform view{.position={0,0,5}, .rotation={}};
+        if constexpr (Scene::template hasComponentType<Camera3D>) {
+            unsigned selected = 0;
+            scene.eachObject([&](const auto& object) {
+                if (!object.active()) return;
+                const auto* lens = object.template getComponent<Camera3D>();
+                const auto* t = object.template getComponent<Transform>();
+                if (!lens || !t) return;
+                if (!selected || lens->priority > camera.priority ||
+                    (lens->priority == camera.priority && object.id() < selected)) {
+                    camera = *lens;
+                    view = *t;
+                    selected = object.id();
+                }
+            });
+        }
+        auto status = begin(width, height, view, camera, nearPlane, farPlane);
+        if (!status) return status;
+        if constexpr (requires { scene.drawMeshes(*this, paint); }) status = scene.drawMeshes(*this, paint);
+        else scene.eachObject([&](const auto& object) {
+            if (!status || !object.active()) return;
+            const auto* t = object.template getComponent<Transform>();
+            if (!t) return;
+            scene.eachType([&]<class T>() {
+                if constexpr (requires(const T& mesh) { draw(*t, mesh); }) {
+                    if (status)
+                        if (auto* mesh = object.template getComponent<T>()) status = draw(*t, *mesh);
+                }
+            });
+        });
+        if (!status) { count_ = 0; return status; }
+        return submit(encoder);
+    }
+
+    template<class Encoder>
+    [[nodiscard]] Status submit(Encoder& encoder) {
+        if (!count_) return {};
+        const auto* order = backend_.depthOrder(faces_.data(), count_);
+        if (!order) return fail("Mesh order allocation failed");
+        auto status = encoder.batch([&]() -> Status {
+            for (unsigned i = 0; i < count_; ++i) {
+                if (!encoder.submit(faces_[order[i]].command))
+                    return fail("Full render queue");
+            }
+            return {};
+        });
+        if (status) count_ = 0;
+        return status;
+    }
+};
+
+}
