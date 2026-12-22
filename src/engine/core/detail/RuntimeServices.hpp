@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <Alpha/Engine/GameObject.hpp>
 #include <Alpha/Engine/detail/ModuleEntry.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
@@ -31,22 +32,22 @@ using RuntimeName = const char*;
 
 template<class T>
 concept ModuleCatalog = requires(const T& host, SharedKey name) {
-    host.device().modules().hasModule(name);
+    { host.device().modules().hasModule(name) } -> std::same_as<Result<bool>>;
 };
 
 template<class T>
 concept LoadsModules = requires(T& host, const RuntimePath& path) {
-    host.device().modules().loadModule(path);
+    { host.device().modules().loadModule(path) } -> std::same_as<Status>;
 };
 
 template<class T>
 concept LoadsBuiltins = requires(T& host, ModuleEntry entry, ModuleApiEntry api) {
-    host.device().modules().loadBuiltin(entry, api);
+    { host.device().modules().loadBuiltin(entry, api) } -> std::same_as<Status>;
 };
 
 template<class T>
 concept UnloadsModules = requires(T& host, SharedKey name) {
-    host.device().modules().unloadModule(name);
+    { host.device().modules().unloadModule(name) } -> std::same_as<Status>;
 };
 }
 }

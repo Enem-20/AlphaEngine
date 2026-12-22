@@ -50,6 +50,12 @@ struct World {
     std::atomic<std::string*> pendingScene{};
     bool acceptingScene = false;
     Codecs codecs;
+    struct GameScope {
+        std::vector<Codecs::iterator> codecs;
+        SceneResources cache;
+        std::unique_ptr<FrameLayers<RuntimeResources>> layers;
+    };
+    std::unique_ptr<GameScope> gameScope;
     const ComponentFactory* gameComponents{};
     SceneStore scene;
     ModuleReloader reloader{host, settings, windows, resources, scene, bindings, errors,

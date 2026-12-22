@@ -10,6 +10,8 @@ class ALPHA_API DesktopScene final {
     void eachObject(void* context, void (*visit)(void*, GameObject&));
 public:
     explicit DesktopScene(World& world) noexcept : world_(&world) {}
+    [[nodiscard]] Status beginGameScope();
+    [[nodiscard]] Status endGameScope();
     [[nodiscard]] Result<std::uint64_t> revision() const;
     [[nodiscard]] Result<GameObject*> createObject(std::string name);
     GameObject* findObject(std::uint64_t id) const noexcept;

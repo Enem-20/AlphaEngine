@@ -34,7 +34,7 @@ function(alpha_fixed_headers sdk)
             graphics/PanelCanvas.hpp graphics/PanelLayout.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraFollow2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
-            physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/ScenePhysics.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
+            physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
             core/Game.hpp core/GameLoop.hpp core/Launch.hpp core/Runtime.hpp core/Shared.hpp core/Settings.hpp scene/GameObject.hpp
             scripting/Script.hpp graphics/MeshRenderer.hpp graphics/Panel.hpp graphics/Screen.hpp graphics/Material.hpp graphics/Drawable.hpp
             core/GameInput.hpp core/GameDevice.hpp core/GameSettings.hpp

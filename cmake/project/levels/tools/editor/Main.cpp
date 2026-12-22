@@ -1,4 +1,5 @@
-#include "Workspace.hpp"
+#include "ProjectBuild.hpp"
+#include "WorkspaceChecks.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <iostream>
 
@@ -8,7 +9,7 @@ int main(int argc, char** argv) {
 #if defined(__linux__)
     SDL_SetHintWithPriority("SDL_VIDEO_X11_XINPUT2", "0", SDL_HINT_DEFAULT);
 #endif
-    if (!Editor::project.open(argc,argv)) {
+    if (!Editor::ProjectBuild{Editor::project}.open(argc,argv)) {
         std::cerr << "Usage: AlphaEditor <project directory> [options]\nCannot open or build game module\n";
         return 1;
     }
@@ -60,10 +61,10 @@ int main(int argc, char** argv) {
             workspace.capture();
         if (auto result = workspace.start(); !result)
             return result;
-        if (scenes) return workspace.checkScenes();
+        if (scenes) return Editor::WorkspaceChecks{workspace}.checkScenes();
         if (check) {
             auto script = path.parent_path() / "test.lua";
-            auto status = workspace.check(script);
+            auto status = Editor::WorkspaceChecks{workspace}.check(script);
             std::error_code ec;
             std::filesystem::remove(path, ec);
             std::filesystem::remove(script, ec);
