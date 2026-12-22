@@ -112,6 +112,12 @@ function(alpha_execute)
     )
 
     if(NOT RESULT STREQUAL "0")
+        list(GET ARG_COMMAND 0 executable)
+        if(executable STREQUAL ALPHA_PKEXEC_EXECUTABLE AND RESULT MATCHES "^(126|127)$")
+            message(FATAL_ERROR
+                "${ARG_NAME}: authorization cancelled or unavailable.\n"
+                "Retry in an interactive terminal or use the AlphaEditor build task in VS Code (Ctrl+Shift+B).")
+        endif()
         message(FATAL_ERROR
             "${ARG_NAME} failed: ${RESULT}\n"
             "Working directory: ${ARG_WORKING_DIRECTORY}\n"
@@ -483,23 +489,28 @@ function(alpha_get_privilege_command OUTPUT_VARIABLE)
         endif()
     endif()
 
-    if(ALPHA_SUDO_EXECUTABLE AND (NOT ALPHA_PKEXEC_EXECUTABLE OR NOT "$ENV{TERM}" STREQUAL ""))
+    execute_process(COMMAND test -t 0 RESULT_VARIABLE terminal ERROR_QUIET)
+    if(ALPHA_SUDO_EXECUTABLE AND NOT terminal STREQUAL "0" AND
+       (NOT ALPHA_PKEXEC_EXECUTABLE OR ("$ENV{DISPLAY}" STREQUAL "" AND "$ENV{WAYLAND_DISPLAY}" STREQUAL "")))
+        execute_process(COMMAND test -t 0 INPUT_FILE /dev/tty RESULT_VARIABLE terminal ERROR_QUIET)
+    endif()
+    if(ALPHA_SUDO_EXECUTABLE AND terminal STREQUAL "0")
         set(${OUTPUT_VARIABLE} "${ALPHA_SUDO_EXECUTABLE}" PARENT_SCOPE)
         return()
     endif()
 
     if(ALPHA_PKEXEC_EXECUTABLE)
-        set(
-            ${OUTPUT_VARIABLE}
-            "${ALPHA_PKEXEC_EXECUTABLE}"
-            PARENT_SCOPE
-        )
+        set(command "${ALPHA_PKEXEC_EXECUTABLE}")
+        if(NOT terminal STREQUAL "0")
+            list(APPEND command --disable-internal-agent)
+        endif()
+        set(${OUTPUT_VARIABLE} ${command} PARENT_SCOPE)
         return()
     endif()
 
     message(FATAL_ERROR
         "Cannot acquire administrative privileges.\n"
-        "Install dependencies manually or enable Polkit."
+        "Run the build in an interactive terminal with sudo available or enable Polkit."
     )
 endfunction()
 
