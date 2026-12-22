@@ -84,7 +84,7 @@ class SceneLights2D {
     static unsigned tint(unsigned color, unsigned ambient) {
         return Renderer::tint(color, ambient);
     }
-    bool draw(SpriteBatch2D& batch, UI::WidgetArea area, const CameraFollow2D& camera,
+    bool draw(SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
               Vec3 ambient, Point lantern, unsigned cone, float gain, float strength, float time, auto&& actors) {
         if (!renderer_.draw(scene_, batch, area, camera, ambient, lantern, cone, gain, strength, time, actors))
             return false;

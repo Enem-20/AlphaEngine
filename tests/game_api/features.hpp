@@ -82,7 +82,10 @@ inline void gameFeatures() {
     CHECK(wall.occluded({.5f, .5f}, {2.5f, .5f}));
     CHECK(!wall.occluded({.1f, .1f}, {.7f, .3f}));
     LightField2D light;
-    CameraFollow2D camera;
+    CameraProjection2D camera;
+    CHECK((camera.centre.lerp({8, -4}, .25f) == Point2D{2, -1}));
+    CHECK((camera.project({12, 8}, 10, 20, 240, 160) == Point2D{250, 20}));
+    CHECK((camera.projectAt({0, 0}, 1, 0, 0, 10, 20, 240, 160) == Point2D{130, 100}));
     LightSource2D bulb[1]{};
     Point2D polygon[]{{0, 0}, {1, 0}, {0, 1}};
     bulb[0].polygon = polygon;

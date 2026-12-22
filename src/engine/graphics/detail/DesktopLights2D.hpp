@@ -15,7 +15,7 @@ class DesktopLights2D {
     float lastStrength_{};
     bool geometryChanged_{true};
 
-    void update(const auto& scene, UI::WidgetArea area, const CameraFollow2D& camera, Vec3 ambient,
+    void update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
                 Point lantern, float strength) {
         bool bake = scene.dirty || map_.changed(area.w, area.h, camera);
         if (scene.dirty) {
@@ -51,7 +51,7 @@ class DesktopLights2D {
         return true;
     }
     static unsigned tint(unsigned color, unsigned) { return color; }
-    bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraFollow2D& camera,
+    bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
               Vec3 ambient, Point lantern, unsigned, float, float strength, float time, auto& actors) {
         if (!actors()) return false;
         update(scene, area, camera, ambient, lantern, strength);

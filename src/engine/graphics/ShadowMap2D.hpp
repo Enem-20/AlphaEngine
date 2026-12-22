@@ -13,7 +13,7 @@ class ShadowMap2D {
     std::vector<Sample> samples_;
     std::vector<std::uint8_t> pixels_;
     unsigned width_{}, height_{}, revision_{};
-    CameraFollow2D last_{};
+    CameraProjection2D last_{};
     Material multiply_, glow_;
     unsigned l_{}, t_{}, r_{}, b_{};
 
@@ -24,11 +24,11 @@ class ShadowMap2D {
         glow_.blend = "additive";
         glow_.filter = "linear";
     }
-    bool changed(unsigned w, unsigned h, const CameraFollow2D& cam) const {
+    bool changed(unsigned w, unsigned h, const CameraProjection2D& cam) const {
         return w != width_ || h != height_ || cam.centre != last_.centre ||
                cam.halfHeight != last_.halfHeight || cam.halfWidth != last_.halfWidth;
     }
-    void bake(unsigned w, unsigned h, const CameraFollow2D& cam, Vec3 ambient,
+    void bake(unsigned w, unsigned h, const CameraProjection2D& cam, Vec3 ambient,
               std::span<const LightSource2D> lamps, std::span<const Occluder2D> solids, float shadow = .84f) {
         width_ = w;
         height_ = h;
