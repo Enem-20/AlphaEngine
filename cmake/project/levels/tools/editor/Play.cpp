@@ -30,7 +30,7 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
                 entry.path = std::filesystem::path(location.file_name()).lexically_proximate(ALPHA_PROJECT_ROOT).generic_string();
                 entry.line = location.line();
 #else
-                entry.path = "cmake/SceneComponents.hpp";
+                entry.path = "src/components/SceneComponents.hpp";
 #endif
             });
         },

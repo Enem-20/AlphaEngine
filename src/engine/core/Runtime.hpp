@@ -62,6 +62,11 @@ public:
     template<class... T> [[nodiscard]] Status registerComponents() {
         return services_.scene().template registerComponents<T...>();
     }
+    template<class T> bool mayHaveComponent() const noexcept {
+        if constexpr (requires { services_.scene().template mayHaveComponent<T>(); })
+            return services_.scene().template mayHaveComponent<T>();
+        else return true;
+    }
     template<class... T, class F> void each(F&& visit) {
         services_.scene().template each<T...>(static_cast<F&&>(visit));
     }

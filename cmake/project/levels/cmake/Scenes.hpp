@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/Game.hpp>
 #include "Geometry.hpp"
+#include <Alpha/Engine/SceneStorage.hpp>
 #if ALPHA_GAMEPAD && !ALPHA_PS1
 #include <Alpha/Engine/Gamepad.hpp>
 #include <map>
@@ -251,6 +252,11 @@ class Scenes {
         first_ = first;
     }
 #endif
+#if ALPHA_PS1
+    using Storage = Alpha::Engine::Levels::SceneStorage<Layout::levels>;
+#else
+    using Storage = Alpha::Engine::Levels::SceneStorage;
+#endif
     Layout::View view;
     const Layout::Level& currentLevel() const { return levels_[active_.index]; }
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
@@ -474,6 +480,8 @@ class Scenes {
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
         if (active_.sprites && dt > 0) active_.seconds += dt;
 #endif
+        if (!runtime.mayHaveComponent<Components::Spin>() && !runtime.mayHaveComponent<Components::Velocity>())
+            return {};
         auto advance = [dt](Vec3& v, const auto& speed) {
             v.x += speed.x * dt;
             v.y += speed.y * dt;

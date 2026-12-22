@@ -320,7 +320,7 @@ class ScriptInspector {
                     files_.push_back(i->path());
             }
         }
-        for (auto name : {"limits.json", "settings.json", "cmake/SceneComponents.hpp"}) {
+        for (auto name : {"limits.json", "settings.json"}) {
             std::error_code ec;
             auto path = root_ / name;
             if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)))
