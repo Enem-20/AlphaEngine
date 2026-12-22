@@ -13,7 +13,7 @@ struct InspectorEdit {
             auto end = draft.data() + draft.size();
             auto [last, error] = std::from_chars(draft.data(), end, size);
             if (last != end || error != std::errc{} || size < 1) {
-                return fail("Expected a positive canvas size");
+                return fail(field + " must be an integer greater than zero");
             }
         } else if (auto* o = edit.object()) {
             if (field == "Name")

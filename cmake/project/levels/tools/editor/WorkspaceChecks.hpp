@@ -153,6 +153,82 @@ struct WorkspaceChecks {
         std::filesystem::remove(doc.originFile(name).parent_path(), ec);
         return check;
     }
+    static Status checkCodeTools(const std::filesystem::path& file) {
+        auto path = file.parent_path() / "hierarchy" / "editing.lua";
+        std::string original = "local a = 'тест'\nlocal b = 'тест'\nreturn a";
+        if (auto status = writeDocumentFile(path, original); !status) return status;
+        ScriptInspector editor;
+        editor.browse(path);
+        const auto& d = editor.document();
+        auto key = [&](SDL_Scancode code, SDL_Keymod mod = 0) {
+            TextInput::Input event;
+            event.key.scancode = code;
+            event.key.mod = mod;
+            editor.input(event);
+        };
+        auto type = [&](std::string text) { editor.input({{}, std::move(text)}); };
+        key(SDL_SCANCODE_H, SDL_KMOD_CTRL);
+        type("тест");
+        if (d.selection() != "тест" || d.row(d.cursor)) return fail("Unicode search failed");
+        key(SDL_SCANCODE_F3, SDL_KMOD_SHIFT);
+        if (d.row(d.cursor) != 1) return fail("Reverse search failed");
+        key(SDL_SCANCODE_F3);
+        if (d.row(d.cursor)) return fail("Search did not wrap");
+        key(SDL_SCANCODE_TAB);
+        type("ok");
+        key(SDL_SCANCODE_RETURN);
+        if (d.text != "local a = 'ok'\nlocal b = 'тест'\nreturn a") return fail("Single replace failed");
+        key(SDL_SCANCODE_Z, SDL_KMOD_CTRL);
+        key(SDL_SCANCODE_H, SDL_KMOD_CTRL);
+        key(SDL_SCANCODE_TAB);
+        type("value");
+        key(SDL_SCANCODE_RETURN, SDL_KMOD_CTRL);
+        if (d.text != "local a = 'value'\nlocal b = 'value'\nreturn a") return fail("Replace all failed");
+        key(SDL_SCANCODE_Z, SDL_KMOD_CTRL);
+        if (d.text != original || editor.dirty()) return fail("Replace all undo failed");
+        key(SDL_SCANCODE_G, SDL_KMOD_CTRL);
+        type("3");
+        key(SDL_SCANCODE_RETURN);
+        if (d.cursor != original.find("return")) return fail("Line navigation failed");
+        key(SDL_SCANCODE_HOME, SDL_KMOD_CTRL | SDL_KMOD_SHIFT);
+        key(SDL_SCANCODE_TAB);
+        if (d.text != "    local a = 'тест'\n    local b = 'тест'\nreturn a") return fail("Block indent failed");
+        key(SDL_SCANCODE_TAB, SDL_KMOD_SHIFT);
+        if (d.text != original) return fail("Block outdent failed");
+        key(SDL_SCANCODE_A, SDL_KMOD_CTRL);
+        type("ui:mo");
+        if (d.hint() != "ui:mount(root)") return fail("Lua API hint failed");
+        key(SDL_SCANCODE_TAB);
+        if (d.text != "ui:mount") return fail("Lua API completion failed");
+        type("({})");
+        key(SDL_SCANCODE_LEFT);
+        key(SDL_SCANCODE_LEFT);
+        key(SDL_SCANCODE_RETURN);
+        if (d.text != "ui:mount({\n    \n})" || d.column(d.cursor) != 4) return fail("Smart newline failed");
+        CodeDiagnostics diagnostics;
+        editor.replaceAll("local a = 1\nlocal b = )");
+        diagnostics.update(d, true);
+        if (diagnostics.row() != 1) return fail("Lua diagnostic position failed: " + diagnostics.message());
+        editor.replaceAll("error('must never run')");
+        diagnostics.update(d, true);
+        if (!diagnostics.message().empty()) return fail("Lua check executed script");
+        CodeDocument json;
+        json.path = "test.json";
+        json.replace("{\n  \"bad\": ]}");
+        CodeDiagnostics fields;
+        fields.update(json, true);
+        if (fields.row() != 1) return fail("JSON diagnostic position failed");
+        json.undo();
+        json.replace("{}");
+        fields.update(json, true);
+        if (!fields.message().empty()) return fail("Stale JSON diagnostic");
+        auto cpp = BuildLocation::parse("src/main.cpp:42:9: error: test");
+        auto slang = BuildLocation::parse("src/light.slang(14,3): error 20");
+        if (cpp.line != 42 || cpp.column != 9 || cpp.message != "error: test" ||
+            slang.line != 14 || slang.column != 3 || slang.path != "src/light.slang")
+            return fail("Compiler locations failed");
+        return {};
+    }
     Status checkWorkspace() {
         Document doc({});
         doc.catalog = w.document_.catalog;
@@ -202,6 +278,7 @@ struct WorkspaceChecks {
             return fail(layout.error());
         if (auto status = EditorStyle::checkFrame(*layout, initial); !status)
             return status;
+        if (auto status = EditorStyle::checkRedraws(*layout, frame); !status) return status;
         auto sample = readDocumentFile(EditorStyle::examplePath());
         if (!sample)
             return fail(sample.error());
@@ -351,6 +428,12 @@ struct WorkspaceChecks {
         if (auto result = w.document_.load(); !result)
             return result;
         auto& edit = w.document_.edit;
+        auto originalWidth = edit.scene().canvasWidth;
+        w.field_ = "Canvas W";
+        w.draft_.clear();
+        w.commit();
+        if (w.error_ || !w.field_.empty() || edit.scene().canvasWidth != originalWidth)
+            return fail("Empty canvas edit changed the scene");
         for (unsigned i = 0; i < edit.data.scenes.size(); ++i) {
             edit.page = int(i);
             if (auto result = w.play_.play(w.runtime_, edit.data, edit.page); !result)
@@ -480,6 +563,7 @@ struct WorkspaceChecks {
             return result;
         if (auto result = DialogueGraph::check(file.parent_path() / "hierarchy" / "graph"); !result)
             return result;
+        if (auto result = checkCodeTools(file); !result) return result;
         if (auto result = w.script_.check(file); !result)
             return result;
         if (auto result = w.frame(); !result)

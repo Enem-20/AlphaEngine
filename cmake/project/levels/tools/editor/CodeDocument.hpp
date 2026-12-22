@@ -7,6 +7,7 @@
 #include <set>
 #include <sstream>
 #include "UndoTree.hpp"
+#include "CodeHints.hpp"
 #include <Alpha/Engine/Authoring/DialogueGraphLocales.hpp>
 
 namespace Editor {
@@ -25,7 +26,20 @@ class CodeDocument {
     DialogueGraphLocales locales_;
     std::string original_;
     std::set<std::string, std::less<>> words_, keywords_;
+    CodeHints hints_;
+    std::string owner_;
     std::size_t prefix_{};
+    mutable unsigned indexed_{};
+    mutable std::vector<std::size_t> lines_;
+    const auto& lines() const {
+        if (indexed_ != history_.head() || lines_.empty()) {
+            lines_.assign(1, 0);
+            for (auto i = text.find('\n'); i != text.npos; i = text.find('\n', i + 1))
+                lines_.push_back(i + 1);
+            indexed_ = history_.head();
+        }
+        return lines_;
+    }
     bool crlf_{}, bom_{}, lua_{}, json_{};
     static bool continuation(char c) { return (static_cast<unsigned char>(c) & 192) == 128; }
     void dictionary() {
@@ -112,6 +126,7 @@ class CodeDocument {
                 add(words_, "Canvas RectTransform Button ProgressBar Slider");
         }.template operator()<UI::GameCanvas>();
 #endif
+        hints_.load(path, words_);
         for (std::size_t i = 0; i < text.size();) {
             if (!word(text[i])) {
                 ++i;
@@ -167,13 +182,86 @@ class CodeDocument {
         }
         return i;
     }
+    int lineCount() const { return int(lines().size()); }
+    int row(std::size_t at) const {
+        const auto& index = lines();
+        return int(std::upper_bound(index.begin(), index.end(), at) - index.begin()) - 1;
+    }
+    std::size_t lineStart(int line) const { return lines()[std::clamp(line, 0, lineCount() - 1)]; }
+    std::size_t wordEdge(bool right) const {
+        auto at = cursor;
+        auto kind = [&](std::size_t i) {
+            unsigned char c = text[i];
+            return std::isspace(c) ? 0 : word(c) || c >= 128 ? 1 : 2;
+        };
+        if (right) {
+            if (at == text.size()) return at;
+            int group = kind(at);
+            while (at < text.size() && kind(at) == group) at = next(at);
+            while (at < text.size() && !kind(at)) at = next(at);
+        } else {
+            while (at && !kind(prev(at))) at = prev(at);
+            if (!at) return at;
+            int group = kind(prev(at));
+            while (at && kind(prev(at)) == group) at = prev(at);
+        }
+        return at;
+    }
     void vertical(int dir, bool extend) {
-        auto i = dir < 0 ? begin(cursor) : end(cursor);
-        if (dir < 0 && i)
-            i = begin(i - 1);
-        if (dir > 0 && i < text.size())
-            ++i;
-        move(atColumn(i, column(cursor)), extend);
+        move(atColumn(lineStart(row(cursor) + dir), column(cursor)), extend);
+    }
+    void indent(bool remove) {
+        if (!remove && cursor == anchor) {
+            replace(std::string(4 - column(cursor) % 4, ' '));
+            return;
+        }
+        auto first = begin(std::min(cursor, anchor)), last = std::max(cursor, anchor);
+        if (last > first && last != std::min(cursor, anchor) && text[last - 1] == '\n') --last;
+        last = end(last);
+        const bool backwards = cursor < anchor, single = cursor == anchor;
+        const auto offset = cursor - first;
+        std::string result;
+        std::size_t skipped{};
+        for (auto pos = first;;) {
+            auto stop = end(pos);
+            if (remove) {
+                auto start = pos;
+                if (pos < stop && text[pos] == '\t') ++pos;
+                else while (pos < stop && pos - start < 4 && text[pos] == ' ') ++pos;
+                skipped = pos - start;
+            } else result += "    ";
+            result.append(text, pos, stop - pos);
+            if (stop == last) break;
+            result += '\n';
+            pos = stop + 1;
+        }
+        move(first);
+        move(last, true);
+        replace(std::move(result));
+        if (single) move(first + offset - std::min(offset, skipped));
+        else {
+            anchor = first;
+            if (backwards) std::swap(anchor, cursor);
+        }
+    }
+    void newline() {
+        const auto from = std::min(cursor, anchor), to = std::max(cursor, anchor);
+        auto start = begin(from), i = start;
+        while (i < from && (text[i] == ' ' || text[i] == '\t')) ++i;
+        auto pad = text.substr(start, i - start);
+        auto previous = std::string_view(text).substr(i, from - i);
+        auto open = previous.empty() ? ' ' : previous.back();
+        bool pair = to < text.size() && ((open == '{' && text[to] == '}') ||
+                    (open == '(' && text[to] == ')') || (open == '[' && text[to] == ']'));
+        bool deepen = open == '{' || open == '(' || open == '[' ||
+            (lua_ && (previous.ends_with(" then") || previous.ends_with(" do") || previous == "else" ||
+                      previous == "repeat" || (previous.contains("function") && open == ')')));
+        std::string value = "\n" + pad;
+        if (deepen) value += pad.starts_with('\t') ? "\t" : "    ";
+        auto target = from + value.size();
+        if (pair) value += "\n" + pad;
+        replace(std::move(value));
+        move(target);
     }
     void move(std::size_t at, bool extend = false) {
         cursor = at;
@@ -226,13 +314,37 @@ class CodeDocument {
         while (prefix_ && word(text[prefix_ - 1]))
             --prefix_;
         auto prefix = text.substr(prefix_, cursor - prefix_);
-        if (!force && prefix.size() < 2)
-            return;
-        if (force)
-            dictionary();
+        owner_.clear();
+        if (lua_ && prefix_ && (text[prefix_-1] == ':' || text[prefix_-1] == '.')) {
+            auto first = prefix_ - 1;
+            while (first && word(text[first-1])) --first;
+            owner_ = text.substr(first, prefix_ - first);
+        }
+        if (force) dictionary();
+        if (hints_.complete(owner_, prefix, choices)) return;
+        if (!force && prefix.size() < 2) return;
         for (auto it = words_.lower_bound(prefix); it != words_.end() && it->starts_with(prefix); ++it)
             if (*it != prefix)
                 choices.push_back(*it);
+    }
+    std::string_view hint() const {
+        if (json_) return {};
+        if (!choices.empty()) {
+            auto signature = hints_.signature(owner_ + choices[choice]);
+            return signature.empty() ? hints_.signature(choices[choice]) : signature;
+        }
+        const auto start = begin(cursor);
+        auto line = std::string_view(text).substr(start, cursor - start);
+        auto opening = line.rfind('(');
+        if (opening == line.npos) return {};
+        auto paren = start + opening;
+        auto args = line.substr(opening);
+        if (args.contains(')')) return {};
+        auto name = paren;
+        while (name && (word(text[name-1]) || text[name-1] == ':' || text[name-1] == '.')) --name;
+        auto key = std::string_view(text).substr(name, paren-name);
+        auto signature = hints_.signature(key);
+        return signature.empty() ? hints_.signature(key.substr(key.find_last_of(".:")+1)) : signature;
     }
     void accept() {
         if (choices.empty())

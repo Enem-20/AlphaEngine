@@ -44,6 +44,9 @@ public:
         bool (*component)(void*, unsigned, const char*, bool);
         bool (*field)(void*, unsigned, const char*, const char*, double&, bool, bool*, const char**, std::size_t*);
     };
+#if !defined(ALPHA_PS1)
+    [[nodiscard]] static Status checkSyntax(const char* source, std::size_t size);
+#endif
     PortableLua() = default;
     PortableLua(const PortableLua&) = delete;
     PortableLua& operator=(const PortableLua&) = delete;
