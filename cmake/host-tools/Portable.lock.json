@@ -1,0 +1,10 @@
+{
+  "linux-x86_64": {
+    "archive": "alpha-host-tools-0.35.0-linux-x86_64.tar.gz",
+    "sha256": "b9c7b257610455ad6601793335aae20e034cdca84acc6bb9b683d0838c582f78"
+  },
+  "windows-x86_64": {
+    "archive": "alpha-host-tools-0.35.0-windows-x86_64.tar.gz",
+    "sha256": "4119a9add8ec6a90734d35de699406ae99b2aee53af1403e047d6d2863bec508"
+  }
+}

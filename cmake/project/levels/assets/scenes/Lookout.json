@@ -1,0 +1,75 @@
+{
+  "name": "Lookout",
+  "objects": [
+    {
+      "name": "Main Camera",
+      "role": "Camera",
+      "x": 320,
+      "y": 260,
+      "z": 520,
+      "rx": -23,
+      "ry": 32,
+      "rz": 0,
+      "width": 48,
+      "height": 100,
+      "depth": 100,
+      "color": "#cccccc"
+    },
+    {
+      "name": "Platform",
+      "role": "Cube",
+      "x": 0,
+      "y": -82,
+      "z": 0,
+      "rx": 0,
+      "ry": 0,
+      "rz": 0,
+      "width": 450,
+      "height": 20,
+      "depth": 340,
+      "color": "#52798a"
+    },
+    {
+      "name": "Tower",
+      "role": "Cube",
+      "x": -65,
+      "y": 20,
+      "z": -30,
+      "rx": 0,
+      "ry": 0,
+      "rz": 0,
+      "width": 110,
+      "height": 184,
+      "depth": 110,
+      "color": "#ecd9af"
+    },
+    {
+      "name": "Roof",
+      "role": "Pyramid",
+      "x": -65,
+      "y": 166,
+      "z": -30,
+      "rx": 0,
+      "ry": 0,
+      "rz": 0,
+      "width": 150,
+      "height": 108,
+      "depth": 150,
+      "color": "#df6b42"
+    },
+    {
+      "name": "Beacon",
+      "role": "Cube",
+      "x": 100,
+      "y": -28,
+      "z": 60,
+      "rx": 0,
+      "ry": 25,
+      "rz": 0,
+      "width": 88,
+      "height": 88,
+      "depth": 88,
+      "color": "#5dcbb1"
+    }
+  ]
+}

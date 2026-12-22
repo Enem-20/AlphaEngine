@@ -40,11 +40,15 @@ class RuntimeResources {
     using Version = unsigned long long;
     Backend backend_;
 
-    Version revision() const noexcept {
-        Scene::Guard guard(backend_.binding);
-        if (!guard) return 0;
-        return guard.state->locked([&](Cache&) { return backend_.revision(*guard.state); });
+#if __has_include(<string>)
+    static Result<Resource> readBytes(const Lease& lease, const char* key) {
+        Resource result;
+        auto version = Backend::readBytes(lease, key, result.bytes);
+        if (!version) return fail(version.error());
+        result.version = *version;
+        return result;
     }
+#endif
 
     template<class Fn>
     auto access(const auto& path, Fn&& fn) const {
@@ -172,16 +176,18 @@ public:
     explicit RuntimeResources(detail::World& world) : backend_(world) {}
 #endif
     [[nodiscard]] auto memory() const noexcept { return backend_.memory(); }
+    [[nodiscard]] Version revision() const noexcept {
+        Scene::Guard guard(backend_.binding);
+        if (!guard) return 0;
+        return guard.state->locked([&](Cache&) { return backend_.revision(*guard.state); });
+    }
 
 #if __has_include(<string>)
+    [[nodiscard]] Result<Resource> readResource(const std::string& path) const {
+        return access(path, readBytes);
+    }
     [[nodiscard]] auto loadResource(std::string path) const {
-        return schedule(std::move(path), [](const Lease& lease, const char* key) -> Result<Resource> {
-            Resource result;
-            auto version = Backend::readBytes(lease, key, result.bytes);
-            if (!version) return fail(version.error());
-            result.version = *version;
-            return result;
-        });
+        return schedule(std::move(path), readBytes);
     }
     [[nodiscard]] Status invalidateResource(const std::string& path) const {
         return access(path, invalidate<true>);
@@ -217,27 +223,23 @@ public:
     [[nodiscard]] auto saveAsync(const auto& path, const T& value) const {
 #if ALPHA_PS1
         return GameJobs{}.submit([&] { return save(path, value); });
-#elif ALPHA_PACKED_GAME
-        return schedule(path, [bytes = Backend::encodeGraph(value)](const Lease& lease, const char* key) -> Status {
-            if (!bytes) return fail(bytes.error());
-            return commit<T>(lease, key, [&] { return Backend::writeGraph(key, *bytes); });
-        });
 #else
-        return saveGraphAsync(backend_, path, value);
+        Scene::Guard guard(backend_.binding);
+        if (!guard) return Backend::template unavailable<Status>();
+        auto key = detail::resourcePath<Backend::readThrough>(path, [](const char* name) -> Result<std::string> {
+            return std::string(name);
+        });
+        if (!key) return backend_.jobs->submit([error = key.error()]() -> Status { return fail(error); });
+        // Snapshot borrowed pointers while the caller owns the graph. Keep the
+        // full lease so the job checks and invalidates the same cache as save().
+        auto data = Backend::encodeGraph(key->c_str(), value);
+        return backend_.jobs->submit([lease = backend_.acquire(guard.state), name = std::move(*key),
+                                       data = std::move(data)]() -> Status {
+            if (!data) return fail(data.error());
+            return commit<T>(lease, name.c_str(), [&] { return Backend::writeGraph(lease, name.c_str(), *data); });
+        });
 #endif
     }
-
-#if !ALPHA_PACKED_GAME
-private:
-    template<class Store, class T> static auto saveGraphAsync(const Store& source, const auto& path, const T& value) {
-        Scene::Guard guard(source.binding);
-        if (!guard) return Store::template unavailable<Status>();
-        auto key = detail::resourcePath<Store::readThrough>(path, [](const char* name) -> Result<std::string> { return std::string(name); });
-        if (!key) return source.jobs->submit([error = key.error()]() -> Status { return fail(error); });
-        return source.writeGraphAsync(source.acquire(guard.state), std::move(*key), value);
-    }
-public:
-#endif
     template<class T> [[nodiscard]] auto watch(const auto& path) const;
     [[nodiscard]] Status unload(const auto& path) const { return access(path, invalidate<>); }
 

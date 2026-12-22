@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Alpha/Engine/Module.hpp>
+#include <Alpha/Engine/BitmapFont.hpp>
 #include <map>
 #include <set>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace Alpha::Engine::UI {
@@ -16,15 +16,11 @@ public:
                               std::string_view text, float size, std::string_view align);
 
 private:
-    struct Glyph {
-        int x, y, width, height, offsetX, offsetY, advance;
-    };
+    using Glyph = BitmapFont::Glyph;
     struct Face {
-        int em{}, lineHeight{}, width{}, height{};
+        BitmapFont font;
         const char* texture{};
         std::uint64_t version{}, revision{};
-        std::unordered_map<std::uint32_t, Glyph> glyphs;
-        std::unordered_map<std::uint64_t, int> kerning;
     };
     struct Letter {
         const Glyph* glyph;

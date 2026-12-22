@@ -9,7 +9,9 @@ namespace Alpha::Json {
     namespace {
         class Parser {
         public:
-            explicit Parser(std::string_view input) : _input(input) {}
+            explicit Parser(std::string_view input, std::string_view member = {},
+                            std::vector<std::string>* keys = nullptr)
+                : _input(input), _member(member), _keys(keys) {}
 
             Result<Value> parse() {
                 auto result = value(0);
@@ -21,6 +23,8 @@ namespace Alpha::Json {
 
         private:
             std::string_view _input;
+            std::string_view _member;
+            std::vector<std::string>* _keys;
             std::size_t _pos = 0;
 
             std::unexpected<std::string> failure(std::string_view message) const {
@@ -41,11 +45,11 @@ namespace Alpha::Json {
                 return true;
             }
 
-            Result<Value> value(std::size_t depth) {
+            Result<Value> value(std::size_t depth, bool ordered = false) {
                 whitespace();
                 if (depth >= maxDepth && (peek() == '{' || peek() == '['))
                     return failure("Maximum JSON nesting depth exceeded");
-                if (take('{')) return object(depth + 1);
+                if (take('{')) return object(depth + 1, ordered);
                 if (take('[')) return array(depth + 1);
                 if (peek() == '"') return string();
                 if (peek() == '-' || digit()) return number();
@@ -55,7 +59,7 @@ namespace Alpha::Json {
                 return failure("Expected a JSON value");
             }
 
-            Result<Value> object(std::size_t depth) {
+            Result<Value> object(std::size_t depth, bool ordered) {
                 Object result;
                 whitespace();
                 if (take('}')) return result;
@@ -65,7 +69,8 @@ namespace Alpha::Json {
                     if (!key) return std::unexpected(key.error());
                     whitespace();
                     if (!take(':')) return failure("Expected ':' after object key");
-                    auto item = value(depth);
+                    if (ordered) _keys->push_back(*key);
+                    auto item = value(depth, _keys && depth == 1 && *key == _member);
                     if (!item) return item;
                     if (!result.emplace(std::move(*key), std::move(*item)).second)
                         return failure("Duplicate object key");
@@ -208,6 +213,12 @@ namespace Alpha::Json {
                 return failure("Unterminated string");
             }
         };
+    }
+
+    Result<Value> Codec::parseWithOrder(std::string_view input, std::string_view member,
+                                        std::vector<std::string>& keys) const {
+        keys.clear();
+        return Parser(input, member, &keys).parse();
     }
 
     Result<Value> Codec::parse(std::string_view input) const {

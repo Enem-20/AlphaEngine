@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 file(READ "${HINTS}" engine)
 foreach(fragment IN ITEMS
         "|Alpha.Assets.Palette|Alpha.Resource"

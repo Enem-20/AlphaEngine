@@ -5,6 +5,12 @@
 #include <Alpha/Engine/detail/SceneObjects.hpp>
 #if !ALPHA_PS1
 #include <algorithm>
+#if defined(ALPHA_LIVE_LUA_DIR)
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#endif
 #endif
 
 namespace Alpha::Engine::detail {
@@ -17,6 +23,9 @@ class SceneBehaviours {
         Entry* next{};
 #if !ALPHA_PS1
         Entry* sibling{};
+#if defined(ALPHA_LIVE_LUA_DIR)
+        std::filesystem::file_time_type stamp{};
+#endif
 #endif
         const char* path{};
         unsigned owner{}, handle{};
@@ -74,11 +83,7 @@ class SceneBehaviours {
         entry->handle = 0;
     }
 
-    Result<Entry*> attach(SceneObject& object, GameScripts::Script script, unsigned handle, bool enabled) {
-        if (!handle || (handle & nativeHandleBit)) return fail("Behaviour handles exhausted");
-        if (!script.source) return fail("Unknown Lua script");
-        auto* entry = acquire(pool_);
-        if (!entry) return fail("Lua instance capacity exceeded");
+    static Status start(Entry& entry, SceneObject& object, const char* source, unsigned size) {
         PortableLua::Bindings bindings{&object, [](void* context, const char* name, const char* key,
                                                  double& number, bool write, bool* boolean) {
             return static_cast<SceneObject*>(context)->field(name, key, number, write, boolean);
@@ -87,8 +92,95 @@ class SceneBehaviours {
             double unused{};
             return static_cast<SceneObject*>(context)->field(name, key, unused, write, nullptr, &text, &length);
         }, [](void* context) { return static_cast<SceneObject*>(context)->getComponent<Material>(); }};
-        const auto size = static_cast<unsigned>(std::strlen(script.source));
-        if (auto status = entry->lua.start(script.source, size, object.transform(), &bindings); !status) {
+        return entry.lua.start(source, size, object.transform(), &bindings);
+    }
+
+#if defined(ALPHA_LIVE_LUA_DIR)
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point nextPoll_{};
+
+    static Result<std::string> readSource(const std::filesystem::path& path) {
+        std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        auto size = stream.tellg();
+        if (size <= 0 || size > 16 * 1024 * 1024) return fail("Invalid Lua source size");
+        std::string source(static_cast<std::size_t>(size), '\0');
+        if (!stream.seekg(0).read(source.data(), size)) return fail("Cannot read Lua source");
+        return source;
+    }
+
+    Status replace(Entry*& slot, SceneObject& object, const std::string& source) {
+        auto* old = slot;
+        std::unique_ptr<Entry> next(new (std::nothrow) Entry);
+        std::unique_ptr<unsigned char[]> state(new (std::nothrow) unsigned char[GameLua::capacity()]);
+        if (!next || !state) return fail("Cannot allocate Lua replacement");
+        FixedWriter snapshot(state.get(), GameLua::capacity(), 0);
+        if (auto status = old->lua.script_.write(snapshot); !status) return status;
+        auto size = snapshot.finish();
+        if (!size) return fail(size.error());
+        const auto transform = object.transform();
+        if (auto status = start(*next, object, source.data(), unsigned(source.size())); !status) return status;
+        FixedReader reader(state.get(), *size, 0);
+        if (auto status = next->lua.script_.read(reader); !status) {
+            object.transform() = transform;
+            return status;
+        }
+        next->next = old->next;
+        next->owner = old->owner;
+        next->path = old->path;
+        next->stamp = old->stamp;
+        next->handle = old->handle;
+        next->enabled = old->enabled;
+        slot = next.release();
+        if (!slot->next) tail_ = &slot->next;
+        groups_ = 0;
+        delete old;
+        return {};
+    }
+
+    void poll(SceneObjects& objects) {
+        if (!head_) return;
+        const auto now = Clock::now();
+        if (now < nextPoll_) return;
+        nextPoll_ = now + std::chrono::milliseconds(250);
+        for (auto** cursor = &head_; *cursor; cursor = &(*cursor)->next) {
+            auto& entry = **cursor;
+            auto path = std::filesystem::path(ALPHA_LIVE_LUA_DIR) / entry.path;
+            std::error_code error;
+            const auto stamp = std::filesystem::last_write_time(path, error);
+            if (error || stamp == entry.stamp) continue;
+            auto* object = objects.findObject(entry.owner);
+            if (!object) continue;
+            auto source = readSource(path);
+            if (!source) continue;
+            entry.stamp = stamp;
+            if (auto result = replace(*cursor, *object, *source); !result)
+                std::fprintf(stderr, "%s - %s\n", entry.path, result.error().c_str());
+        }
+    }
+#endif
+
+    static Status open(Entry& entry, SceneObject& object, GameScripts::Script script) {
+#if defined(ALPHA_LIVE_LUA_DIR)
+        if constexpr (GameLimits::dynamic) {
+            auto path = std::filesystem::path(ALPHA_LIVE_LUA_DIR) / script.name;
+            std::error_code error;
+            entry.stamp = std::filesystem::last_write_time(path, error);
+            if (!error) {
+                auto source = readSource(path);
+                if (!source) return fail(source.error());
+                return start(entry, object, source->data(), unsigned(source->size()));
+            }
+        }
+#endif
+        return start(entry, object, script.source, unsigned(std::strlen(script.source)));
+    }
+
+    Result<Entry*> attach(SceneObject& object, GameScripts::Script script, unsigned handle, bool enabled) {
+        if (!handle || (handle & nativeHandleBit)) return fail("Behaviour handles exhausted");
+        if (!script.source) return fail("Unknown Lua script");
+        auto* entry = acquire(pool_);
+        if (!entry) return fail("Lua instance capacity exceeded");
+        if (auto status = open(*entry, object, script); !status) {
             release(entry);
             return fail(status.error());
         }
@@ -223,6 +315,9 @@ public:
 
     [[nodiscard]] Status tick(float dt, SceneObjects& objects, [[maybe_unused]] auto& jobs) {
 #if ALPHA_PORTABLE_LUA && !ALPHA_PS1
+#if defined(ALPHA_LIVE_LUA_DIR)
+        if constexpr (available && GameLimits::dynamic) poll(objects);
+#endif
         if constexpr (available) if (count_ > 1 && jobs.workerCount() > 1) {
             if (!groupOwners()) return fail("Cannot allocate Lua dispatch index");
             if (groups_ > 1) return jobs.parallelFor(groups_, [&](std::size_t index) -> Status {

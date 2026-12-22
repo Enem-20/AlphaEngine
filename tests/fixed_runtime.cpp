@@ -141,6 +141,14 @@ int main() {
     encoder.begin();
     MUST(encoder.process(game.scene()));
     CHECK(encoder.frame().count == 0);
+    commands[0].w = commands[0].h = 10;
+    commands[0].surface.page = 3;
+    commands[0].mapping.mapped = true;
+    CHECK(!encoder.fill(32767, 0, 1, 1, 0));
+    CHECK(encoder.fill(-2, 3, 4, 5, 0xff00));
+    CHECK(encoder.frame().count == 1 && commands[0].color == 0xff00);
+    CHECK(commands[0].points[0].x == -2 && commands[0].points[2].y == 8);
+    CHECK(!commands[0].textured() && !commands[0].h && !commands[0].surface.page && !commands[0].mapping.mapped);
     object->setActive(true);
     MUST(game.tick(.5f, {}, serial));
     CHECK(script->enables == 2 && script->starts == 1);

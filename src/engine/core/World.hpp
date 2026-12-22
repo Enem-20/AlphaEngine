@@ -27,18 +27,18 @@ bool loadAsset(void*, const char*, const char*, AssetView*, char*, std::size_t) 
 std::uint64_t assetEpoch(void*) noexcept;
 
 struct World {
-    const std::thread::id owner = std::this_thread::get_id();
+    RuntimeAccess access;
     const Config config;
     std::atomic_bool quit{};
     std::uint64_t appliedPolicy{};
     Jobs jobs;
     WindowRegistry windows{quit};
-    SettingsState settings{config, windows, jobs};
+    SettingsState settings{config, windows, jobs, access};
     SharedOwner sharedOwner;
     ResourceRegistry resources;
     Host host;
     std::vector<OverlayQuad> overlay;
-    bool layingOut{}, ticking{}, stopped{};
+    bool layingOut{};
     std::unique_ptr<FrameLayers<RuntimeResources>> layers;
 
     ModuleErrors errors;
@@ -53,12 +53,13 @@ struct World {
     const ComponentFactory* gameComponents{};
     SceneStore scene;
     ModuleReloader reloader{host, settings, windows, resources, scene, bindings, errors,
-                            modules, services, scheduler, watcher};
+                            modules, services, scheduler, watcher, access};
     static Status dispatch(void*, std::size_t, ParallelTask, void*, std::size_t) noexcept;
     World(Config config, Jobs pool);
     ~World();
-    Status shutdown();
-    Status requireOwner() const;
+    Status shutdown(SceneCleanup cleanup = {});
+    Status requireOwner() const { return access.requireOwner(); }
+    Result<GameCapabilities> graphics() const;
     Result<const Codecs::value_type*> registerCodec(ComponentCodec codec);
     Status resolveComponent(std::string_view type);
     Status update(float dt, FrameUpdate update);

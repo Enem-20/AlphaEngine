@@ -17,6 +17,6 @@ if(ALPHA_LUA_HINTS)
     alpha_lua_hints(test_asset_api engine "${hints}" ASSET_MODULES PaletteLoader1)
     add_test(NAME asset_api_hints COMMAND "${CMAKE_COMMAND}"
         "-DHINTS=${hints}" "-DGENERATOR=$<TARGET_FILE:Alpha::Tool>"
-        "-DTEMPLATE=${PROJECT_SOURCE_DIR}/src/cmake/scripts/LuaEngine.lua.in"
+        "-DTEMPLATE=${PROJECT_SOURCE_DIR}/cmake/scripts/LuaEngine.lua.in"
         "-DMODULE=$<TARGET_FILE:PaletteLoader1>" -P "${CMAKE_CURRENT_SOURCE_DIR}/hints.cmake")
 endif()

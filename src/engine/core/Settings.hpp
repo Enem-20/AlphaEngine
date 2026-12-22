@@ -40,6 +40,7 @@ class ConsoleSettings {
 #endif
     std::uint32_t fps_{};
     unsigned interval_{};
+    bool closed_{};
     [[nodiscard]] Status setLimit(std::uint32_t fps) noexcept;
     [[nodiscard]] Status request(SettingsOp op, std::uint32_t fps) noexcept;
 public:
@@ -48,6 +49,7 @@ public:
     ConsoleSettings(const ConsoleSettings&) = delete;
     ConsoleSettings& operator=(const ConsoleSettings&) = delete;
     [[nodiscard]] Status configure(const char* title, std::uint32_t fps) noexcept;
+    void close() noexcept { closed_ = true; }
     unsigned interval() const noexcept { return interval_; }
 };
 #endif
@@ -114,8 +116,8 @@ public:
 private:
     const detail::SettingsService* service_;
     Status request(detail::SettingsOp op, std::uint32_t value = 0) const {
-        if (!service_) return fail("Settings unavailable");
-        if (auto* error = service_->request(service_->context, op, value)) return fail(error);
+        if (!service_) [[unlikely]] return fail("Settings unavailable");
+        if (auto* error = service_->request(service_->context, op, value)) [[unlikely]] return fail(error);
         return {};
     }
 #if ALPHA_DOCUMENT_FORMATS

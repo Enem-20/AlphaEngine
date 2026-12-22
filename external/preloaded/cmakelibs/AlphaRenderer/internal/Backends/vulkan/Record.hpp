@@ -104,9 +104,15 @@ inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTa
                 needsScale = false;
             }
             struct { std::array<float, 8> xy; std::array<float, 4> color, uv; } values{quad.xy, quad.color, quad.uv};
+            if (quad.triangle) {
+                const auto a = quad.texCoord(0), b = quad.texCoord(1), c = quad.texCoord(2);
+                values.uv = {a[0], a[1], b[0], b[1]};
+                values.xy[6] = c[0];
+                values.xy[7] = c[1];
+            }
             static_assert(sizeof(values) == 64);
             vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(values), &values);
-            vkCmdDraw(cmd, 6, 1, 0, 0);
+            vkCmdDraw(cmd, quad.triangle ? 3 : 6, 1, 0, quad.triangle ? 1 : 0);
         }
     }
     return check(vkEndCommandBuffer(cmd), "End secondary command buffer");

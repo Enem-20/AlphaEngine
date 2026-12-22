@@ -1,5 +1,5 @@
 #include <Alpha/Engine/Screen.hpp>
-#include "core/World.hpp"
+#include <Alpha/Engine/Formats.hpp>
 
 #include <charconv>
 
@@ -182,6 +182,7 @@ struct Mounted {
     }
 
     Status sync(Runtime& game, void* model, bool initial = false) {
+        if (!view.active()) return fail("UI screen no longer active");
         if (!initial) {
             for (auto& range : ranges)
                 if (auto status = range.input(game, model); !status) return status;
@@ -189,8 +190,10 @@ struct Mounted {
                 auto* object = game.findObject(id);
                 auto* button = object ? object->getComponent<Button>() : nullptr;
                 if (!button) return fail("Missing bound UI button");
-                if (button->clicked)
+                if (button->clicked) {
                     if (auto status = action->click(model); !status) return status;
+                    if (!view.active()) return fail("UI screen no longer active");
+                }
             }
         }
         for (auto& range : ranges)
@@ -204,37 +207,29 @@ struct Mounted {
 
 struct Page::State {
     Runtime& game;
-    const Host& host;
     std::string path, format;
     std::span<const Member> members;
-    const std::uint64_t scene = host.sceneRevision;
+    const std::uint64_t scene;
     std::uint64_t epoch{}, version{};
     std::optional<Mounted> current;
-    bool closed{};
 
     Status refresh(void* model) {
-        const auto revision = host.resourceRevision();
+        const auto revision = game.assetRevision();
         if (current && revision && epoch == revision) return {};
         epoch = revision;
-        struct Request { State& self; Result<std::optional<Layout>> result; } request{*this, {}};
-        auto receive = [](void* data, const char* bytes, std::size_t size, std::uint64_t version) noexcept {
-            auto& [self, result] = *static_cast<Request*>(data);
-            if (self.version == version && version) return;
-            self.version = version;
-            auto doc = decodeDocument({bytes ? bytes : "", size}, self.format);
-            if (!doc) result = std::unexpected(std::move(doc).error());
-            else result = parseLayout(*doc);
-        };
-        if (!host.readResource(host.context, path.c_str(), receive, &request))
-            return fail("Cannot read layout");
-        if (!request.result) return std::unexpected(std::move(request.result).error());
-        if (!*request.result) return {};
-        auto& layout = **request.result;
-        auto view = layout.panel.build(game);
+        auto source = game.resources().readResource(path);
+        if (!source) return fail(source.error());
+        if (version && version == source->version) return {};
+        version = source->version;
+        auto document = decodeDocument(source->bytes, format);
+        if (!document) return fail(document.error());
+        auto layout = parseLayout(*document);
+        if (!layout) return fail(layout.error());
+        auto view = layout->panel.build(game, scene);
         if (!view) return std::unexpected(std::move(view).error());
         Mounted next{std::move(*view)};
         auto prepare = [&]() -> Status {
-            for (const auto& link : layout.links)
+            for (const auto& link : layout->links)
                 if (auto status = next.bind(link, members, model); !status)
                     return fail(link.id + ": " + status.error());
             if (auto status = next.sync(game, model, true); !status) return status;
@@ -260,29 +255,22 @@ Page::~Page() = default;
 View& Page::view() const { return state_->current->view; }
 
 Result<Page> Page::open(Runtime& game, std::string path, std::span<const Member> members, void* model) {
-    if (auto status = game.services_.world().requireOwner(); !status) return std::unexpected(std::move(status).error());
+    auto scene = game.sceneRevision();
+    if (!scene) return fail(scene.error());
     if (path.empty() || path.contains('\0')) return fail("Invalid UI path");
     auto format = fileFormat(path);
     if (!format || format->empty()) return fail("Unsupported UI document: " + path);
-    auto state = std::make_unique<State>(game, game.services_.world().host, std::move(path), std::move(*format), members);
+    auto state = std::make_unique<State>(game, std::move(path), std::move(*format), members, *scene);
     if (auto status = state->refresh(model); !status) return fail(state->path + ": " + status.error());
     return Page(std::move(state));
 }
 
 Status Page::update(void* model) {
     auto& s = *state_;
-    if (auto status = s.game.services_.world().requireOwner(); !status) return status;
-    if (s.closed || s.host.sceneRevision != s.scene) return fail("UI screen no longer active");
     if (auto status = s.current->sync(s.game, model); !status) return fail(s.path + ": " + status.error());
     if (auto status = s.refresh(model); !status) return fail(s.path + ": " + status.error());
     return {};
 }
 
-Status Page::destroy() {
-    if (state_->closed) return {};
-    if (state_->host.sceneRevision != state_->scene) return fail("UI scene was replaced");
-    auto status = view().destroy();
-    if (status) state_->closed = true;
-    return status;
-}
+Status Page::destroy() { return view().destroy(); }
 }

@@ -3,7 +3,10 @@
 
 using namespace Alpha::Engine;
 
+int packFixture(std::string_view action);
+
 int main(int argc, char** argv) {
+    if (argc == 2) return packFixture(argv[1]);
     if (argc != 5) return 1;
     GameAssets assets;
     alignas(4) unsigned char out[10001]{};

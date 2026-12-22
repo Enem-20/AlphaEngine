@@ -1,367 +1,3382 @@
 {
-  "version": 6,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 30,
-    "patch": 0
+  "buildPresets" :
+  [
+    {
+      "hidden" : true,
+      "jobs" : 5,
+      "name" : "build"
+    },
+    {
+      "configurePreset" : "debug",
+      "inherits" : "build",
+      "name" : "debug"
+    },
+    {
+      "configurePreset" : "dev",
+      "inherits" : "build",
+      "name" : "dev"
+    },
+    {
+      "configurePreset" : "release",
+      "inherits" : "build",
+      "name" : "release"
+    },
+    {
+      "configurePreset" : "sdk",
+      "inherits" : "build",
+      "name" : "sdk",
+      "targets" : [ "install" ]
+    },
+    {
+      "configurePreset" : "sdk-release",
+      "inherits" : "sdk",
+      "name" : "sdk-release"
+    },
+    {
+      "configurePreset" : "refresh-presets",
+      "name" : "refresh-presets",
+      "targets" : [ "AlphaRefreshPresets" ]
+    },
+    {
+      "configurePreset" : "project-all",
+      "name" : "project-all",
+      "targets" : [ "AlphaProjectAll" ]
+    },
+    {
+      "configurePreset" : "sdk",
+      "inherits" : "build",
+      "name" : "project-portable",
+      "targets" : [ "AlphaPortableProject" ]
+    },
+    {
+      "configurePreset" : "sdk",
+      "inherits" : "build",
+      "name" : "project",
+      "targets" : [ "AlphaProject" ]
+    },
+    {
+      "configurePreset" : "game",
+      "inherits" : "build",
+      "name" : "game"
+    },
+    {
+      "configurePreset" : "game-release",
+      "inherits" : "build",
+      "name" : "game-release"
+    },
+    {
+      "inherits" : "game",
+      "name" : "assets",
+      "targets" : [ "AlphaDemoAssets" ]
+    },
+    {
+      "inherits" : "game",
+      "name" : "scripts",
+      "targets" : [ "GameScripts" ]
+    },
+    {
+      "configurePreset" : "linux",
+      "inherits" : "build",
+      "name" : "linux"
+    },
+    {
+      "configurePreset" : "sdk-linux",
+      "inherits" : "sdk",
+      "name" : "sdk-linux"
+    },
+    {
+      "configurePreset" : "ps1",
+      "inherits" : "build",
+      "name" : "ps1"
+    },
+    {
+      "configurePreset" : "sdk-ps1",
+      "inherits" : "sdk",
+      "name" : "sdk-ps1"
+    },
+    {
+      "configurePreset" : "windows",
+      "inherits" : "build",
+      "name" : "windows"
+    },
+    {
+      "configurePreset" : "sdk-windows",
+      "inherits" : "sdk",
+      "name" : "sdk-windows"
+    },
+    {
+      "configurePreset" : "linux-x86_64",
+      "inherits" : "linux",
+      "name" : "linux-x86_64"
+    },
+    {
+      "configurePreset" : "sdk-linux-x86_64",
+      "inherits" : "sdk-linux",
+      "name" : "sdk-linux-x86_64"
+    },
+    {
+      "configurePreset" : "ps1-mipsel",
+      "inherits" : "ps1",
+      "name" : "ps1-mipsel"
+    },
+    {
+      "configurePreset" : "sdk-ps1-mipsel",
+      "inherits" : "sdk-ps1",
+      "name" : "sdk-ps1-mipsel"
+    },
+    {
+      "configurePreset" : "windows-x86_64",
+      "inherits" : "windows",
+      "name" : "windows-x86_64"
+    },
+    {
+      "configurePreset" : "sdk-windows-x86_64",
+      "inherits" : "sdk-windows",
+      "name" : "sdk-windows-x86_64"
+    },
+    {
+      "configurePreset" : "consoles",
+      "name" : "consoles"
+    },
+    {
+      "configurePreset" : "desktop",
+      "name" : "desktop"
+    },
+    {
+      "configurePreset" : "playstation",
+      "name" : "playstation"
+    },
+    {
+      "configurePreset" : "xbox",
+      "name" : "xbox"
+    },
+    {
+      "configurePreset" : "all",
+      "name" : "all"
+    },
+    {
+      "configurePreset" : "sdk-consoles",
+      "name" : "sdk-consoles"
+    },
+    {
+      "configurePreset" : "sdk-desktop",
+      "name" : "sdk-desktop"
+    },
+    {
+      "configurePreset" : "sdk-playstation",
+      "name" : "sdk-playstation"
+    },
+    {
+      "configurePreset" : "sdk-xbox",
+      "name" : "sdk-xbox"
+    },
+    {
+      "configurePreset" : "sdk-all",
+      "name" : "sdk-all"
+    },
+    {
+      "configurePreset" : "project-linux",
+      "inherits" : "project-all",
+      "name" : "project-linux"
+    },
+    {
+      "configurePreset" : "project-linux-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-linux-on-linux"
+    },
+    {
+      "configurePreset" : "project-linux-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-linux-on-windows"
+    },
+    {
+      "configurePreset" : "project-ps1",
+      "inherits" : "project-all",
+      "name" : "project-ps1"
+    },
+    {
+      "configurePreset" : "project-ps1-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-ps1-on-linux"
+    },
+    {
+      "configurePreset" : "project-ps1-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-ps1-on-windows"
+    },
+    {
+      "configurePreset" : "project-windows",
+      "inherits" : "project-all",
+      "name" : "project-windows"
+    },
+    {
+      "configurePreset" : "project-windows-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-windows-on-linux"
+    },
+    {
+      "configurePreset" : "project-windows-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-windows-on-windows"
+    },
+    {
+      "configurePreset" : "project-linux-x86_64",
+      "inherits" : "project-all",
+      "name" : "project-linux-x86_64"
+    },
+    {
+      "configurePreset" : "project-linux-x86_64-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-linux-x86_64-on-linux"
+    },
+    {
+      "configurePreset" : "project-linux-x86_64-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-linux-x86_64-on-windows"
+    },
+    {
+      "configurePreset" : "project-ps1-mipsel",
+      "inherits" : "project-all",
+      "name" : "project-ps1-mipsel"
+    },
+    {
+      "configurePreset" : "project-ps1-mipsel-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-ps1-mipsel-on-linux"
+    },
+    {
+      "configurePreset" : "project-ps1-mipsel-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-ps1-mipsel-on-windows"
+    },
+    {
+      "configurePreset" : "project-windows-x86_64",
+      "inherits" : "project-all",
+      "name" : "project-windows-x86_64"
+    },
+    {
+      "configurePreset" : "project-windows-x86_64-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-windows-x86_64-on-linux"
+    },
+    {
+      "configurePreset" : "project-windows-x86_64-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-windows-x86_64-on-windows"
+    },
+    {
+      "configurePreset" : "project-consoles",
+      "inherits" : "project-all",
+      "name" : "project-consoles"
+    },
+    {
+      "configurePreset" : "project-consoles-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-consoles-on-linux"
+    },
+    {
+      "configurePreset" : "project-consoles-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-consoles-on-windows"
+    },
+    {
+      "configurePreset" : "project-desktop",
+      "inherits" : "project-all",
+      "name" : "project-desktop"
+    },
+    {
+      "configurePreset" : "project-desktop-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-desktop-on-linux"
+    },
+    {
+      "configurePreset" : "project-desktop-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-desktop-on-windows"
+    },
+    {
+      "configurePreset" : "project-playstation",
+      "inherits" : "project-all",
+      "name" : "project-playstation"
+    },
+    {
+      "configurePreset" : "project-playstation-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-playstation-on-linux"
+    },
+    {
+      "configurePreset" : "project-playstation-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-playstation-on-windows"
+    },
+    {
+      "configurePreset" : "project-xbox",
+      "inherits" : "project-all",
+      "name" : "project-xbox"
+    },
+    {
+      "configurePreset" : "project-all-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-all-on-linux"
+    },
+    {
+      "configurePreset" : "project-all-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-all-on-windows"
+    },
+    {
+      "configurePreset" : "project-linux-ps1",
+      "inherits" : "project-all",
+      "name" : "project-linux-ps1"
+    },
+    {
+      "configurePreset" : "project-linux-ps1-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-linux-ps1-on-linux"
+    },
+    {
+      "configurePreset" : "project-linux-ps1-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-linux-ps1-on-windows"
+    },
+    {
+      "configurePreset" : "project-windows-ps1",
+      "inherits" : "project-all",
+      "name" : "project-windows-ps1"
+    },
+    {
+      "configurePreset" : "project-windows-ps1-on-linux",
+      "inherits" : "project-all",
+      "name" : "project-windows-ps1-on-linux"
+    },
+    {
+      "configurePreset" : "project-windows-ps1-on-windows",
+      "inherits" : "project-all",
+      "name" : "project-windows-ps1-on-windows"
+    },
+    {
+      "configurePreset" : "project-custom",
+      "inherits" : "project-all",
+      "name" : "project-custom"
+    },
+    {
+      "configurePreset" : "linux-debug",
+      "inherits" : "linux",
+      "name" : "linux-debug"
+    },
+    {
+      "configurePreset" : "linux-release",
+      "inherits" : "linux",
+      "name" : "linux-release"
+    },
+    {
+      "configurePreset" : "sdk-linux-debug",
+      "inherits" : "sdk-linux",
+      "name" : "sdk-linux-debug"
+    },
+    {
+      "configurePreset" : "sdk-linux-release",
+      "inherits" : "sdk-linux",
+      "name" : "sdk-linux-release"
+    },
+    {
+      "configurePreset" : "ps1-debug",
+      "inherits" : "ps1",
+      "name" : "ps1-debug"
+    },
+    {
+      "configurePreset" : "ps1-release",
+      "inherits" : "ps1",
+      "name" : "ps1-release"
+    },
+    {
+      "configurePreset" : "sdk-ps1-debug",
+      "inherits" : "sdk-ps1",
+      "name" : "sdk-ps1-debug"
+    },
+    {
+      "configurePreset" : "sdk-ps1-release",
+      "inherits" : "sdk-ps1",
+      "name" : "sdk-ps1-release"
+    },
+    {
+      "configurePreset" : "windows-debug",
+      "inherits" : "windows",
+      "name" : "windows-debug"
+    },
+    {
+      "configurePreset" : "windows-release",
+      "inherits" : "windows",
+      "name" : "windows-release"
+    },
+    {
+      "configurePreset" : "sdk-windows-debug",
+      "inherits" : "sdk-windows",
+      "name" : "sdk-windows-debug"
+    },
+    {
+      "configurePreset" : "sdk-windows-release",
+      "inherits" : "sdk-windows",
+      "name" : "sdk-windows-release"
+    },
+    {
+      "configurePreset" : "linux-x86_64-debug",
+      "inherits" : "linux-x86_64",
+      "name" : "linux-x86_64-debug"
+    },
+    {
+      "configurePreset" : "linux-x86_64-release",
+      "inherits" : "linux-x86_64",
+      "name" : "linux-x86_64-release"
+    },
+    {
+      "configurePreset" : "sdk-linux-x86_64-debug",
+      "inherits" : "sdk-linux-x86_64",
+      "name" : "sdk-linux-x86_64-debug"
+    },
+    {
+      "configurePreset" : "sdk-linux-x86_64-release",
+      "inherits" : "sdk-linux-x86_64",
+      "name" : "sdk-linux-x86_64-release"
+    },
+    {
+      "configurePreset" : "ps1-mipsel-debug",
+      "inherits" : "ps1-mipsel",
+      "name" : "ps1-mipsel-debug"
+    },
+    {
+      "configurePreset" : "ps1-mipsel-release",
+      "inherits" : "ps1-mipsel",
+      "name" : "ps1-mipsel-release"
+    },
+    {
+      "configurePreset" : "sdk-ps1-mipsel-debug",
+      "inherits" : "sdk-ps1-mipsel",
+      "name" : "sdk-ps1-mipsel-debug"
+    },
+    {
+      "configurePreset" : "sdk-ps1-mipsel-release",
+      "inherits" : "sdk-ps1-mipsel",
+      "name" : "sdk-ps1-mipsel-release"
+    },
+    {
+      "configurePreset" : "windows-x86_64-debug",
+      "inherits" : "windows-x86_64",
+      "name" : "windows-x86_64-debug"
+    },
+    {
+      "configurePreset" : "windows-x86_64-release",
+      "inherits" : "windows-x86_64",
+      "name" : "windows-x86_64-release"
+    },
+    {
+      "configurePreset" : "sdk-windows-x86_64-debug",
+      "inherits" : "sdk-windows-x86_64",
+      "name" : "sdk-windows-x86_64-debug"
+    },
+    {
+      "configurePreset" : "sdk-windows-x86_64-release",
+      "inherits" : "sdk-windows-x86_64",
+      "name" : "sdk-windows-x86_64-release"
+    },
+    {
+      "configurePreset" : "consoles-debug",
+      "inherits" : "consoles",
+      "name" : "consoles-debug"
+    },
+    {
+      "configurePreset" : "consoles-release",
+      "inherits" : "consoles",
+      "name" : "consoles-release"
+    },
+    {
+      "configurePreset" : "desktop-debug",
+      "inherits" : "desktop",
+      "name" : "desktop-debug"
+    },
+    {
+      "configurePreset" : "desktop-release",
+      "inherits" : "desktop",
+      "name" : "desktop-release"
+    },
+    {
+      "configurePreset" : "playstation-debug",
+      "inherits" : "playstation",
+      "name" : "playstation-debug"
+    },
+    {
+      "configurePreset" : "playstation-release",
+      "inherits" : "playstation",
+      "name" : "playstation-release"
+    },
+    {
+      "configurePreset" : "xbox-debug",
+      "inherits" : "xbox",
+      "name" : "xbox-debug"
+    },
+    {
+      "configurePreset" : "xbox-release",
+      "inherits" : "xbox",
+      "name" : "xbox-release"
+    },
+    {
+      "configurePreset" : "all-debug",
+      "inherits" : "all",
+      "name" : "all-debug"
+    },
+    {
+      "configurePreset" : "all-release",
+      "inherits" : "all",
+      "name" : "all-release"
+    },
+    {
+      "configurePreset" : "sdk-consoles-debug",
+      "inherits" : "sdk-consoles",
+      "name" : "sdk-consoles-debug"
+    },
+    {
+      "configurePreset" : "sdk-consoles-release",
+      "inherits" : "sdk-consoles",
+      "name" : "sdk-consoles-release"
+    },
+    {
+      "configurePreset" : "sdk-desktop-debug",
+      "inherits" : "sdk-desktop",
+      "name" : "sdk-desktop-debug"
+    },
+    {
+      "configurePreset" : "sdk-desktop-release",
+      "inherits" : "sdk-desktop",
+      "name" : "sdk-desktop-release"
+    },
+    {
+      "configurePreset" : "sdk-playstation-debug",
+      "inherits" : "sdk-playstation",
+      "name" : "sdk-playstation-debug"
+    },
+    {
+      "configurePreset" : "sdk-playstation-release",
+      "inherits" : "sdk-playstation",
+      "name" : "sdk-playstation-release"
+    },
+    {
+      "configurePreset" : "sdk-xbox-debug",
+      "inherits" : "sdk-xbox",
+      "name" : "sdk-xbox-debug"
+    },
+    {
+      "configurePreset" : "sdk-xbox-release",
+      "inherits" : "sdk-xbox",
+      "name" : "sdk-xbox-release"
+    },
+    {
+      "configurePreset" : "sdk-all-debug",
+      "inherits" : "sdk-all",
+      "name" : "sdk-all-debug"
+    },
+    {
+      "configurePreset" : "sdk-all-release",
+      "inherits" : "sdk-all",
+      "name" : "sdk-all-release"
+    }
+  ],
+  "cmakeMinimumRequired" :
+  {
+    "major" : 3,
+    "minor" : 28,
+    "patch" : 0
   },
-  "configurePresets": [
+  "configurePresets" :
+  [
     {
-      "name": "base",
-      "hidden": true,
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
-        "CMAKE_BUILD_TYPE": "Release"
-      }
-    },
-    {
-      "name": "dev",
-      "displayName": "Engine and demo with hot reload",
-      "inherits": "base",
-      "cacheVariables": {
-        "ALPHA_PROFILE": "Development",
-        "BUILD_TESTING": false
-      }
-    },
-    {
-      "name": "debug",
-      "displayName": "Engine, demo and tests",
-      "inherits": "dev",
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "BUILD_TESTING": true
-      }
-    },
-    {
-      "name": "release",
-      "displayName": "Release engine and demo",
-      "inherits": "dev",
-      "cacheVariables": {
-        "ALPHA_PROFILE": "Release"
-      }
-    },
-    {
-      "name": "ps1",
-      "displayName": "PlayStation 1 static engine and disc image",
-      "inherits": "base",
-      "cacheVariables": {
-        "ALPHA_PLATFORM": "PS1",
-        "ALPHA_BUILD_PS1_GCC": true,
-        "ALPHA_PS1_PRIMITIVES": "512"
-      }
-    },
-    {
-      "name": "sdk",
-      "displayName": "Development SDK",
-      "inherits": "dev",
-      "binaryDir": "${sourceDir}/build/engine-${presetName}",
-      "installDir": "${sourceDir}/build/engine-${presetName}/install",
-      "cacheVariables": {
-        "ALPHA_BUILD_EXAMPLE": false,
-        "ALPHA_BUNDLE_RUNTIME": true
-      }
-    },
-    {
-      "name": "sdk-ps1",
-      "displayName": "PlayStation 1 SDK",
-      "inherits": "ps1",
-      "binaryDir": "${sourceDir}/build/engine-${presetName}",
-      "installDir": "${sourceDir}/build/engine-${presetName}/install",
-      "cacheVariables": {
-        "ALPHA_BUILD_EXAMPLE": false,
-        "BUILD_TESTING": false
-      }
-    },
-    {
-      "name": "sdk-release",
-      "displayName": "Release SDK",
-      "inherits": "sdk",
-      "cacheVariables": {
-        "ALPHA_PROFILE": "Release"
-      }
-    },
-    {
-      "name": "game",
-      "displayName": "Example games with development SDK",
-      "inherits": "base",
-      "installDir": "${sourceDir}/build/${presetName}/install",
-      "cacheVariables": {
-        "ALPHA_DEMO_SDK": "${sourceDir}/build/engine-sdk/install",
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
-    },
-    {
-      "name": "game-release",
-      "displayName": "Example games with release SDK",
-      "inherits": "base",
-      "installDir": "${sourceDir}/build/${presetName}/install",
-      "cacheVariables": {
-        "ALPHA_DEMO_SDK": "${sourceDir}/build/engine-sdk-release/install"
-      }
-    }
-  ],
-  "buildPresets": [
-    {
-      "name": "build",
-      "hidden": true,
-      "jobs": 5
-    },
-    {
-      "name": "debug",
-      "inherits": "build",
-      "configurePreset": "debug"
-    },
-    {
-      "name": "dev",
-      "inherits": "build",
-      "configurePreset": "dev"
-    },
-    {
-      "name": "release",
-      "inherits": "build",
-      "configurePreset": "release"
-    },
-    {
-      "name": "ps1",
-      "inherits": "build",
-      "configurePreset": "ps1"
-    },
-    {
-      "name": "sdk",
-      "inherits": "build",
-      "configurePreset": "sdk",
-      "targets": [
-        "install"
-      ]
-    },
-    {
-      "name": "sdk-release",
-      "inherits": "sdk",
-      "configurePreset": "sdk-release"
-    },
-    {
-      "name": "sdk-ps1",
-      "inherits": "sdk",
-      "configurePreset": "sdk-ps1"
-    },
-    {
-      "name": "project-portable",
-      "inherits": "build",
-      "configurePreset": "sdk",
-      "targets": [
-        "AlphaPortableProject"
-      ]
-    },
-    {
-      "name": "project",
-      "inherits": "build",
-      "configurePreset": "sdk",
-      "targets": [
-        "AlphaProject"
-      ]
-    },
-    {
-      "name": "game",
-      "inherits": "build",
-      "configurePreset": "game"
-    },
-    {
-      "name": "game-release",
-      "inherits": "build",
-      "configurePreset": "game-release"
-    },
-    {
-      "name": "assets",
-      "inherits": "game",
-      "targets": [
-        "AlphaDemoAssets"
-      ]
-    },
-    {
-      "name": "scripts",
-      "inherits": "game",
-      "targets": [
-        "GameScripts"
-      ]
-    }
-  ],
-  "testPresets": [
-    {
-      "name": "ps1",
-      "configurePreset": "ps1",
-      "output": {
-        "outputOnFailure": true
+      "binaryDir" : "${sourceDir}/build/${presetName}",
+      "cacheVariables" :
+      {
+        "CMAKE_BUILD_TYPE" : "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS" : true
       },
-      "execution": {
-        "noTestsAction": "error"
+      "generator" : "Ninja",
+      "hidden" : true,
+      "name" : "base"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "BUILD_TESTING" : false
+      },
+      "displayName" : "Engine and demo with hot reload",
+      "inherits" : "base",
+      "name" : "dev"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build",
+      "cacheVariables" :
+      {
+        "BUILD_TESTING" : true,
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "displayName" : "Engine, demo and tests",
+      "inherits" : "dev",
+      "name" : "debug"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release"
+      },
+      "displayName" : "Release engine and demo",
+      "inherits" : "dev",
+      "name" : "release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/${presetName}",
+      "cacheVariables" :
+      {
+        "ALPHA_REFRESH_PRESETS" : true
+      },
+      "displayName" : "Refresh platform and project presets",
+      "generator" : "Ninja",
+      "name" : "refresh-presets"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/${presetName}",
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_ALL" : true
+      },
+      "displayName" : "Standalone game for all registered targets",
+      "generator" : "Ninja",
+      "name" : "project-all"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/engine-${presetName}",
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_BUNDLE_RUNTIME" : true
+      },
+      "displayName" : "Development SDK",
+      "inherits" : "dev",
+      "installDir" : "${sourceDir}/build/engine-${presetName}/install",
+      "name" : "sdk"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release"
+      },
+      "displayName" : "Release SDK",
+      "inherits" : "sdk",
+      "name" : "sdk-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_DEMO_SDK" : "${sourceDir}/build/engine-sdk/install",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "displayName" : "Example games with development SDK",
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/${presetName}/install",
+      "name" : "game"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_DEMO_SDK" : "${sourceDir}/build/engine-sdk-release/install"
+      },
+      "displayName" : "Example games with release SDK",
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/${presetName}/install",
+      "name" : "game-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET" : "linux"
+      },
+      "inherits" : "dev",
+      "name" : "linux"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/engine-sdk",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET" : "linux"
+      },
+      "inherits" : "sdk",
+      "installDir" : "${sourceDir}/build/engine-sdk/install",
+      "name" : "sdk-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_PS1_GCC" : true,
+        "ALPHA_PLATFORM" : "PS1",
+        "ALPHA_PS1_PRIMITIVES" : "512"
+      },
+      "displayName" : "PlayStation 1 static engine and disc image",
+      "inherits" : "base",
+      "name" : "ps1"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/engine-${presetName}",
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "BUILD_TESTING" : false
+      },
+      "displayName" : "PlayStation 1 SDK",
+      "inherits" : "ps1",
+      "installDir" : "${sourceDir}/build/engine-${presetName}/install",
+      "name" : "sdk-ps1"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EXAMPLE" : true,
+        "ALPHA_BUILD_LUA" : true,
+        "ALPHA_LUA_HINTS" : false,
+        "ALPHA_TARGET" : "windows"
+      },
+      "inherits" : "dev",
+      "name" : "windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_BUNDLE_RUNTIME" : true
+      },
+      "inherits" : "windows",
+      "installDir" : "${sourceDir}/build/sdk/windows-x86_64",
+      "name" : "sdk-windows"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/linux-x86_64",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET_ARCH" : "x86_64"
+      },
+      "inherits" : "linux",
+      "name" : "linux-x86_64"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-linux-x86_64",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET_ARCH" : "x86_64"
+      },
+      "inherits" : "sdk-linux",
+      "installDir" : "${sourceDir}/build/sdk-linux-x86_64/install",
+      "name" : "sdk-linux-x86_64"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/ps1-mipsel",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET_ARCH" : "mipsel"
+      },
+      "inherits" : "ps1",
+      "name" : "ps1-mipsel"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-ps1-mipsel",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET_ARCH" : "mipsel"
+      },
+      "inherits" : "sdk-ps1",
+      "installDir" : "${sourceDir}/build/sdk-ps1-mipsel/install",
+      "name" : "sdk-ps1-mipsel"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/windows-x86_64",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET_ARCH" : "x86_64"
+      },
+      "inherits" : "windows",
+      "name" : "windows-x86_64"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-windows-x86_64",
+      "cacheVariables" :
+      {
+        "ALPHA_TARGET_ARCH" : "x86_64"
+      },
+      "inherits" : "sdk-windows",
+      "installDir" : "${sourceDir}/build/sdk-windows-x86_64/install",
+      "name" : "sdk-windows-x86_64"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/consoles",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "consoles",
+        "ALPHA_GROUP_MODE" : "ENGINE"
+      },
+      "description" : "ps1-mipsel",
+      "generator" : "Ninja",
+      "name" : "consoles"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/desktop",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "desktop",
+        "ALPHA_GROUP_MODE" : "ENGINE"
+      },
+      "description" : "linux-x86_64, windows-x86_64",
+      "generator" : "Ninja",
+      "name" : "desktop"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/playstation",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "playstation",
+        "ALPHA_GROUP_MODE" : "ENGINE"
+      },
+      "description" : "ps1-mipsel",
+      "generator" : "Ninja",
+      "name" : "playstation"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/xbox",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "xbox",
+        "ALPHA_GROUP_MODE" : "ENGINE"
+      },
+      "description" : "no registered targets",
+      "generator" : "Ninja",
+      "name" : "xbox"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/all",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "all",
+        "ALPHA_GROUP_MODE" : "ENGINE"
+      },
+      "description" : "linux-x86_64, ps1-mipsel, windows-x86_64",
+      "generator" : "Ninja",
+      "name" : "all"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-consoles",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "consoles",
+        "ALPHA_GROUP_MODE" : "SDK"
+      },
+      "description" : "ps1-mipsel",
+      "generator" : "Ninja",
+      "name" : "sdk-consoles"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-desktop",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "desktop",
+        "ALPHA_GROUP_MODE" : "SDK"
+      },
+      "description" : "linux-x86_64, windows-x86_64",
+      "generator" : "Ninja",
+      "name" : "sdk-desktop"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-playstation",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "playstation",
+        "ALPHA_GROUP_MODE" : "SDK"
+      },
+      "description" : "ps1-mipsel",
+      "generator" : "Ninja",
+      "name" : "sdk-playstation"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-xbox",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "xbox",
+        "ALPHA_GROUP_MODE" : "SDK"
+      },
+      "description" : "no registered targets",
+      "generator" : "Ninja",
+      "name" : "sdk-xbox"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-all",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP" : "all",
+        "ALPHA_GROUP_MODE" : "SDK"
+      },
+      "description" : "linux-x86_64, ps1-mipsel, windows-x86_64",
+      "generator" : "Ninja",
+      "name" : "sdk-all"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "linux"
+      },
+      "displayName" : "Create an offline game for linux",
+      "inherits" : "project-all",
+      "name" : "project-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for linux (build on linux)",
+      "inherits" : "project-linux",
+      "name" : "project-linux-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for linux (build on windows)",
+      "inherits" : "project-linux",
+      "name" : "project-linux-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "ps1"
+      },
+      "displayName" : "Create an offline game for ps1",
+      "inherits" : "project-all",
+      "name" : "project-ps1"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for ps1 (build on linux)",
+      "inherits" : "project-ps1",
+      "name" : "project-ps1-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for ps1 (build on windows)",
+      "inherits" : "project-ps1",
+      "name" : "project-ps1-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "windows"
+      },
+      "displayName" : "Create an offline game for windows",
+      "inherits" : "project-all",
+      "name" : "project-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for windows (build on linux)",
+      "inherits" : "project-windows",
+      "name" : "project-windows-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for windows (build on windows)",
+      "inherits" : "project-windows",
+      "name" : "project-windows-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "linux-x86_64"
+      },
+      "displayName" : "Create an offline game for linux-x86_64",
+      "inherits" : "project-all",
+      "name" : "project-linux-x86_64"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for linux-x86_64 (build on linux)",
+      "inherits" : "project-linux-x86_64",
+      "name" : "project-linux-x86_64-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for linux-x86_64 (build on windows)",
+      "inherits" : "project-linux-x86_64",
+      "name" : "project-linux-x86_64-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "ps1-mipsel"
+      },
+      "displayName" : "Create an offline game for ps1-mipsel",
+      "inherits" : "project-all",
+      "name" : "project-ps1-mipsel"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for ps1-mipsel (build on linux)",
+      "inherits" : "project-ps1-mipsel",
+      "name" : "project-ps1-mipsel-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for ps1-mipsel (build on windows)",
+      "inherits" : "project-ps1-mipsel",
+      "name" : "project-ps1-mipsel-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "windows-x86_64"
+      },
+      "displayName" : "Create an offline game for windows-x86_64",
+      "inherits" : "project-all",
+      "name" : "project-windows-x86_64"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for windows-x86_64 (build on linux)",
+      "inherits" : "project-windows-x86_64",
+      "name" : "project-windows-x86_64-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for windows-x86_64 (build on windows)",
+      "inherits" : "project-windows-x86_64",
+      "name" : "project-windows-x86_64-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "consoles"
+      },
+      "displayName" : "Create an offline game for consoles",
+      "inherits" : "project-all",
+      "name" : "project-consoles"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for consoles (build on linux)",
+      "inherits" : "project-consoles",
+      "name" : "project-consoles-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for consoles (build on windows)",
+      "inherits" : "project-consoles",
+      "name" : "project-consoles-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "desktop"
+      },
+      "displayName" : "Create an offline game for desktop",
+      "inherits" : "project-all",
+      "name" : "project-desktop"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for desktop (build on linux)",
+      "inherits" : "project-desktop",
+      "name" : "project-desktop-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for desktop (build on windows)",
+      "inherits" : "project-desktop",
+      "name" : "project-desktop-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "playstation"
+      },
+      "displayName" : "Create an offline game for playstation",
+      "inherits" : "project-all",
+      "name" : "project-playstation"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for playstation (build on linux)",
+      "inherits" : "project-playstation",
+      "name" : "project-playstation-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for playstation (build on windows)",
+      "inherits" : "project-playstation",
+      "name" : "project-playstation-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "xbox"
+      },
+      "displayName" : "Create an offline game for xbox",
+      "inherits" : "project-all",
+      "name" : "project-xbox"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for all (build on linux)",
+      "inherits" : "project-all",
+      "name" : "project-all-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for all (build on windows)",
+      "inherits" : "project-all",
+      "name" : "project-all-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_SET" : "linux-ps1",
+        "ALPHA_PROJECT_TARGETS" : "linux,ps1"
+      },
+      "displayName" : "Create an offline game for linux-ps1 [linux + ps1]",
+      "inherits" : "project-all",
+      "name" : "project-linux-ps1"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for linux-ps1 [linux + ps1] (build on linux)",
+      "inherits" : "project-linux-ps1",
+      "name" : "project-linux-ps1-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for linux-ps1 [linux + ps1] (build on windows)",
+      "inherits" : "project-linux-ps1",
+      "name" : "project-linux-ps1-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_SET" : "windows-ps1",
+        "ALPHA_PROJECT_TARGETS" : "windows,ps1"
+      },
+      "displayName" : "Create an offline game for windows-ps1 [windows + ps1]",
+      "inherits" : "project-all",
+      "name" : "project-windows-ps1"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "linux"
+      },
+      "displayName" : "Create an offline game for windows-ps1 [windows + ps1] (build on linux)",
+      "inherits" : "project-windows-ps1",
+      "name" : "project-windows-ps1-on-linux"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_HOSTS" : "windows"
+      },
+      "displayName" : "Create an offline game for windows-ps1 [windows + ps1] (build on windows)",
+      "inherits" : "project-windows-ps1",
+      "name" : "project-windows-ps1-on-windows"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PROJECT_TARGETS" : "$penv{ALPHA_PROJECT_TARGETS}"
+      },
+      "displayName" : "Create an offline game for ALPHA_PROJECT_TARGETS",
+      "inherits" : "project-all",
+      "name" : "project-custom"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/linux-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "linux",
+      "name" : "linux-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/linux-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "linux",
+      "name" : "linux-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-linux-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-linux",
+      "installDir" : "${sourceDir}/build/sdk-linux-debug/install",
+      "name" : "sdk-linux-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-linux-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-linux",
+      "installDir" : "${sourceDir}/build/sdk-linux-release/install",
+      "name" : "sdk-linux-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/ps1-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "ps1",
+      "name" : "ps1-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/ps1-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "ps1",
+      "name" : "ps1-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-ps1-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-ps1",
+      "installDir" : "${sourceDir}/build/sdk-ps1-debug/install",
+      "name" : "sdk-ps1-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-ps1-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-ps1",
+      "installDir" : "${sourceDir}/build/sdk-ps1-release/install",
+      "name" : "sdk-ps1-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/windows-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "windows",
+      "name" : "windows-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/windows-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "windows",
+      "name" : "windows-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-windows-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-windows",
+      "installDir" : "${sourceDir}/build/sdk-windows-debug/install",
+      "name" : "sdk-windows-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-windows-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-windows",
+      "installDir" : "${sourceDir}/build/sdk-windows-release/install",
+      "name" : "sdk-windows-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/linux-x86_64-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "linux-x86_64",
+      "name" : "linux-x86_64-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/linux-x86_64-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "linux-x86_64",
+      "name" : "linux-x86_64-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-linux-x86_64-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "ALPHA_SDK_TARGET_ID" : "linux-x86_64",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-linux-x86_64",
+      "installDir" : "${sourceDir}/build/sdk/linux-x86_64/debug",
+      "name" : "sdk-linux-x86_64-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-linux-x86_64-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "ALPHA_SDK_TARGET_ID" : "linux-x86_64",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-linux-x86_64",
+      "installDir" : "${sourceDir}/build/sdk/linux-x86_64/release",
+      "name" : "sdk-linux-x86_64-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/ps1-mipsel-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "ps1-mipsel",
+      "name" : "ps1-mipsel-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/ps1-mipsel-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "ps1-mipsel",
+      "name" : "ps1-mipsel-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-ps1-mipsel-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "ALPHA_SDK_TARGET_ID" : "ps1-mipsel",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-ps1-mipsel",
+      "installDir" : "${sourceDir}/build/sdk/ps1-mipsel/debug",
+      "name" : "sdk-ps1-mipsel-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-ps1-mipsel-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "ALPHA_SDK_TARGET_ID" : "ps1-mipsel",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-ps1-mipsel",
+      "installDir" : "${sourceDir}/build/sdk/ps1-mipsel/release",
+      "name" : "sdk-ps1-mipsel-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/windows-x86_64-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "windows-x86_64",
+      "name" : "windows-x86_64-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/windows-x86_64-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "windows-x86_64",
+      "name" : "windows-x86_64-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-windows-x86_64-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Development",
+        "ALPHA_SDK_TARGET_ID" : "windows-x86_64",
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-windows-x86_64",
+      "installDir" : "${sourceDir}/build/sdk/windows-x86_64/debug",
+      "name" : "sdk-windows-x86_64-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/sdk-windows-x86_64-release",
+      "cacheVariables" :
+      {
+        "ALPHA_PROFILE" : "Release",
+        "ALPHA_SDK_TARGET_ID" : "windows-x86_64",
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-windows-x86_64",
+      "installDir" : "${sourceDir}/build/sdk/windows-x86_64/release",
+      "name" : "sdk-windows-x86_64-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/consoles-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "consoles",
+      "name" : "consoles-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/consoles-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "consoles",
+      "name" : "consoles-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/desktop-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "desktop",
+      "name" : "desktop-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/desktop-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "desktop",
+      "name" : "desktop-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/playstation-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "playstation",
+      "name" : "playstation-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/playstation-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "playstation",
+      "name" : "playstation-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/xbox-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "xbox",
+      "name" : "xbox-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/xbox-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "xbox",
+      "name" : "xbox-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/all-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "all",
+      "name" : "all-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/all-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "all",
+      "name" : "all-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-consoles-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "sdk-consoles",
+      "name" : "sdk-consoles-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-consoles-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "sdk-consoles",
+      "name" : "sdk-consoles-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-desktop-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "sdk-desktop",
+      "name" : "sdk-desktop-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-desktop-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "sdk-desktop",
+      "name" : "sdk-desktop-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-playstation-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "sdk-playstation",
+      "name" : "sdk-playstation-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-playstation-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "sdk-playstation",
+      "name" : "sdk-playstation-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-xbox-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "sdk-xbox",
+      "name" : "sdk-xbox-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-xbox-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "sdk-xbox",
+      "name" : "sdk-xbox-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-all-debug",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "debug"
+      },
+      "inherits" : "sdk-all",
+      "name" : "sdk-all-debug"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/groups/sdk-all-release",
+      "cacheVariables" :
+      {
+        "ALPHA_GROUP_CONFIGURATION" : "release"
+      },
+      "inherits" : "sdk-all",
+      "name" : "sdk-all-release"
+    }
+  ],
+  "testPresets" :
+  [
+    {
+      "configurePreset" : "debug",
+      "execution" :
+      {
+        "jobs" : 4,
+        "noTestsAction" : "error"
+      },
+      "name" : "debug",
+      "output" :
+      {
+        "outputOnFailure" : true
       }
     },
     {
-      "name": "debug",
-      "configurePreset": "debug",
-      "output": {
-        "outputOnFailure": true
+      "configurePreset" : "ps1",
+      "execution" :
+      {
+        "noTestsAction" : "error"
       },
-      "execution": {
-        "noTestsAction": "error",
-        "jobs": 4
+      "name" : "ps1",
+      "output" :
+      {
+        "outputOnFailure" : true
       }
     }
   ],
-  "workflowPresets": [
+  "version" : 6,
+  "workflowPresets" :
+  [
     {
-      "name": "dev",
-      "steps": [
+      "name" : "dev",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "dev"
+          "name" : "dev",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "dev"
+          "name" : "dev",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "release",
-      "steps": [
+      "name" : "release",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "release"
+          "name" : "release",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "release"
+          "name" : "release",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "ps1",
-      "steps": [
+      "name" : "check",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "ps1"
+          "name" : "debug",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "ps1"
+          "name" : "debug",
+          "type" : "build"
         },
         {
-          "type": "test",
-          "name": "ps1"
+          "name" : "debug",
+          "type" : "test"
         }
       ]
     },
     {
-      "name": "check",
-      "steps": [
+      "name" : "sdk",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "debug"
+          "name" : "sdk",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "debug"
-        },
-        {
-          "type": "test",
-          "name": "debug"
+          "name" : "sdk",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "sdk",
-      "steps": [
+      "displayName" : "Refresh platform and project presets",
+      "name" : "refresh-presets",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "sdk"
+          "name" : "refresh-presets",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "sdk"
+          "name" : "refresh-presets",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "sdk-ps1",
-      "steps": [
+      "displayName" : "Create an offline game for every registered target",
+      "name" : "project-all",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "sdk-ps1"
+          "name" : "project-all",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "sdk-ps1"
+          "name" : "project-all",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "project-portable",
-      "displayName": "Create a game for PC and PlayStation 1",
-      "steps": [
+      "displayName" : "Create a game for PC and PlayStation 1",
+      "name" : "project-portable",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "sdk"
+          "name" : "sdk",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "project-portable"
+          "name" : "project-portable",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "project",
-      "displayName": "Build SDK and create a VS Code game project",
-      "steps": [
+      "displayName" : "Build SDK and create a VS Code game project",
+      "name" : "project",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "sdk"
+          "name" : "sdk",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "project"
+          "name" : "project",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "game",
-      "steps": [
+      "name" : "game",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "game"
+          "name" : "game",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "game"
+          "name" : "game",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "sdk-release",
-      "steps": [
+      "name" : "sdk-release",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "sdk-release"
+          "name" : "sdk-release",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "sdk-release"
+          "name" : "sdk-release",
+          "type" : "build"
         }
       ]
     },
     {
-      "name": "game-release",
-      "steps": [
+      "name" : "game-release",
+      "steps" :
+      [
         {
-          "type": "configure",
-          "name": "game-release"
+          "name" : "game-release",
+          "type" : "configure"
         },
         {
-          "type": "build",
-          "name": "game-release"
+          "name" : "game-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "linux",
+      "steps" :
+      [
+        {
+          "name" : "linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "ps1",
+      "steps" :
+      [
+        {
+          "name" : "ps1",
+          "type" : "configure"
+        },
+        {
+          "name" : "ps1",
+          "type" : "build"
+        },
+        {
+          "name" : "ps1",
+          "type" : "test"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-ps1",
+      "steps" :
+      [
+        {
+          "name" : "sdk-ps1",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-ps1",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "windows",
+      "steps" :
+      [
+        {
+          "name" : "windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "linux-x86_64",
+      "steps" :
+      [
+        {
+          "name" : "linux-x86_64",
+          "type" : "configure"
+        },
+        {
+          "name" : "linux-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-x86_64",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-x86_64",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "ps1-mipsel",
+      "steps" :
+      [
+        {
+          "name" : "ps1-mipsel",
+          "type" : "configure"
+        },
+        {
+          "name" : "ps1-mipsel",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-ps1-mipsel",
+      "steps" :
+      [
+        {
+          "name" : "sdk-ps1-mipsel",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-ps1-mipsel",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "windows-x86_64",
+      "steps" :
+      [
+        {
+          "name" : "windows-x86_64",
+          "type" : "configure"
+        },
+        {
+          "name" : "windows-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-x86_64",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-x86_64",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "ps1-mipsel",
+      "name" : "consoles",
+      "steps" :
+      [
+        {
+          "name" : "consoles",
+          "type" : "configure"
+        },
+        {
+          "name" : "consoles",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "linux-x86_64, windows-x86_64",
+      "name" : "desktop",
+      "steps" :
+      [
+        {
+          "name" : "desktop",
+          "type" : "configure"
+        },
+        {
+          "name" : "desktop",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "ps1-mipsel",
+      "name" : "playstation",
+      "steps" :
+      [
+        {
+          "name" : "playstation",
+          "type" : "configure"
+        },
+        {
+          "name" : "playstation",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "no registered targets",
+      "name" : "xbox",
+      "steps" :
+      [
+        {
+          "name" : "xbox",
+          "type" : "configure"
+        },
+        {
+          "name" : "xbox",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "linux-x86_64, ps1-mipsel, windows-x86_64",
+      "name" : "all",
+      "steps" :
+      [
+        {
+          "name" : "all",
+          "type" : "configure"
+        },
+        {
+          "name" : "all",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "ps1-mipsel",
+      "name" : "sdk-consoles",
+      "steps" :
+      [
+        {
+          "name" : "sdk-consoles",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-consoles",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "linux-x86_64, windows-x86_64",
+      "name" : "sdk-desktop",
+      "steps" :
+      [
+        {
+          "name" : "sdk-desktop",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-desktop",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "ps1-mipsel",
+      "name" : "sdk-playstation",
+      "steps" :
+      [
+        {
+          "name" : "sdk-playstation",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-playstation",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "no registered targets",
+      "name" : "sdk-xbox",
+      "steps" :
+      [
+        {
+          "name" : "sdk-xbox",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-xbox",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "linux-x86_64, ps1-mipsel, windows-x86_64",
+      "name" : "sdk-all",
+      "steps" :
+      [
+        {
+          "name" : "sdk-all",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-all",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux",
+      "name" : "project-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux (build on linux)",
+      "name" : "project-linux-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux (build on windows)",
+      "name" : "project-linux-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ps1",
+      "name" : "project-ps1",
+      "steps" :
+      [
+        {
+          "name" : "project-ps1",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-ps1",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ps1 (build on linux)",
+      "name" : "project-ps1-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-ps1-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-ps1-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ps1 (build on windows)",
+      "name" : "project-ps1-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-ps1-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-ps1-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows",
+      "name" : "project-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows (build on linux)",
+      "name" : "project-windows-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows (build on windows)",
+      "name" : "project-windows-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux-x86_64",
+      "name" : "project-linux-x86_64",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-x86_64",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux-x86_64 (build on linux)",
+      "name" : "project-linux-x86_64-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-x86_64-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-x86_64-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux-x86_64 (build on windows)",
+      "name" : "project-linux-x86_64-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-x86_64-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-x86_64-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ps1-mipsel",
+      "name" : "project-ps1-mipsel",
+      "steps" :
+      [
+        {
+          "name" : "project-ps1-mipsel",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-ps1-mipsel",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ps1-mipsel (build on linux)",
+      "name" : "project-ps1-mipsel-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-ps1-mipsel-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-ps1-mipsel-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ps1-mipsel (build on windows)",
+      "name" : "project-ps1-mipsel-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-ps1-mipsel-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-ps1-mipsel-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows-x86_64",
+      "name" : "project-windows-x86_64",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-x86_64",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows-x86_64 (build on linux)",
+      "name" : "project-windows-x86_64-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-x86_64-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-x86_64-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows-x86_64 (build on windows)",
+      "name" : "project-windows-x86_64-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-x86_64-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-x86_64-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for consoles",
+      "name" : "project-consoles",
+      "steps" :
+      [
+        {
+          "name" : "project-consoles",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-consoles",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for consoles (build on linux)",
+      "name" : "project-consoles-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-consoles-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-consoles-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for consoles (build on windows)",
+      "name" : "project-consoles-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-consoles-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-consoles-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for desktop",
+      "name" : "project-desktop",
+      "steps" :
+      [
+        {
+          "name" : "project-desktop",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-desktop",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for desktop (build on linux)",
+      "name" : "project-desktop-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-desktop-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-desktop-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for desktop (build on windows)",
+      "name" : "project-desktop-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-desktop-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-desktop-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for playstation",
+      "name" : "project-playstation",
+      "steps" :
+      [
+        {
+          "name" : "project-playstation",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-playstation",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for playstation (build on linux)",
+      "name" : "project-playstation-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-playstation-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-playstation-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for playstation (build on windows)",
+      "name" : "project-playstation-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-playstation-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-playstation-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for xbox",
+      "name" : "project-xbox",
+      "steps" :
+      [
+        {
+          "name" : "project-xbox",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-xbox",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for all (build on linux)",
+      "name" : "project-all-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-all-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-all-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for all (build on windows)",
+      "name" : "project-all-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-all-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-all-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux-ps1 [linux + ps1]",
+      "name" : "project-linux-ps1",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-ps1",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-ps1",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux-ps1 [linux + ps1] (build on linux)",
+      "name" : "project-linux-ps1-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-ps1-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-ps1-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for linux-ps1 [linux + ps1] (build on windows)",
+      "name" : "project-linux-ps1-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-linux-ps1-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-linux-ps1-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows-ps1 [windows + ps1]",
+      "name" : "project-windows-ps1",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-ps1",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-ps1",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows-ps1 [windows + ps1] (build on linux)",
+      "name" : "project-windows-ps1-on-linux",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-ps1-on-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-ps1-on-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for windows-ps1 [windows + ps1] (build on windows)",
+      "name" : "project-windows-ps1-on-windows",
+      "steps" :
+      [
+        {
+          "name" : "project-windows-ps1-on-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-windows-ps1-on-windows",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Create an offline game for ALPHA_PROJECT_TARGETS",
+      "name" : "project-custom",
+      "steps" :
+      [
+        {
+          "name" : "project-custom",
+          "type" : "configure"
+        },
+        {
+          "name" : "project-custom",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "linux-debug",
+      "steps" :
+      [
+        {
+          "name" : "linux-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "linux-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "linux-release",
+      "steps" :
+      [
+        {
+          "name" : "linux-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "linux-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "ps1-debug",
+      "steps" :
+      [
+        {
+          "name" : "ps1-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "ps1-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "ps1-release",
+      "steps" :
+      [
+        {
+          "name" : "ps1-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "ps1-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-ps1-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-ps1-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-ps1-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-ps1-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-ps1-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-ps1-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "windows-debug",
+      "steps" :
+      [
+        {
+          "name" : "windows-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "windows-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "windows-release",
+      "steps" :
+      [
+        {
+          "name" : "windows-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "windows-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "linux-x86_64-debug",
+      "steps" :
+      [
+        {
+          "name" : "linux-x86_64-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "linux-x86_64-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "linux-x86_64-release",
+      "steps" :
+      [
+        {
+          "name" : "linux-x86_64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "linux-x86_64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-x86_64-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-x86_64-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-x86_64-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-x86_64-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-x86_64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-x86_64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "ps1-mipsel-debug",
+      "steps" :
+      [
+        {
+          "name" : "ps1-mipsel-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "ps1-mipsel-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "ps1-mipsel-release",
+      "steps" :
+      [
+        {
+          "name" : "ps1-mipsel-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "ps1-mipsel-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-ps1-mipsel-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-ps1-mipsel-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-ps1-mipsel-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-ps1-mipsel-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-ps1-mipsel-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-ps1-mipsel-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "windows-x86_64-debug",
+      "steps" :
+      [
+        {
+          "name" : "windows-x86_64-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "windows-x86_64-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "windows-x86_64-release",
+      "steps" :
+      [
+        {
+          "name" : "windows-x86_64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "windows-x86_64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-x86_64-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-x86_64-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-x86_64-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-x86_64-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-x86_64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-x86_64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "consoles-debug",
+      "steps" :
+      [
+        {
+          "name" : "consoles-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "consoles-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "consoles-release",
+      "steps" :
+      [
+        {
+          "name" : "consoles-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "consoles-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "desktop-debug",
+      "steps" :
+      [
+        {
+          "name" : "desktop-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "desktop-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "desktop-release",
+      "steps" :
+      [
+        {
+          "name" : "desktop-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "desktop-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "playstation-debug",
+      "steps" :
+      [
+        {
+          "name" : "playstation-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "playstation-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "playstation-release",
+      "steps" :
+      [
+        {
+          "name" : "playstation-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "playstation-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "xbox-debug",
+      "steps" :
+      [
+        {
+          "name" : "xbox-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "xbox-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "xbox-release",
+      "steps" :
+      [
+        {
+          "name" : "xbox-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "xbox-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "all-debug",
+      "steps" :
+      [
+        {
+          "name" : "all-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "all-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "all-release",
+      "steps" :
+      [
+        {
+          "name" : "all-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "all-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-consoles-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-consoles-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-consoles-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-consoles-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-consoles-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-consoles-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-desktop-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-desktop-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-desktop-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-desktop-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-desktop-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-desktop-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-playstation-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-playstation-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-playstation-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-playstation-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-playstation-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-playstation-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-xbox-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-xbox-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-xbox-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-xbox-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-xbox-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-xbox-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-all-debug",
+      "steps" :
+      [
+        {
+          "name" : "sdk-all-debug",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-all-debug",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-all-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-all-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-all-release",
+          "type" : "build"
         }
       ]
     }

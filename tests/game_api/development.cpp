@@ -1,0 +1,314 @@
+#include "../Check.hpp"
+#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/SceneApplication.hpp>
+#include <Scenes.hpp>
+#include "features.hpp"
+#include <Alpha/Engine/LuaUI.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+
+using namespace Alpha::Engine;
+
+namespace scene_systems {
+struct Input {
+    struct Command { int delta; };
+    Command read(Runtime&) { return {3}; }
+};
+
+struct Scenes {
+    std::string calls;
+    unsigned generation{};
+    bool reload{}, reject{};
+    unsigned revision() const { return generation; }
+    Status start(Runtime&) { ++generation; return {}; }
+    Status updateSystems(Runtime&, float) { calls += "systems "; return {}; }
+    Status update(Runtime&, float) { calls += "default "; return {}; }
+    Status draw(Runtime&) { calls += "scene "; return {}; }
+};
+
+struct Motion {
+    inline static unsigned live{};
+    int x{};
+    Motion() { ++live; }
+    Motion(const Motion&) = delete;
+    ~Motion() { --live; }
+    Status start(Runtime&, Scenes& scenes) {
+        CHECK(x == 0 && live == 1);
+        scenes.calls += "spawn ";
+        return {};
+    }
+    Status update(Runtime& game, Scenes& scenes, float, const Input::Command& command) {
+        scenes.calls += "move ";
+        x += command.delta;
+        if (std::exchange(scenes.reload, false)) return scenes.start(game);
+        return {};
+    }
+};
+
+struct Camera {
+    using Dependencies = Game::Uses<Motion>;
+    int x{};
+    Status start(Runtime&, Scenes& scenes, Motion& motion) {
+        CHECK(x == 0 && motion.x == 0);
+        scenes.calls += "camera ";
+        if (scenes.reject) return fail("Camera unavailable");
+        return {};
+    }
+    Status update(Runtime&, Scenes& scenes, float, const Input::Command& command, Motion& motion) {
+        CHECK(motion.x == x + command.delta);
+        x = motion.x;
+        scenes.calls += "follow ";
+        return {};
+    }
+    Status draw(Runtime&, Scenes& scenes, Motion& motion) {
+        CHECK(motion.x == x);
+        scenes.calls += "view ";
+        return {};
+    }
+};
+
+struct Overlay {
+    using Dependencies = Game::Uses<Camera, Motion>;
+    Status draw(Runtime&, Scenes& scenes, Camera& camera, Motion& motion) {
+        CHECK(camera.x == motion.x);
+        scenes.calls += "overlay ";
+        return {};
+    }
+};
+
+struct Invalid {
+    Status start(Runtime&, Scenes&);
+    void update(Runtime&, Scenes&, float, const Input::Command&);
+};
+struct Empty {};
+struct CustomPhase {
+    static Status updateScene(Runtime& game, Scenes& scenes, float dt) {
+        return scenes.updateSystems(game, dt);
+    }
+};
+template<class... Systems>
+concept Registered = requires { typename Game::SceneApplication<Scenes, Input, Empty, Systems...>; };
+static_assert(Registered<Motion, Camera, Overlay>);
+static_assert(!Registered<Camera> && !Registered<Motion, Motion>);
+static_assert(!Registered<Invalid> && !Registered<Empty>);
+
+void lifecycle(Runtime& game) {
+    Game::SceneApplication<Scenes, Input, Empty, Motion, Camera, Overlay> app;
+    auto& scenes = app.scenes;
+    MUST(app.start(game));
+    MUST(app.frame(game, .01f));
+    CHECK(std::exchange(scenes.calls, {}) == "spawn camera default move follow scene view overlay ");
+    scenes.reload = true;
+    MUST(app.frame(game, .01f));
+    CHECK(std::exchange(scenes.calls, {}) == "default move spawn camera scene view overlay ");
+    MUST(scenes.start(game));
+    scenes.reject = true;
+    auto result = app.frame(game, .01f);
+    CHECK(!result && result.error() == "Camera unavailable");
+    CHECK(scenes.calls == "spawn camera " && Motion::live == 0);
+}
+
+void defaults(Runtime& game) {
+    Game::SceneApplication<Scenes, Input, Empty> app;
+    MUST(app.start(game));
+    MUST(app.frame(game, .01f));
+    CHECK(app.scenes.calls == "default scene ");
+    Game::SceneApplication<Scenes, Input, CustomPhase, Motion> custom;
+    MUST(custom.start(game));
+    MUST(custom.frame(game, .01f));
+    CHECK(custom.scenes.calls == "spawn systems move scene ");
+}
+}
+
+void levels(Runtime& game) {
+    struct Overlay {
+        Status draw(Runtime&, Gameplay::Scenes&) { return {}; }
+    };
+    Game::SceneApplication<Gameplay::Scenes, scene_systems::Input, scene_systems::Empty, Overlay> app;
+    auto& scenes = app.scenes;
+    auto count = [&] {
+        unsigned total = 0;
+        game.each<Rectangle>([&](Rectangle&) { ++total; });
+        return total;
+    };
+    MUST(app.start(game));
+    CHECK(!std::strcmp(scenes.name(), "Harbor"));
+    CHECK(count() == 4);
+    const auto revision = scenes.revision();
+    CHECK_ERROR(scenes.load(game, "Unknown"));
+    CHECK(scenes.revision() == revision && count() == 4 && !std::strcmp(scenes.name(), "Harbor"));
+    MUST(scenes.load(game, "Harbor"));
+    CHECK(scenes.revision() != revision && count() == 4);
+    auto* dock = scenes.object(game, 0);
+    CHECK(dock);
+    MUST(dock->addComponent(Gameplay::Components::Velocity{8, 0, 0}));
+    MUST(dock->addComponent(Gameplay::Components::Spin{0, 0, 40}));
+    MUST(scenes.updateSystems(game, .25f));
+    CHECK(dock->transform().position.x == 162 && dock->transform().rotation.z == 10);
+    dock->setActive(false);
+    MUST(scenes.updateSystems(game, .25f));
+    dock->setActive(true);
+    MUST(dock->removeComponent<Gameplay::Components::Velocity>());
+    MUST(dock->removeComponent<Gameplay::Components::Spin>());
+    MUST(scenes.updateSystems(game, .25f));
+    CHECK(dock->transform().position.x == 162 && dock->transform().rotation.z == 10);
+    game.each<Transform, Rectangle>([](Transform& t, const Rectangle& r) {
+        if (r.width == 16)
+            t.position = {275, 150};
+    });
+    MUST(app.frame(game, .01f));
+    CHECK(count() == 4 && !std::strcmp(scenes.name(), "Beacon"));
+    for (int i = 0; i < 10; ++i)
+        MUST(scenes.load(game, unsigned(i % 2)));
+    CHECK(count() == 4);
+    MUST(scenes.load(game, "Lookout"));
+    CHECK(count() == 0);
+    auto* camera = scenes.object(game, 0);
+    CHECK(camera && camera->getComponent<Camera3D>()->verticalFov == 48);
+    MUST(scenes.draw(game));
+    CHECK(game.draw().frame().count > 0);
+    MUST(game.tick(.01f));
+    MUST(scenes.load(game, "Harbor"));
+    CHECK(count() == 4);
+}
+
+void reload(Runtime& game) {
+    const auto path = std::filesystem::path(ALPHA_LIVE_LUA_DIR) / "probe.lua";
+    auto write = [&](const char* source) {
+        std::ofstream file(path);
+        file << source;
+        file.close();
+        CHECK(file.good());
+    };
+    write("local t=self:getComponent('Transform') local bar=self:getComponent('ProgressBar') "
+          "state.n=0 function Update() state.n=state.n+1 t.position.z=state.n bar.value=state.n/4 end");
+    auto* object = MUST(game.createObject("live"));
+    MUST(object->addComponent(UI::RectTransform{.x = 10, .y = 10, .width = 100, .height = 8}));
+    auto* bar = MUST(object->addComponent(UI::ProgressBar{}));
+    auto handle = MUST(object->addBehaviour("Lua", "probe.lua"));
+    MUST(game.tick(.01f));
+    CHECK(object->transform().position.z == 1 && bar->value == .25f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(280));
+    write("function Update(");
+    MUST(game.tick(.01f));
+    CHECK(object->transform().position.z == 2 && bar->value == .5f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(280));
+    write("local t=self:getComponent('Transform') state.n=0 function Update() state.n=state.n+10 "
+          "t.position.z=state.n end");
+    MUST(game.tick(.01f));
+    CHECK(object->transform().position.z == 12);
+    MUST(object->setEnabled(handle, false));
+    MUST(game.tick(.01f));
+    CHECK(object->transform().position.z == 12);
+    MUST(object->removeBehaviour(handle));
+    std::filesystem::remove(path);
+}
+
+#if ALPHA_PORTABLE_LUA && ALPHA_HAS_STATIC_REFLECTION
+void screen(Runtime& game) {
+    auto& canvas = game.ui();
+    UI::LuaScreen panel(canvas);
+    MUST(panel.setMaterial("materials/default.mat"));
+    MUST(panel.open(R"(
+        ui:mount(Canvas{
+            Button{x=10,y=10,width=60,height=24},
+            Icon{x=80,y=12,width=24,height=24,material="materials/icon.mat"}
+        })
+    )"));
+    GameFrame preview;
+    preview.begin();
+    MUST(canvas.frame(320, 240, {}, preview));
+    CHECK(preview.frame().count == 2);
+    const auto* commands = preview.frame().commands;
+    CHECK(commands[0].surface.material && commands[0].surface.material->source == "materials/default.mat");
+    CHECK(commands[1].surface.material && commands[1].surface.material->source == "materials/icon.mat");
+    MUST(panel.close());
+    MUST(panel.setMaterial(""));
+
+    MUST(panel.open(R"(
+        local object = ui:createObject()
+        local rect = object:addComponent("RectTransform")
+        rect.x = 12
+        rect.width = 100
+        assert(ui:findObject(object.id):getComponent("RectTransform").x == 12)
+        local label = object:addComponent("Label")
+        label.text = "START"
+        assert(label.text == "START")
+        local button = object:addComponent("Button")
+        assert(button.interactable and not button.clicked)
+        local bar = object:addComponent("ProgressBar")
+        function Update()
+            bar.value = 0.5
+            assert(object:getComponent("ProgressBar").value == 0.5)
+        end
+    )"));
+    CHECK(canvas.size() == 1);
+    MUST(panel.update(.01f));
+    MUST(game.tick(.01f));
+    MUST(panel.close());
+    CHECK(canvas.size() == 0);
+    MUST(panel.open(R"(
+        local count = ui:state(0)
+        local calls, frames = 0, 0
+        ui:mount(Canvas{
+            referenceWidth=320, referenceHeight=240,
+            Button{x=12, y=15, text="Add", onClick=function() count:set(count:get()+1) end},
+            Label{x=12, y=60, text=ui:bind(count,function()
+                calls = calls + 1
+                return string.format("%d", count:get())
+            end)}
+        })
+        function Update()
+            assert(count:get() == (frames == 0 and 0 or 1))
+            frames = frames+1
+            assert(calls == count:get()+1)
+            count:set(count:get())
+        end
+    )"));
+    CHECK(canvas.size() == 3);
+    MUST(panel.update(.01f));
+    auto paint = [](int, int, int, int, unsigned) { return true; };
+    MUST(canvas.frame(320, 240, UI::Navigation{.activate = true}, paint));
+    MUST(panel.update(.01f));
+    MUST(canvas.frame(320, 240, {}, paint));
+    MUST(panel.update(.01f));
+    MUST(panel.close());
+    MUST(panel.open("local root=Canvas{} for i=1,16 do root[i]=ProgressBar{value=.5} end ui:mount(root)"));
+    CHECK(canvas.size() == 17);
+    MUST(panel.close());
+    CHECK_ERROR(panel.open("ui:mount(Canvas{Label{colour=1}})"));
+    CHECK_ERROR(panel.open(
+        "local a=ui:state(1) ui:mount(Canvas{Label{x=ui:bind(a,function() a:set(2) return 1 end)}})"));
+    CHECK_ERROR(panel.open("ui:createObject():addComponent('Button').clicked=true"));
+    CHECK_ERROR(panel.open("ui:createObject():addComponent('Label').text='a\000b'"));
+    CHECK_ERROR(panel.open("ui:createObject():addComponent('Unknown')"));
+    CHECK_ERROR(panel.open(R"(
+        local o = ui:createObject()
+        local bar = o:addComponent("ProgressBar")
+        assert(ui:destroyObject(o))
+        assert(not ui:findObject(o.id))
+        ui:createObject():addComponent("ProgressBar")
+        bar.value = 0.4
+    )"));
+    CHECK(canvas.size() == 0);
+}
+#endif
+
+int main(int, char** argv) {
+    auto config = MUST(Game::configuration(argv[0]));
+    config.headless = true;
+    config.silent = true;
+    auto runtime = MUST(Game::create(argv[0], config));
+    gameFeatures();
+    scene_systems::defaults(runtime);
+    scene_systems::lifecycle(runtime);
+    levels(runtime);
+#if ALPHA_PORTABLE_LUA && ALPHA_HAS_STATIC_REFLECTION
+    screen(runtime);
+#endif
+    if constexpr (Game::hasLua)
+        reload(runtime);
+    MUST(runtime.shutdown());
+}

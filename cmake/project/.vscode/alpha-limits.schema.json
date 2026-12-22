@@ -1,0 +1,40 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "allOf": [{ "$ref": "#/definitions/budget" }],
+    "properties": {
+        "desktop": { "$ref": "#/definitions/platform" },
+        "ps1": {
+            "allOf": [{ "$ref": "#/definitions/platform" }],
+            "properties": { "dynamic": { "const": false } }
+        }
+    },
+    "definitions": {
+        "count": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "platform": {
+            "allOf": [{ "$ref": "#/definitions/budget" }],
+            "properties": { "desktop": false, "ps1": false }
+        },
+        "budget": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "desktop": true,
+                "ps1": true,
+                "dynamic": { "type": "boolean" },
+                "objects": { "$ref": "#/definitions/count" },
+                "componentBytes": { "$ref": "#/definitions/count" },
+                "objectNameBytes": { "$ref": "#/definitions/count" },
+                "scriptArgumentBytes": { "$ref": "#/definitions/count" },
+                "widgets": { "$ref": "#/definitions/count" },
+                "vertices": { "$ref": "#/definitions/count" },
+                "triangles": { "$ref": "#/definitions/count" },
+                "drawCommands": { "$ref": "#/definitions/count" },
+                "luaBytes": { "$ref": "#/definitions/count" },
+                "luaInstances": { "$ref": "#/definitions/count" },
+                "resources": { "$ref": "#/definitions/count" },
+                "resourceBytes": { "$ref": "#/definitions/count" }
+            }
+        }
+    }
+}

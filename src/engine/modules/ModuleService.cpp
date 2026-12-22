@@ -6,16 +6,12 @@ namespace Alpha::Engine {
 
 Status detail::ModuleService::requireOwner() const {
     if (!world_) return fail("Device is not open");
-    if (auto status = world_->requireOwner(); !status) return status;
-    if (world_->ticking) return fail("Module operation in progress");
-    return {};
+    return world_->access.requireIdle();
 }
 
 Status detail::ModuleService::loadBuiltin(ModuleEntry entry, ModuleApiEntry api) {
     if (auto status = requireOwner(); !status) return status;
-    auto candidate = detail::ModuleLoader::builtin(entry, api);
-    if (!candidate) return std::unexpected(std::move(candidate).error());
-    return world_->reloader.install(std::move(*candidate), {});
+    return world_->reloader.builtin(entry, api);
 }
 
 Status detail::ModuleService::loadModule([[maybe_unused]] const std::filesystem::path& path) {

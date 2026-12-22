@@ -1,0 +1,706 @@
+#pragma once
+
+#include "DialogueGraphData.hpp"
+#include "DialogueGraphLayout.hpp"
+#include "ScriptInspector.hpp"
+#include <cmath>
+
+namespace Editor {
+class DialogueGraph {
+    using Data = DialogueGraphData;
+    using Position = DialogueGraphLayout::Position;
+    DialogueGraphLayout saved_;
+    bool moved_{}, layoutIssue_{};
+    struct Pin {
+        int node{-1}, option{-1};
+        bool alternate{};
+        bool operator==(const Pin&) const = default;
+    };
+    enum class Focus { Inspector, Title, Canvas };
+    Focus focus_{};
+    bool afterDelete_{}, fitRequested_{}, focusRequested_{};
+    int pageStep_{};
+    SDL_MouseButtonFlags panButton_{};
+    Data graph_;
+    std::filesystem::path path_;
+    unsigned revision_{};
+    std::vector<Position> positions_;
+    std::vector<int> visible_;
+    std::vector<bool> shown_;
+    int selected_{}, page_{}, drag_{-1};
+    Pin pin_;
+    Position pan_, grab_;
+    float zoom_{1};
+    bool recenter_{}, linking_{};
+    std::string_view hoverText_;
+    static constexpr int width = 248, row = 23;
+    static constexpr unsigned line = 0x65b5d6, alternate = 0xe6aa61, invalid = 0xf37c76;
+
+    static int height(const Data::Node& n) { return 42 + row * int(n.lines.size() + n.outputs.size()); }
+    static std::string shorten(std::string_view input, int max) {
+        if (max < 2) return {};
+        int letters{};
+        std::size_t n{};
+        while (n < input.size() && letters < max && input[n] != '\n') {
+            ++n;
+            while (n < input.size() && (static_cast<unsigned char>(input[n]) & 192) == 128)
+                ++n;
+            ++letters;
+        }
+        return std::string(input.substr(0, n)) + (n < input.size() ? "…" : "");
+    }
+    void layout(int w, int h, bool reset) {
+        visible_.clear();
+        shown_.assign(graph_.nodes.size(), false);
+        positions_.resize(graph_.nodes.size());
+        int root = graph_.roots[page_];
+        visible_.push_back(root);
+        shown_[root] = true;
+        float bottom{};
+        for (unsigned first = 0, depth = 0; first < visible_.size(); ++depth) {
+            auto end = unsigned(visible_.size());
+            float y = 0;
+            for (unsigned j = first; j < end; ++j) {
+                int i = visible_[j];
+                auto& n = graph_.nodes[i];
+                if (reset || (positions_[i].x == 0 && positions_[i].y == 0))
+                    positions_[i] = {float(depth * (width + 66)), y};
+                y += height(n) + 28;
+                for (auto& output : n.outputs) {
+                    for (const auto* target : {&output.target, &output.alternate}) {
+                        auto found = graph_.ids.find(*target);
+                        if (found == graph_.ids.end() || shown_[found->second]) continue;
+                        shown_[found->second] = true;
+                        visible_.push_back(found->second);
+                    }
+                }
+            }
+            bottom = std::max(bottom, y - 28);
+            first = end;
+        }
+        if (reset) {
+            positions_[root].y = (bottom - height(graph_.nodes[root])) * .5f;
+            for (int i : visible_)
+                saved_.apply(graph_.nodes[i].name.text, positions_[i]);
+            fit(w, h, .68f);
+            if (!shown_[selected_]) selected_ = root;
+        }
+    }
+    void fit(int w, int h, float minimum) {
+        auto low = positions_[visible_.front()], high = low;
+        for (int i : visible_) {
+            low.x = std::min(low.x, positions_[i].x);
+            low.y = std::min(low.y, positions_[i].y);
+            high.x = std::max(high.x, positions_[i].x + width);
+            high.y = std::max(high.y, positions_[i].y + height(graph_.nodes[i]));
+        }
+        auto wide = high.x - low.x, tall = high.y - low.y;
+        zoom_ = std::clamp(std::min((w - 32) / wide, (h - 30) / tall), minimum, 1.1f);
+        pan_ = {std::max(16.f, (w - wide * zoom_) / 2) - low.x * zoom_,
+                std::max(15.f, (h - tall * zoom_) / 2) - low.y * zoom_};
+    }
+    void refresh(ScriptInspector& editor, int w, int h) {
+        const auto& doc = editor.document();
+        bool changed = path_ != doc.path;
+        if (!changed && revision_ == doc.history().head()) return;
+        if (changed) {
+            blur();
+            afterDelete_ = false;
+            page_ = selected_ = 0;
+            path_ = doc.path;
+            positions_.clear();
+            layoutIssue_ = !saved_.open(std::filesystem::path(ALPHA_EDITOR_BUILD) / "dialogue-layout", path_);
+        }
+        revision_ = doc.history().head();
+        auto previous = std::move(graph_);
+        pin_ = {};
+        drag_ = -1;
+        moved_ = false;
+        linking_ = false;
+        auto profile = DialogueProfile::load(path_);
+        if (!profile) {
+            graph_.error = profile.error();
+            return;
+        }
+        if (!graph_.load(doc.text, std::move(*profile))) return;
+        page_ = std::min(page_, int(graph_.roots.size()) - 1);
+        selected_ = std::min(selected_, int(graph_.nodes.size()) - 1);
+        if (recenter_) {
+            auto root = std::ranges::find(graph_.roots, selected_);
+            if (root != graph_.roots.end()) page_ = int(root - graph_.roots.begin());
+        }
+        auto sameNode = [](const Data::Node& a, const Data::Node& b) {
+            return a.name.text == b.name.text && a.entry == b.entry && a.lines.size() == b.lines.size() &&
+                   std::ranges::equal(a.outputs, b.outputs, [](const auto& x, const auto& y) {
+                       return x.target == y.target && x.alternate == y.alternate;
+                   });
+        };
+        bool rearrange = changed || recenter_ || !std::ranges::equal(previous.nodes, graph_.nodes, sameNode);
+        layout(w, h, rearrange);
+        if (std::exchange(afterDelete_, false)) {
+            selected_ = graph_.roots[page_];
+            select(editor, selected_, graph_.nodes[selected_].name);
+        } else if (recenter_ && shown_[selected_]) {
+            const auto& n = graph_.nodes[selected_];
+            if (!n.lines.empty()) select(editor, selected_, n.lines.front());
+        }
+        recenter_ = false;
+    }
+    int px(int i, int offset) const { return int(pan_.x + (positions_[i].x + offset) * zoom_); }
+    int py(int i, int offset) const { return int(pan_.y + (positions_[i].y + offset) * zoom_); }
+    Box bounds(int i) const {
+        return {px(i, 0), py(i, 0), int(width * zoom_), int(height(graph_.nodes[i]) * zoom_)};
+    }
+    int outputY(int i, int k) const {
+        return py(i, 38 + (int(graph_.nodes[i].lines.size()) + k) * row + row / 2);
+    }
+    static void wire(Surface& ui, int x, int y, int u, int v, unsigned color) {
+        int mid = x + (u - x) / 2;
+        if (u < x + 10) {
+            int top = std::min(y, v) - 27;
+            ui.fill({x, y, 13, 2}, color);
+            ui.fill({x + 12, top, 2, y - top + 2}, color);
+            ui.fill({u - 13, top, x - u + 26, 2}, color);
+            ui.fill({u - 13, top, 2, v - top + 2}, color);
+            ui.fill({u - 13, v, 13, 2}, color);
+        } else {
+            ui.fill({x, y, mid - x + 1, 2}, color);
+            ui.fill({mid, std::min(y, v), 2, std::abs(v - y) + 2}, color);
+            ui.fill({mid, v, u - mid, 2}, color);
+        }
+    }
+    void edges(Surface& ui) const {
+        for (int i : visible_) {
+            auto& node = graph_.nodes[i];
+            for (int k = 0; k < int(node.outputs.size()); ++k) {
+                auto& option = node.outputs[k];
+                for (bool alt : {false, true}) {
+                    auto target = graph_.ids.find(alt ? option.alternate : option.target);
+                    if (target == graph_.ids.end()) continue;
+                    int j = target->second;
+                    int y = outputY(i, k) + (alt ? 6 : 0);
+                    int x = px(i, width), u = px(j, 0), v = py(j, 14);
+                    if (std::max(x, u) < -16 || std::min(x, u) > ui.width + 16 || std::max(y, v) < 0 ||
+                        std::min(y, v) > ui.height + 30)
+                        continue;
+                    wire(ui, x, y, u, v, alt ? alternate : line);
+                }
+            }
+        }
+        if (pin_.node >= 0 && shown_[pin_.node] && ui.mouse.inside)
+            wire(ui, px(pin_.node, width), outputY(pin_.node, pin_.option), int(ui.mouse.x), int(ui.mouse.y),
+                 pin_.alternate ? alternate : line);
+    }
+    void select(ScriptInspector& editor, int i, const Data::Label& label) {
+        selected_ = i;
+        if (label.range.end)
+            editor.selectText(label.range.begin, label.range.end, &label != &graph_.nodes[i].name);
+    }
+    void selectTitle(ScriptInspector& editor, int index) {
+        select(editor, index, graph_.nodes[index].name);
+        focus_ = Focus::Title;
+    }
+    void eraseSelected(ScriptInspector& editor) {
+        auto reason = graph_.removalBlock(selected_);
+        if (!reason.empty()) {
+            editor.info = reason;
+            return;
+        }
+        if (!graph_.removeNode(editor, selected_)) {
+            editor.info = "Cannot remove dialogue node";
+            return;
+        }
+        focus_ = Focus::Canvas;
+        afterDelete_ = true;
+        recenter_ = false;
+        drag_ = -1;
+        pin_ = {};
+        editor.info = "Node and incoming links removed    Ctrl + Z   Undo";
+    }
+    void connect(ScriptInspector& editor, std::string_view target) {
+        auto& output = graph_.nodes[pin_.node].outputs[pin_.option];
+        graph_.connect(editor, output, target, pin_.alternate);
+        pin_ = {};
+        linking_ = false;
+        recenter_ = true;
+    }
+    void card(Surface& ui, ScriptInspector& editor, int i) {
+        auto box = bounds(i);
+        if (box.x + box.w < 0 || box.x > ui.width || box.y + box.h < 0 || box.y > ui.height) return;
+        auto& n = graph_.nodes[i];
+        bool hover = ui.hover(box);
+        bool target = pin_.node >= 0 && hover;
+        ui.fill(box, 0x303338);
+        Box title{box.x, box.y, box.w, int(28 * zoom_)};
+        ui.fill(title, n.entry ? 0x34574f : 0x394553);
+        ui.text({box.x + 11, box.y, box.w - 18, title.h}, shorten(n.name.text, (box.w - 22) / 8), 0xe6ebf0);
+        ui.outline(box, target ? 0x91ded1 : selected_ == i ? 0x70afd9 : 0x53565c);
+        ui.fill({box.x - 4, py(i, 14) - 4, 9, 9}, n.entry ? 0x8bc4aa : line);
+        if (target && (ui.click(box) || (linking_ && ui.mouse.released && pin_.node != i))) {
+            connect(editor, n.name.text);
+            return;
+        }
+        if (ui.hover(title)) hoverText_ = n.name.text;
+        if (zoom_ < .55f) {
+            if (ui.click(box)) {
+                selectTitle(editor, i);
+                zoom_ = 1;
+                pan_ = {ui.width * .5f - width * .5f - positions_[i].x,
+                        ui.height * .5f - height(n) * .5f - positions_[i].y};
+            }
+            return;
+        }
+        if (ui.click(title)) {
+            selectTitle(editor, i);
+            drag_ = i;
+            moved_ = false;
+            grab_ = {ui.mouse.x - box.x, ui.mouse.y - box.y};
+        }
+        int offset = 32;
+        auto label = [&](const Data::Label& value, int reserve, unsigned color) {
+            Box area{box.x + 4, py(i, offset), box.w - reserve, int(row * zoom_)};
+            if (ui.hover(area)) {
+                ui.fill(area, 0x454b53);
+                hoverText_ = value.text;
+            }
+            ui.text({area.x + 7, area.y, area.w - 9, area.h}, shorten(value.text, (area.w - 15) / 8), color);
+            if (ui.click(area)) select(editor, i, value);
+            offset += row;
+        };
+        for (auto& sentence : n.lines)
+            label(sentence, 8, 0xdae0e6);
+        ui.fill({box.x + 5, py(i, offset + 2), box.w - 10, 1}, 0x494d52);
+        offset += 6;
+        for (int k = 0; k < int(n.outputs.size()); ++k) {
+            const auto& output = n.outputs[k];
+            int y = outputY(i, k);
+            auto caption = output.action.empty() ? std::string{} : output.action;
+            label(output.label, caption.empty() ? 43 : 76, 0xadc5d7);
+            if (!caption.empty()) {
+                Box action{box.x + box.w - 71, y - 10, 66, 20};
+                if (ui.hover(action)) ui.fill(action, 0x5f5241);
+                ui.text(action, shorten(caption, 9), 0xd3bc94, true);
+                if (ui.click(action)) {
+                    selected_ = i;
+                    pin_ = {i, k, false};
+                    linking_ = true;
+                }
+            } else {
+                for (bool alt : {false, true}) {
+                    if (alt && (output.automatic || output.target.empty())) continue;
+                    Pin pin{i, k, alt};
+                    Box hit{box.x + box.w - (alt ? 38 : 19), y - 9, 18, 18};
+                    const auto& id = alt ? output.alternate : output.target;
+                    auto color = !id.empty() && !graph_.ids.contains(id) ? invalid : alt ? alternate : line;
+                    if (ui.hover(hit) || pin_ == pin) ui.fill(hit, 0x596775);
+                    Box port{hit.x + 4, hit.y + 4, 10, 10};
+                    if (id.empty())
+                        ui.outline(port, color);
+                    else
+                        ui.fill(port, color);
+                    if (ui.click(hit)) {
+                        selected_ = i;
+                        pin_ = pin;
+                        linking_ = true;
+                    }
+                }
+            }
+        }
+    }
+
+  public:
+    void blur() { focus_ = Focus::Inspector; }
+    bool handle(ScriptInspector& editor, const TextInput::Input& event) {
+        const auto& key = event.key;
+        if (key.scancode == SDL_SCANCODE_ESCAPE && pin_.node >= 0) {
+            pin_ = {};
+            linking_ = false;
+            return true;
+        }
+        if (focus_ == Focus::Inspector) return false;
+        if (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) {
+            blur();
+            return false;
+        }
+        if (!event.text.empty()) return true;
+        if (!graph_.error.empty() || path_ != editor.document().path ||
+            revision_ != editor.document().history().head())
+            return true;
+        switch (key.scancode) {
+        case SDL_SCANCODE_PAGEUP:
+            pageStep_ = -1;
+            return true;
+        case SDL_SCANCODE_PAGEDOWN:
+            pageStep_ = 1;
+            return true;
+        case SDL_SCANCODE_HOME:
+            fitRequested_ = true;
+            return true;
+        case SDL_SCANCODE_F:
+            focusRequested_ = true;
+            return true;
+        case SDL_SCANCODE_ESCAPE:
+            editor.hide();
+            return true;
+        case SDL_SCANCODE_LEFT:
+        case SDL_SCANCODE_UP:
+        case SDL_SCANCODE_RIGHT:
+        case SDL_SCANCODE_DOWN: {
+            auto it = std::ranges::find(visible_, selected_);
+            if (it == visible_.end()) return true;
+            int step = key.scancode == SDL_SCANCODE_LEFT || key.scancode == SDL_SCANCODE_UP ? -1 : 1;
+            int next = std::clamp(int(it - visible_.begin()) + step, 0, int(visible_.size()) - 1);
+            selectTitle(editor, visible_[next]);
+            focusRequested_ = true;
+            return true;
+        }
+        case SDL_SCANCODE_DELETE:
+            break;
+        default:
+            return true;
+        }
+        if (focus_ == Focus::Title && !key.repeat &&
+            !(key.mod & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI)) &&
+            path_ == editor.document().path && revision_ == editor.document().history().head() &&
+            graph_.error.empty())
+            eraseSelected(editor);
+        return true;
+    }
+    static Status check(const std::filesystem::path& root) {
+        DialogueGraphLayout saved, restored;
+        DialogueGraphLayout::Position position;
+        if (!saved.open(root / "positions", "test.json")) return fail("Cannot initialize graph positions");
+        saved.set("Node 1", {-22.5f, 310});
+        if (!saved.save() || !restored.open(root / "positions", "test.json") ||
+            !restored.apply("Node 1", position) || position.x != -22.5f || position.y != 310)
+            return fail("Dialogue position not restored");
+        restored.reset("Node 1");
+        if (!restored.save() || !saved.open(root / "positions", "test.json") ||
+            saved.apply("Node 1", position))
+            return fail("Dialogue position reset failed");
+        auto dir = root / "assets" / "dialogues";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) return fail(ec.message());
+        auto put = [&](const std::filesystem::path& path, std::string_view source) {
+            return writeDocumentFile(path, std::string(source));
+        };
+        if (!put(
+                dir.parent_path() / "dialogue.json",
+                R"({"entry":"a","locales":[{"name":"en","path":"dialogues/en.json"},{"name":"ru","path":"dialogues/ru.json"}],
+                    "profiles":[{"locales":["dialogues/test.en.json","dialogues/test.ru.json"],
+                    "requireEntry":true,"sentences":1,"minReplies":1,"maxReplies":3,"actions":["end","leave"]}]})"))
+            return fail("Cannot create dialogue manifest");
+        std::string source = R"({"characters":[{"id":"p","name":"P"}],"nodes":[
+            {"id":"a","characterId":"p","sentences":["Hello"],"nextId":"b","options":[]},
+            {"id":"b","characterId":"p","sentences":["Done"],"nextId":null,"options":[]}]})";
+        if (!put(dir / "en.json", source)) return fail("Cannot create dialogue");
+        auto translation = source;
+        translation.replace(translation.find("Hello"), 5, "Привет");
+        if (!put(dir / "ru.json", translation)) return fail("Cannot create second dialogue");
+        ScriptInspector edit;
+        edit.browse(dir / "ru.json");
+        auto greeting = translation.find("Привет");
+        edit.splice(greeting, greeting + std::string_view("Привет").size(), "Привет, друг");
+        edit.browse(dir / "en.json");
+        Data data;
+        auto rules = DialogueProfile::load(edit.document().path);
+        if (!rules) return fail(rules.error());
+        auto reload = [&] { return data.load(edit.document().text, *rules) && !data.broken; };
+        if (!reload() || data.nodes.size() != 2 || data.roots.size() != 1)
+            return fail("Invalid dialogue graph");
+        data.addNode(edit, 0, true);
+        if (!reload() || data.nodes.size() != 3 || data.nodes[0].outputs.front().target != "node_3" ||
+            data.nodes[2].outputs.front().target != "b")
+            return fail("Cannot add dialogue reply");
+        edit.undo(false);
+        if (edit.document().text != source) return fail("Dialogue undo failed");
+        edit.undo(true);
+        edit.save();
+        if (edit.pending()) return fail(edit.info);
+        auto ru = readDocumentFile(dir / "ru.json");
+        if (!ru || !ru->contains("Привет, друг") || !data.load(*ru) || data.nodes.size() != 3 ||
+            data.nodes[0].outputs.front().target != "node_3")
+            return fail("Dialogue locales not linked");
+        if (!reload()) return fail("Missing dialogue after save");
+        data.connect(edit, data.nodes[0].outputs.front(), "b", false);
+        if (!reload() || data.nodes[0].outputs.front().target != "b" || !data.removalBlock(2).empty())
+            return fail("Cannot redirect dialogue answer");
+        data.removeNode(edit, 2);
+        if (!reload() || data.nodes.size() != 2 || !data.removalBlock(1).empty())
+            return fail("Invalid node removal");
+        data.removeChoice(edit, data.nodes.front());
+        if (!reload() || !data.nodes.front().outputs.front().automatic) return fail("Invalid automatic link");
+        data.connect(edit, data.nodes.front().outputs.front(), "b", false);
+        if (!reload() || data.nodes.front().outputs.front().target != "b") return fail("Invalid nextId");
+        if (data.removeNode(edit, 0) || !data.removeNode(edit, 1) || !reload() || data.nodes.size() != 1 ||
+            !data.nodes.front().outputs.front().target.empty() || data.removeNode(edit, 0))
+            return fail("Cannot clear automatic links or protect the start node");
+        edit.browse(dir / "ru.json");
+        if (edit.document().text != *ru || edit.dirty()) return fail("Translation buffer did not synchronize");
+        auto at = edit.document().text.find("Done");
+        edit.splice(at, at + 4, "Готово");
+        if (edit.saveAll() || !edit.modified(dir / "ru.json") || !edit.modified(dir / "en.json") ||
+            readDocumentFile(dir / "ru.json") != ru)
+            return fail("Deleting an unsaved translation must fail without changing either buffer");
+        edit.browse(dir / "en.json");
+        edit.undo(false);
+        if (!reload() || data.nodes.size() != 2) return fail("Cannot restore draft node");
+        edit.browse(dir / "ru.json");
+        if (!edit.saveAll() || edit.pending()) return fail(edit.info);
+        ru = readDocumentFile(dir / "ru.json");
+        if (!ru || !ru->contains("Готово") || !data.load(*ru) || data.nodes.size() != 2 ||
+            data.nodes.front().outputs.front().target != "b")
+            return fail("Save All did not merge translation and graph edits");
+        const auto en = readDocumentFile(dir / "en.json");
+        data.connect(edit, data.nodes.front().outputs.front(), "", false);
+        edit.browse(dir / "en.json");
+        if (!reload()) return fail("Cannot read updated source draft");
+        data.connect(edit, data.nodes.front().outputs.front(), "a", false);
+        if (edit.saveAll() || !edit.modified(dir / "en.json") || !edit.modified(dir / "ru.json") ||
+            readDocumentFile(dir / "en.json") != en || readDocumentFile(dir / "ru.json") != ru)
+            return fail("Conflicting dialogue edits overwrote a locale");
+        source = R"({"characters":[{"id":"p","name":"P"}],"nodes":[
+            {"id":"a","entry":true,"characterId":"p","sentences":["Start"],"options":[
+                {"text":"Lost","id":"node_16"},{"text":"Keep","id":"b","alternate":"node_16"},{"text":"Last","action":"leave"}]},
+            {"id":"node_16","entry":false,"characterId":"p","sentences":["New line"],"options":[{"text":"Again","id":"node_16"}]},
+            {"id":"b","entry":false,"characterId":"p","sentences":["Line"],"options":[
+                {"text":"End","action":"end"},{"text":"New answer","id":"node_16"}]}]})";
+        if (!data.load(source) || !data.canReply(data.nodes.front()) || !data.canRemoveChoice(data.nodes[1]))
+            return fail("Unconfigured dialogues inherited project restrictions");
+        translation = source;
+        translation.replace(translation.find("Keep"), 4, "Оставить");
+        translation.replace(translation.find("Last"), 4, "Последний");
+        translation.replace(translation.find("End"), 3, "Конец");
+        if (!put(dir / "test.en.json", source) || !put(dir / "test.ru.json", translation))
+            return fail("Cannot create linked dialogue test");
+        ScriptInspector linked;
+        linked.browse(dir / "test.en.json");
+        auto action = source.find("\"leave\"");
+        linked.splice(action, action + 7, "\"unknown\"");
+        linked.save();
+        if (!linked.dirty() || readDocumentFile(dir / "test.en.json") != source ||
+            readDocumentFile(dir / "test.ru.json") != translation)
+            return fail("Dialogue profile accepted an unsupported action");
+        linked.undo(false);
+        DialogueGraph view;
+        view.refresh(linked, 720, 480);
+        if (!view.graph_.error.empty() || view.graph_.removalBlock(0).empty() ||
+            view.graph_.canReply(view.graph_.nodes.front()) || view.graph_.canRemoveChoice(view.graph_.nodes[1]))
+            return fail("Cannot protect only entry");
+        TextInput::Input del{};
+        del.key.scancode = SDL_SCANCODE_DELETE;
+        if (view.handle(linked, del)) return fail("Delete captured from inspector");
+        view.selectTitle(linked, 1);
+        if (!view.handle(linked, del) || !data.load(linked.document().text) || data.broken ||
+            data.nodes.size() != 2 || data.nodes[0].outputs.size() != 2 ||
+            data.nodes[1].outputs.size() != 1 || data.nodes[0].outputs[0].target != "b" ||
+            !data.nodes[0].outputs[0].alternate.empty() || linked.document().text.contains("node_16"))
+            return fail("Linked node deletion failed");
+        view.refresh(linked, 720, 480);
+        del.key.repeat = true;
+        if (!view.handle(linked, del)) return fail("Repeated Delete reached inspector");
+        linked.undo(false);
+        if (linked.document().text != source) return fail("Node deletion not undone in one step");
+        linked.undo(true);
+        linked.save();
+        if (linked.dirty()) return fail(linked.info);
+        ru = readDocumentFile(dir / "test.ru.json");
+        if (!ru || ru->contains("node_16") || !data.load(*ru) || data.broken || data.nodes.size() != 2 ||
+            data.nodes[0].outputs.size() != 2 || data.nodes[1].outputs.size() != 1 ||
+            data.nodes[0].outputs[0].label.text != "Оставить" ||
+            data.nodes[0].outputs[1].label.text != "Последний" ||
+            data.nodes[1].outputs[0].label.text != "Конец")
+            return fail("Deleted reply shifted translations");
+        linked.undo(false);
+        linked.save();
+        ru = readDocumentFile(dir / "test.ru.json");
+        if (linked.dirty() || !ru || *ru != translation)
+            return fail("Cannot undo a saved translation deletion");
+        linked.undo(true);
+        if (!data.load(linked.document().text)) return fail("Invalid saved dialogue");
+        data.removeChoice(linked, data.nodes.front());
+        if (!data.load(linked.document().text, view.graph_.profile) || data.removalBlock(1).empty())
+            return fail("Deleting the only required reply should be blocked");
+        return {};
+    }
+    static bool matches(const std::filesystem::path& path) {
+        return path.extension() == ".json" && path.parent_path().filename() == "dialogues";
+    }
+    static bool editing(const ScriptInspector& editor) {
+        return editor.active && matches(editor.document().path);
+    }
+    void draw(ScriptInspector& editor, Surface& ui, Box region) {
+        int w = region.w, h = std::max(1, region.h - 56);
+        refresh(editor, w, h);
+        ui.fill(region, 0x232529);
+        int x = region.x + 4, y = region.y + 4;
+        auto button = [&](int size, std::string_view caption, bool enabled = true) {
+            x += size + 3;
+            return x <= region.x + w && ui.button({x - size - 3, y, size, 23}, caption, false, enabled);
+        };
+        if (button(58, "Scene")) {
+            editor.hide();
+            return;
+        }
+        if (!graph_.error.empty()) {
+            ui.text({region.x + 10, y + 32, w - 20, 25}, graph_.error, invalid);
+            return;
+        }
+        int count = int(graph_.roots.size());
+        int change = button(25, "<", count > 1) ? -1 : std::exchange(pageStep_, 0);
+        ui.text({x, y, 53, 23}, std::to_string(page_ + 1) + " / " + std::to_string(count), 0xc9d2da, true);
+        x += 53;
+        if (button(25, ">", count > 1)) change = 1;
+        bool fitAll = button(39, "Fit") || std::exchange(fitRequested_, false);
+        if (change || fitAll) {
+            page_ = (page_ + count + change) % count;
+            selected_ = graph_.roots[page_];
+            if (change && pin_.node < 0) selectTitle(editor, selected_);
+            layout(w, h, true);
+            if (fitAll) fit(w, h, .1f);
+            drag_ = -1;
+        }
+        auto& node = graph_.nodes[selected_];
+        if (std::exchange(focusRequested_, false)) {
+            zoom_ = std::max(zoom_, 1.f);
+            pan_ = {w * .5f - (positions_[selected_].x + width * .5f) * zoom_,
+                    h * .5f - (positions_[selected_].y + height(node) * .5f) * zoom_};
+        }
+        if (pin_.node >= 0) {
+            auto& out = graph_.nodes[pin_.node].outputs[pin_.option];
+            if (button(64, "Cancel")) {
+                pin_ = {};
+                return;
+            }
+            if (pin_.alternate || out.automatic) {
+                if (button(68, "Unlink")) {
+                    connect(editor, "");
+                    return;
+                }
+            } else {
+                for (auto& action : graph_.actions)
+                    if (button(73, action)) {
+                        graph_.connect(editor, out, action, false, true);
+                        pin_ = {};
+                        recenter_ = true;
+                        return;
+                    }
+            }
+        } else {
+            bool add = button(64, "+ Node");
+            bool reply = button(68, "+ Reply", graph_.canReply(node));
+            if (add || reply) {
+                if (!graph_.addNode(editor, selected_, reply)) {
+                    editor.info = "Dialogue exceeds 2 MiB";
+                    return;
+                }
+                selected_ = int(graph_.nodes.size());
+                recenter_ = true;
+                return;
+            }
+            if (button(64, "- Reply", graph_.canRemoveChoice(node))) {
+                graph_.removeChoice(editor, node);
+                recenter_ = true;
+                return;
+            }
+            if (button(64, "- Node", graph_.removalBlock(selected_).empty())) {
+                eraseSelected(editor);
+                return;
+            }
+            if (button(43, "Auto")) {
+                for (int i : visible_)
+                    saved_.reset(graph_.nodes[i].name.text);
+                layoutIssue_ = !saved_.save();
+                layout(w, h, true);
+            }
+        }
+        hoverText_ = {};
+        Box canvas{region.x, region.y + 30, w, h};
+        ui.region(canvas, 0, 0, w, h, [&] {
+            ui.fill({0, 0, w, h}, 0x202225);
+            auto& m = ui.mouse;
+            if (ui.gestures.wheel && ui.hover({0, 0, w, h})) {
+                float old = zoom_;
+                zoom_ = std::clamp(zoom_ * std::pow(1.1f, ui.gestures.wheel), .1f, 1.8f);
+                pan_.x += (ui.gestures.wheelX - pan_.x) * (1 - zoom_ / old);
+                pan_.y += (ui.gestures.wheelY - pan_.y) * (1 - zoom_ / old);
+            }
+            auto pan = ui.gestures.pressed & (SDL_BUTTON_MMASK | SDL_BUTTON_RMASK);
+            if (pan && m.inside && !m.down) {
+                panButton_ = pan;
+                grab_ = {m.x - pan_.x, m.y - pan_.y};
+            }
+            if (panButton_) {
+                if (ui.gestures.held & panButton_)
+                    pan_ = {m.x - grab_.x, m.y - grab_.y};
+                else
+                    panButton_ = 0;
+            }
+            if (m.pressed && m.inside &&
+                std::ranges::none_of(visible_, [&](int i) { return ui.hover(bounds(i)); })) {
+                focus_ = Focus::Canvas;
+                drag_ = -2;
+                grab_ = {m.x - pan_.x, m.y - pan_.y};
+                pin_ = {};
+            }
+            if (m.down && drag_ == -2) pan_ = {m.x - grab_.x, m.y - grab_.y};
+            if (m.down && drag_ >= 0) {
+                Position next{(m.x - grab_.x - pan_.x) / zoom_, (m.y - grab_.y - pan_.y) / zoom_};
+                auto& point = positions_[drag_];
+                if (moved_ || std::abs(next.x - point.x) * zoom_ > 2 ||
+                    std::abs(next.y - point.y) * zoom_ > 2) {
+                    moved_ = true;
+                    point = next;
+                }
+            }
+            if (!m.down) {
+                if (drag_ >= 0 && moved_) {
+                    saved_.set(graph_.nodes[drag_].name.text, positions_[drag_]);
+                    layoutIssue_ = !saved_.save();
+                }
+                moved_ = false;
+                drag_ = -1;
+            }
+            int grid = std::max(22, int(48 * zoom_));
+            for (int a = int(pan_.x) % grid; a < w; a += grid)
+                ui.fill({a, 0, 1, h}, 0x292b2e);
+            for (int b = int(pan_.y) % grid; b < h; b += grid)
+                ui.fill({0, b, w, 1}, 0x292b2e);
+            edges(ui);
+            for (int i : visible_)
+                card(ui, editor, i);
+            if (!m.down) linking_ = false;
+        });
+        int bottom = canvas.y + h;
+        ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+        std::string hint = pin_.node >= 0  ? "Select a destination node"
+                           : graph_.broken ? std::to_string(graph_.broken) + " missing links"
+                                           : node.speaker + "   /   " + std::to_string(visible_.size()) +
+                                                 (visible_.size() == 1 ? " node" : " nodes");
+        ui.text({region.x + 9, bottom, w - 16, 26}, hint, graph_.broken ? invalid : 0xb1bac5);
+        if (layoutIssue_) {
+            ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+            ui.text({region.x + 9, bottom, w - 16, 26}, "Cannot load or save node positions", invalid);
+        } else if (focus_ == Focus::Title) {
+            auto reason = graph_.removalBlock(selected_);
+            ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+            ui.text({region.x + 9, bottom, w - 16, 26},
+                    reason.empty() ? "Delete   Remove node and incoming links" : reason,
+                    reason.empty() ? 0xb1bac5 : 0xe6aa61);
+        } else if (editor.dirty() && pin_.node < 0 && hoverText_.empty() && w >= 440) {
+            ui.text({region.x + 165, bottom, w - 175, 26}, "Linked locales share transitions", 0xe6aa61);
+        } else if (!hoverText_.empty() && pin_.node < 0) {
+            ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+            ui.text({region.x + 8, bottom, w - 16, 26}, shorten(hoverText_, (w - 14) / 8), 0xe2e6ec);
+        } else if (w >= 440 && pin_.node < 0) {
+            int right = region.x + w;
+            ui.fill({right - 229, bottom + 9, 9, 9}, line);
+            ui.text({right - 213, bottom, 69, 26}, "Next", line);
+            ui.fill({right - 158, bottom + 9, 9, 9}, alternate);
+            ui.text({right - 142, bottom, 80, 26}, "Alternate", alternate);
+            ui.text({right - 58, bottom, 54, 26}, std::to_string(int(zoom_ * 100)) + "%", 0xb1bac5);
+        }
+    }
+};
+}

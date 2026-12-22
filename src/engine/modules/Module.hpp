@@ -96,6 +96,13 @@ struct WindowProvider {
     }
 };
 
+struct PresentationFeatures {
+    static constexpr auto serviceId = "Alpha.PresentationFeatures.v1";
+    bool multipleWindows{};
+    bool programmableShaders{};
+    bool nativeGeometry{};
+};
+
 struct ScriptProvider {
     static constexpr auto serviceId = "Alpha.ScriptLanguage.v1";
     std::string_view language;

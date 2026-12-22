@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     project(AlphaDemo LANGUAGES CXX)
     find_package(AlphaEngine CONFIG REQUIRED)

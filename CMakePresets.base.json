@@ -1,0 +1,342 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "Engine and demo with hot reload",
+      "inherits": "base",
+      "cacheVariables": {
+        "ALPHA_PROFILE": "Development",
+        "BUILD_TESTING": false
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Engine, demo and tests",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": true
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release engine and demo",
+      "inherits": "dev",
+      "cacheVariables": {
+        "ALPHA_PROFILE": "Release"
+      }
+    },
+    {
+      "name": "refresh-presets",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "displayName": "Refresh platform and project presets",
+      "cacheVariables": {
+        "ALPHA_REFRESH_PRESETS": true
+      }
+    },
+    {
+      "name": "project-all",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "displayName": "Standalone game for all registered targets",
+      "cacheVariables": {
+        "ALPHA_PROJECT_ALL": true
+      }
+    },
+    {
+      "name": "sdk",
+      "displayName": "Development SDK",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build/engine-${presetName}",
+      "installDir": "${sourceDir}/build/engine-${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_BUILD_EXAMPLE": false,
+        "ALPHA_BUNDLE_RUNTIME": true
+      }
+    },
+    {
+      "name": "sdk-release",
+      "displayName": "Release SDK",
+      "inherits": "sdk",
+      "cacheVariables": {
+        "ALPHA_PROFILE": "Release"
+      }
+    },
+    {
+      "name": "game",
+      "displayName": "Example games with development SDK",
+      "inherits": "base",
+      "installDir": "${sourceDir}/build/${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_DEMO_SDK": "${sourceDir}/build/engine-sdk/install",
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "game-release",
+      "displayName": "Example games with release SDK",
+      "inherits": "base",
+      "installDir": "${sourceDir}/build/${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_DEMO_SDK": "${sourceDir}/build/engine-sdk-release/install"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "build",
+      "hidden": true,
+      "jobs": 5
+    },
+    {
+      "name": "debug",
+      "inherits": "build",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "dev",
+      "inherits": "build",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "release",
+      "inherits": "build",
+      "configurePreset": "release"
+    },
+    {
+      "name": "sdk",
+      "inherits": "build",
+      "configurePreset": "sdk",
+      "targets": [
+        "install"
+      ]
+    },
+    {
+      "name": "sdk-release",
+      "inherits": "sdk",
+      "configurePreset": "sdk-release"
+    },
+    {
+      "name": "refresh-presets",
+      "configurePreset": "refresh-presets",
+      "targets": ["AlphaRefreshPresets"]
+    },
+    {
+      "name": "project-all",
+      "configurePreset": "project-all",
+      "targets": ["AlphaProjectAll"]
+    },
+    {
+      "name": "project-portable",
+      "inherits": "build",
+      "configurePreset": "sdk",
+      "targets": [
+        "AlphaPortableProject"
+      ]
+    },
+    {
+      "name": "project",
+      "inherits": "build",
+      "configurePreset": "sdk",
+      "targets": [
+        "AlphaProject"
+      ]
+    },
+    {
+      "name": "game",
+      "inherits": "build",
+      "configurePreset": "game"
+    },
+    {
+      "name": "game-release",
+      "inherits": "build",
+      "configurePreset": "game-release"
+    },
+    {
+      "name": "assets",
+      "inherits": "game",
+      "targets": [
+        "AlphaDemoAssets"
+      ]
+    },
+    {
+      "name": "scripts",
+      "inherits": "game",
+      "targets": [
+        "GameScripts"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "jobs": 4
+      }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "dev",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "dev"
+        },
+        {
+          "type": "build",
+          "name": "dev"
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "release"
+        },
+        {
+          "type": "build",
+          "name": "release"
+        }
+      ]
+    },
+    {
+      "name": "check",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "debug"
+        },
+        {
+          "type": "build",
+          "name": "debug"
+        },
+        {
+          "type": "test",
+          "name": "debug"
+        }
+      ]
+    },
+    {
+      "name": "sdk",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk"
+        },
+        {
+          "type": "build",
+          "name": "sdk"
+        }
+      ]
+    },
+    {
+      "name": "refresh-presets",
+      "displayName": "Refresh platform and project presets",
+      "steps": [
+        { "type": "configure", "name": "refresh-presets" },
+        { "type": "build", "name": "refresh-presets" }
+      ]
+    },
+    {
+      "name": "project-all",
+      "displayName": "Create an offline game for every registered target",
+      "steps": [
+        { "type": "configure", "name": "project-all" },
+        { "type": "build", "name": "project-all" }
+      ]
+    },
+    {
+      "name": "project-portable",
+      "displayName": "Create a game for PC and PlayStation 1",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk"
+        },
+        {
+          "type": "build",
+          "name": "project-portable"
+        }
+      ]
+    },
+    {
+      "name": "project",
+      "displayName": "Build SDK and create a VS Code game project",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk"
+        },
+        {
+          "type": "build",
+          "name": "project"
+        }
+      ]
+    },
+    {
+      "name": "game",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "game"
+        },
+        {
+          "type": "build",
+          "name": "game"
+        }
+      ]
+    },
+    {
+      "name": "sdk-release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "sdk-release"
+        },
+        {
+          "type": "build",
+          "name": "sdk-release"
+        }
+      ]
+    },
+    {
+      "name": "game-release",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "game-release"
+        },
+        {
+          "type": "build",
+          "name": "game-release"
+        }
+      ]
+    }
+  ]
+}

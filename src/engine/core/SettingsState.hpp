@@ -5,6 +5,8 @@
 #include "modules/Library.hpp"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -15,7 +17,7 @@ namespace Alpha::Engine::detail {
 
 class SettingsState {
 public:
-    SettingsState(const Config&, WindowRegistry&, Jobs&);
+    SettingsState(const Config&, WindowRegistry&, Jobs&, RuntimeAccess&);
     const SettingsService service;
     std::atomic_uint32_t limit;
     GameSettings snapshot() const;
@@ -41,7 +43,22 @@ private:
     const Config& config_;
     WindowRegistry& windows_;
     Jobs& jobs_;
+    RuntimeAccess& access_;
+    // Serialize writers, but only lock the readable snapshot when publishing it.
+    // Module hooks may read settings. A recursive write must fail, not wait for itself.
     mutable std::shared_mutex properties_;
+    std::condition_variable_any ready_;
+    std::thread::id writer_;
+    bool notifying_{};
+    class Mutation {
+        SettingsState* state_;
+    public:
+        explicit Mutation(SettingsState&);
+        Mutation(const Mutation&) = delete;
+        ~Mutation();
+        void release(std::unique_lock<std::shared_mutex> lock);
+        explicit operator bool() const { return state_ != nullptr; }
+    };
     GameSettings current_;
     std::atomic_bool filtered_{};
     std::uint64_t policyRevision_{};
@@ -54,7 +71,7 @@ private:
     std::optional<Stamp> stamp() const;
 #endif
     GameSettings snapshotLocked() const;
-    Status commit(GameSettings, std::unique_lock<std::shared_mutex>);
+    Status commit(GameSettings, Mutation&);
 #if ALPHA_DOCUMENT_FORMATS
     static const char* property(void*, const char*, std::size_t, const NativeValue&, CopySetting, void*) noexcept;
     static bool read(void*, SettingText, void*) noexcept;
@@ -72,6 +89,7 @@ private:
         }
     };
     std::map<std::string, Section, std::less<>> sections_;
+    void notify(std::vector<Update>&);
     Json::Object edits_;
     static Result<Update> prepare(Section section, Json::Object& game);
     Result<std::vector<Update>> prepareChanges(GameSettings& next) const;

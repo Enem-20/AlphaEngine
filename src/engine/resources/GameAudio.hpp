@@ -8,6 +8,8 @@
 
 namespace Alpha::Engine {
 
+namespace detail { class DesktopHost; }
+
 #if !ALPHA_PS1
 class GameAudio;
 namespace detail {
@@ -21,13 +23,15 @@ struct Sound {
 };
 
 class GameAudio {
+    friend class detail::DesktopHost;
+    friend class GameDevice;
     static constexpr unsigned firstSample = 0x1040, storage = 0x80000, transferSize = 64;
     static constexpr unsigned voices = 24;
     struct State;
     State* state_{};
     unsigned starts_[storage / transferSize / 32]{};
     unsigned next_{}, voice_{};
-    bool silent_{};
+    bool silent_{}, retired_{};
 #if !ALPHA_PS1
     friend GameAudio& detail::desktopAudio(std::shared_ptr<GameAudio>&, bool) noexcept;
     bool deferred_{};
@@ -37,6 +41,10 @@ class GameAudio {
     [[nodiscard]] Status transfer(const void* adpcm, unsigned bytes, unsigned blocks);
     [[nodiscard]] Status trigger(Sound sound, unsigned rate, unsigned volume);
     void deactivate();
+    void retire() {
+        close();
+        retired_ = true;
+    }
 
 public:
     GameAudio() = default;
@@ -45,6 +53,7 @@ public:
     ~GameAudio() { close(); }
 
     [[nodiscard]] Status open(bool silent = false) {
+        if (retired_) return fail("Runtime is shut down");
         if (next_) return fail("Audio device already open");
         if (!silent) {
             if (auto status = activate(); !status) return status;

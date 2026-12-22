@@ -1,0 +1,37 @@
+{
+  "integer": [
+    "int test(unsigned x)",
+    "return x & 255u;",
+    "volatile unsigned x = 123; return test(x) != 123;"
+  ],
+  "pointer": [
+    "const char* test(const char* p)",
+    "return p;",
+    "const char* volatile p = \"AlphaEngine\"; volatile unsigned n = 1; return test(p) != p;"
+  ],
+  "nullable": [
+    "const char* test(const char* p, unsigned n)",
+    "return n ? p : nullptr;",
+    "const char* volatile p = \"AlphaEngine\"; volatile unsigned n = 1; return test(p, n) != p || test(p, 0) != nullptr;"
+  ],
+  "callback": [
+    "const char* test(const char* p, unsigned n)",
+    "\n        struct Source { const char* text; unsigned size; };\n        using Reader = const char* (*)(void*, void*, unsigned*);\n        Reader read = [](void*, void* ptr, unsigned* size) -> const char* {\n            auto& s = *static_cast<Source*>(ptr);\n            *size = s.size;\n            s.size = 0;\n            return *size ? s.text : nullptr;\n        };\n        Source source{p, n};\n        unsigned size = 0;\n        return read(nullptr, &source, &size);",
+    "const char* volatile p = \"AlphaEngine\"; volatile unsigned n = 1; return test(p, n) != p || test(p, 0) != nullptr;"
+  ],
+  "floating": [
+    "double test(double x)",
+    "return x < 0 ? 0 : x > 1 ? 1 : x;",
+    "volatile double x = 0.375; return test(x) != 0.375 || test(-x) != 0 || test(2.) != 1;"
+  ],
+  "mixed": [
+    "double test(double x, unsigned n, const char* p)",
+    "if (!p) return -1.; if (!(n & 255u)) return 0.; return x < .125 ? .125 : x > .875 ? .875 : x;",
+    "const char* volatile p = \"AlphaEngine\"; volatile unsigned n = 1; volatile double x = .375; return test(x, n, p) != .375 || test(x, n, nullptr) != -1.;"
+  ],
+  "many-params": [
+    "unsigned test(unsigned p0, unsigned p1, unsigned p2, unsigned p3, unsigned p4, unsigned p5, unsigned p6, unsigned p7, unsigned p8, unsigned p9, unsigned p10, unsigned p11, unsigned p12, unsigned p13, unsigned p14, unsigned p15, unsigned p16, unsigned p17, unsigned p18, unsigned p19, unsigned p20, unsigned p21, unsigned p22, unsigned p23, unsigned p24, unsigned p25, unsigned p26, unsigned p27, unsigned p28, unsigned p29, unsigned p30, unsigned p31, unsigned p32, unsigned p33, unsigned p34, unsigned p35, unsigned p36, unsigned p37, unsigned p38, unsigned p39)",
+    "return (p0 + p2 + p4 + p6 + p8 + p10 + p12 + p14 + p16 + p18 + p20 + p22 + p24 + p26 + p28 + p30 + p32 + p34 + p36 + p38) & 255u;",
+    "volatile unsigned x = 7; return test(x + 0u, x + 1u, x + 2u, x + 3u, x + 4u, x + 5u, x + 6u, x + 7u, x + 8u, x + 9u, x + 10u, x + 11u, x + 12u, x + 13u, x + 14u, x + 15u, x + 16u, x + 17u, x + 18u, x + 19u, x + 20u, x + 21u, x + 22u, x + 23u, x + 24u, x + 25u, x + 26u, x + 27u, x + 28u, x + 29u, x + 30u, x + 31u, x + 32u, x + 33u, x + 34u, x + 35u, x + 36u, x + 37u, x + 38u, x + 39u) != 8;"
+  ]
+}

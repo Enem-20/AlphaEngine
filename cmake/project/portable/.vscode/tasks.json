@@ -1,0 +1,35 @@
+{
+    "version": "2.0.0",
+    "options": {
+        "cwd": "${workspaceFolder}"
+    },
+    "tasks": [
+        {
+            "label": "Build Desktop",
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "--workflow",
+                "--preset",
+                "desktop"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Build PS1",
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "--workflow",
+                "--preset",
+                "ps1"
+            ],
+            "group": "build",
+            "problemMatcher": "$gcc"
+        }
+    ]
+}

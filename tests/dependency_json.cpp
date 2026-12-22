@@ -21,6 +21,13 @@ static_assert(Json::ParsesJson<TaggedCodec> && Json::SerializesJson<TaggedCodec>
 
 int main() {
     DependencyResolver resolver;
+    MUST(resolver.bind("car", "speed", "mps"));
+    MUST(resolver.ignore("car", "driver"));
+    DependencyResolver other;
+    MUST(other.loadBindingsJson(MUST(resolver.saveBindingsJson())));
+    CHECK(other.rules() == resolver.rules());
+    CHECK_ERROR(other.loadBindingsJson(R"({"car":{"bad":""}})"));
+    CHECK(other.rules() == resolver.rules());
     const auto plain = MUST(DependencyJson::save(resolver));
     MUST(DependencyJson::load(resolver, plain));
     TaggedCodec codec;

@@ -14,6 +14,10 @@ namespace Alpha::Engine::UI {
 template<unsigned Capacity>
 using FixedPage = FixedScene<Capacity, Canvas, RectTransform, FixedImage, FixedText, Button, ProgressBar, Slider>;
 
+struct Brush {
+    char material[160]{};
+};
+
 struct Navigation {
     bool up{}, down{}, left{}, right{}, activate{}, held{};
 };
@@ -160,6 +164,7 @@ class FixedUI {
         Button* button;
         const ProgressBar* bar;
         Slider* slider;
+        const Brush* brush;
         Box box{};
         enum { New, Visiting, Done } state = New;
     };
@@ -293,9 +298,16 @@ class FixedUI {
     template<class Scene, class Fill, class Texture>
     Status draw(const Node& n, Fill& fill, Texture& texture) const {
         const auto a = n.box.area;
+        bool caption = false;
         auto paint = [&](Pixels rect, unsigned rgba) {
             const auto crop = rect.intersect(n.box.clip);
-            return crop.empty() || !(rgba & 255) || fill(crop.x, crop.y, crop.width, crop.height, rgba >> 8);
+            if (crop.empty() || !(rgba & 255)) return true;
+            if constexpr (requires { fill.paint(*n.brush, rect, crop, rgba); }) {
+                if (n.brush && n.brush->material[0] && !caption)
+                    return !n.brush->material[sizeof(n.brush->material)-1] &&
+                           fill.paint(*n.brush, rect, crop, rgba);
+            }
+            return fill(crop.x, crop.y, crop.width, crop.height, rgba >> 8);
         };
         if constexpr (Scene::template hasComponentType<Button> || Scene::template hasComponentType<Picture>) {
             if (n.button || n.image) {
@@ -304,7 +316,7 @@ class FixedUI {
                     const auto& b = *n.button;
                     color = !b.interactable ? b.disabled : b.pressed ? b.active : b.focused ? b.highlight : b.normal;
                 }
-                if (n.image && n.image->texture[0] && (color & 255)) {
+                if (n.image && n.image->texture[0] && !(n.brush && n.brush->material[0]) && (color & 255)) {
                     if constexpr (std::is_same_v<std::remove_cvref_t<Texture>, decltype(nullptr)>) return fail("UI: no texture renderer");
                     else {
                         const char* name;
@@ -348,6 +360,7 @@ class FixedUI {
             if (n.text && n.text->text[0] && (n.text->color & 255)) {
                 const float size = n.text->size * n.box.scale;
                 if (!(size > 0 && size <= 65535)) return fail("UI: invalid text size");
+                caption = n.button || n.image || n.bar || n.slider;
                 if (!fixed::caption(*n.text, a, size < 5 ? 1 : int(size / 5), paint)) return fail("UI: text draw failed");
             }
         }
@@ -378,7 +391,7 @@ public:
             if (!canvas && !rect) return;
             if (Capacity && count_ == Capacity) { overflow = true; return; }
             nodes_[count_++] = {object.id(), canvas, rect, get<Picture, Scene>(object), get<Caption, Scene>(object),
-                                button, get<ProgressBar, Scene>(object), get<Slider, Scene>(object)};
+                                button, get<ProgressBar, Scene>(object), get<Slider, Scene>(object), get<Brush, Scene>(object)};
         });
         if (overflow) return fail("UI: node capacity exceeded");
 #if !ALPHA_PS1

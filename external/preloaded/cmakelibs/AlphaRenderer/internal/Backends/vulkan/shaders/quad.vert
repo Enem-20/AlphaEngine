@@ -19,7 +19,12 @@ void main() {
     vec2 corners[4] = vec2[](quad.xy01.xy, quad.xy01.zw, quad.xy23.xy, quad.xy23.zw);
     int corner = indices[gl_VertexIndex];
     gl_Position = vec4(corners[corner] * quad.pixelToNdc - 1.0, 0.0, 1.0);
-    texCoord = quad.uv.xy + uv[corner] * quad.uv.zw;
+    if (gl_InstanceIndex == 1) {
+        vec2 triangleUV[3] = vec2[](quad.uv.xy, quad.uv.zw, quad.xy23.zw);
+        texCoord = triangleUV[corner];
+    } else {
+        texCoord = quad.uv.xy + uv[corner] * quad.uv.zw;
+    }
     color = quad.rgba;
     alphaNormal = vec3(0, 0, 1);
     alphaPosition = vec3(texCoord, 0);

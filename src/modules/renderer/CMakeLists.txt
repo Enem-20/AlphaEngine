@@ -8,5 +8,5 @@ alpha_engine_module(AlphaRenderer RendererModule.cpp GraphicsPlan.cpp RenderGrap
     Primitives.cpp Materials.cpp)
 target_link_libraries(AlphaRenderer PRIVATE Alpha::Json "$<BUILD_INTERFACE:AlphaRendererCore>" SDL3::SDL3 Threads::Threads)
 if(ALPHA_BUILD_VULKAN)
-    target_link_libraries(AlphaRenderer PRIVATE "$<INSTALL_INTERFACE:Alpha::MetaLogger;Alpha::Resolver>")
+    target_link_libraries(AlphaRenderer PRIVATE "$<INSTALL_INTERFACE:Alpha::MetaLogger;Alpha::ResolverCore>")
 endif()

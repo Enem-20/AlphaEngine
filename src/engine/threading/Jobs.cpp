@@ -45,6 +45,21 @@ thread_local History history;
 struct Jobs::State {
     ThreadScheduler scheduler;
     std::atomic<std::uint64_t> mode{generation(true)};
+    std::atomic_bool accepting{true};
+    std::atomic<unsigned> submissions{};
+
+    // Keep the interval between checking admission and publishing work visible to close().
+    struct Submission {
+        State& state;
+        explicit Submission(State& s) : state(s) { ++state.submissions; }
+        ~Submission() {
+            if (--state.submissions == 0 && !state.accepting) state.submissions.notify_all();
+        }
+        bool allowed() const noexcept {
+            // Workers finish nested operations of already admitted tasks inline.
+            return state.accepting || state.scheduler.workerIndex() < state.scheduler.workerCount();
+        }
+    };
 };
 
 Jobs::Jobs(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
@@ -65,7 +80,19 @@ Jobs::~Jobs() {
 std::size_t Jobs::workerCount() const noexcept { return state_->scheduler.workerCount(); }
 std::size_t Jobs::workerIndex() const noexcept { return state_->scheduler.workerIndex(); }
 Status Jobs::waitIdle() { return state_->scheduler.waitIdle(); }
-void Jobs::enqueue(std::move_only_function<void()> fn) { state_->scheduler.push(std::move(fn)); }
+bool Jobs::enqueue(std::move_only_function<void()> fn) {
+    State::Submission submission(*state_);
+    if (!submission.allowed()) return false;
+    state_->scheduler.push(std::move(fn));
+    return true;
+}
+
+Status Jobs::close() {
+    if (workerIndex() < workerCount()) return fail("Cannot close a job queue from its worker");
+    state_->accepting = false;
+    while (auto count = state_->submissions.load()) state_->submissions.wait(count);
+    return waitIdle();
+}
 
 bool Jobs::adaptive() const noexcept { return state_->mode.load(std::memory_order_relaxed) & 1; }
 
@@ -93,6 +120,8 @@ Jobs::Plan Jobs::choose(std::size_t count, std::size_t grain, std::uintptr_t key
 }
 
 Status Jobs::execute(Plan plan, Threading::IndexTask fn) {
+    State::Submission submission(*state_);
+    if (!submission.allowed()) return fail("Job queue is closed");
     using Clock = std::chrono::steady_clock;
     const auto start = plan.profile ? Clock::now() : Clock::time_point{};
     auto result = state_->scheduler.parallelFor(plan.blocks, fn, 1, plan.dispatch.participants);

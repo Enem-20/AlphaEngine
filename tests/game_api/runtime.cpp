@@ -62,6 +62,29 @@ void checkGameLoop(char* executable) {
     CHECK(Game::launch(8, args, "test", play, read) == 0);
 }
 
+void checkPackedArchive(Runtime& game) {
+    auto empty = MUST(game.serializeGame());
+    auto first = MUST(game.createObject("1234567"))->id();
+    auto removed = MUST(game.createObject("unused"))->id();
+    auto* second = MUST(game.createObject("12345678"));
+    auto id = second->id();
+    auto handle = MUST(second->addBehaviour("OrbitMotion", "long script argument"));
+    MUST(second->addComponent(Rectangle{}));
+    MUST(game.destroyObject(removed));
+    auto bytes = MUST(game.serializeGame());
+    auto other = MUST(game.createObject("a longer object name"))->id();
+    CHECK(game.findObject(other)->name() == "a longer object name");
+    MUST(game.deserializeGame(bytes));
+    CHECK(!game.findObject(removed) && !game.findObject(other));
+    CHECK(game.findObject(first) && game.findObject(first)->name() == "1234567");
+    second = game.findObject(id);
+    CHECK(second && second->name() == "12345678");
+    CHECK(second->getComponent<Rectangle>() && second->getComponent<OrbitMotion>());
+    CHECK(MUST(game.serializeGame()) == bytes);
+    MUST(second->setEnabled(handle, false));
+    MUST(game.deserializeGame(empty));
+}
+
 void bindAtlas(Runtime& runtime) {
     const auto* material = MUST(runtime.resources().load<atlas::Type>(atlas::path));
     CHECK(MUST(runtime.resources().load<atlas::Type>(std::string(atlas::path))) == material);
@@ -91,11 +114,46 @@ int main(int, char** argv) {
     config.height = 320;
     config.workers = 2;
     config.silent = true;
+    if constexpr (Game::hasLua) {
+        static unsigned errors;
+        auto settings = config;
+        settings.onCleanupError = [](const Status& status) noexcept {
+            CHECK(!status && status.error().find("cleanup test") != std::string::npos);
+            ++errors;
+        };
+        auto game = MUST(Game::create(argv[0], settings));
+        auto saved = MUST(game.createObject("saved"));
+        auto id = saved->id();
+        MUST(saved->addBehaviour("Lua", "probe.lua"));
+        auto bytes = MUST(game.serializeGame());
+        for (const char* path : {"failOnDisable.lua", "failOnDestroy.lua"}) {
+            auto old = MUST(game.createObject("old"));
+            auto previous = old->id();
+            MUST(old->addBehaviour("Lua", "probe.lua"));
+            MUST(old->addBehaviour("Lua", path));
+            MUST(game.tick(.1f));
+            auto before = errors;
+            CHECK_ERROR(game.deserializeGame(bytes.substr(0, bytes.size() - 1)));
+            MUST(game.tick(.1f));
+            CHECK(old->transform().position.z == 2 && errors == before);
+            MUST(game.deserializeGame(bytes));
+            CHECK(errors == before + 1 && !game.findObject(previous));
+            MUST(game.tick(.1f));
+            CHECK(game.findObject(id)->transform().position.z == 1);
+            auto victim = MUST(game.createObject("victim"));
+            auto victimId = victim->id();
+            MUST(victim->addBehaviour("Lua", path));
+            MUST(game.tick(.1f));
+            MUST(game.destroyObject(victimId));
+            CHECK(!game.findObject(victimId) && errors == before + 2);
+        }
+    }
     {
         auto runtime = MUST(Game::create(argv[0], config));
         const auto caps = MUST(runtime.capabilities());
         CHECK(caps.graphics.backend == GraphicsBackend::None && caps.lua == Game::hasLua);
         checkRuntime(runtime);
+        checkPackedArchive(runtime);
         bindAtlas(runtime);
         GameObject* player = MUST(runtime.createObject("Player"));
         Progress progress{42, player->id()};
@@ -104,6 +162,8 @@ int main(int, char** argv) {
         MUST(player->addComponent(Sprite{0, 0, 16, 16}));
         CHECK_ERROR(player->addBehaviour("Lua", "absent.lua"));
         if constexpr (Game::hasLua) progress.probe = MUST(player->addBehaviour("Lua", "probe.lua"));
+        CHECK_ERROR(runtime.tick(.25f, RenderFrame{.objectCount = 1}));
+        CHECK(player->getComponent<Orbit>()->angle == 0.f);
         MUST(runtime.tick(.25f));
         checkPlayer(*player, .25f, 1);
         CHECK(runtime.draw().draw(Transform{}, Sprite{0, 0, 16, 16}));
@@ -119,8 +179,7 @@ int main(int, char** argv) {
         CHECK_ERROR(runtime.tick(.25f));
         bindAtlas(runtime);
         MUST(runtime.tick(.25f));
-        MUST(runtime.shutdown());
-        CHECK_ERROR(runtime.tick(.25f));
+        checkShutdown(runtime);
     }
     {
         auto runtime = MUST(Game::create(argv[0], config));

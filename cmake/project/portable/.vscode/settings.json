@@ -1,0 +1,22 @@
+{
+    "cmake.useCMakePresets": "always",
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+    "json.schemas": [
+        { "fileMatch": ["/limits.json"], "url": "./.vscode/alpha-limits.schema.json" },
+        { "fileMatch": ["/assets/scenes.json"], "url": "./.vscode/alpha-scenes.schema.json" },
+        { "fileMatch": ["/settings.json"], "url": "./.vscode/alpha-settings.schema.json" },
+        { "fileMatch": ["/assets/ui/*.json"], "url": "./.vscode/alpha-ui.schema.json" }
+    ],
+    "files.associations": {
+        "*.lua": "lua",
+        "*.slang": "slang",
+        "*.slangh": "slang"
+    },
+    "Lua.runtime.version": "LuaJIT",
+    "Lua.diagnostics.globals": ["self", "state", "ui", "Canvas", "RectTransform", "Icon", "Label", "Button", "ProgressBar", "Slider"],
+    "Lua.workspace.library": [],
+    "slang.additionalSearchPaths": [
+        "${workspaceFolder}/external/preloaded/implibs/AlphaEngine/desktop/lib/cmake/AlphaEngine/scripts",
+        "${workspaceFolder}/assets/shaders/modules"
+    ]
+}

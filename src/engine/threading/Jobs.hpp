@@ -19,6 +19,8 @@ namespace Alpha::Engine::detail {
 struct World;
 class DispatchPolicy;
 template<class T> inline constexpr std::byte taskTag{};
+template<class T> inline constexpr bool isJobResult = false;
+template<class T> inline constexpr bool isJobResult<Result<T>> = true;
 
 template<class F> std::uintptr_t taskKey(F& fn) noexcept {
     using T = std::decay_t<F>;
@@ -59,7 +61,15 @@ public:
         std::packaged_task<Output(Callable&)> task(
             [](Callable& call) -> Output { return std::invoke(call); });
         auto result = task.get_future();
-        enqueue([task = std::move(task), call = std::forward<F>(fn)]() mutable { task(call); });
+        if (!enqueue([task = std::move(task), call = std::forward<F>(fn)]() mutable { task(call); })) {
+            // Preserve the error channel for async engine APIs, including saveGameAsync.
+            if constexpr (detail::isJobResult<Output>) {
+                std::promise<Output> rejected;
+                rejected.set_value(Output(fail("Job queue is closed")));
+                return rejected.get_future();
+            }
+            return {};
+        }
         return result;
     }
 
@@ -96,6 +106,7 @@ public:
 
 private:
     friend struct detail::World;
+    friend class GameDevice;
     struct State;
     explicit Jobs(std::unique_ptr<State> state) noexcept;
     struct Plan {
@@ -131,7 +142,8 @@ private:
 
     std::unique_ptr<State> state_;
 
-    void enqueue(std::move_only_function<void()> fn);
+    [[nodiscard]] bool enqueue(std::move_only_function<void()> fn);
+    [[nodiscard]] Status close();
 };
 
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/GameObject.hpp>
+#include <Alpha/Engine/detail/ModuleEntry.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
 #if ALPHA_PACKED_GAME
 #include <Alpha/Engine/detail/PackedHost.hpp>
@@ -27,5 +28,25 @@ using RuntimeName = std::string;
 #else
 using RuntimeName = const char*;
 #endif
+
+template<class T>
+concept ModuleCatalog = requires(const T& host, SharedKey name) {
+    host.device().modules().hasModule(name);
+};
+
+template<class T>
+concept LoadsModules = requires(T& host, const RuntimePath& path) {
+    host.device().modules().loadModule(path);
+};
+
+template<class T>
+concept LoadsBuiltins = requires(T& host, ModuleEntry entry, ModuleApiEntry api) {
+    host.device().modules().loadBuiltin(entry, api);
+};
+
+template<class T>
+concept UnloadsModules = requires(T& host, SharedKey name) {
+    host.device().modules().unloadModule(name);
+};
 }
 }

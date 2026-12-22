@@ -1,0 +1,173 @@
+#include "Pack.hpp"
+
+namespace pack {
+namespace {
+std::string symbol(View path) {
+    if (path.starts_with("materials/")) path.remove_prefix(10);
+    std::string name;
+    bool separator = false;
+    for (unsigned char c : path) {
+        if (std::isalnum(c)) {
+            if (separator && !name.empty()) name += '_';
+            name += c;
+            separator = false;
+        } else
+            separator = true;
+    }
+    if (name.empty() || !std::isalpha(name[0])) name = "asset_" + name;
+    return name + "Material";
+}
+
+void models(std::ostream& out, const std::vector<Entry>& entries) {
+    std::map<U32, std::vector<const Entry*>> groups;
+    for (auto& e : entries)
+        if (e.data && e.name.ends_with(".amodel"))
+            groups[hash(View(e.name).substr(0, e.name.size() - 7))].push_back(&e);
+    out << R"(template<class Visitor>
+[[nodiscard]] inline Result<Asset<Model>> resolveModel(const char* key, [[maybe_unused]] Visitor&& visit) {
+    if (key) switch (fixed_detail::hash(key)) {
+)";
+    for (auto& [h, files] : groups) {
+        out << "    case " << h << "u:\n";
+        for (auto* e : files)
+            out << "        if (!std::strcmp(key, " << literal(View(e->name).substr(0, e->name.size() - 7))
+                << "))\n            return visit.template operator()<" << dword(*e->data, 4) << ", "
+                << dword(*e->data, 8) << ">(" << literal(e->name) << ");\n";
+        out << "        break;\n";
+    }
+    out << "    }\n    return fail(\"Unknown packed model\");\n}\n";
+}
+}
+
+std::string bindings(const std::vector<Entry>& entries) {
+    std::ostringstream out;
+    out << R"(#pragma once
+#include <Alpha/Engine/GameMaterial.hpp>
+#include <Alpha/Engine/FixedArchive.hpp>
+#include <cstring>
+#include <type_traits>
+namespace Alpha::Engine::GameMaterials {
+)";
+    std::map<std::string, unsigned> aliases;
+    std::vector<Names> descriptions;
+    std::vector<std::pair<std::string, Material>> materials;
+    std::vector<std::vector<unsigned>> ids;
+    std::map<unsigned, std::vector<std::pair<std::string, Names>>, std::greater<>> catalog;
+    Names symbols;
+    for (auto& e : entries) {
+        context = e.name;
+        if (lower(e.name).ends_with(".mat")) {
+            auto m = describe(e.path);
+            if (!m.components.empty()) catalog[m.components.size()].emplace_back(e.name, m.components);
+            materials.emplace_back(e.name, std::move(m));
+        } else if (e.name.ends_with(".amaterial")) {
+            Bytes header(20, '\0');
+            if (e.data)
+                header = e.data->substr(0, 20);
+            else if (!std::ifstream(e.path, std::ios::binary).read(header.data(), 20))
+                error("Short material header");
+            auto w = word(header, 4), h = word(header, 6), colors = dword(header, 16);
+            if ((!header.starts_with("AMT1") && !header.starts_with("AMT2")) || !w || !h || w > 256 || h > 256 ||
+                colors > (e.size - 20) / 4)
+                error("Invalid material header");
+            auto base = e.name.substr(0, e.name.size() - 10);
+            auto ns = symbol(base);
+            if (std::ranges::contains(symbols, ns)) error("Material identifier collision: " + ns);
+            symbols.push_back(ns);
+            bool image = e.data && imageFile(lower(utf8(e.path.extension())));
+            auto source = !e.data ? e.name : image ? base : base + ".material.json";
+            out << "namespace " << ns << " {\nusing Type = GameMaterial<" << w * h << ", " << colors
+                << ">;\ninline constexpr char path[] = " << literal(e.name)
+                << ";\ninline constexpr char source[] = " << literal(source) << R"(;
+inline Result<Type*> get(auto& resources) { return resources.template load<Type>(path); }
+inline Result<Type*> load(auto& resources, GameAssets& assets) {
+    return resources.template load<Type>(assets, path);
+}
+}
+)";
+            descriptions.push_back({"m.texture = " + (image ? "key"s : ns + "::path") + ";"});
+            aliases[source] = aliases[e.name] = descriptions.size();
+            ids.push_back({unsigned(descriptions.size())});
+        }
+    }
+    auto count = descriptions.size();
+    for (auto& [name, m] : materials) {
+        context = name;
+        descriptions.push_back(std::move(m.lines));
+        auto it = aliases.find(m.texture);
+        if (it != aliases.end() && it->second <= count)
+            ids[it->second - 1].push_back(descriptions.size());
+        else {
+            auto s = lower(m.texture);
+            if (imageFile(s) || s.ends_with(".material.json") || s.ends_with(".amaterial"))
+                error("Missing packed texture " + m.texture);
+        }
+        aliases[name] = descriptions.size();
+    }
+    out << R"(template<class Has> inline Result<const char*> match([[maybe_unused]] Has&& has) {
+    const char* result = nullptr;
+)";
+    for (auto& [_, group] : catalog) {
+        for (auto& [path, names] : group) {
+            out << "    if (";
+            for (unsigned i = 0; i < names.size(); ++i)
+                out << (i ? " && " : "") << "has(" << literal(names[i]) << ")";
+            out << ") {\n        if (result) return fail(\"Ambiguous materials, set Material.source explicitly\");\n"
+                << "        result = " << literal(path) << ";\n    }\n";
+        }
+        out << "    if (result) return result;\n";
+    }
+    out << "    return result;\n}\ninline constexpr unsigned count = " << descriptions.size() << R"(;
+inline unsigned index(const char* name) {
+    if (!name) return 0;
+    switch (fixed_detail::hash(name)) {
+)";
+    std::map<U32, Names> keys;
+    for (auto& [alias, _] : aliases)
+        keys[hash(alias)].push_back(alias);
+    for (auto& [key, names] : keys) {
+        out << "    case " << key << "u:\n";
+        for (auto& name : names)
+            out << "        if (!std::strcmp(name, " << literal(name) << ")) return " << aliases[name] << ";\n";
+        out << "        break;\n";
+    }
+    out << R"(    }
+    return 0;
+}
+inline bool contains(const char* key) { return index(key) != 0; }
+inline bool isTexture(const char* key) {
+    const auto id = index(key);
+    return id && id <= )"
+        << count << R"(;
+}
+template<class T> [[nodiscard]] Result<T> describe(const char* key) {
+    T m{};
+    switch (index(key)) {
+)";
+    int index = 0;
+    for (auto& lines : descriptions) {
+        out << "    case " << ++index << ":\n";
+        for (auto& line : lines)
+            out << "        " << line << '\n';
+        out << "        break;\n";
+    }
+    out << R"(    default: return fail("Unknown material source");
+    }
+    if constexpr (requires { m.valid(); })
+        if (!m.valid()) return fail("Invalid material or storage exceeded");
+    return m;
+}
+template<class Visitor>
+[[nodiscard]] inline Status resolve(const char* name, [[maybe_unused]] Visitor&& visitor) {
+    switch (index(name)) {
+)";
+    for (unsigned i = 0; i < symbols.size(); ++i) {
+        for (auto n : ids[i])
+            out << "    case " << n << ":\n";
+        out << "        return visitor.template operator()<" << symbols[i] << "::Type>(" << symbols[i] << "::path);\n";
+    }
+    out << "    }\n    return fail(\"Unknown material texture\");\n}\n";
+    models(out, entries);
+    return out.str() + "}\n";
+}
+}

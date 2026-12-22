@@ -1,0 +1,7 @@
+macro(alpha_provider_emscripten)
+    if(NOT IS_ABSOLUTE "${ALPHA_EXTERNAL_TOOLCHAIN_FILE}" OR NOT EXISTS "${ALPHA_EXTERNAL_TOOLCHAIN_FILE}")
+        message(FATAL_ERROR "EMSCRIPTEN requires ALPHA_EXTERNAL_TOOLCHAIN_FILE pointing to an installed SDK toolchain file")
+    endif()
+    include("${ALPHA_EXTERNAL_TOOLCHAIN_FILE}")
+endmacro()
+alpha_register_toolchain_provider(NAME EMSCRIPTEN CONFIGURE alpha_provider_emscripten)

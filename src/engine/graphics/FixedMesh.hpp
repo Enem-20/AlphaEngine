@@ -29,6 +29,12 @@ class FixedMeshRenderer {
     struct Corner { Vec3 point; UV uv; };
     DrawSurface surface_{};
     Sprite uv_{};
+    bool mapped() const {
+#if !ALPHA_PS1
+        if (surface_.material) return true;
+#endif
+        return uv_.w != 0;
+    }
     unsigned tint_ = 0xffffff;
 
     Backend backend_;
@@ -81,7 +87,10 @@ class FixedMeshRenderer {
         if (area && (!cull || area < 0)) {
             if (count == ~0u || !faces_.ensure(count + 1)) return false;
             DrawCommand::TriangleUV mapping;
-            if (uv_.w) mapping = {{detail::meshTexel(uv_, a), detail::meshTexel(uv_, b), detail::meshTexel(uv_, c)}, true};
+            if (mapped()) {
+                const auto range = uv_.w ? uv_ : Sprite{0, 0, 255, 255};
+                mapping = {{detail::meshTexel(range, a), detail::meshTexel(range, b), detail::meshTexel(range, c)}, true};
+            }
             faces_[count++] = {{{p, q, r, r}, detail::modulate(tint, tint_), uv_.u, uv_.v,
                                 uv_.w, uv_.h, surface_, mapping}, depth};
         }
@@ -113,7 +122,7 @@ class FixedMeshRenderer {
                     if (plane == 0 || edge.z < near_) edge.z = near_;
                     if (plane == 1) edge.z = far_;
                     UV uv{};
-                    if (uv_.w) {
+                    if (mapped()) {
                         uv.u = previous.uv.u * (1 - t) + next.uv.u * t;
                         uv.v = previous.uv.v * (1 - t) + next.uv.v * t;
                     }
@@ -178,10 +187,10 @@ public:
         return {};
     }
 
-    template<class Vertex, class Index>
+    template<class Vertex, class Index, class Shade = std::nullptr_t>
     [[nodiscard]] Status draw(const Transform& t, const Vertex* vertices, unsigned vertexCount,
                               const Index* indices, unsigned indexCount, unsigned tint = 0xffffff,
-                              bool cullBack = false, bool screen = false) {
+                              bool cullBack = false, bool screen = false, const Shade& shade = nullptr) {
         static_assert(std::is_unsigned_v<Index> && sizeof(Index) <= sizeof(unsigned));
         if (!focal_ || !vertices || !indices || !vertexCount ||
             !indexCount || indexCount % 3 || !valid(t.rotation, 1e7f) || !valid(t.position) || !valid(t.scale))
@@ -208,7 +217,7 @@ public:
                             }
                             for (unsigned j = 0; j < 3; ++j) corners[i + j] = vertices[indices[start + i + j]];
                         }
-                        if (auto status = draw(t, corners, n, local, n, tint, cullBack, screen); !status) {
+                        if (auto status = draw(t, corners, n, local, n, tint, cullBack, screen, shade); !status) {
                             count_ = before;
                             accelerated_ = fast;
                             return status;
@@ -234,7 +243,7 @@ public:
 
         const auto& [x, y, z] = basis;
         unsigned count = count_;
-        if constexpr (requires { backend_.project({}, vertices, vertexCount); }) {
+        if constexpr (std::is_same_v<Shade, std::nullptr_t> && requires { backend_.project({}, vertices, vertexCount); }) {
             if (!screen && backend_.project({x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2),
                                              near_, far_}, vertices, vertexCount)) {
                 auto status = backend_.emit(vertices, vertexCount, indices, indexCount, uv_, surface_,
@@ -266,7 +275,7 @@ public:
             if (!validFace(i)) return fail("Invalid mesh index");
             UV ta{0,0}, tb{1,0}, tc{1,1};
             if constexpr (requires { vertices[a].u; vertices[a].v; }) {
-                if (uv_.w) {
+                if (mapped()) {
                     auto sample = [&](unsigned i) { return UV{float(vertices[i].u), float(vertices[i].v)}; };
                     ta = sample(a); tb = sample(b); tc = sample(c);
                     if (!valid({ta.u, tb.u, tc.u}) || !valid({ta.v, tb.v, tc.v})) return fail("Invalid mesh UV");
@@ -274,7 +283,10 @@ public:
             }
             if (outside_[a] & outside_[b] & outside_[c]) continue;
             const auto planes = outside_[a] | outside_[b] | outside_[c];
-            if (!triangle(count, {v[a], ta}, {v[b], tb}, {v[c], tc}, planes, tint, cullBack))
+            unsigned color = tint;
+            if constexpr (!std::is_same_v<Shade, std::nullptr_t>)
+                color = shade(vertices[a], vertices[b], vertices[c], tint);
+            if (!triangle(count, {v[a], ta}, {v[b], tb}, {v[c], tc}, planes, color, cullBack))
                 return fail("Mesh clipping or triangle capacity exceeded");
         }
         count_ = count;

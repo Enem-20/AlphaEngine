@@ -9,12 +9,16 @@ class PackedScene final {
     GameSession* session_;
 public:
     explicit PackedScene(GameSession& session) noexcept : session_(&session) {}
+    [[nodiscard]] Result<unsigned long long> revision() const {
+        if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
+        return session_->sceneRevision;
+    }
     template<class... T, class F> void each(F&& fn) {
-        if (session_->stopped) return;
-        session_->scene().template each<T...>(static_cast<F&&>(fn));
+        if (!session_->access().requireOwner()) return;
+        session_->scene().each<T...>(static_cast<F&&>(fn));
     }
     [[nodiscard]] Result<GameObject*> createObject(const char* name) {
-        if (session_->stopped) return fail("Runtime is shut down");
+        if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
         return session_->scene().createObject(name);
     }
 #if __has_include(<string>)
@@ -24,14 +28,16 @@ public:
     }
 #endif
     GameObject* findObject(unsigned long long id) noexcept {
-        return session_->stopped || id > ~0u ? nullptr : session_->scene().findObject(static_cast<unsigned>(id));
+        if (!session_->access().requireOwner() || id > ~0u) return nullptr;
+        return session_->scene().findObject(static_cast<unsigned>(id));
     }
     [[nodiscard]] Status destroyObject(unsigned long long id) {
-        if (session_->stopped || id > ~0u) return fail("Unknown object");
+        if (auto status = session_->access().requireOwner(); !status) return status;
+        if (id > ~0u) return fail("Unknown object");
         return session_->scene().destroyObject(static_cast<unsigned>(id));
     }
     template<class... T> [[nodiscard]] Status registerComponents() {
-        if (session_->stopped || session_->ticking) return fail("Register components between ticks");
+        if (auto status = session_->access().requireIdle(); !status) return status;
         auto unique = [](const detail::SceneType& type) {
             for (auto* entry = detail::SceneType::catalog; entry; entry = entry->next)
                 if (entry != &type && entry->key == type.key) return false;
@@ -57,20 +63,24 @@ public:
 #endif
     PackedHost(const PackedHost&) = delete;
     PackedHost(PackedHost&& other) noexcept : state_(other.state_) { other.state_ = nullptr; }
-    ~PackedHost() { if (state_) state_->release(); }
+    ~PackedHost() { if (state_) SessionAllocator<GameSession>::release(state_); }
 
     [[nodiscard]] static Result<PackedHost> create(GameConfig config, const char* executable) {
-        PackedHost owner(GameSession::allocate());
+        PackedHost owner(SessionAllocator<GameSession>::allocate());
         if (!owner.state_) return fail("No runtime storage available");
         auto& s = *owner.state_;
+        if (!s.active) return fail("No scene storage available");
+        s.onCleanupError = config.onCleanupError;
+#if !ALPHA_PS1
+        if (!s.onCleanupError) s.onCleanupError = [](const Status& result) noexcept {
+            std::fprintf(stderr, "[AlphaEngine] Scene cleanup: %s\n", result.error().c_str());
+        };
+#endif
 #if __has_include(<filesystem>)
         if (!config.preferences.empty()) config.settingsFile = config.preferences.c_str();
 #endif
         auto status = s.device.open(config, executable);
         if (!status) return fail(status.error());
-        auto capabilities = s.device.capabilities();
-        if (!capabilities) return fail(capabilities.error());
-        s.nativeGeometry = capabilities->programmableShaders;
         s.width = config.width;
         s.height = config.height;
         return static_cast<PackedHost&&>(owner);
@@ -79,7 +89,8 @@ public:
     GameDevice& device() const noexcept { return state_->device; }
     PackedArchive archive() const noexcept { return PackedArchive(*state_); }
     RuntimeResources resources() const { return {state_->resources.get(), device().jobs()}; }
-    bool shouldQuit() const noexcept { return state_->stopped || device().shouldQuit(); }
+    [[nodiscard]] auto assetRevision() const { return resources().revision(); }
+    bool shouldQuit() const noexcept { return device().shouldQuit(); }
     [[nodiscard]] Status shutdown() { return state_->stop(); }
     [[nodiscard]] Status tick(float dt) { return tick(dt, true, [] {}); }
     template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate) {

@@ -1,0 +1,132 @@
+#pragma once
+
+#include "Surface.hpp"
+#include <filesystem>
+#include <fstream>
+
+namespace Editor {
+
+class Creator {
+    using Path = std::filesystem::path;
+    struct Template {
+        const char* title;
+        const char* folder;
+        const char* extension;
+        const char* base;
+    };
+    static constexpr Template kinds[]{{"C++ Component", "src/components", ".hpp", "NewComponent"},
+                                      {"Lua Script", "src/scripts/lua", ".lua", "NewScript"},
+                                      {"UI Component", "src/ui", ".lua", "NewUI"},
+                                      {"Slang Shader", "assets/shaders", ".slang", "NewShader"},
+                                      {"Material", "assets/materials", ".mat", "NewMaterial"},
+                                      {"Palette Texture", "assets/materials", ".material.json", "NewTexture"},
+                                      {"Dialogue Graph", "assets/dialogues", ".json", "NewDialogue"}};
+
+  public:
+    enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph } kind{};
+    bool active{};
+    std::string name;
+    static constexpr auto root = ALPHA_PROJECT_ROOT;
+    Path path() const { return Path(root) / kinds[kind].folder / (name + kinds[kind].extension); }
+    void choose(Kind type) {
+        active = true;
+        kind = type;
+        name = kinds[kind].base;
+        std::error_code ec;
+        for (int i = 2; i < 10000 && std::filesystem::exists(path(), ec); ++i)
+            name = kinds[kind].base + std::to_string(i);
+    }
+    std::string source() const {
+        switch (kind) {
+        case Graph:
+            return R"({
+  "characters": [
+    { "id": "speaker", "name": "Speaker" }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "characterId": "speaker",
+      "nextId": null,
+      "sentences": ["Hello."],
+      "options": []
+    }
+  ]
+}
+)";
+        case Component:
+            return "#pragma once\n\nnamespace Gameplay::Components {\nstruct " + name +
+                   " {\n    int value{};\n};\n}\n";
+        case Script:
+            return "function Update(dt)\nend\n";
+        case Screen:
+            return "ui:mount(Canvas{\n    referenceWidth=320,\n    referenceHeight=240,\n    Label{x=12, "
+                   "y=12, width=160, height=20, text=\"" +
+                   name + "\"}\n})\n";
+        case Shader:
+            return "#include \"AlphaEngine.slangh\"\n\nfloat4 shade(float2 uv, float4 tint) {\n    return "
+                   "albedo.Sample(uv) * tint;\n}\n";
+        case Material:
+            return "{\n  \"r\": 1.0,\n  \"g\": 1.0,\n  \"b\": 1.0,\n  \"a\": 1.0,\n  \"filter\": \"linear\"\n}\n";
+        case Palette:
+            return "{\n  \"pixels\": [\"a\"],\n  \"palette\": {\"a\": \"#ffffff\"}\n}\n";
+        }
+        return {};
+    }
+    static Status create(const Path& file, const std::string& source) {
+        namespace fs = std::filesystem;
+        auto dir = Path(root);
+        std::error_code ec;
+        auto rel = file.lexically_relative(dir);
+        if (rel.empty() || rel != rel.lexically_normal() || *rel.begin() == "..")
+            return fail("Invalid path");
+        for (auto& part : rel.parent_path()) {
+            dir /= part;
+            if (fs::is_symlink(dir, ec))
+                return fail("Cannot create through a symbolic link");
+            fs::create_directory(dir, ec);
+            if (ec)
+                return fail(ec.message());
+        }
+        std::ofstream output(file, std::ios::binary | std::ios::noreplace);
+        if (!output)
+            return fail("File already exists or directory is not writable");
+        output << source;
+        output.close();
+        if (!output)
+            return fail("Could not write file");
+        return {};
+    }
+    Status save() const {
+        auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+        if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char c) {
+                return letter(c) || c == '_' || (c >= '0' && c <= '9');
+            }))
+            return fail("Use letters, digits and underscores, starting with a letter");
+        return create(path(), source());
+    }
+    bool draw(Surface& ui, int x, int w, std::string& focus, auto&& field, bool selected, bool building) {
+        ui.fill({x - 12, 40, w + 24, ui.height - 63}, 0x383838);
+        ui.text({x, 42, w - 80, 26}, "Create");
+        if (ui.button({x + w - 70, 43, 70, 24}, "Cancel")) {
+            active = false;
+            focus.clear();
+            return false;
+        }
+        for (unsigned i = 0; i < std::size(kinds); ++i) {
+            bool enabled = true;
+#if ALPHA_NO_SCENE_LUA
+            enabled = i != Script && i != Screen;
+#endif
+            if (ui.button({x, 79 + int(i) * 30, w, 26}, kinds[i].title, i == kind, enabled)) {
+                choose(Kind(i));
+                focus.clear();
+            }
+        }
+        field(299, "File", name);
+        ui.text({x, 330, w, 24}, path().lexically_relative(root).generic_string(), 0xaaaaaa);
+        const bool attach = selected && kind <= Screen;
+        return ui.button({x, 363, w, 28}, attach ? "Create and attach" : "Create file", true, !building);
+    }
+};
+}

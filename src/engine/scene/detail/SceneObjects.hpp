@@ -1,7 +1,10 @@
 #pragma once
 
-#include <Alpha/Engine/detail/SceneColumns.hpp>
+#include <Alpha/Engine/detail/SceneCodec.hpp>
+#include <Alpha/Engine/detail/SceneTraversal.hpp>
+#include <Alpha/Engine/detail/SceneGeometry.hpp>
 #include <Alpha/Engine/GameJobs.hpp>
+#include <Alpha/Engine/detail/RuntimeAccess.hpp>
 #if __has_include(<string>)
 #include <string>
 #endif
@@ -12,6 +15,7 @@ namespace Alpha::Engine::gameplay {
 
 class GameObject final {
     friend class detail::SceneObjects;
+    friend class detail::SceneCodec;
     friend Alpha::Engine::FixedScriptContext;
     detail::SceneObjects* owner_{};
     unsigned id_{};
@@ -91,16 +95,6 @@ namespace Alpha::Engine::detail {
 
 using SceneObject = gameplay::GameObject;
 
-struct SceneOwners {
-    mutable GameBuffer<unsigned, ObjectStorage::dynamic ? 0 : ObjectStorage::capacity> ids;
-    unsigned end{};
-    bool contains(unsigned id) const noexcept {
-        if (!id) return false;
-        const unsigned index = (id - 1) % ObjectStorage::stride;
-        return index < end && ids[index] == id;
-    }
-};
-
 struct BehaviourHost {
     void* context{};
     Result<unsigned> (*add)(void*, SceneObject&, const char*, const char*){};
@@ -111,11 +105,16 @@ struct BehaviourHost {
 
 class SceneObjects {
     friend SceneObject;
+    friend class SceneCodec;
+    friend struct SceneGeometry;
     static constexpr unsigned width = ObjectStorage::page;
     enum Phase : unsigned char { Fresh = 1, Awake, Enabled, Running, Paused };
     struct Page { SceneObject objects[width]; Page() = default; };
     ScenePages<Page, ObjectStorage::dynamic> pages_;
+    SceneTraversal traversal_;
     unsigned end_{}, free_{}, size_{}, lastScript_{};
+    const RuntimeAccess* access_{};
+    void (*onCleanupError_)(const Status&) noexcept{};
     bool running_{};
     BehaviourHost host_{};
     ScriptHost viewport_{};
@@ -283,147 +282,6 @@ class SceneObjects {
         end_ = free_ = size_ = 0;
     }
 
-    enum class Load { Verify, Prepare, Apply };
-    template<Load Stage>
-    Status scan(GameReader& reader, SceneOwners* owners = nullptr) {
-        unsigned end{}, last{};
-        if (!reader.read(end)) return fail("Invalid scene size");
-        if (end & nativeHandleBit) {
-            end &= ~nativeHandleBit;
-            if (!reader.read(last) || !last || last >= nativeHandleBit) return fail("Invalid script handle counter");
-        }
-        if (end > ObjectStorage::capacity || end > reader.remaining() / 5)
-            return fail("Invalid scene size");
-        if constexpr (Stage == Load::Verify)
-            if (owners && !owners->ids.ensure(end)) return fail("Scene owner allocation failed");
-        constexpr unsigned words = ObjectStorage::dynamic ? 0 : (ObjectStorage::capacity + 31) / 32;
-        GameBuffer<unsigned, words> live;
-        if constexpr (Stage == Load::Prepare) {
-            if (!reserve(end)) return fail("Scene allocation failed");
-        }
-        if constexpr (Stage == Load::Apply) {
-            end_ = end;
-            lastScript_ = last;
-        }
-        else {
-            auto count = (end + 31) / 32;
-            if (!live.ensure(count)) return fail("Scene validation allocation failed");
-            for (unsigned i = 0; i < count; ++i) live[i] = 0;
-        }
-        for (unsigned i = 0; i < end; ++i) {
-            unsigned id{};
-            bool present{};
-            if (!reader.read(id, present) || !id || (id - 1) % ObjectStorage::stride != i)
-                return fail("Invalid scene object");
-            if constexpr (Stage == Load::Apply) {
-                auto& object = at(i);
-                object.id_ = id;
-                if (!present) {
-                    object.owner_ = nullptr;
-                    object.next_ = free_;
-                    free_ = i + 1;
-                }
-            }
-            if constexpr (Stage == Load::Verify)
-                if (owners) owners->ids[i] = present ? id : 0;
-            if (!present) continue;
-            if constexpr (Stage != Load::Apply) live[i / 32] |= 1u << (i % 32);
-            bool enabled{};
-            unsigned length{};
-            Transform transform{};
-            if (!reader.read(enabled, transform, length) || length == ~0u ||
-                (!GameLimits::dynamic && length >= GameLimits::objectNameBytes))
-                return fail("Invalid scene object data");
-            auto bytes = reader.readBytes(length);
-            if (!bytes) return fail(bytes.error());
-            for (unsigned j = 0; j < length; ++j) if (!(*bytes)[j]) return fail("Invalid object name");
-            if constexpr (Stage == Load::Prepare) {
-                if (!at(i).name_.ensure(length + 1)) return fail("Object name allocation failed");
-            }
-            if constexpr (Stage == Load::Apply) {
-                auto& object = at(i);
-                object.owner_ = this;
-#if ALPHA_PS1
-                object.firstScript_ = nullptr;
-                object.plainRectangle_ = nullptr;
-#endif
-                object.enabled_ = enabled;
-                object.transform_ = transform;
-                std::memcpy(object.name_.data(), *bytes, length);
-                object.name_[length] = 0;
-                ++size_;
-            }
-        }
-        unsigned columns{}, previous{};
-        if (!reader.read(columns) || columns > SceneType::count) return fail("Invalid scene components");
-        for (unsigned c = 0; c < columns; ++c) {
-            unsigned key{}, schema{}, count{};
-            if (!reader.read(key, schema, count) || (c && key <= previous) || !count || count > end)
-                return fail("Invalid component header");
-            previous = key;
-            const auto* type = SceneType::find(key);
-            if (!type || type->schema != schema) return fail("Unknown component or incompatible schema");
-            SceneColumn* column{};
-            if constexpr (Stage == Load::Prepare) {
-                column = bind(*type, GameLimits::dynamic ? end : 0);
-                if (!column) return fail("Component storage unavailable");
-            }
-            if constexpr (Stage == Load::Apply) column = lookup(type->token);
-            unsigned next{};
-            for (unsigned i = 0; i < count; ++i) {
-                unsigned index{};
-                if (!reader.read(index)) return fail("Invalid component index");
-                const bool named = index & nativeHandleBit;
-                index &= ~nativeHandleBit;
-                if (index < next || index >= end) return fail("Invalid component index");
-                next = index + 1;
-                if constexpr (Stage == Load::Prepare && !GameLimits::dynamic) {
-                    if (!column->reserve(next)) return fail("Component storage exhausted");
-                }
-                unsigned char phase = Fresh;
-                if (named) {
-                    unsigned handle{}, length{};
-                    bool enabled{};
-                    if (!type->event || !reader.read(handle, enabled, phase, length) ||
-                        handle <= nativeHandleBit || handle - nativeHandleBit > last ||
-                        phase < Fresh || phase > Paused || length == ~0u ||
-                        (!GameLimits::dynamic && length >= GameLimits::scriptArgumentBytes))
-                        return fail("Invalid scene script");
-                    auto bytes = reader.readBytes(length);
-                    if (!bytes) return fail(bytes.error());
-                    for (unsigned j = 0; j < length; ++j)
-                        if (!(*bytes)[j]) return fail("Invalid script argument");
-                    if constexpr (Stage == Load::Prepare) {
-                        if (!column->cell(index).script->argument.ensure(length + 1))
-                            return fail("Script argument allocation failed");
-                    }
-                    if constexpr (Stage == Load::Apply) {
-                        auto* script = column->cell(index).script;
-                        script->handle = handle;
-                        script->disabled = !enabled;
-                        std::memcpy(script->argument.data(), *bytes, length);
-                        script->argument[length] = 0;
-                    }
-                }
-                if constexpr (Stage == Load::Apply) {
-                    auto cell = column->cell(index);
-                    if (auto status = type->restore(reader, cell.data); !status) return status;
-                    *cell.phase = phase;
-#if ALPHA_PS1
-                    if (cell.script) linkScript(at(index), *column, *cell.script);
-#endif
-                    ++column->count;
-                } else {
-                    if (!(live[index / 32] & (1u << (index % 32)))) return fail("Component has no owner");
-                    if (auto status = type->restore(reader, nullptr); !status) return status;
-                }
-            }
-        }
-        if constexpr (Stage == Load::Verify)
-            if (owners) owners->end = end;
-        return {};
-    }
-
 public:
     using Object = SceneObject;
     template<class> static constexpr bool hasComponentType = true;
@@ -445,6 +303,13 @@ public:
 
     void attach(BehaviourHost host) noexcept { host_ = host; }
     void setViewport(unsigned width, unsigned height) noexcept { viewport_ = {width, height}; }
+    void setAccess(const RuntimeAccess& access, void (*report)(const Status&) noexcept) noexcept {
+        access_ = &access;
+        onCleanupError_ = report;
+    }
+    void reportCleanup(const Status& status) const noexcept {
+        if (!status && onCleanupError_) onCleanupError_(status);
+    }
     void setHost(ScriptHost host) noexcept { viewport_ = host; }
     unsigned size() const noexcept { return size_; }
     unsigned extent() const noexcept { return end_; }
@@ -459,6 +324,7 @@ public:
         unsigned index = free_ ? free_ - 1 : end_;
         auto& object = at(index);
         if (!object.name_.ensure(unsigned(length) + 1)) return fail("Object name allocation failed");
+        if (free_ && !traversal_.reuse(index)) return fail("Scene iteration allocation failed");
         std::memmove(object.name_.data(), name, length + 1);
         if (free_) free_ = object.next_;
         else ++end_;
@@ -491,8 +357,9 @@ public:
         if (!object) return fail("Unknown object");
         Guard guard(running_);
         if (auto status = visit(*object, {}, 0, true); !status) return status;
-        if (host_.destroy)
-            if (auto status = host_.destroy(host_.context, id); !status) return status;
+        // Teardown unlinks all Lua entries, even when a callback fails.
+        // Complete the removal and report the diagnostic separately.
+        auto cleaned = host_.destroy ? host_.destroy(host_.context, id) : Status{};
         const unsigned index = object->index();
         for (auto* column = columns_; column; column = column->next)
             if (auto cell = column->cell(index)) column->erase(cell);
@@ -500,18 +367,25 @@ public:
         object->next_ = free_;
         free_ = index + 1;
         --size_;
+        reportCleanup(cleaned);
         return {};
     }
 
     template<class F> void eachObject(F&& visit) {
-        for (unsigned i = 0, end = end_; i < end; ++i) if (at(i).owner_) visit(at(i));
+        traversal_.each(end_, [&](unsigned i) {
+            auto& object = at(i);
+            if (object.owner_) visit(object);
+        });
     }
     template<class F> void eachObject(F&& visit) const {
         for (unsigned i = 0, end = end_; i < end; ++i) if (at(i).owner_) visit(at(i));
     }
     template<class... T, class F> void each(F&& visit) {
+        auto match = [&](T*... components) {
+            if ((components && ...)) visit(*components...);
+        };
         eachObject([&](SceneObject& object) {
-            if ((object.getComponent<T>() && ...)) visit(*object.getComponent<T>()...);
+            match(object.getComponent<T>()...);
         });
     }
     template<class... T, class F> void each(F&& visit) const {
@@ -532,103 +406,37 @@ public:
     }
     [[nodiscard]] Status shutdown() {
         if (running_) return fail("Scene is updating");
+        traversal_.cancel();
+        auto* script = columns_;
+        while (script && (!script->type->event || !script->count)) script = script->next;
+        if (!script) return {};
         Guard guard(running_);
-        Status result;
-        eachObject([&](SceneObject& object) { if (result) result = visit(object, {}, 0, true); });
-        return result;
+        for (unsigned i = 0; i < end_; ++i) {
+            auto& object = at(i);
+            if (!object.owner_) continue;
+            if (auto status = visit(object, {}, 0, true); !status) return status;
+        }
+        return {};
     }
     template<class T> bool has() const noexcept {
         const auto* column = lookup(scriptToken<T>);
         return column && column->count;
     }
 
-    bool hasMeshes() const noexcept {
-        auto anyActive = [&](auto* column, auto predicate) {
-            if (!column || !column->count) return false;
-            unsigned remaining = column->count;
-            for (unsigned i = 0; i < column->extent && remaining; ++i) {
-                auto cell = column->cell(i);
-                if (!cell) continue;
-                --remaining;
-                if (at(i).active() && predicate(cell.data)) return true;
-            }
-            return false;
-        };
-        if (anyActive(lookup(scriptToken<MeshRenderer>), [](void*) { return true; }) ||
-            anyActive(lookup(scriptToken<Drawable>), [](void* data) { return isGeometry(*static_cast<Drawable*>(data)); }))
-            return true;
-        for (auto* column = columns_; column; column = column->next)
-            if (column->type->draw && column->count) return true;
-        return false;
-    }
+    bool hasMeshes() const noexcept { return SceneGeometry::present(*this); }
     template<class Paint = std::nullptr_t>
     [[nodiscard]] Status drawMeshes(GameMeshRenderer& renderer, Paint paint = nullptr) const {
-        for (auto* column = columns_; column; column = column->next) {
-            const auto draw = column->type->draw;
-            if (!draw || !column->count) continue;
-            for (unsigned i = 0; i < end_; ++i) {
-                if (!at(i).active()) continue;
-                if (auto cell = column->cell(i)) {
-                    auto emit = [&] { return draw(renderer, at(i).transform(), cell.data); };
-                    Status status;
-                    if constexpr (std::is_same_v<Paint, std::nullptr_t>) status = emit();
-                    else status = paint(at(i), emit);
-                    if (!status) return status;
-                }
-            }
-        }
-        if constexpr (!std::is_same_v<Paint, std::nullptr_t>) {
-            for (unsigned i = 0; i < end_; ++i) {
-                if (!at(i).active() || !hasGeometry(at(i))) continue;
-                if (auto status = paint(at(i), nullptr); !status) return status;
-            }
-        }
-        return {};
+        return SceneGeometry::draw(*this, renderer, paint);
     }
 
-    [[nodiscard]] Status write(GameWriter& writer) const {
-        if (running_) return fail("Scene is updating");
-        if (!writer.write(lastScript_ ? end_ | nativeHandleBit : end_) ||
-            (lastScript_ && !writer.write(lastScript_))) return fail("Cannot save scene");
-        for (unsigned i = 0; i < end_; ++i) {
-            const auto& object = at(i);
-            if (!writer.write(object.id_, bool(object.owner_))) return fail("Cannot save object");
-            if (!object.owner_) continue;
-            const auto length = static_cast<unsigned>(std::strlen(object.rawName()));
-            if (!writer.write(object.enabled_, object.transform_, length) || !writer.writeBytes(object.rawName(), length))
-                return fail("Cannot save object data");
-        }
-        unsigned total{};
-        for (auto* column = columns_; column; column = column->next) total += column->count != 0;
-        if (!writer.write(total)) return fail("Cannot save components");
-        for (auto* column = columns_; column; column = column->next) {
-            if (!column->count) continue;
-            const auto* type = column->type;
-            if (!writer.write(type->key, type->schema, column->count)) return fail("Cannot save component header");
-            for (unsigned i = 0; i < end_; ++i)
-                if (auto cell = column->cell(i)) {
-                    if (auto* script = cell.script; script && script->handle) {
-                        const auto length = static_cast<unsigned>(std::strlen(script->argument.data()));
-                        if (!writer.write(i | nativeHandleBit, script->handle, !script->disabled, *cell.phase, length) ||
-                            !writer.writeBytes(script->argument.data(), length)) return fail("Cannot save script");
-                    } else if (!writer.write(i)) return fail("Cannot save component index");
-                    if (auto status = type->save(writer, cell.data); !status) return status;
-                }
-        }
-        return {};
-    }
+    [[nodiscard]] Status write(GameWriter& writer) const { return SceneCodec::write(*this, writer); }
     [[nodiscard]] Status verify(GameReader& reader, SceneOwners* owners = nullptr) const {
-        if (owners) owners->end = 0;
-        return const_cast<SceneObjects*>(this)->scan<Load::Verify>(reader, owners);
+        return SceneCodec::verify(*this, reader, owners);
     }
-    [[nodiscard]] Status read(GameReader& reader) {
-        if (running_) return fail("Scene is updating");
-        auto check = reader;
-        if (auto status = scan<Load::Prepare>(check); !status) return status;
-        if (auto status = shutdown(); !status) return status;
-        clear();
-        return scan<Load::Apply>(reader);
+    template<class Close> [[nodiscard]] Status replace(GameReader& reader, Close&& close) {
+        return SceneCodec::replace(*this, reader, static_cast<Close&&>(close));
     }
+    [[nodiscard]] Status read(GameReader& reader) { return replace(reader, [] {}); }
 };
 
 }
@@ -683,7 +491,9 @@ inline ComponentReader GameObject::components() const noexcept {
 }
 #endif
 
-inline bool GameObject::editable() const noexcept { return owner_ && !owner_->running_; }
+inline bool GameObject::editable() const noexcept {
+    return owner_ && (!owner_->access_ || owner_->access_->requireOwner()) && !owner_->running_;
+}
 inline void* GameObject::component(const detail::ScriptToken& token) const noexcept {
     if (!owner_) return nullptr;
     auto* column = owner_->lookup(token);

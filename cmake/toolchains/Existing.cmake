@@ -1,0 +1,22 @@
+include_guard(GLOBAL)
+# Adapter for builders that already own their installation prefix, fingerprint
+# and lock. Never relocate or delete their installation from the manager.
+function(alpha_acquire_existing_toolchain out)
+    cmake_parse_arguments(PARSE_ARGV 1 A "" "ROOT;PREPARE;VALIDATE" "")
+    if(A_UNPARSED_ARGUMENTS OR A_KEYWORDS_MISSING_VALUES OR NOT IS_ABSOLUTE "${A_ROOT}" OR NOT COMMAND "${A_PREPARE}" OR NOT COMMAND "${A_VALIDATE}")
+        message(FATAL_ERROR "Invalid existing toolchain recipe")
+    endif()
+    file(MAKE_DIRECTORY "${A_ROOT}")
+    file(LOCK "${A_ROOT}/.alpha-lifecycle.lock" GUARD FUNCTION TIMEOUT 7200 RESULT_VARIABLE status)
+    if(NOT status STREQUAL "0")
+        message(FATAL_ERROR "Existing toolchain lock failed: ${status}")
+    endif()
+    # Always let the legacy recipe check its own fingerprint and force options.
+    cmake_language(CALL "${A_PREPARE}" "${A_ROOT}")
+    set(valid FALSE)
+    cmake_language(CALL "${A_VALIDATE}" "${A_ROOT}" valid)
+    if(NOT valid)
+        message(FATAL_ERROR "Existing toolchain validation failed: ${A_ROOT}")
+    endif()
+    set(${out} "${A_ROOT}" PARENT_SCOPE)
+endfunction()

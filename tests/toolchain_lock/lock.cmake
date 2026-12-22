@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.30)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/toolchains/ToolchainLock.cmake")
+alpha_lock_get(version windows-x86_64 version)
+alpha_lock_get(triple windows-x86_64 triple)
+if(NOT version STREQUAL "16.2.0" OR NOT triple STREQUAL "x86_64-w64-mingw32")
+    message(FATAL_ERROR "Unexpected lock values")
+endif()
+message(STATUS "Toolchain lock tests passed")

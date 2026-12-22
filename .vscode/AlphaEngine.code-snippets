@@ -1,4 +1,16 @@
 {
+    "AlphaEngine UI": {
+        "scope": "lua",
+        "prefix": "alpha-ui",
+        "body": [
+            "local count = ui:state(0)",
+            "ui:mount(Canvas{",
+            "    referenceWidth=320, referenceHeight=240,",
+            "    Button{x=12, y=12, text=\"Add\", onClick=function() count:set(count:get()+1) end},",
+            "    Label{x=12, y=56, text=ui:bind(count, function() return string.format(\"%d\",count:get()) end)}",
+            "})"
+        ]
+    },
     "AlphaEngine material": {
         "scope": "slang",
         "prefix": "alpha",

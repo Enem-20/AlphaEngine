@@ -9,6 +9,21 @@ class OpenGL final {
 public:
     OpenGL();
     ~OpenGL();
+    static constexpr bool usesSpirv = false;
+    static constexpr bool accepts(GraphicsBackend request) {
+        using enum GraphicsBackend;
+        return request == GraphicsBackend::OpenGL || request == OpenGL33 || request == OpenGL32 ||
+               request == OpenGL30 || request == OpenGL21;
+    }
+    GraphicsInfo info() const noexcept {
+        return {.backend = backend(), .activeMsaaSamples = static_cast<std::uint16_t>(activeMsaaSamples()),
+                .presentedFrames = frames_};
+    }
+    Status publish(Snapshot& snapshot, std::span<const WindowView> views) {
+        auto status = draw(snapshot.collect(), views);
+        frames_ = presentedFrames(views.front().id);
+        return status;
+    }
     OpenGL(const OpenGL&) = delete;
     OpenGL& operator=(const OpenGL&) = delete;
 
@@ -25,6 +40,7 @@ public:
     GraphicsBackend backend() const noexcept;
 
 private:
+    std::uint64_t frames_{};
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

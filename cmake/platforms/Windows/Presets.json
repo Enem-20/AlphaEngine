@@ -1,0 +1,23 @@
+{
+  "configurePresets": [
+    {
+      "name": "windows",
+      "inherits": "dev",
+      "cacheVariables": {
+        "ALPHA_TARGET": "windows",
+        "ALPHA_BUILD_EXAMPLE": true,
+        "ALPHA_BUILD_LUA": true,
+        "ALPHA_LUA_HINTS": false
+      }
+    },
+    {
+      "name": "sdk-windows",
+      "inherits": "windows",
+      "cacheVariables": {
+        "ALPHA_BUILD_EXAMPLE": false,
+        "ALPHA_BUNDLE_RUNTIME": true
+      },
+      "installDir": "${sourceDir}/build/sdk/windows-x86_64"
+    }
+  ]
+}

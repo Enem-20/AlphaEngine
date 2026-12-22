@@ -131,9 +131,9 @@ Result<void*> ObjectState::insertData(const Codecs::value_type& descriptor, Data
 }
 
 void* ObjectState::getData(const char* type, std::size_t size, std::size_t alignment) noexcept {
-    if (!type) return nullptr;
+    if (!type || components.empty()) return nullptr;
     const std::string_view name(type);
-    auto it = lowerBound(name);
+    auto it = components.size() == 1 ? components.begin() : lowerBound(name);
     if (it == components.end() || it->descriptor->first != name || it->retired || it->removing) return nullptr;
     const auto& codec = it->descriptor->second;
     if (codec.size != size || codec.alignment != alignment) return nullptr;
@@ -250,6 +250,11 @@ Result<GameObject*> SceneStore::create(World& world, std::string name) {
 }
 
 GameObject* SceneStore::find(std::uint64_t id) const noexcept {
+    const auto distance = nextId - id;
+    if (distance && distance <= objects.size()) {
+        auto* object = objects[objects.size() - distance].get();
+        if (object->state_->id == id) return object;
+    }
     auto it = orderedObjectIds ? std::ranges::lower_bound(objects, id, {}, &GameObject::id)
                                : std::ranges::find(objects, id, &GameObject::id);
     return it != objects.end() && (*it)->id() == id ? it->get() : nullptr;
@@ -272,7 +277,8 @@ void SceneStore::restore(Objects& pending, std::uint64_t next) {
 void DesktopScene::eachObject(void* context, void (*visit)(void*, GameObject&)) {
     if (!world_->requireOwner()) return;
     const auto& objects = world_->scene.objects;
-    const auto scene = world_->host.sceneRevision;
+    const auto& revision = world_->host.sceneRevision;
+    const auto scene = revision;
     if (!world_->scene.orderedObjectIds) {
         std::vector<std::uint64_t> ids;
         ids.reserve(objects.size());
@@ -281,18 +287,19 @@ void DesktopScene::eachObject(void* context, void (*visit)(void*, GameObject&)) 
             auto* object = i < objects.size() && objects[i]->id() == ids[i]
                 ? objects[i].get() : findObject(ids[i]);
             if (object) visit(context, *object);
-            if (world_->host.sceneRevision != scene) return;
+            if (revision != scene) return;
         }
         return;
     }
 
     const auto end = world_->scene.nextId;
     for (std::size_t i = 0; i < objects.size();) {
-        const auto id = objects[i]->id();
+        auto& object = *objects[i];
+        const auto id = object.state_->id;
         if (id >= end) break;
-        visit(context, *objects[i]);
-        if (world_->host.sceneRevision != scene) return;
-        if (i < objects.size() && objects[i]->id() == id) ++i;
+        visit(context, object);
+        if (revision != scene) return;
+        if (i < objects.size() && objects[i]->state_->id == id) ++i;
         else i = std::ranges::upper_bound(objects, id, {}, &GameObject::id) - objects.begin();
     }
 }
@@ -313,7 +320,9 @@ const std::string& GameObject::name() const noexcept { return state_->name; }
 Transform& GameObject::transform() noexcept { return state_->transform; }
 const Transform& GameObject::transform() const noexcept { return state_->transform; }
 bool GameObject::active() const noexcept { return state_->active; }
-void GameObject::setActive(bool active) noexcept { state_->active = active; }
+void GameObject::setActive(bool active) noexcept {
+    if (state_->world.requireOwner()) state_->active = active;
+}
 
 Result<void*> GameObject::addData(detail::ComponentCodec codec, const void* initial) {
     auto descriptor = state_->world.registerCodec(codec);

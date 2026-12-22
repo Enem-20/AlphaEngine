@@ -67,7 +67,8 @@ void writeGraphics(const std::filesystem::path& root) {
              "draws":[{"space":"world"},{"space":"screen","layer":"default"}]},
             {"target":"depth","type":"depth","shader":"shadow","resolution":[256,256],
              "camera":{"position":[1,2,5],"verticalFov":75}},
-            {"target":"back","space":"screen","layer":"backdrop","scale":0.5},
+            {"target":"back","scale":0.5,
+             "draws":[{"space":"screen","layer":"backdrop"},{"space":"screen","layer":"default"}]},
             {"target":"tapA","type":"fullscreen","input":"back","scale":0.5},
             {"target":"tapB","type":"fullscreen","input":"tapA","scale":0.5}
         ]

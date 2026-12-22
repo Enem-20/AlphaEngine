@@ -1,5 +1,5 @@
 set(sdk "${PROJECT_BINARY_DIR}/sdk/include/Alpha/Engine")
-include("${PROJECT_SOURCE_DIR}/src/cmake/FixedGame.cmake")
+include("${PROJECT_SOURCE_DIR}/cmake/FixedGame.cmake")
 alpha_fixed_headers("${sdk}")
 set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/Camera3D.hpp
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
@@ -25,6 +25,7 @@ foreach(header IN ITEMS
         scripting/detail/NativeValue.hpp
         scripting/detail/ScriptDiscovery.hpp
         scripting/detail/ScriptAccess.hpp
+        serialization/detail/DocumentFormat.hpp
         serialization/detail/Subobject.hpp
         serialization/detail/Graph.hpp
         serialization/detail/Records.hpp
@@ -90,6 +91,7 @@ else()
 endif()
 target_sources(AlphaEngine PRIVATE
     core/Runtime.cpp
+    scene/MaterialCodec.cpp
     modules/ModuleService.cpp
     modules/ModuleRegistry.cpp
     modules/ModuleLoader.cpp
@@ -155,15 +157,5 @@ alpha_module_api(AlphaEngine api CORE)
 
 get_target_property(features AlphaSDK INTERFACE_COMPILE_FEATURES)
 if(ALPHA_BUILD_LUA AND NOT "cxx_std_26" IN_LIST features)
-    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
-    set(generated "${CMAKE_CURRENT_BINARY_DIR}/CoreCompatibility.cpp")
-    add_custom_command(OUTPUT "${generated}"
-        COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/scripting/Compatibility.py"
-            "${CMAKE_CURRENT_SOURCE_DIR}/api/Engine.hpp" "${CMAKE_CURRENT_SOURCE_DIR}/../contracts/Window.hpp"
-            "${generated}" "$<BOOL:${ALPHA_LUA_HINTS}>" "$<TARGET_FILE:Alpha::Tool>" "${CMAKE_CURRENT_SOURCE_DIR}/core/Settings.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/core/Shared.hpp" "${CMAKE_CURRENT_SOURCE_DIR}/../contracts/Graphics.hpp"
-        DEPENDS scripting/Compatibility.py api/Engine.hpp ../contracts/Window.hpp core/Settings.hpp
-            Alpha::Tool core/Shared.hpp ../contracts/Graphics.hpp VERBATIM)
-    target_compile_definitions(AlphaEngine PRIVATE ALPHA_COMPAT_API=1)
-    target_sources(AlphaEngine PRIVATE "${generated}")
+    message(FATAL_ERROR "Lua native API discovery requires C++26 reflection. Use managed GCC 16.2.")
 endif()

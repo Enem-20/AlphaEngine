@@ -8,6 +8,7 @@
 #include <Alpha/Engine/GameWindows.hpp>
 #include <Alpha/Engine/Settings.hpp>
 #include <Alpha/Engine/Shared.hpp>
+#include <Alpha/Engine/detail/RuntimeAccess.hpp>
 #if ALPHA_PS1
 #include <Alpha/Engine/detail/StaticModules.hpp>
 #else
@@ -18,6 +19,8 @@
 #endif
 
 namespace Alpha::Engine {
+
+namespace detail { struct GameSession; }
 
 struct GameConfig {
     GraphicsOptions graphics{};
@@ -33,6 +36,8 @@ struct GameConfig {
     bool headless{};
     bool adaptive = true;
     const char* settingsFile{};
+    // Called when an already committed scene change encounters a teardown error.
+    void (*onCleanupError)(const Status&) noexcept{};
 #if __has_include(<filesystem>)
     std::string preferences;
 #endif
@@ -44,14 +49,18 @@ struct GameConfig {
 #endif
 };
 
-namespace detail { struct GameSession; }
-
 class GameDevice {
     friend class GameWindows;
-#if ALPHA_PS1
-    friend class GameWindow;
     friend struct detail::GameSession;
+    [[nodiscard]] Status present(float dt, const RenderFrame& frame);
+    [[nodiscard]] Status shutdown(detail::SceneCleanup cleanup);
+#if ALPHA_PS1
+    detail::RuntimeAccess access_;
+    detail::RuntimeAccess& access() noexcept { return access_; }
+    friend class GameWindow;
     Camera2D camera_{};
+#else
+    detail::RuntimeAccess& access() noexcept;
 #endif
     GameJobs jobs_;
 #if ALPHA_PS1
@@ -73,6 +82,21 @@ public:
     GameDevice(const GameDevice&) = delete;
     GameDevice& operator=(const GameDevice&) = delete;
     ~GameDevice();
+    [[nodiscard]] Status checkThread() const;
+    [[nodiscard]] Status drainJobs();
+    [[nodiscard]] Status shutdown() { return shutdown({}); }
+    template<class Draw>
+    [[nodiscard]] Status drawScene([[maybe_unused]] auto& frame, [[maybe_unused]] unsigned width,
+                                   [[maybe_unused]] unsigned height, Draw&& draw) const {
+#if ALPHA_PS1
+        if (camera_ == Camera2D{}) frame.clip(width, height);
+        auto result = draw();
+        frame.clip(0, 0);
+        return result;
+#else
+        return draw();
+#endif
+    }
     [[nodiscard]] Status open(const GameConfig& config = {}, const char* executable = nullptr);
     [[nodiscard]] Status tick(float dt, const RenderFrame& frame);
     [[nodiscard]] Result<GraphicsInfo> graphicsInfo() const;

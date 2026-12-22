@@ -100,4 +100,37 @@ int main(int argc, char** argv) {
     auto cbor = MUST(UI::load<MenuState>(game, "ui/test.cbor"));
     CHECK(cbor.view().get<UI::Slider>("vol")->value == .75f);
     MUST(cbor.destroy());
+
+    MUST(registerFormat("screenlayout", makeFormat(Alpha::Json::Codec{})));
+    const std::string custom = "ui/settings.ScreenLayout";
+    MUST(writeDocumentFile(root / custom, doc));
+    MUST(game.invalidateResource(custom));
+    auto empty = MUST(game.serializeGame());
+    auto menu = MUST(UI::load<MenuState>(game, custom));
+    MUST(writeDocumentFile(root / custom, replaced));
+    MUST(game.invalidateResource("other.txt"));
+    MUST(menu.update());
+    CHECK(menu.view().get<UI::Slider>("vol"));
+    options.hotReload.files[custom] = true;
+    MUST(game.applySettings(options));
+    MUST(game.tick(0));
+    MUST(menu.update());
+    CHECK(menu.view().get<UI::Text>("label")->text == "Updated 0");
+    MUST(menu.destroy());
+    MUST(unregisterFormat("screenlayout"));
+
+    MUST(game.deserializeGame(empty));
+    auto old = MUST(UI::load(game, path));
+    auto previous = old.view().object()->id();
+    auto copy = old.view();
+    MUST(game.deserializeGame(empty));
+    auto panel = MUST(UI::Panel().title("New").build(game));
+    CHECK(panel.object()->id() == previous);
+    CHECK_ERROR(old.update());
+    CHECK_ERROR(old.show(false));
+    CHECK_ERROR(old.destroy());
+    CHECK(!copy.object());
+    CHECK_ERROR(copy.destroy());
+    CHECK(panel.get<UI::Canvas>()->visible);
+    MUST(panel.destroy());
 }

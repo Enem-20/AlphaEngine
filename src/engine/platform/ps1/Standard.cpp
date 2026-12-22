@@ -20,6 +20,7 @@ chrono::steady_clock::time_point chrono::steady_clock::now() noexcept {
     return time_point(duration(ticks));
 }
 
+double atan2(double y, double x) noexcept { return SDL_uclibc_atan2(y, x); }
 double sin(double value) noexcept { return SDL_uclibc_sin(value); }
 double cos(double value) noexcept { return SDL_uclibc_cos(value); }
 double sqrt(double value) noexcept { return SDL_uclibc_sqrt(value); }

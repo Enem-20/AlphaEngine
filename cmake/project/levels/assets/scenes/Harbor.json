@@ -1,0 +1,41 @@
+{
+  "name": "Harbor",
+  "objects": [
+    {
+      "name": "Dock",
+      "role": "Block",
+      "x": 160,
+      "y": 178,
+      "width": 248,
+      "height": 8,
+      "color": "#426584"
+    },
+    {
+      "name": "Signal",
+      "role": "Block",
+      "x": 240,
+      "y": 80,
+      "width": 12,
+      "height": 32,
+      "color": "#e88e56"
+    },
+    {
+      "name": "Gate",
+      "role": "Exit",
+      "x": 275,
+      "y": 150,
+      "width": 14,
+      "height": 44,
+      "color": "#54d7ab"
+    },
+    {
+      "name": "Player",
+      "role": "Player",
+      "x": 46,
+      "y": 156,
+      "width": 16,
+      "height": 16,
+      "color": "#ffcf65"
+    }
+  ]
+}

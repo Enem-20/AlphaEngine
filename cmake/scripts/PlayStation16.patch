@@ -1,0 +1,2762 @@
+diff --git a/ps1-input/headers/bits/fs_fwd.h b/ps1-legacy/headers/bits/fs_fwd.h
+index dea8599..3e759fd 100644
+--- a/ps1-input/headers/bits/fs_fwd.h
++++ b/ps1-legacy/headers/bits/fs_fwd.h
+@@ -35,5 +35,4 @@
+ #include <system_error>
+ #include <cstdint>
+-#include <bits/chrono.h>
+ 
+ namespace std _GLIBCXX_VISIBILITY(default)
+@@ -57,8 +56,5 @@ inline namespace __cxx11 __attribute__((__abi_tag__ ("cxx11"))) { }
+ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+   class path;
+-  class filesystem_error;
+   class directory_entry;
+-  class directory_iterator;
+-  class recursive_directory_iterator;
+ _GLIBCXX_END_NAMESPACE_CXX11
+ 
+@@ -327,52 +323,4 @@ _GLIBCXX_END_NAMESPACE_CXX11
+   /// @}
+ 
+-  /// The type used for file timestamps
+-  using file_time_type = __file_clock::time_point;
+-
+-  // operational functions
+-
+-  void copy(const path& __from, const path& __to, copy_options __options);
+-  void copy(const path& __from, const path& __to, copy_options __options,
+-	    error_code&);
+-
+-  bool copy_file(const path& __from, const path& __to, copy_options __option);
+-  bool copy_file(const path& __from, const path& __to, copy_options __option,
+-		 error_code&);
+-
+-  path current_path();
+-
+-  bool exists(file_status) noexcept;
+-
+-  bool is_other(file_status) noexcept;
+-
+-  uintmax_t file_size(const path&);
+-  uintmax_t file_size(const path&, error_code&) noexcept;
+-  uintmax_t hard_link_count(const path&);
+-  uintmax_t hard_link_count(const path&, error_code&) noexcept;
+-  file_time_type last_write_time(const path&);
+-  file_time_type last_write_time(const path&, error_code&) noexcept;
+-
+-  void permissions(const path&, perms, perm_options, error_code&) noexcept;
+-
+-  path proximate(const path& __p, const path& __base, error_code& __ec);
+-  path proximate(const path& __p, const path& __base, error_code& __ec);
+-
+-  path relative(const path& __p, const path& __base, error_code& __ec);
+-
+-  file_status status(const path&);
+-  file_status status(const path&, error_code&) noexcept;
+-
+-  bool status_known(file_status) noexcept;
+-
+-  file_status symlink_status(const path&);
+-  file_status symlink_status(const path&, error_code&) noexcept;
+-
+-  bool is_regular_file(file_status) noexcept;
+-  bool is_symlink(file_status) noexcept;
+-
+-  bool remove(const path&, error_code&) noexcept;
+-  uintmax_t remove_all(const path&);
+-  uintmax_t remove_all(const path&, error_code&);
+-
+ /// @}
+ } // namespace filesystem
+diff --git a/ps1-input/headers/bits/fs_path.h b/ps1-legacy/headers/bits/fs_path.h
+index f0c8c47..f29109c 100644
+--- a/ps1-input/headers/bits/fs_path.h
++++ b/ps1-legacy/headers/bits/fs_path.h
+@@ -34,15 +34,9 @@
+ 
+ #include <type_traits>
+-#include <locale>
+-#include <iosfwd>
+-#include <iomanip>
+-#include <codecvt>
+-#include <string_view>
+-#include <system_error>
++#include <bits/fs_fwd.h>
++#include <bits/unicode.h>
++#include <string>
+ #include <bits/stl_algobase.h>
+ #include <bits/stl_pair.h>
+-#include <bits/locale_conv.h>
+-#include <ext/concurrence.h>
+-#include <bits/shared_ptr.h>
+ #include <bits/unique_ptr.h>
+ 
+@@ -52,5 +46,5 @@
+ 
+ #ifdef __glibcxx_format_path // C++ >= 26 && HOSTED
+-# include <bits/formatfwd.h>
++# include <format>
+ #endif
+ 
+@@ -242,12 +236,4 @@ namespace __detail
+     using __source_value_t = typename __source_value_type_impl<_Source>::type;
+ 
+-  // SFINAE helper to check that an effective range has value_type char,
+-  // as required by path constructors taking a std::locale parameter.
+-  // The type _Tp must have already been checked by _Path<Tp> or _Path2<_Tp>.
+-  template<typename _Tp, typename _Val = __source_value_t<_Tp>>
+-    using __value_type_is_char
+-      = std::enable_if_t<std::is_same_v<_Val, char>, _Val>;
+-
+-  // As above, but also allows char8_t, as required by u8path
+   // C++20 [depr.fs.path.factory]
+   template<typename _Tp, typename _Val = __source_value_t<_Tp>>
+@@ -342,19 +328,4 @@ namespace __detail
+       { _M_split_cmpts(); }
+ 
+-    template<typename _Source,
+-	     typename _Require = __detail::_Path<_Source>,
+-	     typename _Require2 = __detail::__value_type_is_char<_Source>>
+-      path(_Source const& __src, const locale& __loc, format = auto_format)
+-      : _M_pathname(_S_convert_loc(__detail::__effective_range(__src), __loc))
+-      { _M_split_cmpts(); }
+-
+-    template<typename _InputIterator,
+-	     typename _Require = __detail::_Path2<_InputIterator>,
+-	     typename _Req2 = __detail::__value_type_is_char<_InputIterator>>
+-      path(_InputIterator __first, _InputIterator __last, const locale& __loc,
+-	   format = auto_format)
+-      : _M_pathname(_S_convert_loc(__first, __last, __loc))
+-      { _M_split_cmpts(); }
+-
+     ~path() = default;
+ 
+@@ -539,24 +510,4 @@ namespace __detail
+     iterator end() const noexcept;
+ 
+-    /// Write a path to a stream
+-    template<typename _CharT, typename _Traits>
+-      friend std::basic_ostream<_CharT, _Traits>&
+-      operator<<(std::basic_ostream<_CharT, _Traits>& __os, const path& __p)
+-      {
+-	__os << std::quoted(__p.string<_CharT, _Traits>());
+-	return __os;
+-      }
+-
+-    /// Read a path from a stream
+-    template<typename _CharT, typename _Traits>
+-      friend std::basic_istream<_CharT, _Traits>&
+-      operator>>(std::basic_istream<_CharT, _Traits>& __is, path& __p)
+-      {
+-	std::basic_string<_CharT, _Traits> __tmp;
+-	if (__is >> std::quoted(__tmp))
+-	  __p = std::move(__tmp);
+-	return __is;
+-      }
+-
+     // non-member operators
+ 
+@@ -641,26 +592,4 @@ namespace __detail
+       _S_convert(const _EcharT* __first, const _EcharT* __last);
+ 
+-    // _S_convert_loc converts a range of char to string_type, using the
+-    // supplied locale for encoding conversions.
+-
+-    static string_type
+-    _S_convert_loc(const char* __first, const char* __last,
+-		   const std::locale& __loc);
+-
+-    template<typename _Iter>
+-      static string_type
+-      _S_convert_loc(_Iter __first, _Iter __last, const std::locale& __loc)
+-      {
+-	const auto __s = __detail::__string_from_range(__first, __last);
+-	return _S_convert_loc(__s.data(), __s.data() + __s.size(), __loc);
+-      }
+-
+-    template<typename _Tp>
+-      static string_type
+-      _S_convert_loc(const _Tp& __s, const std::locale& __loc)
+-      {
+-	return _S_convert_loc(__s.data(), __s.data() + __s.size(), __loc);
+-      }
+-
+     template<typename _CharT, typename _Traits, typename _Allocator>
+       static basic_string<_CharT, _Traits, _Allocator>
+@@ -732,5 +661,4 @@ namespace __detail
+     struct _Parser;
+ 
+-    template<typename _EcharT> struct _Codecvt;
+   };
+ 
+@@ -744,68 +672,4 @@ namespace __detail
+   /// @}
+ 
+-  /// Exception type thrown by the Filesystem library
+-  /**
+-   * @headerfile filesystem
+-   * @since C++17
+-   */
+-  class filesystem_error : public std::system_error
+-  {
+-  public:
+-    filesystem_error(const string& __what_arg, error_code __ec);
+-
+-    filesystem_error(const string& __what_arg, const path& __p1,
+-		     error_code __ec);
+-
+-    filesystem_error(const string& __what_arg, const path& __p1,
+-		     const path& __p2, error_code __ec);
+-
+-    filesystem_error(const filesystem_error&) = default;
+-    filesystem_error& operator=(const filesystem_error&) = default;
+-
+-    // No move constructor or assignment operator.
+-    // Copy rvalues instead, so that _M_impl is not left empty.
+-
+-    ~filesystem_error();
+-
+-    const path& path1() const noexcept;
+-    const path& path2() const noexcept;
+-    const char* what() const noexcept;
+-
+-  private:
+-    struct _Impl;
+-    std::__shared_ptr<const _Impl> _M_impl;
+-  };
+-
+-  /// @cond undocumented
+-namespace __detail
+-{
+-  [[noreturn]] inline void
+-  __throw_conversion_error()
+-  {
+-    _GLIBCXX_THROW_OR_ABORT(filesystem_error(
+-	 "Cannot convert character sequence",
+-	 std::make_error_code(errc::illegal_byte_sequence)));
+-  }
+-
+-#ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+-  template<typename _Tp>
+-    inline std::wstring
+-    __wstr_from_utf8(const _Tp& __str)
+-    {
+-      static_assert(std::is_same_v<typename _Tp::value_type, char>);
+-      std::wstring __wstr;
+-      // XXX This assumes native wide encoding is UTF-16.
+-      std::codecvt_utf8_utf16<wchar_t> __wcvt;
+-      const auto __p = __str.data();
+-      if (!__str_codecvt_in_all(__p, __p + __str.size(), __wstr, __wcvt))
+-	__detail::__throw_conversion_error();
+-      return __wstr;
+-    }
+-#endif
+-
+-} // namespace __detail
+-  /// @endcond
+-
+-
+   /** Create a path from a UTF-8-encoded sequence of char
+    *
+@@ -870,30 +734,4 @@ namespace __detail
+   };
+ 
+-  // path::_Codecvt<C> Performs conversions between C and path::string_type.
+-  // The native encoding of char strings is the OS-dependent current
+-  // encoding for pathnames. FIXME: We assume this is UTF-8 everywhere,
+-  // but should use a Windows API to query it.
+-
+-  // Converts between native pathname encoding and char16_t or char32_t.
+-  template<typename _EcharT>
+-    struct path::_Codecvt
+-    // Need derived class here because std::codecvt has protected destructor.
+-    : std::codecvt<_EcharT, char, mbstate_t>
+-    { };
+-
+-  // Converts between native pathname encoding and native wide encoding.
+-  // The native encoding for wide strings is the execution wide-character
+-  // set encoding. FIXME: We assume that this is either UTF-32 or UTF-16
+-  // (depending on the width of wchar_t). That matches GCC's default,
+-  // but can be changed with -fwide-exec-charset.
+-  // We need a custom codecvt converting the native pathname encoding
+-  // to/from the native wide encoding.
+-  template<>
+-    struct path::_Codecvt<wchar_t>
+-    : __conditional_t<sizeof(wchar_t) == sizeof(char32_t),
+-		      std::codecvt_utf8<wchar_t>,       // UTF-8 <-> UTF-32
+-		      std::codecvt_utf8_utf16<wchar_t>> // UTF-8 <-> UTF-16
+-    { };
+-
+   template<typename _EcharT>
+     auto
+@@ -902,10 +740,4 @@ namespace __detail
+       static_assert(__detail::__is_encoded_char<_EcharT>);
+ 
+-#ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+-# define _GLIBCXX_CONV_FROM_UTF8(S) __detail::__wstr_from_utf8(S)
+-#else
+-# define _GLIBCXX_CONV_FROM_UTF8(S) S
+-#endif
+-
+       if constexpr (is_same_v<_EcharT, value_type>)
+ 	return basic_string_view<value_type>(__f, __l - __f);
+@@ -914,26 +746,14 @@ namespace __detail
+ 	{
+ 	  string_view __str(reinterpret_cast<const char*>(__f), __l - __f);
+-	  return _GLIBCXX_CONV_FROM_UTF8(__str);
+-	}
+-#endif
+-#ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+-      else if constexpr (is_same_v<_EcharT, char>)
+-	{
+-	  std::wstring __wstr;
+-	  path::_Codecvt<wchar_t> __cvt;
+-	  if (__str_codecvt_in_all(__f, __l, __wstr, __cvt))
+-	    return __wstr;
+-	}
++	  return __str;
++        }
+ #endif
+       else
+-	{
+-	  path::_Codecvt<_EcharT> __cvt;
+-	  std::string __str;
+-	  if (__str_codecvt_out_all(__f, __l, __str, __cvt))
+-	    return _GLIBCXX_CONV_FROM_UTF8(__str);
+-	}
+-      __detail::__throw_conversion_error();
++        {
++          using _View = basic_string_view<_EcharT>;
++          auto __chars = __unicode::_Utf_view<value_type, _View>(_View(__f, __l - __f));
++          return string_type(__chars.begin(), __chars.end());
++        }
+     }
+-#undef _GLIBCXX_CONV_FROM_UTF8
+ 
+   /// @endcond
+@@ -1121,41 +941,13 @@ namespace __detail
+ 	return _WString(__a);
+ 
+-#ifndef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+-      string_view __u8str = __str;
+-#else
+-      // First convert native string from UTF-16 to to UTF-8.
+-      // XXX This assumes that the execution wide-character set is UTF-16.
+-      std::codecvt_utf8_utf16<value_type> __cvt;
+-
+-      using _CharAlloc = __alloc_rebind<_Allocator, char>;
+-      using _String = basic_string<char, char_traits<char>, _CharAlloc>;
+-      _String __u8str{_CharAlloc{__a}};
+-      const value_type* __wfirst = __str.data();
+-      const value_type* __wlast = __wfirst + __str.size();
+-      if (!__str_codecvt_out_all(__wfirst, __wlast, __u8str, __cvt))
+-	__detail::__throw_conversion_error();
+-      if constexpr (is_same_v<_CharT, char>)
+-	return __u8str; // XXX assumes native ordinary encoding is UTF-8.
+-      else
+-#endif
+-	{
+-	  const char* __first = __u8str.data();
+-	  const char* __last = __first + __u8str.size();
+-
+-	  // Convert UTF-8 string to requested format.
+ #ifdef _GLIBCXX_USE_CHAR8_T
+-	  if constexpr (is_same_v<_CharT, char8_t>)
+-	    return _WString(__first, __last, __a);
+-	  else
++      if constexpr (is_same_v<_CharT, char8_t>)
++        return _WString(__str.begin(), __str.end(), __a);
++      else
+ #endif
+-	    {
+-	      // Convert UTF-8 to wide string.
+-	      _WString __wstr(__a);
+-	      path::_Codecvt<_CharT> __cvt;
+-	      if (__str_codecvt_in_all(__first, __last, __wstr, __cvt))
+-		return __wstr;
+-	    }
+-	}
+-      __detail::__throw_conversion_error();
++        {
++          auto __chars = __unicode::_Utf_view<_CharT, string_view>(__str);
++          return _WString(__chars.begin(), __chars.end(), __a);
++        }
+     }
+   /// @endcond
+@@ -1442,6 +1234,4 @@ template<typename _Distance>
+   { __path_iter_advance(__i, static_cast<ptrdiff_t>(__n)); }
+ 
+-extern template class __shared_ptr<const filesystem::filesystem_error::_Impl>;
+-
+ /// @endcond
+ 
+diff --git a/ps1-input/headers/format b/ps1-legacy/headers/format
+index ee7eea5..594b9e8 100644
+--- a/ps1-input/headers/format
++++ b/ps1-legacy/headers/format
+@@ -34,6 +34,4 @@
+ #endif
+ 
+-#include <bits/requires_hosted.h> // for std::string
+-
+ #define __glibcxx_want_format
+ #define __glibcxx_want_format_ranges
+@@ -48,5 +46,4 @@
+ #include <concepts>
+ #include <limits>
+-#include <locale>
+ #include <optional>
+ #include <span>
+@@ -221,27 +218,9 @@ namespace __format
+     };
+ 
+-#if __cpp_lib_constexpr_exceptions >= 202502L
+-#define _GLIBCXX_CONSTEXPR_FORMAT_ERROR constexpr
+-#else
+-#define _GLIBCXX_CONSTEXPR_FORMAT_ERROR
+-#endif
+-
+-  // [format.error], class format_error
+-  class format_error : public runtime_error
+-  {
+-  public:
+-    _GLIBCXX_CONSTEXPR_FORMAT_ERROR explicit format_error(const string& __what)
+-    : runtime_error(__what) { }
+-    _GLIBCXX_CONSTEXPR_FORMAT_ERROR explicit format_error(const char* __what)
+-    : runtime_error(__what) { }
+-  };
+-
+   /// @cond undocumented
+   [[noreturn]]
+   inline void
+   __throw_format_error(const char* __what)
+-  { _GLIBCXX_THROW_OR_ABORT(format_error(__what)); }
+-
+-#undef _GLIBCXX_CONSTEXPR_FORMAT_ERROR
++  { std::__terminate(); }
+ 
+ namespace __format
+@@ -737,16 +716,4 @@ namespace __format
+       }
+ 
+-      // pre: __first != __last
+-      constexpr iterator
+-      _M_parse_locale(iterator __first, iterator /* __last */) noexcept
+-      {
+-	if (*__first == 'L')
+-	  {
+-	    _M_localized = true;
+-	    ++__first;
+-	  }
+-	return __first;
+-      }
+-
+       template<typename _Context>
+ 	size_t
+@@ -1252,77 +1219,4 @@ namespace __format
+     }
+ 
+-  // A lightweight optional<locale>.
+-  struct _Optional_locale
+-  {
+-    [[__gnu__::__always_inline__]]
+-    _Optional_locale() : _M_dummy(), _M_hasval(false) { }
+-
+-    _Optional_locale(const locale& __loc) noexcept
+-    : _M_loc(__loc), _M_hasval(true)
+-    { }
+-
+-    _Optional_locale(const _Optional_locale& __l) noexcept
+-    : _M_dummy(), _M_hasval(__l._M_hasval)
+-    {
+-      if (_M_hasval)
+-	std::construct_at(&_M_loc, __l._M_loc);
+-    }
+-
+-    _Optional_locale&
+-    operator=(const _Optional_locale& __l) noexcept
+-    {
+-      if (_M_hasval)
+-	{
+-	  if (__l._M_hasval)
+-	    _M_loc = __l._M_loc;
+-	  else
+-	    {
+-	      _M_loc.~locale();
+-	      _M_hasval = false;
+-	    }
+-	}
+-      else if (__l._M_hasval)
+-	{
+-	  std::construct_at(&_M_loc, __l._M_loc);
+-	  _M_hasval = true;
+-	}
+-      return *this;
+-    }
+-
+-    ~_Optional_locale() { if (_M_hasval) _M_loc.~locale(); }
+-
+-    _Optional_locale&
+-    operator=(locale&& __loc) noexcept
+-    {
+-      if (_M_hasval)
+-	_M_loc = std::move(__loc);
+-      else
+-	{
+-	  std::construct_at(&_M_loc, std::move(__loc));
+-	  _M_hasval = true;
+-	}
+-      return *this;
+-    }
+-
+-    const locale&
+-    value() noexcept
+-    {
+-      if (!_M_hasval)
+-	{
+-	  std::construct_at(&_M_loc);
+-	  _M_hasval = true;
+-	}
+-      return _M_loc;
+-    }
+-
+-    bool has_value() const noexcept { return _M_hasval; }
+-
+-    union {
+-      char _M_dummy = '\0';
+-      std::locale _M_loc;
+-    };
+-    bool _M_hasval = false;
+-  };
+-
+   template<__char _CharT>
+     struct __formatter_str
+@@ -1545,8 +1439,4 @@ namespace __format
+ 	  return __first;
+ 
+-	__first = __spec._M_parse_locale(__first, __last);
+-	if (__finished())
+-	  return __first;
+-
+ 	switch (*__first)
+ 	{
+@@ -1735,12 +1625,5 @@ namespace __format
+ 	  basic_string<_CharT> __s;
+ 	  size_t __est_width;
+-	  if (_M_spec._M_localized) [[unlikely]]
+-	    {
+-	      auto& __np = std::use_facet<numpunct<_CharT>>(__fc.locale());
+-	      __s = __i ? __np.truename() : __np.falsename();
+-	      __est_width = __s.size(); // TODO Unicode-aware estimate
+-	    }
+-	  else
+-	    {
++	  {
+ 	      if constexpr (is_same_v<char, _CharT>)
+ 		__s = __i ? "true" : "false";
+@@ -1812,30 +1695,4 @@ namespace __format
+ 	{
+ 	  size_t __width = _M_spec._M_get_width(__fc);
+-	  if (_M_spec._M_localized)
+-	    {
+-	      const auto& __l = __fc.locale();
+-	      if (__l.name() != "C")
+-		{
+-		  auto& __np = use_facet<numpunct<_CharT>>(__l);
+-		  string __grp = __np.grouping();
+-		  if (!__grp.empty())
+-		    {
+-		      size_t __n = __str.size() - __prefix_len;
+-		      auto __p = (_CharT*)__builtin_alloca(2 * __n
+-							     * sizeof(_CharT)
+-							     + __prefix_len);
+-		      auto __s = __str.data();
+-		      char_traits<_CharT>::copy(__p, __s, __prefix_len);
+-		      __s += __prefix_len;
+-		      auto __end = std::__add_grouping(__p + __prefix_len,
+-						       __np.thousands_sep(),
+-						       __grp.data(),
+-						       __grp.size(),
+-						       __s, __s + __n);
+-		      __str = {__p, size_t(__end - __p)};
+-		    }
+-		}
+-	    }
+-
+ 	  if (__width <= __str.size())
+ 	    return __format::__write(__fc.out(), __str);
+@@ -1870,576 +1727,4 @@ namespace __format
+     };
+ 
+-#ifdef __BFLT16_DIG__
+-   using __bflt16_t = decltype(0.0bf16);
+-#endif
+-
+-  // Decide how 128-bit floating-point types should be formatted (or not).
+-  // When supported, the typedef __format::__flt128_t is the type that format
+-  // arguments should be converted to before passing them to __formatter_fp.
+-  // Define the macro _GLIBCXX_FORMAT_F128 to say they're supported.
+-  // The __float128, _Float128 will be formatted by converting them to:
+-  // __ieee128 (same as __float128) when _GLIBCXX_FORMAT_F128=1,
+-  // long double when _GLIBCXX_FORMAT_F128=2,
+-  // _Float128 when _GLIBCXX_FORMAT_F128=3.
+-#undef _GLIBCXX_FORMAT_F128
+-
+-#ifdef _GLIBCXX_LONG_DOUBLE_ALT128_COMPAT
+-
+-  // Format 128-bit floating-point types using __ieee128.
+-  using __flt128_t = __ieee128;
+-# define _GLIBCXX_FORMAT_F128 1
+-
+-#ifdef __LONG_DOUBLE_IEEE128__
+-  // These overloads exist in the library, but are not declared.
+-  // Make them available as std::__format::to_chars.
+-  to_chars_result
+-  to_chars(char*, char*, __ibm128) noexcept
+-    __asm("_ZSt8to_charsPcS_e");
+-
+-  to_chars_result
+-  to_chars(char*, char*, __ibm128, chars_format) noexcept
+-    __asm("_ZSt8to_charsPcS_eSt12chars_format");
+-
+-  to_chars_result
+-  to_chars(char*, char*, __ibm128, chars_format, int) noexcept
+-    __asm("_ZSt8to_charsPcS_eSt12chars_formati");
+-#elif __cplusplus == 202002L
+-  to_chars_result
+-  to_chars(char*, char*, __ieee128) noexcept
+-    __asm("_ZSt8to_charsPcS_u9__ieee128");
+-
+-  to_chars_result
+-  to_chars(char*, char*, __ieee128, chars_format) noexcept
+-    __asm("_ZSt8to_charsPcS_u9__ieee128St12chars_format");
+-
+-  to_chars_result
+-  to_chars(char*, char*, __ieee128, chars_format, int) noexcept
+-    __asm("_ZSt8to_charsPcS_u9__ieee128St12chars_formati");
+-#endif
+-
+-#elif defined _GLIBCXX_LDOUBLE_IS_IEEE_BINARY128
+-
+-  // Format 128-bit floating-point types using long double.
+-  using __flt128_t = long double;
+-# define _GLIBCXX_FORMAT_F128 2
+-
+-#elif __FLT128_DIG__ && defined(_GLIBCXX_HAVE_FLOAT128_MATH)
+-
+-  // Format 128-bit floating-point types using _Float128.
+-  using __flt128_t = _Float128;
+-# define _GLIBCXX_FORMAT_F128 3
+-
+-# if __cplusplus == 202002L
+-  // These overloads exist in the library, but are not declared for C++20.
+-  // Make them available as std::__format::to_chars.
+-  to_chars_result
+-  to_chars(char*, char*, _Float128) noexcept
+-#  if _GLIBCXX_INLINE_VERSION
+-    __asm("_ZNSt3__88to_charsEPcS0_DF128_");
+-#  else
+-    __asm("_ZSt8to_charsPcS_DF128_");
+-#  endif
+-
+-  to_chars_result
+-  to_chars(char*, char*, _Float128, chars_format) noexcept
+-#  if _GLIBCXX_INLINE_VERSION
+-    __asm("_ZNSt3__88to_charsEPcS0_DF128_NS_12chars_formatE");
+-#  else
+-    __asm("_ZSt8to_charsPcS_DF128_St12chars_format");
+-#  endif
+-
+-  to_chars_result
+-  to_chars(char*, char*, _Float128, chars_format, int) noexcept
+-#  if _GLIBCXX_INLINE_VERSION
+-    __asm("_ZNSt3__88to_charsEPcS0_DF128_NS_12chars_formatEi");
+-#  else
+-    __asm("_ZSt8to_charsPcS_DF128_St12chars_formati");
+-#  endif
+-# endif
+-#endif
+-
+-  using std::to_chars;
+-
+-  // We can format a floating-point type iff it is usable with to_chars.
+-  template<typename _Tp>
+-    concept __formattable_float
+-      = is_same_v<remove_cv_t<_Tp>, _Tp> && requires (_Tp __t, char* __p)
+-      { __format::to_chars(__p, __p, __t, chars_format::scientific, 6); };
+-
+-  template<__char _CharT>
+-    struct __formatter_fp
+-    {
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
+-      {
+-	_Spec<_CharT> __spec{};
+-	const auto __last = __pc.end();
+-	auto __first = __pc.begin();
+-
+-	auto __finalize = [this, &__spec] {
+-	  _M_spec = __spec;
+-	};
+-
+-	auto __finished = [&] {
+-	  if (__first == __last || *__first == '}')
+-	    {
+-	      __finalize();
+-	      return true;
+-	    }
+-	  return false;
+-	};
+-
+-	if (__finished())
+-	  return __first;
+-
+-	__first = __spec._M_parse_fill_and_align(__first, __last);
+-	if (__finished())
+-	  return __first;
+-
+-	__first = __spec._M_parse_sign(__first, __last);
+-	if (__finished())
+-	  return __first;
+-
+-	__first = __spec._M_parse_alternate_form(__first, __last);
+-	if (__finished())
+-	  return __first;
+-
+-	__first = __spec._M_parse_zero_fill(__first, __last);
+-	if (__finished())
+-	  return __first;
+-
+-	if (__first[0] != '.')
+-	  {
+-	    __first = __spec._M_parse_width(__first, __last, __pc);
+-	    if (__finished())
+-	      return __first;
+-	  }
+-
+-	__first = __spec._M_parse_precision(__first, __last, __pc);
+-	if (__finished())
+-	  return __first;
+-
+-	__first = __spec._M_parse_locale(__first, __last);
+-	if (__finished())
+-	  return __first;
+-
+-	switch (*__first)
+-	{
+-	  case 'a':
+-	    __spec._M_type = _Pres_a;
+-	    ++__first;
+-	    break;
+-	  case 'A':
+-	    __spec._M_type = _Pres_A;
+-	    ++__first;
+-	    break;
+-	  case 'e':
+-	    __spec._M_type = _Pres_e;
+-	    ++__first;
+-	    break;
+-	  case 'E':
+-	    __spec._M_type = _Pres_E;
+-	    ++__first;
+-	    break;
+-	  case 'f':
+-	    __spec._M_type = _Pres_f;
+-	    ++__first;
+-	    break;
+-	  case 'F':
+-	    __spec._M_type = _Pres_F;
+-	    ++__first;
+-	    break;
+-	  case 'g':
+-	    __spec._M_type = _Pres_g;
+-	    ++__first;
+-	    break;
+-	  case 'G':
+-	    __spec._M_type = _Pres_G;
+-	    ++__first;
+-	    break;
+-	  }
+-
+-	if (__finished())
+-	  return __first;
+-
+-	__format::__failed_to_parse_format_spec();
+-      }
+-
+-      template<typename _Fp, typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Fp __v, basic_format_context<_Out, _CharT>& __fc) const
+-	{
+-	  std::string __dynbuf;
+-	  char __buf[128];
+-	  to_chars_result __res{};
+-
+-	  size_t __prec = 6;
+-	  bool __use_prec = _M_spec._M_prec_kind != _WP_none;
+-	  if (__use_prec)
+-	    __prec = _M_spec._M_get_precision(__fc);
+-
+-	  chars_format __fmt{};
+-	  bool __upper = false;
+-	  bool __trailing_zeros = false;
+-	  char __expc = 'e';
+-	  size_t __offset = 1; // reserve space for sign
+-
+-	  switch (_M_spec._M_type)
+-	  {
+-	    case _Pres_P:
+-	      if (__builtin_isfinite(__v))
+-	        __offset += 2; // reserve space for prefix
+-	      [[fallthrough]];
+-	    case _Pres_A:
+-	      __upper = true;
+-	      __expc = 'P';
+-	      __fmt = chars_format::hex;
+-	      break;
+-	    case _Pres_p:
+-	      if (__builtin_isfinite(__v))
+-	        __offset += 2; // reserve space for prefix
+-	      [[fallthrough]];
+-	    case _Pres_a:
+-	      __expc = 'p';
+-	      __fmt = chars_format::hex;
+-	      break;
+-	    case _Pres_E:
+-	      __upper = true;
+-	      __expc = 'E';
+-	      [[fallthrough]];
+-	    case _Pres_e:
+-	      __use_prec = true;
+-	      __fmt = chars_format::scientific;
+-	      break;
+-	    case _Pres_F:
+-	      __upper = true;
+-	      [[fallthrough]];
+-	    case _Pres_f:
+-	      __use_prec = true;
+-	      __fmt = chars_format::fixed;
+-	      break;
+-	    case _Pres_G:
+-	      __upper = true;
+-	      __expc = 'E';
+-	      [[fallthrough]];
+-	    case _Pres_g:
+-	      __trailing_zeros = true;
+-	      __use_prec = true;
+-	      __fmt = chars_format::general;
+-	      break;
+-	    default: // Fallback for _Pres_type values introduces in later versions.
+-	    case _Pres_none:
+-	      if (__use_prec)
+-		__fmt = chars_format::general;
+-	      break;
+-	  }
+-
+-	  char* __start = __buf + __offset;
+-	  char* __end = __buf + sizeof(__buf);
+-
+-	  // Write value into buffer using std::to_chars.
+-	  auto __to_chars = [&](char* __b, char* __e) {
+-	    if (__use_prec)
+-	      return __format::to_chars(__b, __e, __v, __fmt, __prec);
+-	    else if (__fmt != chars_format{})
+-	      return __format::to_chars(__b, __e, __v, __fmt);
+-	    else
+-	      return __format::to_chars(__b, __e, __v);
+-	  };
+-
+-	  // First try using stack buffer.
+-	  __res = __to_chars(__start, __end);
+-
+-	  if (__builtin_expect(__res.ec == errc::value_too_large, 0))
+-	    {
+-	      // If the buffer is too small it's probably because of a large
+-	      // precision, or a very large value in fixed format.
+-	      size_t __guess = 7 + __offset + __prec;
+-	      if (__fmt == chars_format::fixed) // +ddd.prec
+-		{
+-		  if constexpr (is_same_v<_Fp, float> || is_same_v<_Fp, double>
+-				  || is_same_v<_Fp, long double>)
+-		    {
+-		      // The number of digits to the left of the decimal point
+-		      // is floor(log10(max(abs(__v),1)))+1
+-		      int __exp{};
+-		      if constexpr (is_same_v<_Fp, float>)
+-			__builtin_frexpf(__v, &__exp);
+-		      else if constexpr (is_same_v<_Fp, double>)
+-			__builtin_frexp(__v, &__exp);
+-		      else if constexpr (is_same_v<_Fp, long double>)
+-			__builtin_frexpl(__v, &__exp);
+-		      if (__exp > 0)
+-			__guess += 1U + __exp * 4004U / 13301U; // log10(2) approx.
+-		    }
+-		  else
+-		    __guess += numeric_limits<_Fp>::max_exponent10;
+-		}
+-	      if (__guess <= sizeof(__buf)) [[unlikely]]
+-		__guess = sizeof(__buf) * 2;
+-	      __dynbuf.reserve(__guess);
+-
+-	      do
+-		{
+-		  // Mangling of this lambda, and thus resize_and_overwrite
+-		  // instantiated with it, was fixed in ABI 18 (G++ 13).  Since
+-		  // <format> was new in G++ 13, and is experimental, that
+-		  // isn't a problem.
+-		  auto __overwrite = [&__to_chars, &__res, __offset] (char* __p, size_t __n)
+-		  {
+-		    __res = __to_chars(__p + __offset, __p + __n - __offset);
+-		    return __res.ec == errc{} ? __res.ptr - __p : 0;
+-		  };
+-
+-		  __dynbuf.__resize_and_overwrite(__dynbuf.capacity() * 2,
+-						  __overwrite);
+-		  __start = __dynbuf.data() + __offset; // reserve space for sign and prefix
+-		  __end = __dynbuf.data() + __dynbuf.size();
+-		}
+-	      while (__builtin_expect(__res.ec == errc::value_too_large, 0));
+-	  }
+-
+-          if (__offset == 3)
+-	    {
+-	      __start -= 2;
+-	      if (__builtin_signbit(__v))
+-	        ranges::copy(string_view("-0x"), __start);
+-	      else
+-	        ranges::copy(string_view("0x"), __start);
+-	    }
+-
+-	  // Use uppercase for 'A', 'P', 'E', and 'G' formats.
+-	  if (__upper)
+-	    {
+-	      for (char* __p = __start; __p != __res.ptr; ++__p)
+-		*__p = std::toupper(*__p);
+-	    }
+-
+-	  // Add sign for non-negative values.
+-	  if (!__builtin_signbit(__v))
+-	    {
+-	      if (_M_spec._M_sign == _Sign_plus)
+-		*--__start = '+';
+-	      else if (_M_spec._M_sign == _Sign_space)
+-		*--__start = ' ';
+-	      else
+-		--__offset;
+-	    }
+-
+-	  string_view __narrow_str(__start, __res.ptr - __start);
+-
+-	  // Use alternate form. Ensure decimal point is always present,
+-	  // and add trailing zeros (up to precision) for g and G forms.
+-	  if (_M_spec._M_alt && __builtin_isfinite(__v))
+-	    {
+-	      string_view __s = __narrow_str;
+-	      size_t __sigfigs; // Number of significant figures.
+-	      size_t __z = 0;   // Number of trailing zeros to add.
+-	      size_t __p;       // Position of the exponent character (if any).
+-	      size_t __d = __s.find('.'); // Position of decimal point.
+-	      if (__d != __s.npos) // Found decimal point.
+-		{
+-		  __p = __s.find(__expc, __d + 1);
+-		  if (__p == __s.npos)
+-		    __p = __s.size();
+-
+-		  // If presentation type is g or G we might need to add zeros.
+-		  if (__trailing_zeros)
+-		    {
+-		      // Find number of digits after first significant figure.
+-		      if (__s[__offset] != '0')
+-			// A string like "D.D" or "-D.DDD"
+-			__sigfigs = __p - __offset - 1;
+-		      else
+-			// A string like "0.D" or "-0.0DD".
+-			// Safe to assume there is a non-zero digit, because
+-			// otherwise there would be no decimal point.
+-			__sigfigs = __p - __s.find_first_not_of('0', __d + 1);
+-		    }
+-		}
+-	      else // No decimal point, we need to insert one.
+-		{
+-		  __p = __s.find(__expc); // Find the exponent, if present.
+-		  if (__p == __s.npos)
+-		    __p = __s.size();
+-		  __d = __p; // Position where '.' should be inserted.
+-		  __sigfigs = __d - __offset;
+-		}
+-
+-	      if (__trailing_zeros && __prec != 0)
+-		{
+-		  // For g and G presentation types std::to_chars produces
+-		  // no more than prec significant figures. Insert this many
+-		  // zeros so the result has exactly prec significant figures.
+-		  __z = __prec - __sigfigs;
+-		}
+-
+-	      if (size_t __extras = int(__d == __p) + __z) // How many to add.
+-		{
+-		  if (__dynbuf.empty() && __extras <= size_t(__end - __res.ptr))
+-		    {
+-		      // The stack buffer is large enough for the result.
+-		      // Move exponent to make space for extra chars.
+-		      __builtin_memmove(__start + __p + __extras,
+-					__start + __p,
+-					__s.size() - __p);
+-		      if (__d == __p)
+-			__start[__p++] = '.';
+-		      __builtin_memset(__start + __p, '0', __z);
+-		      __narrow_str = {__s.data(), __s.size() + __extras};
+-		    }
+-		  else // Need to switch to the dynamic buffer.
+-		    {
+-		      __dynbuf.reserve(__s.size() + __extras);
+-		      if (__dynbuf.empty())
+-			{
+-			  __dynbuf = __s.substr(0, __p);
+-			  if (__d == __p)
+-			    __dynbuf += '.';
+-			  if (__z)
+-			    __dynbuf.append(__z, '0');
+-			  __dynbuf.append(__s.substr(__p));
+-			}
+-		      else
+-			{
+-			  __dynbuf.insert(__p, __extras, '0');
+-			  if (__d == __p)
+-			    __dynbuf[__p] = '.';
+-			}
+-		      __narrow_str = __dynbuf;
+-		    }
+-		}
+-	    }
+-
+-	  basic_string<_CharT> __wstr;
+-	  basic_string_view<_CharT> __str;
+-	  if constexpr (is_same_v<_CharT, char>)
+-	    __str = __narrow_str;
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-	  else
+-	    {
+-	      // _GLIBCXX_RESOLVE_LIB_DEFECTS
+-	      // 4522. Clarify that `std::format` transcodes for `std::wformat_strings`
+-	      __wstr = std::__to_wstring_numeric(__narrow_str);
+-	      __str = __wstr;
+-	    }
+-#endif
+-
+-	  if (_M_spec._M_localized && __builtin_isfinite(__v))
+-	    {
+-	      auto __s = _M_localize(__str, __expc, __offset, __fc.locale());
+-	      if (!__s.empty())
+-		__str = __wstr = std::move(__s);
+-	    }
+-
+-	  size_t __width = _M_spec._M_get_width(__fc);
+-
+-	  if (__width <= __str.size())
+-	    return __format::__write(__fc.out(), __str);
+-
+-	  char32_t __fill_char = _M_spec._M_fill;
+-	  _Align __align = _M_spec._M_align;
+-
+-	  size_t __nfill = __width - __str.size();
+-	  auto __out = __fc.out();
+-	  if (__align == _Align_default)
+-	    {
+-	      __align = _Align_right;
+-	      if (_M_spec._M_zero_fill && __builtin_isfinite(__v))
+-		{
+-		  __fill_char = _CharT('0');
+-		  if (__offset > 0)
+-		    {
+-		      __out = __format::__write(__out, __str.substr(0, __offset));
+-		      __str.remove_prefix(__offset);
+-		    }
+-		}
+-	      else
+-		__fill_char = _CharT(' ');
+-	    }
+-	  return __format::__write_padded(std::move(__out), __str,
+-					  __align, __nfill, __fill_char);
+-	}
+-
+-      // Locale-specific format.
+-      basic_string<_CharT>
+-      _M_localize(basic_string_view<_CharT> __str, char __expc,
+-		  int __offset, const locale& __loc) const
+-      {
+-	basic_string<_CharT> __lstr;
+-
+-	if (__loc == locale::classic())
+-	  return __lstr; // Nothing to do.
+-
+-	const auto& __np = use_facet<numpunct<_CharT>>(__loc);
+-	const _CharT __point = __np.decimal_point();
+-	const string __grp = __np.grouping();
+-
+-	_CharT __dot, __exp;
+-	if constexpr (is_same_v<_CharT, char>)
+-	  {
+-	    __dot = '.';
+-	    __exp = __expc;
+-	  }
+-	else
+-	  {
+-	    __dot = L'.';
+-	    switch (__expc)
+-	    {
+-	      case 'e':
+-		__exp = L'e';
+-		break;
+-	      case 'E':
+-		__exp = L'E';
+-		break;
+-	      case 'p':
+-		__exp = L'p';
+-		break;
+-	      case 'P':
+-		__exp = L'P';
+-		break;
+-	      default:
+-		__builtin_unreachable();
+-	    }
+-	  }
+-
+-	if (__grp.empty() && __point == __dot)
+-	  return __lstr; // Locale uses '.' and no grouping.
+-
+-	size_t __d = __str.find(__dot); // Index of radix character (if any).
+-	size_t __e = min(__d, __str.find(__exp)); // First of radix or exponent
+-	if (__e == __str.npos)
+-	  __e = __str.size();
+-	const size_t __r = __str.size() - __e; // Length of remainder.
+-	auto __overwrite = [&](_CharT* __p, size_t) {
+-	  // Copy any +/- sign and "0x" prefix
+-	  ranges::copy_n(__str.data(), __offset, __p); 
+-	  // Apply grouping to the digits before the radix or exponent.
+-	  auto __end = std::__add_grouping(__p + __offset, __np.thousands_sep(),
+-					   __grp.data(), __grp.size(),
+-					   __str.data() + __offset,
+-					   __str.data() + __e);
+-	  if (__r) // If there's a fractional part or exponent
+-	    {
+-	      if (__d != __str.npos)
+-		{
+-		  *__end = __point; // Add the locale's radix character.
+-		  ++__end;
+-		  ++__e;
+-		}
+-	      const size_t __rlen = __str.size() - __e;
+-	      // Append fractional digits and/or exponent:
+-	      char_traits<_CharT>::copy(__end, __str.data() + __e, __rlen);
+-	      __end += __rlen;
+-	    }
+-	  return (__end - __p);
+-	};
+-	__lstr.__resize_and_overwrite(__e * 2 + __r, __overwrite);
+-	return __lstr;
+-      }
+-
+-      _Spec<_CharT> _M_spec{};
+-    };
+-
+   template<__format::__char _CharT>
+     struct __formatter_ptr
+@@ -2729,332 +2014,143 @@ namespace __format
+ 
+     private:
+-      __format::__formatter_str<char> _M_f;
+-    };
+-
+-#if __glibcxx_print >= 202403L
+-  template<typename _Tr, typename _Alloc>
+-    constexpr bool
+-    enable_nonlocking_formatter_optimization<basic_string<char, _Tr, _Alloc>>
+-      = true;
+-#endif
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename _Traits, typename _Alloc>
+-    struct formatter<basic_string<wchar_t, _Traits, _Alloc>, wchar_t>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<wchar_t>::iterator
+-      parse(basic_format_parse_context<wchar_t>& __pc)
+-      { return _M_f.parse(__pc); }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, wchar_t>::iterator
+-	format(const basic_string<wchar_t, _Traits, _Alloc>& __u,
+-	       basic_format_context<_Out, wchar_t>& __fc) const
+-	{ return _M_f.format(__u, __fc); }
+-
+-#if __glibcxx_format_ranges // C++ >= 23 && HOSTED
+-      constexpr void set_debug_format() noexcept { _M_f.set_debug_format(); }
+-#endif
+-
+-    private:
+-      __format::__formatter_str<wchar_t> _M_f;
+-    };
+-
+-#if __glibcxx_print >= 202403L
+-  template<typename _Tr, typename _Alloc>
+-    constexpr bool
+-    enable_nonlocking_formatter_optimization<basic_string<wchar_t, _Tr, _Alloc>>
+-      = true;
+-#endif
+-
+-#endif // USE_WCHAR_T
+-
+-  template<typename _Traits>
+-    struct formatter<basic_string_view<char, _Traits>, char>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<char>::iterator
+-      parse(basic_format_parse_context<char>& __pc)
+-      { return _M_f.parse(__pc); }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, char>::iterator
+-	format(basic_string_view<char, _Traits> __u,
+-	       basic_format_context<_Out, char>& __fc) const
+-	{ return _M_f.format(__u, __fc); }
+-
+-#if __glibcxx_format_ranges // C++ >= 23 && HOSTED
+-      constexpr void set_debug_format() noexcept { _M_f.set_debug_format(); }
+-#endif
+-
+-    private:
+-      __format::__formatter_str<char> _M_f;
+-    };
+-
+-#if __glibcxx_print >= 202403L
+-  template<typename _Tr>
+-    constexpr bool
+-    enable_nonlocking_formatter_optimization<basic_string_view<char, _Tr>>
+-      = true;
+-#endif
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename _Traits>
+-    struct formatter<basic_string_view<wchar_t, _Traits>, wchar_t>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<wchar_t>::iterator
+-      parse(basic_format_parse_context<wchar_t>& __pc)
+-      { return _M_f.parse(__pc); }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, wchar_t>::iterator
+-	format(basic_string_view<wchar_t, _Traits> __u,
+-	       basic_format_context<_Out, wchar_t>& __fc) const
+-	{ return _M_f.format(__u, __fc); }
+-
+-#if __glibcxx_format_ranges // C++ >= 23 && HOSTED
+-      constexpr void set_debug_format() noexcept { _M_f.set_debug_format(); }
+-#endif
+-
+-    private:
+-      __format::__formatter_str<wchar_t> _M_f;
+-    };
+-
+-#if __glibcxx_print >= 202403L
+-  template<typename _Tr>
+-    constexpr bool
+-    enable_nonlocking_formatter_optimization<basic_string_view<wchar_t, _Tr>>
+-      = true;
+-#endif
+-#endif // USE_WCHAR_T
+-  /// @}
+-
+-/// @cond undocumented
+-namespace __format
+-{
+-  // each cv-unqualified arithmetic type ArithmeticT other than
+-  // char, wchar_t, char8_t, char16_t, or char32_t
+-  template<typename _Tp>
+-    constexpr bool __is_formattable_integer = __is_integer<_Tp>::__value;
+-
+-#if defined __SIZEOF_INT128__
+-  template<> inline constexpr bool __is_formattable_integer<__int128>  = true;
+-  template<> inline constexpr bool __is_formattable_integer<unsigned __int128>
+-      = true;
+-#endif
+-
+-  template<> inline constexpr bool __is_formattable_integer<char> = false;
+-  template<> inline constexpr bool __is_formattable_integer<wchar_t> = false;
+-#ifdef _GLIBCXX_USE_CHAR8_T
+-  template<> inline constexpr bool __is_formattable_integer<char8_t> = false;
+-#endif
+-  template<> inline constexpr bool __is_formattable_integer<char16_t> = false;
+-  template<> inline constexpr bool __is_formattable_integer<char32_t> = false;
+-
+-  template<typename _Tp>
+-    concept __formattable_integer = __is_formattable_integer<_Tp>;
+-}
+-/// @endcond
+-
+-  /// Format an integer.
+-  template<__format::__formattable_integer _Tp, __format::__char _CharT>
+-    struct formatter<_Tp, _CharT>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
+-      {
+-	return _M_f.template _M_parse<_Tp>(__pc);
+-      }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Tp __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format(__u, __fc); }
+-
+-    private:
+-      __format::__formatter_int<_CharT> _M_f;
+-    };
+-
+-#if __glibcxx_print >= 202403L
+-  template<__format::__formattable_integer _Tp>
+-    constexpr bool
+-    enable_nonlocking_formatter_optimization<_Tp> = true;
+-#endif
+-
+-#if defined __glibcxx_to_chars
+-  /// Format a floating-point value.
+-  template<__format::__formattable_float _Tp, __format::__char _CharT>
+-    struct formatter<_Tp, _CharT>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
+-      { return _M_f.parse(__pc); }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Tp __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format(__u, __fc); }
+-
+-    private:
+-      __format::__formatter_fp<_CharT> _M_f;
+-    };
+-
+-#if __glibcxx_print >= 202403L
+-  template<__format::__formattable_float _Tp>
+-    constexpr bool
+-    enable_nonlocking_formatter_optimization<_Tp> = true;
+-#endif
+-
+-#if __LDBL_MANT_DIG__ == __DBL_MANT_DIG__
+-  // Reuse __formatter_fp<C>::format<double, Out> for long double.
+-  template<__format::__char _CharT>
+-    struct formatter<long double, _CharT>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
+-      { return _M_f.parse(__pc); }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(long double __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((double)__u, __fc); }
+-
+-    private:
+-      __format::__formatter_fp<_CharT> _M_f;
+-    };
+-#endif
+-
+-#if defined(__STDCPP_FLOAT16_T__) && defined(_GLIBCXX_FLOAT_IS_IEEE_BINARY32)
+-  // Reuse __formatter_fp<C>::format<float, Out> for _Float16.
+-  template<__format::__char _CharT>
+-    struct formatter<_Float16, _CharT>
+-    {
+-      formatter() = default;
+-
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
+-      { return _M_f.parse(__pc); }
+-
+-      template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Float16 __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((float)__u, __fc); }
+-
+-    private:
+-      __format::__formatter_fp<_CharT> _M_f;
++      __format::__formatter_str<char> _M_f;
+     };
++
++#if __glibcxx_print >= 202403L
++  template<typename _Tr, typename _Alloc>
++    constexpr bool
++    enable_nonlocking_formatter_optimization<basic_string<char, _Tr, _Alloc>>
++      = true;
+ #endif
+ 
+-#if defined(__FLT32_DIG__) && defined(_GLIBCXX_FLOAT_IS_IEEE_BINARY32)
+-  // Reuse __formatter_fp<C>::format<float, Out> for _Float32.
+-  template<__format::__char _CharT>
+-    struct formatter<_Float32, _CharT>
++#ifdef _GLIBCXX_USE_WCHAR_T
++  template<typename _Traits, typename _Alloc>
++    struct formatter<basic_string<wchar_t, _Traits, _Alloc>, wchar_t>
+     {
+       formatter() = default;
+ 
+       [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
++      constexpr typename basic_format_parse_context<wchar_t>::iterator
++      parse(basic_format_parse_context<wchar_t>& __pc)
+       { return _M_f.parse(__pc); }
+ 
+       template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Float32 __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((float)__u, __fc); }
++	typename basic_format_context<_Out, wchar_t>::iterator
++	format(const basic_string<wchar_t, _Traits, _Alloc>& __u,
++	       basic_format_context<_Out, wchar_t>& __fc) const
++	{ return _M_f.format(__u, __fc); }
++
++#if __glibcxx_format_ranges // C++ >= 23 && HOSTED
++      constexpr void set_debug_format() noexcept { _M_f.set_debug_format(); }
++#endif
+ 
+     private:
+-      __format::__formatter_fp<_CharT> _M_f;
++      __format::__formatter_str<wchar_t> _M_f;
+     };
++
++#if __glibcxx_print >= 202403L
++  template<typename _Tr, typename _Alloc>
++    constexpr bool
++    enable_nonlocking_formatter_optimization<basic_string<wchar_t, _Tr, _Alloc>>
++      = true;
+ #endif
+ 
+-#if defined(__FLT64_DIG__) && defined(_GLIBCXX_DOUBLE_IS_IEEE_BINARY64)
+-  // Reuse __formatter_fp<C>::format<double, Out> for _Float64.
+-  template<__format::__char _CharT>
+-    struct formatter<_Float64, _CharT>
++#endif // USE_WCHAR_T
++
++  template<typename _Traits>
++    struct formatter<basic_string_view<char, _Traits>, char>
+     {
+       formatter() = default;
+ 
+       [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
++      constexpr typename basic_format_parse_context<char>::iterator
++      parse(basic_format_parse_context<char>& __pc)
+       { return _M_f.parse(__pc); }
+ 
+       template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Float64 __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((double)__u, __fc); }
++	typename basic_format_context<_Out, char>::iterator
++	format(basic_string_view<char, _Traits> __u,
++	       basic_format_context<_Out, char>& __fc) const
++	{ return _M_f.format(__u, __fc); }
++
++#if __glibcxx_format_ranges // C++ >= 23 && HOSTED
++      constexpr void set_debug_format() noexcept { _M_f.set_debug_format(); }
++#endif
+ 
+     private:
+-      __format::__formatter_fp<_CharT> _M_f;
++      __format::__formatter_str<char> _M_f;
+     };
++
++#if __glibcxx_print >= 202403L
++  template<typename _Tr>
++    constexpr bool
++    enable_nonlocking_formatter_optimization<basic_string_view<char, _Tr>>
++      = true;
+ #endif
+ 
+-#if defined(__FLT128_DIG__) && _GLIBCXX_FORMAT_F128
+-  // Use __formatter_fp<C>::format<__format::__flt128_t, Out> for _Float128.
+-  template<__format::__char _CharT>
+-    struct formatter<_Float128, _CharT>
++#ifdef _GLIBCXX_USE_WCHAR_T
++  template<typename _Traits>
++    struct formatter<basic_string_view<wchar_t, _Traits>, wchar_t>
+     {
+       formatter() = default;
+ 
+       [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
++      constexpr typename basic_format_parse_context<wchar_t>::iterator
++      parse(basic_format_parse_context<wchar_t>& __pc)
+       { return _M_f.parse(__pc); }
+ 
+       template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(_Float128 __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((__format::__flt128_t)__u, __fc); }
++	typename basic_format_context<_Out, wchar_t>::iterator
++	format(basic_string_view<wchar_t, _Traits> __u,
++	       basic_format_context<_Out, wchar_t>& __fc) const
++	{ return _M_f.format(__u, __fc); }
++
++#if __glibcxx_format_ranges // C++ >= 23 && HOSTED
++      constexpr void set_debug_format() noexcept { _M_f.set_debug_format(); }
++#endif
+ 
+     private:
+-      __format::__formatter_fp<_CharT> _M_f;
++      __format::__formatter_str<wchar_t> _M_f;
+     };
+-#endif
+ 
+-#if defined(__SIZEOF_FLOAT128__) && _GLIBCXX_FORMAT_F128 == 2
+-  // Use __formatter_fp<C>::format<__format::__flt128_t, Out> for __float128,
+-  // when long double is not 128bit IEEE type.
+-  template<__format::__char _CharT>
+-    struct formatter<__float128, _CharT>
+-    {
+-      formatter() = default;
++#if __glibcxx_print >= 202403L
++  template<typename _Tr>
++    constexpr bool
++    enable_nonlocking_formatter_optimization<basic_string_view<wchar_t, _Tr>>
++      = true;
++#endif
++#endif // USE_WCHAR_T
++  /// @}
+ 
+-      [[__gnu__::__always_inline__]]
+-      constexpr typename basic_format_parse_context<_CharT>::iterator
+-      parse(basic_format_parse_context<_CharT>& __pc)
+-      { return _M_f.parse(__pc); }
++/// @cond undocumented
++namespace __format
++{
++  // each cv-unqualified arithmetic type ArithmeticT other than
++  // char, wchar_t, char8_t, char16_t, or char32_t
++  template<typename _Tp>
++    constexpr bool __is_formattable_integer = __is_integer<_Tp>::__value;
+ 
+-      template<typename _Out>
+-	typename basic_format_context<_Out, _CharT>::iterator
+-	format(__float128 __u, basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((__format::__flt128_t)__u, __fc); }
++#if defined __SIZEOF_INT128__
++  template<> inline constexpr bool __is_formattable_integer<__int128>  = true;
++  template<> inline constexpr bool __is_formattable_integer<unsigned __int128>
++      = true;
++#endif
+ 
+-    private:
+-      __format::__formatter_fp<_CharT> _M_f;
+-    };
++  template<> inline constexpr bool __is_formattable_integer<char> = false;
++  template<> inline constexpr bool __is_formattable_integer<wchar_t> = false;
++#ifdef _GLIBCXX_USE_CHAR8_T
++  template<> inline constexpr bool __is_formattable_integer<char8_t> = false;
+ #endif
++  template<> inline constexpr bool __is_formattable_integer<char16_t> = false;
++  template<> inline constexpr bool __is_formattable_integer<char32_t> = false;
+ 
+-#if defined(__STDCPP_BFLOAT16_T__) && defined(_GLIBCXX_FLOAT_IS_IEEE_BINARY32)
+-  // Reuse __formatter_fp<C>::format<float, Out> for bfloat16_t.
+-  template<__format::__char _CharT>
+-    struct formatter<__format::__bflt16_t, _CharT>
++  template<typename _Tp>
++    concept __formattable_integer = __is_formattable_integer<_Tp>;
++}
++/// @endcond
++
++  /// Format an integer.
++  template<__format::__formattable_integer _Tp, __format::__char _CharT>
++    struct formatter<_Tp, _CharT>
+     {
+       formatter() = default;
+@@ -3063,17 +2159,22 @@ namespace __format
+       constexpr typename basic_format_parse_context<_CharT>::iterator
+       parse(basic_format_parse_context<_CharT>& __pc)
+-      { return _M_f.parse(__pc); }
++      {
++	return _M_f.template _M_parse<_Tp>(__pc);
++      }
+ 
+       template<typename _Out>
+ 	typename basic_format_context<_Out, _CharT>::iterator
+-	format(__gnu_cxx::__bfloat16_t __u,
+-	       basic_format_context<_Out, _CharT>& __fc) const
+-	{ return _M_f.format((float)__u, __fc); }
++	format(_Tp __u, basic_format_context<_Out, _CharT>& __fc) const
++	{ return _M_f.format(__u, __fc); }
+ 
+     private:
+-      __format::__formatter_fp<_CharT> _M_f;
++      __format::__formatter_int<_CharT> _M_f;
+     };
++
++#if __glibcxx_print >= 202403L
++  template<__format::__formattable_integer _Tp>
++    constexpr bool
++    enable_nonlocking_formatter_optimization<_Tp> = true;
+ #endif
+-#endif // __cpp_lib_to_chars
+ 
+   /** Format a pointer.
+@@ -4573,40 +3674,5 @@ namespace __format
+ 	    case _Arg_ull:
+ 	      return std::forward<_Visitor>(__vis)(_M_val._M_ull);
+-#if __glibcxx_to_chars // FIXME: need to be able to format these types!
+-	    case _Arg_flt:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_flt);
+-	    case _Arg_dbl:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_dbl);
+-#ifndef _GLIBCXX_LONG_DOUBLE_ALT128_COMPAT
+-	    case _Arg_ldbl:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_ldbl);
+-#if defined(__SIZEOF_FLOAT128__) && _GLIBCXX_FORMAT_F128
+-	    case _Arg_float128:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_float128);
+-#endif
+-#else
+-	    case _Arg_ibm128:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_ibm128);
+-	    case _Arg_ieee128:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_ieee128);
+-#endif
+-#if defined(__STDCPP_BFLOAT16_T__) && defined(_GLIBCXX_FLOAT_IS_IEEE_BINARY32)
+-	    case _Arg_bf16:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_bf16);
+-#endif
+-#if defined(__STDCPP_FLOAT16_T__) && defined(_GLIBCXX_FLOAT_IS_IEEE_BINARY32)
+-	    case _Arg_f16:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_f16);
+-#endif
+-#if defined(__FLT32_DIG__) && defined(_GLIBCXX_FLOAT_IS_IEEE_BINARY32)
+-	    case _Arg_f32:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_f32);
+-#endif
+-#if defined(__FLT64_DIG__) && defined(_GLIBCXX_DOUBLE_IS_IEEE_BINARY64)
+-	    case _Arg_f64:
+-	      return std::forward<_Visitor>(__vis)(_M_val._M_f64);
+-#endif
+-#endif // __glibcxx_to_chars
+-	    case _Arg_str:
++case _Arg_str:
+ 	      return std::forward<_Visitor>(__vis)(_M_val._M_str);
+ 	    case _Arg_sv:
+@@ -4917,6 +3983,5 @@ namespace __format
+     _Out
+     __do_vformat_to(_Out, basic_string_view<_CharT>,
+-		    const basic_format_args<_Context>&,
+-		    const locale* = nullptr);
++		    const basic_format_args<_Context>&);
+ 
+   template<typename _CharT> struct __formatter_chrono;
+@@ -4927,5 +3992,5 @@ namespace __format
+   /** Context for std::format and similar functions.
+    *
+-   * A formatting context contains an output iterator and locale to use
++   * A formatting context contains an output iterator to use
+    * for the formatting operations. Most programs will never need to use
+    * this class template explicitly. For typical uses of `std::format` the
+@@ -4945,6 +4010,4 @@ namespace __format
+       basic_format_args<basic_format_context> _M_args;
+       _Out _M_out;
+-      __format::_Optional_locale _M_loc;
+-
+       basic_format_context(basic_format_args<basic_format_context> __args,
+ 			   _Out __out)
+@@ -4952,9 +4015,4 @@ namespace __format
+       { }
+ 
+-      basic_format_context(basic_format_args<basic_format_context> __args,
+-			   _Out __out, const std::locale& __loc)
+-      : _M_args(__args), _M_out(std::move(__out)), _M_loc(__loc)
+-      { }
+-
+       // _GLIBCXX_RESOLVE_LIB_DEFECTS
+       // 4061. Should std::basic_format_context be
+@@ -4966,6 +4024,5 @@ namespace __format
+ 	friend _Out2
+ 	__format::__do_vformat_to(_Out2, basic_string_view<_CharT2>,
+-				  const basic_format_args<_Context2>&,
+-				  const locale*);
++				  const basic_format_args<_Context2>&);
+ 
+       friend __format::__formatter_chrono<_CharT>;
+@@ -4984,7 +4041,4 @@ namespace __format
+       { return _M_args.get(__id); }
+ 
+-      [[nodiscard]]
+-      std::locale locale() { return _M_loc.value(); }
+-
+       [[nodiscard]]
+       iterator out() { return std::move(_M_out); }
+@@ -4993,5 +4047,5 @@ namespace __format
+     };
+ 
+-#if _GLIBCXX_EXTERN_TEMPLATE
++#if _GLIBCXX_HOSTED && _GLIBCXX_EXTERN_TEMPLATE
+    // The defintion _M_handle_unrecognized is placed in format-inst.cc
+    // source file, to ensure that it will not be inlined by compiler.
+@@ -5346,12 +4400,9 @@ namespace __format
+     inline _Out
+     __do_vformat_to(_Out __out, basic_string_view<_CharT> __fmt,
+-		    const basic_format_args<_Context>& __args,
+-		    const locale* __loc)
++		    const basic_format_args<_Context>& __args)
+     {
+       if constexpr (is_same_v<_Out, _Sink_iter<_CharT>>)
+ 	{
+-	  auto __ctx = __loc == nullptr
+-		     ? _Context(__args, __out)
+-		     : _Context(__args, __out, *__loc);
++	  _Context __ctx(__args, __out);
+ 	  return __format::__do_vformat_to(__out, __fmt, __ctx);
+ 	}
+@@ -5359,5 +4410,5 @@ namespace __format
+ 	{
+ 	  _Ptr_sink<_CharT> __sink(__out);
+-	  __format::__do_vformat_to(__sink.out(), __fmt, __args, __loc);
++	  __format::__do_vformat_to(__sink.out(), __fmt, __args);
+ 	  return std::move(__sink)._M_finish(__out).out;
+ 	}
+@@ -5365,5 +4416,5 @@ namespace __format
+ 	{
+ 	  _Iter_sink<_CharT, _Out> __sink(std::move(__out));
+-	  __format::__do_vformat_to(__sink.out(), __fmt, __args, __loc);
++	  __format::__do_vformat_to(__sink.out(), __fmt, __args);
+ 	  return std::move(__sink)._M_finish().out;
+ 	}
+@@ -5375,11 +4426,10 @@ namespace __format
+ 		      basic_string_view<_CharT> __fmt,
+ 		      const type_identity_t<
+-			basic_format_args<__format_context<_CharT>>>& __args,
+-		      const locale* __loc = nullptr)
++			basic_format_args<__format_context<_CharT>>>& __args)
+     {
+       if constexpr (__contiguous_char_iter<_CharT, _Out>)
+ 	{
+ 	  _Ptr_sink<_CharT> __sink(__out, __n);
+-	  __format::__do_vformat_to(__sink.out(), __fmt, __args, __loc);
++	  __format::__do_vformat_to(__sink.out(), __fmt, __args);
+ 	  return std::move(__sink)._M_finish(__out);
+ 	}
+@@ -5387,5 +4437,5 @@ namespace __format
+ 	{
+ 	  _Iter_sink<_CharT, _Out> __sink(std::move(__out), __n);
+-	  __format::__do_vformat_to(__sink.out(), __fmt, __args, __loc);
++	  __format::__do_vformat_to(__sink.out(), __fmt, __args);
+ 	  return std::move(__sink)._M_finish();
+ 	}
+@@ -5453,24 +4503,4 @@ namespace __format
+ #endif
+ 
+-  template<typename _Out> requires output_iterator<_Out, const char&>
+-    [[__gnu__::__always_inline__]]
+-    inline _Out
+-    vformat_to(_Out __out, const locale& __loc, string_view __fmt,
+-	       format_args __args)
+-    {
+-      return __format::__do_vformat_to(std::move(__out), __fmt, __args, &__loc);
+-    }
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename _Out> requires output_iterator<_Out, const wchar_t&>
+-    [[__gnu__::__always_inline__]]
+-    inline _Out
+-    vformat_to(_Out __out, const locale& __loc, wstring_view __fmt,
+-	       wformat_args __args)
+-    {
+-      return __format::__do_vformat_to(std::move(__out), __fmt, __args, &__loc);
+-    }
+-#endif
+-
+   [[nodiscard]]
+   inline string
+@@ -5493,24 +4523,4 @@ namespace __format
+ #endif
+ 
+-  [[nodiscard]]
+-  inline string
+-  vformat(const locale& __loc, string_view __fmt, format_args __args)
+-  {
+-    __format::_Str_sink<char> __buf;
+-    std::vformat_to(__buf.out(), __loc, __fmt, __args);
+-    return std::move(__buf).get();
+-  }
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  [[nodiscard]]
+-  inline wstring
+-  vformat(const locale& __loc, wstring_view __fmt, wformat_args __args)
+-  {
+-    __format::_Str_sink<wchar_t> __buf;
+-    std::vformat_to(__buf.out(), __loc, __fmt, __args);
+-    return std::move(__buf).get();
+-  }
+-#endif
+-
+   template<typename... _Args>
+     [[nodiscard]]
+@@ -5527,26 +4537,4 @@ namespace __format
+ #endif
+ 
+-  template<typename... _Args>
+-    [[nodiscard]]
+-    inline string
+-    format(const locale& __loc, format_string<_Args...> __fmt,
+-	   _Args&&... __args)
+-    {
+-      return std::vformat(__loc, __fmt.get(),
+-			  std::make_format_args(__args...));
+-    }
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename... _Args>
+-    [[nodiscard]]
+-    inline wstring
+-    format(const locale& __loc, wformat_string<_Args...> __fmt,
+-	   _Args&&... __args)
+-    {
+-      return std::vformat(__loc, __fmt.get(),
+-			  std::make_wformat_args(__args...));
+-    }
+-#endif
+-
+   template<typename _Out, typename... _Args>
+     requires output_iterator<_Out, const char&>
+@@ -5569,26 +4557,4 @@ namespace __format
+ #endif
+ 
+-  template<typename _Out, typename... _Args>
+-    requires output_iterator<_Out, const char&>
+-    inline _Out
+-    format_to(_Out __out, const locale& __loc, format_string<_Args...> __fmt,
+-	      _Args&&... __args)
+-    {
+-      return std::vformat_to(std::move(__out), __loc, __fmt.get(),
+-			     std::make_format_args(__args...));
+-    }
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename _Out, typename... _Args>
+-    requires output_iterator<_Out, const wchar_t&>
+-    inline _Out
+-    format_to(_Out __out, const locale& __loc, wformat_string<_Args...> __fmt,
+-	      _Args&&... __args)
+-    {
+-      return std::vformat_to(std::move(__out), __loc, __fmt.get(),
+-			     std::make_wformat_args(__args...));
+-    }
+-#endif
+-
+   template<typename _Out, typename... _Args>
+     requires output_iterator<_Out, const char&>
+@@ -5615,28 +4581,4 @@ namespace __format
+ #endif
+ 
+-  template<typename _Out, typename... _Args>
+-    requires output_iterator<_Out, const char&>
+-    inline format_to_n_result<_Out>
+-    format_to_n(_Out __out, iter_difference_t<_Out> __n, const locale& __loc,
+-		format_string<_Args...> __fmt, _Args&&... __args)
+-    {
+-      return __format::__do_vformat_to_n(
+-	       std::move(__out), __n, __fmt.get(),
+-	       std::make_format_args(__args...), &__loc);
+-    }
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename _Out, typename... _Args>
+-    requires output_iterator<_Out, const wchar_t&>
+-    inline format_to_n_result<_Out>
+-    format_to_n(_Out __out, iter_difference_t<_Out> __n, const locale& __loc,
+-		wformat_string<_Args...> __fmt, _Args&&... __args)
+-    {
+-      return __format::__do_vformat_to_n(
+-	       std::move(__out), __n, __fmt.get(),
+-	       std::make_wformat_args(__args...), &__loc);
+-    }
+-#endif
+-
+ /// @cond undocumented
+ namespace __format
+@@ -5707,30 +4649,4 @@ namespace __format
+ #endif
+ 
+-  template<typename... _Args>
+-    [[nodiscard]]
+-    inline size_t
+-    formatted_size(const locale& __loc, format_string<_Args...> __fmt,
+-		   _Args&&... __args)
+-    {
+-      __format::_Counting_sink<char> __buf;
+-      std::vformat_to(__buf.out(), __loc, __fmt.get(),
+-		      std::make_format_args(__args...));
+-      return __buf.count();
+-    }
+-
+-#ifdef _GLIBCXX_USE_WCHAR_T
+-  template<typename... _Args>
+-    [[nodiscard]]
+-    inline size_t
+-    formatted_size(const locale& __loc, wformat_string<_Args...> __fmt,
+-		   _Args&&... __args)
+-    {
+-      __format::_Counting_sink<wchar_t> __buf;
+-      std::vformat_to(__buf.out(), __loc, __fmt.get(),
+-		      std::make_wformat_args(__args...));
+-      return __buf.count();
+-    }
+-#endif
+-
+ #if __glibcxx_format_ranges // C++ >= 23 && HOSTED
+   /// @cond undocumented
+diff --git a/ps1-input/headers/system_error b/ps1-legacy/headers/system_error
+index 6fe6301..074c96f 100644
+--- a/ps1-input/headers/system_error
++++ b/ps1-legacy/headers/system_error
+@@ -34,6 +34,4 @@
+ #endif
+ 
+-#include <bits/requires_hosted.h> // OS-dependent
+-
+ #if __cplusplus < 201103L
+ # include <bits/c++0x_warning.h>
+@@ -42,6 +40,5 @@
+ #include <bits/c++config.h>
+ #include <bits/error_constants.h>
+-#include <iosfwd>
+-#include <stdexcept>
++#include <string>
+ #if __cplusplus > 201703L
+ # include <compare>
+@@ -58,5 +55,4 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
+   class error_code;
+   class error_condition;
+-  class system_error;
+ 
+   /// is_error_code_enum
+@@ -120,29 +116,8 @@ _GLIBCXX_BEGIN_INLINE_ABI_NAMESPACE(_V2)
+     name() const noexcept = 0;
+ 
+-    // We need two different virtual functions here, one returning a
+-    // COW string and one returning an SSO string. Their positions in the
+-    // vtable must be consistent for dynamic dispatch to work, but which one
+-    // the name "message()" finds depends on which ABI the caller is using.
+-#if _GLIBCXX_USE_CXX11_ABI
+-  private:
+-    _GLIBCXX_DEFAULT_ABI_TAG
+-    virtual __cow_string
+-    _M_message(int) const;
+-
+-  public:
+     /// A description of the error condition corresponding to the number.
+     _GLIBCXX_DEFAULT_ABI_TAG
+     virtual string
+     message(int) const = 0;
+-#else
+-    virtual string
+-    message(int) const = 0;
+-
+-  private:
+-    virtual __sso_string
+-    _M_message(int) const;
+-#endif
+-
+-  public:
+     /// Return an error_condition corresponding to `i` in this category.
+     virtual error_condition
+@@ -332,14 +307,4 @@ namespace __adl_only
+ #endif
+ 
+-  /** Write a std::error_code to an ostream.
+-   *
+-   * @relates error_code
+-   * @since C++11
+-   */
+-  template<typename _CharT, typename _Traits>
+-    basic_ostream<_CharT, _Traits>&
+-    operator<<(basic_ostream<_CharT, _Traits>& __os, const error_code& __e)
+-    { return (__os << __e.category().name() << ':' << __e.value()); }
+-
+   /** Class error_condition
+    *
+@@ -546,51 +511,4 @@ namespace __adl_only
+   /// @}
+ 
+-  /**
+-   * @brief An exception type that includes an `error_code` value.
+-   *
+-   * Typically used to report errors from the operating system and other
+-   * low-level APIs.
+-   *
+-   * @headerfile system_error
+-   * @since C++11
+-   * @ingroup exceptions
+-   */
+-  class system_error : public std::runtime_error
+-  {
+-  private:
+-    error_code 	_M_code;
+-
+-  public:
+-    system_error(error_code __ec = error_code())
+-    : runtime_error(__ec.message()), _M_code(__ec) { }
+-
+-    system_error(error_code __ec, const string& __what)
+-    : runtime_error(__what + (": " + __ec.message())), _M_code(__ec) { }
+-
+-    system_error(error_code __ec, const char* __what)
+-    : runtime_error(__what + (": " + __ec.message())), _M_code(__ec) { }
+-
+-    system_error(int __v, const error_category& __ecat, const char* __what)
+-    : system_error(error_code(__v, __ecat), __what) { }
+-
+-    system_error(int __v, const error_category& __ecat)
+-    : runtime_error(error_code(__v, __ecat).message()),
+-      _M_code(__v, __ecat) { }
+-
+-    system_error(int __v, const error_category& __ecat, const string& __what)
+-    : runtime_error(__what + (": " + error_code(__v, __ecat).message())),
+-      _M_code(__v, __ecat) { }
+-
+-#if __cplusplus >= 201103L
+-    system_error (const system_error &) = default;
+-    system_error &operator= (const system_error &) = default;
+-#endif
+-
+-    virtual ~system_error() noexcept;
+-
+-    const error_code&
+-    code() const noexcept { return _M_code; }
+-  };
+-
+ _GLIBCXX_END_NAMESPACE_VERSION
+ } // namespace
+diff --git a/ps1-input/work/fs_path.cc b/ps1-legacy/work/fs_path.cc
+index 763d560..4b726f4 100644
+--- a/ps1-input/work/fs_path.cc
++++ b/ps1-legacy/work/fs_path.cc
+@@ -32,5 +32,5 @@
+ #endif
+ 
+-#include <filesystem>
++#include <bits/fs_path.h>
+ #include <algorithm>
+ #include <array>
+@@ -307,4 +307,5 @@ struct path::_List::_Impl
+     else
+       p = ::operator new(bytes);
++    if (!p) std::__throw_bad_alloc();
+     return std::unique_ptr<_Impl, _Impl_deleter>(::new(p) _Impl{n});
+   }
+@@ -2013,21 +2014,4 @@ path::_M_split_cmpts()
+ }
+ 
+-path::string_type
+-path::_S_convert_loc(const char* __first, const char* __last,
+-		     [[maybe_unused]] const std::locale& __loc)
+-{
+-#if _GLIBCXX_USE_WCHAR_T
+-  auto& __cvt = std::use_facet<codecvt<wchar_t, char, mbstate_t>>(__loc);
+-  basic_string<wchar_t> __ws;
+-  if (!__str_codecvt_in_all(__first, __last, __ws, __cvt))
+-    _GLIBCXX_THROW_OR_ABORT(filesystem_error(
+-	  "Cannot convert character sequence",
+-	  std::make_error_code(errc::illegal_byte_sequence)));
+-  return _S_convert(std::move(__ws));
+-#else
+-  return {__first, __last};
+-#endif
+-}
+-
+ std::size_t
+ fs::hash_value(const path& p) noexcept
+@@ -2048,82 +2032,2 @@ fs::hash_value(const path& p) noexcept
+ }
+ 
+-struct fs::filesystem_error::_Impl
+-{
+-  _Impl(string_view what_arg, const path& p1, const path& p2)
+-  : path1(p1), path2(p2), what(make_what(what_arg, &p1, &p2))
+-  { }
+-
+-  _Impl(string_view what_arg, const path& p1)
+-  : path1(p1), path2(), what(make_what(what_arg, &p1, nullptr))
+-  { }
+-
+-  _Impl(string_view what_arg)
+-  : what(make_what(what_arg, nullptr, nullptr))
+-  { }
+-
+-  static std::string
+-  make_what(string_view s, const path* p1, const path* p2)
+-  {
+-    const std::string pstr1 = p1 ? p1->u8string() : std::string{};
+-    const std::string pstr2 = p2 ? p2->u8string() : std::string{};
+-    const size_t len = 18 + s.length()
+-      + (pstr1.length() ? pstr1.length() + 3 : 0)
+-      + (pstr2.length() ? pstr2.length() + 3 : 0);
+-    std::string w;
+-    w.reserve(len);
+-    w = "filesystem error: ";
+-    w += s;
+-    if (p1)
+-      {
+-	w += " [";
+-	w += pstr1;
+-	w += ']';
+-	if (p2)
+-	  {
+-	    w += " [";
+-	    w += pstr2;
+-	    w += ']';
+-	  }
+-      }
+-    return w;
+-  }
+-
+-  path path1;
+-  path path2;
+-  std::string what;
+-};
+-
+-template class std::__shared_ptr<const fs::filesystem_error::_Impl>;
+-
+-fs::filesystem_error::
+-filesystem_error(const string& what_arg, error_code ec)
+-: system_error(ec, what_arg),
+-  _M_impl(std::__make_shared<_Impl>(system_error::what()))
+-{ }
+-
+-fs::filesystem_error::
+-filesystem_error(const string& what_arg, const path& p1, error_code ec)
+-: system_error(ec, what_arg),
+-  _M_impl(std::__make_shared<_Impl>(system_error::what(), p1))
+-{ }
+-
+-fs::filesystem_error::
+-filesystem_error(const string& what_arg, const path& p1, const path& p2,
+-		 error_code ec)
+-: system_error(ec, what_arg),
+-  _M_impl(std::__make_shared<_Impl>(system_error::what(), p1, p2))
+-{ }
+-
+-fs::filesystem_error::~filesystem_error() = default;
+-
+-const fs::path&
+-fs::filesystem_error::path1() const noexcept
+-{ return _M_impl->path1; }
+-
+-const fs::path&
+-fs::filesystem_error::path2() const noexcept
+-{ return _M_impl->path2; }
+-
+-const char*
+-fs::filesystem_error::what() const noexcept
+-{ return _M_impl->what.c_str(); }
+diff --git a/ps1-input/work/system_error.cc b/ps1-legacy/work/system_error.cc
+index 851f51a..adaa359 100644
+--- a/ps1-input/work/system_error.cc
++++ b/ps1-legacy/work/system_error.cc
+@@ -24,22 +24,5 @@
+ 
+ 
+-#define _GLIBCXX_USE_CXX11_ABI 1
+-#define __sso_string __sso_stringxxx
+-#include <cstring>
+ #include <system_error>
+-#include <bits/functexcept.h>
+-#include <limits>
+-#include <errno.h>
+-#undef __sso_string
+-
+-#if defined(_WIN32) && !defined(__CYGWIN__)
+-#define WIN32_LEAN_AND_MEAN
+-#include <memory>
+-#include <windows.h>
+-#endif
+-
+-#if __has_cpp_attribute(clang::require_constant_initialization)
+-#  define __constinit [[clang::require_constant_initialization]]
+-#endif
+ 
+ namespace
+@@ -47,76 +30,29 @@ namespace
+   using std::string;
+ 
+-#if _GLIBCXX_HAVE_STRERROR_R
+-  // Handle the result of POSIX strerror_r.
+-  inline std::size_t
+-  use_strerror_result(int res, char* buf, std::size_t bufsz,
+-		      std::size_t& nextbufsz)
++  constexpr const char* description(int value) noexcept
+   {
+-    if (res == 0) // Success.
+-      return std::strlen(buf);
+-
+-    if (res == ERANGE) // Buffer too small to hold result string.
+-      {
+-	nextbufsz = 2 * bufsz;
+-	return 0;
+-      }
+-    // else res == EINVAL, unknown error.
+-    if (*buf == '\0') // No result string written to buffer.
++    using enum std::errc;
++    switch (value)
+       {
+-	const char msg[] = "Unknown error";
+-	std::memcpy(buf, msg, sizeof(msg) - 1);
+-	return sizeof(msg) - 1;
++      case 0: return "Success";
++      case int(no_such_file_or_directory): return "No such file or directory";
++      case int(io_error): return "I/O error";
++      case int(not_a_directory): return "Not a directory";
++      case int(is_a_directory): return "Is a directory";
++      case int(invalid_argument): return "Invalid argument";
++      case int(read_only_file_system): return "Read-only file system";
++      case int(result_out_of_range): return "Result out of range";
++      case int(value_too_large): return "Value too large";
++      case int(operation_not_supported): return "Operation not supported";
++      default: return nullptr;
+       }
+-    else // An "unknown error" string was already written to the buffer.
+-      return std::strlen(buf);
+   }
+ 
+-  // Handle the result of GNU strerror_r.
+-  inline std::size_t
+-  use_strerror_result(char* res, char* buf, std::size_t bufsz,
+-		      std::size_t& nextbufsz)
++  string strerror_string(int value)
+   {
+-    if (res == buf) // Result string written to the buffer.
+-      return std::strlen(res);
+-
+-    // Static result string returned, must be copied to the buffer.
+-    std::size_t len = std::strlen(res);
+-    if (len <= bufsz)
+-      {
+-	std::strcpy(buf, res);
+-	return len;
+-      }
+-
+-    // Reallocate and try again:
+-    nextbufsz = len;
+-    return 0;
++    const auto* message = description(value);
++    return message ? message : "Unknown error";
+   }
+ 
+-  string strerror_string(int err)
+-  {
+-    // Estimate maximum length of strerror strings (including "Unknown error").
+-    // Any excess capacity here can be used by std::system_error constructors
+-    // when concatenating strings.
+-    std::size_t len = 60;
+-    string s;
+-    do
+-      s.__resize_and_overwrite(len, [err, &len](char* p, std::size_t n) {
+-	*p = '\0';
+-	return use_strerror_result(strerror_r(err, p, n), p, n, len);
+-      });
+-    while (s.empty());
+-    return s;
+-  }
+-#else
+-  string strerror_string(int err)
+-  {
+-    auto str = strerror(err); // XXX Not thread-safe.
+-    if (str) [[__likely__]]
+-      return str;
+-    // strerror should not return NULL, but some implementations do.
+-    return "Unknown error";
+-  }
+-#endif
+-
+   template<typename T>
+     struct constant_init
+@@ -159,30 +95,5 @@ namespace
+     message(int i) const final
+     {
+-#if defined(_WIN32) && !defined(__CYGWIN__)
+-      char* buf = nullptr;
+-      auto len
+-	= FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM
+-			 | FORMAT_MESSAGE_ALLOCATE_BUFFER
+-			 | FORMAT_MESSAGE_IGNORE_INSERTS,
+-			 nullptr,
+-			 i,
+-			 LANG_USER_DEFAULT,
+-			 reinterpret_cast<LPTSTR>(&buf),
+-			 0,
+-			 nullptr);
+-      if (len > 0)
+-      {
+-	struct deleter {
+-	  void operator()(void* p) const { ::LocalFree(p); }
+-	};
+-	std::unique_ptr<char[], deleter> guard(buf);
+-	if (len > 2 && !__builtin_memcmp (buf + len - 2, "\r\n", 2)) [[likely]]
+-	  len -= 2 + (buf[len - 3] == '.');
+-	return string(buf, len);
+-      }
+-      return string("Unknown error code");
+-#else
+       return strerror_string(i);
+-#endif
+     }
+ 
+@@ -190,394 +101,7 @@ namespace
+     default_error_condition(int ev) const noexcept final
+     {
+-      // Use generic category for all known POSIX errno values (including zero)
+-      // and system category otherwise.
+-      switch (ev)
+-      {
+-#if defined(_WIN32) && !defined(__CYGWIN__)
+-      case 0:
+-	return {0, generic_category_instance.obj};
+-	// Convert Windows error code into a corresponding POSIX errno value.
+-#define X(w, e) case ERROR_##w: return {e, generic_category_instance.obj};
+-	// This list is based on Cygwin's winsup/cygwin/errno.cc
+-	X (ACCESS_DENIED,		EACCES);
+-	X (ACTIVE_CONNECTIONS,		EAGAIN);
+-	X (ALREADY_EXISTS,		EEXIST);
+-	X (BAD_DEVICE,			ENODEV);
+-	X (BAD_EXE_FORMAT,		ENOEXEC);
+-	X (BAD_NETPATH,			ENOENT);
+-	X (BAD_NET_NAME,		ENOENT);
+-	X (BAD_NET_RESP,		ENOSYS);
+-	X (BAD_PATHNAME,		ENOENT);
+-	X (BAD_PIPE,			EINVAL);
+-	X (BAD_UNIT,			ENODEV);
+-	X (BAD_USERNAME,		EINVAL);
+-	X (BEGINNING_OF_MEDIA,		EIO);
+-	X (BROKEN_PIPE,			EPIPE);
+-	X (BUSY,			EBUSY);
+-	X (BUS_RESET,			EIO);
+-	X (CALL_NOT_IMPLEMENTED,	ENOSYS);
+-	X (CANCELLED,			EINTR);
+-	X (CANNOT_MAKE,			EPERM);
+-	X (CHILD_NOT_COMPLETE,		EBUSY);
+-	X (COMMITMENT_LIMIT,		EAGAIN);
+-	X (CONNECTION_REFUSED,		ECONNREFUSED);
+-	X (CRC,				EIO);
+-	X (DEVICE_DOOR_OPEN,		EIO);
+-	X (DEVICE_IN_USE,		EAGAIN);
+-	X (DEVICE_REQUIRES_CLEANING,	EIO);
+-	X (DEV_NOT_EXIST,		ENOENT);
+-	X (DIRECTORY,			ENOTDIR);
+-	X (DIR_NOT_EMPTY,		ENOTEMPTY);
+-	X (DISK_CORRUPT,		EIO);
+-#ifdef ENOSPC
+-	X (DISK_FULL,			ENOSPC);
+-#endif
+-	X (DS_GENERIC_ERROR,		EIO);
+-#ifdef ENOSPC
+-	X (END_OF_MEDIA,		ENOSPC);
+-#endif
+-	X (EOM_OVERFLOW,		EIO);
+-	X (EXE_MACHINE_TYPE_MISMATCH,	ENOEXEC);
+-	X (EXE_MARKED_INVALID,		ENOEXEC);
+-	X (FILEMARK_DETECTED,		EIO);
+-	X (FILENAME_EXCED_RANGE,	ENAMETOOLONG);
+-	X (FILE_CORRUPT,		EEXIST);
+-	X (FILE_EXISTS,			EEXIST);
+-	X (FILE_INVALID,		ENXIO);
+-	X (FILE_NOT_FOUND,		ENOENT);
+-#ifdef ENOSPC
+-	X (HANDLE_DISK_FULL,		ENOSPC);
+-#endif
+-	X (INVALID_ADDRESS,		EINVAL);
+-	X (INVALID_AT_INTERRUPT_TIME,	EINTR);
+-	X (INVALID_BLOCK_LENGTH,	EIO);
+-	X (INVALID_DATA,		EINVAL);
+-	X (INVALID_DRIVE,		ENODEV);
+-	X (INVALID_EA_NAME,		EINVAL);
+-	X (INVALID_EXE_SIGNATURE,	ENOEXEC);
+-	X (INVALID_HANDLE,		EBADF);
+-	X (INVALID_NAME,		ENOENT);
+-	X (INVALID_PARAMETER,		EINVAL);
+-	X (INVALID_SIGNAL_NUMBER,	EINVAL);
+-	X (IOPL_NOT_ENABLED,		ENOEXEC);
+-	X (IO_DEVICE,			EIO);
+-	X (IO_INCOMPLETE,		EAGAIN);
+-	X (IO_PENDING,			EAGAIN);
+-	X (LOCK_VIOLATION,		EBUSY);
+-	X (MAX_THRDS_REACHED,		EAGAIN);
+-	X (META_EXPANSION_TOO_LONG,	EINVAL);
+-	X (MOD_NOT_FOUND,		ENOENT);
+-	X (MORE_DATA,			EMSGSIZE);
+-	X (NEGATIVE_SEEK,		EINVAL);
+-	X (NETNAME_DELETED,		ENOENT);
+-	X (NOACCESS,			EFAULT);
+-	X (NONE_MAPPED,			EINVAL);
+-	X (NONPAGED_SYSTEM_RESOURCES,	EAGAIN);
+-	X (NOT_ENOUGH_MEMORY,		ENOMEM);
+-	X (NOT_ENOUGH_QUOTA,		EIO);
+-#ifdef EPERM
+-	X (NOT_OWNER,			EPERM);
+-#else
+-	X (NOT_OWNER,			EACCES);
+-#endif
+-	X (NOT_SAME_DEVICE,		EXDEV);
+-	X (NOT_SUPPORTED,		ENOSYS);
+-	X (NO_DATA,			EPIPE);
+-	X (NO_DATA_DETECTED,		EIO);
+-	X (NO_MORE_SEARCH_HANDLES,	ENFILE);
+-	X (NO_PROC_SLOTS,		EAGAIN);
+-	X (NO_SIGNAL_SENT,		EIO);
+-	X (NO_SYSTEM_RESOURCES,		EFBIG);
+-	X (NO_TOKEN,			EINVAL);
+-	X (OPEN_FAILED,			EIO);
+-	X (OPEN_FILES,			EAGAIN);
+-	X (OUTOFMEMORY,			ENOMEM);
+-	X (PAGED_SYSTEM_RESOURCES,	EAGAIN);
+-	X (PAGEFILE_QUOTA,		EAGAIN);
+-	X (PATH_NOT_FOUND,		ENOENT);
+-	X (PIPE_BUSY,			EBUSY);
+-	X (PIPE_CONNECTED,		EBUSY);
+-	X (POSSIBLE_DEADLOCK,		EDEADLK);
+-	X (PRIVILEGE_NOT_HELD,		EPERM);
+-	X (PROCESS_ABORTED,		EFAULT);
+-	X (PROC_NOT_FOUND,		ESRCH);
+-	X (SECTOR_NOT_FOUND,		EINVAL);
+-	X (SEEK,			EINVAL);
+-	X (SERVICE_REQUEST_TIMEOUT,	EBUSY);
+-	X (SETMARK_DETECTED,		EIO);
+-	X (SHARING_BUFFER_EXCEEDED,	ENOLCK);
+-	X (SHARING_VIOLATION,		EBUSY);
+-	X (SIGNAL_PENDING,		EBUSY);
+-	X (SIGNAL_REFUSED,		EIO);
+-	X (THREAD_1_INACTIVE,		EINVAL);
+-	X (TIMEOUT,			EBUSY);
+-	X (TOO_MANY_LINKS,		EMLINK);
+-	X (TOO_MANY_OPEN_FILES,		EMFILE);
+-	X (UNEXP_NET_ERR,		EIO);
+-	X (WORKING_SET_QUOTA,		EAGAIN);
+-	X (WRITE_PROTECT,		EROFS);
+-#undef X
+-
+-#elif defined __AVR__
+-      // avr-libc only defines a few distinct error numbers. Most <errno.h>
+-      // constants are not usable in #if directives and have the same value.
+-      case EDOM:
+-      case ERANGE:
+-      case ENOSYS:
+-      case EINTR:
+-      case 0:
+-	return std::error_condition(ev, generic_category_instance.obj);
+-#else
+-      // List of errno macros from [cerrno.syn].
+-      // C11 only defines EDOM, EILSEQ and ERANGE, the rest are from POSIX.
+-      // They expand to integer constant expressions with type int,
+-      // and distinct positive values, suitable for use in #if directives.
+-      // POSIX adds more macros (but they're not defined on all targets,
+-      // see config/os/.../error_constants.h), and POSIX allows
+-      // EAGAIN == EWOULDBLOCK and ENOTSUP == EOPNOTSUPP.
+-
+-#ifdef E2BIG
+-      case E2BIG:
+-#endif
+-#ifdef EACCES
+-      case EACCES:
+-#endif
+-#ifdef EADDRINUSE
+-      case EADDRINUSE:
+-#endif
+-#ifdef EADDRNOTAVAIL
+-      case EADDRNOTAVAIL:
+-#endif
+-#ifdef EAFNOSUPPORT
+-      case EAFNOSUPPORT:
+-#endif
+-#ifdef EAGAIN
+-      case EAGAIN:
+-#endif
+-#ifdef EALREADY
+-      case EALREADY:
+-#endif
+-#ifdef EBADF
+-      case EBADF:
+-#endif
+-#ifdef EBADMSG
+-      case EBADMSG:
+-#endif
+-#ifdef EBUSY
+-      case EBUSY:
+-#endif
+-#ifdef ECANCELED
+-      case ECANCELED:
+-#endif
+-#ifdef ECHILD
+-      case ECHILD:
+-#endif
+-#ifdef ECONNABORTED
+-      case ECONNABORTED:
+-#endif
+-#ifdef ECONNREFUSED
+-      case ECONNREFUSED:
+-#endif
+-#ifdef ECONNRESET
+-      case ECONNRESET:
+-#endif
+-#ifdef EDEADLK
+-      case EDEADLK:
+-#endif
+-#ifdef EDESTADDRREQ
+-      case EDESTADDRREQ:
+-#endif
+-      case EDOM:
+-#ifdef EEXIST
+-      case EEXIST:
+-#endif
+-#ifdef EFAULT
+-      case EFAULT:
+-#endif
+-#ifdef EFBIG
+-      case EFBIG:
+-#endif
+-#ifdef EHOSTUNREACH
+-      case EHOSTUNREACH:
+-#endif
+-#ifdef EIDRM
+-      case EIDRM:
+-#endif
+-      case EILSEQ:
+-#ifdef EINPROGRESS
+-      case EINPROGRESS:
+-#endif
+-#ifdef EINTR
+-      case EINTR:
+-#endif
+-#ifdef EINVAL
+-      case EINVAL:
+-#endif
+-#ifdef EIO
+-      case EIO:
+-#endif
+-#ifdef EISCONN
+-      case EISCONN:
+-#endif
+-#ifdef EISDIR
+-      case EISDIR:
+-#endif
+-#ifdef ELOOP
+-      case ELOOP:
+-#endif
+-#ifdef EMFILE
+-      case EMFILE:
+-#endif
+-#ifdef EMLINK
+-      case EMLINK:
+-#endif
+-#ifdef EMSGSIZE
+-      case EMSGSIZE:
+-#endif
+-#ifdef ENAMETOOLONG
+-      case ENAMETOOLONG:
+-#endif
+-#ifdef ENETDOWN
+-      case ENETDOWN:
+-#endif
+-#ifdef ENETRESET
+-      case ENETRESET:
+-#endif
+-#ifdef ENETUNREACH
+-      case ENETUNREACH:
+-#endif
+-#ifdef ENFILE
+-      case ENFILE:
+-#endif
+-#ifdef ENOBUFS
+-      case ENOBUFS:
+-#endif
+-#ifdef ENODATA
+-      case ENODATA:
+-#endif
+-#ifdef ENODEV
+-      case ENODEV:
+-#endif
+-#ifdef ENOENT
+-      case ENOENT:
+-#endif
+-#ifdef ENOEXEC
+-      case ENOEXEC:
+-#endif
+-#ifdef ENOLCK
+-      case ENOLCK:
+-#endif
+-#ifdef ENOLINK
+-      case ENOLINK:
+-#endif
+-#ifdef ENOMEM
+-      case ENOMEM:
+-#endif
+-#ifdef ENOMSG
+-      case ENOMSG:
+-#endif
+-#ifdef ENOPROTOOPT
+-      case ENOPROTOOPT:
+-#endif
+-#ifdef ENOSPC
+-      case ENOSPC:
+-#endif
+-#ifdef ENOSR
+-      case ENOSR:
+-#endif
+-#ifdef ENOSTR
+-      case ENOSTR:
+-#endif
+-#ifdef ENOSYS
+-      case ENOSYS:
+-#endif
+-#ifdef ENOTCONN
+-      case ENOTCONN:
+-#endif
+-#ifdef ENOTDIR
+-      case ENOTDIR:
+-#endif
+-#if defined ENOTEMPTY && (!defined EEXIST || ENOTEMPTY != EEXIST)
+-      // AIX sometimes uses the same value for EEXIST and ENOTEMPTY
+-      case ENOTEMPTY:
+-#endif
+-#ifdef ENOTRECOVERABLE
+-      case ENOTRECOVERABLE:
+-#endif
+-#ifdef ENOTSOCK
+-      case ENOTSOCK:
+-#endif
+-#if defined ENOTSUP && (!defined ENOSYS || ENOTSUP != ENOSYS)
+-      // zTPF uses the same value for ENOSYS and ENOTSUP
+-      case ENOTSUP:
+-#endif
+-#ifdef ENOTTY
+-      case ENOTTY:
+-#endif
+-#ifdef ENXIO
+-      case ENXIO:
+-#endif
+-#if defined EOPNOTSUPP && (!defined ENOTSUP || EOPNOTSUPP != ENOTSUP)
+-      case EOPNOTSUPP:
+-#endif
+-#ifdef EOVERFLOW
+-      case EOVERFLOW:
+-#endif
+-#ifdef EOWNERDEAD
+-      case EOWNERDEAD:
+-#endif
+-#ifdef EPERM
+-      case EPERM:
+-#endif
+-#ifdef EPIPE
+-      case EPIPE:
+-#endif
+-#ifdef EPROTO
+-      case EPROTO:
+-#endif
+-#ifdef EPROTONOSUPPORT
+-      case EPROTONOSUPPORT:
+-#endif
+-#ifdef EPROTOTYPE
+-      case EPROTOTYPE:
+-#endif
+-      case ERANGE:
+-#ifdef EROFS
+-      case EROFS:
+-#endif
+-#ifdef ESPIPE
+-      case ESPIPE:
+-#endif
+-#ifdef ESRCH
+-      case ESRCH:
+-#endif
+-#ifdef ETIME
+-      case ETIME:
+-#endif
+-#ifdef ETIMEDOUT
+-      case ETIMEDOUT:
+-#endif
+-#ifdef ETXTBSY
+-      case ETXTBSY:
+-#endif
+-#if defined EWOULDBLOCK && (!defined EAGAIN || EWOULDBLOCK != EAGAIN)
+-      case EWOULDBLOCK:
+-#endif
+-#ifdef EXDEV
+-      case EXDEV:
+-#endif
+-      case 0:
+-	return std::error_condition(ev, generic_category_instance.obj);
+-
+-      /* Additional system-dependent mappings from non-standard error codes
+-       * to one of the POSIX values above would go here, e.g.
+-      case EBLAH:
+-	return std::error_condition(EINVAL, std::generic_category());
+-       */
+-
+-#endif
+-      default:
+-	return std::error_condition(ev, *this);
+-      }
++      if (description(ev))
++        return std::error_condition(ev, generic_category_instance.obj);
++      return std::error_condition(ev, *this);
+     }
+ 
+@@ -595,10 +119,4 @@ namespace std _GLIBCXX_VISIBILITY(default)
+ _GLIBCXX_BEGIN_NAMESPACE_VERSION
+ 
+-  void
+-  __throw_system_error(int __i __attribute__((unused)))
+-  {
+-    _GLIBCXX_THROW_OR_ABORT(system_error(__i, generic_category_instance.obj));
+-  }
+-
+   error_category::~error_category() = default;
+ 
+@@ -613,6 +131,4 @@ _GLIBCXX_BEGIN_INLINE_ABI_NAMESPACE(_V2)
+ _GLIBCXX_END_INLINE_ABI_NAMESPACE(_V2)
+ 
+-  system_error::~system_error() = default;
+-
+   error_condition
+   error_category::default_error_condition(int __i) const noexcept
+@@ -632,14 +148,4 @@ _GLIBCXX_END_INLINE_ABI_NAMESPACE(_V2)
+   { return category().default_error_condition(value()); }
+ 
+-#if _GLIBCXX_USE_CXX11_ABI
+-  // Return error_category::message() as a COW string
+-  __cow_string
+-  error_category::_M_message(int i) const
+-  {
+-    string msg = this->message(i);
+-    return {msg.c_str(), msg.length()};
+-  }
+-#endif
+-
+ _GLIBCXX_END_NAMESPACE_VERSION
+ } // namespace

@@ -96,16 +96,20 @@ template<class T> using PackedShared = std::shared_ptr<T>;
 #endif
 
 class PackedGraphArena {
+#if ALPHA_PS1
     struct Entry {
         Entry* previous;
-#if ALPHA_PS1
         unsigned slot;
-#else
-        void (*destroy)(Entry*) noexcept;
-#endif
     };
-    template<class T> struct Cell : Entry { T value{}; };
     Entry* last_{};
+#else
+    struct Entry {
+        void* cell;
+        void (*pop)(Entry&) noexcept;
+    };
+    Entry last_{};
+#endif
+    template<class T> struct Cell { Entry link; T value{}; };
     unsigned count_{};
 
 public:
@@ -117,13 +121,14 @@ public:
 
     void rewind(unsigned mark) noexcept {
         while (count_ > mark) {
+#if ALPHA_PS1
             auto* item = last_;
             last_ = item->previous;
             --count_;
-#if ALPHA_PS1
             sharedStorage().erase(item->slot);
 #else
-            item->destroy(item);
+            --count_;
+            last_.pop(last_);
 #endif
         }
     }
@@ -134,14 +139,18 @@ public:
         auto slot = pool.insert<Cell<T>>(sharedSlotName().text);
         if (!slot) return fail(slot.error());
         auto* cell = pool.address<Cell<T>>(*slot);
-        cell->slot = *slot;
+        cell->link.slot = *slot;
+        cell->link.previous = last_;
+        last_ = &cell->link;
 #else
-        auto* cell = new (std::nothrow) Cell<T>;
+        auto* cell = new (std::nothrow) Cell<T>{last_};
         if (!cell) return fail("Insufficient graph memory");
-        cell->destroy = [](Entry* entry) noexcept { delete static_cast<Cell<T>*>(entry); };
+        last_ = {cell, [](Entry& head) noexcept {
+            auto* item = static_cast<Cell<T>*>(head.cell);
+            head = item->link;
+            delete item;
+        }};
 #endif
-        cell->previous = last_;
-        last_ = cell;
         ++count_;
         return &cell->value;
     }
@@ -393,7 +402,7 @@ public:
     }
 
 #if !ALPHA_PS1
-    template<class T> static Result<std::string> encodeGraph(const T& value) {
+    template<class T> static Result<std::string> encodeGraph(const char*, const T& value) {
         std::string bytes(GameSlot::capacity, '\0');
         auto size = encodeGraph(bytes.data(), bytes.size(), value);
         if (!size) return fail(size.error());
@@ -401,7 +410,7 @@ public:
         return bytes;
     }
 
-    static Status writeGraph(const char* key, const std::string& bytes) {
+    static Status writeGraph(const Lease&, const char* key, const std::string& bytes) {
         return PackedSlots::writeResource(key, [&](void* data, unsigned capacity) -> Result<unsigned> {
             if (bytes.size() > capacity) return fail("Graph exceeds save slot capacity");
             std::memcpy(data, bytes.data(), bytes.size());

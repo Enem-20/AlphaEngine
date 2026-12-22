@@ -8,7 +8,7 @@
 #include <Alpha/MetaLogger/Chronicler.hpp>
 
 #include "../Logger.hpp"
-#include <Alpha/Resolver/DependencyResolver.hpp>
+#include <Alpha/ResolverCore/ResolverCore.hpp>
 #include "VulkanExtensionBuilder_p.hpp"
 
 namespace {

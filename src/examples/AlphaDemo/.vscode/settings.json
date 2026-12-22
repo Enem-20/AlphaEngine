@@ -1,6 +1,6 @@
 {
     "slang.additionalSearchPaths": [
-        "${workspaceFolder}/../../cmake/scripts",
+        "${workspaceFolder}/../../../cmake/scripts",
         "${workspaceFolder}/../../lib/cmake/AlphaEngine/scripts",
         "${workspaceFolder}/assets/shaders/modules"
     ]

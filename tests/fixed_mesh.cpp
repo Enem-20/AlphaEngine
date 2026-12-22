@@ -1,10 +1,32 @@
 #include "Check.hpp"
 #include <Alpha/Engine/FixedMesh.hpp>
 #include <limits>
+#if !ALPHA_PS1
+#include <vector>
+#endif
 
 using namespace Alpha::Engine;
 
 int main() {
+#if !ALPHA_PS1
+    {
+        detail::MeshBackend<0,0> backend;
+        std::vector<detail::MeshTriangle> faces(8193);
+        for (unsigned n : {100u, 4095u, 4096u, 8193u, 17u}) {
+            for (unsigned i = 0; i < n; ++i)
+                faces[i].depth = (int(i * 11939 % 2001) - 1000) * .0017f;
+            faces[1].depth = -0.f;
+            faces[2].depth = 0.f;
+            const auto* order = backend.depthOrder(faces.data(),n);
+            CHECK(order);
+            for (unsigned i = 1; i < n; ++i) {
+                auto a = order[i-1], b = order[i];
+                CHECK(a < n && b < n);
+                CHECK(faces[a].depth > faces[b].depth || (faces[a].depth == faces[b].depth && a < b));
+            }
+        }
+    }
+#endif
     using Mesh = FixedMesh<3, 3>;
     const Mesh mesh{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}, 0x224488, true};
     DrawCommand commands[16];
@@ -105,6 +127,17 @@ int main() {
     }
     CHECK(interpolated);
     renderer.setSurface({}, {}, 0xffffff);
+    encoder.begin();
+    unsigned calls = 0;
+    auto shade = [&](const ModelVertex& a, const ModelVertex& b, const ModelVertex& c, unsigned tint) {
+        ++calls;
+        CHECK(a.nz == 1 && b.nz == 1 && c.nz == 1 && tint == 0xe0e0e0);
+        return 0x987654u;
+    };
+    MUST(renderer.draw({}, textured, 3, mesh.indices, 3, 0xe0e0e0, false, false, shade));
+    MUST(renderer.submit(encoder));
+    CHECK(calls == 1 && encoder.frame().count > 1);
+    for (unsigned i = 0; i < encoder.frame().count; ++i) CHECK(commands[i].color == 0x987654);
     const ModelVertex sparse[]{{-1,-1,-2}, {1,-1,-2}, {0,1,-2}, {-1,-1,1}, {1,-1,1}, {0,1,1}};
     const unsigned mixed[]{3,4,5,0,1,2};
     MUST(small.draw({}, sparse, mixed));

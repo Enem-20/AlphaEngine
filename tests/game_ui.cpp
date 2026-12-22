@@ -38,7 +38,28 @@ static void boundedFrame() {
     CHECK(render.frame().count == 6);
 }
 
+static void materialWidget() {
+    GameFrame frame;
+    UI::GameCanvas canvas;
+    auto* button = canvas.createObject();
+    CHECK(button && button->addComponent(UI::RectTransform{.width=48, .height=24}));
+    CHECK(button->addComponent<UI::Button>() && button->addComponent(UI::Label{"A"}));
+    auto* brush = button->addComponent(UI::Brush{"materials/hud.mat"});
+    CHECK(brush);
+    frame.begin();
+    MUST(canvas.frame(320, 240, {}, frame));
+    auto view = frame.frame();
+    CHECK(view.count > 1 && view.commands[0].surface.material);
+    CHECK(view.commands[0].surface.material->source == "materials/hud.mat");
+    CHECK(!view.commands[1].surface.material);
+    brush->material[0] = 0;
+    frame.begin();
+    MUST(canvas.frame(320, 240, {}, frame));
+    CHECK(!frame.frame().commands[0].surface.material);
+}
+
 int main() {
+    materialWidget();
     if constexpr (!GameLimits::dynamic) {
         boundedFrame();
         return 0;

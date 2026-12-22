@@ -240,7 +240,21 @@ int main() {
     MUST(tail->removeComponent<Payload>());
     MUST(tail->addComponent<Payload>());
     GameReader reload(bytes, size, 1);
-    MUST(restored.read(reload));
+    unsigned visited{};
+    restored.each([&] {
+        if (++visited != 1) return;
+        for (auto id : {count, 65u, 33u}) {
+            MUST(restored.destroyObject(id));
+            MUST(restored.createObject("replacement"));
+        }
+    });
+    CHECK(visited == count - 3);
+    visited = 0;
+    restored.each([&] {
+        ++visited;
+        MUST(restored.read(reload));
+    });
+    CHECK(visited == 1);
     MUST(reload.finish());
     checkScene(restored);
 }

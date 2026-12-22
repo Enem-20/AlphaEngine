@@ -42,14 +42,14 @@ struct State {
         if (auto status = renderer.open(); !status) return status;
         if (renderer.backend() == GraphicsBackend::None) return {};
         catalog.refresh(host);
-        return plan.refresh(host, renderer.backend() == GraphicsBackend::Vulkan, renderer.limits());
+        return plan.refresh(host, renderer.usesSpirv(), renderer.limits());
     }
 
     Status draw() {
         if (renderer.backend() == GraphicsBackend::None) return {};
         auto geometry = meshes.resolve(host, scene, plan.passes());
         auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX);
-        auto resolved = materials.resolve(host, scene, renderer.backend() == GraphicsBackend::Vulkan, renderer.limits());
+        auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits());
         catalog.refresh(host);
         const Selection* choice = nullptr;
         for (const auto& candidate : profiles)
@@ -68,7 +68,7 @@ struct State {
             scene.discard();
             return {};
         }
-        const bool vk = renderer.backend() == GraphicsBackend::Vulkan;
+        const bool vk = renderer.usesSpirv();
         auto style = choice ? plan.style(choice->profile) : plan.style();
         auto updated = choice ? plan.refresh(host, vk, renderer.limits(), choice->profile.source)
                               : plan.refresh(host, vk, renderer.limits());
@@ -245,15 +245,16 @@ std::uint64_t Renderer::maxMaterialTextures(const NativeContext& context) noexce
 }
 
 ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
+    static constexpr Alpha::Engine::PresentationFeatures features{
+        .multipleWindows = true, .programmableShaders = true, .nativeGeometry = true
+    };
     static constexpr Alpha::Engine::WindowProvider windows{
-#ifdef ALPHA_HAS_VULKAN
         .suspend = [](void* instance) noexcept {
             return static_cast<State*>(instance)->renderer.suspend();
         },
         .resume = [](void* instance) noexcept {
             return static_cast<State*>(instance)->renderer.resume();
         },
-#endif
     };
     static const Alpha::Engine::Module api{
         .name = "AlphaRenderer",
@@ -263,7 +264,7 @@ ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
         .update = update,
         .process = process,
         .graphicsInfo = info,
-        .services = Alpha::Engine::exportServices<windows>,
+        .services = Alpha::Engine::exportServices<windows, features>,
         .engineConcurrency = Alpha::Engine::NativeConcurrency::Concurrent,
     };
     return &api;

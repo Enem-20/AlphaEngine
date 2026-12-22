@@ -1,11 +1,11 @@
 #include "World.hpp"
 #include "WorldOperations.hpp"
 #include "BuiltinComponents.hpp"
+#include "scene/BuiltinCodec.hpp"
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Engine/detail/ModuleService.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <new>
 #include <utility>
@@ -17,83 +17,8 @@ namespace {
 static_assert(std::atomic_uint64_t::is_always_lock_free);
 static_assert(std::atomic<std::string*>::is_always_lock_free);
 
-struct Material024 {
-    static constexpr auto type = Material::type;
-    std::string source, texture;
-    float r, g, b, a, offsetU, offsetV, scaleU, scaleV;
-    std::string blend, filter;
-};
-
-struct Material028 {
-    static constexpr auto type = Material::type;
-    std::string source, texture;
-    float r, g, b, a, offsetU, offsetV, scaleU, scaleV;
-    std::string blend, filter, shader;
-    std::vector<std::string> components;
-};
-
-struct Material032 {
-    static constexpr auto type = Material::type;
-    struct Parameter {
-        std::string name;
-        MaterialParameter::Kind kind;
-        std::array<float, 4> numbers;
-        std::int32_t integer;
-        std::string path;
-    };
-    std::string source, texture;
-    float r, g, b, a, offsetU, offsetV, scaleU, scaleV;
-    std::string blend, filter, shader;
-    std::vector<std::string> components;
-    std::vector<Parameter> parameters;
-};
-
-template<class Previous>
-Result<void*> upgrade(Result<Previous> old) {
-    if (!old) return std::unexpected(std::move(old).error());
-    auto* result = new (std::nothrow) Material{
-        std::move(old->source), std::move(old->texture), old->r, old->g, old->b, old->a,
-        old->offsetU, old->offsetV, old->scaleU, old->scaleV, std::move(old->blend), std::move(old->filter)};
-    if (!result) return fail("Cannot upgrade material");
-    if constexpr (!std::same_as<Previous, Material024>) {
-        result->shader = std::move(old->shader);
-        result->components = std::move(old->components);
-    }
-    if constexpr (std::same_as<Previous, Material032>) {
-        for (auto& field : old->parameters)
-            result->parameters.push_back({std::move(field.name), field.kind, field.numbers, field.integer,
-                                          std::move(field.path)});
-    }
-    return result;
-}
-
-ComponentCodec materialCodec() {
-    auto codec = componentCodec<Material>();
-    codec.decode = [](std::string_view bytes) -> Result<void*> {
-        static const auto oldHeader = binary::header<Material024>();
-        if (bytes.starts_with(oldHeader)) return upgrade(deserialize<Material024>(bytes));
-        static const auto previousHeader = binary::header<Material028>();
-        if (bytes.starts_with(previousHeader)) return upgrade(deserialize<Material028>(bytes));
-        static const auto header032 = binary::header<Material032>();
-        if (bytes.starts_with(header032)) return upgrade(deserialize<Material032>(bytes));
-        return componentCodec<Material>().decode(bytes);
-    };
-#if ALPHA_DOCUMENT_FORMATS
-    codec.fromDocument = [](const Value& node) -> Result<void*> {
-        if (!node.find("shader") && !node.find("components")) return upgrade(fromValue<Material024>(node));
-        if (!node.find("parameters")) return upgrade(fromValue<Material028>(node));
-        if (!node.find("variants") && !node.find("state")) return upgrade(fromValue<Material032>(node));
-        return componentCodec<Material>().fromDocument(node);
-    };
-#endif
-    return codec;
-}
-
 template<class T> void addBuiltin(Codecs& codecs) {
-    if constexpr (std::same_as<T, Material>)
-        codecs.emplace(T::type, materialCodec());
-    else
-        codecs.emplace(T::type, componentCodec<T>());
+    codecs.emplace(T::type, builtinCodec<T>());
 }
 
 #if ALPHA_HAS_STATIC_REFLECTION
@@ -158,12 +83,12 @@ World::World(Config options, Jobs pool)
            jobs.workerCount() * 8, sharedOwner.service, config.msaaSamples, &config.resourceMemory, assetSchema,
            [](void* context, std::span<const OverlayQuad> quads) noexcept {
                auto& world = *static_cast<World*>(context);
-               if (std::this_thread::get_id() == world.owner && world.layingOut)
+               if (world.access.onOwner() && world.layingOut)
                    world.overlay.insert(world.overlay.end(), quads.begin(), quads.end());
            },
            [](void* context) noexcept -> std::span<const OverlayQuad> {
                auto& world = *static_cast<World*>(context);
-               if (std::this_thread::get_id() != world.owner || world.layingOut) return {};
+               if (!world.access.onOwner() || world.layingOut) return {};
                return world.overlay;
            }, 0,
            [](void* context, const char* path) noexcept {
@@ -185,30 +110,22 @@ World::~World() {
     if (auto status = shutdown(); !status) log(this, status.error().c_str());
 }
 
-Status World::shutdown() {
-    if (stopped) return {};
-    if (ticking || reloader.busy_) return fail("Cannot shut down during a tick or module operation");
-    stopped = true;
-    quit = true;
-    resources.cache.close();
-    auto status = jobs.waitIdle();
-    scene.objects.clear();
-    resources.publish({});
+Status World::shutdown(SceneCleanup cleanup) {
+    return access.shutdown([&]() -> Status {
+        quit = true;
+        auto idle = jobs.close();
+        auto packed = cleanup();
+        resources.cache.close();
+        scene.objects.clear();
+        resources.publish({});
 #if ALPHA_DOCUMENT_FORMATS
-    settings.disconnect();
+        settings.disconnect();
 #endif
-    windows.disconnect();
-    modules.clear();
-    reloader.rebuild();
-    return status;
-}
-
-Status World::requireOwner() const {
-    if (owner != std::this_thread::get_id())
-        return fail("Scene and module edits must run on the owning thread");
-    if (stopped) return fail("Runtime is shut down");
-    if (reloader.busy_) return fail("Module operation in progress");
-    return {};
+        windows.disconnect();
+        modules.clear();
+        reloader.rebuild();
+        return idle ? packed : idle;
+    });
 }
 
 Result<const Codecs::value_type*> World::registerCodec(ComponentCodec codec) {
@@ -225,7 +142,6 @@ Result<const Codecs::value_type*> World::registerCodec(ComponentCodec codec) {
 }
 
 Status World::update(float dt, FrameUpdate update) {
-    if (!std::isfinite(dt) || dt < 0) return fail("Invalid delta time");
 #ifndef ALPHA_DISABLE_HOT_RELOAD
     auto preferences = settings.poll();
 #endif
@@ -379,6 +295,7 @@ Jobs& detail::DesktopHost::jobs() noexcept { return world_->jobs; }
 Shared detail::DesktopHost::shared() const noexcept { return world_->host.shared(); }
 Windows detail::DesktopHost::windows() const noexcept { return world_->host.windows(); }
 Status detail::DesktopScene::registerCodec(detail::ComponentCodec codec) {
+    if (auto status = world_->access.requireIdle(); !status) return status;
     auto registered = world_->registerCodec(codec);
     if (!registered) return std::unexpected(std::move(registered).error());
     return {};
@@ -386,24 +303,34 @@ Status detail::DesktopScene::registerCodec(detail::ComponentCodec codec) {
 bool detail::DesktopHost::shouldQuit() const noexcept { return world_->quit; }
 void detail::DesktopHost::requestQuit() noexcept { world_->quit = true; }
 Result<GraphicsInfo> detail::DesktopHost::graphicsInfo() const {
-    if (auto status = world_->requireOwner(); !status)
-        return std::unexpected(std::move(status).error());
-    for (const auto& [_, plugin] : world_->modules.entries()) {
-        if (plugin->api->graphicsInfo) {
-            auto info = plugin->api->graphicsInfo(plugin->state);
-            return info;
+    return world_->graphics().transform([](const auto& caps) { return caps.graphics; });
+}
+
+Result<GameCapabilities> detail::World::graphics() const {
+    if (auto status = requireOwner(); !status) return fail(status.error());
+    GameCapabilities caps;
+    for (const auto& [_, plugin] : modules.entries()) {
+        if (!plugin->api->graphicsInfo) continue;
+        caps.graphics = plugin->api->graphicsInfo(plugin->state);
+        if (caps.graphics.backend == GraphicsBackend::None) continue;
+        if (auto* features = plugin->api->service<PresentationFeatures>()) {
+            caps.multipleWindows = features->multipleWindows;
+            caps.programmableShaders = features->programmableShaders;
+            caps.nativeGeometry = features->nativeGeometry;
         }
+        break;
     }
-    return {};
+    return caps;
 }
 
 Result<GameCapabilities> detail::DesktopHost::capabilities() const {
-    auto graphics = graphicsInfo();
-    if (!graphics) return fail(graphics.error());
-    const bool video = graphics->backend != GraphicsBackend::None;
-    return GameCapabilities{*graphics, static_cast<unsigned>(world_->jobs.workerCount()), video, video,
-                            bool(ALPHA_WATCH_MODULES), world_->modules.provides<ScriptProvider>(
-                                [](const auto& provider) { return provider.language == "Lua"; })};
+    auto caps = world_->graphics();
+    if (!caps) return caps;
+    caps->workers = static_cast<unsigned>(world_->jobs.workerCount());
+    caps->moduleHotReload = bool(ALPHA_WATCH_MODULES);
+    caps->lua = world_->modules.provides<ScriptProvider>(
+        [](const auto& provider) { return provider.language == "Lua"; });
+    return caps;
 }
 
 Status detail::DesktopHost::watchModules() {
@@ -418,9 +345,13 @@ detail::FrameLayers<RuntimeResources>& detail::DesktopHost::presentation() noexc
     return *world_->layers;
 }
 
-Status detail::DesktopHost::shutdown() {
-    if (world_->owner != std::this_thread::get_id()) return fail("Shut down on the owning thread");
-    return world_->shutdown();
+detail::RuntimeAccess& detail::DesktopHost::access() const noexcept { return world_->access; }
+Status detail::DesktopHost::checkThread() const { return access().checkThread(); }
+
+Status detail::DesktopHost::shutdown(SceneCleanup cleanup) {
+    auto status = world_->shutdown(cleanup);
+    if (access().onOwner() && access().stopped() && audio_) retireAudio_(*audio_);
+    return status;
 }
 
 Status detail::DesktopHost::tick(float dt, const RenderFrame& frame) {
@@ -428,23 +359,17 @@ Status detail::DesktopHost::tick(float dt, const RenderFrame& frame) {
 }
 
 Status detail::DesktopHost::step(float dt, const RenderFrame* frame, FrameUpdate update) {
-    if (auto status = world_->requireOwner(); !status) return status;
-    if (world_->ticking) return fail("Nested runtime tick");
-    if (frame) {
-        if (world_->layers && world_->layers->frame.aliases(*frame))
-            return fail("Cannot submit the current draw buffer twice");
-        if (frame->objectCount && !frame->objects) return fail("Missing render objects");
-        for (unsigned i = 0; i < frame->objectCount; ++i)
-            if (!frame->objects[i].transform) return fail("Missing render transform");
-        if (frame->window && !windows().get(frame->window)) return fail("Unknown window ID");
-    }
-    world_->ticking = true;
+    return access().frame([&] { return present(dt, frame, update); });
+}
+
+Status detail::DesktopHost::present(float dt, const RenderFrame* frame, FrameUpdate update) {
+    const auto* pending = world_->layers ? &world_->layers->frame : nullptr;
+    if (auto status = GameFrame::validateTick(dt, frame, pending, windows()); !status) return status;
     world_->host.frame = frame;
     struct Reset {
         World& world;
         ~Reset() {
             world.host.frame = nullptr;
-            world.ticking = false;
             if (world.layers) world.layers->reset();
         }
     } reset{*world_};
@@ -458,31 +383,16 @@ Status detail::DesktopHost::step(float dt, const RenderFrame* frame, FrameUpdate
     std::unique_ptr<std::string> scene(world_->pendingScene.exchange(nullptr));
     if (!status) return status;
 
-    auto ext = scene->substr(scene->find_last_of('.') + 1);
-    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    struct Request {
-        detail::SceneArchive archive;
-        std::string_view format;
-        Status result;
-    } request{archive(), ext, fail("Missing scene data")};
-    auto receive = [](void* context, const char* data, std::size_t length, std::uint64_t) noexcept {
-        auto& request = *static_cast<Request*>(context);
-        if (!data || !length) return;
-        std::string_view bytes(data, length);
-        if (request.format == "asav") {
-            auto payload = detail::savePayload(bytes);
-            if (!payload) {
-                request.result = std::unexpected(std::move(payload).error());
-                return;
-            }
-            bytes = *payload;
-        }
-        request.result = request.archive.deserializeGame(bytes, request.format);
-    };
-    if (!detail::readResource(world_.get(), scene->c_str(), receive, &request))
-        return fail("Cannot read scene: " + *scene);
-    if (!request.result) return fail("Cannot load scene " + *scene + ": " + request.result.error());
-    return {};
+    return archive().loadResource(*scene);
+}
+
+std::uint64_t detail::DesktopHost::assetRevision() const noexcept {
+    return world_->resources.revision();
+}
+
+Result<std::uint64_t> detail::DesktopScene::revision() const {
+    if (auto status = world_->requireOwner(); !status) return fail(status.error());
+    return world_->host.sceneRevision;
 }
 
 Result<GameObject*> detail::DesktopScene::createObject(std::string name) {
@@ -492,6 +402,7 @@ Result<GameObject*> detail::DesktopScene::createObject(std::string name) {
 }
 
 GameObject* detail::DesktopScene::findObject(std::uint64_t id) const noexcept {
+    if (!world_->requireOwner()) return nullptr;
     return world_->scene.find(id);
 }
 

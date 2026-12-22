@@ -2,6 +2,7 @@
 #include <Alpha/Engine/detail/SceneArchive.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <unordered_set>
 
@@ -110,8 +111,11 @@ Status restoreFields(detail::ObjectState& object, const detail::Codecs::value_ty
 }
 #endif
 
-template<class Payload> Result<ObjectRecord<Payload>> capture(const detail::ObjectState& object) {
-    ObjectRecord<Payload> record{object.id, object.name, object.transform, object.active, {}, {}};
+template<class Payload> Status capture(const detail::ObjectState& object, ObjectRecord<Payload>& record) {
+    record.id = object.id;
+    record.name = object.name;
+    record.transform = object.transform;
+    record.active = object.active;
     record.components.reserve(object.components.size());
     for (const auto& data : object.components) {
         const auto& [kind, codec] = *data.descriptor;
@@ -159,15 +163,18 @@ template<class Payload> Result<ObjectRecord<Payload>> capture(const detail::Obje
             }
         }
     }
-    return record;
+    return {};
 }
 
 template<class Payload> Status validate(detail::World& world, const Scene<Payload>& scene) {
     if (!scene.nextId || scene.nextId == std::numeric_limits<std::uint64_t>::max())
         return fail("Invalid next object ID");
+    const bool ordered = std::ranges::none_of(scene.objects, [](const auto& o) { return !o.behaviours.empty(); }) &&
+        std::ranges::adjacent_find(scene.objects, std::greater_equal{}, &ObjectRecord<Payload>::id) == scene.objects.end();
     std::unordered_set<std::uint64_t> ids;
+    if (!ordered) ids.reserve(scene.objects.size());
     auto checkId = [&](std::uint64_t id) -> Status {
-        if (!id || id >= scene.nextId || !ids.insert(id).second)
+        if (!id || id >= scene.nextId || (!ordered && !ids.insert(id).second))
             return fail("Invalid or duplicate object ID or behaviour handle");
         return {};
     };
@@ -302,16 +309,13 @@ Status detail::Instance::restore(Object& object, std::string_view bytes, bool do
 
 Result<std::string> detail::SceneArchive::snapshot(std::string_view format, std::string progress,
                                                    const Json::Value* document) const {
-    if (auto status = world_->requireOwner(); !status)
+    if (auto status = world_->access.requireIdle(); !status)
         return std::unexpected(std::move(status).error());
     auto collect = [&]<class Payload>(Payload extra) -> Result<Scene<Payload>> {
         Scene<Payload> scene{world_->scene.nextId, std::move(extra), {}};
         scene.objects.resize(world_->scene.objects.size());
         auto status = world_->scene.parallelObjects(world_->jobs, world_->modules, [&](std::size_t i) -> Status {
-            auto record = capture<Payload>(*world_->scene.objects[i]->state_);
-            if (!record) return std::unexpected(std::move(record).error());
-            scene.objects[i] = std::move(*record);
-            return {};
+            return capture(*world_->scene.objects[i]->state_, scene.objects[i]);
         }, 16);
         if (!status) return std::unexpected(std::move(status).error());
         return scene;
@@ -333,6 +337,11 @@ Result<std::string> detail::SceneArchive::snapshot(std::string_view format, std:
 }
 
 Status detail::SceneArchive::restore(std::string_view bytes, std::string_view format, const ProgressReader& progress) {
+    if (auto status = world_->access.requireIdle(); !status) return status;
+    return applySnapshot(bytes, format, progress);
+}
+
+Status detail::SceneArchive::applySnapshot(std::string_view bytes, std::string_view format, const ProgressReader& progress) {
     if (auto status = world_->requireOwner(); !status) return status;
     auto apply = [&]<class Payload>(Scene<Payload>& scene, bool hasProgress) -> Status {
         if (auto status = validate(*world_, scene); !status) return status;
@@ -429,12 +438,41 @@ std::future<Status> detail::SceneArchive::queueSave(std::filesystem::path path, 
 }
 
 Status detail::SceneArchive::loadSlot(const std::filesystem::path& path, const ProgressReader& progress) {
-    if (auto status = world_->requireOwner(); !status) return status;
+    if (auto status = world_->access.requireIdle(); !status) return status;
     auto format = detail::slotFormat(path);
     if (!format) return std::unexpected(std::move(format).error());
     auto bytes = format->empty() ? readSaveFile(path) : readDocumentFile(path);
     if (!bytes) return std::unexpected(std::move(bytes).error());
     return restore(*bytes, *format, progress);
+}
+
+Status detail::SceneArchive::loadResource(const std::string& path) {
+    auto ext = path.substr(path.find_last_of('.') + 1);
+    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    struct Request {
+        SceneArchive& archive;
+        std::string_view format;
+        Status result;
+    } request{*this, ext, fail("Missing scene data")};
+    auto receive = [](void* context, const char* data, std::size_t length, std::uint64_t) noexcept {
+        auto& request = *static_cast<Request*>(context);
+        if (!data || !length) return;
+        std::string_view bytes(data, length);
+        if (request.format == "asav") {
+            auto payload = detail::savePayload(bytes);
+            if (!payload) {
+                request.result = std::unexpected(std::move(payload).error());
+                return;
+            }
+            bytes = *payload;
+        }
+        // A queued scene change is committed at the end of the current frame.
+        request.result = request.archive.applySnapshot(bytes, request.format, {});
+    };
+    if (!detail::readResource(world_, path.c_str(), receive, &request))
+        return fail("Cannot read scene: " + path);
+    if (!request.result) return fail("Cannot load scene " + path + ": " + request.result.error());
+    return {};
 }
 
 Status detail::SceneArchive::loadGame(const std::filesystem::path& path) {

@@ -139,11 +139,19 @@ public:
         commands_[size_++] = draw;
         return true;
     }
-    [[nodiscard]] bool fill(int x, int y, int w, int h, unsigned rgb) {
-        if (x < -32767 || y < -32767 || x > 32767 || y > 32767 || w <= 0 || h <= 0 ||
+    [[nodiscard]] bool fill(int x, int y, int w, int h, unsigned rgb, DrawSurface surface = {}) {
+        if (!commands_ || size_ >= capacity_ ||
+            x < -32767 || y < -32767 || x > 32767 || y > 32767 || w <= 0 || h <= 0 ||
             w > 32767 - x || h > 32767 - y) return false;
-        return submit({{{short(x),short(y)}, {short(x+w),short(y)}, {short(x+w),short(y+h)},
-                        {short(x),short(y+h)}}, rgb});
+        auto& command = commands_[size_++];
+        command = {};
+        command.points[0] = {short(x), short(y)};
+        command.points[1] = {short(x+w), short(y)};
+        command.points[2] = {short(x+w), short(y+h)};
+        command.points[3] = {short(x), short(y+h)};
+        command.color = rgb;
+        command.surface = surface;
+        return true;
     }
     [[nodiscard]] bool draw(const Transform& t, const Rectangle& r) {
         if (!r.a) return true;

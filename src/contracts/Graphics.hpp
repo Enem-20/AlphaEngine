@@ -105,6 +105,7 @@ struct GameCapabilities {
     bool moduleHotReload{};
     bool lua{};
     bool hardwareProjection{};
+    bool nativeGeometry{};
 };
 
 }
