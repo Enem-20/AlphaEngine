@@ -90,3 +90,23 @@ function(alpha_platform_capabilities target platform)
     add_custom_target(${target}Capabilities ${commands} VERBATIM)
     add_dependencies(${target} ${target}Capabilities)
 endfunction()
+
+function(alpha_deploy_licenses target)
+    set(sdk "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../../licenses")
+    set(out "$<TARGET_FILE_DIR:${target}>/licenses")
+    if(EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/AlphaEngineConfig.cmake" AND IS_DIRECTORY "${sdk}")
+        add_custom_target(${target}Licenses
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different "${sdk}" "${out}" VERBATIM)
+        add_dependencies(${target} ${target}Licenses)
+        install(DIRECTORY "${sdk}/" DESTINATION bin/licenses)
+    endif()
+    file(GLOB notice CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    if(notice)
+        add_custom_target(${target}Notice
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${out}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${notice}" "${out}/${PROJECT_NAME}.txt"
+            VERBATIM)
+        add_dependencies(${target} ${target}Notice)
+        install(FILES "${notice}" DESTINATION bin/licenses RENAME "${PROJECT_NAME}.txt")
+    endif()
+endfunction()

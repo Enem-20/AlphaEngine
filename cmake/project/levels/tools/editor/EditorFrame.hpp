@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "ComponentInspector.hpp"
 #include "ScriptInspector.hpp"
@@ -255,7 +256,7 @@ class EditorFrame {
         if (key == "modified")
             return q.number(document_.dirty || modified_, true);
         if (key == "project")
-            return q.string(ALPHA_GAME_NAME);
+            return q.string(Editor::project.name.c_str());
         if (key == "width")
             return q.number(ui_.width);
         if (key == "height")
@@ -274,11 +275,11 @@ class EditorFrame {
             return q.number(script_.files().size());
         if (key == "fileAt" && query_.slot > 0 && unsigned(query_.slot) <= script_.files().size()) {
             temporary_ =
-                script_.files()[query_.slot - 1].lexically_relative(ALPHA_PROJECT_ROOT).generic_string();
+                script_.files()[query_.slot - 1].lexically_relative(Editor::project.root).generic_string();
             return q.string(temporary_);
         }
         if (key == "file") {
-            temporary_ = script_.document().path.lexically_relative(ALPHA_PROJECT_ROOT).generic_string();
+            temporary_ = script_.document().path.lexically_relative(Editor::project.root).generic_string();
             return q.string(temporary_);
         }
         if (key == "replaceCode" && q.write && q.text && !q.input().contains('\0') && !play_.playing() &&

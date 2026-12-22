@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "Surface.hpp"
 #include <filesystem>
@@ -26,7 +27,7 @@ class Creator {
     enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph } kind{};
     bool active{};
     std::string name;
-    static constexpr auto root = ALPHA_PROJECT_ROOT;
+    static inline const auto& root = Editor::project.root;
     Path path() const { return Path(root) / kinds[kind].folder / (name + kinds[kind].extension); }
     void choose(Kind type) {
         active = true;
@@ -114,10 +115,7 @@ class Creator {
             return false;
         }
         for (unsigned i = 0; i < std::size(kinds); ++i) {
-            bool enabled = true;
-#if ALPHA_NO_SCENE_LUA
-            enabled = i != Script && i != Screen;
-#endif
+            bool enabled = Editor::project.lua || (i != Script && i != Screen);
             if (ui.button({x, 79 + int(i) * 30, w, 26}, kinds[i].title, i == kind, enabled)) {
                 choose(Kind(i));
                 focus.clear();

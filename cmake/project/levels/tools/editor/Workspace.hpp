@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "SceneView.hpp"
 #include "TransformTool.hpp"
@@ -132,8 +133,8 @@ class Workspace {
                     if (!component.type.starts_with("Lua/") || !checked.insert(component.type).second)
                         continue;
                     const auto path = component.type.substr(4);
-                    auto source = readDocumentFile(fs::path(ALPHA_PROJECT_ROOT) / "src/scripts/lua" / path);
-                    auto asset = readDocumentFile(fs::path(ALPHA_EDITOR_BUILD) / "bin/assets" / path);
+                    auto source = readDocumentFile(Editor::project.root / "src/scripts/lua" / path);
+                    auto asset = readDocumentFile(Editor::project.build / "bin/assets" / path);
                     if (!source || !asset || *asset != *source)
                         return true;
                 }
@@ -432,19 +433,19 @@ class Workspace {
     }
     void openStyle() {
         std::error_code ec;
-        if (!std::filesystem::exists(EditorStyle::path, ec) && !ec) {
-            auto layout = readDocumentFile(EditorStyle::initial);
+        if (!std::filesystem::exists(EditorStyle::path(), ec) && !ec) {
+            auto layout = readDocumentFile(EditorStyle::initial());
             if (!layout) {
                 report(fail(layout.error()), {});
                 return;
             }
-            if (auto status = Creator::create(EditorStyle::path, *layout); !status) {
+            if (auto status = Creator::create(EditorStyle::path(), *layout); !status) {
                 report(std::move(status), {});
                 return;
             }
         }
         style_.example = false;
-        openSource(EditorStyle::path);
+        openSource(EditorStyle::path());
         refreshAt_ = {};
     }
     void attach(const Gameplay::Layout::Component& component) {
@@ -519,7 +520,7 @@ class Workspace {
         if (script_.active && script_.dirty())
             script_.save();
         if (!script_.active || !script_.dirty())
-            report(build_.start(), "Building " ALPHA_GAME_NAME "Play");
+            report(build_.start(), "Building "+Editor::project.target);
     }
     void newScene(bool add3d) {
         auto& edit = document_.edit;
@@ -707,7 +708,7 @@ class Workspace {
             build();
         }
         if (ui_.button({370, 7, 83, 24}, "Editor UI",
-                       script_.active && script_.document().path == EditorStyle::path, edit))
+                       script_.active && script_.document().path == EditorStyle::path(), edit))
             openStyle();
         style_.toolbar(ui_, mid + 105, ui_.width - 226, edit, [&](auto key) { action(key); });
         if (ui_.width >= 1150 && ui_.button({ui_.width - 216, 7, 78, 24}, "History", history_.open, edit))
@@ -719,7 +720,7 @@ class Workspace {
             play_.paused = play_.step = true;
         if (ui_.width > mid + 320)
             ui_.text({ui_.width - 130, 0, 120, 38},
-                     edit ? ALPHA_GAME_NAME
+                     edit ? Editor::project.name.c_str()
                           : std::string(play_.name()) + "   /   Frame " + std::to_string(play_.frames),
                      dim);
     }
@@ -737,7 +738,7 @@ class Workspace {
     SpriteLibrary spriteLibrary_;
     const SpriteClip* spriteFor(const Object& object) {
         if (!object.material.starts_with("materials/sprites/") || previewFailed_ || build_.running()) return nullptr;
-        static const std::filesystem::path root = ALPHA_PROJECT_ROOT "/assets";
+        static const std::filesystem::path root = Editor::project.root / "assets";
         auto found = spriteLibrary_.find(root,object.material);
         if (!found) { report(fail(found.error()),{}); return nullptr; }
         return *found;
@@ -756,8 +757,8 @@ class Workspace {
             report(fail("Choose a 2D scene to add a sprite"), {});
             return;
         }
-        auto key = asset_.sprites.save(std::filesystem::path(ALPHA_PROJECT_ROOT) / "assets",
-                                       std::filesystem::path(ALPHA_EDITOR_BUILD) / "bin/assets",
+        auto key = asset_.sprites.save(Editor::project.root / "assets",
+                                       Editor::project.build / "bin/assets",
                                        [&](const auto& path) { return script_.modified(path); },
                                        [&](const auto& path) { return runtime_.invalidateResource(path); },separate);
         if (!key) { report(fail(key.error()), {}); return; }
@@ -784,9 +785,9 @@ class Workspace {
         field_.clear();
         components_.reset();
         sceneMouse_.cancel();
-        const auto assets = std::filesystem::path(ALPHA_PROJECT_ROOT)/"assets";
+        const auto assets = Editor::project.root/"assets";
         if (ModelImport::image(path)) {
-            auto key = AssetDrop::importImage(runtime_,path,assets,std::filesystem::path(ALPHA_EDITOR_BUILD)/"bin/assets");
+            auto key = AssetDrop::importImage(runtime_,path,assets,Editor::project.build/"bin/assets");
             if (!key) { report(fail(key.error()),{}); return; }
             if (assets/ *key != path) files_.refresh();
             report(asset_.open(runtime_,assets/ *key,assets),"Preview " + *key);
@@ -796,7 +797,7 @@ class Workspace {
     void browse(const std::filesystem::path& path) {
         namespace fs = std::filesystem;
         std::error_code ec;
-        auto relative = path.lexically_relative(ALPHA_PROJECT_ROOT);
+        auto relative = path.lexically_relative(Editor::project.root);
         if (relative.empty() || *relative.begin() == ".." || fs::canonical(path, ec) != path || ec ||
             !fs::is_regular_file(path, ec)) {
             files_.refresh();
@@ -840,7 +841,7 @@ class Workspace {
             return;
         }
         auto& edit=document_.edit;
-        const auto assets=std::filesystem::path(ALPHA_PROJECT_ROOT)/"assets";
+        const auto assets=Editor::project.root/"assets";
         const auto relative=file.lexically_relative(assets).generic_string();
         if (place && !relative.empty() && materialPath(relative) && edit.object() && edit.object()->role!="Camera") {
             document_.store("Assign material");
@@ -849,7 +850,7 @@ class Workspace {
             report({},"Assigned "+relative);
             return;
         }
-        auto path=AssetDrop::import(runtime_,file,assets,std::filesystem::path(ALPHA_EDITOR_BUILD)/"bin/assets");
+        auto path=AssetDrop::import(runtime_,file,assets,Editor::project.build/"bin/assets");
         if (!path) {report(fail(path.error()),{});return;}
         files_.refresh();
         if (path->parts.empty()) {
@@ -1011,7 +1012,7 @@ class Workspace {
             asset_.inspector(ui_, x, w,
                 [&](int y, auto label, auto value, auto key) { field(y, label, value, key); },
                 [&](bool add,bool separate=false) { saveSprite(add,separate); },
-                [&](const auto& key) { openSource(std::filesystem::path(ALPHA_PROJECT_ROOT)/"assets"/key); },
+                [&](const auto& key) { openSource(Editor::project.root/"assets"/key); },
                 [&](bool alpha) { sliceSprite(alpha); });
             return;
         }
@@ -1051,7 +1052,7 @@ class Workspace {
             return;
         }
         if (!materials.requested.empty()) {
-            openSource(std::filesystem::path(ALPHA_PROJECT_ROOT) / std::exchange(materials.requested, {}));
+            openSource(Editor::project.root / std::exchange(materials.requested, {}));
             return;
         }
         if (components_.draw(ui_, document_, x, w, object, field_, draft_,
@@ -1061,7 +1062,7 @@ class Workspace {
             if (std::exchange(components_.createRequested, false))
                 beginCreate();
             else if (!components_.requested.empty())
-                openSource(std::filesystem::path(ALPHA_PROJECT_ROOT) /
+                openSource(Editor::project.root /
                                std::exchange(components_.requested, {}),
                            components_.line);
             return;
@@ -1218,12 +1219,12 @@ class Workspace {
                 }
             } else if (w >= 550)
                 ui_.text({a + 88, region.y, 130, 31}, "320 x 240", dim);
-            if (!spatial && !play_.playing() && w >= 530 && !DialoguePreview::source().empty() &&
+            if (!spatial && !play_.playing() && w >= 530 && !dialogue_.source().empty() &&
                 ui_.button({a + 193, region.y + 4, 85, 22}, "Dialogue", dialogue_.editing(script_))) {
                 if (dialogue_.editing(script_))
                     script_.hide();
                 else
-                    openSource(DialoguePreview::source());
+                    openSource(dialogue_.source());
             }
             if (!play_.playing() && w >= (spatial ? 696 : 644))
                 transform_.controls(ui_,a+(spatial?185:285),region.y+4,spatial);
@@ -1415,7 +1416,7 @@ class Workspace {
             auto [end, err] = std::from_chars(text.data() + pos + 1, text.data() + text.size(), line);
             if (err != std::errc{} || line == 0 || end == text.data() + text.size() || *end != ':')
                 continue;
-            auto path = (std::filesystem::path(ALPHA_PROJECT_ROOT) / text.substr(0, pos)).lexically_normal();
+            auto path = (Editor::project.root / text.substr(0, pos)).lexically_normal();
             if (std::ranges::find(files, path) != files.end())
                 openSource(path, line);
             return;
@@ -1556,7 +1557,7 @@ class Workspace {
             }
             if (kind == "open" && !play_.playing()) {
                 const auto& files = script_.files();
-                auto found = std::ranges::find(files, std::filesystem::path(ALPHA_PROJECT_ROOT) / arg);
+                auto found = std::ranges::find(files, Editor::project.root / arg);
                 if (found == files.end())
                     report(fail("Unknown project file"), {});
                 else {
@@ -1973,12 +1974,12 @@ class Workspace {
         if (logs.lines.size() != 401)
             return fail("Console object list");
         auto initial = frame();
-        auto layout = readDocumentFile(EditorStyle::initial);
+        auto layout = readDocumentFile(EditorStyle::initial());
         if (!layout)
             return fail(layout.error());
         if (auto status = EditorStyle::checkFrame(*layout, initial); !status)
             return status;
-        auto sample = readDocumentFile(EditorStyle::examplePath);
+        auto sample = readDocumentFile(EditorStyle::examplePath());
         if (!sample)
             return fail(sample.error());
         auto test = frame();
@@ -2125,7 +2126,7 @@ class Workspace {
 
   public:
     Workspace(Runtime& runtime, std::filesystem::path path, PlayModules& modules)
-        : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,ALPHA_PROJECT_ROOT "/assets"), ui_(runtime) {}
+        : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) {}
     ~Workspace() {
         if (play_.playing())
             (void)play_.stop(runtime_);
@@ -2140,6 +2141,7 @@ class Workspace {
         if (!api)
             return fail(api.error());
         document_.catalog = *api;
+        dialogue_.bind(*api);
         components_.refresh(**api, document_);
         return {};
     }

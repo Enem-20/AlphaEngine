@@ -30,7 +30,10 @@ class PlayModules {
     std::vector<std::unique_ptr<Build>> builds_;
 
   public:
-    explicit PlayModules(Path directory) : source_(std::move(directory) / ALPHA_PLAY_LIBRARY) {}
+    PlayModules(Path directory, Path library) : source_(std::move(directory) / library) {}
+#ifdef ALPHA_PLAY_LIBRARY
+    explicit PlayModules(Path directory) : PlayModules(std::move(directory),ALPHA_PLAY_LIBRARY) {}
+#endif
 
     Alpha::Engine::Result<const PlayApi*> load() {
         using Alpha::Engine::fail;
@@ -58,9 +61,9 @@ class PlayModules {
         if (!entry)
             return fail(SDL_GetError());
         auto* api = entry();
-        if (!api || api->version != 7 || !api->describe || !api->validate || !api->current || !api->create ||
+        if (!api || api->version != 8 || !api->describe || !api->validate || !api->current || !api->create ||
             !api->destroy || !api->start || !api->frame || !api->scene || !api->index || !api->object ||
-            !api->view || !api->paint)
+            !api->view || !api->paint || !api->allow || !api->source || !api->preview)
             return fail("Incompatible game module");
         build->api = api;
         builds_.push_back(std::move(build));
