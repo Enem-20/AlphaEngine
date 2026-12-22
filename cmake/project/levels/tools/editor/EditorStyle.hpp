@@ -109,7 +109,7 @@ class EditorStyle {
             *prelude += " do " + source +
                         "\nend local update=Update function Update(dt) if update then update(dt) end "
                         "editorFrame(dt,update) end";
-            auto status = script_.open(prelude->data(), unsigned(prelude->size()), target_, widgets);
+            auto status = script_.open(prelude->data(), unsigned(prelude->size()), target_, widgets, 1024 * 1024);
             frame_ = nullptr;
             if (!status)
                 return status;
@@ -294,6 +294,22 @@ ui:mount(Canvas{
         if (auto result = vm.open("function Update(dt) " + code + "\nend", &frame); !result)
             return result;
         return vm.evaluate(frame, state);
+    }
+    static Status checkRedraws(const std::string& code, auto makeFrame) {
+        Layout test;
+        auto first = makeFrame();
+        auto load = test.open(code + R"(
+function Update(dt)
+    local rows = {}
+    for i=1,512 do rows[i]={i,i+1,i+2} end
+end)", &first);
+        if (!load) return load;
+        for (int i = 0; i < 120; ++i) {
+            auto frame = makeFrame();
+            if (auto status = test.update(1.f / 60, &frame); !status)
+                return fail("Lua redraw " + std::to_string(i) + " - " + status.error());
+        }
+        return {};
     }
     static Status checkFrame(const std::string& code, EditorFrame& frame) {
         Layout test;

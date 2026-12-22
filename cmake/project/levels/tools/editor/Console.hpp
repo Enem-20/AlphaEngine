@@ -97,35 +97,11 @@ class ConsolePanel {
     void input(Surface& ui, Box b, Focus kind) {
         auto& d = kind == Command ? command_ : filter_;
         auto& left = kind == Command ? commandLeft_ : filterLeft_;
-        if (ui.click(b)) {
+        if (TextInput::field(ui, b, d, left, focus_ == kind,
+                             kind == Command ? "Command or Lua    /    help    /    Tab to complete" : "Filter")) {
             focus_ = kind;
-            d.move(d.atColumn(0, left + std::max(0, int(ui.mouse.x) - b.x - 2) / 9));
+            visible_ = true;
         }
-        bool active = focus_ == kind;
-        visible_ |= active;
-        ui.fill(b, 0x212121);
-        ui.outline(b, active ? 0x467dae : 0x151515);
-        const int columns = std::max(1, (b.w - 13) / 9);
-        const int caret = d.column(d.cursor);
-        left = std::clamp(left, std::max(0, caret - columns), caret);
-        if (active && d.anchor != d.cursor) {
-            int other = std::clamp(d.column(d.anchor) - left, 0, columns);
-            ui.fill({b.x + 6 + std::min(caret - left, other) * 9, b.y + 3, std::abs(caret - left - other) * 9,
-                     b.h - 6},
-                    0x325d89);
-        }
-        if (d.text.empty() && !active)
-            ui.text({b.x + 7, b.y, b.w - 12, b.h},
-                    kind == Command ? "Command or Lua    /    help    /    Tab to complete" : "Filter",
-                    0xaaaaaa);
-        else {
-            auto begin = d.atColumn(0, left);
-            ui.text({b.x + 6, b.y, b.w - 10, b.h},
-                    std::string_view(d.text).substr(begin, d.atColumn(begin, columns) - begin), 0xe0e0e0,
-                    false, true);
-        }
-        if (active && SDL_GetTicks() % 1000 < 620)
-            ui.fill({b.x + 6 + 9 * (caret - left), b.y + 4, 1, b.h - 8}, 0xf6f6f6);
     }
     void recall(int delta) {
         if (!previous_)

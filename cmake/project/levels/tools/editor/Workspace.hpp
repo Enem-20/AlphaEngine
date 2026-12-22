@@ -92,6 +92,7 @@ class Workspace {
         select(savedIndex_);
     }
     std::string message_{"Ready"}, field_, draft_;
+    bool canvasSelected_{};
     int offset_{};
     ObjectTree tree_;
     FileTree files_;
@@ -214,6 +215,14 @@ class Workspace {
     void commit() {
         if (field_.empty())
             return;
+        if (field_ == "Canvas W" || field_ == "Canvas H") {
+            canvasSelected_ = false;
+            auto size = field_ == "Canvas W" ? document_.edit.scene().canvasWidth : document_.edit.scene().canvasHeight;
+            if (draft_.empty() || draft_ == std::to_string(size)) {
+                field_.clear();
+                return;
+            }
+        }
         if (field_.starts_with("Sprite ")) {
             auto status = asset_.sprites.edit(std::string_view(field_).substr(7),draft_);
             field_.clear();
@@ -251,6 +260,15 @@ class Workspace {
                 field_.clear();
                 return;
             }
+            bool canvas = field_ == "Canvas W" || field_ == "Canvas H";
+            if (canvas && ctrl && pressed(SDL_SCANCODE_A)) {
+                canvasSelected_ = true;
+                return;
+            }
+            if (canvas && canvasSelected_ && (pressed(SDL_SCANCODE_BACKSPACE) || pressed(SDL_SCANCODE_DELETE))) {
+                draft_.clear();
+                canvasSelected_ = false;
+            }
             if (pressed(42) && !draft_.empty()) {
                 auto end = draft_.size() - 1;
                 while (end && (static_cast<unsigned char>(draft_[end]) & 192) == 128)
@@ -260,7 +278,16 @@ class Workspace {
             bool shift = w.isKeyDown(225) || w.isKeyDown(229);
             if (ctrl && pressed(4))
                 draft_.clear();
-            if (!ctrl && draft_.size() < 31) {
+            if (canvas && !ctrl) {
+                for (int i = 0; i < 10; ++i) {
+                    if (pressed(i ? SDL_SCANCODE_1 + i - 1 : SDL_SCANCODE_0) ||
+                        pressed(i ? SDL_SCANCODE_KP_1 + i - 1 : SDL_SCANCODE_KP_0)) {
+                        if (canvasSelected_) draft_.clear();
+                        canvasSelected_ = false;
+                        if (draft_.size() < 10) draft_ += char('0' + i);
+                    }
+                }
+            } else if (!ctrl && draft_.size() < 31) {
                 for (int k = 4; k < 30; ++k)
                     if (pressed(k))
                         draft_ += char((shift ? 'A' : 'a') + k - 4);
@@ -274,7 +301,7 @@ class Workspace {
                 if (pressed(55) || pressed(99))
                     draft_ += '.';
             }
-            if (pressed(40) || ui_.mouse.pressed || (ctrl && pressed(22)))
+            if (pressed(40) || pressed(SDL_SCANCODE_KP_ENTER) || ui_.mouse.pressed || (ctrl && pressed(22)))
                 commit();
             if (!ctrl)
                 return;
@@ -872,11 +899,13 @@ class Workspace {
     }
     void editBox(Box input, const std::string& value, const std::string& key) {
         int y = input.y;
-        ui_.fill(input, 0x242424);
+        bool selected = canvasSelected_ && key == field_ && (key == "Canvas W" || key == "Canvas H");
+        ui_.fill(input, selected ? 0x325d89 : 0x242424);
         ui_.outline(input, key == field_ ? blue : border);
         ui_.text({input.x + 6, y, input.w - 10, 24}, key == field_ ? draft_ + "|" : value);
         if (!play_.playing() && ui_.click(input)) {
             field_ = key;
+            canvasSelected_ = key == "Canvas W" || key == "Canvas H";
             draft_ = value;
         }
     }
@@ -1215,17 +1244,14 @@ class Workspace {
     void diagnostic(std::string_view text) {
         if (text.empty() || play_.playing())
             return;
+        auto location = BuildLocation::parse(text);
+        if (!location.line) return;
         const auto& files = script_.files();
-        for (auto pos = text.find(':'); pos != text.npos; pos = text.find(':', pos + 1)) {
-            unsigned line{};
-            auto [end, err] = std::from_chars(text.data() + pos + 1, text.data() + text.size(), line);
-            if (err != std::errc{} || line == 0 || end == text.data() + text.size() || *end != ':')
-                continue;
-            auto path = (Editor::project.root / text.substr(0, pos)).lexically_normal();
-            if (std::ranges::find(files, path) != files.end())
-                openSource(path, line);
-            return;
-        }
+        auto path = (Editor::project.root / location.path).lexically_normal();
+        if (std::ranges::find(files, path) == files.end()) return;
+        openSource(path, location.line);
+        if (script_.active && script_.document().path == path)
+            script_.buildMessage(location.line, location.column, location.message);
     }
     void showConsole(Box box, bool output) {
         auto command = console_.draw(ui_, box, output);

@@ -13,6 +13,7 @@ extern "C" {
 #include <lua.h>
 #if !defined(ALPHA_PS1)
 #include <luajit.h>
+#include <lauxlib.h>
 #endif
 }
 
@@ -578,6 +579,21 @@ int PortableLua::prepare(lua_State* vm) {
     lua_setglobal(vm, "math");
     return 0;
 }
+
+#if !defined(ALPHA_PS1)
+Status PortableLua::checkSyntax(const char* source, std::size_t size) {
+    if (!source) return fail("Missing Lua source");
+    auto* vm = luaL_newstate();
+    if (!vm) return fail("Insufficient Lua memory");
+    Status result;
+    if (luaL_loadbufferx(vm, source, size, "=source", "t")) {
+        const char* error = lua_tostring(vm, -1);
+        result = fail(error ? error : "Lua syntax error");
+    }
+    lua_close(vm);
+    return result;
+}
+#endif
 
 Status PortableLua::failure() {
     const char* message = lua_type(vm_, -1) == LUA_TSTRING ? lua_tostring(vm_, -1) : "Lua error";

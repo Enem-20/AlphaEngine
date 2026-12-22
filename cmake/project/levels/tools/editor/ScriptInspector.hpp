@@ -6,17 +6,23 @@
 #include <SDL3/SDL.h>
 #include "TextInput.hpp"
 #include "JsonMenu.hpp"
+#include "CodeSearch.hpp"
+#include "CodeDiagnostics.hpp"
 
 namespace Editor {
 class ScriptInspector {
     using Path = std::filesystem::path;
     CodeDocument doc_;
+    CodeSearch search_;
+    CodeDiagnostics diagnostics_;
+    int pageRows_{10};
     JsonMenu menu_;
     bool showMenu_{}, discard_{};
     bool json() const { return doc_.path.extension() == ".json"; }
     bool menu() const { return showMenu_ && json(); }
     void mode(bool fields) {
         if (!menu_.finish(doc_)) return;
+        search_.close();
         showMenu_ = fields;
         menu_.reveal();
         reveal_ = true;
@@ -39,13 +45,12 @@ class ScriptInspector {
     void key(SDL_KeyboardEvent e) {
         bool ctrl = e.mod & SDL_KMOD_CTRL, shift = e.mod & SDL_KMOD_SHIFT;
         auto& d = doc_;
-        auto p = d.cursor;
         auto code = e.scancode;
         reveal_ = true;
         if (ctrl) {
             if (code == SDL_SCANCODE_S)
                 save();
-            if (code == SDL_SCANCODE_SPACE)
+            else if (code == SDL_SCANCODE_SPACE)
                 d.suggest(true);
             else
                 TextInput::edit(d, e);
@@ -65,7 +70,7 @@ class ScriptInspector {
                 d.choices.clear();
                 return;
             }
-            if (code == SDL_SCANCODE_TAB || code == SDL_SCANCODE_RETURN) {
+            if ((code == SDL_SCANCODE_TAB && !shift) || code == SDL_SCANCODE_RETURN) {
                 d.accept();
                 return;
             }
@@ -77,16 +82,17 @@ class ScriptInspector {
         case SDL_SCANCODE_DOWN:
             d.vertical(1, shift);
             break;
+        case SDL_SCANCODE_PAGEUP:
+        case SDL_SCANCODE_PAGEDOWN:
+            d.vertical(code == SDL_SCANCODE_PAGEUP ? -pageRows_ : pageRows_, shift);
+            break;
         case SDL_SCANCODE_TAB:
-            d.replace("    ");
+            d.indent(shift);
             break;
-        case SDL_SCANCODE_RETURN: {
-            auto a = d.begin(p), b = a;
-            while (b < p && (d.text[b] == ' ' || d.text[b] == '\t'))
-                ++b;
-            d.replace("\n" + d.text.substr(a, b - a));
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER:
+            d.newline();
             break;
-        }
         default:
             TextInput::edit(d, e);
         }
@@ -106,6 +112,8 @@ class ScriptInspector {
             else if (ctrl && (code == SDL_SCANCODE_Z || code == SDL_SCANCODE_Y) && !menu_.dirty())
                 undo(code == SDL_SCANCODE_Y || (event.key.mod & SDL_KMOD_SHIFT));
             else menu_.input(doc_,event);
+        } else if (search_.handle(doc_, event)) {
+            reveal_ = true;
         } else if (event.text.empty())
             key(event.key);
         else {
@@ -120,6 +128,7 @@ class ScriptInspector {
     void open(Path file, bool cycle = false) {
         if (!finishField()) return;
         if (file == doc_.path && dirty()) {
+            search_.close();
             active = true;
             return;
         }
@@ -150,12 +159,14 @@ class ScriptInspector {
             else
                 std::rotate(it, it + 1, recent_.end());
         }
+        search_.close();
+        diagnostics_ = {};
         active = true;
         first_ = left_ = 0;
         discard_ = drag_ = false;
         menu_.reveal();
         reveal_ = true;
-        info = "Ctrl + Tab   Switch    Ctrl + W   Scene    Ctrl + S   Save";
+        info = "Ctrl+F Find   Ctrl+H Replace   Ctrl+G Line";
     }
     void discard() {
         if (!discard_) {
@@ -236,6 +247,7 @@ class ScriptInspector {
     void hide() {
         if (!finishField()) return;
         menu_.cancel();
+        search_.close();
         discard_ = false;
         active = false;
     }
@@ -286,6 +298,13 @@ class ScriptInspector {
     }
     const CodeDocument& document() const { return doc_; }
     void browse(const Path& file) { open(file); }
+    void buildMessage(unsigned line, unsigned column, std::string_view message) {
+        if (!line || line > unsigned(doc_.lineCount())) return;
+        mode(false);
+        auto start = doc_.lineStart(int(line)-1);
+        doc_.move(doc_.atColumn(start, int(std::min<unsigned>(column, 10000000)) - 1));
+        diagnostics_.build(doc_, int(line)-1, message);
+    }
     void openSource(const Path& file, unsigned line = 0) {
         scripts = true;
         refresh();
@@ -295,14 +314,7 @@ class ScriptInspector {
             if (found != files_.end())
                 page_ = int(found - files_.begin());
             if (!line) return;
-            std::size_t start = 0;
-            for (unsigned n = 1; n < line; ++n) {
-                const auto next = doc_.text.find('\n', start);
-                if (next == std::string::npos)
-                    break;
-                start = next + 1;
-            }
-            doc_.move(start);
+            doc_.move(doc_.lineStart(int(std::min<unsigned>(line, doc_.lineCount())) - 1));
             reveal_ = true;
         }
     }
@@ -447,8 +459,13 @@ class ScriptInspector {
         auto& d = doc_;
         int w = ui.width - right, h = ui.height - 63;
         ui.fill({right, 40, w, h}, 0x282828);
-        ui.text({right + 10, 40, w - 18, 27},
+        ui.text({right + 10, 40, w - 125, 27},
                 "Inspector    /    " + d.path.filename().string() + (dirty() ? " *" : ""));
+        if (!menu()) {
+            if (ui.button({ui.width-116,43,44,22}, "Find")) search_.open(d, SDL_SCANCODE_F);
+            if (ui.button({ui.width-70,43,64,22}, "Replace")) search_.open(d, SDL_SCANCODE_H);
+            if (ui.mouse.pressed && ui.mouse.y < 67) reveal_ = true;
+        }
         if (ui.button({right + 6, 71, 56, 23}, "Save", false, dirty()))
             save();
         if (ui.button({right + 65, 71, 56, 23}, "Undo"))
@@ -473,21 +490,36 @@ class ScriptInspector {
                 return;
             }
         }
-        int rows = std::max(1, (h - 91 - (top-100)) / 20), cols = std::max(4, (w - 58) / 9), x = right + 48, y = top;
-        int row = int(std::count(d.text.begin(), d.text.begin() + d.cursor, '\n')), col = d.column(d.cursor);
+        top = search_.draw(ui, d, right, top, reveal_);
+        diagnostics_.update(d);
+        const auto& issue = diagnostics_.message();
+        if (!issue.empty()) {
+            Box banner{right + 6, top, w - 12, 22};
+            ui.fill(banner, 0x482e30);
+            auto prefix = diagnostics_.row() < 0 ? "" : "Ln " + std::to_string(diagnostics_.row()+1) + "  ";
+            ui.text({right+10, top, w-20, 22}, prefix + issue, 0xffb0a6);
+            if (ui.click(banner) && diagnostics_.row() >= 0) {
+                search_.close();
+                d.move(d.lineStart(diagnostics_.row()));
+                reveal_ = true;
+            }
+            top += 25;
+        }
+        int rows = std::max(1, (ui.height - 48 - top) / 20), cols = std::max(4, (w - 58) / 9);
+        int x = right + 48, y = top;
+        pageRows_ = std::max(1, rows - 1);
+        int row = d.row(d.cursor), col = d.column(d.cursor);
         if (reveal_) {
             first_ = std::clamp(first_, row - rows + 1, row);
             left_ = std::clamp(left_, col - cols + 1, col);
             reveal_ = false;
         }
         first_ += ui.scroll({right, 40, w, h});
-        int lines = 1 + std::ranges::count(d.text, '\n');
+        int lines = d.lineCount();
         first_ = std::clamp(first_, 0, std::max(0, lines - rows));
         Box page{x, y, cols * 9, rows * 20};
         ui.fill({right, y, w, page.h}, 0x202124);
-        std::size_t pos = 0;
-        for (int n = 0; n < first_; ++n)
-            pos = d.end(pos) + 1;
+        auto pos = d.lineStart(first_);
         int cx = x + (col - left_) * 9, cy = y + (row - first_) * 20;
         int suggestions = std::min(6, int(d.choices.size()));
         int start = std::max(0, d.choice - suggestions + 1);
@@ -495,6 +527,7 @@ class ScriptInspector {
         if (menu.y + menu.h > y + page.h)
             menu.y = cy - menu.h;
         bool popup = suggestions && row >= first_ && row < first_ + rows;
+        if (ui.mouse.pressed && ui.hover(page)) search_.close();
         if (ui.mouse.pressed)
             drag_ = ui.hover(page) && !(popup && ui.hover(menu));
         if (!ui.mouse.down && !ui.mouse.pressed)
@@ -505,18 +538,36 @@ class ScriptInspector {
             if (row == n)
                 ui.fill({right, top, w, 20}, 0x292e33);
             if (drag_ && ui.hover({x, top, page.w, 20})) {
-                d.move(d.atColumn(pos, left_ + int((ui.mouse.x - x + 4) / 9)), !ui.mouse.pressed);
+                auto at = d.atColumn(pos, left_ + int((ui.mouse.x - x + 4) / 9));
+                d.move(at, !ui.mouse.pressed);
+                if (ui.mouse.pressed && ui.gestures.twice && at < stop) {
+                    auto isWord = [&](std::size_t i) {
+                        return CodeDocument::word(d.text[i]) || static_cast<unsigned char>(d.text[i]) >= 128;
+                    };
+                    if (isWord(at)) {
+                        while (d.anchor > pos && isWord(d.prev(d.anchor))) d.anchor = d.prev(d.anchor);
+                        while (d.cursor < stop && isWord(d.cursor)) d.cursor = d.next(d.cursor);
+                    }
+                    drag_ = false;
+                }
                 popup = false;
             }
+            if (ui.click({right,top,46,20})) {
+                search_.close();
+                d.move(pos);
+                d.move(std::min(d.text.size(), stop + 1), true);
+                popup = false;
+            }
+            search_.highlight(ui, d, {x, top, page.w, 20}, pos, stop, left_);
             auto [a, b] = std::minmax(d.cursor, d.anchor);
             if (a != b && a <= stop && b >= pos) {
                 int l = std::clamp(d.column(std::max(a, pos)) - left_, 0, cols);
                 int r = std::clamp(d.column(std::min(b, stop)) - left_, 0, cols);
                 ui.fill({x + l * 9, top, (r - l) * 9, 20}, 0x34577a);
             }
-            ui.text({right + 4, top, 40, 20}, std::to_string(n + 1), row == n ? 0xdadada : 0x82898f, true);
+            ui.text({right + 4, top, 40, 20}, std::to_string(n + 1), diagnostics_.row() == n ? 0xff8276 : row == n ? 0xdadada : 0x82898f, true);
             line(ui, {x, top, page.w, 20}, pos);
-            if (row == n && cx >= x && cx < x + page.w)
+            if (!search_.active() && row == n && cx >= x && cx < x + page.w)
                 ui.fill({cx, top + 1, 1, 18}, 0xffffff);
             pos = stop + 1;
         }
@@ -536,8 +587,9 @@ class ScriptInspector {
             }
             ui.outline(menu, 0x636363);
         }
+        auto hint = search_.active() ? search_.help() : d.hint();
         ui.text({right + 8, ui.height - 48, w - 12, 23},
-                "Ln " + std::to_string(row + 1) + "   Col " + std::to_string(col + 1) + "     " + info,
+                "Ln " + std::to_string(row + 1) + "   Col " + std::to_string(col + 1) + "     " + (hint.empty() ? info : std::string(hint)),
                 0xbdbdbd);
     }
 };
