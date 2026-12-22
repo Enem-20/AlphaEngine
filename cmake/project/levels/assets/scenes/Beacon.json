@@ -1,0 +1,41 @@
+{
+  "name": "Beacon",
+  "objects": [
+    {
+      "name": "Tower",
+      "role": "Block",
+      "x": 232,
+      "y": 150,
+      "width": 34,
+      "height": 98,
+      "color": "#58548b"
+    },
+    {
+      "name": "Light",
+      "role": "Block",
+      "x": 232,
+      "y": 89,
+      "width": 42,
+      "height": 16,
+      "color": "#f69b6e"
+    },
+    {
+      "name": "Gate",
+      "role": "Exit",
+      "x": 35,
+      "y": 55,
+      "width": 14,
+      "height": 44,
+      "color": "#54d7ab"
+    },
+    {
+      "name": "Player",
+      "role": "Player",
+      "x": 274,
+      "y": 156,
+      "width": 16,
+      "height": 16,
+      "color": "#ffcf65"
+    }
+  ]
+}

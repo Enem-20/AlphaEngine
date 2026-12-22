@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include <Alpha/Engine/FixedAtlas.hpp>
 #include <Alpha/Engine/FixedResources.hpp>
 #include <cstdint>
 #include <cstring>
@@ -6,6 +7,28 @@
 using namespace Alpha::Engine;
 
 namespace {
+void atlas() {
+    FixedAtlas<2> pages;
+    CHECK_ERROR(pages.insert({}));
+    CHECK(!pages.size() && !pages.page(0).valid());
+    const std::uint8_t rgba[]{255, 0, 0, 255, 0, 255, 0, 0};
+    auto red = MUST(pages.insert({nullptr, 2, 1, 1, rgba}));
+    CHECK(red.page == 0 && red.area.w == 2 && red.area.h == 1);
+    CHECK(pages.page(0).pixels[0] == pixel(0xff0000) && pages.page(0).pixels[1] == 0);
+    std::uint16_t row[254]{};
+    row[253] = pixel(0x0000ff);
+    auto blue = MUST(pages.insert({row, 254, 1, 1}));
+    CHECK(blue.area.u == 2 && blue.area.v == 0 && pages.page(0).pixels[255] == row[253]);
+    CHECK(pages.page(0).revision == 2);
+    static std::uint16_t full[256 * 256]{};
+    auto lower = MUST(pages.insert({full, 256, 255, 1}));
+    CHECK(lower.page == 0 && lower.area.v == 1);
+    auto last = MUST(pages.insert({full, 256, 256, 1}));
+    CHECK(last.page == 1 && pages.size() == 2);
+    CHECK_ERROR(pages.insert({row, 1, 1, 1}));
+    CHECK(pages.page(1).revision == 1 && !pages.page(2).valid());
+}
+
 enum class Side : unsigned short { Left = 258, Right = 1122 };
 struct Point { char id; int x; };
 struct State {
@@ -219,6 +242,7 @@ void storage() {
 }
 
 int main() {
+    atlas();
     archives();
 #if ALPHA_HAS_STATIC_REFLECTION
     reflectedResources();

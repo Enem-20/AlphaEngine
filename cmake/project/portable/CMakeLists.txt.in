@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.28...3.30)
+if(ALPHA_GROUP)
+    project(AlphaSuperbuild LANGUAGES NONE)
+    include(cmake/superbuild/CMakeLists.txt)
+    return()
+endif()
+
+project(@GAME_NAME@ LANGUAGES C CXX)
+if(ALPHA_EXPECTED_SDK_TARGET)
+    include("${AlphaEngine_DIR}/SDKManifest.cmake")
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" alpha_sdk_configuration)
+    alpha_check_sdk_manifest("${AlphaEngine_DIR}" "${ALPHA_EXPECTED_SDK_TARGET}" "${alpha_sdk_configuration}")
+endif()
+find_package(AlphaEngine CONFIG REQUIRED NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+
+@GAME_BUILD@

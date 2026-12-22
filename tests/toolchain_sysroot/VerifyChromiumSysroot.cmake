@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.28)
+# Linux integration test with -DARCHIVE=... -DEXTRACT=... [-DGCC=...]
+file(SHA256 "${ARCHIVE}" digest)
+if(NOT digest STREQUAL "f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e")
+    message(FATAL_ERROR "Expected the pinned Chromium bullseye amd64 sysroot")
+endif()
+find_program(GCC NAMES gcc-16 gcc REQUIRED)
+string(RANDOM LENGTH 10 token)
+set(work "${CMAKE_CURRENT_BINARY_DIR}/verify-${token}")
+set(root "${work}/sysroot")
+execute_process(COMMAND "${EXTRACT}" "${ARCHIVE}" "${root}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/../../cmake/toolchains/Release.cmake"
+    -- check "${root}" --windows COMMAND_ERROR_IS_FATAL ANY)
+set(lib "${root}/lib/x86_64-linux-gnu")
+set(usr "${root}/usr/lib/x86_64-linux-gnu")
+execute_process(COMMAND "${GCC}" "--sysroot=${root}" "-B${usr}/" -isystem "${root}/usr/include/x86_64-linux-gnu"
+    "-L${lib}" "-L${usr}" "-Wl,-rpath-link,${lib}:${usr}" -Wl,-t "${CMAKE_CURRENT_LIST_DIR}/Probe.c"
+    -o "${work}/probe" -lX11 -lGL -lm -pthread -ldl OUTPUT_VARIABLE trace COMMAND_ERROR_IS_FATAL ANY)
+foreach(name IN ITEMS crti.o crtn.o libc.so libX11.so libGL.so)
+    string(FIND "${trace}" "${usr}/${name}" index)
+    if(index LESS 0)
+        message(FATAL_ERROR "The linker did not use ${name} from the sysroot")
+    endif()
+endforeach()
+execute_process(COMMAND "${work}/probe" COMMAND_ERROR_IS_FATAL ANY)
+file(REMOVE_RECURSE "${work}")

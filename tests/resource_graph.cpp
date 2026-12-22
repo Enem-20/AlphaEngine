@@ -198,6 +198,17 @@ void runtimeGraph(const char* module) {
     MUST(pending.get());
     auto live = MUST(resources.load<Node>("links.asav"));
     checkLinks(live, 7);
+    MUST(resources.save("guard.asav", 13));
+    auto old = MUST(resources.add("guard.asav", 13));
+    CHECK_ERROR(resources.save("guard.asav", *live));
+    CHECK_ERROR(resources.saveAsync("guard.asav", *live).get());
+    CHECK(resources.get(old) && MUST(resources.load<int>("guard.asav")) == 13);
+    CHECK(MUST(loadFile<int>(root / "guard.asav")) == 13);
+    MUST(resources.unload("guard.asav"));
+    auto cached = MUST(resources.add("guard.asav", *live));
+    MUST(resources.saveAsync("guard.asav", *live).get());
+    CHECK(!resources.get(cached));
+    checkLinks(MUST(loadSharedFile<Node>(root / "guard.asav")), 7);
     checkLinks(MUST(resources.loadAsync<Node>("links.asav").get()), 7);
     CHECK_ERROR(loadFile<Node>(root / "links.asav"));
     checkLinks(MUST(loadSharedFile<Node>(root / "links.asav")), 7);

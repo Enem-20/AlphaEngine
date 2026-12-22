@@ -1,0 +1,166 @@
+#pragma once
+
+#include <Alpha/Engine/GameLimits.hpp>
+#include <Alpha/Engine/detail/GameBuffer.hpp>
+#include <Alpha/Engine/PortablePhysics.hpp>
+#include <Alpha/Engine/RigidBody.hpp>
+
+namespace Alpha::Engine::Physics {
+#if ALPHA_PHYSICS_FIXED
+using SceneScalar = Fixed16;
+#else
+using SceneScalar = float;
+#endif
+
+template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class PortableLayer {
+    static constexpr unsigned limit = GameLimits::dynamic ? 0 : GameLimits::objects;
+    using Body = PortableBody<D, S>;
+    detail::GameBuffer<Body, limit> bodies_;
+    detail::GameBuffer<unsigned, limit> order_;
+    unsigned count_{}, used_{};
+    struct Mass {
+        S volume{}, inverse{};
+        float density{};
+    };
+    detail::GameBuffer<Mass, limit> masses_;
+    float unit_{1};
+
+    void read(Body& body, Mass& mass, const auto& transform, const Component& rb) const {
+        if (mass.density != rb.density || mass.inverse == S{}) {
+            mass.density = rb.density;
+            mass.inverse = S(1) / contact::maxOf(S(.001f), S(rb.density) * mass.volume);
+        }
+        body.inverseMass = rb.fixed ? S{} : mass.inverse;
+        auto receive = [&](unsigned axis, float value) {
+            if (value != float(body.position[axis]) * unit_)
+                body.position[axis] = S(value / unit_);
+        };
+        receive(0, transform.position.x);
+        receive(1, transform.position.y);
+        if (rb.fixed || rb.vx != float(body.velocity[0]))
+            body.velocity[0] = rb.fixed ? S{} : S(rb.vx);
+        if (rb.fixed || rb.vy != float(body.velocity[1]))
+            body.velocity[1] = rb.fixed ? S{} : S(rb.vy);
+        if constexpr (D == 3) {
+            receive(2, transform.position.z);
+            if (rb.fixed || rb.vz != float(body.velocity[2]))
+                body.velocity[2] = rb.fixed ? S{} : S(rb.vz);
+            body.gravityScale = rb.gravity ? S(1) : S{};
+        } else {
+            body.gravityScale = S(rb.gravity);
+        }
+        body.damping = S(rb.damping);
+        body.restitution = S(rb.restitution);
+        body.friction = S(rb.friction);
+    }
+
+  public:
+    PortableSolver<D, S> solver;
+
+    PortableLayer() { solver.gravity[1] = S(D == 2 ? 9.81f : -9.81f); }
+    void reset() { count_ = used_ = 0; }
+    void pixelsPerUnit(float scale) {
+        if (D == 2 && count_ == 0 && scale >= .001f)
+            unit_ = scale;
+    }
+    static constexpr unsigned invalid = ~0u;
+    unsigned insert(Body body) {
+        if (!bodies_.ensure(count_ + 1) || !order_.ensure(count_ + 1) || !masses_.ensure(count_ + 1))
+            return invalid;
+        if (count_ == used_)
+            order_[count_] = used_++;
+        unsigned id = order_[count_++];
+        body.user = invalid;
+        bodies_[id] = body;
+        return id;
+    }
+    Body& at(unsigned id) { return bodies_[id]; }
+    void step(float dt) {
+        solver.advance(bodies_.data(), order_.data(), count_, S(dt), [](const auto&, const auto&, const auto&) {});
+    }
+    bool add(unsigned index, const auto& transform, const Component& rb, float width, float height) {
+        if (index == invalid)
+            return false;
+        auto id = insert({});
+        if (id == invalid)
+            return false;
+        auto half = [](float size) { return contact::maxOf(S(.005f), contact::magnitude(S(size)) * S(.5f)); };
+        Body& body = bodies_[id];
+        body.user = index;
+        S volume;
+        if constexpr (D == 2) {
+            S x = half(width / unit_), y = half(height / unit_);
+            body.radius = (rb.circle || rb.capsule) ? contact::minOf(x, y) : S{};
+            body.half[0] = rb.circle ? S{} : x - body.radius;
+            body.half[1] = rb.circle ? S{} : y - body.radius;
+            volume = (body.radius > S{})
+                         ? body.radius * (S(3.14159265f) * body.radius + S(4) * (body.half[0] + body.half[1]))
+                         : S(4) * x * y;
+        } else {
+            S x = half(transform.scale.x), y = half(transform.scale.y), z = half(transform.scale.z);
+            if (rb.sphere) {
+                body.radius = contact::minOf(x, contact::minOf(y, z));
+                volume = S(4.1887902f) * body.radius * body.radius * body.radius;
+            } else {
+                body.half[0] = x;
+                body.half[1] = y;
+                body.half[2] = z;
+                volume = S(8) * x * y * z;
+            }
+        }
+        auto& mass = masses_[id];
+        mass = {volume};
+        read(body, mass, transform, rb);
+        return true;
+    }
+
+    void tick(S dt, auto&& find) {
+        unsigned active = 0;
+        for (unsigned i = 0; i < count_;) {
+            auto& body = bodies_[order_[i]];
+            if (body.user == invalid) {
+                auto id = order_[i];
+                order_[i++] = order_[active];
+                order_[active++] = id;
+                continue;
+            }
+            auto* obj = find(body.user);
+            auto* rb = obj ? obj->template getComponent<Component>() : nullptr;
+            if (!rb) {
+                auto free = order_[i];
+                order_[i] = order_[--count_];
+                order_[count_] = free;
+                continue;
+            }
+            if constexpr (requires { obj->active(); }) {
+                if (!obj->active()) {
+                    ++i;
+                    continue;
+                }
+            }
+            auto id = order_[i];
+            read(body, masses_[id], obj->transform(), *rb);
+            order_[i] = order_[active];
+            order_[active++] = id;
+            ++i;
+        }
+        solver.advance(bodies_.data(), order_.data(), active, dt, [](const auto&, const auto&, const auto&) {});
+        for (unsigned i = 0; i < active; ++i) {
+            auto& body = bodies_[order_[i]];
+            if (body.user == invalid || body.inverseMass == S{})
+                continue;
+            auto* obj = find(body.user);
+            auto* rb = obj->template getComponent<Component>();
+            auto& p = obj->transform().position;
+            p.x = float(body.position[0]) * unit_;
+            p.y = float(body.position[1]) * unit_;
+            rb->vx = float(body.velocity[0]);
+            rb->vy = float(body.velocity[1]);
+            if constexpr (D == 3) {
+                p.z = float(body.position[2]);
+                rb->vz = float(body.velocity[2]);
+            }
+        }
+    }
+};
+}

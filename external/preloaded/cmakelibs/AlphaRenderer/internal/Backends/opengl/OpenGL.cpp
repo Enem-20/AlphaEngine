@@ -237,6 +237,13 @@ struct GLWindow {
         vertices.reserve(batch.size() * 4);
         for (const auto& quad : batch) {
             if (quad.mesh) continue;
+            if (quad.triangle) {
+                for (unsigned i : {0u, 1u, 2u, 2u}) {
+                    const auto [u, v] = quad.texCoord(i);
+                    vertices.push_back({quad.xy[2*i], quad.xy[2*i+1], quad.color, u, v});
+                }
+                continue;
+            }
             const auto [u, v, du, dv] = quad.uv;
             vertices.push_back({quad.xy[0], quad.xy[1], quad.color, u, v});
             vertices.push_back({quad.xy[2], quad.xy[3], quad.color, u + du, v});

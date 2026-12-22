@@ -18,11 +18,23 @@ void poll(unsigned port, GameInput& input) {
 }
 }
 
-GameDevice::~GameDevice() {
-    if (owner == this) {
+GameDevice::~GameDevice() { (void)shutdown(); }
+
+Status GameDevice::checkThread() const { return {}; }
+Status GameDevice::drainJobs() { return jobs_.waitIdle(); }
+
+Status GameDevice::shutdown(detail::SceneCleanup cleanup) {
+    if (owner != this) return {};
+    return access_.shutdown([&] {
+        quit_ = true;
+        preferences_.close();
+        auto idle = drainJobs();
+        auto closed = cleanup();
         StopPAD();
         owner = nullptr;
-    }
+        audio_.retire();
+        return idle ? closed : idle;
+    });
 }
 
 Status GameDevice::open(const GameConfig& config, const char*) {
@@ -54,16 +66,6 @@ void GameDevice::requestQuit() { quit_ = true; }
 Result<GraphicsInfo> GameDevice::graphicsInfo() const {
     if (owner != this) return fail("Device is not open");
     return info_;
-}
-
-Result<GameCapabilities> GameDevice::capabilities() const {
-    if (owner != this) return fail("Device is not open");
-    GameCapabilities result{info_, 1};
-    result.hardwareProjection = true;
-#if ALPHA_PORTABLE_LUA
-    result.lua = true;
-#endif
-    return result;
 }
 
 Settings GameDevice::settings() const noexcept {
@@ -113,6 +115,10 @@ Status GameDevice::reloadSettings() { return settings().reload(); }
 Status GameDevice::watchModules() { return fail("Module hot reload unavailable on PlayStation"); }
 
 Status GameDevice::tick(float dt, const RenderFrame& frame) {
+    return access_.frame([&] { return present(dt, frame); });
+}
+
+Status GameDevice::present(float dt, const RenderFrame& frame) {
     if (owner != this || !(dt >= 0)) return fail("Invalid tick");
     if (frame.window > 1) return fail("Unknown window ID");
     if (auto status = Render::present(frame, preferences_.interval(), camera_); !status) return status;

@@ -1,10 +1,10 @@
 {
     "json.schemas": [
-        { "fileMatch": ["/src/examples/AlphaDemo/settings.json"], "url": "./src/cmake/project/.vscode/alpha-settings.schema.json" },
-        { "fileMatch": ["/src/examples/AlphaDemo/assets/ui/*.json"], "url": "./src/cmake/project/.vscode/alpha-ui.schema.json" }
+        { "fileMatch": ["/src/examples/AlphaDemo/settings.json"], "url": "./cmake/project/.vscode/alpha-settings.schema.json" },
+        { "fileMatch": ["/src/examples/AlphaDemo/assets/ui/*.json"], "url": "./cmake/project/.vscode/alpha-ui.schema.json" }
     ],
     "slang.additionalSearchPaths": [
-        "${workspaceFolder}/src/cmake/scripts",
+        "${workspaceFolder}/cmake/scripts",
         "${workspaceFolder}/src/examples/AlphaDemo/assets/shaders/modules"
     ]
 }

@@ -19,9 +19,31 @@ if(TARGET Alpha::Injection)
 endif()
 
 add_test(NAME platform_assets COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/platform_assets" -B "${CMAKE_CURRENT_BINARY_DIR}/platform-assets-check")
+add_test(NAME toolchain_package_v2 COMMAND "${CMAKE_COMMAND}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_package_v2/Test.cmake")
+add_test(NAME project_sources COMMAND "${CMAKE_COMMAND}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_registry/sources.cmake")
+add_test(NAME platform_registry COMMAND "${CMAKE_COMMAND}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_registry/registry.cmake")
+
+if(NOT CMAKE_CROSSCOMPILING AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME managed_project COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_lto/TestManagedProject.cmake")
+    find_package(LibArchive QUIET)
+    if(LibArchive_FOUND)
+        add_executable(test_extract_sysroot "${PROJECT_SOURCE_DIR}/cmake/toolchains/ExtractLinuxSysroot.cpp")
+        add_executable(test_sysroot_fixture toolchain_sysroot/Fixture.cpp)
+        foreach(target IN ITEMS test_extract_sysroot test_sysroot_fixture)
+            target_link_libraries(${target} PRIVATE LibArchive::LibArchive)
+            target_compile_options(${target} PRIVATE -std=gnu++23 -fno-exceptions -fno-rtti)
+        endforeach()
+        add_test(NAME toolchain_sysroot COMMAND "${CMAKE_COMMAND}"
+            "-DEXTRACT=$<TARGET_FILE:test_extract_sysroot>" "-DFIXTURE=$<TARGET_FILE:test_sysroot_fixture>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_sysroot/TestExtract.cmake")
+    endif()
+endif()
 
 add_test(NAME game_assets COMMAND "${CMAKE_COMMAND}"
-    "-DSYNC=${PROJECT_SOURCE_DIR}/src/cmake/scripts/game/SyncAssets.cmake"
+    "-DSYNC=${PROJECT_SOURCE_DIR}/cmake/scripts/game/SyncAssets.cmake"
     "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/game-assets"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/game_assets.cmake")
 
@@ -45,13 +67,13 @@ target_compile_definitions(test_ps1_shared PRIVATE ALPHA_PS1=1)
 add_test(NAME ps1_shared COMMAND test_ps1_shared)
 add_executable(test_ps1_scene ps1_scene.cpp)
 target_link_libraries(test_ps1_scene PRIVATE Alpha::Contracts)
-include("${PROJECT_SOURCE_DIR}/src/cmake/FixedGame.cmake")
+include("${PROJECT_SOURCE_DIR}/cmake/FixedGame.cmake")
 alpha_mesh_backend("${CMAKE_CURRENT_BINARY_DIR}/ps1-scene/Alpha" PS1)
 target_include_directories(test_ps1_scene PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ps1-scene" "${PROJECT_BINARY_DIR}/sdk/include")
 target_compile_features(test_ps1_scene PRIVATE cxx_std_23)
 target_compile_definitions(test_ps1_scene PRIVATE ALPHA_PS1=1)
 block()
-    include("${PROJECT_SOURCE_DIR}/src/cmake/GameLimits.cmake")
+    include("${PROJECT_SOURCE_DIR}/cmake/GameLimits.cmake")
     set(ALPHA_PS1 ON)
     set(ALPHA_PS1_PRIMITIVES 512)
     alpha_game_limits(test_ps1_scene "${CMAKE_CURRENT_BINARY_DIR}/ps1-scene" "${PROJECT_SOURCE_DIR}/src/examples/AlphaDemo/limits.json")
@@ -59,6 +81,7 @@ endblock()
 add_test(NAME ps1_scene COMMAND test_ps1_scene)
 alpha_test(jobs)
 alpha_test(fixed_scene)
+alpha_test(portable_physics)
 alpha_test(fixed_runtime)
 if(TARGET AlphaPS1)
     alpha_test(game_files "$<TARGET_FILE_DIR:AlphaPS1>/AlphaPS1.pak")
@@ -87,7 +110,7 @@ if(TARGET AlphaDevice)
     target_compile_definitions(test_packed_resources PRIVATE ALPHA_PACKED_GAME=1)
     target_link_libraries(test_packed_resources PRIVATE AlphaDevice)
     add_subdirectory(game_api EXCLUDE_FROM_ALL)
-    add_custom_target(GameApiTests ALL DEPENDS test_game_api test_scene_runtime test_scene_materials test_game_contract)
+    add_custom_target(GameApiTests ALL DEPENDS test_game_api test_scene_runtime test_scene_materials test_game_contract test_game_development)
     add_test(NAME game_api_headless COMMAND test_game_api --headless)
     if(ALPHA_TEST_OPENGL)
         add_test(NAME game_api_gl21 COMMAND test_game_api --silent --backend gl21)
@@ -111,6 +134,11 @@ if(TARGET AlphaDevice)
     alpha_test(runtime_api "$<TARGET_FILE_DIR:test_scene_runtime>/test_scene_runtime.pak")
     add_dependencies(test_runtime_api test_scene_runtime)
     target_link_libraries(test_runtime_api PRIVATE AlphaDevice)
+    # Compile the probe against the host module ABI for both runtime profiles.
+    add_library(RuntimeProbe STATIC game_api/runtime_probe.cpp)
+    target_link_libraries(RuntimeProbe PRIVATE AlphaEngine)
+    target_link_libraries(test_runtime_api PRIVATE RuntimeProbe)
+    target_link_libraries(test_scene_runtime PRIVATE RuntimeProbe)
     alpha_test(game_audio)
     target_link_libraries(test_game_audio PRIVATE AlphaDevice)
     set_tests_properties(game_audio PROPERTIES ENVIRONMENT SDL_AUDIO_DRIVER=dummy)
@@ -145,6 +173,7 @@ if(ALPHA_BUILD_UI)
     alpha_test(ui_panel)
     alpha_test(ui_font)
     target_sources(test_ui_font PRIVATE "${PROJECT_SOURCE_DIR}/src/modules/ui/Font.cpp")
+    alpha_test(ui_controls)
     alpha_test(ui)
     target_sources(test_ui PRIVATE "${PROJECT_SOURCE_DIR}/src/engine/graphics/WindowRegistry.cpp"
         "${PROJECT_SOURCE_DIR}/src/modules/ui/UI.cpp" "${PROJECT_SOURCE_DIR}/src/modules/ui/Font.cpp")
@@ -219,6 +248,9 @@ if((ALPHA_NATIVE_REFLECTION OR ALPHA_FLAG_REFLECTION) AND ALPHA_DYNAMIC_MODULES)
     add_dependencies(test_resource_graph AlphaResources)
 endif()
 if(TARGET Alpha::Injection)
+    add_executable(test_resolver_core resolver_core.cpp)
+    target_link_libraries(test_resolver_core PRIVATE Alpha::ResolverCore)
+    add_test(NAME resolver_core COMMAND test_resolver_core)
     alpha_test(dependency_json)
     target_link_libraries(test_dependency_json PRIVATE Alpha::Injection)
 endif()
@@ -252,6 +284,9 @@ if(ALPHA_DYNAMIC_MODULES)
     endforeach()
     if(ALPHA_BUILD_AUDIO_PLAYBACK)
         target_compile_definitions(test_audio PRIVATE ALPHA_TEST_PLAYBACK)
+        alpha_test(playback_device)
+        target_link_libraries(test_playback_device PRIVATE SDL3::SDL3)
+        set_tests_properties(playback_device PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     endif()
 
     foreach(version IN ITEMS 1 2 3)
@@ -328,7 +363,7 @@ if(ALPHA_DYNAMIC_MODULES)
         if(ALPHA_LUA_HINTS)
             add_test(NAME lua_script_hints COMMAND "${CMAKE_COMMAND}"
                 "-DGENERATOR=$<TARGET_FILE:Alpha::Tool>"
-                "-DTEMPLATE=${PROJECT_SOURCE_DIR}/src/cmake/scripts/LuaEngine.lua.in"
+                "-DTEMPLATE=${PROJECT_SOURCE_DIR}/cmake/scripts/LuaEngine.lua.in"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/lua_script_hints.cmake")
         endif()
         if(ALPHA_NATIVE_REFLECTION OR ALPHA_FLAG_REFLECTION)
@@ -390,21 +425,26 @@ target_sources(test_primitives PRIVATE "${PROJECT_SOURCE_DIR}/src/modules/render
 alpha_test(material_binding)
 target_sources(test_material_binding PRIVATE "${PROJECT_SOURCE_DIR}/src/modules/renderer/Materials.cpp"
     "${renderer_dir}/Shader.cpp")
-find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-    if(TARGET AlphaDevice)
-        add_test(NAME packed_materials COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/packed_materials.py")
-        add_executable(test_asset_pack asset_pack.cpp)
-        target_link_libraries(test_asset_pack PRIVATE AlphaDevice)
-        add_test(NAME asset_pack COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/asset_pack.py"
-            "$<TARGET_FILE:test_asset_pack>")
-    endif()
+add_test(NAME platform_presets COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_registry/Presets.cmake")
+if(TARGET AlphaDevice)
+    include("${PROJECT_SOURCE_DIR}/cmake/PackTool.cmake")
+    alpha_prepare_packer()
+    add_executable(test_asset_pack asset_pack.cpp pack_fixture.cpp)
+    add_dependencies(test_asset_pack AlphaPackBuild)
+    target_include_directories(test_asset_pack PRIVATE "${CMAKE_BINARY_DIR}/host/pack")
+    target_link_libraries(test_asset_pack PRIVATE AlphaDevice)
+    foreach(name IN ITEMS asset_pack packed_materials)
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" "-DCASE=${name}" "-DPACK=$<TARGET_FILE:Alpha::Pack>"
+            "-DREADER=$<TARGET_FILE:test_asset_pack>" -P "${CMAKE_CURRENT_SOURCE_DIR}/pack.cmake")
+    endforeach()
 endif()
 if(TARGET Alpha::Tool)
     alpha_shader_tools()
-    if(ALPHA_SLANGC AND ALPHA_SPIRV_CROSS AND Python3_Interpreter_FOUND)
-        add_test(NAME slang_build COMMAND "${CMAKE_COMMAND}"
-            "-DTOOL=$<TARGET_FILE:Alpha::Tool>" "-DSCRIPTS=${PROJECT_SOURCE_DIR}/src/cmake/scripts" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/slang-build"
+    if(ALPHA_SLANGC AND ALPHA_SPIRV_CROSS)
+        add_executable(test_slang_push slang_push.cpp)
+        target_compile_features(test_slang_push PRIVATE cxx_std_23)
+        add_test(NAME slang_build COMMAND "${CMAKE_COMMAND}" "-DPUSH=$<TARGET_FILE:test_slang_push>"
+            "-DTOOL=$<TARGET_FILE:Alpha::Tool>" "-DSCRIPTS=${PROJECT_SOURCE_DIR}/cmake/scripts" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/slang-build"
             "-DSLANGC=${ALPHA_SLANGC}" "-DCROSS=${ALPHA_SPIRV_CROSS}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/slang_build.cmake")
         cmake_path(GET ALPHA_SLANGC PARENT_PATH shader_bin)
@@ -412,14 +452,17 @@ if(TARGET Alpha::Tool)
         if(TARGET AlphaDemo AND TARGET AlphaRenderer AND TARGET AlphaLua AND ALPHA_DYNAMIC_MODULES
                 AND NOT CMAKE_CROSSCOMPILING AND CMAKE_GENERATOR STREQUAL "Ninja"
                 AND EXISTS "${shader_tools}/LICENSES" AND EXISTS "${shader_tools}/third-party-notices")
-            add_test(NAME game_project COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/game_project.py"
-                "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" "${shader_tools}" "${CMAKE_CXX_COMPILER}" "$<TARGET_EXISTS:AlphaUI>"
-                "$<BOOL:${ALPHA_SIMD}>" "$<BOOL:${ALPHA_DOCUMENT_FORMATS}>")
-            set_tests_properties(game_project PROPERTIES TIMEOUT 120)
+            add_executable(test_slang_lsp slang_lsp.cpp)
+            target_link_libraries(test_slang_lsp PRIVATE Alpha::Json Alpha::Engine)
+            add_test(NAME game_project COMMAND "${CMAKE_COMMAND}" "-DENGINE=${PROJECT_BINARY_DIR}"
+                "-DLSP=$<TARGET_FILE:test_slang_lsp>" "-DTOOLS=${shader_tools}" "-DGCC=${ALPHA_GCC_INSTALL_DIR}" "-DVERSION=${ALPHA_GCC_VERSION}"
+                "-DUI=$<TARGET_EXISTS:AlphaUI>" "-DSIMD=$<BOOL:${ALPHA_SIMD}>" "-DREFLECTION=$<BOOL:${ALPHA_DOCUMENT_FORMATS}>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/game_project.cmake")
+            set_tests_properties(game_project PROPERTIES TIMEOUT 300)
         endif()
     endif()
     add_test(NAME shader_build COMMAND "${CMAKE_COMMAND}"
-        "-DTOOL=$<TARGET_FILE:Alpha::Tool>" "-DSCRIPTS=${PROJECT_SOURCE_DIR}/src/cmake/scripts" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/shader-build"
+        "-DTOOL=$<TARGET_FILE:Alpha::Tool>" "-DSCRIPTS=${PROJECT_SOURCE_DIR}/cmake/scripts" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/shader-build"
         "-DGLSLC=${Vulkan_GLSLC_EXECUTABLE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/shader_build.cmake")
     set(glslc "")
     if(ALPHA_BUILD_VULKAN AND ALPHA_BUILD_RENDERER)
@@ -474,6 +517,8 @@ if(TARGET Alpha::Tool)
     endif()
 endif()
 if(ALPHA_BUILD_RENDERER)
+    alpha_test(backend_choice)
+    target_include_directories(test_backend_choice PRIVATE "${renderer_dir}")
     alpha_test(quad_geometry)
 endif()
 if(ALPHA_BUILD_RENDERER AND ALPHA_DYNAMIC_MODULES)
@@ -604,4 +649,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_READELF AND ALPHA_DYNAMIC_MODULE
     add_test(NAME system_links COMMAND "${CMAKE_COMMAND}" "-DREADELF=${CMAKE_READELF}"
         "-DENGINE=$<TARGET_FILE:AlphaEngine>" "-DMANAGER=$<TARGET_FILE_NAME:ResourceManagement>"
         "-DRESOURCES=$<TARGET_FILE:AlphaResources>" ${link_checks} -P "${CMAKE_CURRENT_SOURCE_DIR}/system_links.cmake")
+endif()
+
+if(CMAKE_HOST_WIN32)
+    # CTest starts outside the configure process. Its nested projects need
+    # the same generator and locally bootstrapped programs on a clean host.
+    set(host_environment "CMAKE_GENERATOR=set:${CMAKE_GENERATOR}")
+    foreach(program IN ITEMS CMAKE_MAKE_PROGRAM ALPHA_HOST_C_COMPILER)
+        if(IS_ABSOLUTE "${${program}}")
+            cmake_path(GET ${program} PARENT_PATH bin)
+            list(APPEND host_environment "PATH=path_list_prepend:${bin}")
+        endif()
+    endforeach()
+    get_property(tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION ${host_environment})
 endif()

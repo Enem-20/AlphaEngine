@@ -7,6 +7,23 @@ GameDevice::~GameDevice() {
     delete runtime_;
 }
 
+detail::RuntimeAccess& GameDevice::access() noexcept { return runtime_->engine.access(); }
+
+Status GameDevice::checkThread() const {
+    return runtime_ ? runtime_->engine.checkThread() : Status{};
+}
+
+Status GameDevice::drainJobs() {
+    return runtime_ ? runtime_->engine.jobs().close() : Status{};
+}
+
+Status GameDevice::shutdown(detail::SceneCleanup cleanup) {
+    if (!runtime_) return {};
+    auto status = runtime_->engine.shutdown(cleanup);
+    if (access().onOwner() && access().stopped()) audio_.retire();
+    return status;
+}
+
 Status GameDevice::open(const GameConfig& config, const char* executable) {
     const auto* title = config.windowTitle ? config.windowTitle : config.title;
     if (runtime_ || !title) return fail("Invalid device configuration");
@@ -122,7 +139,11 @@ Result<GraphicsInfo> GameDevice::graphicsInfo() const {
 
 Status GameDevice::tick(float dt, const RenderFrame& frame) {
     if (!runtime_) return fail("Device is not open");
-    auto status = runtime_->engine.tick(dt, frame);
+    return access().frame([&] { return present(dt, frame); });
+}
+
+Status GameDevice::present(float dt, const RenderFrame& frame) {
+    auto status = runtime_->engine.present(dt, &frame, {});
     if (remaining_ && !--remaining_) requestQuit();
     return status;
 }

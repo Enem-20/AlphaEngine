@@ -1,5 +1,5 @@
 set(headers "${PROJECT_BINARY_DIR}/sdk/include")
-include("${PROJECT_SOURCE_DIR}/src/cmake/FixedGame.cmake")
+include("${PROJECT_SOURCE_DIR}/cmake/FixedGame.cmake")
 alpha_fixed_headers("${headers}/Alpha/Engine")
 
 add_library(AlphaSDK INTERFACE)
@@ -30,7 +30,7 @@ target_include_directories(AlphaEngine PRIVATE "${ps1_renderer}")
 if(ALPHA_PS1_CXX26 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set(libm "${PROJECT_SOURCE_DIR}/external/submodules/cmakelibs/SDL3/src/libm")
     target_sources(AlphaEngine PRIVATE Filesystem.cpp Streams.cpp Standard.cpp)
-    foreach(unit IN ITEMS e_fmod e_rem_pio2 e_sqrt k_cos k_rem_pio2 k_sin s_copysign s_cos s_fabs s_floor s_scalbn s_sin)
+    foreach(unit IN ITEMS e_atan2 s_atan e_fmod e_rem_pio2 e_sqrt k_cos k_rem_pio2 k_sin s_copysign s_cos s_fabs s_floor s_scalbn s_sin)
         target_sources(AlphaEngine PRIVATE "${libm}/${unit}.c")
     endforeach()
     target_include_directories(AlphaEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libm" "${libm}")
@@ -49,6 +49,7 @@ endforeach()
 if(BUILD_TESTING AND ALPHA_PS1_CXX26 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     psn00bsdk_add_library(AlphaReflectionTest OBJECT
         "${PROJECT_SOURCE_DIR}/tests/ps1_reflection.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/ps1_physics.cpp"
         "${PROJECT_SOURCE_DIR}/tests/fixed_graph.cpp"
         "${PROJECT_SOURCE_DIR}/tests/ps1_filesystem.cpp"
         "${PROJECT_SOURCE_DIR}/tests/ps1_streams.cpp"
@@ -57,29 +58,35 @@ if(BUILD_TESTING AND ALPHA_PS1_CXX26 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_libraries(AlphaReflectionTest PRIVATE AlphaSDK)
 endif()
 target_link_libraries(AlphaEngine PUBLIC AlphaRenderer AlphaAudio)
-if(ALPHA_BUILD_LUA)
-    target_link_libraries(AlphaEngine PUBLIC Alpha::PortableLua)
-endif()
 target_link_libraries(AlphaEngine PUBLIC ${PSN00BSDK_LIBRARIES} gcc)
 
 set(package lib/cmake/AlphaEngine)
-set(cmake "${PROJECT_SOURCE_DIR}/src/cmake")
+set(cmake "${PROJECT_SOURCE_DIR}/cmake")
+include("${cmake}/PackTool.cmake")
+alpha_install_packer("${package}")
+include("${cmake}/SDKManifest.cmake")
+alpha_write_sdk_manifest("${package}")
 set_target_properties(AlphaSDK PROPERTIES EXPORT_NAME SDK)
 install(TARGETS AlphaSDK EXPORT AlphaEngineTargets)
 install(EXPORT AlphaEngineTargets NAMESPACE Alpha:: DESTINATION ${package})
 install(DIRECTORY "${headers}/" DESTINATION include)
-install(FILES "${cmake}/PlayStation.cmake" "${cmake}/PlayStation.xml" "${cmake}/PlatformAssets.cmake" "${cmake}/FixedGame.cmake" "${cmake}/SceneScripts.cmake" "${cmake}/GameLimits.cmake"
+install(FILES "${cmake}/PlayStation.cmake" "${cmake}/PlayStation.xml" "${cmake}/PlatformAssets.cmake" "${cmake}/FixedGame.cmake" "${cmake}/PanelLayout.cmake" "${cmake}/SceneScripts.cmake" "${cmake}/GameLimits.cmake"
     "${cmake}/PlayStationGCC.cmake" "${cmake}/PlayStationSDK.cmake" "${cmake}/PlayStationClang.cmake"
+    "${cmake}/GNUStandard.cmake"
     DESTINATION ${package})
-install(FILES "${cmake}/scripts/Compatibility.cmake" "${cmake}/scripts/ScriptCandidates.py" "${cmake}/scripts/ScriptFile.cpp.in"
-    "${cmake}/scripts/BuildPlayStationGCC.cmake" "${cmake}/scripts/BuildPlayStationStdlib.cmake"
-    "${cmake}/scripts/PackAssets.py" "${cmake}/scripts/PackMaterial.py" "${cmake}/scripts/PackModel.py"
+install(DIRECTORY "${cmake}/toolchains" "${cmake}/host-tools" "${cmake}/platforms" DESTINATION ${package}
+    FILES_MATCHING PATTERN "*.cmake" PATTERN "*.cpp" PATTERN "*.inc" PATTERN "*.h" PATTERN "LICENSE*" PATTERN "*.json" PATTERN "*.patch"
+    PATTERN "__pycache__" EXCLUDE)
+install(FILES "${cmake}/scripts/ScriptFile.cpp.in"
+    "${cmake}/scripts/WindowsMSYS.cmake" "${cmake}/scripts/BuildPlayStationGCC.cmake" "${cmake}/scripts/BuildPlayStationStdlib.cmake"
     "${cmake}/scripts/PlayStationContainers.cmake" "${cmake}/scripts/PlayStationText.cmake"
-    "${cmake}/scripts/PlayStationFormat.py" "${cmake}/scripts/PlayStationPath.py"
+    "${cmake}/scripts/PlayStationPrepare.cmake" "${cmake}/scripts/PlayStation16.patch"
     "${cmake}/scripts/PlayStationStreams.hpp.in"
-    "${cmake}/scripts/PlayStationErrors.py" "${cmake}/scripts/PlayStationFilesystem.hpp.in"
+    "${cmake}/scripts/PlayStationFilesystem.hpp.in"
     "${cmake}/scripts/PlayStationMeta.cmake" "${cmake}/scripts/PlayStationCompiler.cmake" "${PROJECT_SOURCE_DIR}/tests/ps1_image.cmake"
+    "${cmake}/scripts/PlayStationMemory.cmake"
     DESTINATION ${package}/scripts)
+install(FILES "${cmake}/project/starter/BuildGame.cmake" DESTINATION ${package}/project/starter)
 install(FILES ../Entry.cpp DESTINATION ${package}/platform)
 install(DIRECTORY stdlib DESTINATION ${package}/platform)
 if(ALPHA_BUILD_LUA)
@@ -95,3 +102,9 @@ if(ALPHA_PS1_GXX)
 @ALPHA_PS1_STDLIB@
 " @ONLY)
 endif()
+
+
+install(FILES
+    "${cmake}/Optimization.cmake"
+    "${cmake}/PlayStationOptimization.cmake"
+    DESTINATION ${package})

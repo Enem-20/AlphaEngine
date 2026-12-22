@@ -1,0 +1,19 @@
+{
+  "16.2.0": "real192-v1",
+  "legacyArchives": {
+    "real192-v1": {
+      "linux-x86_64": {
+        "libAlphaMetaLogger.a": "93f3477224d4fccdb1f24576e3418674827bf881ef930a4ae0bae851acd7f2ed"
+      },
+      "ps1-mipsel": {
+        "libAlphaAudio.a": "a4841b85301c3a63c8a7a96692e07f34d2fd06e7b22398f0b514b71df045e2eb",
+        "libAlphaEngine.a": "d85e2ca77240aa590943cf797e77c2df1146b03caaca11d734f36365b95fd141",
+        "libAlphaPortableLua.a": "3d7ccad33bb377421fcaf69cdc94bfc672fd632dfa30c8105e620f4292f15365",
+        "libAlphaRenderer.a": "8979858477a488c7705bc18f85a87650753c056026628174d45243f2bbdb1d7f"
+      },
+      "windows-x86_64": {
+        "libAlphaMetaLogger.a": "e7b30a44ffe9f4723be5c4aeb79e6f2f7991e43b6f2647f1a8c71c60ff01e5a4"
+      }
+    }
+  }
+}

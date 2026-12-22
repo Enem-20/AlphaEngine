@@ -27,14 +27,25 @@ class View {
     struct Entry { std::string key; std::uint64_t id; };
     Runtime* runtime;
     std::uint64_t root;
+    std::optional<std::uint64_t> scene_;
     std::vector<Entry> items;
 
-    View(Runtime& game, std::uint64_t id) : runtime(&game), root(id) {}
+    View(Runtime& game, std::uint64_t id, std::optional<std::uint64_t> scene)
+        : runtime(&game), root(id), scene_(scene) {}
+    GameObject* findObject(std::uint64_t id) const {
+        return active() ? runtime->findObject(id) : nullptr;
+    }
 public:
+    bool active() const {
+        if (!root) return false;
+        if (!scene_) return true;
+        auto revision = runtime->sceneRevision();
+        return revision && *revision == *scene_;
+    }
     GameObject* object(std::string_view key = {}) const {
-        if (key.empty()) return runtime->findObject(root);
+        if (key.empty()) return findObject(root);
         auto it = std::ranges::find(items, key, &Entry::key);
-        return it == items.end() ? nullptr : runtime->findObject(it->id);
+        return it == items.end() ? nullptr : findObject(it->id);
     }
     template<class T> T* get(std::string_view key = {}) const {
         auto* item = object(key);
@@ -57,12 +68,16 @@ public:
         return {};
     }
     [[nodiscard]] Status destroy() {
+        if (!root) return {};
+        if (!active()) return fail("UI scene was replaced");
         for (const auto& item : items) {
-            if (runtime->findObject(item.id))
+            if (findObject(item.id))
                 if (auto status = runtime->destroyObject(item.id); !status) return status;
         }
         items.clear();
-        if (runtime->findObject(root)) return runtime->destroyObject(root);
+        if (findObject(root))
+            if (auto status = runtime->destroyObject(root); !status) return status;
+        root = 0;
         return {};
     }
 };
@@ -153,7 +168,11 @@ public:
         rows.push_back({.height=height, .key=std::move(key), .image=std::move(image)});
         return *this;
     }
-    [[nodiscard]] Result<View> build(Runtime& game) const {
+    [[nodiscard]] Result<View> build(Runtime& game, std::optional<std::uint64_t> scene = {}) const {
+        if (scene) {
+            auto revision = game.sceneRevision();
+            if (!revision || *revision != *scene) return fail("UI scene was replaced");
+        }
         if (!std::isfinite(style.x) || !std::isfinite(style.y) || !std::isfinite(style.width) ||
             !std::isfinite(style.padding) || !std::isfinite(style.gap) ||
             style.padding < 0 || style.gap < 0 || style.width <= 2 * style.padding)
@@ -168,7 +187,7 @@ public:
         if (!std::isfinite(height)) return fail("Invalid UI panel height");
         auto root = game.createObject("Panel");
         if (!root) return std::unexpected(std::move(root).error());
-        View view(game, (*root)->id());
+        View view(game, (*root)->id(), scene);
         if (auto status = populate(view, **root, height); !status) {
             (void)view.destroy();
             return std::unexpected(std::move(status).error());

@@ -20,8 +20,18 @@ Status ModuleReloader::poll(bool policyChanged, bool observeOnly) {
 }
 #endif
 
+Status ModuleReloader::builtin(ModuleEntry entry, ModuleApiEntry api) {
+    if (auto status = access.requireOwner(); !status) return status;
+    RuntimeAccess::ModuleChange operation(access);
+    auto candidate = ModuleLoader::builtin(entry, api);
+    if (!candidate) return std::unexpected(std::move(candidate).error());
+    return install(std::move(*candidate), {});
+}
+
 #if ALPHA_DYNAMIC_MODULES
 Status ModuleReloader::load(const fs::path& path, Stamp stamp, Observation* automatic) {
+    if (auto status = access.requireOwner(); !status) return status;
+    RuntimeAccess::ModuleChange operation(access);
     auto opened = ModuleLoader::open(path, stamp);
     if (!opened) return std::unexpected(std::move(opened).error());
     auto candidate = std::move(*opened);
@@ -35,8 +45,6 @@ Status ModuleReloader::load(const fs::path& path, Stamp stamp, Observation* auto
 #endif
 
 Status ModuleReloader::install(std::shared_ptr<Plugin> candidate, [[maybe_unused]] Stamp stamp) {
-    if (busy_) return fail("Cannot replace a module during another module operation");
-    Operation operation(busy_);
     [[maybe_unused]] const auto& path = candidate->source;
     const auto& api = *candidate->api;
     if (auto status = bindings.check(api); !status) return status;
@@ -89,8 +97,8 @@ Status ModuleReloader::install(std::shared_ptr<Plugin> candidate, [[maybe_unused
 }
 
 Status ModuleReloader::unload(std::string_view name) {
-    if (busy_) return fail("Cannot unload a module during another module operation");
-    Operation operation(busy_);
+    if (auto status = access.requireOwner(); !status) return status;
+    RuntimeAccess::ModuleChange operation(access);
     auto* plugin = modules.find(name);
     if (!plugin) return fail("Unknown module: " + std::string(name));
     auto prepared = resources.prepare(plugin, nullptr);

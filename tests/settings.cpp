@@ -1,8 +1,10 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/Module.hpp>
 
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <thread>
 
 using namespace Alpha::Engine;
@@ -11,6 +13,78 @@ namespace fs = std::filesystem;
 namespace {
 
 #if ALPHA_DOCUMENT_FORMATS
+Runtime* currentRuntime{};
+bool notifyArmed{}, destroyed{};
+unsigned notifications{}, releases{};
+int token;
+
+template<bool first> const Module* listener() noexcept {
+    static const SettingsSection section{
+        .name = first ? "First" : "Second",
+        .prepare = [](const char* bytes, std::size_t size, detail::SettingText write, void* out) noexcept -> void* {
+            if (notifyArmed) {
+                CHECK_ERROR(currentRuntime->unloadModule("Second"));
+                MUST(currentRuntime->settings().get<VideoSettings>());
+            }
+            write(out, bytes, size);
+            return &token;
+        },
+        .notify = [](void*, const void*) noexcept {
+            if (!notifyArmed) return;
+            CHECK(!destroyed);
+            ++notifications;
+            if constexpr (first) {
+                CHECK_ERROR(currentRuntime->unloadModule("First"));
+                CHECK_ERROR(currentRuntime->unloadModule("Second"));
+                CHECK_ERROR(currentRuntime->loadBuiltin(listener<false>));
+                CHECK_ERROR(currentRuntime->applySettings({}));
+                CHECK_ERROR(currentRuntime->shutdown());
+                auto handle = currentRuntime->settings();
+                CHECK_ERROR(handle.setBool("recursive", true));
+                auto job = currentRuntime->jobs().submit([handle] { return handle.setBool("worker", true); });
+                CHECK(job.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+                MUST(job.get());
+            }
+        },
+        .release = [](void*) noexcept {
+            if (!notifyArmed) return;
+            CHECK(!destroyed);
+            ++releases;
+            CHECK_ERROR(currentRuntime->unloadModule("Second"));
+        }
+    };
+    static const Module api{
+        .name = section.name,
+        .create = [](const Host*) noexcept -> void* { return &token; },
+        .destroy = [](void*) noexcept { if constexpr (!first) destroyed = true; },
+        .settings = &section
+    };
+    return &api;
+}
+
+void notificationLifetime() {
+    auto runtime = MUST(Runtime::create({.workers = 2, .headless = true}));
+    currentRuntime = &runtime;
+    MUST(runtime.loadBuiltin(listener<false>));
+    notifyArmed = true;
+    MUST(runtime.loadBuiltin(listener<true>));
+    CHECK(MUST(runtime.settings().getBool("worker")));
+    CHECK(notifications == 1 && releases == 1);
+    notifications = releases = 0;
+    notifyArmed = false;
+    MUST(runtime.settings().setBool("worker", false));
+    auto settings = MUST(runtime.currentSettings());
+    for (auto name : {"First", "Second"}) settings.game[name] = Alpha::Json::Object{{"enabled", true}};
+    notifyArmed = true;
+    MUST(runtime.applySettings(settings));
+    CHECK(MUST(runtime.settings().getBool("worker")));
+    notifyArmed = false;
+    CHECK(!destroyed && notifications == 2 && releases == 2);
+    MUST(runtime.unloadModule("Second"));
+    CHECK(destroyed);
+    currentRuntime = nullptr;
+}
+
 struct Controls {
     std::string layout;
     int sensitivity;
@@ -238,6 +312,9 @@ void autoReload(const fs::path& file) {
 }
 
 int main() {
+#if ALPHA_DOCUMENT_FORMATS
+    notificationLifetime();
+#endif
     CHECK(Config{}.watchSettings == bool(ALPHA_TEST_SETTINGS_WATCH));
     const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
     std::error_code ec;

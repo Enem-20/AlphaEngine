@@ -94,6 +94,36 @@ void checkGeometry(auto&& resources) {
     CHECK(!frame.frame().count);
 }
 
+void checkNativeGeometry(auto&& resources) {
+    detail::SceneObjects scene;
+    GameFrame frame;
+    GameMeshRenderer meshes;
+    auto render = [&](bool native) {
+        frame.begin();
+        auto* renderer = detail::SceneGeometry::present(scene, native) ? &meshes : nullptr;
+        MUST(detail::renderScene(scene, frame, resources, renderer, 320, 240, native));
+        return frame.frame();
+    };
+    auto* model = MUST(scene.createObject("model"));
+    MUST(model->addComponent(MeshRenderer{{"models/triangle.obj"}}));
+    auto* shape = MUST(scene.createObject("shape"));
+    MUST(shape->addComponent(Drawable{.shape = "quad"}));
+    CHECK(scene.hasMeshes() && !detail::SceneGeometry::present(scene, true));
+    auto native = render(true);
+    CHECK(native.objectCount == 2 && native.count == 0);
+    MUST(model->addComponent(GameMesh<3, 3>{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}}));
+    CHECK(detail::SceneGeometry::present(scene, true));
+    auto mixed = render(true);
+    CHECK(mixed.objectCount == 2 && mixed.count == 1);
+    auto software = render(false);
+    CHECK(software.objectCount == 0 && software.count == 4);
+    MUST(model->removeComponent<GameMesh<3, 3>>());
+    CHECK(!detail::SceneGeometry::present(scene, true));
+    model->setActive(false);
+    auto remaining = render(true);
+    CHECK(remaining.objectCount == 1 && remaining.objects[0].id == shape->id() && remaining.count == 0);
+}
+
 void checkClasses(auto&& resources) {
     detail::SceneObjects scene;
     GameFrame frame;
@@ -235,6 +265,7 @@ int main(int, char** argv) {
     checkClasses(game.resources());
     checkSelection(game.resources());
     checkGeometry(game.resources());
+    checkNativeGeometry(game.resources());
     auto* object = MUST(game.createObject("ship"));
     MUST(object->addComponent(quad));
     auto* paint = MUST(object->addComponent(material));

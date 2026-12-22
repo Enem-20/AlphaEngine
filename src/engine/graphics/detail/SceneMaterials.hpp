@@ -5,6 +5,7 @@
 #include <Alpha/Engine/GameMesh.hpp>
 #include <Alpha/Engine/GameMaterials.hpp>
 #include <Alpha/Engine/Material.hpp>
+#include <concepts>
 
 namespace Alpha::Engine::detail {
 
@@ -197,13 +198,22 @@ template<class Scene, class Storage>
     SceneAtlas atlas(frame);
     return frame.batch([&]() -> Status {
         if (meshes) {
-            auto status = meshes->process(scene, frame, width, height, .1f, 4096.f,
-                [&](const auto& object, auto&& draw) {
-                    if constexpr (std::is_same_v<std::remove_reference_t<decltype(draw)>, std::nullptr_t>) {
-                        if (nativeGeometry) return Status{};
-                        return atlas.mesh(storage, object, *meshes, [&] { return drawGeometry(*meshes, object, storage); });
-                    } else return atlas.mesh(storage, object, *meshes, draw);
-                });
+            auto project = [&](auto paint) {
+                return meshes->process(scene, frame, width, height, .1f, 4096.f, paint);
+            };
+            auto custom = [&](const auto& object, std::invocable auto&& draw) {
+                return atlas.mesh(storage, object, *meshes, draw);
+            };
+            auto all = [&](const auto& object, auto&& draw) {
+                if constexpr (std::is_same_v<std::remove_reference_t<decltype(draw)>, std::nullptr_t>)
+                    return custom(object, [&] { return drawGeometry(*meshes, object, storage); });
+                else return custom(object, draw);
+            };
+#if ALPHA_PS1
+            auto status = project(all);
+#else
+            auto status = nativeGeometry ? project(custom) : project(all);
+#endif
             if (!status) return status;
         }
         return FrameEncoder::encode(scene, frame, [&](auto& object, const Transform& transform,

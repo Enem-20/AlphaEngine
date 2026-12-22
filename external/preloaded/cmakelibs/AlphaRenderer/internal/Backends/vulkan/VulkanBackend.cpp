@@ -3,7 +3,7 @@
 #include "VulkanFrames.hpp"
 #include "../RendererLogger.hpp"
 
-#include <Alpha/Resolver/DependencyResolver.hpp>
+#include <Alpha/ResolverCore/ResolverCore.hpp>
 #include <Vulkan/VulkanResourceLoader.hpp>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>

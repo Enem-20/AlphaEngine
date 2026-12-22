@@ -1,0 +1,122 @@
+#pragma once
+
+#include <Alpha/Engine/PanelLayout.hpp>
+#include <Alpha/Engine/GameFrame.hpp>
+#include <span>
+#if ALPHA_PS1
+#include <Alpha/Engine/FixedFont.hpp>
+#else
+#include <Alpha/Engine/WidgetCanvas.hpp>
+#include <optional>
+#endif
+
+namespace Alpha::Engine::UI {
+class PanelCanvas {
+#if ALPHA_PS1
+    FixedFont font_;
+    GameFrame* frame_{};
+    unsigned short page_{};
+    bool ok_{};
+#else
+    BitmapFont font_;
+    std::optional<WidgetCanvas> canvas_;
+#endif
+  public:
+    bool load(std::string_view path, std::string_view metrics, std::span<const unsigned char> compact) {
+#if ALPHA_PS1
+        return font_.load(compact);
+#else
+        auto font = BitmapFont::parse(path, metrics);
+        if (!font) return false;
+        font_ = std::move(*font);
+        return true;
+#endif
+    }
+    bool begin(GameFrame& frame, WidgetArea area) {
+#if ALPHA_PS1
+        auto page = frame.bind(font_.texture());
+        if (!page) return false;
+        page_ = *page;
+        frame_ = &frame;
+        ok_ = true;
+#else
+        canvas_.emplace(frame, area, font_);
+#endif
+        return true;
+    }
+    bool ok() const {
+#if ALPHA_PS1
+        return ok_;
+#else
+        return canvas_->ok;
+#endif
+    }
+    int width(std::string_view value, int size) const {
+#if ALPHA_PS1
+        return font_.width(value);
+#else
+        return canvas_->width(value, size);
+#endif
+    }
+    void box(WidgetArea r, unsigned color, unsigned opacity = 255) {
+        if (r.w < 1 || r.h < 1 || !opacity) return;
+#if ALPHA_PS1
+        ok_ &= frame_->fill(r.x, r.y, r.w, r.h, color);
+#else
+        if (opacity == 255) canvas_->box(r, color);
+        else canvas_->alpha(r, color, float(opacity) / 255);
+#endif
+    }
+    void label(WidgetArea r, std::string_view value, int size, unsigned color, int align = 1, bool strong = false) {
+        if (r.w < 1 || r.h < 1 || value.empty()) return;
+#if ALPHA_PS1
+        int gap = align == 1 ? 0 : std::max(0, r.w - font_.width(value));
+        int x = r.x + (align == 2 ? gap / 2 : gap);
+        ok_ &= font_.print(*frame_, page_, x, r.y + (r.h % 12) / 2, r.w, std::max(1, r.h / 12), value, color);
+#else
+        WidgetSpec style;
+        style.fontSize = size;
+        style.minFontSize = std::max(1, size * 2 / 3);
+        style.align = align;
+        style.vertical = 512;
+        style.color = (color << 8) | 255;
+        canvas_->label(r, style, value, 1);
+        if (strong) {
+            ++r.x;
+            canvas_->label(r, style, value, 1);
+        }
+#endif
+    }
+};
+
+template<class Key, unsigned Capacity>
+class PanelCache {
+#if ALPHA_PS1
+    DrawCommand commands_[Capacity]{};
+    unsigned count_{};
+    Key last_{};
+#endif
+  public:
+    bool draw(GameFrame& frame, const Key& key, auto&& render) {
+#if ALPHA_PS1
+        if (count_ && last_ == key) {
+            for (unsigned i = 0; i < count_; ++i)
+                if (!frame.submit(commands_[i])) return false;
+            return true;
+        }
+        count_ = 0;
+        unsigned first = frame.frame().count;
+        if (!render()) return false;
+        auto view = frame.frame();
+        if (view.count - first <= Capacity) {
+            count_ = view.count - first;
+            last_ = key;
+            std::copy_n(view.commands + first, count_, commands_);
+        }
+        return true;
+#else
+        return render();
+#endif
+    }
+};
+}

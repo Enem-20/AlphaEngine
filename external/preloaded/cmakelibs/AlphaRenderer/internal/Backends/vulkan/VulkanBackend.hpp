@@ -9,6 +9,8 @@ class VulkanBackend final {
 public:
     VulkanBackend();
     ~VulkanBackend();
+    static constexpr bool usesSpirv = true;
+    static constexpr bool accepts(GraphicsBackend request) { return request == GraphicsBackend::Vulkan; }
     VulkanBackend(const VulkanBackend&) = delete;
     VulkanBackend& operator=(const VulkanBackend&) = delete;
 

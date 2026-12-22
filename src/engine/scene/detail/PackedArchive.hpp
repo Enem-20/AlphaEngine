@@ -21,9 +21,9 @@ class PackedArchive final {
     }
 
     template<class... T> Result<unsigned> snapshot(GameWriter out, const T&... progress) const {
-        if (session_->stopped || session_->ticking) return fail("Save between ticks");
+        if (auto status = session_->access().requireIdle(); !status) return fail(status.error());
         if (auto status = session_->scene().write(out); !status) return fail(status.error());
-        if (auto status = session_->behaviours.write(out); !status) return fail(status.error());
+        if (auto status = session_->active->behaviours.write(out); !status) return fail(status.error());
         if (auto status = out.write(progress...); !status) return fail(status.error());
         return out.finish();
     }
@@ -74,21 +74,42 @@ class PackedArchive final {
 #endif
 
     template<class... T> [[nodiscard]] Status restore(const void* buffer, unsigned size, T&... progress) {
-        if (session_->stopped || session_->ticking) return fail("Load between ticks");
+        if (auto status = session_->access().requireIdle(); !status) return status;
         GameReader in(buffer, size, schema<T...>());
         auto check = in;
         if (!check.valid()) return fail("Invalid or incompatible save");
         auto& world = session_->scene();
         SceneOwners owners;
         if (auto status = world.verify(check, &owners); !status) return status;
-        if (auto status = session_->behaviours.verify(check, &owners); !status) return status;
+        if (auto status = session_->active->behaviours.verify(check, &owners); !status) return status;
         if (auto status = check.verify(progress...); !status) return status;
         if (auto status = check.finish(); !status) return status;
-        if (auto status = session_->behaviours.close(); !status) return status;
-        if (auto status = world.read(in); !status) return status;
-        if (auto status = session_->behaviours.read(in, world); !status) return status;
-        if (auto status = in.read(progress...); !status) return status;
-        return in.finish();
+        RuntimeAccess::Exclusive operation(session_->access(), "Scene restore in progress");
+        auto finish = [&](SessionScene& state) -> Status {
+            if (auto status = state.behaviours.read(in, *state.objects.value); !status) return status;
+            if (auto status = in.read(progress...); !status) return status;
+            return in.finish();
+        };
+#if !ALPHA_PS1
+        if constexpr (GameLimits::dynamic) {
+            std::unique_ptr<SessionScene> next{new (std::nothrow) SessionScene};
+            if (!next) return fail("Scene allocation failed");
+            if (auto status = SceneCodec::construct(session_->bind(*next), in); !status) return status;
+            if (auto status = finish(*next); !status) return status;
+            session_->active.swap(next);
+            ++session_->sceneRevision;
+            world.reportCleanup(next->behaviours.close());
+            world.reportCleanup(world.shutdown());
+            return {};
+        }
+#endif
+        // Fixed pools cannot hold two scenes. Reserve and validate the new
+        // columns before entering the irreversible teardown phase.
+        if (auto status = world.replace(in, [&] {
+                ++session_->sceneRevision;
+                world.reportCleanup(session_->active->behaviours.close());
+            }); !status) return status;
+        return finish(*session_->active);
     }
 
 public:
@@ -134,6 +155,7 @@ public:
     }
 
     template<class... T> [[nodiscard]] Status loadGame(const auto& slot, T&... progress) {
+        if (auto status = session_->access().requireIdle(); !status) return status;
 #if !ALPHA_PS1
         auto file = destination(slot);
         if (!file) return fail(file.error());

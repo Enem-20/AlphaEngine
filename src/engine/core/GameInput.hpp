@@ -12,6 +12,11 @@ enum class GameButton : unsigned short {
     Triangle = 4096, Circle = 8192, Cross = 16384, Square = 32768
 };
 
+struct PointerInput {
+    float x{}, y{};
+    bool hover{}, click{};
+};
+
 struct GameInput {
     unsigned short buttons{}, pressed{};
     bool held(GameButton key) const { return (buttons & static_cast<unsigned short>(key)) != 0; }

@@ -1,0 +1,158 @@
+#pragma once
+
+#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/Display2D.hpp>
+#include <Alpha/Engine/Point2D.hpp>
+#if ALPHA_PS1
+#include <Alpha/Engine/FixedAtlas.hpp>
+#include <Alpha/Engine/GameMaterial.hpp>
+#else
+#include <Alpha/Engine/WidgetCanvas.hpp>
+#include <optional>
+#endif
+
+namespace Alpha::Engine {
+class SpriteBatch2D {
+    using Area = UI::WidgetArea;
+    GameFrame* frame_{};
+#if ALPHA_PS1
+    using Atlas = FixedAtlas<3>;
+    Atlas atlas_;
+    Atlas::Region regions_[GameMaterials::count + 1]{};
+    unsigned short pages_[3]{};
+#else
+    std::optional<UI::WidgetCanvas> canvas_;
+#endif
+
+  public:
+    struct Placement {
+        int l{}, t{}, r{}, b{};
+        void prepare(Point2D centre, float width, float height, float unit) {
+            float k = unit * 256;
+            l = int((centre.x - width * .5f) * k);
+            r = int((centre.x + width * .5f) * k);
+            t = int((-centre.y - height * .5f) * k);
+            b = int((-centre.y + height * .5f) * k);
+        }
+        Area project(int originX, int originY) const {
+            int x = (originX + l) >> 8, y = (originY + t) >> 8;
+            return {x, y, ((originX + r) >> 8) - x, ((originY + b) >> 8) - y};
+        }
+    };
+    struct Crop { int x{}, y{}, w{}, h{}, cellWidth{}, cellHeight{}; };
+    struct Image {
+#if ALPHA_PS1
+        Atlas::Region region{};
+        void refresh(const Material*) {}
+        explicit operator bool() const { return region.area.w != 0; }
+#else
+        const Material* source{};
+        void refresh(const Material* value) { source = value; }
+        explicit operator bool() const { return source != nullptr; }
+#endif
+    };
+    class Loader {
+#if ALPHA_PS1
+        GameAssets assets_;
+        GameMaterial<32768> image_;
+#endif
+      public:
+        Status open() {
+#if ALPHA_PS1
+            return assets_.open();
+#else
+            return {};
+#endif
+        }
+        Result<Image> load(SpriteBatch2D& batch, const Material* source) {
+            if (!source) return fail("Sprite material missing");
+#if ALPHA_PS1
+            auto name = source->source.c_str();
+            auto index = GameMaterials::index(name);
+            if (!index) return fail("Sprite material not packed");
+            auto& region = batch.regions_[index];
+            if (!region.area.w) {
+                auto loaded = GameMaterials::resolve(name, [&]<class T>(const char* path) {
+                    return image_.load(assets_, path);
+                });
+                if (!loaded) return fail(loaded.error());
+                auto added = batch.atlas_.insert(image_.texture());
+                if (!added) return fail(added.error());
+                region = *added;
+            }
+            return Image{region};
+#else
+            return Image{source};
+#endif
+        }
+    };
+#if ALPHA_PS1
+    auto& atlas() { return atlas_; }
+    unsigned short page(unsigned index) const { return pages_[index]; }
+#endif
+    GameFrame& frame() const { return *frame_; }
+    Status begin(GameFrame& frame, Area viewport, unsigned background) {
+        frame_ = &frame;
+#if ALPHA_PS1
+        for (unsigned i = 0; i < atlas_.size(); ++i) {
+            auto bound = frame.bind(atlas_.page(i));
+            if (!bound) return fail(bound.error());
+            pages_[i] = *bound;
+        }
+        if (background && !frame.fill(viewport.x, viewport.y, viewport.w, viewport.h, background))
+            return fail("Cannot clear sprite viewport");
+#else
+        static const UI::BitmapFont empty;
+        canvas_.emplace(frame, viewport, empty);
+        canvas_->box(viewport, background);
+#endif
+        return {};
+    }
+    bool draw(Image image, Area r, unsigned color, int frame = 0, unsigned columns = 1,
+              bool flipX = false, bool flipY = false, float alpha = 1, Crop crop = {0,0,0,0,0,0}) {
+        if (r.w <= 0 || r.h <= 0 || alpha <= 0) return true;
+        if (!image || !columns || unsigned(frame) >= columns) return false;
+#if ALPHA_PS1
+        auto uv = image.region.area;
+        unsigned width = uv.w / columns;
+        unsigned left = uv.u + width * frame, top = uv.v;
+        if (crop.w) {
+            if (crop.x < 0 || crop.y < 0 || crop.w < 1 || crop.h < 1 ||
+                unsigned(crop.x + crop.w) > width || crop.y + crop.h > uv.h) return false;
+            left += crop.x;
+            top += crop.y;
+            width = crop.w;
+            uv.h = crop.h;
+        }
+        short l = short(r.x), t = short(r.y), right = short(r.x + r.w), bottom = short(r.y + r.h);
+        if (flipX) std::swap(l, right);
+        if (flipY) std::swap(t, bottom);
+        if (alpha < 1) color = detail::modulate(color, unsigned(255 * alpha) * 0x010101);
+        return frame_->submit({{{l,t},{right,t},{right,bottom},{l,bottom}}, color,
+            static_cast<unsigned char>(left), static_cast<unsigned char>(top),
+            static_cast<unsigned short>(width), uv.h, {pages_[image.region.page]}});
+#else
+        auto* material = image.source;
+        if (alpha < 1) {
+            Material faded = *material;
+            faded.a *= alpha;
+            material = frame_->style(std::move(faded));
+        }
+        float u = float(frame), v = 0, du = 1, dv = 1;
+        if (crop.w) {
+            if (crop.cellWidth <= 0 || crop.cellHeight <= 0) return false;
+            u += float(crop.x) / crop.cellWidth;
+            v = float(crop.y) / crop.cellHeight;
+            du = float(crop.w) / crop.cellWidth;
+            dv = float(crop.h) / crop.cellHeight;
+        }
+        canvas_->sprite(r, color, material, u + (flipX ? du : 0), v + (flipY ? dv : 0),
+                        flipX ? -du : du, flipY ? -dv : dv);
+        return canvas_->ok;
+#endif
+    }
+#if !ALPHA_PS1
+    auto& canvas() { return *canvas_; }
+#endif
+};
+}

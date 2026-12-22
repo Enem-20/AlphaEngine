@@ -15,10 +15,9 @@ public:
     GraphicsBackend backend() const noexcept;
     const ShaderLimits& limits() const noexcept;
     bool key(std::size_t index, bool pressed) const noexcept;
-#ifdef ALPHA_HAS_VULKAN
+    bool usesSpirv() const noexcept;
     bool suspend() noexcept;
     bool resume() noexcept;
-#endif
 
 private:
     struct Impl;

@@ -417,24 +417,24 @@ Status writeEncoded(const detail::Reader& reader, const std::string& path,
 
 }
 
-Status detail::NativeResources::writeValue(const detail::Reader& reader, const std::string& path,
-                                    Encode encode, const void* input) {
+Result<detail::NativeResources::Snapshot> detail::NativeResources::snapshot(
+        const std::string& path, Encode encode, const void* input) {
     auto format = detail::resourceFormat(path);
     if (!format) return std::unexpected(std::move(format).error());
     auto bytes = encode(input, *format);
     if (!bytes) return std::unexpected(std::move(bytes).error());
-
-    return writeEncoded(reader, path, *bytes, !format->empty());
+    return Snapshot{std::move(*bytes), !format->empty()};
 }
 
-std::future<Status> detail::NativeResources::saveGraphAsync(Lease lease, std::string path, Encode encode, const void* input) const {
-    auto format = detail::resourceFormat(path);
-    auto bytes = format ? encode(input, *format) : Result<std::string>{std::unexpected(std::move(format).error())};
-    return jobs->submit([lease = std::move(lease.reader), path = std::move(path), bytes = std::move(bytes),
-                          document = format && !format->empty()]() -> Status {
-        if (!bytes) return std::unexpected(bytes.error());
-        return writeEncoded(*lease, path, *bytes, document);
-    });
+Status detail::NativeResources::writeValue(const detail::Reader& reader, const std::string& path,
+                                           Encode encode, const void* input) {
+    auto data = snapshot(path, encode, input);
+    if (!data) return std::unexpected(std::move(data).error());
+    return writeEncoded(reader, path, data->bytes, data->document);
+}
+
+Status detail::NativeResources::writeGraph(const Lease& lease, const char* key, const Snapshot& data) {
+    return writeEncoded(*lease.reader, key, data.bytes, data.document);
 }
 
 }

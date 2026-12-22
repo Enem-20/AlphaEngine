@@ -26,6 +26,8 @@ constexpr T abs(T x) noexcept {
     else return x < 0 ? -x : x;
 }
 
+double atan2(double, double) noexcept;
+inline float atan2(float y, float x) noexcept { return static_cast<float>(atan2(double(y), double(x))); }
 double sin(double) noexcept;
 double cos(double) noexcept;
 double sqrt(double) noexcept;
@@ -49,6 +51,12 @@ inline double floor(T x) noexcept { return double(x); }
 
 template<class T, class U> requires (is_arithmetic_v<T> && is_arithmetic_v<U>)
 inline double fmod(T x, U y) noexcept { return fmod(double(x), double(y)); }
+
+template<class T> requires is_arithmetic_v<T>
+inline auto trunc(T x) noexcept {
+    using Real = conditional_t<is_integral_v<T>, double, T>;
+    return x < 0 ? -floor(-Real(x)) : floor(Real(x));
+}
 
 template<class T> requires is_arithmetic_v<T>
 inline auto ceil(T x) noexcept { return -floor(-static_cast<conditional_t<is_integral_v<T>, double, T>>(x)); }

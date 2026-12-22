@@ -166,12 +166,24 @@ inline unsigned checksum(const Byte* data, unsigned size) noexcept {
 
 template<class U> inline U read(const Byte* data) noexcept {
     U value = 0;
+#if !ALPHA_PS1
+    if constexpr (std::endian::native == std::endian::little) {
+        std::memcpy(&value, data, sizeof(U));
+        return value;
+    }
+#endif
     for (unsigned i = 0; i < sizeof(U); ++i)
         value |= static_cast<U>(data[i]) << (8 * i);
     return value;
 }
 
 template<class U> inline void write(Byte* data, U value) noexcept {
+#if !ALPHA_PS1
+    if constexpr (std::endian::native == std::endian::little) {
+        std::memcpy(data, &value, sizeof(U));
+        return;
+    }
+#endif
     for (unsigned i = 0; i < sizeof(U); ++i)
         data[i] = static_cast<Byte>(value >> (8 * i));
 }

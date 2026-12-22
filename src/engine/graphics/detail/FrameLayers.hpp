@@ -5,32 +5,16 @@
 #include <Alpha/Engine/GameMesh.hpp>
 #include <Alpha/Engine/GameResources.hpp>
 #include <Alpha/Engine/GameUI.hpp>
-#include <new>
+#include <Alpha/Engine/detail/SessionStorage.hpp>
 
 namespace Alpha::Engine::detail {
-
-template<class T> struct SessionStorage {
-#if ALPHA_PS1
-    T* value{};
-    T& get() noexcept {
-        alignas(T) static unsigned char storage[sizeof(T)];
-        if (!value) value = ::new (storage) T;
-        return *value;
-    }
-    ~SessionStorage() { if (value) value->~T(); }
-#else
-    T instance;
-    T* const value = &instance;
-    T& get() noexcept { return instance; }
-#endif
-};
 
 template<class Resources>
 class FrameLayers {
     SessionStorage<GameFrame> overlay_;
     SessionStorage<GameMeshRenderer> geometry_;
     SessionStorage<UI::GameCanvas> canvas_;
-    bool (*atlas_)(FrameLayers&, Resources&){};
+    bool (*atlas_)(FrameLayers&, const Resources&){};
     unsigned char handle_[sizeof(GameHandle<Sprite>)]{};
 
 public:
@@ -52,7 +36,7 @@ public:
         using Handle = GameHandle<T>;
         static_assert(sizeof(Handle) == sizeof(handle_) && std::is_trivially_copyable_v<Handle>);
         std::memcpy(handle_, &*tag, sizeof(Handle));
-        atlas_ = [](FrameLayers& layers, Resources& storage) {
+        atlas_ = [](FrameLayers& layers, const Resources& storage) {
             Handle handle;
             std::memcpy(&handle, layers.handle_, sizeof(handle));
             auto* asset = storage.get(handle);
@@ -64,7 +48,7 @@ public:
         return *material;
     }
 
-    [[nodiscard]] Status refresh(Resources resources) {
+    [[nodiscard]] Status refresh(const Resources& resources) {
         if (!atlas_ || atlas_(*this, resources)) return {};
         atlas_ = nullptr;
         return fail("Active texture atlas was unloaded");
@@ -80,7 +64,21 @@ public:
         UI::Navigation nav{keys.down(GameButton::Up), keys.down(GameButton::Down),
             keys.down(GameButton::Left), keys.down(GameButton::Right),
             keys.down(GameButton::Cross), keys.held(GameButton::Cross)};
-        return canvas_.value->frame(width, height, nav, frame);
+        auto box = canvas_.value->viewport();
+#if !ALPHA_PS1
+        if (box.empty()) box = {0, 0, int(width), int(height)};
+        return frame.batch([&] {
+            return canvas_.value->frame(box.width, box.height, nav, UI::PanelPainter{frame, box.x, box.y});
+        });
+#else
+        if (box.empty()) return canvas_.value->frame(width, height, nav, frame);
+        return frame.batch([&] {
+            return canvas_.value->frame(box.width, box.height, nav,
+                [&](int x, int y, int w, int h, unsigned color) {
+                    return frame.fill(box.x + x, box.y + y, w, h, color);
+                });
+        });
+#endif
     }
 
     void reset() noexcept {

@@ -78,9 +78,14 @@ public:
         return writeValue(*lease.reader, path, encodeValue<T>, std::addressof(value));
     }
 
-    template<class T> auto writeGraphAsync(Lease lease, std::string path, const T& value) const {
-        return saveGraphAsync(std::move(lease), std::move(path), encodeValue<T>, std::addressof(value));
+    struct Snapshot {
+        std::string bytes;
+        bool document;
+    };
+    template<class T> static Result<Snapshot> encodeGraph(const char* key, const T& value) {
+        return snapshot(key, encodeValue<T>, std::addressof(value));
     }
+    static Status writeGraph(const Lease&, const char* key, const Snapshot&);
 
     static Result<std::uint64_t> readBytes(const Lease&, const char* path, std::string& bytes);
     static Status invalidate(const Lease&, const char* path);
@@ -94,7 +99,7 @@ private:
     static Status readValue(const Reader&, const std::string&, Decode, void*);
     using Encode = Result<std::string> (*)(const void*, std::string_view);
     static Status writeValue(const Reader&, const std::string&, Encode, const void*);
-    std::future<Status> saveGraphAsync(Lease, std::string, Encode, const void*) const;
+    static Result<Snapshot> snapshot(const std::string&, Encode, const void*);
 
     template<class T, bool stable>
     static auto loadValue(const Reader& reader, const std::string& path)

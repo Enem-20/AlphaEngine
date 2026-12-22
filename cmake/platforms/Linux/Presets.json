@@ -1,0 +1,20 @@
+{
+  "configurePresets": [
+    {
+      "name": "linux",
+      "inherits": "dev",
+      "cacheVariables": {
+        "ALPHA_TARGET": "linux"
+      }
+    },
+    {
+      "name": "sdk-linux",
+      "inherits": "sdk",
+      "cacheVariables": {
+        "ALPHA_TARGET": "linux"
+      },
+      "binaryDir": "${sourceDir}/build/engine-sdk",
+      "installDir": "${sourceDir}/build/engine-sdk/install"
+    }
+  ]
+}

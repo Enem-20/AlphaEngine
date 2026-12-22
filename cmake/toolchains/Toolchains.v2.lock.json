@@ -1,0 +1,337 @@
+{
+  "schema": 2,
+  "packages": {
+    "linux-x86_64": {
+      "linux-x86_64": {
+        "archive": "gcc-16.2.0-linux-x86_64-linux-x86_64-real192-v1.tar.gz",
+        "sha256": "25d44a27236c88746cec92b3d2bcf4f74f63641e105539cd7f0448aa9caba25e",
+        "size": 150401430,
+        "manifest": {
+          "schema": 2,
+          "identity_revision": 2,
+          "provider": "GCC",
+          "version": "16.2.0",
+          "host": {
+            "os": "Linux",
+            "arch": "x86_64",
+            "abi": "linux-glibc-2.35-x86_64"
+          },
+          "target": {
+            "triple": "x86_64-pc-linux-gnu",
+            "abi": "sysv-amd64",
+            "sysroot": "system-native"
+          },
+          "build": {
+            "triple": "x86_64-pc-linux-gnu",
+            "kind": "NATIVE"
+          },
+          "sources": {
+            "gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+            "binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32"
+          },
+          "features": {
+            "reflection": true,
+            "lto": true,
+            "lto_compatibility": "real192-v1",
+            "lto_modes": {
+              "FAT": true,
+              "FAT-NOLTO": true,
+              "SLIM": true
+            },
+            "exceptions": true,
+            "threads": "posix",
+            "hosted": true
+          },
+          "components": {
+            "bin/x86_64-pc-linux-gnu-g++": "9a2e5d32b9c58ed75f211d72c2a8d1392ca858d8ec838f2c92557b61e9a3b6f7",
+            "lib/gcc/x86_64-pc-linux-gnu/16.2.0/libgcc.a": "0cc4d3fc1a17725e111a43f2cd3a324f9077f2b17408b64f3e262fd367a297c2",
+            "libexec/gcc/x86_64-pc-linux-gnu/16.2.0/cc1": "22582778afe2ac1f69cea6d1d84753529a9c2239a389022bfd47966063814877",
+            "libexec/gcc/x86_64-pc-linux-gnu/16.2.0/cc1plus": "d1606a5e7fa5f63d5cf2fc2da89fc0484dc0996dabe8f2bd6e178b6896de6493",
+            "libexec/gcc/x86_64-pc-linux-gnu/16.2.0/lto1": "c4c00aa422a0ae037522c35a37146478ae67bda4b8f3351015b082b40f39d4cd",
+            "bin/lto-dump": "3a509c67c37fa4afdae5721c082e46d94357897a39cb63ad9971d601abf35d3d",
+            "lib64/libstdc++.a": "9eeeead3d1b385078f7a6bf0fcb0618c081ea346cd2af55075dffbf8523cc54a",
+            "lib64/libsupc++.a": "9e45c5c4a93b87ba48e5dd5a586b287da8eba0a03d7120ffcc24ddd955f7ae94"
+          },
+          "content_sha256": "ca50efbd5b9b30d77bdd41d1c2196b7c3db6826e2bfb940acf1b36fb3c180fb1"
+        }
+      },
+      "windows-x86_64": {
+        "archive": "gcc-16.2.0-linux-x86_64-windows-x86_64-real192-v1.tar.gz",
+        "sha256": "32b0d13bd66e5dc3da4002cec4c7cfc6bb6eba22565895b55226b648953f5755",
+        "size": 171117766,
+        "manifest": {
+          "schema": 2,
+          "identity_revision": 2,
+          "provider": "GCC",
+          "version": "16.2.0",
+          "host": {
+            "os": "Linux",
+            "arch": "x86_64",
+            "abi": "linux-glibc-2.35-x86_64"
+          },
+          "target": {
+            "triple": "x86_64-w64-mingw32",
+            "abi": "mingw-ucrt-win32",
+            "sysroot": "mingw-w64-14.0.0-ucrt"
+          },
+          "build": {
+            "triple": "x86_64-pc-linux-gnu",
+            "kind": "CROSS"
+          },
+          "sources": {
+            "gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+            "binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+            "mingw": "9b3dd0125792fe94d16cacdc596dbd42fca1b369"
+          },
+          "features": {
+            "reflection": true,
+            "lto": true,
+            "lto_compatibility": "real192-v1",
+            "lto_modes": {
+              "FAT": true,
+              "FAT-NOLTO": true,
+              "SLIM": true
+            },
+            "exceptions": true,
+            "threads": "win32",
+            "hosted": true
+          },
+          "components": {
+            "bin/x86_64-w64-mingw32-g++": "22beae2a1d8d0f13cd7745f37d56d9e6e4dc4a850011f40a1db5e64fa5bb4814",
+            "lib/gcc/x86_64-w64-mingw32/16.2.0/libgcc.a": "9879b341d9959cfc1977888a7e31cdde49a60b53b5715cecc42908aa33087c77",
+            "libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1": "4b87bfbf20de383b81a70250dd74dc21bcd6a5bd85dbe820f329e52ef11bf674",
+            "libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1plus": "1a7c5f8105322976350bac224855eb4114a7aa684adf447da5795a560341ac4a",
+            "libexec/gcc/x86_64-w64-mingw32/16.2.0/lto1": "4f058467073bbca0ce111e55a45e1b5e972ccde10243c6416b8fa6fa5fc8afdb",
+            "bin/x86_64-w64-mingw32-lto-dump": "a19e7d3b7a7a07667fd90b110df56ca86d8337c6fe9604bbd84ce8add9e667d9",
+            "x86_64-w64-mingw32/lib/libstdc++.a": "b36b280d0a4c712a3437fd4d5339f2c14918aa00fe735d32ea0b71579a4c753d",
+            "x86_64-w64-mingw32/lib/libsupc++.a": "8fa36f88f977a042f50f03ab8d98b5806c61a342afce17f219fe87e738e14a65"
+          },
+          "content_sha256": "1e4fc9a91385cc283af6de19df031a1f0ce93d553d0f8f7b12f55c38166f1bad"
+        }
+      },
+      "ps1-mipsel": {
+        "archive": "gcc-16.2.0-linux-x86_64-ps1-mipsel-real192-v1.tar.gz",
+        "sha256": "a695d629bb8788a03089f477e6351f06859778651154080217980962b61ef923",
+        "size": 90301791,
+        "manifest": {
+          "schema": 2,
+          "identity_revision": 2,
+          "provider": "GCC",
+          "version": "16.2.0",
+          "host": {
+            "os": "Linux",
+            "arch": "x86_64",
+            "abi": "linux-glibc-2.35-x86_64"
+          },
+          "target": {
+            "triple": "mipsel-none-elf",
+            "abi": "mips1-o32-soft",
+            "sysroot": "psn00bsdk-0.24"
+          },
+          "build": {
+            "triple": "x86_64-pc-linux-gnu",
+            "kind": "CROSS"
+          },
+          "sources": {
+            "gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+            "binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+            "psn00bsdk": "0.24"
+          },
+          "features": {
+            "reflection": true,
+            "lto": true,
+            "lto_compatibility": "real192-v1",
+            "lto_modes": {
+              "FAT": true,
+              "FAT-NOLTO": true,
+              "SLIM": true
+            },
+            "exceptions": false,
+            "threads": "single",
+            "hosted": false
+          },
+          "components": {
+            "bin/mipsel-none-elf-g++": "34756b9b76be30ef02f953c8a2a9739da0b944b095f566ea2b3af5eabb32aa4f",
+            "lib/gcc/mipsel-none-elf/16.2.0/libgcc.a": "fdc19351ee4941af5fc9bea0284821b9e092cafb4b0bc120b7c47b0da07d2415",
+            "libexec/gcc/mipsel-none-elf/16.2.0/cc1": "cf1e3e27d6e87cc25daa23ec9d73f3bbf37b911a1bdaa2f335527a64ad57741c",
+            "libexec/gcc/mipsel-none-elf/16.2.0/cc1plus": "c0ffe2ea80c87d815afdb0da15638ba7433b56f572011876e00079f09a5b3a8c",
+            "libexec/gcc/mipsel-none-elf/16.2.0/lto1": "bd7d573f09ee09ce239b8e1b3adeeecf16f6786bfd85bc664130cfc16a52462d",
+            "bin/mipsel-none-elf-lto-dump": "4d2b698dd991eb7652e726d30bdeb65b9bda1b9c0c8ba5ef6a0ab6e2e0f186f0",
+            "runtime/lib/libstdc++.a": "d9656fb210e9a677f836a852bde65a7dfe71331fcfdad79f4b58ce6ed9761b9f",
+            "runtime/lib/libsupc++.a": "34386a51ecfb7ff66906b7c6be253c807312c5879f1eeb11c2ee5b20e853fdc0"
+          },
+          "content_sha256": "798ba64a6b081e7447d064ace3bcc847af42c069c09a860db5c283160893909b"
+        }
+      }
+    },
+    "windows-x86_64": {
+      "linux-x86_64": {
+        "archive": "gcc-16.2.0-windows-x86_64-linux-x86_64-real192-v1.tar.gz",
+        "sha256": "1a482b24d11b16dec79eadb9daa4bb227a47828989a2fa5cc5ef4acdc2d76f8f",
+        "size": 950887126,
+        "manifest": {
+          "schema": 2,
+          "identity_revision": 2,
+          "provider": "GCC",
+          "version": "16.2.0",
+          "host": {
+            "os": "Windows",
+            "arch": "x86_64",
+            "abi": "windows-x64"
+          },
+          "target": {
+            "triple": "x86_64-pc-linux-gnu",
+            "abi": "sysv-amd64",
+            "sysroot": "ubuntu-22.04-glibc-2.35-compact"
+          },
+          "build": {
+            "triple": "x86_64-pc-linux-gnu",
+            "kind": "CANADIAN"
+          },
+          "sources": {
+            "gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+            "binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+            "gcc_patch_sha256": "255fda27aeff4e405a9b2ac6cedb80c96b6ba66175dd09f39a523a4cc306f765"
+          },
+          "features": {
+            "reflection": true,
+            "lto": true,
+            "lto_compatibility": "real192-v1",
+            "lto_modes": {
+              "FAT": true,
+              "FAT-NOLTO": true,
+              "SLIM": true
+            },
+            "exceptions": true,
+            "threads": "posix",
+            "hosted": true
+          },
+          "components": {
+            "bin/x86_64-pc-linux-gnu-g++.exe": "afb1285a5953d09d921cc61d356f014640aae94a3459eeef0ef49a06c0c2eff5",
+            "lib/gcc/x86_64-pc-linux-gnu/16.2.0/libgcc.a": "0cc4d3fc1a17725e111a43f2cd3a324f9077f2b17408b64f3e262fd367a297c2",
+            "libexec/gcc/x86_64-pc-linux-gnu/16.2.0/cc1.exe": "806f6f5e8b6bdd800a9f948e8748c3a5752aa1e04745b91b971080c5cde2eae8",
+            "libexec/gcc/x86_64-pc-linux-gnu/16.2.0/cc1plus.exe": "831749425b99318971615dd6888eb744ff64866381ce59bb8cb8f2ded8ccb712",
+            "libexec/gcc/x86_64-pc-linux-gnu/16.2.0/lto1.exe": "d1a1cc6f55fff440a805403cb8f82c955fffc41f13693218dbc89b23dd235f1c",
+            "bin/x86_64-pc-linux-gnu-lto-dump.exe": "4234f07906411eb9a7379a5ec23c0c1a175065c8a71a06eb7a1b6ecc39b96993",
+            "x86_64-pc-linux-gnu/lib/libstdc++.a": "9eeeead3d1b385078f7a6bf0fcb0618c081ea346cd2af55075dffbf8523cc54a",
+            "x86_64-pc-linux-gnu/lib/libsupc++.a": "9e45c5c4a93b87ba48e5dd5a586b287da8eba0a03d7120ffcc24ddd955f7ae94",
+            "lib/gcc/x86_64-pc-linux-gnu/16.2.0/libatomic_asneeded.a": "28ae81bb131f958443a11595fafc52fcce27759aee26e36b300ca6c2a1fda9ef",
+            "lib/gcc/x86_64-pc-linux-gnu/16.2.0/libatomic_asneeded.so": "7006f9f3ea0a199cca99d3646c3a7ebd5aa0fea2d45894c205cdb6eab4b4a7de",
+            "x86_64-pc-linux-gnu/sysroot/usr/include/stdio.h": "3740b475b7236024022927f9f3097a4bf6effc46a8e47ef03b1ee1e0b4f3cdfa"
+          },
+          "content_sha256": "9cc9aefd1912870fc60dc596cf7e84c407cab85c68f1f1aac0f01cccedbc5d1c"
+        }
+      },
+      "windows-x86_64": {
+        "archive": "gcc-16.2.0-windows-x86_64-windows-x86_64-real192-v1.tar.gz",
+        "sha256": "7bfe36151591017d4d8031ec7282a0436bd334e618a9ca97db2b869bd714f46e",
+        "size": 229008883,
+        "manifest": {
+          "schema": 2,
+          "identity_revision": 2,
+          "provider": "GCC",
+          "version": "16.2.0",
+          "host": {
+            "os": "Windows",
+            "arch": "x86_64",
+            "abi": "windows-x64"
+          },
+          "target": {
+            "triple": "x86_64-w64-mingw32",
+            "abi": "mingw-ucrt-win32",
+            "sysroot": "mingw-w64-14.0.0-ucrt"
+          },
+          "build": {
+            "triple": "x86_64-pc-linux-gnu",
+            "kind": "CROSS_BUILT_NATIVE"
+          },
+          "sources": {
+            "gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+            "binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+            "mingw": "9b3dd0125792fe94d16cacdc596dbd42fca1b369",
+            "gcc_patch_sha256": "255fda27aeff4e405a9b2ac6cedb80c96b6ba66175dd09f39a523a4cc306f765"
+          },
+          "features": {
+            "reflection": true,
+            "lto": true,
+            "lto_compatibility": "real192-v1",
+            "lto_modes": {
+              "FAT": true,
+              "FAT-NOLTO": true,
+              "SLIM": true
+            },
+            "exceptions": true,
+            "threads": "win32",
+            "hosted": true
+          },
+          "components": {
+            "bin/x86_64-w64-mingw32-g++.exe": "b6a85a48ae730810d0abbb366b29623ed4def0a8a1ea0813915446d0ad5b7a12",
+            "lib/gcc/x86_64-w64-mingw32/16.2.0/libgcc.a": "9879b341d9959cfc1977888a7e31cdde49a60b53b5715cecc42908aa33087c77",
+            "libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1.exe": "395388e19a17aff34d00ce25867b9efe18b62b26e28e62f7afc9c8d9d6bbef39",
+            "libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1plus.exe": "18ec44dd1d2734d504dcad0249ae439fd89398712ceacda7b42fb1900964512b",
+            "libexec/gcc/x86_64-w64-mingw32/16.2.0/lto1.exe": "c5686d3b3825aa6c921f2f204563b95f484668fd61abdcd2067057155418c476",
+            "bin/lto-dump.exe": "691148e0e38c028a9f4c67faaf11d5c73f07b72edb1cbc7431648a313e143a83",
+            "x86_64-w64-mingw32/lib/libstdc++.a": "b36b280d0a4c712a3437fd4d5339f2c14918aa00fe735d32ea0b71579a4c753d",
+            "x86_64-w64-mingw32/lib/libsupc++.a": "8fa36f88f977a042f50f03ab8d98b5806c61a342afce17f219fe87e738e14a65"
+          },
+          "content_sha256": "bab272dd3064ea688d49ddcf1f6b54df9c08838315996ee31904d2018c4bb1da"
+        }
+      },
+      "ps1-mipsel": {
+        "archive": "gcc-16.2.0-windows-x86_64-ps1-mipsel-real192-v1.tar.gz",
+        "sha256": "e8cc603bf3d89f7e1111f1fee7f49c68799f6e5da3670ce78af501ef8f8b023e",
+        "size": 97341226,
+        "manifest": {
+          "schema": 2,
+          "identity_revision": 2,
+          "provider": "GCC",
+          "version": "16.2.0",
+          "host": {
+            "os": "Windows",
+            "arch": "x86_64",
+            "abi": "windows-x64"
+          },
+          "target": {
+            "triple": "mipsel-none-elf",
+            "abi": "mips1-o32-soft",
+            "sysroot": "psn00bsdk-0.24"
+          },
+          "build": {
+            "triple": "x86_64-pc-linux-gnu",
+            "kind": "CANADIAN"
+          },
+          "sources": {
+            "gcc": "78d4ac73dd391005b895a6148cd9831e28e1208b",
+            "binutils": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32",
+            "psn00bsdk": "0.24",
+            "gcc_patch_sha256": "255fda27aeff4e405a9b2ac6cedb80c96b6ba66175dd09f39a523a4cc306f765"
+          },
+          "features": {
+            "reflection": true,
+            "lto": true,
+            "lto_compatibility": "real192-v1",
+            "lto_modes": {
+              "FAT": true,
+              "FAT-NOLTO": true,
+              "SLIM": true
+            },
+            "exceptions": false,
+            "threads": "single",
+            "hosted": false
+          },
+          "components": {
+            "bin/mipsel-none-elf-g++.exe": "1961ed628bf3312c8a4843405fffeaa5b65306813c821282dba5bcf75a6096c7",
+            "lib/gcc/mipsel-none-elf/16.2.0/libgcc.a": "b30669e2f0e1685a8435995c32fcef62faa87dbaefdc52479b8bac9308da462f",
+            "libexec/gcc/mipsel-none-elf/16.2.0/cc1.exe": "0ebbde08ef7171ae93de22d2f38a1f3aae79801e594dece1267c43159a1142e5",
+            "libexec/gcc/mipsel-none-elf/16.2.0/cc1plus.exe": "719686745595771b5699ccfa1656c8a763ccc291bc9e892a99c0e33651ff7531",
+            "libexec/gcc/mipsel-none-elf/16.2.0/lto1.exe": "57d551c71fc95345fa6c661558eadd84d45eed0b20c2c42cdafffb6fc8c62e89",
+            "bin/mipsel-none-elf-lto-dump.exe": "0d64bd4e0396a5ce2145dd556fa77549cbff052d290895fd4b7441a5c355dced",
+            "runtime/lib/libstdc++.a": "d9656fb210e9a677f836a852bde65a7dfe71331fcfdad79f4b58ce6ed9761b9f",
+            "runtime/lib/libsupc++.a": "34386a51ecfb7ff66906b7c6be253c807312c5879f1eeb11c2ee5b20e853fdc0"
+          },
+          "content_sha256": "5e030377454f4748024c56ff6b2c77a4d192f8ec08dd05acf92e107746435014"
+        }
+      }
+    }
+  }
+}

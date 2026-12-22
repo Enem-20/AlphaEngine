@@ -1,10 +1,10 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 
 set(CMAKE_SYSTEM_NAME Linux)
 function(check_profile profile master modules resources settings remote disabled)
     set(ALPHA_PROFILE "${profile}" CACHE STRING "" FORCE)
     set(ALPHA_HOT_RELOAD "${master}" CACHE STRING "" FORCE)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/cmake/Profiles.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../cmake/Profiles.cmake")
     set(expected "${modules}/${resources}/${settings}/${remote}/${disabled}")
     set(actual "${alpha_module_watch}/${alpha_resource_watch}/${alpha_settings_watch}/${ALPHA_REMOTE_ASSETS}/${alpha_disable_hot_reload}")
     if(NOT expected STREQUAL actual)

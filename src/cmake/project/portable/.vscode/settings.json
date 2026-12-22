@@ -1,8 +1,0 @@
-{
-    "cmake.useCMakePresets": "always",
-    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
-    "slang.additionalSearchPaths": [
-        "${workspaceFolder}/external/preloaded/implibs/AlphaEngine/desktop/lib/cmake/AlphaEngine/scripts",
-        "${workspaceFolder}/assets/shaders/modules"
-    ]
-}

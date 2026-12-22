@@ -1,5 +1,7 @@
 #include "PortableLua.hpp"
 #include "../Lifecycle.hpp"
+#include <Alpha/Contracts/Reflection.hpp>
+#include <string>
 #include <Alpha/Engine/FixedArchive.hpp>
 #include <Alpha/Engine/GameMath.hpp>
 #include <Alpha/Engine/Material.hpp>
@@ -59,6 +61,16 @@ float* component(lua_State* vm) {
     }
     return nullptr;
 }
+
+#if ALPHA_HAS_STATIC_REFLECTION
+consteval const char* setterName(std::string_view field) {
+    std::string result = "set";
+    result += field;
+    auto& initial = result[3];
+    if (initial >= 'a' && initial <= 'z') initial -= 'a' - 'A';
+    return std::define_static_string(result);
+}
+#endif
 
 void bindVector(lua_State* vm, Vec3& value, const char* name, const char* setter) {
     auto bind = [&](const char* key, lua_CFunction fn) {
@@ -251,17 +263,7 @@ int format(lua_State* vm) {
     return 1;
 }
 
-int getComponent(lua_State* vm) {
-    const int slot = lua_istable(vm, 1) ? 2 : 1;
-    const auto* name = identifier(vm, slot);
-    if (!name) return 0;
-    if (!std::strcmp(name, "Transform")) {
-        lua_pushvalue(vm, lua_upvalueindex(1));
-        return 1;
-    }
-    auto* bindings = static_cast<PortableLua::Bindings*>(lua_touserdata(vm, lua_upvalueindex(2)));
-    double unused{};
-    if (!bindings || !bindings->field || !bindings->field(bindings->object, name, nullptr, unused, false, nullptr)) return 0;
+int componentProxy(lua_State* vm, int slot) {
     lua_pushvalue(vm, slot);
     lua_rawget(vm, lua_upvalueindex(3));
     if (!lua_isnil(vm, -1)) return 1;
@@ -283,9 +285,114 @@ int getComponent(lua_State* vm) {
     return 1;
 }
 
+int getComponent(lua_State* vm) {
+    const int slot = lua_istable(vm, 1) ? 2 : 1;
+    const auto* name = identifier(vm, slot);
+    if (!name) return 0;
+    if (!std::strcmp(name, "Transform")) {
+        lua_pushvalue(vm, lua_upvalueindex(1));
+        return 1;
+    }
+    auto* bindings = static_cast<PortableLua::Bindings*>(lua_touserdata(vm, lua_upvalueindex(2)));
+    double unused{};
+    if (!bindings || !bindings->field || !bindings->field(bindings->object, name, nullptr, unused, false, nullptr)) return 0;
+    return componentProxy(vm, slot);
+}
+
+struct Widget {
+    PortableLua::Bindings binding;
+    PortableLua::Widgets ui;
+};
+
+template<bool Add>
+int widgetComponent(lua_State* vm) {
+    auto* widget = static_cast<Widget*>(lua_touserdata(vm, lua_upvalueindex(2)));
+    const auto* type = identifier(vm, 2);
+    if (!type) return error(vm, "Expected UI component name");
+    auto& ui = widget->ui;
+    if (!ui.component(ui.context, widget->binding.id, type, Add)) {
+        if constexpr (Add) return error(vm, "Invalid or duplicate UI component");
+        return 0;
+    }
+    return componentProxy(vm, 2);
+}
+
+unsigned widgetId(lua_State* vm) {
+    if (lua_istable(vm, 2)) lua_getfield(vm, 2, "id");
+    else lua_pushvalue(vm, 2);
+    const auto value = lua_tonumber(vm, -1);
+    lua_pop(vm, 1);
+    return value > 0 && value <= 4294967295. && unsigned(value) == value ? unsigned(value) : 0;
+}
+
+template<bool Create>
+int widgetObject(lua_State* vm) {
+    auto& ui = *static_cast<PortableLua::Widgets*>(lua_touserdata(vm, lua_upvalueindex(1)));
+    const unsigned id = Create ? ui.create(ui.context) : widgetId(vm);
+    if (!id || !ui.component(ui.context, id, nullptr, false)) {
+        if constexpr (Create) return error(vm, "Cannot allocate UI object");
+        return 0;
+    }
+    lua_createtable(vm, 0, 3);
+    lua_pushnumber(vm, id);
+    lua_setfield(vm, -2, "id");
+    auto* w = new (lua_newuserdata(vm, sizeof(Widget))) Widget{};
+    w->ui = ui;
+    w->binding = {w, [](void* ptr, const char* type, const char* key, double& value, bool write, bool* boolean) {
+        auto& item = *static_cast<Widget*>(ptr);
+        return item.ui.field(item.ui.context, item.binding.id, type, key, value, write, boolean, nullptr, nullptr);
+    }, id, [](void* ptr, const char* type, const char* key, const char*& text, std::size_t& length, bool write) {
+        auto& item = *static_cast<Widget*>(ptr);
+        double unused{};
+        return item.ui.field(item.ui.context, item.binding.id, type, key, unused, write, nullptr, &text, &length);
+    }};
+    lua_newtable(vm);
+    auto bind = [&](const char* name, lua_CFunction function) {
+        lua_pushnil(vm);
+        lua_pushvalue(vm, -3);
+        lua_pushvalue(vm, -3);
+        lua_pushcclosure(vm, function, 3);
+        lua_setfield(vm, -4, name);
+    };
+    bind("getComponent", widgetComponent<false>);
+    bind("addComponent", widgetComponent<true>);
+    lua_pop(vm, 2);
+    return 1;
+}
+
+void bindWidgets(lua_State* vm, const PortableLua::Widgets& ui) {
+    lua_createtable(vm, 0, 3);
+    new (lua_newuserdata(vm, sizeof(ui))) PortableLua::Widgets(ui);
+    auto bind = [&](const char* name, lua_CFunction function) {
+        lua_pushvalue(vm, -1);
+        lua_pushcclosure(vm, function, 1);
+        lua_setfield(vm, -3, name);
+    };
+    bind("createObject", widgetObject<true>);
+    bind("findObject", widgetObject<false>);
+    bind("destroyObject", [](lua_State* vm) {
+        auto& widgets = *static_cast<PortableLua::Widgets*>(lua_touserdata(vm, lua_upvalueindex(1)));
+        lua_pushboolean(vm, widgets.destroy(widgets.context, widgetId(vm)));
+        return 1;
+    });
+    lua_pop(vm, 1);
+    lua_setglobal(vm, "ui");
+    for (unsigned i=0; auto* type=ui.type(i); ++i) {
+        lua_pushstring(vm,type);
+        lua_pushcclosure(vm, [](lua_State* vm) {
+            if (lua_gettop(vm) != 1 || !lua_istable(vm, 1)) return error(vm,"Expected a UI property table");
+            lua_pushvalue(vm,lua_upvalueindex(1));
+            lua_setfield(vm,1,"kind");
+            return 1;
+        },1);
+        lua_setglobal(vm,type);
+    }
+}
+
 struct Instance {
     Transform& target;
     const PortableLua::Bindings* bindings;
+    const PortableLua::Widgets* widgets;
 };
 
 struct Source {
@@ -300,7 +407,30 @@ const char* readSource(lua_State*, void* ptr, std::size_t* size) {
     return *size ? source.text : nullptr;
 }
 
+int loadWidgets(lua_State* vm) {
+    static constexpr char source[] =
+#include "Widgets.inc"
+    ;
+    Source input{source, sizeof(source)-1};
+    if (lua_load(vm, readSource, &input, "widgets")) return lua_error(vm);
+    lua_pushcfunction(vm, [](lua_State* vm) {
+        lua_settop(vm,2);
+        return lua_next(vm,1) ? 2 : 0;
+    });
+    lua_call(vm,1,1);
+    lua_setfield(vm,LUA_REGISTRYINDEX,"widgets");
+    return 0;
+}
+
 int cacheHooks(lua_State* vm) {
+    lua_getfield(vm,LUA_REGISTRYINDEX,"widgets");
+    if (!lua_isnil(vm,-1)) {
+        lua_getglobal(vm,"Update");
+        lua_call(vm,1,1);
+        lua_setglobal(vm,"Update");
+        lua_pushnil(vm);
+        lua_setfield(vm,LUA_REGISTRYINDEX,"widgets");
+    } else lua_pop(vm,1);
     return LuaLifecycle::bindLifecycle(vm, [&](const char* name) { lua_getglobal(vm, name); },
         [&](int index) { lua_rawseti(vm, LUA_REGISTRYINDEX, index); });
 }
@@ -380,7 +510,18 @@ int PortableLua::prepare(lua_State* vm) {
         lua_setfield(vm, -2, "id");
     }
     lua_createtable(vm, 0, 6);
+#if ALPHA_HAS_STATIC_REFLECTION
+    static constexpr auto fields = std::define_static_array(
+        std::meta::nonstatic_data_members_of(^^Transform, std::meta::access_context::unprivileged()));
+    template for (constexpr auto field : fields) {
+        if constexpr (std::meta::dealias(std::meta::type_of(field)) == ^^Vec3) {
+            constexpr auto name = std::meta::identifier_of(field);
+            bindVector(vm, target.[:field:], std::define_static_string(name), setterName(name));
+        }
+    }
+#else
 #include "Transform.inc"
+#endif
     if (instance.bindings) {
         new (lua_newuserdata(vm, sizeof(Bindings))) Bindings(*instance.bindings);
         lua_newtable(vm);
@@ -405,6 +546,7 @@ int PortableLua::prepare(lua_State* vm) {
     lua_setglobal(vm, "string");
     lua_newtable(vm);
     lua_setglobal(vm, "cpp");
+    if (instance.widgets) bindWidgets(vm, *instance.widgets);
     lua_pushcfunction(vm, [](lua_State* vm) {
         lua_settop(vm, 1);
         return lua_error(vm);
@@ -447,6 +589,13 @@ Status PortableLua::failure() {
 
 Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                          const Bindings* deferred) {
+    return open(memory, capacity, source, size, target, deferred, nullptr);
+}
+
+Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                         const Bindings* deferred, const Widgets* widgets) {
+    if (widgets && (!widgets->type || !widgets->create || !widgets->destroy || !widgets->component || !widgets->field))
+        return fail("Invalid UI bindings");
     if (vm_) return fail("Lua state already open");
     if (!memory || capacity < 4096 || reinterpret_cast<std::uintptr_t>(memory) % alignment)
         return fail("Lua requires aligned storage");
@@ -462,9 +611,10 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
 #endif
     const auto original = target;
     Source input{source, size};
-    Instance instance{target, deferred};
+    Instance instance{target, deferred, widgets};
     lua_sethook(vm_, timeout, LUA_MASKCOUNT, budget);
-    if (lua_cpcall(vm_, prepare, &instance) || lua_load(vm_, readSource, &input, "game") ||
+    if (lua_cpcall(vm_, prepare, &instance) || (widgets && lua_cpcall(vm_,loadWidgets,nullptr)) ||
+        lua_load(vm_, readSource, &input, "game") ||
         lua_pcall(vm_, 0, 0, 0) || lua_cpcall(vm_, cacheHooks, nullptr)) {
         auto result = failure();
         release();

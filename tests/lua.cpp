@@ -202,6 +202,9 @@ int main(int argc, char** argv) {
         assert(ctx.getComponent("Missing") == nil)
         function Awake()
             assert(jit.version and self.name:sub(1, 4) == "unit")
+            if jit.arch == "x64" and (jit.os == "Windows" or jit.os == "Linux") then
+                assert(jit.status(), "Expected the desktop LuaJIT compiler to be enabled")
+            end
             assert(rawequal(ctx.getComponent("Transform"), self.getComponent("Transform")))
             local windows = engine.windows()
             assert(windows.count() == 0 and not windows.main())

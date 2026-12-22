@@ -186,13 +186,13 @@ public:
         SceneCache cache;
         unsigned revision{1};
         unsigned assetVersion{};
+        bool closed{};
 #if ALPHA_PS1
         State* next{};
         unsigned generation{};
 #else
         std::mutex mutex;
         std::shared_mutex lifetime;
-        bool closed{};
 #endif
         auto locked(auto&& fn) {
 #if !ALPHA_PS1
@@ -229,11 +229,7 @@ public:
 #endif
         }
         explicit operator bool() const noexcept {
-#if ALPHA_PS1
-            return state != nullptr;
-#else
             return state && !state->closed;
-#endif
         }
     };
 
@@ -251,6 +247,7 @@ public:
         *link = storage_.next;
     }
     Binding bind() noexcept { return {&storage_, storage_.generation}; }
+    void close() noexcept { storage_.closed = true; }
 #else
     SceneResources() = default;
     ~SceneResources() { close(); }

@@ -48,6 +48,7 @@ Status ConsoleSettings::setLimit(std::uint32_t fps) noexcept {
 }
 
 Status ConsoleSettings::request(SettingsOp op, std::uint32_t fps) noexcept {
+    if (closed_) return fail("Runtime is shut down");
     if (op == SettingsOp::Limit) return setLimit(fps);
     if (op == SettingsOp::Save) {
         return GameSlot::encode(slot_, [&](void* buffer, unsigned size) -> Result<unsigned> {

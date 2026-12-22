@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include <Alpha/Contracts/Material.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 
 #include <limits>
@@ -22,7 +23,69 @@ struct Many {
     bool operator==(const Many&) const = default;
 };
 
+void unorderedScene() {
+    using Alpha::Json::Array;
+    using Fields = Alpha::Json::Object;
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}));
+    auto first = MUST(game.createObject("first"))->id();
+    auto gap = MUST(game.createObject("gap"))->id();
+    auto last = MUST(game.createObject("last"))->id();
+    MUST(game.destroyObject(gap));
+    auto document = MUST(decodeDocument(MUST(game.serializeGame("json")), "json"));
+    auto& scene = std::get<Fields>(std::get<Fields>(document.data).at("scene").data);
+    auto& objects = std::get<Array>(scene.at("objects").data);
+    std::swap(objects.front(), objects.back());
+    MUST(game.deserializeGame(MUST(encodeDocument(document, "json")), "json"));
+    CHECK(game.findObject(first) && game.findObject(first)->name() == "first");
+    CHECK(game.findObject(last) && game.findObject(last)->name() == "last");
+    CHECK(!game.findObject(gap));
+    objects.back() = objects.front();
+    CHECK_ERROR(game.deserializeGame(MUST(encodeDocument(document, "json")), "json"));
+    CHECK(game.findObject(first) && game.findObject(last));
+}
+
+void legacyMaterials() {
+    using Alpha::Json::Array;
+    using Fields = Alpha::Json::Object;
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}));
+    auto* actor = MUST(game.createObject("material"));
+    const auto id = actor->id();
+    Material material{.texture = "tiles", .g = .5f, .shader = "lit", .components = {"normal"}};
+    material.parameters.push_back({.name = "gain", .numbers = {.25f}});
+    MUST(actor->addComponent(material));
+
+    auto document = MUST(decodeDocument(MUST(game.serializeGame("json")), "json"));
+    auto& scene = std::get<Fields>(std::get<Fields>(document.data).at("scene").data);
+    auto& entity = std::get<Fields>(std::get<Array>(scene.at("objects").data).front().data);
+    auto& record = std::get<Fields>(std::get<Array>(entity.at("components").data).front().data);
+    auto& data = std::get<Fields>(record.at("data").data);
+    auto restore = [&] {
+        MUST(game.deserializeGame(MUST(encodeDocument(document, "json")), "json"));
+        auto* object = game.findObject(id);
+        CHECK(object);
+        auto* restored = object->getComponent<Material>();
+        CHECK(restored && restored->texture == "tiles" && restored->g == .5f);
+        CHECK(restored->variants.empty() && !restored->state);
+        return *restored;
+    };
+    // Each earlier schema omits another group of fields.
+    data.erase("state");
+    data.erase("variants");
+    std::get<Fields>(std::get<Array>(data.at("parameters").data).front().data).erase("rows");
+    auto v32 = restore();
+    CHECK(v32.parameters == material.parameters);
+    data.erase("parameters");
+    auto v28 = restore();
+    CHECK(v28.parameters.empty() && v28.shader == "lit" && v28.components == material.components);
+    data.erase("components");
+    data.erase("shader");
+    auto v24 = restore();
+    CHECK(v24.shader.empty() && v24.components.empty());
+}
+
 int main(int argc, char** argv) {
+    unorderedScene();
+    legacyMaterials();
     CHECK(argc == 2);
     std::error_code error;
     const auto root = fs::current_path(error) / "format-tests";

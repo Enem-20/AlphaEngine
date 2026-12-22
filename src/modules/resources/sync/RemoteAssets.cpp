@@ -1,9 +1,7 @@
 #include "RemoteAssets.hpp"
-
+#include "Protocol.hpp"
 #include <curl/curl.h>
-#include <openssl/hmac.h>
 #include <openssl/rand.h>
-#include <openssl/sha.h>
 
 #include <array>
 #include <atomic>
@@ -19,8 +17,11 @@
 namespace Alpha::Engine::detail {
 namespace {
 using namespace std::literals;
-constexpr std::size_t maxPayload = 16 * 1024 * 1024;
-constexpr auto digits = "0123456789abcdef"sv;
+using Sync::allowed;
+using Sync::digits;
+using Sync::hex;
+using Sync::mac;
+using Sync::maxPayload;
 using Bytes = std::shared_ptr<const std::string>;
 struct File {
     Bytes bytes;
@@ -28,43 +29,6 @@ struct File {
     std::uint64_t version{};
 };
 using Bundle = std::map<std::string, File, std::less<>>;
-
-std::string hex(std::string_view bytes) {
-    std::string result;
-    result.reserve(bytes.size() * 2);
-    for (unsigned char byte : bytes) {
-        result += digits[byte >> 4];
-        result += digits[byte & 15];
-    }
-    return result;
-}
-
-std::string mac(std::string_view key, std::string_view message) {
-    unsigned char bytes[SHA256_DIGEST_LENGTH];
-    if (!HMAC(EVP_sha256(), key.data(), int(key.size()),
-              reinterpret_cast<const unsigned char*>(message.data()), message.size(), bytes, nullptr))
-        return {};
-    return {reinterpret_cast<const char*>(bytes), sizeof(bytes)};
-}
-
-bool allowed(std::string_view path) {
-    if (path == "graphics.json") return true;
-    const bool profile = path.starts_with("graphics/") && path.ends_with(".json");
-    if (path.empty() || path.size() > 512 ||
-        path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./ ") != path.npos)
-        return false;
-    for (;;) {
-        auto slash = path.find('/');
-        auto part = path.substr(0, slash);
-        if (part.empty() || part.front() == '.' || part.front() == ' ' ||
-            part.back() == '.' || part.back() == ' ') return false;
-        if (slash == path.npos) break;
-        path.remove_prefix(slash + 1);
-    }
-    for (auto suffix : {".ashader", ".mat", ".png", ".jpg", ".jpeg", ".bmp", ".obj", ".fbx", ".wav"})
-        if (path.ends_with(suffix)) return true;
-    return profile;
-}
 
 bool decode(std::string_view bytes, Bundle& next) {
     while (!bytes.empty()) {
@@ -162,13 +126,13 @@ std::string_view relativeName(const char* name, std::string& storage) {
 }
 
 struct RemoteAssets::State {
-    const Host& host;
+    const ResourceUpdates host;
     std::mutex mutex;
     Bundle current, pending, delivered;
     std::atomic_bool ready{}, diagnostic{};
     std::jthread worker;
 
-    State(const Host& h, std::string endpoint, std::string key)
+    State(ResourceUpdates h, std::string endpoint, std::string key)
         : host(h), worker([this, url = std::move(endpoint), secret = std::move(key)](std::stop_token stop) {
             std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
             std::string revision = "-";
@@ -192,7 +156,7 @@ struct RemoteAssets::State {
         }) {}
 };
 
-RemoteAssets::RemoteAssets(const Host& host) {
+RemoteAssets::RemoteAssets(ResourceUpdates host) {
     auto* secret = std::getenv("ALPHA_ASSET_KEY");
     if (!secret || !*secret) return;
     const std::string_view key(secret);

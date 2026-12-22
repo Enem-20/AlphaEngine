@@ -1,4 +1,4 @@
-#include "Font.hpp"
+#include "Painter.hpp"
 #include <Alpha/Engine/UI.hpp>
 #include <algorithm>
 #include <cmath>
@@ -7,47 +7,7 @@
 
 namespace Alpha::Engine::UI {
 namespace {
-
-using Id = std::uint64_t;
-
-struct Area {
-    float x{}, y{}, width{}, height{};
-    bool operator==(const Area&) const = default;
-    bool contains(float px, float py) const {
-        return px >= x && py >= y && px < x + width && py < y + height;
-    }
-    Area intersect(const Area& other) const {
-        const float left = std::max(x, other.x), top = std::max(y, other.y);
-        return {left, top, std::min(x + width, other.x + other.width) - left,
-                         std::min(y + height, other.y + other.height) - top};
-    }
-    bool valid() const {
-        return std::isfinite(x) && std::isfinite(y) && std::isfinite(x + width) && std::isfinite(y + height);
-    }
-};
-
-struct Box {
-    Area area, clip;
-    float scale = 1;
-    WindowId window{};
-    int canvasOrder{};
-    std::int64_t order{};
-    std::size_t depth{};
-};
-
-struct Node {
-    Id id;
-    const Canvas* canvas;
-    const RectTransform* rect;
-    const Image* image;
-    const Text* text;
-    Button* button;
-    const ProgressBar* bar;
-    Slider* slider;
-    bool active;
-    Box box{};
-    enum { New, Visiting, Done } state = New;
-};
+using namespace interaction;
 
 struct alignas(64) Shard {
     std::vector<Node> nodes;
@@ -89,21 +49,9 @@ struct LayoutKey {
     }
 };
 
-struct Caption {
-    std::uint64_t revision{};
-    Text label;
-    std::vector<OverlayQuad> glyphs;
-};
-
-struct Input {
-    PointerState mouse{};
-    Id capture{}, focus{}, hovered{};
-    bool focused{}, used{};
-    std::vector<Node*> controls;
-};
-
 class Interface {
-    const Host& host;
+    Windows windows;
+    Painter painter;
     std::vector<Shard> shards;
     std::vector<Node*> nodes, stack;
     std::map<WindowId, Input> inputs;
@@ -113,16 +61,20 @@ class Interface {
     std::vector<Box> boxes;
     std::vector<Caption> captions;
     std::uint64_t sceneRevision{};
-    std::vector<OverlayQuad> quads;
-    Fonts fonts;
 
     Box viewport(WindowId id) {
-        auto window = id ? host.windows().get(id) : host.windows().main();
+        auto window = id ? windows.get(id) : windows.main();
         if (!window) return {};
         auto& input = inputs[window->id()];
         if (!input.used) {
             input.used = true;
             input.focused = window->isFocused();
+            auto key = [&](int k) { return input.focused && window->isKeyPressed(k); };
+            const bool tab = key(43);
+            input.keys = {
+                key(82) || (tab && (window->isKeyDown(225) || window->isKeyDown(229))),
+                tab || key(81), key(40) || key(44) || key(88), int(key(79)) - int(key(80))
+            };
             input.mouse = window->pointer().value_or(PointerState{});
             if (input.mouse.drawableWidth <= 0 || input.mouse.drawableHeight <= 0) {
                 input.mouse.drawableWidth = static_cast<int>(window->width().value_or(0));
@@ -238,164 +190,14 @@ class Interface {
         return {};
     }
 
-    void interact(WindowId id, Input& input) {
-        auto& list = input.controls;
-        if (list.empty()) { input.capture = input.focus = 0; return; }
-        auto window = host.windows().get(id);
-        if (!window) return;
-        const auto& m = input.mouse;
-        auto find = [&](Id target) { return std::ranges::find(list, target, &Node::id); };
-        if (!input.focused || (input.capture && find(input.capture) == list.end())) input.capture = 0;
-        if (input.focus && find(input.focus) == list.end()) input.focus = 0;
-        auto hit = [&](float x, float y, bool inside) -> Id {
-            if (!inside) return 0;
-            for (auto it = list.rbegin(); it != list.rend(); ++it) {
-                const auto& box = (*it)->box;
-                if (box.area.intersect(box.clip).contains(x, y)) return (*it)->id;
-            }
-            return 0;
-        };
-        input.hovered = hit(m.x, m.y, m.inside);
-        auto drag = [&](float x) {
-            if (!input.capture) return;
-            auto* n = *find(input.capture);
-            if (n->slider) n->slider->value = (x - n->box.area.x) / n->box.area.width;
-        };
-        Id clicked{};
-        auto release = [&] {
-            drag(m.hasEdgePositions ? m.releaseX : m.x);
-            auto target = m.hasEdgePositions ? hit(m.releaseX, m.releaseY, m.releaseInside) : input.hovered;
-            if (target == input.capture) clicked = target;
-            input.capture = 0;
-        };
-        if (m.released && m.down) release();
-        if (input.focused && m.pressed)
-            input.capture = input.focus = m.hasEdgePositions ? hit(m.pressX, m.pressY, m.pressInside) : input.hovered;
-        if (m.released && !m.down) release();
-        if (m.down) drag(m.x);
-        else input.capture = 0;
-        auto key = [&](int k) { return input.focused && window->isKeyPressed(k); };
-        const bool tab = key(43), back = key(82) ||
-            (tab && (window->isKeyDown(225) || window->isKeyDown(229)));
-        const bool activate = key(40) || key(44) || key(88);
-        if (back || tab || key(81)) {
-            auto item = find(input.focus);
-            if (back) {
-                if (item == list.begin()) item = list.end();
-                --item;
-            } else if (item == list.end() || ++item == list.end()) item = list.begin();
-            input.focus = (*item)->id;
-        } else if (activate && !input.focus) input.focus = list.front()->id;
-        for (auto* n : list) {
-            if (n->slider) {
-                auto& slider = *n->slider;
-                if (input.focus == n->id)
-                    slider.value += (int(key(79)) - int(key(80))) * slider.step;
-                slider.value = std::clamp(slider.value, 0.f, 1.f);
-                continue;
-            }
-            auto& b = *n->button;
-            b.hovered = input.hovered == n->id;
-            b.focused = input.focused && input.focus == n->id;
-            b.pressed = input.capture == n->id && m.down;
-            b.clicked = clicked == n->id || (b.focused && activate);
-        }
-    }
-
-    static void clip(std::vector<OverlayQuad>& quads, std::size_t first, const Area& bounds) {
-        std::size_t out = first;
-        for (auto i = first; i < quads.size(); ++i) {
-            auto q = quads[i];
-            auto crop = Area{q.x, q.y, q.width, q.height}.intersect(bounds);
-            if (crop.width <= 0 || crop.height <= 0) continue;
-            q.u += (crop.x - q.x) * q.du / q.width;
-            q.v += (crop.y - q.y) * q.dv / q.height;
-            q.du *= crop.width / q.width;
-            q.dv *= crop.height / q.height;
-            q.x = crop.x;
-            q.y = crop.y;
-            q.width = crop.width;
-            q.height = crop.height;
-            quads[out++] = q;
-        }
-        quads.resize(out);
-    }
-
-    Status paint(const Node& n, Caption& caption, std::uint64_t epoch) {
-        const auto& a = n.box.area;
-        OverlayQuad quad{n.box.window, a.x, a.y, a.width, a.height};
-        auto fill = [&](std::uint32_t color) {
-            if ((color & 255) && quad.width > 0) {
-                quad.color = color;
-                quads.push_back(quad);
-            }
-        };
-        const auto first = quads.size();
-        if (n.image && !n.image->texture.empty()) quad.texture = n.image->texture.c_str();
-        if (n.button) {
-            const auto& b = *n.button;
-            fill(!b.interactable ? b.disabled : b.pressed ? b.active :
-                 b.hovered || b.focused ? b.highlight : b.normal);
-        } else if (n.image) fill(n.image->color);
-        quad.texture = nullptr;
-        if (n.bar) {
-            if (!std::isfinite(n.bar->value)) return fail("UI: invalid progress");
-            fill(n.bar->track);
-            quad.width *= std::clamp(n.bar->value, 0.f, 1.f);
-            fill(n.bar->fill);
-            quad.width = a.width;
-        }
-        if (n.slider) {
-            const auto& slider = *n.slider;
-            const auto& input = inputs.find(n.box.window)->second;
-            const bool selected = slider.interactable && (input.hovered == n.id ||
-                (input.focused && input.focus == n.id));
-            const float value = std::clamp(slider.value, 0.f, 1.f);
-            quad.height = a.height * .2f;
-            quad.y = a.y + (a.height - quad.height) * .5f;
-            fill(slider.track);
-            quad.width = a.width * value;
-            fill(slider.fill);
-            quad.width = std::min(a.width, a.height * .38f);
-            quad.height = a.height * (selected ? 1.f : .76f);
-            quad.x = a.x + (a.width - quad.width) * value;
-            quad.y = a.y + (a.height - quad.height) * .5f;
-            fill(slider.interactable ? slider.handle : slider.track);
-            quad = {n.box.window, a.x, a.y, a.width, a.height};
-        }
-        clip(quads, first, n.box.clip);
-        if (!n.text || n.text->text.empty() || !(n.text->color & 255)) return {};
-        const auto& t = *n.text;
-        const auto& old = caption.label;
-        if (!epoch || epoch != caption.revision || old.size != t.size || old.color != t.color ||
-            old.text != t.text || old.align != t.align || old.font != t.font) {
-            caption.revision = 0;
-            caption.glyphs.clear();
-            quad.color = t.color;
-            if (auto status = fonts.draw(host, caption.glyphs, quad, t.font, t.text,
-                                         t.size * n.box.scale, t.align); !status) return status;
-            clip(caption.glyphs, 0, n.box.clip);
-            caption.label = t;
-            caption.revision = epoch;
-        }
-        quads.insert(quads.end(), caption.glyphs.begin(), caption.glyphs.end());
-        return {};
-    }
-
 public:
-    explicit Interface(const Host& h) : host(h), shards(std::max<std::size_t>(1, h.jobs.workerCount)) {}
+    Interface(Windows windows, std::size_t workers) : windows(windows), shards(std::max<std::size_t>(1, workers)) {}
 
-    void collect(Object& object) {
-        if (host.headless) return;
+    void collect(Object& object, std::size_t index) {
         Components components{object};
         const auto* rect = components.get<RectTransform>();
         const auto* canvas = rect ? nullptr : components.get<Canvas>();
         if (!rect && !canvas) return;
-        const auto index = host.jobs.workerIndex();
-        if (index >= shards.size()) {
-            host.reportError(host.context, "Invalid UI worker index");
-            return;
-        }
         const auto* text = components.get<Text>();
         auto* button = components.get<Button>();
         if (rect) canvas = components.get<Canvas>();
@@ -403,17 +205,17 @@ public:
                                        button, components.get<ProgressBar>(), components.get<Slider>(), object.active});
     }
 
-    Status frame() {
-        quads.clear();
+    Status frame(std::uint64_t revision, const ResourceAccess& resources) {
+        painter.quads.clear();
         nodes.clear();
-        if (sceneRevision != host.sceneRevision) {
+        if (sceneRevision != revision) {
             inputs.clear();
             layoutKeys.clear();
             order.clear();
             boxes.clear();
             viewports.clear();
             captions.clear();
-            sceneRevision = host.sceneRevision;
+            sceneRevision = revision;
         }
         for (auto& shard : shards) {
             for (auto& node : shard.nodes) {
@@ -437,18 +239,41 @@ public:
             if ((node->button && node->button->interactable) || (node->slider && node->slider->interactable))
                 inputs.find(node->box.window)->second.controls.push_back(node);
         }
-        for (auto& [id, input] : inputs) interact(id, input);
-        const auto epoch = host.resourceRevision();
-        for (std::size_t i = 0; i < order.size(); ++i)
-            if (auto status = paint(*nodes[order[i]], captions[i], epoch); !status) return status;
-        if (!quads.empty()) host.submitOverlay(host.context, quads);
+        for (auto& [id, input] : inputs) interact(input);
+        const auto epoch = resources.revision();
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto& node = *nodes[order[i]];
+            const auto& input = inputs.find(node.box.window)->second;
+            if (auto status = painter.paint(node, captions[i], input, resources, epoch); !status) return status;
+        }
         return {};
     }
 
+    auto commands() const noexcept { return std::span<const OverlayQuad>(painter.quads); }
+    void reset() { for (auto& shard : shards) shard.nodes.clear(); }
+};
+
+struct ModuleState {
+    const Host& host;
+    Interface ui;
+
+    explicit ModuleState(const Host& h) : host(h), ui(h.windows(), h.jobs.workerCount) {}
+
+    void collect(Object& object) {
+        if (host.headless) return;
+        auto index = host.jobs.workerIndex();
+        if (index >= std::max<std::size_t>(1, host.jobs.workerCount)) {
+            host.reportError(host.context, "Invalid UI worker index");
+            return;
+        }
+        ui.collect(object, index);
+    }
+
     void update() {
-        auto status = frame();
-        for (auto& shard : shards) shard.nodes.clear();
+        auto status = ui.frame(host.sceneRevision, host);
+        ui.reset();
         if (!status) host.reportError(host.context, status.error().c_str());
+        else if (!ui.commands().empty()) host.submitOverlay(host.context, ui.commands());
     }
 };
 
@@ -459,12 +284,12 @@ ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
     using namespace Alpha::Engine;
     static const Module module{
         .name = "AlphaUI",
-        .create = [](const Host* host) noexcept -> void* { return new UI::Interface(*host); },
-        .destroy = [](void* state) noexcept { delete static_cast<UI::Interface*>(state); },
+        .create = [](const Host* host) noexcept -> void* { return new UI::ModuleState(*host); },
+        .destroy = [](void* state) noexcept { delete static_cast<UI::ModuleState*>(state); },
         .phase = Phase::Layout,
-        .update = [](void* state, float) noexcept { static_cast<UI::Interface*>(state)->update(); },
+        .update = [](void* state, float) noexcept { static_cast<UI::ModuleState*>(state)->update(); },
         .process = [](void* state, Object* object, float) noexcept {
-            static_cast<UI::Interface*>(state)->collect(*object);
+            static_cast<UI::ModuleState*>(state)->collect(*object);
         }
     };
     return &module;

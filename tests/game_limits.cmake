@@ -1,11 +1,11 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 
-set(module "${CMAKE_CURRENT_LIST_DIR}/../src/cmake/GameLimits.cmake")
+set(module "${CMAKE_CURRENT_LIST_DIR}/../cmake/GameLimits.cmake")
 set(project "${CMAKE_CURRENT_BINARY_DIR}/game-limits")
 set(output "${project}/build")
 file(MAKE_DIRECTORY "${project}")
 file(WRITE "${project}/CMakeLists.txt" [=[
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 project(Limits NONE)
 include("${MODULE}")
 add_library(game OBJECT CMakeLists.txt)

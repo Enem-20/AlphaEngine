@@ -1,0 +1,88 @@
+#pragma once
+
+#include <Alpha/Engine/DialogueView.hpp>
+#include <Alpha/Engine/Interaction2D.hpp>
+#include <Alpha/Engine/LightField2D.hpp>
+#include <Alpha/Engine/Motion2D.hpp>
+#include <Alpha/Engine/FrameClock.hpp>
+
+inline void gameFeatures() {
+    using namespace Alpha::Engine;
+    constexpr auto en =
+        R"({"characters":[{"id":"a","name":"A"}],"nodes":[{"id":"intro","characterId":"a","sentences":["Yes"],"options":[{"id":"end","text":"Go"}]},{"id":"end","characterId":"a","sentences":["Done"],"options":[]}]})";
+    constexpr auto ru =
+        R"({"characters":[{"id":"a","name":"А"}],"nodes":[{"id":"intro","characterId":"a","sentences":["Да"],"options":[{"id":"end","text":"Дальше"}]},{"id":"end","characterId":"a","sentences":["Готово"],"options":[]}]})";
+    Dialogue dialogue;
+    CHECK(!dialogue.start());
+    CHECK(dialogue.prepare("intro", {{"en", en}, {"ru", ru}, {"alt", en}}));
+    CHECK(dialogue.start() && dialogue.choices() == 1);
+    CHECK(dialogue.language("ru") && dialogue.text() == "Да");
+    CHECK(!dialogue.prepare("intro", {{"ru", en}, {"ru", ru}}));
+    CHECK(!dialogue.prepare("missing", {{"ru", ru}}));
+    dialogue.advance();
+    CHECK(dialogue.text() == "Готово" && !dialogue.choices());
+    dialogue.switchLanguage();
+    CHECK(dialogue.text() == "Done" && dialogue.language() == "alt");
+    dialogue.advance();
+    CHECK(!dialogue.active() && dialogue.text().empty());
+    UI::WidgetLayout layout;
+    CHECK(layout.load(R"({"$pixelScale":1,"label":{"fontSize":36,"minFontSize":18,"wrapText":false}})"));
+    CHECK(layout.scale(.5f) == 1 && layout["label"].minFontSize == 18 && !layout["label"].wrapText);
+    CHECK(!layout.load(R"({"$pixelScale":0,"label":{}})"));
+    CHECK(!layout.load(R"({"label":{"minFontSize":25,"fontSize":12}})"));
+    CHECK(layout.load(R"({"image":{"sprite":"ui/atlas.png","spriteSize":[64,32]}})"));
+    CHECK(layout.scale(.5f) == .5f);
+    CHECK(!layout.load(R"({"self":{"parent":"self"}})"));
+    CHECK(!layout.load(R"({"bad":{"spriteSize":[32,32],"border":[4,0,29,0]}})"));
+    GameFrame frame;
+    frame.begin();
+    {
+        UI::BitmapFont font;
+        UI::WidgetCanvas canvas(frame, {0, 0, 400, 300}, font);
+        canvas.draw(layout);
+        CHECK(canvas.ok);
+    }
+    auto commands = frame.frame();
+    CHECK(commands.count == 1 && commands.commands[0].surface.material);
+    CHECK(commands.commands[0].surface.material->texture == "ui/atlas.png");
+    constexpr CurveKey keys[]{{0, 0, 0, 0}, {1, 1, 0, 0}};
+    constexpr SpriteKey frames[]{{0, 5}, {.5f, 7}};
+    CHECK(sampleCurve(keys, .5f) == .5f && spriteFrame(frames, .75f, 1) == 7 &&
+          spriteFrame(frames, 1, 1) == 5);
+    constexpr Point2D path[]{{0, 0}, {0, 2}};
+    PathFollower2D follower;
+    follower.start(path);
+    follower.update(path, 2, .5f);
+    CHECK(follower.position.y == 1);
+    Physics::Interaction2D contacts;
+    int selected = -1;
+    auto notify = [&](int, int current) { selected = current; };
+    contacts.contact(3, 8);
+    contacts.contact(4, 2);
+    contacts.resolve(Physics::Interaction2D::Mode::Closest, notify);
+    CHECK(selected == 4);
+    contacts.resolve(Physics::Interaction2D::Mode::First, notify);
+    CHECK(selected == -1);
+    const unsigned short cells[]{0, 255, 0};
+    HeightField2D wall{0, 0, 3, 1, cells};
+    CHECK(wall.occluded({.5f, .5f}, {2.5f, .5f}));
+    CHECK(!wall.occluded({.1f, .1f}, {.7f, .3f}));
+    LightField2D light;
+    CameraFollow2D camera;
+    LightSource2D bulb[1]{};
+    Point2D polygon[]{{0, 0}, {1, 0}, {0, 1}};
+    bulb[0].polygon = polygon;
+    auto draw = [&] { return light.render(1280, 800, camera, {}, bulb, wall); };
+    auto first = draw();
+    CHECK(first.valid() && draw().revision == first.revision);
+    camera.centre.x = 1;
+    auto moved = draw();
+    CHECK(moved.revision != first.revision);
+    polygon[2].y = 2;
+    CHECK(draw().revision != moved.revision);
+    auto last = draw();
+    bulb[0].intensity *= 2;
+    CHECK(draw().revision != last.revision);
+    FrameClock clock;
+    CHECK(clock.tick() == 1.f / 60 && clock.tick(true) == 1.f / 60);
+}

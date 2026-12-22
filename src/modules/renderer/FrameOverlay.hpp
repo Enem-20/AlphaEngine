@@ -102,6 +102,18 @@ public:
                 quad.uv = {float(draw.u) / page->width, float(draw.v) / page->height,
                            float(draw.w) / page->width, float(draw.h) / page->height};
             }
+            if (draw.mapping.mapped) {
+                quad.triangle = true;
+                for (unsigned j = 0; j < 3; ++j) {
+                    const auto& t = draw.mapping.corners[j];
+                    auto local = [](unsigned value, unsigned start, unsigned size) {
+                        const unsigned offset = std::clamp(value, start, start + size) - start;
+                        return static_cast<std::uint8_t>((offset * 255 + size / 2) / size);
+                    };
+                    quad.coordinates[2*j] = page ? local(t.u, draw.u, draw.w) : t.u;
+                    quad.coordinates[2*j+1] = page ? local(t.v, draw.v, draw.h) : t.v;
+                }
+            }
             if (const auto* material = draw.surface.material) {
                 auto status = materials.apply(worker, id, quad, *material, draw.surface.components);
                 if (!status) return status;

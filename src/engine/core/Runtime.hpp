@@ -4,13 +4,10 @@
 
 namespace Alpha::Engine {
 
-namespace UI { class Page; }
-
 namespace api {
 
 template<class Services>
 class Runtime final {
-    friend class UI::Page;
     using Name = detail::RuntimeName;
     using Path = detail::RuntimePath;
     using Id = typename Services::ObjectId;
@@ -47,9 +44,11 @@ public:
     [[nodiscard]] Status reloadSettings() { return services_.device().reloadSettings(); }
 
     [[nodiscard]] auto resources() const { return services_.resources(); }
+    [[nodiscard]] auto assetRevision() const { return services_.assetRevision(); }
     [[nodiscard]] auto loadResource(Name path) { return resources().loadResource(static_cast<Name&&>(path)); }
     [[nodiscard]] Status invalidateResource(const Name& path) { return resources().invalidateResource(path); }
 
+    [[nodiscard]] auto sceneRevision() const { return services_.scene().revision(); }
     [[nodiscard]] auto createObject(Name name) { return services_.scene().createObject(static_cast<Name&&>(name)); }
     auto* findObject(Id id) noexcept { return services_.scene().findObject(id); }
     [[nodiscard]] Status destroyObject(Id id) { return services_.scene().destroyObject(id); }
@@ -83,23 +82,39 @@ public:
         return services_.archive().loadGame(path, progress);
     }
 
-    [[nodiscard]] Status loadModule(const Path& path) { return services_.device().modules().loadModule(path); }
-    [[nodiscard]] Status loadBuiltin(ModuleEntry entry, ModuleApiEntry api = nullptr) {
-        return services_.device().modules().loadBuiltin(entry, api);
+    [[nodiscard]] Status loadModule(const Path& path) {
+        if constexpr (detail::LoadsModules<Services>)
+            return services_.device().modules().loadModule(path);
+        else return fail("Dynamic modules disabled in this build");
     }
-    [[nodiscard]] Result<bool> hasModule(detail::SharedKey name) const {
+    [[nodiscard]] Status loadBuiltin(ModuleEntry entry, ModuleApiEntry api = nullptr) {
+        if constexpr (detail::LoadsBuiltins<Services>)
+            return services_.device().modules().loadBuiltin(entry, api);
+        else return fail("Modules are selected at link time");
+    }
+    [[nodiscard]] Result<bool> hasModule(detail::SharedKey name) const requires detail::ModuleCatalog<Services> {
         return services_.device().modules().hasModule(name);
     }
     [[nodiscard]] Status unloadModule(detail::SharedKey name) {
-        return services_.device().modules().unloadModule(name);
+        if constexpr (detail::UnloadsModules<Services>)
+            return services_.device().modules().unloadModule(name);
+        else return fail("Cannot unload a statically linked module");
     }
     [[nodiscard]] Status enableLuaHints(const Path& path) {
-        return services_.device().modules().enableLuaHints(path);
+        if constexpr (requires { services_.device().modules().enableLuaHints(path); })
+            return services_.device().modules().enableLuaHints(path);
+        else return fail("Generate Lua hints on the development host");
     }
     [[nodiscard]] Status watchDirectory(const Path& path) {
-        return services_.device().modules().watchDirectory(path);
+        if constexpr (requires { services_.device().modules().watchDirectory(path); })
+            return services_.device().modules().watchDirectory(path);
+        else return fail("Module watching disabled in this build");
     }
-    [[nodiscard]] Status watchModules() { return services_.device().watchModules(); }
+    [[nodiscard]] Status watchModules() {
+        if constexpr (requires { services_.device().watchModules(); })
+            return services_.device().watchModules();
+        else return fail("Module watching disabled in this build");
+    }
 
     [[nodiscard]] auto capabilities() const { return services_.device().capabilities(); }
     [[nodiscard]] Result<GraphicsInfo> graphicsInfo() const { return services_.device().graphicsInfo(); }

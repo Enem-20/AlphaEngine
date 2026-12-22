@@ -37,6 +37,13 @@ struct alignas(64) Quad {
     std::uint32_t pass{};
     RasterState state{};
     WindowId overlayWindow{};
+    bool triangle{};
+    std::array<std::uint8_t, 6> coordinates{};
+
+    std::array<float, 2> texCoord(unsigned i) const noexcept {
+        return {uv[0] + uv[2] * (coordinates[2*i] / 255.f),
+                uv[1] + uv[3] * (coordinates[2*i+1] / 255.f)};
+    }
 
     bool world() const noexcept { return mesh && !mesh->screen; }
 };

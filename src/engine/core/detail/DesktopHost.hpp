@@ -5,6 +5,7 @@
 #include <Alpha/Engine/Jobs.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
 #include <Alpha/Engine/detail/ModuleService.hpp>
+#include <Alpha/Engine/detail/RuntimeAccess.hpp>
 #include <Alpha/Engine/detail/SceneArchive.hpp>
 #include <Alpha/Engine/detail/DesktopScene.hpp>
 #include <Alpha/Engine/detail/FrameLayers.hpp>
@@ -13,6 +14,8 @@
 #include <ResourceMemory.hpp>
 
 namespace Alpha::Engine {
+
+class GameDevice;
 
 struct Config {
     std::size_t workers = 0;
@@ -51,11 +54,15 @@ struct FrameUpdate {
 };
 
 class ALPHA_API DesktopHost final {
+    friend class Alpha::Engine::GameDevice;
     std::unique_ptr<World> world_;
     std::shared_ptr<GameAudio> audio_;
+    void (*retireAudio_)(GameAudio&){};
     bool silent_;
     explicit DesktopHost(std::unique_ptr<World>);
+    RuntimeAccess& access() const noexcept;
     [[nodiscard]] Status step(float dt, const RenderFrame* frame, FrameUpdate update);
+    [[nodiscard]] Status present(float dt, const RenderFrame* frame, FrameUpdate update);
 
 public:
     using Configuration = Config;
@@ -68,11 +75,11 @@ public:
 
     DesktopHost& device() noexcept { return *this; }
     const DesktopHost& device() const noexcept { return *this; }
-    World& world() const noexcept { return *world_; }
     DesktopScene scene() const noexcept { return DesktopScene(*world_); }
     SceneArchive archive() const noexcept { return SceneArchive(*world_); }
     ModuleService modules() const noexcept { return ModuleService(*world_); }
     RuntimeResources resources() const { return RuntimeResources(*world_); }
+    [[nodiscard]] std::uint64_t assetRevision() const noexcept;
 
     Jobs& jobs() noexcept;
     [[nodiscard]] Shared shared() const noexcept;
@@ -86,7 +93,15 @@ public:
     [[nodiscard]] Result<GameCapabilities> capabilities() const;
     [[nodiscard]] Status watchModules();
     [[nodiscard]] GameInput input(unsigned port = 0) const noexcept { return desktopInput(windows(), port); }
-    template<class = void> GameAudio& audio() noexcept { return desktopAudio(audio_, silent_); }
+    template<class = void> GameAudio& audio() noexcept {
+        // AlphaDevice is an optional link dependency. Bind its cleanup only on first use.
+        if (!audio_) {
+            auto& device = desktopAudio(audio_, silent_);
+            retireAudio_ = [](GameAudio& value) { value.retire(); };
+            if (access().stopped()) retireAudio_(device);
+        }
+        return *audio_;
+    }
     FrameLayers<RuntimeResources>& presentation() noexcept;
 
     [[nodiscard]] Status tick(float dt) { return step(dt, nullptr, {}); }
@@ -94,7 +109,8 @@ public:
         auto call = [&] { return invokeChecked(afterUpdate); };
         return step(dt, nullptr, {simulate, &call, [](void* ctx) { return (*static_cast<decltype(call)*>(ctx))(); }});
     }
-    [[nodiscard]] Status shutdown();
+    [[nodiscard]] Status shutdown(SceneCleanup cleanup = {});
+    [[nodiscard]] Status checkThread() const;
     [[nodiscard]] Status tick(float dt, const RenderFrame& frame);
     bool shouldQuit() const noexcept;
     void requestQuit() noexcept;

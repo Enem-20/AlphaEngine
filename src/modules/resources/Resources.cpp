@@ -1,6 +1,7 @@
 #include <Alpha/Engine/Module.hpp>
 #include <Alpha/Contracts/Result.hpp>
 #include <ResourceManager.hpp>
+#include "ResourceUpdates.hpp"
 #if ALPHA_NATIVE_WATCH
 #  include "Watch.hpp"
 #endif
@@ -58,7 +59,7 @@ Result<fs::path> relativePath(const char* name) {
 }
 
 struct Provider {
-    const Host& host;
+    const detail::ResourceUpdates host;
     const fs::path root;
     ResourceManager manager;
 #if ALPHA_NATIVE_WATCH
@@ -68,8 +69,8 @@ struct Provider {
     detail::RemoteAssets remote{host};
 #endif
 
-    Provider(const Host& h, fs::path directory)
-        : host(h), root(std::move(directory)), manager(h.resourceMemory ? *h.resourceMemory : ResourceMemory{}) {}
+    Provider(detail::ResourceUpdates updates, fs::path directory, const ResourceMemory& memory)
+        : host(updates), root(std::move(directory)), manager(memory) {}
 
     bool autoReload(const char* name, const fs::path& relative) const {
         if (!host.autoReloadResource) return true;
@@ -103,7 +104,9 @@ void* create(const Host* host) noexcept {
         host->reportError(host->context, root.error().c_str());
         return nullptr;
     }
-    return new (std::nothrow) Provider(*host, std::move(*root));
+    detail::ResourceUpdates updates{host->context, host->nextResourceVersion, host->autoReloadResource, host->log};
+    return new (std::nothrow) Provider(updates, std::move(*root),
+                                       host->resourceMemory ? *host->resourceMemory : ResourceMemory{});
 }
 
 void destroy(void* state) noexcept { delete static_cast<Provider*>(state); }

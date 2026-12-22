@@ -1,0 +1,4 @@
+{
+  "windows-ps1": { "targets": ["windows", "ps1"] },
+  "linux-ps1": { "targets": ["linux", "ps1"] }
+}

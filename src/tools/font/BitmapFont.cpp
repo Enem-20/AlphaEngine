@@ -1,0 +1,159 @@
+#include "../../modules/json/Utf8.hpp"
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <png.h>
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+struct Glyph {
+    unsigned code, index, width, height, x{}, y{};
+};
+[[noreturn]] void fail(const char* reason) {
+    std::fprintf(stderr, "AlphaBitmapFont: %s\n", reason);
+    std::exit(1);
+}
+int number(std::string_view value, int max) {
+    int n{};
+    auto end = value.data() + value.size();
+    auto result = std::from_chars(value.data(), end, n);
+    if (result.ec != std::errc{} || result.ptr != end || n < 1 || n > max) fail("Invalid atlas size");
+    return n;
+}
+void extra(std::set<unsigned>& codes, const char* file) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input) fail("Cannot open extra characters");
+    std::string data(std::istreambuf_iterator<char>(input), {});
+    for (std::size_t i = 0; i < data.size();) {
+        auto start = i;
+        unsigned c = static_cast<unsigned char>(data[i]);
+        if (c < 128)
+            ++i;
+        else {
+            if (!Alpha::Json::consumeUtf8(data, i)) fail("Invalid UTF-8");
+            c &= 0x7fu >> (i - start);
+            while (++start < i)
+                c = (c << 6) | (data[start] & 63);
+        }
+        if (c >= 32 && (c < 127 || c > 159) && c != 0xfeff) codes.insert(c);
+    }
+}
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3 || fs::path(argv[2]).extension() != ".fnt")
+        fail("FONT.ttf OUTPUT.fnt [--size 36] [--width 512] [--extra CHARS.txt] [--no-kerning]");
+    unsigned size = 36, width = 512;
+    bool kerning = true;
+    std::set<unsigned> codes;
+    for (unsigned c = 32; c <= 126; ++c)
+        codes.insert(c);
+    for (unsigned c = 0x400; c < 0x460; ++c)
+        codes.insert(c);
+    for (auto c : std::u32string_view(U"№₽…•–—«»©®™°×±÷→←↑↓↔↕▶·“”‘’"))
+        codes.insert(c);
+    for (int i = 3; i < argc; ++i) {
+        std::string_view option(argv[i]);
+        if (option == "--no-kerning")
+            kerning = false;
+        else if (++i >= argc)
+            fail("Missing option argument");
+        else if (option == "--size")
+            size = number(argv[i], 1024);
+        else if (option == "--width")
+            width = number(argv[i], 16384);
+        else if (option == "--extra")
+            extra(codes, argv[i]);
+        else
+            fail("Unknown option");
+    }
+    FT_Library lib{};
+    FT_Face face{};
+    if (FT_Init_FreeType(&lib) || FT_New_Face(lib, argv[1], 0, &face) || FT_Set_Pixel_Sizes(face, 0, size))
+        fail("Cannot load font");
+    auto render = [&](unsigned index) {
+        if (FT_Load_Glyph(face, index, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP) ||
+            face->glyph->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY)
+            fail("Cannot rasterize glyph");
+        return face->glyph;
+    };
+    std::vector<Glyph> glyphs;
+    for (auto code : codes) {
+        auto index = FT_Get_Char_Index(face, code);
+        auto& bitmap = render(index)->bitmap;
+        glyphs.push_back({code, index, bitmap.width, bitmap.rows});
+    }
+    std::stable_sort(glyphs.begin(), glyphs.end(), [](auto a, auto b) { return a.height > b.height; });
+    unsigned x = 1, y = 1, row = 0;
+    for (auto& g : glyphs) {
+        if (g.width + 2 > width) fail("Glyph exceeds atlas width");
+        if (x + g.width + 1 > width) {
+            x = 1;
+            y += row + 2;
+            row = 0;
+        }
+        g.x = x;
+        g.y = y;
+        row = std::max(row, g.height);
+        x += g.width + 2;
+        if (y + row + 1 > 16384) fail("Too many glyphs for one atlas");
+    }
+    const auto height = y + row + 1;
+    const auto base = face->size->metrics.ascender / 64;
+    auto page = fs::path(argv[2]).replace_extension(".png");
+    std::error_code ec;
+    if (page.has_parent_path()) fs::create_directories(page.parent_path(), ec);
+    if (ec) fail("Cannot create output directory");
+    std::vector<png_byte> pixels(width * height * 4, 255);
+    for (size_t i = 3; i < pixels.size(); i += 4)
+        pixels[i] = 0;
+    std::ofstream out(argv[2]);
+    if (!out) fail("Cannot write font descriptor");
+    out << "info face=\"" << (face->family_name ? face->family_name : "") << "\" size=" << size << " unicode=1\n"
+        << "common lineHeight=" << base - face->size->metrics.descender / 64 << " base=" << base << " scaleW=" << width
+        << " scaleH=" << height << " pages=1 packed=0\npage id=0 file=\"" << page.filename().string()
+        << "\"\nchars count=" << glyphs.size() << '\n';
+    for (auto g : glyphs) {
+        auto slot = render(g.index);
+        auto& mask = slot->bitmap;
+        for (unsigned j = 0; j < g.height; ++j)
+            for (unsigned i = 0; i < g.width; ++i)
+                pixels[4 * ((g.y + j) * width + g.x + i) + 3] = mask.buffer[std::ptrdiff_t(j) * mask.pitch + i];
+        out << "char id=" << g.code << " x=" << g.x << " y=" << g.y << " width=" << g.width << " height=" << g.height
+            << " xoffset=" << slot->bitmap_left << " yoffset=" << base - slot->bitmap_top
+            << " xadvance=" << slot->advance.x / 64 << " page=0 chnl=15\n";
+    }
+    struct Pair {
+        unsigned a, b;
+        long delta;
+    };
+    std::vector<Pair> pairs;
+    if (kerning && FT_HAS_KERNING(face)) {
+        for (auto a : glyphs)
+            for (auto b : glyphs) {
+                FT_Vector delta{};
+                if (FT_Get_Kerning(face, a.index, b.index, FT_KERNING_DEFAULT, &delta)) fail("Invalid kerning table");
+                if (delta.x) pairs.push_back({a.code, b.code, delta.x / 64});
+            }
+    }
+    out << "kernings count=" << pairs.size() << '\n';
+    for (auto p : pairs)
+        out << "kerning first=" << p.a << " second=" << p.b << " amount=" << p.delta << '\n';
+    out.close();
+    if (!out) fail("Cannot finish font descriptor");
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    image.width = width;
+    image.height = height;
+    image.format = PNG_FORMAT_RGBA;
+    if (!png_image_write_to_file(&image, page.string().c_str(), 0, pixels.data(), 0, nullptr)) fail(image.message);
+    FT_Done_Face(face);
+    FT_Done_FreeType(lib);
+}

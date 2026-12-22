@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 if(NOT WORK OR NOT EXISTS "${TOOL}")
     message(FATAL_ERROR "Pass -DSCRIPTS=<scripts directory> and -DWORK=<test directory>")
 endif()

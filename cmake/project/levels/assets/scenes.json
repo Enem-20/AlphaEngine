@@ -1,0 +1,7 @@
+{
+  "scenes": [
+    "scenes/Harbor.json",
+    "scenes/Beacon.json",
+    "scenes/Lookout.json"
+  ]
+}

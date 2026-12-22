@@ -1,0 +1,37 @@
+{
+  "configurePresets": [
+    {
+      "name": "ps1",
+      "displayName": "PlayStation 1 static engine and disc image",
+      "inherits": "base",
+      "cacheVariables": {
+        "ALPHA_PLATFORM": "PS1",
+        "ALPHA_BUILD_PS1_GCC": true,
+        "ALPHA_PS1_PRIMITIVES": "512"
+      }
+    },
+    {
+      "name": "sdk-ps1",
+      "displayName": "PlayStation 1 SDK",
+      "inherits": "ps1",
+      "binaryDir": "${sourceDir}/build/engine-${presetName}",
+      "installDir": "${sourceDir}/build/engine-${presetName}/install",
+      "cacheVariables": {
+        "ALPHA_BUILD_EXAMPLE": false,
+        "BUILD_TESTING": false
+      }
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "ps1",
+      "configurePreset": "ps1",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
+  ]
+}

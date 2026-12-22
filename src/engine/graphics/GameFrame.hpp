@@ -7,14 +7,13 @@
 #include <deque>
 #endif
 #include <Alpha/Engine/detail/GameBuffer.hpp>
+#include <limits>
 
 namespace Alpha::Engine {
 
-namespace detail { struct GameSession; }
-
 class GameFrame {
 #if ALPHA_PS1
-    friend struct detail::GameSession;
+    friend class GameDevice;
     void clip(unsigned width, unsigned height) noexcept {
         encoder_.clipWidth_ = int(width * 256);
         encoder_.clipHeight_ = int(height * 256);
@@ -132,8 +131,7 @@ public:
 #endif
         return false;
     }
-    [[nodiscard]] Status append(const RenderFrame& frame) {
-        if (aliases(frame)) return fail("Frame cannot append its own buffers");
+    [[nodiscard]] static Status validateBuffers(const RenderFrame& frame) {
         if ((frame.count && !frame.commands) || (frame.pageCount && !frame.pages))
             return fail("Invalid frame buffers");
 #if !ALPHA_PS1
@@ -141,6 +139,27 @@ public:
         for (unsigned i = 0; i < frame.objectCount; ++i)
             if (!frame.objects[i].transform) return fail("Missing render transform");
 #endif
+        return {};
+    }
+    // Reject malformed input before simulation or resetting the pending draw layers.
+    [[nodiscard]] static Status validateTick(float dt, const RenderFrame* frame,
+                                             const GameFrame* pending, const auto& windows) {
+        if (!(dt >= 0 && dt <= std::numeric_limits<float>::max())) return fail("Invalid delta time");
+        if (!frame) return {};
+        if (pending && pending->aliases(*frame)) return fail("Cannot submit the current draw buffer twice");
+        if (auto status = validateBuffers(*frame); !status) return status;
+        if (frame->window && !windows.get(frame->window)) return fail("Unknown window ID");
+        for (unsigned i = 0; i < frame->count; ++i) {
+            const auto& command = frame->commands[i];
+            if (!command.textured()) continue;
+            const auto* page = frame->texture(command.surface.page);
+            if (!page || !page->valid()) return fail("Invalid frame texture page");
+        }
+        return {};
+    }
+    [[nodiscard]] Status append(const RenderFrame& frame) {
+        if (aliases(frame)) return fail("Frame cannot append its own buffers");
+        if (auto status = validateBuffers(frame); !status) return status;
         return batch([&]() -> Status {
             for (unsigned i = 0; i < frame.count; ++i) {
                 auto command = frame.commands[i];
@@ -165,8 +184,8 @@ public:
 #else
     [[nodiscard]] bool submit(DrawCommand command) { return prepare() && encoder_.submit(command); }
 #endif
-    [[nodiscard]] bool fill(int x, int y, int width, int height, unsigned rgb) {
-        return prepare() && encoder_.fill(x, y, width, height, rgb);
+    [[nodiscard]] bool fill(int x, int y, int width, int height, unsigned rgb, DrawSurface surface = {}) {
+        return prepare() && encoder_.fill(x, y, width, height, rgb, surface);
     }
     [[nodiscard]] bool draw(const Transform& transform, const Rectangle& rectangle) {
         return prepare() && encoder_.draw(transform, rectangle);

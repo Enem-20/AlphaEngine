@@ -3,6 +3,7 @@
 #include "FrameScheduler.hpp"
 #include "ServiceRegistry.hpp"
 #include "ModuleWatcher.hpp"
+#include <Alpha/Engine/detail/RuntimeAccess.hpp>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -55,21 +56,18 @@ struct ModuleReloader {
     ServiceRegistry& services;
     FrameScheduler& scheduler;
     ModuleWatcher& watcher;
-    bool busy_{};
-    struct Operation {
-        bool& active;
-        explicit Operation(bool& flag) : active(flag) { active = true; }
-        ~Operation() { active = false; }
-    };
+    RuntimeAccess& access;
     void rebuild();
 #if ALPHA_WATCH_MODULES
     Status poll(bool policyChanged, bool observeOnly = false);
 #endif
-    Status install(std::shared_ptr<Plugin>, Stamp);
+    Status builtin(ModuleEntry, ModuleApiEntry);
     Status unload(std::string_view);
 #if ALPHA_DYNAMIC_MODULES
     Status load(const fs::path&, Stamp, Observation* automatic = nullptr);
 #endif
+private:
+    Status install(std::shared_ptr<Plugin>, Stamp);
 };
 
 }

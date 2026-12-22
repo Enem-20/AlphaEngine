@@ -1,0 +1,24 @@
+if(ALPHA_EXPECTED_SDK_TARGET)
+    include("${CMAKE_CURRENT_LIST_DIR}/SDKManifest.cmake")
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" sdk_config)
+    alpha_check_sdk_manifest("${CMAKE_CURRENT_LIST_DIR}" "${ALPHA_EXPECTED_SDK_TARGET}" "${sdk_config}")
+endif()
+if(NOT COMMAND psn00bsdk_add_executable OR NOT COMMAND alpha_add_game)
+    message(FATAL_ERROR "Load PlayStation.cmake before project() using the ps1 preset.")
+endif()
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "@CMAKE_CXX_COMPILER_ID@" OR
+   (ALPHA_PS1_CXX26 AND NOT @ALPHA_PS1_CXX26@) OR (NOT ALPHA_PS1_CXX26 AND @ALPHA_PS1_CXX26@))
+    message(FATAL_ERROR "Game and PlayStation SDK must use the same C++ toolchain configuration.")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/GNUStandard.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/AlphaEngineTargets.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/Optimization.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/PlayStationOptimization.cmake")
+
+alpha_ps1_release_sdk_optimization()
+alpha_initialize_optimization()
+
+if(BUILD_TESTING)
+    enable_testing()
+endif()

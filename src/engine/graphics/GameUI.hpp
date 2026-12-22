@@ -3,9 +3,9 @@
 #include <Alpha/Engine/FixedUI.hpp>
 #include <Alpha/Engine/GameScene.hpp>
 #include <Alpha/Engine/GameLimits.hpp>
+#include <Alpha/Engine/GameFrame.hpp>
 #if ALPHA_PACKED_GAME
 #include <Alpha/Engine/GameInput.hpp>
-#include <Alpha/Engine/GameFrame.hpp>
 #include <Alpha/Engine/GameMaterials.hpp>
 #endif
 
@@ -14,23 +14,67 @@ namespace Alpha::Engine::UI {
 using Label = FixedText;
 using Icon = FixedImage;
 
+#if !ALPHA_PS1
+struct PanelPainter {
+    GameFrame& frame;
+    int x{}, y{};
+    const Brush* last{};
+    const Material* style{};
+
+    bool operator()(int left, int top, int w, int h, unsigned rgb) const {
+        return frame.fill(x+left, y+top, w, h, rgb);
+    }
+
+    bool paint(const Brush& brush, Pixels area, Pixels crop, unsigned rgba) {
+        if (crop.empty()) return true;
+        const bool full = area.x == crop.x && area.y == crop.y &&
+                          area.width == crop.width && area.height == crop.height && (rgba & 255) == 255;
+        if (!full || last != &brush) {
+            Material m;
+            m.source = brush.material;
+            if (!full) {
+                m.a = float(rgba & 255) / 255;
+                m.offsetU = float(crop.x - area.x) / area.width;
+                m.offsetV = float(crop.y - area.y) / area.height;
+                m.scaleU = float(crop.width) / area.width;
+                m.scaleV = float(crop.height) / area.height;
+            }
+            style = frame.style(static_cast<Material&&>(m));
+            last = full ? &brush : nullptr;
+        }
+        return frame.fill(x+crop.x, y+crop.y, crop.width, crop.height, rgba >> 8, {.material=style});
+    }
+};
+#endif
+
 class GameCanvas {
-    using Page = SceneStorage<GameLimits::widgets, Canvas, RectTransform, Icon, Label, Button, ProgressBar, Slider>;
+    using Page = SceneStorage<GameLimits::widgets, Canvas, RectTransform, Icon, Label, Button, ProgressBar, Slider, Brush>;
     Page page_;
+    Pixels viewport_{};
     FixedUI<GameLimits::dynamic ? 0 : GameLimits::widgets> layout_;
 public:
     using Object = Page::Object;
+    static void eachType(auto&& visit) { Page::eachType(visit); }
 
     explicit GameCanvas(WindowId window = 1) : layout_(window) {}
     [[nodiscard]] Object* createObject() noexcept { return page_.createObject(); }
     [[nodiscard]] bool destroyObject(Object& object) noexcept { return page_.destroyObject(object); }
     Object* findObject(unsigned id) noexcept { return page_.findObject(id); }
     const Object* findObject(unsigned id) const noexcept { return page_.findObject(id); }
+    void setViewport(Pixels bounds) noexcept { viewport_ = bounds; }
+    Pixels viewport() const noexcept { return viewport_; }
     unsigned size() const noexcept { return page_.size(); }
     std::uint32_t focus() const noexcept { return layout_.focus(); }
 
     template<class Painter, class Texture = decltype(nullptr)>
     [[nodiscard]] Status frame(int width, int height, Navigation keys, Painter&& painter, Texture&& texture = nullptr) {
+#if !ALPHA_PS1
+        if constexpr (std::is_same_v<std::remove_cvref_t<Painter>, GameFrame>) {
+            return painter.batch([&] {
+                return layout_.frame(page_, width, height, keys, PanelPainter{painter}, texture);
+            });
+        } else
+#endif
         if constexpr (requires { painter.fill(0, 0, 1, 1, 0u); }) {
             auto fill = [&](int x, int y, int w, int h, unsigned rgb) { return painter.fill(x, y, w, h, rgb); };
             auto draw = [&] { return layout_.frame(page_, width, height, keys, fill, texture); };

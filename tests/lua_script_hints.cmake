@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 string(RANDOM LENGTH 8 suffix)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/lua-script-hints-${suffix}")
 set(lua "${root}/scripts/lua")

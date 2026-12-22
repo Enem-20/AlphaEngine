@@ -11,7 +11,18 @@ using namespace Alpha::Engine;
 GameConfig Alpha::Engine::gameConfig() { return {}; }
 #endif
 
-#if !ALPHA_PS1
+#if ALPHA_PS1
+Result<GameCapabilities> GameDevice::capabilities() const {
+    auto info = graphicsInfo();
+    if (!info) return fail(info.error());
+    GameCapabilities result{*info, 1};
+    result.hardwareProjection = true;
+#if ALPHA_PORTABLE_LUA
+    result.lua = true;
+#endif
+    return result;
+}
+#else
 const char* GameAssets::defaultArchive() noexcept { return ALPHA_GAME_PACK; }
 #endif
 
@@ -67,12 +78,9 @@ int main(int argc, char** argv) {
             const auto parsed = std::from_chars(count.data(), end, config.frameLimit);
             if (parsed.ec != std::errc{} || parsed.ptr != end || !config.frameLimit) return 2;
         } else if (option == "--backend" && i+1 < argc) {
-            const std::string_view name = argv[++i];
-            if (name == "vulkan") config.graphics.backend = GraphicsBackend::Vulkan;
-            else if (name == "opengl") config.graphics.backend = GraphicsBackend::OpenGL;
-            else if (name == "gl21") config.graphics.backend = GraphicsBackend::OpenGL21;
-            else if (name == "auto") config.graphics.backend = GraphicsBackend::Auto;
-            else return 2;
+            auto graphics = parseGraphics(argv[++i]);
+            if (!graphics) return 2;
+            config.graphics = *graphics;
         } else return 2;
     }
     return start(config, argv[0]);

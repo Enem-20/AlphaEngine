@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "windows-x86_64": {
+    "version": "16.2.0",
+    "triple": "x86_64-w64-mingw32",
+    "abi": "mingw-ucrt-win32",
+    "sysroot": "mingw-w64-14.0.0-ucrt",
+    "sources": {
+      "GCC": {
+        "path": "gcc",
+        "revision": "78d4ac73dd391005b895a6148cd9831e28e1208b"
+      },
+      "BINUTILS": {
+        "path": "binutils",
+        "revision": "6ce87bbc521cf46eaee9a1f7ef61cee2cdfb3e32"
+      },
+      "MINGW": {
+        "path": "mingw-w64",
+        "revision": "9b3dd0125792fe94d16cacdc596dbd42fca1b369"
+      }
+    },
+    "prebuilt": {
+      "key": "e1a49007013a1d89cf2d58d5a590ae880e13b11434a89a97e834e8c9f55ee5b3",
+      "archive": "gcc-16.2.0-linux-x86_64-mingw.tar.gz",
+      "sha256": "e5e15ef52b65887c84419d38c0559c490960401032949ce4179eed28a78f3b99"
+    }
+  }
+}

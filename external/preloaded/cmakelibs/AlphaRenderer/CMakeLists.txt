@@ -62,7 +62,7 @@ target_sources(AlphaRendererCore PRIVATE
     internal/Backends/vulkan/Presentation.cpp
     internal/Backends/RendererLogger.cpp)
 target_include_directories(AlphaRendererCore PRIVATE "${src}" "${shader_dir}")
-target_link_libraries(AlphaRendererCore PUBLIC AlphaMetaLogger Vulkan::Headers Alpha::Resolver)
+target_link_libraries(AlphaRendererCore PUBLIC AlphaMetaLogger Vulkan::Headers Alpha::ResolverCore)
 target_compile_options(AlphaRendererCore PRIVATE -include "${backends}/vulkan/VulkanCalls.hpp")
 target_compile_definitions(AlphaRendererCore PUBLIC ALPHA_HAS_VULKAN=1)
 target_compile_definitions(AlphaRendererCore PRIVATE

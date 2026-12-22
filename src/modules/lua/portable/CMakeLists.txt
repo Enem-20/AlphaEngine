@@ -1,4 +1,8 @@
 alpha_library(AlphaPortableLua PortableLua PORTABLE PortableLua.cpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Widgets.lua")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Widgets.lua" widgets)
+file(CONFIGURE OUTPUT Widgets.inc CONTENT "R\"ALPHA(${widgets})ALPHA\"" @ONLY)
+target_include_directories(AlphaPortableLua PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(AlphaPortableLua PUBLIC AlphaSDK)
 target_compile_definitions(AlphaPortableLua PUBLIC ALPHA_PORTABLE_LUA=1)
 configure_file(PortableLua.hpp "${PROJECT_BINARY_DIR}/sdk/include/Alpha/Engine/PortableLua.hpp" COPYONLY)
@@ -29,6 +33,13 @@ if(ALPHA_PLATFORM STREQUAL "PS1")
     configure_file("${ALPHA_LUA51_SOURCE_DIR}/COPYRIGHT" "${PROJECT_BINARY_DIR}/bin/Lua-LICENSE.txt" COPYONLY)
 endif()
 
+# Only older SDKs need the pre-generated bindings.
+get_target_property(features AlphaSDK INTERFACE_COMPILE_FEATURES)
+if("cxx_std_26" IN_LIST features AND
+        (ALPHA_FLAG_REFLECTION OR ALPHA_NATIVE_REFLECTION OR
+         (ALPHA_PLATFORM STREQUAL "PS1" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")))
+    return()
+endif()
 cmake_path(SET transform NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/Transform.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${transform}")
 file(STRINGS "${transform}" vectors REGEX "^[ \t]+Vec3 +[A-Za-z_]")
@@ -45,4 +56,3 @@ if(NOT bindings)
     message(FATAL_ERROR "No Transform vectors discovered")
 endif()
 file(CONFIGURE OUTPUT Transform.inc CONTENT "${bindings}" @ONLY)
-target_include_directories(AlphaPortableLua PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

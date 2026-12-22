@@ -1,4 +1,5 @@
 #include <Alpha/Engine/Formats.hpp>
+#include <Alpha/Engine/detail/DocumentFormat.hpp>
 #include "Cbor.hpp"
 #include <mutex>
 
@@ -42,6 +43,14 @@ Result<Entry> lookup(const std::string& key) {
     return it->second;
 }
 
+}
+
+bool detail::registeredDocument(std::string_view suffix) {
+    auto key = normalize(suffix);
+    if (!key) return false;
+    auto& reg = registry();
+    std::lock_guard lock(reg.mutex);
+    return reg.formats.contains(*key);
 }
 
 Status registerFormat(std::string_view extension, Format format) {

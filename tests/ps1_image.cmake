@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 file(READ "${GAME}.exe" header HEX LIMIT 32)
 if(NOT header MATCHES "^50532d5820455845")
     message(FATAL_ERROR "Missing PS-X EXE signature")

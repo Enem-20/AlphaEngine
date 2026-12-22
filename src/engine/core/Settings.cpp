@@ -181,6 +181,28 @@ Status Config::applySettings(const GameSettings& settings) {
 
 namespace detail {
 
+SettingsState::Mutation::Mutation(SettingsState& state) : state_(&state) {
+    const auto thread = std::this_thread::get_id();
+    std::unique_lock lock(state.properties_);
+    if (state.writer_ == thread || (state.access_.onOwner() && state.notifying_)) {
+        state_ = nullptr;
+        return;
+    }
+    state.ready_.wait(lock, [&] { return state.writer_ == std::thread::id{}; });
+    state.writer_ = thread;
+}
+
+SettingsState::Mutation::~Mutation() {
+    if (state_) release(std::unique_lock(state_->properties_));
+}
+
+void SettingsState::Mutation::release(std::unique_lock<std::shared_mutex> lock) {
+    auto* state = std::exchange(state_, nullptr);
+    state->writer_ = {};
+    lock.unlock();
+    state->ready_.notify_one();
+}
+
 #if ALPHA_DOCUMENT_FORMATS
 const char* SettingsState::property(void* context, const char* name, std::size_t length,
                                     const NativeValue& value, CopySetting copy, void* output) noexcept {
@@ -191,7 +213,8 @@ const char* SettingsState::property(void* context, const char* name, std::size_t
         std::shared_lock lock(state.properties_);
         const auto it = state.current_.game.find(key);
         if (it == state.current_.game.end()) return "Missing game setting";
-        const auto& item = it->second;
+        const auto item = it->second;
+        lock.unlock();
         NativeValue result{value.kind};
         if (value.kind == NativeKind::String && item.getIf<std::string>()) {
             const auto& text = *item.getIf<std::string>();
@@ -207,31 +230,37 @@ const char* SettingsState::property(void* context, const char* name, std::size_t
         copy(output, result);
         return nullptr;
     }
+    if (state.access_.stopped()) return "Runtime is shut down";
     Value next;
     if (value.kind == NativeKind::String) next = std::string_view(value.text ? value.text : "", value.length);
     else if (value.kind == NativeKind::Boolean) next = value.boolean;
     else if (value.kind == NativeKind::Number && std::isfinite(value.number)) next = value.number;
     else return "Invalid game setting value";
+    Mutation mutation(state);
+    if (!mutation) return "Recursive settings write";
     std::unique_lock lock(state.properties_);
     if (state.sections_.contains(key)) return "Use a typed edit for a module settings section";
     state.current_.game.insert_or_assign(std::string(key), std::move(next));
+    mutation.release(std::move(lock));
     return nullptr;
 }
 #endif
 
-SettingsState::SettingsState(const Config& config, WindowRegistry& windows, Jobs& jobs)
+SettingsState::SettingsState(const Config& config, WindowRegistry& windows, Jobs& jobs, RuntimeAccess& access)
     : service{this,
         [](void* data) noexcept { return static_cast<SettingsState*>(data)->limit.load(std::memory_order_relaxed); },
         [](void* data) noexcept { return static_cast<SettingsState*>(data)->restart_.load(std::memory_order_relaxed); },
         [](void* data, SettingsOp op, std::uint32_t fps) noexcept -> const char* {
             auto& self = *static_cast<SettingsState*>(data);
-            if (op == SettingsOp::Limit) {
+            if (self.access_.stopped()) [[unlikely]] return "Runtime is shut down";
+            if (op == SettingsOp::Limit) [[likely]] {
                 self.limit.store(fps, std::memory_order_relaxed);
                 return nullptr;
             }
             if (self.config_.settingsFile.empty()) return "No settings file configured";
             const auto action = op == SettingsOp::Save ? Request::Save : Request::Reload;
-            std::unique_lock lock(self.properties_);
+            Mutation mutation(self);
+            if (!mutation) return "Recursive settings request";
             const auto pending = self.pending_.load(std::memory_order_relaxed);
             if (pending != Request::None && pending != action &&
                 !(pending == Request::Edit && action == Request::Save))
@@ -243,7 +272,7 @@ SettingsState::SettingsState(const Config& config, WindowRegistry& windows, Jobs
         property, read, edit, readSection,
 #endif
       },
-      limit(config.maxFps), config_(config), windows_(windows), jobs_(jobs) {
+      limit(config.maxFps), config_(config), windows_(windows), jobs_(jobs), access_(access) {
     current_.hotReload = config.hotReload;
     filtered_.store(config.hotReload != HotReloadSettings{}, std::memory_order_relaxed);
 #ifndef ALPHA_DISABLE_HOT_RELOAD
@@ -281,7 +310,12 @@ GameSettings SettingsState::snapshotLocked() const {
 
 #if ALPHA_DOCUMENT_FORMATS
 Status SettingsState::stage(Json::Object patch) {
-    std::unique_lock lock(properties_);
+    if (access_.stopped()) return fail("Runtime is shut down");
+    if (access_.onOwner())
+        if (auto status = access_.requireOwner(); !status) return status;
+    RuntimeAccess::Exclusive change(access_, "Settings operation in progress");
+    Mutation mutation(*this);
+    if (!mutation) return fail("Recursive settings edit");
     if (pending_.load(std::memory_order_relaxed) == Request::Reload)
         return fail("Conflicting settings requests in the same frame");
     auto combined = edits_;
@@ -298,15 +332,19 @@ Status SettingsState::stage(Json::Object patch) {
 #endif
 
 Status SettingsState::apply(GameSettings next) {
-    return commit(std::move(next), std::unique_lock(properties_));
+    Mutation mutation(*this);
+    if (!mutation) return fail("Recursive settings write");
+    return commit(std::move(next), mutation);
 }
 
-Status SettingsState::commit(GameSettings next, std::unique_lock<std::shared_mutex> lock) {
+Status SettingsState::commit(GameSettings next, Mutation& mutation) {
+    RuntimeAccess::Exclusive change(access_, "Settings operation in progress");
     if (auto valid = validate(next); !valid) return std::unexpected(std::move(valid).error());
 #if ALPHA_DOCUMENT_FORMATS
     auto changes = prepareChanges(next);
     if (!changes) return std::unexpected(std::move(changes).error());
 #endif
+    std::unique_lock lock(properties_);
     auto& g = next.graphics;
     if (auto status = windows_.applyPrimary(g.width, g.height, g.mode(), g.fullscreen); !status) return status;
     limit.store(g.maxFps, std::memory_order_relaxed);
@@ -322,9 +360,9 @@ Status SettingsState::commit(GameSettings next, std::unique_lock<std::shared_mut
         candidate_.reset();
 #endif
     }
-    lock.unlock();
+    mutation.release(std::move(lock));
 #if ALPHA_DOCUMENT_FORMATS
-    for (auto& update : *changes) update.notify();
+    notify(*changes);
 #endif
     return {};
 }
@@ -377,20 +415,21 @@ Status SettingsState::poll() {
 
 Status SettingsState::flush(bool success) {
     if (pending_.load(std::memory_order_relaxed) == Request::None) return {};
-    std::unique_lock lock(properties_);
-    const auto action = pending_.exchange(Request::None, std::memory_order_relaxed);
+    Request action;
+    {
+        Mutation mutation(*this);
+        if (!mutation) return fail("Recursive settings flush");
+        action = pending_.exchange(Request::None, std::memory_order_relaxed);
 #if ALPHA_DOCUMENT_FORMATS
-    auto edits = std::exchange(edits_, {});
+        auto edits = std::exchange(edits_, {});
+        if (success && !edits.empty()) {
+            auto next = edited(edits);
+            if (!next) return std::unexpected(std::move(next).error());
+            if (auto status = commit(std::move(*next), mutation); !status) return status;
+        }
 #endif
-    if (!success) return {};
-#if ALPHA_DOCUMENT_FORMATS
-    if (!edits.empty()) {
-        auto next = edited(edits);
-        if (!next) return std::unexpected(std::move(next).error());
-        if (auto status = commit(std::move(*next), std::move(lock)); !status) return status;
     }
-#endif
-    if (lock.owns_lock()) lock.unlock();
+    if (!success) return {};
     if (action == Request::Save) return save();
     if (action == Request::Reload) return reload();
     return {};

@@ -4,8 +4,6 @@
 #include "Record.hpp"
 #include "VulkanCheck.hpp"
 
-#include <bit>
-
 namespace Alpha::Engine::Render {
 namespace {
 
@@ -65,14 +63,15 @@ struct VulkanFrames::Frame {
     std::vector<Job> jobs;
     std::vector<Pipeline::DrawRange> colorRanges, depthRanges;
     Commands primary;
-    std::vector<std::unique_ptr<Commands>> workers;
+    std::vector<std::unique_ptr<Commands>> pools;
+    std::vector<unsigned char> recordingWorkers;
     std::vector<VkCommandBuffer> secondary;
     VkCommandBuffer command{};
     VkSemaphore acquired{};
     VkFence fence{};
     std::uint64_t completion{};
 
-    Frame(VkDevice device, std::size_t count) : primary(device), workers(count) {}
+    Frame(VkDevice device, std::size_t count) : primary(device), pools(count), recordingWorkers(count) {}
 
     Status init(const VulkanDevice& gpu, bool timeline) {
         if (auto status = primary.init(gpu.family); !status) return status;
@@ -111,9 +110,9 @@ struct VulkanFrames::Frame {
             effects.clear();
         }
         if (auto status = primary.reset(); !status) return status;
-        for (auto& worker : workers) {
-            if (!worker) continue;
-            if (auto status = worker->reset(); !status) return status;
+        for (auto& pool : pools) {
+            if (!pool) continue;
+            if (auto status = pool->reset(); !status) return status;
         }
         return {};
     }
@@ -368,33 +367,39 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     }
     const auto count = frame.jobs.size();
     frame.secondary.assign(count, VK_NULL_HANDLE);
-    const auto recordRange = [&](std::size_t index) noexcept -> Status {
+    const auto lanes = std::min(count, frame.pools.size());
+    if (count && !lanes) return fail("No Vulkan recording workers");
+    std::ranges::fill(frame.recordingWorkers, 0);
+    const auto recordLane = [&](std::size_t lane) noexcept -> Status {
         const auto worker = jobs_.workerIndex();
-        if (worker >= frame.workers.size()) return fail("Invalid Vulkan worker index");
-        auto& pool = frame.workers[worker];
+        if (worker >= frame.recordingWorkers.size()) return fail("Invalid Vulkan worker index");
+        frame.recordingWorkers[worker] = 1;
+        auto& pool = frame.pools[lane];
         if (!pool) {
             auto candidate = std::make_unique<Commands>(gpu_.device);
             if (auto status = candidate->init(gpu_.family); !status) return status;
             pool = std::move(candidate);
         }
-        auto cmd = pool->take(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
-        if (!cmd) return std::unexpected(std::move(cmd).error());
-        const auto [scene, first, end] = frame.jobs[index];
-        const auto& pass = frame.scenes[scene];
-        auto status = recordBatch(*cmd, *pass.pipeline, pass.view, display_.extent, quads.subspan(first, end - first),
-                                  *textures, *pass.variants, first);
-        if (!status) return status;
-        frame.secondary[index] = *cmd;
+        for (auto index = lane; index < count; index += lanes) {
+            auto cmd = pool->take(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+            if (!cmd) return std::unexpected(std::move(cmd).error());
+            const auto [scene, first, end] = frame.jobs[index];
+            const auto& pass = frame.scenes[scene];
+            auto status = recordBatch(*cmd, *pass.pipeline, pass.view, display_.extent, quads.subspan(first, end - first),
+                                      *textures, *pass.variants, first);
+            if (!status) return status;
+            frame.secondary[index] = *cmd;
+        }
         return {};
     };
     using Clock = std::chrono::steady_clock;
     const auto start = adaptive ? Clock::now() : Clock::time_point{};
-    if (auto status = jobs_.parallelFor(count, recordRange, 1); !status) return status;
+    if (auto status = jobs_.parallelFor(lanes, recordLane, 1); !status) return status;
     if (count && adaptive)
         recording_.observe(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
     if (std::ranges::contains(frame.secondary, VK_NULL_HANDLE))
         return fail("Incomplete command recording");
-    const auto workers = std::ranges::count_if(frame.workers, [](auto& p) { return p && p->used; });
+    const auto workers = std::ranges::count(frame.recordingWorkers, 1);
     info_.peakRecordingWorkers = std::max(info_.peakRecordingWorkers, static_cast<std::uint32_t>(workers));
     info_.peakCommandBuffers = std::max(info_.peakCommandBuffers, static_cast<std::uint32_t>(count));
 

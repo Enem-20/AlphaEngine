@@ -14,7 +14,7 @@ endif()
 
 alpha_add_game(test_scene_runtime OWN_MAIN MAIN runtime.cpp LUA scene_lua
     SCRIPTS "${PROJECT_SOURCE_DIR}/src/examples/AlphaDemo/scripts/cpp"
-    ASSETS "${PROJECT_SOURCE_DIR}/src/cmake/project/portable/game/assets")
+    ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
 add_test(NAME scene_runtime COMMAND test_scene_runtime)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scene-save")
 set_tests_properties(scene_runtime PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scene-save")
@@ -24,7 +24,19 @@ alpha_add_game(test_scene_materials OWN_MAIN MAIN ../scene_materials.cpp
 add_test(NAME scene_materials COMMAND test_scene_materials)
 
 alpha_add_game(test_game_contract MAIN contract.cpp
-    ASSETS "${PROJECT_SOURCE_DIR}/src/cmake/project/portable/game/assets")
-add_test(NAME game_contract COMMAND test_game_contract --headless --silent)
+    ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+add_test(NAME game_contract COMMAND test_game_contract --backend gl33 --headless --silent)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/contract")
 set_tests_properties(game_contract PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/contract" TIMEOUT 20)
+
+block()
+    set(levels "${PROJECT_SOURCE_DIR}/cmake/project/levels")
+    set(live "${CMAKE_CURRENT_BINARY_DIR}/live")
+    file(MAKE_DIRECTORY "${live}")
+    alpha_add_game(test_game_development OWN_MAIN MAIN development.cpp LUA scene_lua ASSETS "${levels}/assets")
+    target_compile_definitions(test_game_development PRIVATE ALPHA_LIVE_LUA_DIR="${live}")
+    set(PROJECT_NAME test_game_development)
+    set(ALPHA_SCENE_FILE "${levels}/assets/scenes.json")
+    include("${levels}/cmake/Scenes.cmake")
+    add_test(NAME game_development COMMAND test_game_development)
+endblock()

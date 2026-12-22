@@ -1,0 +1,27 @@
+{
+  "AlphaTool": {
+    "version": "0.35.0"
+  },
+  "Slang": {
+    "version": "2026.24"
+  },
+  "SPIRV-Cross": {
+    "version": "vulkan-sdk-1.4.321.0",
+    "source_sha256": "6037555620c27105bf1d4068a6eeb4b0d7953630d556a1ca9799dfe06fd2fb68"
+  },
+  "Shaderc": {
+    "revision": "0968768c61d4eb7dd861114412e904bb3d59b7b6"
+  },
+  "SPIRV-Tools": {
+    "revision": "f289d047f49fb60488301ec62bafab85573668cc"
+  },
+  "SPIRV-Headers": {
+    "revision": "54a521dd130ae1b2f38fef79b09515702d135bdd"
+  },
+  "glslang": {
+    "revision": "8b822ee8ac2c3e52926820f46ad858532a895951"
+  },
+  "PSn00bSDK": {
+    "version": "0.24"
+  }
+}

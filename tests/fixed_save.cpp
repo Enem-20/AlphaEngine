@@ -1,5 +1,7 @@
 #include "Check.hpp"
 #include <Alpha/Engine/FixedSceneSave.hpp>
+#include <cstdint>
+#include <cstring>
 
 using namespace Alpha::Engine;
 
@@ -29,6 +31,30 @@ struct Bad { int* link; };
 
 using Scene = FixedScene<5, Position, Ordinary, ScriptState, Whole, Volatile, Reset, Bad>;
 struct Score { unsigned long long ticks; bool complete; };
+
+void wireLayout() {
+    alignas(8) unsigned char storage[64]{};
+    auto* bytes = storage + 1;
+    FixedWriter writer{bytes, sizeof(storage) - 1, 4};
+    MUST(writer.write(std::uint16_t{0x1234}, 0x78563412u, 0x8877665544332211ull, 1.f, true));
+    const auto size = MUST(writer.finish());
+    constexpr unsigned char expected[]{
+        0x34, 0x12, 0x12, 0x34, 0x56, 0x78, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0, 0, 0x80, 0x3f, 1
+    };
+    CHECK(size == FixedReader::headerSize + sizeof(expected));
+    CHECK(std::memcmp(bytes + FixedReader::headerSize, expected, sizeof(expected)) == 0);
+    FixedReader reader{bytes, size, 4};
+    std::uint16_t small{};
+    unsigned medium{};
+    unsigned long long large{};
+    float value{};
+    bool flag{};
+    MUST(reader.read(small, medium, large, value, flag));
+    MUST(reader.finish());
+    CHECK(small == 0x1234 && medium == 0x78563412u && large == 0x8877665544332211ull);
+    CHECK(value == 1.f && flag);
+}
 
 void saveAndLoad() {
     Scene scene;
@@ -126,6 +152,7 @@ void malformed() {
 }
 
 int main() {
+    wireLayout();
     saveAndLoad();
     malformed();
 }

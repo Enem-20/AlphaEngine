@@ -6,3 +6,19 @@
 	path = external/submodules/cmakelibs/Vulkan-Headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers.git
 	shallow = true
+[submodule "external/submodules/cmakelibs/LuaJIT"]
+	path = external/submodules/cmakelibs/LuaJIT
+	url = https://github.com/LuaJIT/LuaJIT.git
+	shallow = true
+[submodule "external/submodules/others/binutils"]
+	path = external/submodules/others/binutils
+	url = https://github.com/RTEMS/sourceware-mirror-binutils-gdb.git
+	shallow = true
+[submodule "external/submodules/others/mingw-w64"]
+	path = external/submodules/others/mingw-w64
+	url = https://github.com/mingw-w64/mingw-w64.git
+	shallow = true
+[submodule "external/submodules/others/gcc"]
+	path = external/submodules/others/gcc
+	url = https://github.com/gcc-mirror/gcc.git
+	shallow = true

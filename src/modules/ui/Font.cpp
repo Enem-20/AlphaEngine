@@ -1,133 +1,18 @@
 #include "Font.hpp"
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 
 namespace Alpha::Engine::UI {
-namespace {
-using Token = std::string_view;
-constexpr auto space = " \t\r";
-
-Token trim(Token s) {
-    auto start = s.find_first_not_of(space);
-    return start == s.npos ? Token{} : s.substr(start);
-}
-
-Token pop(Token& s, char delimiter) {
-    auto end = s.find(delimiter);
-    Token result = s.substr(0, end);
-    s.remove_prefix(end == s.npos ? s.size() : end + 1);
-    return result;
-}
-
-Token attribute(Token line, Token key) {
-    while (!(line = trim(line)).empty()) {
-        auto name = pop(line, '=');
-        line = trim(line);
-        Token value;
-        if (line.starts_with('"')) {
-            line.remove_prefix(1);
-            if (line.find('"') == line.npos) return {};
-            value = pop(line, '"');
-        } else {
-            value = line.substr(0, line.find_first_of(space));
-            line.remove_prefix(value.size());
-        }
-        if (name == key) return value;
-    }
-    return {};
-}
-
-bool number(Token line, Token key, int& result) {
-    const auto token = attribute(line, key);
-    if (token.empty()) return false;
-    auto [p, ec] = std::from_chars(token.data(), token.data() + token.size(), result);
-    return ec == std::errc{} && p == token.data() + token.size();
-}
-
-bool scalar(std::uint32_t n) {
-    return n <= 0x10ffff && (n < 0xd800 || n > 0xdfff);
-}
-
-std::uint64_t pair(std::uint32_t a, std::uint32_t b) {
-    return (std::uint64_t(a) << 32) | b;
-}
-
-bool decode(Token& text, std::uint32_t& code) {
-    const auto lead = static_cast<unsigned char>(text.front());
-    text.remove_prefix(1);
-    if (lead < 0x80) {
-        code = lead;
-        return true;
-    }
-    if (lead < 0xc2 || lead > 0xf4) return false;
-    const unsigned length = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
-    if (text.size() < length) return false;
-    code = lead & (0x3fu >> length);
-    for (unsigned i = 0; i < length; ++i) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        if ((byte & 0xc0) != 0x80) return false;
-        code = (code << 6) | (byte & 63);
-    }
-    text.remove_prefix(length);
-    return scalar(code) && (length < 2 || code >= 0x800) && (length < 3 || code >= 0x10000);
-}
-}
+using bmfont::Token;
+using bmfont::decode;
+using bmfont::pair;
+using bmfont::pop;
 
 Result<Fonts::Face> Fonts::parse(Token path, Token data) {
-    if (data.empty() || data.contains('\0')) return fail("Invalid bitmap font data");
-    Face face;
-    Token page;
-    int count = -1, pairs = -1;
-    if (data.starts_with("\xef\xbb\xbf")) data.remove_prefix(3);
-    while (!data.empty()) {
-        Token line = trim(pop(data, '\n'));
-        auto kind = line.substr(0, line.find_first_of(space));
-        line.remove_prefix(kind.size());
-        if (kind == "info") {
-            if (!number(line, "size", face.em) || !face.em || face.em < -65535 || face.em > 65535)
-                return fail("Invalid BMFont size");
-            face.em = std::abs(face.em);
-        } else if (kind == "common") {
-            int pages;
-            if (!number(line, "scaleW", face.width) || face.width <= 0 || face.width > 65535 ||
-                !number(line, "scaleH", face.height) || face.height <= 0 || face.height > 65535 ||
-                !number(line, "lineHeight", face.lineHeight) || face.lineHeight <= 0 || face.lineHeight > 65535 ||
-                !number(line, "pages", pages) || pages != 1 || attribute(line, "packed") == "1")
-                return fail("Expected an unpacked one-page BMFont");
-        } else if (kind == "page") {
-            int id;
-            if (!page.empty() || !number(line, "id", id) || id) return fail("Invalid BMFont page");
-            page = attribute(line, "file");
-            if (page.empty() || page == "." || page == ".." || page.find_first_of("/\\:") != page.npos)
-                return fail("Expected a font atlas beside its .fnt file");
-        } else if (kind == "chars") {
-            if (!number(line, "count", count) || count < 1) return fail("Invalid character count");
-        } else if (kind == "char") {
-            Glyph g{};
-            int id, index;
-            if (!number(line, "id", id) || !scalar(id) || !number(line, "page", index) || index ||
-                !number(line, "x", g.x) || !number(line, "y", g.y) || g.x < 0 || g.y < 0 ||
-                !number(line, "width", g.width) || !number(line, "height", g.height) ||
-                g.width < 0 || g.height < 0 || g.x > face.width - g.width || g.y > face.height - g.height ||
-                !number(line, "xoffset", g.offsetX) || !number(line, "yoffset", g.offsetY) ||
-                !number(line, "xadvance", g.advance) || !face.glyphs.emplace(id, g).second)
-                return fail("Invalid or duplicate BMFont glyph");
-        } else if (kind == "kernings") {
-            if (!number(line, "count", pairs) || pairs < 0) return fail("Invalid kerning count");
-        } else if (kind == "kerning") {
-            int a, b, amount;
-            if (!number(line, "first", a) || !scalar(a) || !number(line, "second", b) || !scalar(b) ||
-                !number(line, "amount", amount) || !face.kerning.emplace(pair(a, b), amount).second)
-                return fail("Invalid or duplicate kerning pair");
-        }
-    }
-    if (!face.em || !face.lineHeight || page.empty() || std::size_t(count) != face.glyphs.size() ||
-        (pairs >= 0 && std::size_t(pairs) != face.kerning.size()))
-        return fail("Incomplete BMFont descriptor");
-    const auto folder = path.substr(0, path.find_last_of("/\\") + 1);
-    face.texture = textures_.emplace(std::string(folder).append(page)).first->c_str();
-    return face;
+    auto font = BitmapFont::parse(path, data);
+    if (!font) return fail(std::move(font).error());
+    auto texture = textures_.emplace(font->texture).first->c_str();
+    return Face{std::move(*font), texture};
 }
 
 Result<const Fonts::Face*> Fonts::get(const ResourceAccess& host, Token path) {
@@ -172,7 +57,7 @@ Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
     if (bounds.width <= 0 || bounds.height <= 0) return {};
     auto loaded = get(host, font);
     if (!loaded) return std::unexpected(std::move(loaded).error());
-    const Face& face = **loaded;
+    const auto& face = (*loaded)->font;
     const float scale = size / face.em;
     const float advance = face.lineHeight * scale;
     const float lines = 1.f + std::ranges::count(text, '\n');
@@ -209,7 +94,7 @@ Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
             const float bottom = std::min(gy + g.height * scale, bounds.y + bounds.height);
             if (right <= left || bottom <= top) continue;
             auto& q = output.emplace_back(bounds);
-            q.texture = face.texture;
+            q.texture = (*loaded)->texture;
             q.x = left;
             q.y = top;
             q.width = right - left;

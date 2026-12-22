@@ -107,6 +107,11 @@ int main(int argc, char** argv) {
         CHECK_ERROR(load(name));
     };
     reject("broken.obj", std::string(tile) + "f 1 2 99\n");
+    reject("truncated.obj", quad + "f 1/1/1");
+    const std::string plain = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
+    reject("short.obj", plain + "\tf 1 2\n");
+    MUST(writeDocumentFile(root / "lines.obj", plain + "l 1 2\np 3\n"));
+    checkTriangles(*MUST(load("lines.obj")), 4);
     reject("overflow.obj", "v 0 0 0\nv 1e100 0 0\nv 0 1 0\nf 1 2 3\n");
     reject("empty.obj", tile);
     reject("truncated.fbx", scene.substr(0, scene.find("PolygonVertexIndex")));

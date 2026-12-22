@@ -5,6 +5,7 @@
 #include <Alpha/Engine/RuntimeResources.hpp>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -24,6 +25,33 @@ struct GraphNode {
     std::optional<const GraphNode*> selected;
 };
 struct GraphPart { int id; int* alias; };
+
+template<unsigned Id>
+class alignas(64) GraphValue {
+    unsigned marker_{Id};
+public:
+    unsigned* log{};
+    ~GraphValue() { *log = *log * 10 + marker_; }
+};
+
+void arena() {
+    static_assert(!std::is_standard_layout_v<GraphValue<1>>);
+    unsigned log{};
+    {
+        detail::PackedGraphArena storage;
+        auto* first = MUST(storage.emplace<GraphValue<1>>());
+        first->log = &log;
+        CHECK(reinterpret_cast<std::uintptr_t>(first) % alignof(GraphValue<1>) == 0);
+        const auto mark = storage.used();
+        MUST(storage.emplace<GraphValue<2>>())->log = &log;
+        MUST(storage.emplace<GraphValue<3>>())->log = &log;
+        storage.rewind(mark);
+        CHECK(log == 32 && storage.used() == 1 && first->log == &log);
+        storage.rewind(mark);
+        MUST(storage.emplace<GraphValue<4>>())->log = &log;
+    }
+    CHECK(log == 3241);
+}
 
 bool hasPackedAsset(Paint*, const char* key) { return !std::strcmp(key, "materials/red.mat"); }
 Result<Paint> packedAsset(Paint*, const char*) { return Paint{0xff0000}; }
@@ -89,6 +117,10 @@ void graphs() {
         GameJobs jobs;
         detail::SceneResources cache;
         RuntimeResources resources{cache, jobs};
+        auto old = MUST(resources.add(path, 13));
+        CHECK_ERROR(resources.saveAsync(path, a).get());
+        CHECK(resources.get(old) && MUST(resources.load<int>(path)) == 13);
+        MUST(resources.unload(path));
         auto task = resources.saveAsync(path, a);
         b.name = "changed";
         MUST(task.get());
@@ -105,7 +137,7 @@ void graphs() {
         CHECK(watcher.current() == root);
         auto handle = MUST(resources.handle<GraphNode>(path));
         CHECK(*resources.get(handle) == root);
-        MUST(resources.save(path, a));
+        MUST(resources.saveAsync(path, a).get());
         CHECK(!resources.get(handle));
         held = MUST(resources.loadSharedAsync<GraphNode>(path).get());
         CHECK(held != root && held->links[1]->name == "changed" && root->links[1]->name == "exit");
@@ -260,6 +292,7 @@ int main() {
     pack = (directory / "test.pak").string();
     slots();
     resources();
+    arena();
     graphs();
     fs::current_path(cwd);
     fs::remove_all(directory);

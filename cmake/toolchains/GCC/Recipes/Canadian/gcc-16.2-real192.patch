@@ -1,0 +1,64 @@
+diff --git a/gcc/data-streamer.cc b/gcc/data-streamer.cc
+index 14ca628ec9e..a39eb660e49 100644
+--- a/gcc/data-streamer.cc
++++ b/gcc/data-streamer.cc
+@@ -133,8 +133,23 @@ bp_pack_real_value (struct bitpack_d *bp, const REAL_VALUE_TYPE *r)
+   bp_pack_value (bp, r->signalling, 1);
+   bp_pack_value (bp, r->canonical, 1);
+   bp_pack_value (bp, r->uexp, EXP_BITS);
++  /* Use the same 192-bit significand representation on LP64
++     and LLP64 hosts.  Preserve the existing LP64 stream layout.  */
++#if HOST_BITS_PER_LONG == 64
++  static_assert (SIGSZ == 3, "Unexpected significand size");
+   for (unsigned i = 0; i < SIGSZ; i++)
+-    bp_pack_value (bp, r->sig[i], HOST_BITS_PER_LONG);
++    bp_pack_value (bp, r->sig[i], 64);
++#elif HOST_BITS_PER_LONG == 32
++  static_assert (SIGSZ == 6, "Unexpected significand size");
++  for (unsigned i = 0; i < SIGSZ; i += 2)
++    {
++      unsigned HOST_WIDE_INT word = r->sig[i];
++      word |= (unsigned HOST_WIDE_INT) r->sig[i + 1] << 32;
++      bp_pack_value (bp, word, 64);
++    }
++#else
++#error Unsupported HOST long size
++#endif
+ }
+ 
+ /* Unpack REAL_VALUE_TYPE R from BP.  */
+@@ -151,6 +166,20 @@ bp_unpack_real_value (struct bitpack_d *bp, REAL_VALUE_TYPE *r)
+   r->signalling = (unsigned) bp_unpack_value (bp, 1);
+   r->canonical = (unsigned) bp_unpack_value (bp, 1);
+   r->uexp = (unsigned) bp_unpack_value (bp, EXP_BITS);
++  /* Read the canonical 192-bit significand representation.  */
++#if HOST_BITS_PER_LONG == 64
++  static_assert (SIGSZ == 3, "Unexpected significand size");
+   for (unsigned i = 0; i < SIGSZ; i++)
+-    r->sig[i] = (unsigned long) bp_unpack_value (bp, HOST_BITS_PER_LONG);
++    r->sig[i] = (unsigned long) bp_unpack_value (bp, 64);
++#elif HOST_BITS_PER_LONG == 32
++  static_assert (SIGSZ == 6, "Unexpected significand size");
++  for (unsigned i = 0; i < SIGSZ; i += 2)
++    {
++      unsigned HOST_WIDE_INT word = bp_unpack_value (bp, 64);
++      r->sig[i] = (unsigned long) word;
++      r->sig[i + 1] = (unsigned long) (word >> 32);
++    }
++#else
++#error Unsupported HOST long size
++#endif
+ }
+diff --git a/gcc/real.h b/gcc/real.h
+index dc39c32d85f..9521508d5a2 100644
+--- a/gcc/real.h
++++ b/gcc/real.h
+@@ -30,7 +30,7 @@ enum real_value_class {
+   rvc_nan
+ };
+ 
+-#define SIGNIFICAND_BITS	(128 + HOST_BITS_PER_LONG)
++#define SIGNIFICAND_BITS 192
+ #define EXP_BITS		(32 - 6)
+ #define MAX_EXP			((1 << (EXP_BITS - 1)) - 1)
+ #define SIGSZ			(SIGNIFICAND_BITS / HOST_BITS_PER_LONG)

@@ -21,18 +21,17 @@ namespace detail {
 template<unsigned Bytes>
 struct LuaStorage {
     alignas(16) unsigned char bytes[Bytes];
-    void* acquire() noexcept { return bytes; }
+    void* acquire(unsigned size) noexcept { return size <= Bytes ? bytes : nullptr; }
     void release() noexcept {}
 };
 
 #if !ALPHA_PS1
 template<>
 struct LuaStorage<0> {
-    using Arena = LuaStorage<GameLimits::luaBytes>;
-    std::unique_ptr<Arena> memory;
-    void* acquire() noexcept {
-        memory.reset(new (std::nothrow) Arena);
-        return memory ? memory->bytes : nullptr;
+    std::unique_ptr<unsigned char[]> memory;
+    void* acquire(unsigned size) noexcept {
+        memory.reset(new (std::nothrow) unsigned char[size]);
+        return memory.get();
     }
     void release() noexcept { memory.reset(); }
 };
@@ -59,12 +58,15 @@ private:
     detail::LuaStorage<GameLimits::dynamic ? 0 : GameLimits::luaBytes> memory_;
     PortableLua script_;
 
-    [[nodiscard]] Status start(const char* source, unsigned size, Transform& target, const PortableLua::Bindings* bindings) {
+    [[nodiscard]] Status start(const char* source, unsigned size, Transform& target, const PortableLua::Bindings* bindings,
+                               const PortableLua::Widgets* widgets = nullptr) {
         if (active()) return fail("Lua state already open");
         if (!source || !size) return fail("Expected Lua source");
-        auto* memory = memory_.acquire();
+        constexpr unsigned screenBytes = 256 * 1024;
+        const auto bytes = widgets && GameLimits::dynamic && capacity() < screenBytes ? screenBytes : capacity();
+        auto* memory = memory_.acquire(bytes);
         if (!memory) return fail("Cannot allocate Lua memory");
-        auto status = script_.open(memory, capacity(), source, size, target, bindings);
+        auto status = script_.open(memory, bytes, source, size, target, bindings, widgets);
         if (!status) memory_.release();
         return status;
     }
@@ -77,6 +79,10 @@ public:
 
     [[nodiscard]] Status open(const char* source, unsigned size, Transform& target) {
         return start(source, size, target, nullptr);
+    }
+
+    [[nodiscard]] Status open(const char* source, unsigned size, Transform& target, const PortableLua::Widgets& widgets) {
+        return start(source, size, target, nullptr, &widgets);
     }
 
     [[nodiscard]] Status update(float dt) { return script_.update(dt); }

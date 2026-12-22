@@ -55,6 +55,8 @@ public:
     }
 
 private:
+    friend class DesktopHost;
+    [[nodiscard]] Status loadResource(const std::string& path);
     World* world_;
     using ProgressReader = std::function<Status(std::string_view, const Json::Value*)>;
     template<class T> Result<std::string> packProgress(std::string_view format, const T& progress) const {
@@ -75,6 +77,7 @@ private:
     Status loadSlot(const std::filesystem::path&, const ProgressReader&);
     Result<std::string> snapshot(std::string_view, std::string, const Json::Value*) const;
     Status restore(std::string_view, std::string_view, const ProgressReader&);
+    Status applySnapshot(std::string_view, std::string_view, const ProgressReader&);
 };
 
 }

@@ -42,7 +42,8 @@ Result<SettingsState::Update> SettingsState::prepare(Section section, Json::Obje
 Status SettingsState::replace(std::span<const SettingsSection> previous,
                               std::span<const SettingsSection> next, void* state) {
     if (previous.empty() && next.empty()) return {};
-    std::unique_lock lock(properties_);
+    Mutation mutation(*this);
+    if (!mutation) return fail("Recursive settings registration");
     auto registry = sections_;
     for (const auto& section : previous) registry.erase(section.name);
     Json::Object game;
@@ -57,14 +58,24 @@ Status SettingsState::replace(std::span<const SettingsSection> previous,
         if (!update) return std::unexpected(std::move(update).error());
         updates.emplace_back(std::move(*update));
     }
+    std::unique_lock lock(properties_);
     sections_ = std::move(registry);
     for (auto& [key, value] : game) current_.game.insert_or_assign(key, std::move(value));
-    lock.unlock();
-    for (auto& update : updates) update.notify();
+    mutation.release(std::move(lock));
+    notify(updates);
     return {};
 }
 
+void SettingsState::notify(std::vector<Update>& updates) {
+    if (updates.empty()) return;
+    notifying_ = true;
+    for (auto& update : updates) update.notify();
+    updates.clear();
+    notifying_ = false;
+}
+
 void SettingsState::disconnect() {
+    Mutation mutation(*this);
     std::unique_lock lock(properties_);
     sections_.clear();
 }
@@ -106,7 +117,7 @@ void SettingsState::mergeSettings(Json::Object& target, const Json::Object& patc
 }
 
 Result<GameSettings> SettingsState::edited(const Json::Object& patch) const {
-    auto document = toValue(snapshotLocked());
+    auto document = toValue(snapshot());
     if (!document) return std::unexpected(std::move(document).error());
     mergeSettings(*document->getIf<Json::Object>(), patch);
     return fromValue<GameSettings>(*document);
