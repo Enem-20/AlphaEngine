@@ -28,50 +28,54 @@ struct Scenes {
     Status draw(Runtime&) { calls += "scene "; return {}; }
 };
 
+struct Position { int x{}; };
+struct Target { int x{}; };
+
 struct Motion {
+    using Resource = Position;
     inline static unsigned live{};
-    int x{};
     Motion() { ++live; }
     Motion(const Motion&) = delete;
     ~Motion() { --live; }
-    Status start(Runtime&, Scenes& scenes) {
-        CHECK(x == 0 && live == 1);
+    Status start(Runtime&, Scenes& scenes, Position& position) {
+        CHECK(position.x == 0 && live == 1);
         scenes.calls += "spawn ";
         return {};
     }
-    Status update(Runtime& game, Scenes& scenes, float, const Input::Command& command) {
+    Status update(Runtime& game, Scenes& scenes, float, const Input::Command& command, Position& position) {
         scenes.calls += "move ";
-        x += command.delta;
+        position.x += command.delta;
         if (std::exchange(scenes.reload, false)) return scenes.start(game);
         return {};
     }
 };
 
 struct Camera {
-    using Dependencies = Game::Uses<Motion>;
-    int x{};
-    Status start(Runtime&, Scenes& scenes, Motion& motion) {
-        CHECK(x == 0 && motion.x == 0);
+    using Resource = Target;
+    static constexpr auto phase = Game::Phase::Camera;
+    Status start(Runtime&, Scenes& scenes, const Position& motion, Target& target) {
+        CHECK(target.x == 0 && motion.x == 0);
         scenes.calls += "camera ";
         if (scenes.reject) return fail("Camera unavailable");
         return {};
     }
-    Status update(Runtime&, Scenes& scenes, float, const Input::Command& command, Motion& motion) {
-        CHECK(motion.x == x + command.delta);
-        x = motion.x;
+    Status update(Runtime&, Scenes& scenes, float, const Input::Command& command, const Position& motion, Target& target) {
+        CHECK(motion.x == target.x + command.delta);
+        target.x = motion.x;
         scenes.calls += "follow ";
         return {};
     }
-    Status draw(Runtime&, Scenes& scenes, Motion& motion) {
-        CHECK(motion.x == x);
+    Status draw(Runtime&, Scenes& scenes, const Position& motion, Target& target) {
+        CHECK(motion.x == target.x);
         scenes.calls += "view ";
         return {};
     }
 };
 
 struct Overlay {
-    using Dependencies = Game::Uses<Camera, Motion>;
-    Status draw(Runtime&, Scenes& scenes, Camera& camera, Motion& motion) {
+    static constexpr int order = -30;
+    static constexpr auto phase = Game::between<Game::Phase::Camera, Game::Phase::Rendering>();
+    Status draw(Runtime&, Scenes& scenes, const Target& camera, const Position& motion) {
         CHECK(camera.x == motion.x);
         scenes.calls += "overlay ";
         return {};
@@ -87,11 +91,19 @@ struct Early {
     Status start(Runtime&, Scenes&) { return {}; }
 };
 struct Late {
-    static constexpr int order = 1;
+    static constexpr auto phase = Game::Phase::Rendering;
+    static constexpr int order = -100;
     Status start(Runtime&, Scenes&) { return {}; }
 };
 using Sorted = Game::SystemRegistry<Late, Overlay, Camera, Motion, Early>;
 static_assert(std::same_as<Sorted::Pipeline, Game::SystemPipeline<Early, Motion, Camera, Overlay, Late>>);
+struct Duplicate {
+    using Resource = Target;
+    Status draw(Runtime&, Scenes&) { return {}; }
+};
+struct Copy {
+    Status start(Runtime&, Scenes&, Position) { return {}; }
+};
 struct Empty {};
 struct CustomPhase {
     static Status updateScene(Runtime& game, Scenes& scenes, float dt) {
@@ -100,8 +112,11 @@ struct CustomPhase {
 };
 template<class... Systems>
 concept Registered = requires { typename Game::SceneApplication<Scenes, Input, Empty, Systems...>; };
+static_assert(Game::SceneSystem<Motion, Scenes, Input>);
+static_assert(std::same_as<Game::SystemRegistry<Copy, Motion>::Pipeline, Game::SystemPipeline<Copy, Motion>>);
 static_assert(Registered<Motion, Camera, Overlay>);
 static_assert(!Registered<Camera> && !Registered<Motion, Motion>);
+static_assert(!Registered<Motion, Camera, Duplicate> && !Registered<Motion, Copy>);
 static_assert(!Registered<Invalid> && !Registered<Empty>);
 
 void lifecycle(Runtime& game) {

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Game.hpp>
-#include <Alpha/Engine/SystemOrder.hpp>
+#include <Alpha/Engine/SceneResources.hpp>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -31,80 +31,78 @@ decltype(auto) sample(Input& input, Runtime& runtime, Scenes& scenes) {
         return input.read(runtime);
 }
 
-template<class System, class Scenes, class Commands>
-consteval bool valid(auto, auto) { return false; }
-
-template<class System, class Scenes, class Commands, class... Deps, class... All>
-consteval bool valid(std::type_identity<Uses<Deps...>>, Uses<All...>) {
-    constexpr bool starts = requires(System& system, Runtime& runtime, Scenes& scenes, Deps&... deps) {
-        { system.start(runtime, scenes, deps...) } -> std::same_as<Status>;
-    };
-    constexpr bool updates = requires(System& system, Runtime& runtime, Scenes& scenes,
-                                      float dt, const Commands& commands, Deps&... deps) {
-        { system.update(runtime, scenes, dt, commands, deps...) } -> std::same_as<Status>;
-    };
-    constexpr bool draws = requires(System& system, Runtime& runtime, Scenes& scenes, Deps&... deps) {
-        { system.draw(runtime, scenes, deps...) } -> std::same_as<Status>;
-    };
-    return ((once<Deps, All...> && once<Deps, Deps...> && !std::same_as<System, Deps>) && ...) &&
-           (starts || updates || draws) && (starts || !requires { &System::start; }) &&
-           (updates || !requires { &System::update; }) && (draws || !requires { &System::draw; });
-}
 }
 
 template<class System, class Scenes, class Input, class... All>
 concept SceneSystem = std::default_initializable<System> &&
-    scene_detail::valid<System, Scenes, std::remove_cvref_t<decltype(scene_detail::sample(std::declval<Input&>(), std::declval<Runtime&>(), std::declval<Scenes&>()))>>(
-        scene_detail::dependencies<System>(), Uses<All...>{});
+    scene_detail::valid<System, Scenes, std::remove_cvref_t<decltype(scene_detail::sample(
+        std::declval<Input&>(), std::declval<Runtime&>(), std::declval<Scenes&>()))>, All...>();
 
 template<class... Systems>
 class SystemPipeline {
-    std::optional<std::tuple<Systems...>> systems_;
+    struct Session {
+        std::tuple<scene_detail::Resource<Systems>...> resources;
+        std::tuple<Systems...> systems;
+    };
+    std::optional<Session> session_;
     unsigned revision_{};
-    template<class System, class... Deps>
-    Status invoke(auto& phase, std::type_identity<Uses<Deps...>>) {
-        return phase(std::get<System>(*systems_), std::get<Deps>(*systems_)...);
-    }
-    Status run(auto& scenes, auto phase) {
+
+    template<bool... Enabled>
+    Status run(auto& scenes, auto invoke) {
         Status status{};
-        (void)((revision_ == scenes.revision() &&
-                (status = invoke<Systems>(phase, scene_detail::dependencies<Systems>())).has_value()) && ...);
+        auto step = [&]<class S, bool enabled>() {
+            if constexpr (enabled) {
+                if (revision_ != scenes.revision()) return false;
+                status = invoke(std::get<S>(session_->systems));
+                return status.has_value();
+            } else return true;
+        };
+        (void)(step.template operator()<Systems, Enabled>() && ...);
         return status;
     }
-    Status attach(Runtime& runtime, auto& scenes) {
-        systems_.emplace();
+    template<class Scenes>
+    Status attach(Runtime& runtime, Scenes& scenes) {
+        session_.emplace();
         revision_ = scenes.revision();
-        auto status = run(scenes, [&](auto& system, auto&... deps) -> Status {
-            if constexpr (requires { system.start(runtime, scenes, deps...); })
-                return system.start(runtime, scenes, deps...);
-            else return {};
+        auto status = run<(requires { &Systems::start; })...>(scenes, [&]<class S>(S& system) -> Status {
+            using Access = decltype(scene_detail::Lifecycle<Scenes>::match(&S::start));
+            return Access::call(session_->resources, [&](auto&... data) {
+                return system.start(runtime, scenes, data...);
+            });
         });
         if (status && revision_ != scenes.revision()) status = fail("Scene changed during system startup");
-        if (!status) systems_.reset();
+        if (!status) session_.reset();
         return status;
     }
+
   public:
     Status sync(Runtime& runtime, auto& scenes) {
         if constexpr (sizeof...(Systems) != 0) {
-            if (!systems_ || revision_ != scenes.revision()) return attach(runtime, scenes);
+            if (!session_ || revision_ != scenes.revision()) return attach(runtime, scenes);
         }
         return {};
     }
-    void reset() { systems_.reset(); }
-    Status update(Runtime& runtime, auto& scenes, float dt, const auto& commands) {
-        auto status = run(scenes, [&](auto& system, auto&... deps) -> Status {
-            if constexpr (requires { system.update(runtime, scenes, dt, commands, deps...); })
-                return system.update(runtime, scenes, dt, commands, deps...);
-            else return {};
+    void reset() { session_.reset(); }
+
+    template<class Scenes, class Commands>
+    Status update(Runtime& runtime, Scenes& scenes, float dt, const Commands& commands) {
+        auto status = run<(requires { &Systems::update; })...>(scenes, [&]<class S>(S& system) -> Status {
+            using Access = decltype(scene_detail::Update<Scenes, Commands>::match(&S::update));
+            return Access::call(session_->resources, [&](auto&... data) {
+                return system.update(runtime, scenes, dt, commands, data...);
+            });
         });
         if (!status) return status;
         return sync(runtime, scenes);
     }
-    Status draw(Runtime& runtime, auto& scenes) {
-        return run(scenes, [&](auto& system, auto&... deps) -> Status {
-            if constexpr (requires { system.draw(runtime, scenes, deps...); })
-                return system.draw(runtime, scenes, deps...);
-            else return {};
+
+    template<class Scenes>
+    Status draw(Runtime& runtime, Scenes& scenes) {
+        return run<(requires { &Systems::draw; })...>(scenes, [&]<class S>(S& system) -> Status {
+            using Access = decltype(scene_detail::Lifecycle<Scenes>::match(&S::draw));
+            return Access::call(session_->resources, [&](auto&... data) {
+                return system.draw(runtime, scenes, data...);
+            });
         });
     }
 };
