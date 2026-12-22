@@ -92,4 +92,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/DesktopOptimization.cmake")
 alpha_initialize_optimization()
 
 include("${CMAKE_CURRENT_LIST_DIR}/AlphaGame.cmake")
-get_filename_component(AlphaEngine_RUNTIME_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../bin" ABSOLUTE)
+get_filename_component(alpha_sdk_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(ALPHA_ENGINE_ROOT "${alpha_sdk_root}" CACHE PATH "AlphaEngine SDK root" FORCE)
+set(AlphaEngine_RUNTIME_DIR "${ALPHA_ENGINE_ROOT}/bin")

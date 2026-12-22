@@ -86,6 +86,7 @@ option(ALPHA_SIMD "Use explicit SIMD paths and allow compiler vectorization" ON)
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${PROJECT_BINARY_DIR}/install" CACHE PATH "SDK install directory" FORCE)
 endif()
+set(ALPHA_ENGINE_ROOT "${CMAKE_INSTALL_PREFIX}" CACHE PATH "AlphaEngine SDK root" FORCE)
 
 set(alpha_desktop ON)
 if(ALPHA_PROFILE STREQUAL "Embedded")
