@@ -10,8 +10,24 @@ set(alpha_preloaded
 set(alpha_manager
     "${alpha_preloaded}/toolchain-manager")
 
+if(NOT ALPHA_ENGINE_ROOT AND NOT "$ENV{ALPHA_ENGINE_ROOT}" STREQUAL "")
+    file(TO_CMAKE_PATH "$ENV{ALPHA_ENGINE_ROOT}" ALPHA_ENGINE_ROOT)
+endif()
+if(ALPHA_ENGINE_ROOT)
+    set(alpha_local "${ALPHA_ENGINE_ROOT}/lib/cmake/AlphaEngine")
+    if(NOT EXISTS "${alpha_local}/LocalSDK.cmake")
+        message(FATAL_ERROR "ALPHA_ENGINE_ROOT must point to a native AlphaEngine SDK install directory: ${ALPHA_ENGINE_ROOT}")
+    endif()
+    include("${alpha_local}/host-tools/SelectHost.cmake")
+    alpha_select_host(alpha_project_host)
+    if(ALPHA_MANAGED_TARGET STREQUAL alpha_project_host)
+        include("${alpha_local}/LocalSDK.cmake")
+        return()
+    endif()
+endif()
+
 if(NOT EXISTS "${alpha_manager}/toolchains/Acquire.cmake")
-    message(FATAL_ERROR "Missing AlphaEngine toolchain manager")
+    message(FATAL_ERROR "Missing toolchain for ${ALPHA_MANAGED_TARGET}. Set ALPHA_ENGINE_ROOT to the native SDK install directory or provide external/preloaded.")
 endif()
 
 if(NOT DEFINED ALPHA_TOOLCHAIN_V2_PACKAGES)
