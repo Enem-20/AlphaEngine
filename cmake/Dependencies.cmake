@@ -110,7 +110,7 @@ function(alpha_import_win64 target root dll implib license)
     add_custom_target(${target}Runtime
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${alpha_runtime_dir}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:${target}>" "${alpha_runtime_dir}/${dll}"
+            "${root}/win64/${dll}" "${alpha_runtime_dir}/${dll}"
         DEPENDS AlphaEngine VERBATIM)
     add_dependencies(${target} ${target}Runtime)
     install(IMPORTED_RUNTIME_ARTIFACTS ${target} RUNTIME DESTINATION bin)
