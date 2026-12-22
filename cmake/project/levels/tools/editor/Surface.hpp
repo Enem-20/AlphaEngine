@@ -125,7 +125,7 @@ class Surface {
         mouse.releaseX -= dx_;
         mouse.releaseY -= dy_;
         if (!box.contains(gestures.wheelX, gestures.wheelY))
-            gestures.rows = 0;
+            gestures.rows = gestures.columns = 0;
         gestures.wheelX -= dx_;
         gestures.wheelY -= dy_;
         draw();
@@ -144,6 +144,7 @@ class Surface {
     }
     bool hover(Box box) const { return mouse.inside && box.contains(mouse.x, mouse.y); }
     bool click(Box box) const { return mouse.pressed && hover(box); }
+    int horizontal(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.columns : 0; }
     int scroll(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.rows : 0; }
     void fill(Box area, unsigned color) {
         switch (color) {

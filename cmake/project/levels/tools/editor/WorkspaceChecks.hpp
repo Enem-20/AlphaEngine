@@ -153,7 +153,7 @@ struct WorkspaceChecks {
         std::filesystem::remove(doc.originFile(name).parent_path(), ec);
         return check;
     }
-    static Status checkCodeTools(const std::filesystem::path& file) {
+    Status checkCodeTools(const std::filesystem::path& file) {
         auto path = file.parent_path() / "hierarchy" / "editing.lua";
         std::string original = "local a = 'тест'\nlocal b = 'тест'\nreturn a";
         if (auto status = writeDocumentFile(path, original); !status) return status;
@@ -167,6 +167,17 @@ struct WorkspaceChecks {
             editor.input(event);
         };
         auto type = [&](std::string text) { editor.input({{}, std::move(text)}); };
+        auto& surface = w.ui_;
+        surface.begin(nullptr);
+        surface.mouse = {.x = 1080, .y = 110, .inside = true};
+        surface.gestures.pressed = SDL_BUTTON_RMASK;
+        editor.draw(surface, 1000);
+        surface.begin(nullptr);
+        surface.mouse = {.x = 1090, .y = 190, .pressed = true, .inside = true};
+        editor.draw(surface, 1000);
+        surface.begin(nullptr);
+        if (d.selection() != original) return fail("Context menu Select All failed");
+        key(SDL_SCANCODE_HOME, SDL_KMOD_CTRL);
         key(SDL_SCANCODE_H, SDL_KMOD_CTRL);
         type("тест");
         if (d.selection() != "тест" || d.row(d.cursor)) return fail("Unicode search failed");
@@ -212,6 +223,120 @@ struct WorkspaceChecks {
         editor.replaceAll("error('must never run')");
         diagnostics.update(d, true);
         if (!diagnostics.message().empty()) return fail("Lua check executed script");
+        CodeDocument cppSource;
+        auto header = path.parent_path() / "runtime.hpp";
+        if (auto result = writeDocumentFile(header, "void draw(Runtime& runtime) { }"); !result) return result;
+        if (auto result = cppSource.open(header); !result) return result;
+        cppSource.move(cppSource.text.find('}'));
+        cppSource.replace("runtime.");
+        cppSource.suggest();
+        if (std::find(cppSource.choices.begin(), cppSource.choices.end(), "draw") == cppSource.choices.end() ||
+            std::find(cppSource.choices.begin(), cppSource.choices.end(), "create") != cppSource.choices.end())
+            return fail("Missing or invalid runtime members");
+        cppSource.replace("dr");
+        cppSource.suggest();
+        if (cppSource.hint() != "runtime.draw()") return fail("Missing runtime signature");
+        cppSource.accept();
+        if (!cppSource.text.ends_with("runtime.draw}")) return fail("Invalid runtime completion");
+        auto root = path.parent_path() / "search";
+        auto source = root / "nested" / "Source.lua";
+        if (auto result = writeDocumentFile(source, "\xef\xbb\xbfline\r\nтест тест"); !result) return result;
+        if (auto result = writeDocumentFile(root / "build" / "Source.lua", "тест"); !result) return result;
+        if (auto result = writeDocumentFile(root / "binary", std::string("тест") + char(0)); !result) return result;
+        ProjectSearch index;
+        auto files = index.scan(root, "nested/source", false, {});
+        if (files.hits.size()!=1 || files.hits.front().path != source) return fail("Project path search failed");
+        auto found = index.scan(root, "тест", true, {});
+        if (found.hits.size()!=2 || found.hits.front().offset!=5 || !found.hits.front().label.ends_with(":2"))
+            return fail("Project content search failed");
+        if (index.cachedBytes == 0 || index.cachedBytes > ProjectSearch::cacheLimit)
+            return fail("Search cache size failed");
+        if (auto result = writeDocumentFile(source, "modified"); !result) return result;
+        std::error_code stampError;
+        std::filesystem::last_write_time(source, std::filesystem::file_time_type::clock::now() +
+            std::chrono::seconds(2),stampError);
+        if (stampError || index.scan(root,"modified",true,{}).hits.size()!=1 ||
+            !index.scan(root,"тест",true,{}).hits.empty()) return fail("Search cache not refreshed");
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        if (!index.scan(root,"modified",true,{},cancelled.get_token()).hits.empty())
+            return fail("Cancelled search returned hits");
+        ScriptInspector unsaved;
+        unsaved.browse(source);
+        unsaved.replaceAll("draft текст");
+        auto buffer = index.scan(root,"текст",true,unsaved.drafts());
+        if (buffer.hits.size()!=1) return fail("Draft search failed");
+        unsaved.revealMatch(buffer.hits.front().offset,"текст");
+        if (unsaved.document().selection()!="текст" || !unsaved.dirty()) return fail("Search lost draft");
+        ProjectFinder finder(root);
+        finder.open(true, unsaved.drafts(), "текст");
+        std::vector<TextInput::Input> events(1);
+        events.front().key.scancode = SDL_SCANCODE_RETURN;
+        bool opened = false;
+        for (int frame = 0; frame < 1000 && finder.active(); ++frame) {
+            surface.begin(nullptr);
+            finder.draw(surface, events, [&](const auto& hit, auto query) {
+                opened = hit.path == source && hit.offset == 6 && query == "текст";
+            });
+            events.clear();
+            if (finder.active()) SDL_Delay(1);
+        }
+        if (!opened) return fail("Asynchronous project search failed");
+        CodeDocument wide;
+        wide.replace("abc\n\tтест");
+        if (wide.maxColumns()!=8) return fail("Horizontal text width failed");
+        wide.undo();
+        if (wide.maxColumns()!=0) return fail("Horizontal width after undo failed");
+        ScrollBar bar;
+        int left = 0;
+        surface.begin(nullptr);
+        surface.gestures.columns = 5;
+        bar.horizontal(surface, {0,0,180,100}, 20, 100, left);
+        if (left!=5) return fail("Horizontal wheel failed");
+        surface.mouse = {.x=179,.y=95,.pressed=true,.inside=true};
+        bar.horizontal(surface, {0,0,180,100},20,100,left);
+        if (left!=80) return fail("Horizontal scrollbar failed");
+        ScrollBar vertical;
+        int first = 0;
+        auto scroll = [&] {
+            vertical.vertical(surface, {0, 0, 190, 100}, 20, 100, first);
+            bar.horizontal(surface, {0, 0, 180, 110}, 20, 100, left);
+        };
+        surface.begin(nullptr);
+        surface.mouse = {.x=185, .y=8, .down=true, .pressed=true, .inside=true};
+        scroll();
+        surface.mouse.pressed = false;
+        surface.mouse.y = 88;
+        scroll();
+        if (first != 80 || left != 80) return fail("Vertical drag changed the wrong axis");
+        surface.mouse.down = false;
+        surface.mouse.y = 10;
+        scroll();
+        if (first != 80) return fail("Vertical drag continued after release");
+        surface.mouse.pressed = true;
+        scroll();
+        if (first != 0) return fail("Vertical track click failed");
+        first = 80;
+        vertical.vertical(surface, {0, 0, 190, 100}, 20, 12, first);
+        if (first != 0) return fail("Short list retained scroll offset");
+        surface.begin(nullptr);
+        if (codeHelp(cppSource.hint()).empty()) return fail("Missing runtime help");
+        cppSource.move(0);
+        cppSource.move(cppSource.text.size(),true);
+        cppSource.replace("void render(Alpha::Engine::Runtime& game) { game.dr");
+        cppSource.suggest();
+        if (cppSource.hint() != "runtime.draw()") return fail("Missing runtime alias completion");
+        cppSource.accept();
+        if (!cppSource.text.ends_with("game.draw") || codeHelp(cppSource.hint()).empty())
+            return fail("Incorrect runtime alias insertion");
+        using Menu = ContextMenu<EditorCommand>;
+        Menu popup;
+        std::array items{Menu::Item{"Copy", "Ctrl+C", EditorCommand::Copy, false},
+                         Menu::Item{"Paste", "Ctrl+V", EditorCommand::Paste}};
+        popup.open(30, 40);
+        popup.key(MenuKey::Down, items);
+        if (popup.key(MenuKey::Accept, items) != EditorCommand::Paste || popup.active())
+            return fail("Invalid context menu selection");
         CodeDocument json;
         json.path = "test.json";
         json.replace("{\n  \"bad\": ]}");
@@ -614,6 +739,14 @@ struct WorkspaceChecks {
             return status;
         if (auto result = clickToolbar(playStop, true); !result)
             return result;
+        struct Keys {
+            int key;
+            bool ctrl;
+            bool isKeyPressed(int code) const { return key == code; }
+            bool isKeyDown(int code) const { return ctrl && code == SDL_SCANCODE_LCTRL; }
+        } keys{SDL_SCANCODE_ESCAPE, false};
+        w.keyboard(keys);
+        if (!w.play_.playing()) return fail("Escape stopped Play");
         auto* block = w.play_.object(w.runtime_, 0);
         const auto health = w.document_.edit.scene().objects.front().components.front();
         auto hp = [&] { return w.document_.catalog->current(block, health, {"hp", -1}); };
@@ -629,8 +762,9 @@ struct WorkspaceChecks {
             return result;
         if (w.play_.frames != 2)
             return fail("Step failed");
-        if (auto result = clickToolbar(playStop, false); !result)
-            return result;
+        keys = {SDL_SCANCODE_P, true};
+        w.keyboard(keys);
+        if (w.play_.playing()) return fail("Ctrl+P did not stop Play");
         if (auto result = clickToolbar(playStop, true); !result)
             return result;
         if (w.play_.paused || w.play_.frames != 1)

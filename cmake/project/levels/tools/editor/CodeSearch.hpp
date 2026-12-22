@@ -87,16 +87,16 @@ class CodeSearch {
         hits_.clear();
     }
     bool active() const { return mode_ != Mode::Closed; }
-    void open(CodeDocument& d, SDL_Scancode key) {
+    void open(CodeDocument& d, EditorCommand command) {
         d.choices.clear();
         origin_ = std::min(d.anchor, d.cursor);
         second_ = false;
-        if (key == SDL_SCANCODE_G) {
+        if (command == EditorCommand::GoToLine) {
             mode_ = Mode::Line;
             line_ = {};
             return;
         }
-        mode_ = key == SDL_SCANCODE_H ? Mode::Replace : Mode::Find;
+        mode_ = command == EditorCommand::Replace ? Mode::Replace : Mode::Find;
         if (std::max(d.cursor, d.anchor) - origin_ <= 4096 && d.cursor != d.anchor) {
             auto value = d.selection();
             if (!value.contains('\n') && !value.contains('\t')) {
@@ -110,8 +110,9 @@ class CodeSearch {
     bool handle(CodeDocument& d, const TextInput::Input& event) {
         auto key = event.key.scancode;
         bool ctrl = event.key.mod & SDL_KMOD_CTRL, shift = event.key.mod & SDL_KMOD_SHIFT;
-        if (ctrl && (key == SDL_SCANCODE_F || key == SDL_SCANCODE_H || key == SDL_SCANCODE_G)) {
-            open(d, key);
+        auto command = EditorKeys::edit(event.key);
+        if (command == EditorCommand::Find || command == EditorCommand::Replace || command == EditorCommand::GoToLine) {
+            open(d, command);
             return true;
         }
         if (key == SDL_SCANCODE_F3 && mode_ != Mode::Line && !find_.text.empty()) {

@@ -11,7 +11,9 @@
 namespace Editor {
 struct MouseFrame {
     float wheel{}, wheelX{}, wheelY{}, pressX{}, pressY{};
-    int rows{};
+    int rows{}, columns{};
+    float horizontal{};
+    bool shift{};
     SDL_MouseButtonFlags pressed{}, held{};
     bool twice{}, alt{};
     std::vector<std::string> files;
@@ -21,7 +23,7 @@ class EditorMouse {
     std::mutex mutex_;
     MouseFrame pending_;
     SDL_WindowID source_{};
-    float fraction_{};
+    float fraction_{}, horizontalFraction_{};
     bool watching_{};
 
     static bool SDLCALL capture(void* context, SDL_Event* event) {
@@ -44,6 +46,8 @@ class EditorMouse {
                 step = float(w.integer_y);
 #endif
             frame.wheel += w.direction == SDL_MOUSEWHEEL_FLIPPED ? -step : step;
+            frame.horizontal += w.direction == SDL_MOUSEWHEEL_FLIPPED ? -w.x : w.x;
+            frame.shift = SDL_GetModState() & SDL_KMOD_SHIFT;
             frame.wheelX = w.mouse_x;
             frame.wheelY = w.mouse_y;
         } else {
@@ -91,10 +95,10 @@ class EditorMouse {
         float x{}, y{};
         result.held = SDL_GetMouseState(&x, &y);
         result.alt = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
-        if (result.wheel || result.pressed) {
+        if (result.wheel || result.horizontal || result.pressed) {
             int w{}, h{};
             if (SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0) {
-                if (result.wheel && SDL_GetMouseFocus() == window) {
+                if ((result.wheel || result.horizontal) && SDL_GetMouseFocus() == window) {
                     result.wheelX = x;
                     result.wheelY = y;
                 }
@@ -105,6 +109,10 @@ class EditorMouse {
             }
         }
         result.wheel = std::clamp(result.wheel, -20.f, 20.f);
+        auto sideways = result.horizontal ? result.horizontal : result.shift ? -result.wheel : 0.f;
+        horizontalFraction_ += std::clamp(sideways, -20.f, 20.f) * 5;
+        result.columns = int(horizontalFraction_);
+        horizontalFraction_ -= result.columns;
         fraction_ -= result.wheel * 3;
         result.rows = int(fraction_);
         fraction_ -= result.rows;

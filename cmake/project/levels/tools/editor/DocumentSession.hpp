@@ -1,0 +1,120 @@
+#pragma once
+#include "CodeDocument.hpp"
+#include <Alpha/Engine/Authoring/DialogueGraphLocales.hpp>
+
+namespace Editor {
+using Alpha::Engine::Authoring::DialogueGraphLocales;
+using Alpha::Engine::Authoring::DialogueProfile;
+
+struct OpenFile {
+    CodeDocument doc;
+    DialogueGraphLocales locales;
+    Status load(const std::filesystem::path& file, bool discard = false) {
+        auto revision = doc.history().head();
+        auto result = doc.open(file, discard);
+        if (result && revision != doc.history().head()) locales = {};
+        return result;
+    }
+};
+
+struct DocumentWriter {
+    using Path = std::filesystem::path;
+    static Status save(OpenFile& file, std::span<OpenFile*> opened) {
+        auto& doc = file.doc;
+        if (!DialogueProfile::accepts(doc.path)) return doc.write();
+        auto profile = DialogueProfile::load(doc.path);
+        if (!profile) return fail(profile.error());
+        if (profile->locales.empty()) return doc.write();
+        std::map<Path, OpenFile*> docs{{doc.path, &file}};
+        for (auto* other : opened)
+            if (other->doc.dirty() && std::ranges::contains(profile->locales, other->doc.path))
+                docs[other->doc.path] = other;
+        std::map<Path, DialogueGraphLocales::Translation> translations;
+        for (auto [path, entry] : docs) {
+            auto& text = entry->doc;
+            translations.try_emplace(path, text.original(), text.text, entry->locales, text.history().head(),
+                                     text.history().saved());
+        }
+        return DialogueGraphLocales::save(
+            *profile, translations,
+            [&](const Path& path, const auto& source) { return docs.at(path)->doc.encode(source); },
+            [&](const Path& path, auto bytes) {
+                auto& entry = *docs.at(path);
+                auto revision = entry.doc.history().head();
+                entry.doc.acceptSaved(std::move(bytes));
+                if (revision != entry.doc.history().head()) entry.locales = {};
+            });
+    }
+};
+
+class DocumentSession {
+    using Path = std::filesystem::path;
+    OpenFile current_;
+    std::vector<OpenFile> recent_;
+    static bool changed(const OpenFile& file) {
+        auto& doc = file.doc;
+        return doc.history().head() != doc.history().saved() && doc.dirty();
+    }
+    std::vector<OpenFile*> documents() {
+        std::vector<OpenFile*> result{&current_};
+        for (auto& entry : recent_) result.push_back(&entry);
+        return result;
+    }
+
+  public:
+    auto& current(this auto& self) { return self.current_.doc; }
+    bool modified(const Path& path) const {
+        return std::ranges::any_of(
+            recent_, [&](const auto& entry) { return entry.doc.path == path && changed(entry); });
+    }
+    bool pending() const { return std::ranges::any_of(recent_, changed); }
+    auto drafts() const {
+        std::map<Path, std::string> result;
+        auto add = [&](const OpenFile& entry) {
+            if (changed(entry)) result.emplace(entry.doc.path, entry.doc.text);
+        };
+        add(current_);
+        for (auto& entry : recent_) add(entry);
+        return result;
+    }
+    Path next(bool reverse) const {
+        if (recent_.empty()) return {};
+        return (reverse ? recent_.front() : recent_.back()).doc.path;
+    }
+    Status reload() { return current_.load(current_.doc.path, true); }
+    Status open(const Path& file, bool cycle) {
+        if (current_.doc.path.empty() || current_.doc.path == file) return current_.load(file);
+        auto it = std::ranges::find_if(recent_, [&](const auto& entry) { return entry.doc.path == file; });
+        OpenFile fresh;
+        auto& next = it == recent_.end() ? fresh : *it;
+        if (!changed(next)) {
+            if (auto result = next.load(file); !result) return result;
+        }
+        std::swap(current_, next);
+        if (it == recent_.end()) {
+            recent_.push_back(std::move(fresh));
+            if (recent_.size() > 8) {
+                auto oldest = std::ranges::find_if_not(recent_, changed);
+                if (oldest != recent_.end()) recent_.erase(oldest);
+            }
+        } else if (cycle) std::rotate(recent_.begin(), it, it + 1);
+        else std::rotate(it, it + 1, recent_.end());
+        return {};
+    }
+    Status save() {
+        auto docs = documents();
+        return DocumentWriter::save(current_, docs);
+    }
+    Status saveAll(Path& failed) {
+        auto docs = documents();
+        for (auto* entry : docs) {
+            if (!changed(*entry)) continue;
+            if (auto status = DocumentWriter::save(*entry, docs); !status) {
+                failed = entry->doc.path;
+                return status;
+            }
+        }
+        return {};
+    }
+};
+}

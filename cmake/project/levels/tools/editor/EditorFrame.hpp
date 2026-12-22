@@ -1,5 +1,6 @@
 #pragma once
 #include "EditorProject.hpp"
+#include "SceneEdits.hpp"
 
 #include "ComponentInspector.hpp"
 #include "ScriptInspector.hpp"
@@ -362,7 +363,7 @@ class EditorFrame {
             auto& next = change(true);
             auto& s = next.scene();
             next.index = int(s.objects.size());
-            s.append(defaultObject(s, next.index));
+            s.append(SceneEdits::defaultObject(s, next.index));
             if (!q.input().empty())
                 s.objects.back().name = q.input();
             return true;
@@ -444,13 +445,6 @@ class EditorFrame {
     Box pane(std::string_view name) const {
         auto it = drawing.panes.find(name);
         return it == drawing.panes.end() ? Box{} : it->second;
-    }
-    static Object defaultObject(const Scene& scene, int i) {
-        const bool spatial = scene.spatial();
-        if (spatial)
-            return {"Cube " + std::to_string(i), "Cube", 0, 0, 100, 100, "#61b2de"};
-        return {"Rectangle " + std::to_string(i + 1), "Rectangle", scene.canvasWidth/2, scene.canvasHeight/2,
-                std::min(scene.canvasWidth,48), std::min(scene.canvasHeight,24), "#58cfb2"};
     }
     bool contains(unsigned id, const char* type) {
         if (id == base)
