@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/ShadowMap2D.hpp>
 #include <Alpha/Engine/SpriteBatch2D.hpp>
+#include <array>
 
 namespace Alpha::Engine::detail {
 class DesktopLights2D {
@@ -15,6 +16,23 @@ class DesktopLights2D {
     float lastStrength_{};
     bool geometryChanged_{true};
 
+    static TexturePage halo() {
+        static constexpr auto pixels = [] {
+            std::array<std::uint8_t, 32 * 32 * 4> data{};
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x) {
+                    float u = (x - 15.5f) / 16, v = (y - 15.5f) / 16;
+                    float d = u * u + v * v;
+                    float falloff = std::max(0.f, 1 - d);
+                    int i = (y * 32 + x) * 4;
+                    data[i] = data[i + 1] = data[i + 2] = 255;
+                    data[i + 3] = std::uint8_t(145 * falloff * falloff / (1 + 24 * d));
+                }
+            return data;
+        }();
+        return {nullptr, 32, 32, 1, pixels.data()};
+    }
+
     void update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
                 Point lantern, float strength) {
         bool bake = scene.dirty || map_.changed(area.w, area.h, camera);
@@ -25,7 +43,8 @@ class DesktopLights2D {
                                   float(light.rgb & 255) / 255, light.intensity, light.inner, light.radius,
                                   light.direction, light.cutoff});
         }
-        if (bake) map_.bake(area.w, area.h, camera, ambient, baked_, casters_);
+        if (bake) map_.bake(area.w, area.h, camera, ambient, baked_, casters_, .84f,
+                            {scene.shafts.data(), scene.shafts.size()});
         if (geometryChanged_ || vision_.origin != scene.sight.origin)
             vision_.cast(scene.sight.origin, solids_, scene.range);
         bool moved = geometryChanged_ || lastLantern_ != lantern;
@@ -65,11 +84,19 @@ class DesktopLights2D {
             float phase = time * 7 + glow.seed;
             float intensity = glow.brightness * (.86f + .08f * std::sin(phase) + .06f * std::sin(phase * 2.7f));
             intensity = std::clamp(intensity, 0.f, 2.f);
+            float diameter = std::clamp(unit * 1.55f * intensity, 2.f, 511.f);
+            if (spot.x + diameter < area.x || spot.y + diameter < area.y ||
+                spot.x - diameter > area.x + area.w || spot.y - diameter > area.y + area.h) continue;
+            auto& frame = batch.frame();
+            auto page = frame.bind(halo());
+            if (!page) return false;
+            Material flare;
+            flare.blend = "additive";
+            flare.filter = "linear";
+            flare.a = std::min(1.f, intensity);
+            if (!frame.drawQuad(Transform{{spot.x, spot.y, 0}}, diameter, diameter, glow.color,
+                                {0, 0, 32, 32}, {*page, frame.style(std::move(flare))})) return false;
             int x = int(spot.x), y = int(spot.y);
-            for (int i = 1; i <= 7; ++i) {
-                int r = std::max(1, int(unit * (.02f + i * .052f) * intensity));
-                canvas.alpha({x - r, y - r, r * 2, r * 2}, glow.color, intensity * .021f, true);
-            }
             int p = std::max(1, int(unit / 22));
             canvas.alpha({x - p / 2, y - p, p, 2 * p}, glow.core, intensity, true);
         }

@@ -3,11 +3,58 @@
 #include <Alpha/Engine/DialogueView.hpp>
 #include <Alpha/Engine/Interaction2D.hpp>
 #include <Alpha/Engine/LightField2D.hpp>
+#include <Alpha/Engine/ShadowMap2D.hpp>
 #include <Alpha/Engine/Motion2D.hpp>
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
 
+inline void lightingFeatures() {
+    using namespace Alpha::Engine;
+    Visibility2D sight;
+    Occluder2D wall[]{{{1, 0}, {.1f, 1}}};
+    ViewLight2D view{{1, 0}, .5f, 8, 2};
+    auto exposure = [&](Point2D point) {
+        auto distance = point.length();
+        return view.exposure(sight, point, distance, view.proximity(distance));
+    };
+    sight.cast({}, {}, 8);
+    CHECK(exposure({3, 0}) == 1);
+    CHECK(exposure({-3, 0}) == 0);
+    CHECK(exposure({8, 0}) == 0);
+    CHECK(exposure({7, 0}) > 0 && exposure({7, 0}) < 1);
+    CHECK(exposure({1.5f, 2.6f}) > 0 && exposure({1.5f, 2.6f}) < 1);
+    CHECK(exposure({1.5f, 0}) > 0);
+    sight.cast({}, wall, 8);
+    CHECK(exposure({1.5f, 0}) == 0);
+    CHECK(exposure({3, 0}) == 0);
+    CHECK(exposure({.5f, 0}) == 1);
+
+    ShadowMap2D map;
+    LightShaft2D beam{{0, 2}, 0, 4, .5f, 1, 0xffffff, 1};
+    CHECK(beam.valid());
+    LightShaft2D invalid = beam;
+    invalid.drop = 0;
+    CHECK(!invalid.valid());
+    Occluder2D screen[]{{{0, 0}, {1, .2f}}};
+    CameraProjection2D camera{{}, 4, 4};
+    GameFrame frame;
+    auto sample = [&](std::span<const Occluder2D> blockers) {
+        map.bake(80, 80, camera, {}, {}, blockers, .84f, {&beam, 1});
+        map.expose(sight, view, {{}, 1, 1, 1, 0}, sight);
+        frame.begin();
+        CHECK(map.draw(frame, 0, 0));
+        return frame.frame().atlas.rgba;
+    };
+    auto alpha = [](int x, int y) { return (y * 80 + x) * 4 + 3; };
+    auto* open = sample({});
+    CHECK(open[alpha(40, 15)] > 0 && open[alpha(40, 30)] > open[alpha(40, 50)]);
+    CHECK(open[alpha(40, 50)] > 0 && open[alpha(60, 30)] == 0);
+    auto* blocked = sample(screen);
+    CHECK(blocked[alpha(40, 30)] > 0 && blocked[alpha(40, 50)] == 0);
+}
+
 inline void gameFeatures() {
+    lightingFeatures();
     using namespace Alpha::Engine;
     FixedVisibility2D<4> sight;
     CHECK(sight.add({2, 0}, {1, 1}));
