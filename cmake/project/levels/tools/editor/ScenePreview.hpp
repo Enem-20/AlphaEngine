@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "ScriptInspector.hpp"
 #include "Project.hpp"
@@ -105,7 +106,8 @@ class ScenePreview {
     std::string error;
     void refresh(const Scene& scene, const CodeDocument& doc, Box view) {
 #if !ALPHA_NO_SCENE_LUA
-        const std::filesystem::path src = ALPHA_PROJECT_ROOT "/src";
+        if (!Editor::project.lua) return;
+        const std::filesystem::path src = Editor::project.root / "src";
         files_.add(src / "ui.lua", doc, true);
         for (const auto& obj : scene.objects)
             for (const auto& component : obj.components)
@@ -139,7 +141,7 @@ class ScenePreview {
         ScenePreview preview;
         Scene scene{"Test", {}};
         CodeDocument draft;
-        draft.path = ALPHA_PROJECT_ROOT "/src/ui.lua";
+        draft.path = Editor::project.root / "src/ui.lua";
         draft.text = "ui:mount(Canvas{Label{x=5,y=5,width=80,height=15,text='Test'}})";
         Box view{0, 0, 320, 240};
         preview.refresh(scene, draft, view);

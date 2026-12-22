@@ -1,3 +1,4 @@
+install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME AlphaEngine.txt)
 set(headers "${PROJECT_BINARY_DIR}/sdk/include")
 include("${PROJECT_SOURCE_DIR}/cmake/FixedGame.cmake")
 alpha_fixed_headers("${headers}/Alpha/Engine")

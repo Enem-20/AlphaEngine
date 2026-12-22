@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "DialogueGraphData.hpp"
 #include "DialogueGraphLayout.hpp"
@@ -109,7 +110,7 @@ class DialogueGraph {
             page_ = selected_ = 0;
             path_ = doc.path;
             positions_.clear();
-            layoutIssue_ = !saved_.open(std::filesystem::path(ALPHA_EDITOR_BUILD) / "dialogue-layout", path_);
+            layoutIssue_ = !saved_.open(Editor::project.build / "dialogue-layout", path_);
         }
         revision_ = doc.history().head();
         auto previous = std::move(graph_);

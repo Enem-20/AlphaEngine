@@ -152,6 +152,7 @@ function(alpha_add_game target)
         "Resources | packed assets with configured memory and object limits"
         "Files and saves | CD and memory card implementations")
     alpha_platform_capabilities(${target} PS1 ${capabilities})
+    alpha_deploy_licenses(${target})
     if(ALPHA_PS1_COMPACT AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set_property(SOURCE "${game_MAIN}" APPEND PROPERTY COMPILE_OPTIONS
             "$<$<NOT:$<CONFIG:Debug>>:-fno-inline-functions;-finline-limit=50>")

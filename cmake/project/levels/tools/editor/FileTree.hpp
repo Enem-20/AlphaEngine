@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "Surface.hpp"
 #include <filesystem>
@@ -13,7 +14,7 @@ class FileTree {
         int depth;
         bool folder, link, expanded;
     };
-    Path root_{ALPHA_PROJECT_ROOT};
+    Path root_{Editor::project.root};
     std::set<Path> expanded_;
     std::vector<Row> rows_;
     std::vector<std::pair<Path, std::filesystem::file_time_type>> watched_;

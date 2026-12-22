@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "Project.hpp"
 #include "Surface.hpp"
@@ -18,7 +19,7 @@ class MaterialPicker {
     void scan() {
         namespace fs = std::filesystem;
         choices_.clear();
-        const fs::path assets = ALPHA_PROJECT_ROOT "/assets";
+        const fs::path assets = Editor::project.root / "assets";
         auto root = assets / "materials";
         std::error_code ec;
         if (fs::is_symlink(root, ec))

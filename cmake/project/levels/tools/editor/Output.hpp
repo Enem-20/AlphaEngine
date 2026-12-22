@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -40,7 +41,7 @@ class Output {
   public:
     std::deque<Line> lines;
     unsigned revision{};
-    void start() { log_.open(ALPHA_EDITOR_BUILD "/editor-output.log", std::ios::binary | std::ios::trunc); }
+    void start() { log_.open(Editor::project.build / "editor-output.log", std::ios::binary | std::ios::trunc); }
     void post(Source source, std::string_view message, Level level = Info) {
         std::lock_guard lock(mutex_);
         while (!message.empty()) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include <Alpha/Engine/Game.hpp>
 #include <SDL3/SDL.h>
@@ -17,7 +18,8 @@ class Build {
     Status start() {
         if (running())
             return Alpha::Engine::fail("Build in progress");
-        const char* args[]{ALPHA_CMAKE, "--build", ALPHA_EDITOR_BUILD, "--target", ALPHA_GAME_NAME "Play",
+        auto directory = Editor::project.build.string();
+        const char* args[]{Editor::project.cmake.c_str(), "--build", directory.c_str(), "--target", Editor::project.target.c_str(),
                            nullptr};
         auto props = SDL_CreateProperties();
         SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
@@ -27,7 +29,7 @@ class Build {
         SDL_DestroyProperties(props);
         if (!process)
             return Alpha::Engine::fail(SDL_GetError());
-        output_.post(Output::Build, "Building " ALPHA_GAME_NAME "Play");
+        output_.post(Output::Build, "Building "+Editor::project.target);
         pending_ = std::async(std::launch::async, [this, process]() -> Status {
             int result = -1;
             Output::Stream lines(output_, Output::Build);

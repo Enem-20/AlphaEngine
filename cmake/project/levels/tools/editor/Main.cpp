@@ -8,8 +8,13 @@ int main(int argc, char** argv) {
 #if defined(__linux__)
     SDL_SetHintWithPriority("SDL_VIDEO_X11_XINPUT2", "0", SDL_HINT_DEFAULT);
 #endif
+    if (!Editor::project.open(argc,argv)) {
+        std::cerr << "Usage: AlphaEditor <project directory> [options]\nCannot open or build game module\n";
+        return 1;
+    }
+    auto& project = Editor::project;
     bool check = false, scenes = false;
-    auto options = Game::parseLaunch(argc, argv, ALPHA_GAME_NAME,
+    auto options = Game::parseLaunch(argc, argv, project.name.c_str(),
                                      [&](std::string_view flag, int&, int, char**) -> Status {
                                          if (flag == "--check-scenes") {
                                              scenes = true;
@@ -26,22 +31,26 @@ int main(int argc, char** argv) {
     };
     if (!options)
         return report(options);
-    options->config.windowTitle = ALPHA_GAME_NAME " - AlphaEngine";
+    options->config.windowTitle = project.title.c_str();
     options->config.width = 1360;
     options->config.height = 810;
     if (std::none_of(argv + 1, argv + argc, [](std::string_view flag) { return flag == "--max-fps"; }))
         options->config.maxFps = 120;
-    auto bin = detail::executableDirectory(argv[0]);
-    if (!bin)
-        return report(bin);
-    Editor::PlayModules modules(*bin);
+    options->config.assetRoot = project.bin/"assets";
+    Editor::PlayModules modules(project.bin,project.library);
     auto game = Game::create(argv[0], options->config);
     if (!game)
         return report(game);
     auto run = [&]() -> Status {
-        auto path = std::filesystem::path(ALPHA_PROJECT_ROOT) / "assets/scenes.json";
+        std::ifstream plugins(project.build / "editor.modules");
+        for (std::string file; std::getline(plugins,file);) {
+            if (file.empty() || std::filesystem::path(file).filename()!=file)
+                return fail("Invalid game module filename");
+            if (auto result = game->loadModule(project.bin/"modules"/file); !result) return result;
+        }
+        auto path = project.root / "assets/scenes.json";
         if (check) {
-            path = *bin / "editor-check" / "scene.json";
+            path = project.bin / "editor-check" / "scene.json";
             std::error_code ec;
             if (!std::filesystem::create_directory(path.parent_path(), ec))
                 return fail("Cannot create editor test directory");

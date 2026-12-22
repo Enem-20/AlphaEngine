@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "CodeDocument.hpp"
 #include "Surface.hpp"
@@ -32,7 +33,7 @@ class ScriptInspector {
         return doc.history().head() != doc.history().saved() && doc.dirty();
     }
     std::vector<Path> files_;
-    Path root_{ALPHA_PROJECT_ROOT};
+    Path root_{Editor::project.root};
     int first_{}, left_{}, page_{};
     bool drag_{}, reveal_{};
     void key(SDL_KeyboardEvent e) {

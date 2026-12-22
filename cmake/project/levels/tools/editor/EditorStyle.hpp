@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "ScenePreview.hpp"
 #include "PanelLayout.hpp"
@@ -101,7 +102,7 @@ class EditorStyle {
                    bool* boolean, const char** text, std::size_t* length) {
                     return static_cast<Layout*>(p)->field(id, type, key, value, write, boolean, text, length);
                 }};
-            auto prelude = readDocumentFile(ALPHA_PROJECT_ROOT "/tools/editor/Editor.lua");
+            auto prelude = readDocumentFile(Editor::project.root / "tools/editor/Editor.lua");
             if (!prelude)
                 return fail(prelude.error());
             std::ranges::replace(*prelude, '\n', ' ');
@@ -175,9 +176,9 @@ class EditorStyle {
     }
 
   public:
-    static constexpr auto path = ALPHA_PROJECT_ROOT "/editor/ui.lua";
-    static constexpr auto initial = ALPHA_PROJECT_ROOT "/tools/editor/Default.lua";
-    static constexpr auto examplePath = ALPHA_PROJECT_ROOT "/tools/editor/Inspector.lua";
+    static auto path() { return Editor::project.root / "editor/ui.lua"; }
+    static auto initial() { return Editor::project.root / "tools/editor/Default.lua"; }
+    static auto examplePath() { return Editor::project.root / "tools/editor/Inspector.lua"; }
     bool example{};
     static constexpr auto legacy = R"(local count = ui:state(0)
 
@@ -216,9 +217,9 @@ ui:mount(Canvas{
     }
     void refresh(const CodeDocument& doc, EditorFrame& frame) {
         std::error_code ec;
-        auto file = example ? examplePath : path;
-        if (!example && !(doc.path == path && doc.dirty()) && !std::filesystem::exists(path, ec) && !ec)
-            file = initial;
+        auto file = example ? examplePath() : path();
+        if (!example && !(doc.path == path() && doc.dirty()) && !std::filesystem::exists(path(), ec) && !ec)
+            file = initial();
         files_.add(file, doc);
         if (!files_.changed())
             return;

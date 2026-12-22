@@ -1,12 +1,10 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "Project.hpp"
 #include "MaterialPicker.hpp"
 #include "Surface.hpp"
 #include <cctype>
-#if defined(ALPHA_EDITOR_COMPONENT_FILTER)
-#include ALPHA_EDITOR_COMPONENT_FILTER
-#endif
 
 namespace Editor {
 class ComponentInspector {
@@ -26,17 +24,15 @@ class ComponentInspector {
         choices_.clear();
         for (const auto& source : sources_)
             choices_.push_back(source.value);
-#if !ALPHA_NO_SCENE_LUA
         namespace fs = std::filesystem;
-        for (auto prefix : {"Lua/", "UI/"}) {
-            const auto root = fs::path(ALPHA_PROJECT_ROOT) / folder(prefix);
+        if (Editor::project.lua) for (auto prefix : {"Lua/", "UI/"}) {
+            const auto root = Editor::project.root / folder(prefix);
             std::error_code ec;
             for (fs::recursive_directory_iterator i(root, ec), end; !ec && i != end; i.increment(ec)) {
                 if (i->path().extension() == ".lua" && !i->is_symlink(ec) && i->is_regular_file(ec))
                     choices_.emplace_back(prefix + i->path().lexically_relative(root).generic_string());
             }
         }
-#endif
         std::ranges::sort(choices_, {}, &Component::type);
     }
 
@@ -128,7 +124,7 @@ class ComponentInspector {
             std::filesystem::path path(src.path);
             path = path.lexically_normal();
             if (path.is_absolute())
-                path = path.lexically_relative(ALPHA_PROJECT_ROOT);
+                path = path.lexically_relative(Editor::project.root);
             src.path = path.empty() || *path.begin() == ".." ? "" : path.generic_string();
         }
         invalidate();
@@ -193,9 +189,7 @@ class ComponentInspector {
             if (ui.button({x + w - 58, ui.height - 84, 58, 24}, "+ New", false, edit))
                 createRequested = true;
             auto available = [&](const auto& entry) {
-#if defined(ALPHA_EDITOR_COMPONENT_FILTER)
-                if (!allowComponent(entry, entries)) return false;
-#endif
+                if (doc.catalog && !doc.catalog->allow(entry, entries)) return false;
                 const auto& object = *doc.edit.object();
                 if ((entry.type == "Camera3D" && object.role != "Camera") ||
                     (entry.type == "RigidBody2D" && object.spatial()) ||

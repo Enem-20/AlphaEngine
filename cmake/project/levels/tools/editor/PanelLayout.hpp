@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "Surface.hpp"
 #include <SDL3/SDL.h>
@@ -11,7 +12,7 @@ class PanelLayout {
     Edge drag_{}, hover_{};
     int grab_{}, side_{}, footer_{166}, inspector_[3]{};
     SDL_Cursor *horizontal_{}, *vertical_{}, *cursor_{};
-    static constexpr auto path = ALPHA_EDITOR_BUILD "/editor.layout";
+    const std::filesystem::path path = Editor::project.build / "editor.layout";
 
     Edge hit(const Surface& ui) const {
         if (ui.hover({right - 4, 40, 8, ui.height - 63}))
