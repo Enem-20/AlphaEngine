@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Interaction2D.hpp>
 #include <Alpha/Engine/LightField2D.hpp>
 #include <Alpha/Engine/ShadowMap2D.hpp>
+#include <Alpha/Engine/SceneLights2D.hpp>
 #include <Alpha/Engine/Motion2D.hpp>
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
@@ -46,11 +47,113 @@ inline void lightingFeatures() {
         return frame.frame().atlas.rgba;
     };
     auto alpha = [](int x, int y) { return (y * 80 + x) * 4 + 3; };
+    CHECK(map.scatterAt({}) == 0);
     auto* open = sample({});
+    CHECK(map.scatterAt({0, -1}) > 0);
+    CHECK(map.scatterAt({-4.1f, 0}) == 0 && map.scatterAt({0, -4}) == 0);
     CHECK(open[alpha(40, 15)] > 0 && open[alpha(40, 30)] > open[alpha(40, 50)]);
     CHECK(open[alpha(40, 50)] > 0 && open[alpha(60, 30)] == 0);
+    CHECK(open[alpha(40, 30)] > open[alpha(48, 30)] && open[alpha(48, 30)] > 0);
+    CHECK(open[alpha(40, 52) - 1] > open[alpha(40, 44) - 1]);
+    CHECK(open[alpha(40, 60)] == 0);
+    const auto halo = open[alpha(48, 30)];
     auto* blocked = sample(screen);
     CHECK(blocked[alpha(40, 30)] > 0 && blocked[alpha(40, 50)] == 0);
+    CHECK(blocked[alpha(48, 50)] == 0);
+    CHECK(map.scatterAt({0, -1}) == 0);
+    CHECK(sample({})[alpha(48, 30)] == halo);
+    invalid = beam;
+    invalid.sections = 0;
+    CHECK(!invalid.valid());
+    invalid.sections = invalid.section = 3;
+    CHECK(!invalid.valid());
+    for (float slope : {-1.f, 1.f}) {
+        beam.slope = slope;
+        beam.halfWidth = .15f;
+        beam.apertureHeight = 0;
+        const Point2D high{2.5f * slope, 1.5f};
+        sample({});
+        CHECK(map.scatterAt(high) == 0);
+        beam.apertureHeight = 2.5f;
+        sample({});
+        CHECK(map.scatterAt(high) > .1f);
+        CHECK(map.scatterAt({2.5f * slope, 3.f}) == 0);
+        const Occluder2D post[]{{{1.5f * slope, 2.5f}, {.35f, .35f}}};
+        sample(post);
+        CHECK(map.scatterAt(high) == 0);
+
+        LightShaft2D panes[3];
+        for (unsigned short i = 0; i < 3; ++i)
+            panes[i] = {{-slope + (i - 1) * .45f, 2}, slope, 4, .15f, 1, 0xffffff, 3, i, 3};
+        map.bake(160, 160, camera, {}, {}, {}, .84f, panes);
+        auto light = [&](float x) { return map.scatterAt({slope * x, 1.5f}); };
+        CHECK(light(-.45f) > .5f && light(1) > .5f && light(2.45f) > .5f);
+        CHECK(light(.275f) < .3f && light(1.725f) < .3f);
+    }
+    beam = {{0, 2}, 0, 4, .5f, 1, 0xffffff, 1};
+    auto* initial = sample({});
+    auto index = alpha(40, 30);
+    auto original = initial[index];
+    CHECK(original > 0 && original < 255);
+    map.glow().add(40, 30, 8);
+    map.glow().add(40, 30, 15);
+    CHECK(initial[index] > original);
+    map.clearOverlay();
+    CHECK(initial[index] == original);
+
+    ViewLight2D rotated = view;
+    rotated.direction = {0, -1};
+    LightSource2D off{{}, 1, 1, 1, 0};
+    map.expose(sight, rotated, off, sight, 1, true);
+    std::vector<std::uint8_t> partial(initial, initial + 80 * 80 * 4);
+    map.expose(sight, rotated, off, sight);
+    CHECK(std::equal(partial.begin(), partial.end(), initial));
+
+    CameraProjection2D moving{{}, 4, 4};
+    auto slide = [&](Point2D centre, unsigned refreshed) {
+        moving.centre = centre;
+        map.update(64, 64, moving, {}, screen, {&beam, 1}, false);
+        CHECK(map.refreshedSamples() == refreshed);
+    };
+    slide({}, 65 * 65);
+    slide({.0625f, 0}, 0);
+    slide({.125f, 0}, 65);
+    for (Point2D centre : {Point2D{.25f, .125f}, Point2D{.125f, 0}, Point2D{-.125f, .25f}}) {
+        slide(centre, centre.x < 0 ? 256 : 129);
+        ShadowMap2D fresh;
+        fresh.bake(64, 64, moving, {}, {}, screen, .84f, {&beam, 1});
+        for (int y = -32; y < 32; ++y)
+            for (int x = -32; x < 32; ++x) {
+                auto at = centre + Point2D{(x + .5f) / 8, (y + .5f) / 8};
+                CHECK(std::abs(map.scatterAt(at) - fresh.scatterAt(at)) < .0001f);
+            }
+    }
+    slide({20, 10}, 65 * 65);
+    moving.halfWidth = 3;
+    slide({20, 10}, 65 * 65);
+
+    struct Style {
+        float red;
+        Vec3 ambient() const { return {red, 0, 0}; }
+        float lanternStrength() const { return 0; }
+        float time{};
+    };
+    SceneLights2D<4> field;
+    SpriteBatch2D batch;
+    UI::WidgetArea area{0, 0, 80, 80};
+    CHECK(field.load(batch, 105, 10, 2, .36f));
+    auto background = [&](float red) {
+        frame.begin();
+        CHECK(batch.begin(frame, area, 0));
+        CHECK(field.draw(batch, area, camera, {}, Style{red}, [] { return true; }));
+        auto page = frame.frame().atlas;
+        return page.rgba[(page.height / 2 * page.width + page.width / 2) * 4];
+    };
+    auto dark = background(.05f);
+    CHECK(background(.8f) > dark);
+    auto revision = frame.frame().atlas.revision;
+    background(.8f);
+    CHECK(frame.frame().atlas.revision == revision);
 }
 
 inline void gameFeatures() {
