@@ -99,11 +99,7 @@ class PanelCache {
   public:
     bool draw(GameFrame& frame, const Key& key, auto&& render) {
 #if ALPHA_PS1
-        if (count_ && last_ == key) {
-            for (unsigned i = 0; i < count_; ++i)
-                if (!frame.submit(commands_[i])) return false;
-            return true;
-        }
+        if (count_ && last_ == key) return frame.replay({commands_, count_});
         count_ = 0;
         unsigned first = frame.frame().count;
         if (!render()) return false;
@@ -111,7 +107,8 @@ class PanelCache {
         if (view.count - first <= Capacity) {
             count_ = view.count - first;
             last_ = key;
-            std::copy_n(view.commands + first, count_, commands_);
+            for (unsigned i = 0; i < count_; ++i)
+                Alpha::Engine::detail::copyCommand(commands_[i], view.commands[first + i]);
         }
         return true;
 #else

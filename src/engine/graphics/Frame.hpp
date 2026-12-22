@@ -10,6 +10,24 @@
 
 namespace Alpha::Engine {
 
+#if ALPHA_PS1
+namespace detail {
+inline void copyCommand(DrawCommand& target, const DrawCommand& source) noexcept {
+#if defined(__GNUC__)
+    using Word [[gnu::may_alias]] = unsigned;
+    static_assert(std::is_trivially_copyable_v<DrawCommand> && alignof(DrawCommand) >= alignof(Word));
+    static_assert(sizeof(DrawCommand) % sizeof(Word) == 0);
+    Word* dst = reinterpret_cast<Word*>(&target);
+    const Word* src = reinterpret_cast<const Word*>(&source);
+#pragma GCC unroll 16
+    for (unsigned i = 0; i < sizeof(DrawCommand) / sizeof(Word); ++i) dst[i] = src[i];
+#else
+    target = source;
+#endif
+}
+}
+#endif
+
 class FrameEncoder {
     friend class GameFrame;
     DrawCommand* commands_;
@@ -142,7 +160,11 @@ public:
     }
     [[nodiscard]] bool submit(const DrawCommand& draw) {
         if (!commands_ || size_ >= capacity_) return false;
+#if ALPHA_PS1
+        detail::copyCommand(commands_[size_++], draw);
+#else
         commands_[size_++] = draw;
+#endif
         return true;
     }
     [[nodiscard]] bool fill(int x, int y, int w, int h, unsigned rgb, DrawSurface surface = {}) {

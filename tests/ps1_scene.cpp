@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include <Alpha/Engine/detail/SceneObjects.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
+#include <Alpha/Engine/GameFrame.hpp>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -22,6 +23,30 @@ struct Move {
 struct Spin {
     void Update(FixedScriptContext& ctx, float) { ctx.transform().rotation.z += 90; }
 };
+
+void checkReplay() {
+    GameFrame frame;
+    frame.begin();
+    DrawCommand commands[2]{};
+    commands[0].color = 0xff1100;
+    commands[1].surface.page = 2;
+    commands[1].mapping.mapped = true;
+    commands[1].points[3] = {-200, 300};
+    commands[1].mapping.corners[2] = {5, 219};
+    commands[1].surface.blend = 1;
+    CHECK(frame.replay({}));
+    CHECK(frame.replay(commands));
+    auto view = frame.frame();
+    CHECK(view.count == 2 && view.commands[0].color == commands[0].color);
+    CHECK(view.commands[1].surface.page == 2 && view.commands[1].mapping.mapped);
+    CHECK(view.commands[1].points[3].x == -200 && view.commands[1].points[3].y == 300);
+    CHECK(view.commands[1].mapping.corners[2].v == 219 && view.commands[1].surface.blend == 1);
+    while (frame.frame().count + 1 < GameLimits::drawCommands) CHECK(frame.submit(commands[0]));
+    CHECK(!frame.replay(commands));
+    CHECK(frame.frame().count == GameLimits::drawCommands - 1);
+    CHECK(frame.replay({commands, 1}));
+    CHECK(frame.frame().count == GameLimits::drawCommands);
+}
 
 void checkProjectedMesh() {
     FixedMeshRenderer<4, 4> renderer;
@@ -181,6 +206,7 @@ void checkScene(detail::SceneObjects& scene) {
 }
 
 int main() {
+    checkReplay();
     checkAnimation();
     checkDepthOrder();
     checkProjectedMesh();
