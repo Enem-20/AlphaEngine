@@ -52,7 +52,7 @@ class AssetPreview {
     }
     Status open(Runtime& runtime, const Path& file, const Path& assets) {
         *this = AssetPreview{};
-        auto ext = AssetDrop::extension(file);
+        auto ext = AssetImport::extension(file);
         key_ = file.lexically_relative(assets).generic_string();
         if (key_.empty() || key_.starts_with("..")) return fail("Preview requires a project asset");
         if (ext==".mat" && Path(key_).parent_path()=="materials/sprites") {

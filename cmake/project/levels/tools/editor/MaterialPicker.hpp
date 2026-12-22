@@ -36,7 +36,7 @@ class MaterialPicker {
     std::string* target(Object& o) {
         if (component_.empty())
             return o.role == "Camera" ? nullptr : &o.material;
-        auto it = std::ranges::find(o.components, component_, &Gameplay::Layout::Component::type);
+        auto it = std::ranges::find(o.components, component_, &Alpha::Engine::Levels::Component::type);
         return it == o.components.end() ? nullptr : &it->material;
     }
 

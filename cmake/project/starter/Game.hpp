@@ -56,7 +56,7 @@ struct Game {
     Alpha::Engine::UI::DialogueView panel;
     Alpha::Engine::UI::BitmapFont font;
     Alpha::Engine::UI::WidgetArea viewport(Alpha::Engine::Runtime& runtime) const {
-#if ALPHA_EDITOR
+#if ALPHA_GAME_SCENES && (ALPHA_EDITOR || ALPHA_PS1)
         auto v = scenes.view;
         return {v.x, v.y, int(v.width), int(v.height)};
 #else
@@ -72,6 +72,10 @@ struct Game {
 
     Alpha::Engine::Status paint([[maybe_unused]] Alpha::Engine::Runtime& runtime) {
 #if ALPHA_GAME_SCENES
+#if !ALPHA_EDITOR
+        if (auto result = scenes.fitCanvas(runtime); !result)
+            return result;
+#endif
         if (auto result = scenes.draw(runtime); !result)
             return result;
 #endif

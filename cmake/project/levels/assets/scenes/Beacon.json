@@ -3,7 +3,7 @@
   "objects": [
     {
       "name": "Tower",
-      "role": "Block",
+      "role": "Rectangle",
       "x": 232,
       "y": 150,
       "width": 34,
@@ -12,7 +12,7 @@
     },
     {
       "name": "Light",
-      "role": "Block",
+      "role": "Rectangle",
       "x": 232,
       "y": 89,
       "width": 42,
@@ -21,7 +21,8 @@
     },
     {
       "name": "Gate",
-      "role": "Exit",
+      "role": "Rectangle",
+      "components": [{"type": "SceneExit", "fields": []}],
       "x": 35,
       "y": 55,
       "width": 14,
@@ -30,7 +31,8 @@
     },
     {
       "name": "Player",
-      "role": "Player",
+      "role": "Rectangle",
+      "components": [{"type": "PlayerInput", "fields": []}],
       "x": 274,
       "y": 156,
       "width": 16,

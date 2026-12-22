@@ -1,13 +1,14 @@
 #pragma once
 
-#include "Surface.hpp"
+#include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/Runtime.hpp>
 #include <unordered_map>
 #include <vector>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 class PreviewTiles {
     struct Paint { unsigned color{0xffffff}, alpha{255}; };
     static constexpr unsigned side = 256;
@@ -15,7 +16,7 @@ class PreviewTiles {
     std::vector<std::uint32_t> data_;
     std::unordered_map<const Material*, Paint> paints_;
     unsigned columns_{}, rows_{}, revision_{};
-    Box box_{};
+    int width_{}, height_{};
     using Point = DrawCommand::Point;
 
     static bool simple(const Material& m) {
@@ -71,14 +72,15 @@ class PreviewTiles {
         paints_.emplace(value,paint);
         return true;
     }
-    bool begin(Box box) {
+    bool begin(const auto& box) {
         paints_.clear();
         if (box.w <= 0 || box.h <= 0 || box.w > 16383 || box.h > 16383) return false;
         unsigned cols = (box.w+side-1)/side, rows = (box.h+side-1)/side;
         if (cols*rows > 256) return false;
         columns_ = cols;
         rows_ = rows;
-        box_ = box;
+        width_ = box.w;
+        height_ = box.h;
         data_.assign(columns_*rows_*pixels,0);
         if (!++revision_) ++revision_;
         return true;
@@ -98,7 +100,7 @@ class PreviewTiles {
         if (area < 0) std::swap(b,c);
         int left = std::min({a.x,b.x,c.x}), right = std::max({a.x,b.x,c.x});
         int top = std::min({a.y,b.y,c.y}), bottom = std::max({a.y,b.y,c.y});
-        if (left < 0 || top < 0 || right > box_.w || bottom > box_.h) return false;
+        if (left < 0 || top < 0 || right > width_ || bottom > height_) return false;
         auto rgb = detail::modulate(command.color,paint.color);
         auto rgba = ((rgb&255)<<16) | (rgb&0xff00) | (rgb>>16);
         auto start = [&](Point p, Point q) {
@@ -122,23 +124,8 @@ class PreviewTiles {
         }
         return true;
     }
-    static Status check() {
-        PreviewTiles target;
-        GameFrame frame;
-        Box area{8,9,258,32};
-        if (!target.begin(area)) return fail("Cannot begin tile check");
-        DrawCommand triangle{{{254,0},{258,0},{258,4},{258,4}},0x2488cc};
-        if (!target.submit(triangle) || !target.present(frame,area)) return fail("Cannot draw across tiles");
-        auto result = frame.frame();
-        if (result.count!=2 || result.commands[1].points[2].x!=266 || result.commands[1].w!=2)
-            return fail("Preview tile bounds");
-        auto* page = result.texture(result.commands[1].surface.page);
-        if (!page || !page->rgba || page->rgba[0]!=0x24 || page->rgba[1]!=0x88 || page->rgba[2]!=0xcc ||
-            page->rgba[3]!=255 || page->rgba[side*5*4+3]) return fail("Preview tile color");
-        return {};
-    }
-    Status present(GameFrame& frame, Box box) const {
-        if (!active() || box.w!=box_.w || box.h!=box_.h) return fail("Invalid preview size");
+    Status present(GameFrame& frame, const auto& box) const {
+        if (!active() || box.w!=width_ || box.h!=height_) return fail("Invalid preview size");
         return frame.batch([&]() -> Status {
             for (unsigned y=0; y<rows_; ++y) for (unsigned x=0; x<columns_; ++x) {
                 auto* data = data_.data()+(y*columns_+x)*pixels;

@@ -1,0 +1,83 @@
+#pragma once
+
+#include "SceneBuild.hpp"
+#include <Alpha/Engine/FrameClock.hpp>
+#include <Alpha/Engine/Runtime.hpp>
+#include <memory>
+
+namespace Alpha::Engine::Authoring {
+template<class Layout, class Modules>
+class PlaySession {
+    SceneBuild<Layout> build_;
+    std::filesystem::path assets_;
+    Modules& modules_;
+    typename Modules::Lease api_;
+    std::unique_ptr<void, void (*)(void*)> game_{nullptr, [](void*) {}};
+    std::string empty_;
+    Alpha::Engine::FrameClock clock_;
+
+  public:
+    explicit PlaySession(Modules& modules,std::filesystem::path assets) : assets_(std::move(assets)), modules_(modules) {}
+    bool paused{}, step{};
+    unsigned frames{};
+    bool playing() const { return bool(game_); }
+    const char* name() const { return api_->scene(game_.get()); }
+    int scene() const { return int(api_->index(game_.get())); }
+    GameObject* object(Runtime& runtime, unsigned i) const { return api_->object(game_.get(), runtime, i); }
+    void view(typename Layout::View value) { api_->view(game_.get(), value); }
+    Status initialize(Runtime& runtime) {
+        auto empty = runtime.serializeGame();
+        if (!empty)
+            return fail(empty.error());
+        empty_ = std::move(*empty);
+        return {};
+    }
+    Status play(Runtime& runtime, const SceneProject<Layout>& project, unsigned first) {
+        if (playing())
+            return fail("Already playing");
+        if (first >= project.scenes.size()) return fail("Invalid start scene");
+        auto api = modules_.acquire();
+        if (!api)
+            return fail(api.error());
+        if (auto result = project.validate((*api)->validate); !result)
+            return result;
+        if (auto status = build_.prepare(project, assets_); !status) return status;
+        const auto& levels = build_.levels();
+        paused = step = false;
+        frames = 0;
+        decltype(game_) instance{(*api)->create(levels.data(), unsigned(levels.size()), first), (*api)->destroy};
+        if (!instance)
+            return fail("Cannot create game instance");
+        if (auto status = runtime.beginGameScope(); !status) return status;
+        api_ = std::move(*api);
+        game_ = std::move(instance);
+        auto started = api_->start(game_.get(), runtime);
+        if (!started) {
+            if (auto cleanup = stop(runtime); !cleanup) return cleanup;
+        }
+        return started;
+    }
+    Status stop(Runtime& runtime) {
+        if (!playing()) return {};
+        if (auto status = runtime.jobs().waitIdle(); !status) return status;
+        if (auto status = runtime.deserializeGame(empty_); !status) return status;
+        game_.reset();
+        if (auto status = runtime.endGameScope(); !status) return status;
+        api_.reset();
+        return {};
+    }
+    Status tick(Runtime& runtime) {
+        if (!playing())
+            return runtime.tick(0.f, false);
+        float dt = clock_.tick(!frames || paused);
+        if (paused && !step) {
+            if (auto result = api_->paint(game_.get(), runtime); !result)
+                return result;
+            return runtime.tick(0.f, false);
+        }
+        step = false;
+        ++frames;
+        return api_->frame(game_.get(), runtime, dt);
+    }
+};
+}

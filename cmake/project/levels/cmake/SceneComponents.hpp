@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/Levels/Components.hpp>
 #include <Alpha/Engine/Camera3D.hpp>
 #include <Alpha/Contracts/Reflection.hpp>
 #include <cmath>
@@ -27,6 +27,9 @@ struct Health {
 struct PlayerInput {
     int player{};
 };
+struct SceneExit {
+    bool enabled{true};
+};
 struct Velocity {
     float x{}, y{}, z{};
 };
@@ -47,41 +50,9 @@ struct Spin {
 namespace Gameplay::Layout {
 using namespace Alpha::Engine;
 
-#if ALPHA_EDITOR
-using PropertyName = std::string;
-#else
-using PropertyName = const char*;
-#endif
-
-struct Property {
-    PropertyName name;
-    double value;
-    bool matches(const char* key) const {
-#if ALPHA_EDITOR
-        return name == key;
-#else
-        return std::strcmp(name, key) == 0;
-#endif
-    }
-};
-
-struct Component {
-    PropertyName type;
-#if ALPHA_EDITOR
-    std::vector<Property> fields;
-    const char* name() const { return type.c_str(); }
-    unsigned size() const { return unsigned(fields.size()); }
-    std::string material{};
-    const char* surface() const { return material.c_str(); }
-#else
-    const Property* fields;
-    unsigned count;
-    const char* name() const { return type; }
-    unsigned size() const { return count; }
-    const char* material{};
-    const char* surface() const { return material; }
-#endif
-};
+using Alpha::Engine::Levels::Property;
+using Alpha::Engine::Levels::Component;
+using Alpha::Engine::Levels::assign;
 
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
@@ -98,7 +69,11 @@ inline void componentTypes(auto&& visit) {
     template for (constexpr auto type : types) {
         if constexpr (is_type(type) && is_class_type(type) && has_identifier(type)) {
             using T = [:type:];
-            if constexpr (!std::is_same_v<T, Alpha::Engine::Physics::RigidBody2D> &&
+            if constexpr (
+#if ALPHA_PS1 && !ALPHA_SCENE_EXITS
+                          !std::is_same_v<T, Components::SceneExit> &&
+#endif
+                          !std::is_same_v<T, Alpha::Engine::Physics::RigidBody2D> &&
                           !std::is_same_v<T, Alpha::Engine::Physics::RigidBody3D>)
                 visit.template operator()<T>(std::define_static_string(identifier_of(type)));
         }
@@ -106,6 +81,9 @@ inline void componentTypes(auto&& visit) {
 #else
     visit.template operator()<Components::Health>("Health");
     visit.template operator()<Components::PlayerInput>("PlayerInput");
+#if !ALPHA_PS1 || ALPHA_SCENE_EXITS
+    visit.template operator()<Components::SceneExit>("SceneExit");
+#endif
     visit.template operator()<Components::Velocity>("Velocity");
     visit.template operator()<Components::Spin>("Spin");
 #endif
@@ -152,6 +130,8 @@ template <class T> void properties(T& value, auto&& visit) {
 #else
     else if constexpr (std::is_same_v<T, Components::Health>)
         visit("hp", value.hp);
+    else if constexpr (std::is_same_v<T, Components::SceneExit>)
+        visit("enabled", value.enabled);
     else if constexpr (std::is_same_v<T, Components::PlayerInput>)
         visit("player", value.player);
     else if constexpr (std::is_same_v<T, Alpha::Engine::Physics::RigidBody2D> ||
@@ -178,18 +158,6 @@ template <class T> void properties(T& value, auto&& visit) {
         visit("z", value.z);
     }
 #endif
-}
-
-template <class T> bool assign(T& target, double value) {
-    if (!std::isfinite(value) || value < std::numeric_limits<T>::lowest() ||
-        value > std::numeric_limits<T>::max())
-        return false;
-    if constexpr (std::is_integral_v<T>) {
-        if (std::trunc(value) != value || (sizeof(T) >= 8 && value >= double(std::numeric_limits<T>::max())))
-            return false;
-    }
-    target = static_cast<T>(value);
-    return true;
 }
 
 inline Status configure(const Component& spec, GameObject* object) {

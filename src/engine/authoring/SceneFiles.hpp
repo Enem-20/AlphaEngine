@@ -6,7 +6,7 @@
 #include <set>
 #include <vector>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 class SceneFiles {
     struct File {
         std::string path, disk, normalized;
@@ -65,6 +65,68 @@ class SceneFiles {
     }
 
   public:
+    template<class Project>
+    Result<Project> load(const std::filesystem::path& path, auto check) {
+        auto bytes = readDocumentFile(path);
+        if (!bytes)
+            return fail(bytes.error());
+        auto json = decodeDocument(*bytes, "json");
+        if (!json)
+            return fail(json.error());
+        auto array = [](Alpha::Json::Value& value, const char* key) -> Alpha::Json::Array* {
+            auto* fields = value.getIf<Alpha::Json::Object>();
+            if (!fields || !fields->contains(key))
+                return nullptr;
+            return fields->at(key).getIf<Alpha::Json::Array>();
+        };
+        Alpha::Json::Array* scenes = array(*json, "scenes");
+        if (!scenes)
+            return fail("Expected scenes");
+        if (auto result = resolve(path.parent_path(), *scenes); !result)
+            return fail(result.error());
+        for (auto& scene : *scenes) {
+            Alpha::Json::Array* objects = array(scene, "objects");
+            if (!objects)
+                return fail("Expected objects");
+            auto& settings = *scene.getIf<Alpha::Json::Object>();
+            settings.try_emplace("unitAlias", "");
+            settings.try_emplace("unitScale", 1.0);
+            settings.try_emplace("canvasWidth", 320);
+            settings.try_emplace("canvasHeight", 240);
+            int ordinal = 0;
+            for (auto& item : *objects) {
+                auto* fields = item.getIf<Alpha::Json::Object>();
+                if (!fields)
+                    return fail("Expected an object");
+                fields->try_emplace("id", ++ordinal);
+                fields->try_emplace("parent", 0);
+                fields->try_emplace("components", Alpha::Json::Array{});
+                fields->try_emplace("material", "");
+                fields->try_emplace("origin", "");
+                fields->try_emplace("model", "");
+                for (auto key : {"scaleX", "scaleY", "scaleZ"})
+                    fields->try_emplace(key, 1.0);
+                if (Alpha::Json::Array* entries = array(item, "components"))
+                    for (auto& component : *entries)
+                        if (auto* value = component.getIf<Alpha::Json::Object>())
+                            value->try_emplace("material", "");
+                auto* role = item.find("role");
+                if (!role || *role != "Rectangle")
+                    continue;
+                for (auto key : {"z", "rx", "ry", "rz"})
+                    fields->try_emplace(key, 0);
+                fields->try_emplace("depth", 100);
+            }
+        }
+        auto file = fromValue<Project>(*json);
+        if (!file)
+            return fail(file.error());
+        if (auto result = file->validate(check); !result)
+            return fail(result.error());
+        if (auto result = remember(*file); !result)
+            return fail(result.error());
+        return file;
+    }
     Alpha::Engine::Status resolve(const std::filesystem::path& root, Alpha::Json::Array& scenes) {
         using namespace Alpha::Engine;
         std::set<std::string> paths;

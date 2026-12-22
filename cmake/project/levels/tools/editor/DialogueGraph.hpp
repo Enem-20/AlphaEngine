@@ -1,14 +1,20 @@
 #pragma once
 #include "EditorProject.hpp"
 
-#include "DialogueGraphData.hpp"
+#include <Alpha/Engine/Authoring/DialogueGraphData.hpp>
 #include "DialogueGraphLayout.hpp"
 #include "ScriptInspector.hpp"
 #include <cmath>
 
 namespace Editor {
+using Alpha::Engine::Authoring::DialogueGraphData;
 class DialogueGraph {
     using Data = DialogueGraphData;
+    static auto changes(ScriptInspector& inspector) {
+        return Authoring::TextEdit{inspector.document().text, [&](auto begin, auto end, auto&& bytes) {
+            inspector.splice(begin, end, std::forward<decltype(bytes)>(bytes));
+        }};
+    }
     using Position = DialogueGraphLayout::Position;
     DialogueGraphLayout saved_;
     bool moved_{}, layoutIssue_{};
@@ -207,7 +213,7 @@ class DialogueGraph {
             editor.info = reason;
             return;
         }
-        if (!graph_.removeNode(editor, selected_)) {
+        if (!graph_.removeNode(changes(editor), selected_)) {
             editor.info = "Cannot remove dialogue node";
             return;
         }
@@ -220,7 +226,7 @@ class DialogueGraph {
     }
     void connect(ScriptInspector& editor, std::string_view target) {
         auto& output = graph_.nodes[pin_.node].outputs[pin_.option];
-        graph_.connect(editor, output, target, pin_.alternate);
+        graph_.connect(changes(editor), output, target, pin_.alternate);
         pin_ = {};
         linking_ = false;
         recenter_ = true;
@@ -410,7 +416,7 @@ class DialogueGraph {
         auto reload = [&] { return data.load(edit.document().text, *rules) && !data.broken; };
         if (!reload() || data.nodes.size() != 2 || data.roots.size() != 1)
             return fail("Invalid dialogue graph");
-        data.addNode(edit, 0, true);
+        data.addNode(changes(edit), 0, true);
         if (!reload() || data.nodes.size() != 3 || data.nodes[0].outputs.front().target != "node_3" ||
             data.nodes[2].outputs.front().target != "b")
             return fail("Cannot add dialogue reply");
@@ -424,18 +430,18 @@ class DialogueGraph {
             data.nodes[0].outputs.front().target != "node_3")
             return fail("Dialogue locales not linked");
         if (!reload()) return fail("Missing dialogue after save");
-        data.connect(edit, data.nodes[0].outputs.front(), "b", false);
+        data.connect(changes(edit), data.nodes[0].outputs.front(), "b", false);
         if (!reload() || data.nodes[0].outputs.front().target != "b" || !data.removalBlock(2).empty())
             return fail("Cannot redirect dialogue answer");
-        data.removeNode(edit, 2);
+        data.removeNode(changes(edit), 2);
         if (!reload() || data.nodes.size() != 2 || !data.removalBlock(1).empty())
             return fail("Invalid node removal");
-        data.removeChoice(edit, data.nodes.front());
+        data.removeChoice(changes(edit), data.nodes.front());
         if (!reload() || !data.nodes.front().outputs.front().automatic) return fail("Invalid automatic link");
-        data.connect(edit, data.nodes.front().outputs.front(), "b", false);
+        data.connect(changes(edit), data.nodes.front().outputs.front(), "b", false);
         if (!reload() || data.nodes.front().outputs.front().target != "b") return fail("Invalid nextId");
-        if (data.removeNode(edit, 0) || !data.removeNode(edit, 1) || !reload() || data.nodes.size() != 1 ||
-            !data.nodes.front().outputs.front().target.empty() || data.removeNode(edit, 0))
+        if (data.removeNode(changes(edit), 0) || !data.removeNode(changes(edit), 1) || !reload() || data.nodes.size() != 1 ||
+            !data.nodes.front().outputs.front().target.empty() || data.removeNode(changes(edit), 0))
             return fail("Cannot clear automatic links or protect the start node");
         edit.browse(dir / "ru.json");
         if (edit.document().text != *ru || edit.dirty()) return fail("Translation buffer did not synchronize");
@@ -454,10 +460,10 @@ class DialogueGraph {
             data.nodes.front().outputs.front().target != "b")
             return fail("Save All did not merge translation and graph edits");
         const auto en = readDocumentFile(dir / "en.json");
-        data.connect(edit, data.nodes.front().outputs.front(), "", false);
+        data.connect(changes(edit), data.nodes.front().outputs.front(), "", false);
         edit.browse(dir / "en.json");
         if (!reload()) return fail("Cannot read updated source draft");
-        data.connect(edit, data.nodes.front().outputs.front(), "a", false);
+        data.connect(changes(edit), data.nodes.front().outputs.front(), "a", false);
         if (edit.saveAll() || !edit.modified(dir / "en.json") || !edit.modified(dir / "ru.json") ||
             readDocumentFile(dir / "en.json") != en || readDocumentFile(dir / "ru.json") != ru)
             return fail("Conflicting dialogue edits overwrote a locale");
@@ -520,7 +526,7 @@ class DialogueGraph {
             return fail("Cannot undo a saved translation deletion");
         linked.undo(true);
         if (!data.load(linked.document().text)) return fail("Invalid saved dialogue");
-        data.removeChoice(linked, data.nodes.front());
+        data.removeChoice(changes(linked), data.nodes.front());
         if (!data.load(linked.document().text, view.graph_.profile) || data.removalBlock(1).empty())
             return fail("Deleting the only required reply should be blocked");
         return {};
@@ -582,7 +588,7 @@ class DialogueGraph {
             } else {
                 for (auto& action : graph_.actions)
                     if (button(73, action)) {
-                        graph_.connect(editor, out, action, false, true);
+                        graph_.connect(changes(editor), out, action, false, true);
                         pin_ = {};
                         recenter_ = true;
                         return;
@@ -592,7 +598,7 @@ class DialogueGraph {
             bool add = button(64, "+ Node");
             bool reply = button(68, "+ Reply", graph_.canReply(node));
             if (add || reply) {
-                if (!graph_.addNode(editor, selected_, reply)) {
+                if (!graph_.addNode(changes(editor), selected_, reply)) {
                     editor.info = "Dialogue exceeds 2 MiB";
                     return;
                 }
@@ -601,7 +607,7 @@ class DialogueGraph {
                 return;
             }
             if (button(64, "- Reply", graph_.canRemoveChoice(node))) {
-                graph_.removeChoice(editor, node);
+                graph_.removeChoice(changes(editor), node);
                 recenter_ = true;
                 return;
             }

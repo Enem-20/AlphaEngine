@@ -1,9 +1,10 @@
 #pragma once
 
-#include "JsonSource.hpp"
+#include <Alpha/Engine/Authoring/JsonSource.hpp>
 #include "CodeDocument.hpp"
 
 namespace Editor {
+using Alpha::Engine::Authoring::JsonSource;
 class JsonMenuData {
     using Value = Alpha::Json::Value;
     using Array = Alpha::Json::Array;

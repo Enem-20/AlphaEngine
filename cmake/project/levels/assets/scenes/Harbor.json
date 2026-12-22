@@ -3,7 +3,7 @@
   "objects": [
     {
       "name": "Dock",
-      "role": "Block",
+      "role": "Rectangle",
       "x": 160,
       "y": 178,
       "width": 248,
@@ -12,7 +12,7 @@
     },
     {
       "name": "Signal",
-      "role": "Block",
+      "role": "Rectangle",
       "x": 240,
       "y": 80,
       "width": 12,
@@ -21,7 +21,8 @@
     },
     {
       "name": "Gate",
-      "role": "Exit",
+      "role": "Rectangle",
+      "components": [{"type": "SceneExit", "fields": []}],
       "x": 275,
       "y": 150,
       "width": 14,
@@ -30,7 +31,8 @@
     },
     {
       "name": "Player",
-      "role": "Player",
+      "role": "Rectangle",
+      "components": [{"type": "PlayerInput", "fields": []}],
       "x": 46,
       "y": 156,
       "width": 16,

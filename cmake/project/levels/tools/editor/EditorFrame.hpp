@@ -8,8 +8,8 @@
 namespace Editor {
 
 class EditorFrame {
-    using Component = Gameplay::Layout::Component;
-    using Property = Gameplay::Layout::Property;
+    using Component = Alpha::Engine::Levels::Component;
+    using Property = Alpha::Engine::Levels::Property;
     struct Query {
         double& value;
         bool write;
@@ -234,7 +234,7 @@ class EditorFrame {
             change(true).scene().name = q.input();
             return true;
         }
-        if (key == "unitAlias" || key == "unitScale") {
+        if (key == "unitAlias" || key == "unitScale" || key == "canvasWidth" || key == "canvasHeight") {
             if (q.write && play_.playing())
                 return false;
             return q.access((q.write ? change(true) : current()).scene(), key.data());
@@ -362,7 +362,7 @@ class EditorFrame {
             auto& next = change(true);
             auto& s = next.scene();
             next.index = int(s.objects.size());
-            s.append(defaultObject(s.spatial(), next.index));
+            s.append(defaultObject(s, next.index));
             if (!q.input().empty())
                 s.objects.back().name = q.input();
             return true;
@@ -445,10 +445,12 @@ class EditorFrame {
         auto it = drawing.panes.find(name);
         return it == drawing.panes.end() ? Box{} : it->second;
     }
-    static Object defaultObject(bool spatial, int i) {
+    static Object defaultObject(const Scene& scene, int i) {
+        const bool spatial = scene.spatial();
         if (spatial)
             return {"Cube " + std::to_string(i), "Cube", 0, 0, 100, 100, "#61b2de"};
-        return {"Block " + std::to_string(i + 1), "Block", 160, 120, 48, 24, "#58cfb2"};
+        return {"Rectangle " + std::to_string(i + 1), "Rectangle", scene.canvasWidth/2, scene.canvasHeight/2,
+                std::min(scene.canvasWidth,48), std::min(scene.canvasHeight,24), "#58cfb2"};
     }
     bool contains(unsigned id, const char* type) {
         if (id == base)
@@ -489,7 +491,7 @@ class EditorFrame {
                 if (auto result = copy_->data.scenes[i].propagate(document_.edit.data.scenes[i]); !result)
                     return result;
             }
-            if (auto result = copy_->data.validate(document_.catalog); !result)
+            if (auto result = copy_->data.validate(validator(document_.catalog)); !result)
                 return result;
             document_.store(std::move(label));
         }

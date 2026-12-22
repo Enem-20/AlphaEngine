@@ -1,19 +1,17 @@
 #pragma once
-#include <SpriteClip.hpp>
+#include <type_traits>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <Alpha/Json/Json.hpp>
 #include <filesystem>
 #include <map>
 #include <vector>
 
-namespace Editor {
-using namespace Alpha::Engine;
-using Gameplay::Layout::SpriteCell;
-using Gameplay::Layout::SpriteClip;
-using Gameplay::Layout::SpriteSettings;
-using SpriteFrames = std::vector<SpriteCell>;
-
+namespace Alpha::Engine::Authoring {
+template<class SpriteClip>
 struct SpriteData {
+    using SpriteCell = std::remove_cvref_t<decltype(*SpriteClip::frames)>;
+    using SpriteSettings = decltype(SpriteClip::settings);
+    using SpriteFrames = std::vector<SpriteCell>;
     static constexpr unsigned limit = 4096;
     std::string texture;
     int width{}, height{};
@@ -84,19 +82,21 @@ struct SpriteData {
     }
 };
 
+template<class SpriteClip>
 class SpriteLibrary {
+    using Data = SpriteData<SpriteClip>;
     struct Entry {
-        SpriteData data;
+        Data data;
         SpriteClip clip;
     };
     std::map<std::string, Entry> entries_;
-    static Result<SpriteData> load(const std::filesystem::path &root, const std::string &key) {
-        auto file = root / SpriteData::metadata(key);
+    static Result<Data> load(const std::filesystem::path &root, const std::string &key) {
+        auto file = root / Data::metadata(key);
         std::error_code ec;
-        if (!std::filesystem::exists(file, ec) && !ec) return SpriteData{};
+        if (!std::filesystem::exists(file, ec) && !ec) return Data{};
         auto bytes = readDocumentFile(file);
         if (!bytes) return fail(bytes.error());
-        auto parsed = SpriteData::decode(*bytes);
+        auto parsed = Data::decode(*bytes);
         if (!parsed) return fail(parsed.error());
         auto material = readDocumentFile(root / key);
         if (!material) return fail(material.error());

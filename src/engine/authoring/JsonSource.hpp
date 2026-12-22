@@ -3,7 +3,7 @@
 #include <Alpha/Json/Json.hpp>
 #include <algorithm>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 class JsonSource {
   public:
     struct Range {

@@ -7,13 +7,16 @@
 #include <set>
 #include <sstream>
 #include "UndoTree.hpp"
-#include "DialogueGraphLocales.hpp"
+#include <Alpha/Engine/Authoring/DialogueGraphLocales.hpp>
 
 namespace Editor {
+using Alpha::Engine::Authoring::DialogueGraphLocales;
+using Alpha::Engine::Authoring::DialogueProfile;
+using Alpha::Engine::Authoring::DialogueGraphData;
+using Alpha::Engine::Authoring::JsonSource;
 using namespace Alpha::Engine;
 
 class CodeDocument {
-    friend class DialogueGraphLocales;
     struct Change {
         std::size_t pos;
         std::string before, after;
@@ -268,8 +271,21 @@ class CodeDocument {
     Status save(std::span<CodeDocument*> opened = {}) {
         if (path.empty())
             return fail("No file selected");
-        if (DialogueProfile::accepts(path)) return DialogueGraphLocales::save(*this, opened);
-        return write();
+        if (!DialogueProfile::accepts(path)) return write();
+        auto profile = DialogueProfile::load(path);
+        if (!profile) return fail(profile.error());
+        if (profile->locales.empty()) return write();
+        using Path = std::filesystem::path;
+        std::map<Path, CodeDocument*> docs{{path, this}};
+        for (auto* doc : opened)
+            if (doc->dirty() && std::ranges::contains(profile->locales, doc->path)) docs[doc->path] = doc;
+        std::map<Path, DialogueGraphLocales::Translation> translations;
+        for (const auto& [file, doc] : docs)
+            translations.try_emplace(file, doc->original_, doc->text, doc->locales_,
+                                     doc->history_.head(), doc->history_.saved());
+        return DialogueGraphLocales::save(*profile, translations,
+            [&](const Path& file, const auto& source) { return docs.at(file)->encode(source); },
+            [&](const Path& file, auto bytes) { docs.at(file)->acceptSaved(std::move(bytes)); });
     }
 
   private:
