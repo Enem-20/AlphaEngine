@@ -28,12 +28,12 @@ class FixedVisibility2D {
         x_ = coordinate(source.x);
         y_ = coordinate(source.y);
     }
-    float fraction(Point2D delta) const {
-        int dx = coordinate(delta.x), dy = coordinate(delta.y);
+  private:
+    int fraction14(int dx, int dy, unsigned count, auto boxAt) const {
         int ax = std::abs(dx), ay = std::abs(dy);
         int fraction = 16384;
-        for (unsigned i = 0; i < count_; ++i) {
-            auto& box = boxes_[i];
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& box = boxAt(i);
             int nearX = dx < 0 ? x_ - box.right : box.left - x_;
             int farX = dx < 0 ? x_ - box.left : box.right - x_;
             if (nearX > ax || farX < 0) continue;
@@ -44,7 +44,33 @@ class FixedVisibility2D {
             int t = nearX > 0 && nearX * ay >= nearY * ax ? nearX * 16384 / ax : nearY * 16384 / ay;
             fraction = std::min(fraction, t);
         }
-        return FixedMath::toFloat<14>(fraction);
+        return fraction;
+    }
+  public:
+    struct Delta { short x, y; };
+    template<unsigned N>
+    void fractions14(const Delta (&rays)[N], int (&output)[N]) const {
+        Box bounds{};
+        for (auto ray : rays) {
+            bounds.left = std::min(bounds.left, int(ray.x));
+            bounds.right = std::max(bounds.right, int(ray.x));
+            bounds.bottom = std::min(bounds.bottom, int(ray.y));
+            bounds.top = std::max(bounds.top, int(ray.y));
+        }
+        const Box* nearby[Capacity];
+        unsigned count = 0;
+        for (unsigned i = 0; i < count_; ++i) {
+            const auto& b = boxes_[i];
+            if (b.left <= x_ + bounds.right && b.right >= x_ + bounds.left &&
+                b.bottom <= y_ + bounds.top && b.top >= y_ + bounds.bottom)
+                nearby[count++] = &b;
+        }
+        for (unsigned i = 0; i < N; ++i)
+            output[i] = fraction14(rays[i].x, rays[i].y, count, [&](unsigned j) -> const Box& { return *nearby[j]; });
+    }
+    float fraction(Point2D delta) const {
+        return FixedMath::toFloat<14>(fraction14(coordinate(delta.x), coordinate(delta.y), count_,
+            [&](unsigned i) -> const Box& { return boxes_[i]; }));
     }
     bool sees(Point2D target, Point2D direction, float cutoff, float range, float nearRadius) const {
         auto delta = target - origin;

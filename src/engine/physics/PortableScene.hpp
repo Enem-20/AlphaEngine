@@ -117,12 +117,17 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
 
     void tick(S dt, auto&& find) {
         unsigned active = 0;
+        bool writeBack = false;
         for (unsigned i = 0; i < count_;) {
             auto& body = bodies_[order_[i]];
             if (body.user == invalid) {
-                auto id = order_[i];
-                order_[i++] = order_[active];
-                order_[active++] = id;
+                if (i != active) {
+                    auto id = order_[i];
+                    order_[i] = order_[active];
+                    order_[active] = id;
+                }
+                ++active;
+                ++i;
                 continue;
             }
             auto* obj = find(body.user);
@@ -141,11 +146,13 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
             }
             auto id = order_[i];
             read(body, masses_[id], obj->transform(), *rb);
+            writeBack |= body.inverseMass != S{};
             order_[i] = order_[active];
             order_[active++] = id;
             ++i;
         }
         solver.advance(bodies_.data(), order_.data(), active, dt, [](const auto&, const auto&, const auto&) {});
+        if (!writeBack) return;
         for (unsigned i = 0; i < active; ++i) {
             auto& body = bodies_[order_[i]];
             if (body.user == invalid || body.inverseMass == S{})

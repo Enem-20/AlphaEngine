@@ -11,14 +11,20 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
     unsigned sweepAxis{};
 
     void orderByStart(Body* bodies, unsigned* order, unsigned count) const {
+        if (count < 2) return;
         auto start = [&](unsigned id) { return bodies[id].position[sweepAxis] - bodies[id].extent(sweepAxis); };
+        S previous = start(order[0]);
         for (unsigned i = 1; i < count; ++i) {
             unsigned id = order[i], j = i;
             S left = start(id);
-            while (j && start(order[j - 1]) > left) {
+            if (!(previous > left)) {
+                previous = left;
+                continue;
+            }
+            do {
                 order[j] = order[j - 1];
                 --j;
-            }
+            } while (j && start(order[j - 1]) > left);
             order[j] = id;
         }
     }
@@ -53,12 +59,13 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
             }
         for (unsigned pass = 0; pass < iterations; ++pass) {
             orderByStart(bodies, order, count);
+            bool changed = false;
             for (unsigned i = 0; i < count; ++i) {
                 auto& a = bodies[order[i]];
+                auto right = a.position[sweepAxis] + a.extent(sweepAxis);
                 for (unsigned j = i + 1; j < count; ++j) {
                     auto& b = bodies[order[j]];
-                    if (b.position[sweepAxis] - b.extent(sweepAxis) >
-                        a.position[sweepAxis] + a.extent(sweepAxis))
+                    if (b.position[sweepAxis] - b.extent(sweepAxis) > right)
                         break;
                     if (!(a.mask & b.layer) || !(b.mask & a.layer))
                         continue;
@@ -68,12 +75,15 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
                     PortableContact<D, S> hit;
                     if (!contact::detect(a, b, hit))
                         continue;
+                    changed = true;
                     if (!pass)
                         notify(static_cast<const Body&>(a), static_cast<const Body&>(b), hit);
                     if (!sensor)
                         contact::resolve(a, b, hit);
+                    right = a.position[sweepAxis] + a.extent(sweepAxis);
                 }
             }
+            if (!changed) break;
         }
     }
 };

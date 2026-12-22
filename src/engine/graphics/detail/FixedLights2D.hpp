@@ -2,31 +2,73 @@
 
 #include <Alpha/Engine/CameraFollow2D.hpp>
 #include <Alpha/Engine/FixedMath.hpp>
+#include <Alpha/Engine/FixedVisibility2D.hpp>
 #include <Alpha/Engine/SpriteBatch2D.hpp>
 
 namespace Alpha::Engine::detail {
-class FixedLights2D {
+template<unsigned Capacity> class FixedLights2D {
     using Point = Point2D;
     using Command = DrawCommand;
     using Texel = Command::TriangleUV::Texel;
     static constexpr int steps = 20;
-    Point rays_[steps + 1]{}, edges_[steps + 1]{};
+    struct Ray {
+        int x, y;
+        int screenX, screenY;
+    };
+    Command::Point rays_[steps + 1]{};
+    typename FixedVisibility2D<Capacity>::Delta deltas_[steps + 1]{};
+    Ray directed_[steps + 1]{};
+    struct Offset { int x, y; };
+    Offset edges_[steps + 1]{};
+    Point lastDirection_{};
+    float lastUnit_{}, lastHorizontal_{}, lastGain_{};
+    struct Pool {
+        int x, y, radius;
+        unsigned color, glow;
+    };
+    Pool pools_[Capacity]{};
+    int glowRadius_{};
     Texel uv_[steps + 1]{};
     FixedAtlas<3>::Region glow_;
     static unsigned scale(unsigned rgb, float strength) {
         unsigned value = unsigned(255 * std::clamp(strength, 0.f, 1.f));
         return modulate(rgb, value * 0x010101);
     }
-    void prepare(const auto& scene) {
-        auto direction = scene.direction;
-        for (int i = 0; i <= steps; ++i) {
-            auto r = rays_[i];
-            Point d{direction.x * r.x - direction.y * r.y, direction.y * r.x + direction.x * r.y};
-            d = d * scene.sight.fraction(d * scene.range);
-            edges_[i] = d * scene.range;
-            uv_[i] = {static_cast<unsigned char>(glow_.area.u + 32 + int(31 * d.x)),
-                      static_cast<unsigned char>(glow_.area.v + 32 - int(31 * d.y))};
+    void prepare(const auto& scene, float unit) {
+        const auto direction = scene.direction;
+        const bool rotate = unit != lastUnit_ || direction != lastDirection_;
+        if (!rotate && !scene.aimChanged) return;
+        if (rotate) {
+            const int dx = std::clamp(FixedMath::fromFloat<16>(direction.x), -65536, 65536);
+            const int dy = std::clamp(FixedMath::fromFloat<16>(direction.y), -65536, 65536);
+            const int range = FixedMath::fromFloat<14>(scene.range);
+            const int pixels = FixedMath::fromFloat<12>(scene.range * unit);
+            auto distance = [range](int d) {
+                return std::clamp(int((static_cast<long long>(d) * range) / (1 << 23)), -32767, 32767);
+            };
+            auto projected = [pixels](int d) { return int((static_cast<long long>(d) * pixels) >> 16); };
+            for (int i = 0; i <= steps; ++i) {
+                const auto r = rays_[i];
+                const int x = (dx * r.x - dy * r.y) >> 12;
+                const int y = (dy * r.x + dx * r.y) >> 12;
+                directed_[i] = {x, y, projected(x), projected(y)};
+                deltas_[i] = {short(distance(x)), short(distance(y))};
+            }
         }
+        int fractions[steps + 1];
+        scene.sight.fractions14(deltas_, fractions);
+        for (int i = 0; i <= steps; ++i) {
+            const auto& ray = directed_[i];
+            const int fraction = fractions[i];
+            auto clipped = [fraction](int value) {
+                return int((static_cast<long long>(value) * fraction) >> 14);
+            };
+            edges_[i] = {clipped(ray.screenX), clipped(ray.screenY)};
+            uv_[i] = {static_cast<unsigned char>(glow_.area.u + 32 + (31 * clipped(ray.x)) / 65536),
+                      static_cast<unsigned char>(glow_.area.v + 32 - (31 * clipped(ray.y)) / 65536)};
+        }
+        lastUnit_ = unit;
+        lastDirection_ = direction;
     }
 
   public:
@@ -41,9 +83,10 @@ class FixedLights2D {
         auto region = batch.atlas().insert({pixels, 64, 64, 1});
         if (!region) return false;
         glow_ = *region;
+        lastUnit_ = 0;
         for (int i = 0; i <= steps; ++i) {
             unsigned a = FixedMath::phaseFromDegrees(angle * (float(i) / steps - .5f));
-            rays_[i] = Point{FixedMath::cos12(a) / 4096.f, FixedMath::sin12(a) / 4096.f};
+            rays_[i] = {short(FixedMath::cos12(a)), short(FixedMath::sin12(a))};
         }
         return true;
     }
@@ -52,24 +95,49 @@ class FixedLights2D {
     }
     bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraFollow2D& camera,
               Vec3, Point lantern, unsigned cone, float gain, float, float, auto& actors) {
-        if (scene.aimChanged) prepare(scene);
         auto& frame = batch.frame();
         auto project = [&](Point p) { return camera.project(p, area.x, area.y, area.w, area.h); };
         float unit = area.h / (2 * camera.halfHeight);
         DrawSurface surface{batch.page(glow_.page), 1};
-        auto pool = [&](Point p, float size, unsigned rgb) {
-            auto at = project(p);
-            return frame.drawQuad(Transform{{at.x, at.y, 0}}, size * unit, size * unit, rgb, glow_.area, surface);
-        };
-        for (const auto& light : scene.sources) {
-            Point centre = light.at + light.direction * (light.radius * .32f);
-            float diameter = light.radius * (light.cutoff > 0 ? 1.2f : 1.6f);
-            if (!pool(centre, diameter, scale(light.rgb, light.intensity * .2f))) return false;
-            if (light.glow.brightness > 0 &&
-                !pool(centre, 1.65f, scale(light.glow.color, gain * light.glow.brightness))) return false;
+        const float horizontal = area.w / (2 * camera.halfWidth);
+        if (scene.dirty || unit != lastUnit_ || horizontal != lastHorizontal_ || gain != lastGain_) {
+            unsigned i = 0;
+            for (const auto& light : scene.sources) {
+                Point centre = light.at + light.direction * (light.radius * .32f);
+                float diameter = light.radius * (light.cutoff > 0 ? 1.2f : 1.6f) * unit;
+                if (!(diameter > 0 && diameter <= 511)) return false;
+                pools_[i++] = {FixedMath::fromFloat<8>(centre.x * horizontal),
+                               FixedMath::fromFloat<8>(-centre.y * unit), FixedMath::fromFloat<8>(diameter) >> 1,
+                               scale(light.rgb, light.intensity * .2f),
+                               light.glow.brightness > 0 ? scale(light.glow.color, gain * light.glow.brightness) : 0};
+            }
+            glowRadius_ = FixedMath::fromFloat<8>(1.65f * unit) >> 1;
+            lastHorizontal_ = horizontal;
+            lastGain_ = gain;
         }
-        if (!pool(lantern, 5, scale(cone, gain * .65f))) return false;
+        const Point origin = project({});
+        const int ox = FixedMath::fromFloat<8>(origin.x), oy = FixedMath::fromFloat<8>(origin.y);
+        auto pool = [&](int x, int y, int half, unsigned rgb) {
+            if (!rgb) return true;
+            auto pixel = [](int v) { return short((v + 128 - (v < 0)) >> 8); };
+            short l = pixel(x-half), r = pixel(x+half), t = pixel(y-half), b = pixel(y+half);
+            if (r <= area.x || b <= area.y || l >= area.x+area.w || t >= area.y+area.h) return true;
+            const auto& uv = glow_.area;
+            return frame.submit({{{l,t},{r,t},{r,b},{l,b}}, rgb, uv.u, uv.v, uv.w, uv.h, surface});
+        };
+        for (unsigned i = 0; i < scene.sources.size(); ++i) {
+            const auto& light = pools_[i];
+            const auto cx = static_cast<long long>(ox) + light.x, cy = static_cast<long long>(oy) + light.y;
+            if (cx < -524288 || cx > 524288 || cy < -524288 || cy > 524288) continue;
+            if (!pool(int(cx), int(cy), light.radius, light.color) ||
+                !pool(int(cx), int(cy), glowRadius_, light.glow)) return false;
+        }
+        auto lamp = project(lantern);
+        if (!frame.drawQuad(Transform{{lamp.x, lamp.y, 0}}, 5*unit, 5*unit, scale(cone, gain * .65f),
+                            glow_.area, surface)) return false;
         auto p = project(scene.sight.origin);
+        prepare(scene, unit);
+        const int x = FixedMath::fromFloat<12>(p.x), y = FixedMath::fromFloat<12>(p.y);
         Command q{};
         q.points[0] = {short(p.x), short(p.y)};
         q.surface = surface;
@@ -80,7 +148,8 @@ class FixedLights2D {
         q.mapping.mapped = true;
         q.mapping.corners[0] = {static_cast<unsigned char>(q.u + 32), static_cast<unsigned char>(q.v + 32)};
         for (int i = 0; i <= steps; ++i) {
-            q.points[2] = q.points[3] = {short(p.x + edges_[i].x * unit), short(p.y - edges_[i].y * unit)};
+            q.points[2] = q.points[3] = {short((static_cast<long long>(x) + edges_[i].x) / 4096),
+                                          short((static_cast<long long>(y) - edges_[i].y) / 4096)};
             q.mapping.corners[2] = uv_[i];
             if (i && !frame.submit(q)) return false;
             q.points[1] = q.points[2];

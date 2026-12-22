@@ -149,7 +149,25 @@ template <class S> void checkLayers() {
     CHECK(std::abs(ball.t.position.y - .5f) < .001f && ball.t.position.z > .1f);
 }
 
+void checkSweep() {
+    using S = Fixed16;
+    PortableBody<2, S> bodies[5]{};
+    unsigned order[]{0, 1, 2, 3, 4};
+    int positions[]{4, 2, 1, 2, 3};
+    for (unsigned i = 0; i < 5; ++i) bodies[i].position[0] = S(positions[i]);
+    PortableSolver<2, S> solver;
+    solver.orderByStart(bodies, order, 5);
+    unsigned sorted[]{2, 1, 3, 4, 0};
+    for (unsigned i = 0; i < 5; ++i) CHECK(order[i] == sorted[i]);
+    for (auto n : {S{}, S(-32767), S(.125f), S(32767)}) {
+        S v[]{S{}, n};
+        CHECK(contact::normalize(v) == contact::magnitude(n));
+        CHECK(v[0] == S{} && v[1] == (n == S{} ? S{} : n < S{} ? S(-1) : S(1)));
+    }
+}
+
 int main() {
+    checkSweep();
     checkLayers<float>();
     checkLayers<Fixed16>();
     static_assert((Fixed16(10000) * Fixed16(10000)).raw() == 2147483647);
