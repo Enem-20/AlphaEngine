@@ -13,6 +13,7 @@ struct Occluder2D {
 class Visibility2D {
     static constexpr int side = 128;
     std::array<float, side * 4> limits_{};
+    std::array<float, side * 4> clearTo_{};
     static Point2D ray(int i) {
         float t = (i % side + .5f) * 2 / side - 1;
         switch (i / side) {
@@ -64,10 +65,27 @@ class Visibility2D {
                     limits_[i] = std::min(limits_[i], t);
             }
         }
+        for (int i = 0; i < 4 * side; ++i) {
+            float nearest = limits_[i];
+            for (int k : {-2, -1, 1, 2})
+                nearest = std::min(nearest, limits_[(i + k + 4 * side) % (4 * side)]);
+            clearTo_[i] = nearest;
+        }
     }
     float clear(Point2D delta, float softness = .25f) const {
         float gap = limits_[sector(delta)] - std::max(std::abs(delta.x), std::abs(delta.y));
         return std::clamp(1 + gap / std::max(.001f, softness), 0.f, 1.f);
+    }
+    float filtered(Point2D delta, float softness) const {
+        const int i = sector(delta);
+        const float distance = std::max(std::abs(delta.x), std::abs(delta.y));
+        if (distance <= clearTo_[i]) return 1;
+        float inverse = 1.f / std::max(softness, .001f);
+        auto sample = [&](int offset) {
+            const float gap = limits_[(i + offset + 4 * side) % (4 * side)] - distance;
+            return std::clamp(1.f + gap * inverse, 0.f, 1.f);
+        };
+        return (sample(-2) + 2 * sample(-1) + 3 * sample(0) + 2 * sample(1) + sample(2)) / 9;
     }
     bool sees(Point2D target, Point2D direction, float cutoff, float range, float nearRadius) const {
         auto d = target - origin;
@@ -80,6 +98,23 @@ class Visibility2D {
 struct ViewLight2D {
     Point2D direction{};
     float cutoff{}, range{10}, nearRadius{2}, peripheral{.3f};
+
+    static float smooth(float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        return t * t * (3 - 2 * t);
+    }
+    float proximity(float distance) const {
+        return nearRadius > 0 ? smooth((nearRadius - distance) / (.65f * nearRadius)) : 0;
+    }
+    float exposure(const Visibility2D& sight, Point2D delta, float distance, float near) const {
+        if (distance >= range) return 0;
+        const float projection = direction.dot(delta);
+        if (!near && cutoff > -1 && projection <= (cutoff - .14f) * distance) return 0;
+        const float cosine = projection / std::max(.001f, distance);
+        const float cone = cutoff <= -1 ? 1 : smooth((cosine - cutoff + .14f) / .34f);
+        const float weight = std::max(near, cone) * smooth((range - distance) / (.38f * range));
+        return weight > 0 ? weight * sight.filtered(delta, .16f) : 0;
+    }
 };
 
 }

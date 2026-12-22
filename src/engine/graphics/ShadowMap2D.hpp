@@ -2,13 +2,14 @@
 
 #include <Alpha/Engine/LightField2D.hpp>
 #include <Alpha/Engine/Visibility2D.hpp>
+#include <Alpha/Engine/LightShaft2D.hpp>
 
 namespace Alpha::Engine {
 class ShadowMap2D {
     struct Sample {
         Point2D point;
         Vec3 light;
-        float edge;
+        float edge, scatter{};
     };
     std::vector<Sample> samples_;
     std::vector<std::uint8_t> pixels_;
@@ -16,6 +17,50 @@ class ShadowMap2D {
     CameraProjection2D last_{};
     Material multiply_, glow_;
     unsigned l_{}, t_{}, r_{}, b_{};
+
+    void illuminate(const LightShaft2D& shaft, std::span<const Occluder2D> blockers,
+                    float x0, float y0, float dx, float dy) {
+        if (!shaft.valid() || !shaft.intensity) return;
+        const auto start = shaft.origin;
+        const float r = float(shaft.color >> 16 & 255) / 255;
+        const float g = float(shaft.color >> 8 & 255) / 255;
+        const float b = float(shaft.color & 255) / 255;
+        for (unsigned y = 0; y < rows_; ++y) {
+            const float offsetY = start.y - (y0 - (y + .5f) * dy);
+            if (offsetY < -shaft.apertureHeight || offsetY >= shaft.drop) continue;
+            const bool pane = offsetY < 0;
+            const float depth = std::max(0.f, offsetY);
+            float t = depth / shaft.drop;
+            float centre = start.x + depth * shaft.slope;
+            float blur = dx * .65f + t * .48f;
+            float radius = shaft.halfWidth + blur;
+            float gain = shaft.intensity * (1 - t) * (1 - t) * (pane ? 2.2f : 1.35f);
+            if (pane) gain *= ViewLight2D::smooth((shaft.apertureHeight + offsetY) / .25f);
+            auto column = [&](float x) {
+                return unsigned(std::clamp((x - x0) / dx, 0.f, float(cols_)));
+            };
+            unsigned end = std::min(cols_, column(centre + radius) + 1);
+            for (unsigned x = column(centre - radius); x < end; ++x) {
+                auto& s = samples_[y * cols_ + x];
+                float offset = s.point.x - centre;
+                float power = gain * ViewLight2D::smooth((radius - std::abs(offset)) / (2 * blur));
+                if (power <= 0) continue;
+                for (const auto& box : blockers) {
+                    float top = std::max(0.f, start.y - box.centre.y - box.half.y);
+                    float bottom = std::min(depth, start.y - box.centre.y + box.half.y);
+                    if (top >= bottom) continue;
+                    float mid = start.x + offset + shaft.slope * ((top + bottom) * .5f);
+                    float width = box.half.x + std::abs(shaft.slope) * ((bottom - top) * .5f);
+                    power *= ViewLight2D::smooth(.5f + (std::abs(mid - box.centre.x) - width) / blur);
+                    if (power <= 0) break;
+                }
+                s.light.x += power * r;
+                s.light.y += power * g;
+                s.light.z += power * b;
+                s.scatter += power * (pane ? 2.2f : 1.f);
+            }
+        }
+    }
 
   public:
     ShadowMap2D() {
@@ -29,7 +74,8 @@ class ShadowMap2D {
                cam.halfHeight != last_.halfHeight || cam.halfWidth != last_.halfWidth;
     }
     void bake(unsigned w, unsigned h, const CameraProjection2D& cam, Vec3 ambient,
-              std::span<const LightSource2D> lamps, std::span<const Occluder2D> solids, float shadow = .84f) {
+              std::span<const LightSource2D> lamps, std::span<const Occluder2D> solids, float shadow = .84f,
+              std::span<const LightShaft2D> shafts = {}) {
         width_ = w;
         height_ = h;
         last_ = cam;
@@ -44,7 +90,7 @@ class ShadowMap2D {
                 float u = (2 * x + 1.f) / cols - 1, v = (2 * y + 1.f) / rows - 1;
                 samples_[y * cols + x] = {{x0 + (x + .5f) * dx, y0 - (y + .5f) * dy},
                                           ambient,
-                                          1 - .42f * std::clamp((u * u + v * v - .42f) / 1.38f, 0.f, 1.f)};
+                                          1 - .57f * std::clamp((u * u + v * v - .38f) / 1.44f, 0.f, 1.f)};
             }
         for (auto& lamp : lamps) {
             Visibility2D map;
@@ -68,6 +114,7 @@ class ShadowMap2D {
         }
         cols_ = cols;
         rows_ = rows;
+        for (const auto& shaft : shafts) illuminate(shaft, solids, x0, y0, dx, dy);
     }
     void expose(const Visibility2D& vision, const ViewLight2D& eye, const LightSource2D& lantern,
                 const Visibility2D& shadows, float pulse = 1) {
@@ -78,24 +125,22 @@ class ShadowMap2D {
         for (const auto& s : samples_) {
             auto d = s.point - vision.origin;
             float len = d.length();
-            float near = std::clamp(2.3f - 2 * len / std::max(.01f, eye.nearRadius), 0.f, 1.f);
-            float cone = std::clamp((eye.direction.dot(d) / std::max(len, .001f) - eye.cutoff + .14f) * 4.55f,
-                                    0.f, 1.f);
-            float reach = std::clamp((eye.range - len) / std::max(.01f, .31f * eye.range), 0.f, 1.f);
-            float visible = std::max(near, cone * reach > 0 ? cone * reach * vision.clear(d, .36f) : 0.f);
+            float near = eye.proximity(len);
+            float visible = eye.exposure(vision, d, len, near);
             float spot = lantern.sample(s.point, {});
             if (spot > 0)
-                spot *= .16f + .84f * shadows.clear(s.point - lantern.position);
-            float dim = (1 - visible) * eye.peripheral;
-            float lit = visible * (1 + .34f * near);
+                spot *= .16f + .84f * shadows.filtered(s.point - lantern.position, .25f);
+            const float bounce = .58f * near * (1 - visible);
+            float dim = (1 - visible - bounce) * std::clamp(eye.peripheral, 0.f, 1.f);
+            float lit = visible * (1 + .10f * near) + bounce;
             auto channel = [&](float base, float lamp, float gain) {
                 return std::sqrt(std::max(0.f, base * pulse + spot * lamp)) * gain * s.edge;
             };
             auto byte = [](float v) { return std::uint8_t(std::clamp(v * 255.f, 0.f, 255.f)); };
-            float red = channel(s.light.x, lantern.r, .90f * dim + 1.08f * lit);
-            float green = channel(s.light.y, lantern.g, 1.04f * dim + .91f * lit);
-            float blue = channel(s.light.z, lantern.b, 1.1f * dim + .73f * lit);
-            float glow = std::max(0.f, red - .95f) * .19f;
+            float red = channel(s.light.x, lantern.r, .86f * dim + 1.03f * lit);
+            float green = channel(s.light.y, lantern.g, 1.02f * dim + .98f * lit);
+            float blue = channel(s.light.z, lantern.b, 1.16f * dim + .91f * lit);
+            float glow = std::max(0.f, red - .98f) * .12f + s.scatter * (.33f + .09f * visible);
             if (glow > .004f) {
                 auto i = unsigned((out - pixels_.data()) / 4);
                 unsigned x = i % cols_, y = i / cols_;
@@ -130,7 +175,7 @@ class ShadowMap2D {
         auto x0 = edge(x, width_, l_, cols_), x1 = edge(x, width_, r_, cols_);
         auto y0 = edge(y, height_, t_, rows_), y1 = edge(y, height_, b_, rows_);
         DrawCommand bloom{{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}},
-                          0xffb564,
+                          0xffebcc,
                           static_cast<unsigned char>(l_),
                           static_cast<unsigned char>(t_),
                           static_cast<unsigned short>(r_ - l_),

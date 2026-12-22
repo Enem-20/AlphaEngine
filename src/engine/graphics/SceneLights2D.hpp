@@ -2,6 +2,8 @@
 
 #include <Alpha/Engine/FixedVisibility2D.hpp>
 #include <Alpha/Engine/GameList.hpp>
+#include <Alpha/Engine/LightShaft2D.hpp>
+#include <type_traits>
 #if ALPHA_PS1
 #include <Alpha/Engine/detail/FixedLights2D.hpp>
 #else
@@ -11,17 +13,19 @@
 namespace Alpha::Engine {
 namespace detail {
 #if ALPHA_PS1
-template<unsigned Capacity> using PlatformLights2D = FixedLights2D<Capacity>;
+template<unsigned Capacity, unsigned Shafts> using PlatformLights2D = FixedLights2D<Capacity, Shafts>;
 #else
-template<unsigned> using PlatformLights2D = DesktopLights2D;
+template<unsigned, unsigned> using PlatformLights2D = DesktopLights2D;
 #endif
 }
 
-template<unsigned Capacity, class Renderer = detail::PlatformLights2D<Capacity>>
+template<unsigned Capacity, class Renderer = void, unsigned ShaftCapacity = 1>
 class SceneLights2D {
     using Point = Point2D;
 
   public:
+    template<unsigned N> using WithShaftCapacity = SceneLights2D<Capacity, Renderer, N>;
+
     struct Glow {
         unsigned color{}, core{};
         float brightness{}, seed{};
@@ -38,16 +42,23 @@ class SceneLights2D {
     };
     struct Scene {
         GameList<Source, Capacity> sources;
+        GameList<LightShaft2D, ShaftCapacity> shafts;
         FixedVisibility2D<Capacity> sight;
         Point direction{-1, 0};
         float range{}, nearRadius{}, cutoff{};
         bool dirty{true}, aimChanged{true};
     };
     Scene scene_;
-    Renderer renderer_;
+    using Backend = std::conditional_t<std::is_void_v<Renderer>,
+                                       detail::PlatformLights2D<Capacity, ShaftCapacity>, Renderer>;
+    Backend renderer_;
 
   public:
     void clear() {
+        scene_.shafts.clear();
+        clearSources();
+    }
+    void clearSources() {
         scene_.sources.clear();
         scene_.dirty = true;
     }
@@ -55,6 +66,11 @@ class SceneLights2D {
              Point direction = {}, float cutoff = -1, Glow glow = {}) {
         if (!scene_.sources.try_push_back({p, rgb, intensity, radius, inner, direction, cutoff, glow}))
             return false;
+        scene_.dirty = true;
+        return true;
+    }
+    bool shaft(LightShaft2D beam) {
+        if (!beam.valid() || !scene_.shafts.try_push_back(beam)) return false;
         scene_.dirty = true;
         return true;
     }
@@ -82,7 +98,7 @@ class SceneLights2D {
         return scene_.sight.sees(p, scene_.direction, scene_.cutoff, scene_.range, scene_.nearRadius);
     }
     static unsigned tint(unsigned color, unsigned ambient) {
-        return Renderer::tint(color, ambient);
+        return Backend::tint(color, ambient);
     }
     bool draw(SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
               Vec3 ambient, Point lantern, unsigned cone, float gain, float strength, float time, auto&& actors) {

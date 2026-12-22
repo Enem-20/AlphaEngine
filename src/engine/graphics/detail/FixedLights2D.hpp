@@ -6,7 +6,7 @@
 #include <Alpha/Engine/SpriteBatch2D.hpp>
 
 namespace Alpha::Engine::detail {
-template<unsigned Capacity> class FixedLights2D {
+template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
     using Point = Point2D;
     using Command = DrawCommand;
     using Texel = Command::TriangleUV::Texel;
@@ -27,6 +27,11 @@ template<unsigned Capacity> class FixedLights2D {
         unsigned color, glow;
     };
     Pool pools_[Capacity]{};
+    struct Shaft {
+        int x, y, endX, endY, half;
+        unsigned color;
+    };
+    Shaft shafts_[ShaftCapacity]{};
     int glowRadius_{};
     Texel uv_[steps + 1]{};
     FixedAtlas<3>::Region glow_;
@@ -111,6 +116,14 @@ template<unsigned Capacity> class FixedLights2D {
                                scale(light.rgb, light.intensity * .2f),
                                light.glow.brightness > 0 ? scale(light.glow.color, gain * light.glow.brightness) : 0};
             }
+            i = 0;
+            for (const auto& beam : scene.shafts) {
+                auto px = [&](float x) { return FixedMath::fromFloat<8>(x * horizontal); };
+                auto py = [&](float y) { return FixedMath::fromFloat<8>(-y * unit); };
+                shafts_[i++] = {px(beam.origin.x), py(beam.origin.y),
+                                px(beam.origin.x + beam.slope * beam.drop), py(beam.origin.y - beam.drop),
+                                std::max(256, px(beam.halfWidth)), scale(beam.color, beam.intensity * .32f)};
+            }
             glowRadius_ = FixedMath::fromFloat<8>(1.65f * unit) >> 1;
             lastHorizontal_ = horizontal;
             lastGain_ = gain;
@@ -131,6 +144,23 @@ template<unsigned Capacity> class FixedLights2D {
             if (cx < -524288 || cx > 524288 || cy < -524288 || cy > 524288) continue;
             if (!pool(int(cx), int(cy), light.radius, light.color) ||
                 !pool(int(cx), int(cy), glowRadius_, light.glow)) return false;
+        }
+        for (unsigned i = 0; i < scene.shafts.size(); ++i) {
+            const auto& beam = shafts_[i];
+            if (!beam.color) continue;
+            auto pixel = [](int offset, int value) {
+                return int((static_cast<long long>(offset) + value + 128) >> 8);
+            };
+            int x = pixel(ox, beam.x), end = pixel(ox, beam.endX);
+            int y = pixel(oy, beam.y), bottom = pixel(oy, beam.endY), half = beam.half >> 8;
+            if (bottom <= area.y || y >= area.y + area.h || bottom <= y ||
+                std::min(x, end) - half < -1023 || std::max(x, end) + half > 1023 ||
+                y < -1023 || bottom > 1023) continue;
+            const auto& uv = glow_.area;
+            if (!frame.submit({{{short(x - half), short(y)}, {short(x + half), short(y)},
+                                {short(end + half), short(bottom)}, {short(end - half), short(bottom)}},
+                               beam.color, uv.u, static_cast<unsigned char>(uv.v + 32), 64, 32, surface}))
+                return false;
         }
         auto lamp = project(lantern);
         if (!frame.drawQuad(Transform{{lamp.x, lamp.y, 0}}, 5*unit, 5*unit, scale(cone, gain * .65f),
