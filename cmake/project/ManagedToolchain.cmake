@@ -10,8 +10,9 @@ set(alpha_preloaded
 set(alpha_manager
     "${alpha_preloaded}/toolchain-manager")
 
-if(NOT ALPHA_ENGINE_ROOT AND NOT "$ENV{ALPHA_ENGINE_ROOT}" STREQUAL "")
-    file(TO_CMAKE_PATH "$ENV{ALPHA_ENGINE_ROOT}" ALPHA_ENGINE_ROOT)
+if(NOT ALPHA_ENGINE_ROOT)
+    include("${CMAKE_CURRENT_LIST_DIR}/EngineRoot.cmake")
+    alpha_discover_engine(ALPHA_ENGINE_ROOT "${alpha_manager}")
 endif()
 if(ALPHA_ENGINE_ROOT)
     set(alpha_local "${ALPHA_ENGINE_ROOT}/lib/cmake/AlphaEngine")

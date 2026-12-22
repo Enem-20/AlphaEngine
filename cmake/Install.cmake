@@ -44,6 +44,7 @@ install(FILES "${CMAKE_CURRENT_LIST_DIR}/SDKManifest.cmake" "${CMAKE_CURRENT_LIS
         DESTINATION ${package_dir})
 if(TARGET AlphaDevice)
     if(NOT CMAKE_CROSSCOMPILING AND NOT ALPHA_SDK_TARGET_ID)
+        set(alpha_local_sdk ON)
         configure_file(cmake/LocalSDK.cmake.in LocalSDK.cmake @ONLY)
         configure_file(cmake/project/levels/host/EditorBuild.cmake.in EditorBuild.cmake @ONLY)
         install(FILES "${PROJECT_BINARY_DIR}/LocalSDK.cmake" "${PROJECT_BINARY_DIR}/EditorBuild.cmake" DESTINATION ${package_dir})
@@ -249,3 +250,8 @@ install(FILES
 install(FILES
     "${CMAKE_CURRENT_LIST_DIR}/DesktopOptimization.cmake"
     DESTINATION ${package_dir})
+
+if(alpha_local_sdk)
+    install(SCRIPT "${CMAKE_CURRENT_LIST_DIR}/project/EngineRoot.cmake")
+    install(CODE [[alpha_register_engine("${CMAKE_INSTALL_PREFIX}")]])
+endif()
