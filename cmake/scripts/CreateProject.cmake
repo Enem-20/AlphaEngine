@@ -208,6 +208,7 @@ if(ALPHA_PS1_PACKAGE AND NOT ALPHA_PROJECT_EMBED_TOOLCHAINS)
         platforms/Registry.cmake
         CrossDesktop.cmake
         project/ManagedToolchain.cmake
+        project/EngineRoot.cmake
     )
         if(NOT EXISTS "${manager_source}/${required}")
             message(FATAL_ERROR
@@ -230,9 +231,10 @@ if(ALPHA_PS1_PACKAGE AND NOT ALPHA_PROJECT_EMBED_TOOLCHAINS)
 
     file(MAKE_DIRECTORY "${out}/cmake")
 
-    file(COPY_FILE
+    file(COPY
         "${manager_source}/project/ManagedToolchain.cmake"
-        "${out}/cmake/ManagedToolchain.cmake"
+        "${manager_source}/project/EngineRoot.cmake"
+        DESTINATION "${out}/cmake"
     )
 endif()
 
