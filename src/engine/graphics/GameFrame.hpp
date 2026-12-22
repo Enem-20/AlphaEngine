@@ -8,6 +8,7 @@
 #endif
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <limits>
+#include <span>
 
 namespace Alpha::Engine {
 
@@ -180,6 +181,13 @@ public:
         });
     }
 #if ALPHA_PS1
+    [[nodiscard]] bool replay(std::span<const DrawCommand> commands) {
+        if (commands.size() > encoder_.capacity_ - encoder_.size_) return false;
+        auto* out = encoder_.commands_ + encoder_.size_;
+        for (const auto& command : commands) detail::copyCommand(*out++, command);
+        encoder_.size_ += unsigned(commands.size());
+        return true;
+    }
     [[nodiscard]] bool submit(const DrawCommand& command) { return encoder_.submit(command); }
 #else
     [[nodiscard]] bool submit(DrawCommand command) { return prepare() && encoder_.submit(command); }

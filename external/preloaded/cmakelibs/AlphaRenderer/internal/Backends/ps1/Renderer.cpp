@@ -1,7 +1,6 @@
 #include "Hardware.hpp"
 #include <bit>
 #include <cstddef>
-#include <type_traits>
 #include <psxetc.h>
 #include <psxgpu.h>
 
@@ -135,10 +134,7 @@ static bool record(const DrawCommand& item) {
         setPolyFT3(q);
         setSemiTrans(q, additive);
         setTPage(q, 2, 1, pageX(page), pageY(page));
-        auto* bytes = reinterpret_cast<unsigned char*>(q);
-        __builtin_memcpy(bytes + offsetof(POLY_FT3, x0), &xy0, 4);
-        __builtin_memcpy(bytes + offsetof(POLY_FT3, x1), &xy1, 4);
-        __builtin_memcpy(bytes + offsetof(POLY_FT3, x2), &xy2, 4);
+        setXY3(q, p[0].x, p[0].y, p[1].x, p[1].y, p[2].x, p[2].y);
         setUV3(q, uv[0].u,uv[0].v, uv[1].u,uv[1].v, uv[2].u,uv[2].v);
         setRGB0(q, (((color >> 16) & 255) + 1) / 2, (((color >> 8) & 255) + 1) / 2, ((color & 255) + 1) / 2);
         append(q);
@@ -162,7 +158,7 @@ static bool record(const DrawCommand& item) {
         setSemiTrans(q, additive);
         static_assert(sizeof(DrawCommand::Point) == 4 && sizeof(POLY_F3) == 20);
         static_assert(offsetof(POLY_F3, x0) == 8 && offsetof(POLY_F3, y2) == 18);
-        __builtin_memcpy(reinterpret_cast<unsigned char*>(q) + offsetof(POLY_F3, x0), p, 3 * sizeof(*p));
+        setXY3(q, p[0].x, p[0].y, p[1].x, p[1].y, p[2].x, p[2].y);
         setRGB0(q, color >> 16, color >> 8, color);
         append(q);
         return true;
@@ -182,12 +178,7 @@ static bool record(const DrawCommand& item) {
     if (used == maxPrimitives) return false;
     auto& packet = frames[current].packets[used];
     auto position = [&](auto* q) {
-        using Quad = std::remove_pointer_t<decltype(q)>;
-        auto* bytes = reinterpret_cast<unsigned char*>(q);
-        __builtin_memcpy(bytes + offsetof(Quad, x0), &p[0], 4);
-        __builtin_memcpy(bytes + offsetof(Quad, x1), &p[1], 4);
-        __builtin_memcpy(bytes + offsetof(Quad, x2), &p[3], 4);
-        __builtin_memcpy(bytes + offsetof(Quad, x3), &p[2], 4);
+        setXY4(q, p[0].x, p[0].y, p[1].x, p[1].y, p[3].x, p[3].y, p[2].x, p[2].y);
         append(q);
     };
     if (item.textured()) {
