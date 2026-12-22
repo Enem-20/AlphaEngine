@@ -14,6 +14,7 @@ namespace Alpha::Engine {
 [[nodiscard]] ALPHA_API Status writeSaveFile(const std::filesystem::path& path, std::string_view payload);
 [[nodiscard]] ALPHA_API Result<std::string> readSaveFile(const std::filesystem::path& path);
 
+[[nodiscard]] ALPHA_API Status createDocumentFile(const std::filesystem::path& path, std::string_view bytes);
 [[nodiscard]] ALPHA_API Status writeDocumentFile(const std::filesystem::path& path, std::string_view bytes);
 [[nodiscard]] ALPHA_API Result<std::string> readDocumentFile(const std::filesystem::path& path);
 

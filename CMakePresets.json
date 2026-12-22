@@ -578,6 +578,26 @@
       "configurePreset" : "sdk-all-release",
       "inherits" : "sdk-all",
       "name" : "sdk-all-release"
+    },
+    {
+      "configurePreset" : "editor",
+      "inherits" : "sdk",
+      "name" : "editor"
+    },
+    {
+      "configurePreset" : "editor-release",
+      "inherits" : "sdk-release",
+      "name" : "editor-release"
+    },
+    {
+      "configurePreset" : "editor-linux",
+      "inherits" : "sdk-linux",
+      "name" : "editor-linux"
+    },
+    {
+      "configurePreset" : "editor-windows",
+      "inherits" : "sdk-windows",
+      "name" : "editor-windows"
     }
   ],
   "cmakeMinimumRequired" :
@@ -1692,6 +1712,54 @@
       },
       "inherits" : "sdk-all",
       "name" : "sdk-all-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/workflows/editor",
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EDITOR" : true,
+        "ALPHA_LUA_HINTS" : false,
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk",
+      "installDir" : "${sourceDir}/build/workflows/editor/install",
+      "name" : "editor"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/workflows/editor-release",
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EDITOR" : true,
+        "ALPHA_LUA_HINTS" : false,
+        "CMAKE_BUILD_TYPE" : "Release"
+      },
+      "inherits" : "sdk-release",
+      "installDir" : "${sourceDir}/build/workflows/editor-release/install",
+      "name" : "editor-release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/workflows/editor-linux",
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EDITOR" : true,
+        "ALPHA_LUA_HINTS" : false,
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-linux",
+      "installDir" : "${sourceDir}/build/workflows/editor-linux/install",
+      "name" : "editor-linux"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/workflows/editor-windows",
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_EDITOR" : true,
+        "ALPHA_LUA_HINTS" : false,
+        "CMAKE_BUILD_TYPE" : "Debug"
+      },
+      "inherits" : "sdk-windows",
+      "installDir" : "${sourceDir}/build/workflows/editor-windows/install",
+      "name" : "editor-windows"
     }
   ],
   "testPresets" :
@@ -3376,6 +3444,62 @@
         },
         {
           "name" : "sdk-all-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "editor",
+      "steps" :
+      [
+        {
+          "name" : "editor",
+          "type" : "configure"
+        },
+        {
+          "name" : "editor",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "editor-release",
+      "steps" :
+      [
+        {
+          "name" : "editor-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "editor-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "editor-linux",
+      "steps" :
+      [
+        {
+          "name" : "editor-linux",
+          "type" : "configure"
+        },
+        {
+          "name" : "editor-linux",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "editor-windows",
+      "steps" :
+      [
+        {
+          "name" : "editor-windows",
+          "type" : "configure"
+        },
+        {
+          "name" : "editor-windows",
           "type" : "build"
         }
       ]

@@ -3,7 +3,7 @@
 
 #include "Surface.hpp"
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Engine/SaveFile.hpp>
 
 namespace Editor {
 
@@ -89,14 +89,7 @@ class Creator {
             if (ec)
                 return fail(ec.message());
         }
-        std::ofstream output(file, std::ios::binary | std::ios::noreplace);
-        if (!output)
-            return fail("File already exists or directory is not writable");
-        output << source;
-        output.close();
-        if (!output)
-            return fail("Could not write file");
-        return {};
+        return Alpha::Engine::createDocumentFile(file, source);
     }
     Status save() const {
         auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };

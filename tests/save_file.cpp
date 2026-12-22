@@ -72,7 +72,9 @@ int main() {
     const auto document = root / u8"документы" / u8"данные.txt";
     CHECK_ERROR(readDocumentFile(document));
     const std::string text = "plain\r\ntext\n";
-    MUST(writeDocumentFile(document, text));
+    fs::create_directories(document.parent_path(), ec);
+    MUST(createDocumentFile(document, text));
+    CHECK_ERROR(createDocumentFile(document, "overwrite"));
     CHECK(fs::file_size(document, ec) == text.size());
     CHECK(MUST(readDocumentFile(document)) == text);
     CHECK_ERROR(readSaveFile(document));
