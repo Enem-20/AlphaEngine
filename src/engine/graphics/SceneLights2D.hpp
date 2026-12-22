@@ -11,13 +11,13 @@
 namespace Alpha::Engine {
 namespace detail {
 #if ALPHA_PS1
-using PlatformLights2D = FixedLights2D;
+template<unsigned Capacity> using PlatformLights2D = FixedLights2D<Capacity>;
 #else
-using PlatformLights2D = DesktopLights2D;
+template<unsigned> using PlatformLights2D = DesktopLights2D;
 #endif
 }
 
-template<unsigned Capacity, class Renderer = detail::PlatformLights2D>
+template<unsigned Capacity, class Renderer = detail::PlatformLights2D<Capacity>>
 class SceneLights2D {
     using Point = Point2D;
 

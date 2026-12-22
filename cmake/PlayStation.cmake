@@ -145,7 +145,7 @@ function(alpha_add_game target)
         "Hot reload | unavailable"
         "Worker threads | unavailable, execution is single-threaded"
         "Windows | one fullscreen display, 320x240 in this implementation"
-        "VSync | required"
+        "VSync | enabled for nonzero FPS limits"
         "MSAA | unavailable"
         "Programmable shaders and FXAA | unavailable"
         "LuaJIT | unavailable, optional portable Lua has separate limits"

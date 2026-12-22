@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Display2D.hpp>
 #include <Alpha/Engine/Point2D.hpp>
 #if ALPHA_PS1
+#include <bit>
 #include <Alpha/Engine/FixedAtlas.hpp>
 #include <Alpha/Engine/GameMaterial.hpp>
 #else
@@ -17,6 +18,7 @@ class SpriteBatch2D {
     GameFrame* frame_{};
 #if ALPHA_PS1
     using Atlas = FixedAtlas<3>;
+    Area viewport_{};
     Atlas atlas_;
     Atlas::Region regions_[GameMaterials::count + 1]{};
     unsigned short pages_[3]{};
@@ -94,6 +96,7 @@ class SpriteBatch2D {
     Status begin(GameFrame& frame, Area viewport, unsigned background) {
         frame_ = &frame;
 #if ALPHA_PS1
+        viewport_ = viewport;
         for (unsigned i = 0; i < atlas_.size(); ++i) {
             auto bound = frame.bind(atlas_.page(i));
             if (!bound) return fail(bound.error());
@@ -110,11 +113,17 @@ class SpriteBatch2D {
     }
     bool draw(Image image, Area r, unsigned color, int frame = 0, unsigned columns = 1,
               bool flipX = false, bool flipY = false, float alpha = 1, Crop crop = {0,0,0,0,0,0}) {
-        if (r.w <= 0 || r.h <= 0 || alpha <= 0) return true;
+        if (r.w <= 0 || r.h <= 0) return true;
+#if ALPHA_PS1
+        const auto opacity = std::bit_cast<unsigned>(alpha);
+        if (!opacity || (opacity >> 31)) return true;
+#else
+        if (alpha <= 0) return true;
+#endif
         if (!image || !columns || unsigned(frame) >= columns) return false;
 #if ALPHA_PS1
         auto uv = image.region.area;
-        unsigned width = uv.w / columns;
+        unsigned width = columns == 1 ? uv.w : uv.w / columns;
         unsigned left = uv.u + width * frame, top = uv.v;
         if (crop.w) {
             if (crop.x < 0 || crop.y < 0 || crop.w < 1 || crop.h < 1 ||
@@ -124,10 +133,15 @@ class SpriteBatch2D {
             width = crop.w;
             uv.h = crop.h;
         }
+        auto outside = [](int a, int size, int b, int extent) {
+            return a < b ? unsigned(b) - unsigned(a) >= unsigned(size)
+                         : unsigned(a) - unsigned(b) >= unsigned(extent);
+        };
+        if (outside(r.x, r.w, viewport_.x, viewport_.w) || outside(r.y, r.h, viewport_.y, viewport_.h)) return true;
         short l = short(r.x), t = short(r.y), right = short(r.x + r.w), bottom = short(r.y + r.h);
         if (flipX) std::swap(l, right);
         if (flipY) std::swap(t, bottom);
-        if (alpha < 1) color = detail::modulate(color, unsigned(255 * alpha) * 0x010101);
+        if (opacity < 0x3f800000u) color = detail::modulate(color, unsigned(255 * alpha) * 0x010101);
         return frame_->submit({{{l,t},{right,t},{right,bottom},{l,bottom}}, color,
             static_cast<unsigned char>(left), static_cast<unsigned char>(top),
             static_cast<unsigned short>(width), uv.h, {pages_[image.region.page]}});

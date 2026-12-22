@@ -1,4 +1,7 @@
 #include "Hardware.hpp"
+#include <bit>
+#include <cstddef>
+#include <type_traits>
 #include <psxetc.h>
 #include <psxgpu.h>
 
@@ -36,7 +39,6 @@ void begin() {
 }
 
 void append(void* item) {
-    termPrim(item);
     catPrim(tail, item);
     tail = item;
     ++used;
@@ -165,12 +167,14 @@ static bool record(const DrawCommand& item) {
         append(q);
         return true;
     }
+    auto point = [&](int i) { return std::bit_cast<unsigned>(p[i]); };
+    auto biased = [](unsigned xy) { return (xy ^ 0x80008000u) - 0x7c007c00u; };
     const bool aligned = p[0].x == p[3].x && p[1].x == p[2].x && p[0].y == p[1].y && p[2].y == p[3].y;
     const auto w = p[2].x - p[0].x, h = p[2].y - p[0].y;
     if (!item.textured() && aligned && w > 0 && h > 0)
         return fillTile(p[0].x, p[0].y, w, h, color, additive);
-    for (int i = 0; i < 4; ++i)
-        if (p[i].x < -1024 || p[i].x > 1023 || p[i].y < -1024 || p[i].y > 1023) return false;
+    if ((biased(point(0)) | biased(point(1)) | biased(point(2)) | biased(point(3))) & 0xf800f800u)
+        return false;
     if (!item.textured() && ((p[0].x < 0 && p[1].x < 0 && p[2].x < 0 && p[3].x < 0) ||
         (p[0].x >= width && p[1].x >= width && p[2].x >= width && p[3].x >= width) ||
         (p[0].y < 0 && p[1].y < 0 && p[2].y < 0 && p[3].y < 0) ||
@@ -178,7 +182,12 @@ static bool record(const DrawCommand& item) {
     if (used == maxPrimitives) return false;
     auto& packet = frames[current].packets[used];
     auto position = [&](auto* q) {
-        setXY4(q, p[0].x,p[0].y, p[1].x,p[1].y, p[3].x,p[3].y, p[2].x,p[2].y);
+        using Quad = std::remove_pointer_t<decltype(q)>;
+        auto* bytes = reinterpret_cast<unsigned char*>(q);
+        __builtin_memcpy(bytes + offsetof(Quad, x0), &p[0], 4);
+        __builtin_memcpy(bytes + offsetof(Quad, x1), &p[1], 4);
+        __builtin_memcpy(bytes + offsetof(Quad, x2), &p[3], 4);
+        __builtin_memcpy(bytes + offsetof(Quad, x3), &p[2], 4);
         append(q);
     };
     if (item.textured()) {
@@ -261,8 +270,9 @@ Status present(const RenderFrame& frame, unsigned interval, Camera2D camera) {
         }
         if (!(identity ? record(command) : record(command, camera))) return fail("Invalid draw command or GPU queue overflow");
     }
+    termPrim(tail);
     DrawSync(0);
-    VSync(interval > 1 ? static_cast<int>(interval) : 0);
+    if (interval) VSync(interval > 1 ? static_cast<int>(interval) : 0);
     auto& target = frames[current];
     PutDispEnv(&frames[current ^ 1].display);
     if (DrawOTagEnv(&target.head, &target.draw) < 0) return fail("Cannot submit GPU commands");

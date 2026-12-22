@@ -5,9 +5,23 @@
 #include <Alpha/Engine/LightField2D.hpp>
 #include <Alpha/Engine/Motion2D.hpp>
 #include <Alpha/Engine/FrameClock.hpp>
+#include <Alpha/Engine/FixedVisibility2D.hpp>
 
 inline void gameFeatures() {
     using namespace Alpha::Engine;
+    FixedVisibility2D<4> sight;
+    CHECK(sight.add({2, 0}, {1, 1}));
+    CHECK(sight.add({0, -2}, {1, 1}));
+    CHECK(sight.add({-3, 3}, {1, 1}));
+    CHECK(sight.add({12, 8}, {1, 1}));
+    const FixedVisibility2D<4>::Delta rays[]{{512, 0}, {0, -512}, {-512, 512}, {0, 0}, {-128, 0}, {128, 128}};
+    int fractions[6];
+    for (int x = -4; x <= 4; ++x) {
+        sight.move({float(x), 0});
+        sight.fractions14(rays, fractions);
+        for (unsigned i = 0; i < 6; ++i)
+            CHECK(fractions[i] / 16384.f == sight.fraction({rays[i].x / 128.f, rays[i].y / 128.f}));
+    }
     constexpr auto en =
         R"({"characters":[{"id":"a","name":"A"}],"nodes":[{"id":"intro","characterId":"a","sentences":["Yes"],"options":[{"id":"end","text":"Go"}]},{"id":"end","characterId":"a","sentences":["Done"],"options":[]}]})";
     constexpr auto ru =

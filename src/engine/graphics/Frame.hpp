@@ -62,9 +62,15 @@ class FrameEncoder {
             if (px < -extent || py < -extent || px > clipWidth_ + extent || py > clipHeight_ + extent)
                 return true;
         }
-        const unsigned phase = phaseFromDegrees(angle);
-        const int s = sin12(phase), c = cos12(phase);
-        const int u = (c * dx) >> 13, v = (s * dx) >> 13, a = (-s * dy) >> 13, b = (c * dy) >> 13;
+        int u = dx >> 1, b = dy >> 1, v = 0, a = 0;
+        if (magnitude(angle)) {
+            const unsigned phase = phaseFromDegrees(angle);
+            const int s = sin12(phase), c = cos12(phase);
+            u = (c * dx) >> 13;
+            v = (s * dx) >> 13;
+            a = (-s * dy) >> 13;
+            b = (c * dy) >> 13;
+        }
         const auto point = [](int x, int y) {
             return DrawCommand::Point{short((x + 128 - (x < 0)) >> 8), short((y + 128 - (y < 0)) >> 8)};
         };

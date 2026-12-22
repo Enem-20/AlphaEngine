@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/PhysicsScalar.hpp>
+#include <type_traits>
 
 namespace Alpha::Engine::Physics {
 template <unsigned D, PhysicsScalar S = float> struct PortableBody {
@@ -46,6 +47,14 @@ template <class S> constexpr S magnitude(S a) {
 }
 
 template <unsigned D, class S> S normalize(S (&v)[D]) {
+    if constexpr (D == 2 && std::is_same_v<S, Fixed16>) {
+        if (v[0] == S{} || v[1] == S{}) {
+            auto& x = v[0] == S{} ? v[1] : v[0];
+            const S length = magnitude(x);
+            if (length > S{}) x = x < S{} ? S(-1) : S(1);
+            return length;
+        }
+    }
     S largest{};
     for (auto x : v)
         largest = maxOf(largest, magnitude(x));
