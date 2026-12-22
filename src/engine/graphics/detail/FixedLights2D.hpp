@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/CameraFollow2D.hpp>
+#include <Alpha/Engine/CameraProjection2D.hpp>
 #include <Alpha/Engine/FixedMath.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
 #include <Alpha/Engine/SpriteBatch2D.hpp>
@@ -93,7 +93,7 @@ template<unsigned Capacity> class FixedLights2D {
     static unsigned tint(unsigned color, unsigned ambient) {
         return modulate(color, ambient);
     }
-    bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraFollow2D& camera,
+    bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
               Vec3, Point lantern, unsigned cone, float gain, float, float, auto& actors) {
         auto& frame = batch.frame();
         auto project = [&](Point p) { return camera.project(p, area.x, area.y, area.w, area.h); };

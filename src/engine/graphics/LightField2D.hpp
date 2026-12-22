@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Game.hpp>
-#include <Alpha/Engine/CameraFollow2D.hpp>
+#include <Alpha/Engine/CameraProjection2D.hpp>
 #include <span>
 #include <vector>
 
@@ -109,7 +109,7 @@ inline float flickerNoise(float time, float mix) {
 class LightField2D {
     std::vector<std::uint8_t> rgba_;
     unsigned revision_{}, width_{}, height_{};
-    CameraFollow2D camera_{};
+    CameraProjection2D camera_{};
     Vec3 ambient_{};
     float dither_{};
     int terrainX_{}, terrainY_{}, terrainWidth_{}, terrainHeight_{};
@@ -117,7 +117,7 @@ class LightField2D {
     std::vector<LightSource2D> lights_;
     std::vector<std::vector<Point2D>> shapes_;
 
-    bool unchanged(unsigned width, unsigned height, const CameraFollow2D& camera, Vec3 ambient,
+    bool unchanged(unsigned width, unsigned height, const CameraProjection2D& camera, Vec3 ambient,
                    std::span<const LightSource2D> lights, const HeightField2D& terrain, float dither) const {
         return width_ == width && height_ == height && camera_.centre == camera.centre &&
                camera_.halfWidth == camera.halfWidth && camera_.halfHeight == camera.halfHeight &&
@@ -143,7 +143,7 @@ class LightField2D {
         size_t i = (y * width_ + x) * 4;
         return unsigned(rgba_[i]) << 16 | unsigned(rgba_[i + 1]) << 8 | rgba_[i + 2];
     }
-    TexturePage render(unsigned width, unsigned height, const CameraFollow2D& camera, Vec3 ambient,
+    TexturePage render(unsigned width, unsigned height, const CameraProjection2D& camera, Vec3 ambient,
                        std::span<const LightSource2D> lights, const HeightField2D& terrain = {},
                        float dither = .375f) {
         if (!width || !height)
