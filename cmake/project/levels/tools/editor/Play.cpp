@@ -26,7 +26,7 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
                 });
 #if ALPHA_HAS_STATIC_REFLECTION
                 constexpr auto location = std::meta::source_location_of(^^T);
-                entry.path = location.file_name();
+                entry.path = std::filesystem::path(location.file_name()).lexically_proximate(ALPHA_PROJECT_ROOT).generic_string();
                 entry.line = location.line();
 #else
                 entry.path = "cmake/SceneComponents.hpp";

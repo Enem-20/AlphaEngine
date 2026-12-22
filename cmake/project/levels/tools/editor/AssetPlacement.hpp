@@ -2,7 +2,6 @@
 
 #include <Alpha/Engine/SaveFile.hpp>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <optional>
 
@@ -52,14 +51,7 @@ class AssetPlacement {
         std::error_code ec;
         std::filesystem::create_directories(file.project.parent_path(), ec);
         if (ec) return fail(ec.message());
-        std::ofstream output(file.project, std::ios::binary | std::ios::noreplace);
-        if (!output) return fail("Cannot create asset " + file.project.string());
-        output << file.bytes;
-        output.close();
-        if (!output) {
-            std::filesystem::remove(file.project, ec);
-            return fail("Cannot write asset " + file.project.string() + (ec ? " / " + ec.message() : ""));
-        }
+        if (auto status = createDocumentFile(file.project, file.bytes); !status) return status;
         file.created = true;
         return {};
     }

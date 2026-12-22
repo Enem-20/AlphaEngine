@@ -162,6 +162,12 @@ public:
     Status read(char* data, std::size_t size) { return transfer<false>(data, size); }
     Status write(std::string_view bytes) { return transfer<true>(bytes.data(), bytes.size()); }
 
+    Status finishCreation() {
+        if (!close()) return ioError("Close document", path_);
+        temporary_ = false;
+        return {};
+    }
+
     Status publish(const fs::path& destination) {
 #ifdef _WIN32
         if (!FlushFileBuffers(handle_)) return ioError("Flush save", path_);
@@ -291,6 +297,16 @@ Status writeSaveFile(const fs::path& path, std::string_view payload) {
 
 Result<std::string> readSaveFile(const fs::path& path) {
     return readFile(path, Envelope::Asav);
+}
+
+Status createDocumentFile(const fs::path& path, std::string_view bytes) {
+    if (auto status = validatePath(path); !status) return status;
+    if (bytes.size() > limit) return fail("Document exceeds 256 MiB");
+    File file(path);
+    if (auto status = file.open(Mode::CreateExclusive); !status) return status;
+    if (!file.valid()) return fail("File already exists");
+    if (auto status = file.write(bytes); !status) return status;
+    return file.finishCreation();
 }
 
 Status writeDocumentFile(const fs::path& path, std::string_view bytes) {
