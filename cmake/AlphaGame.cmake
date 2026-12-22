@@ -262,7 +262,7 @@ function(alpha_add_game target)
     set_target_properties(${target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "$ORIGIN")
-    install(TARGETS ${target} RUNTIME DESTINATION bin)
+    install(TARGETS ${target} RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
 
     alpha_game_systems(modules MODULE)
     get_target_property(installed Alpha::Engine IMPORTED)
