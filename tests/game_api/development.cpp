@@ -173,15 +173,29 @@ void levels(Runtime& game) {
     CHECK(scenes.revision() != revision && count() == 4);
     auto* dock = scenes.object(game, 0);
     CHECK(dock);
+    using Spin = Gameplay::Components::Spin;
+    using Velocity = Gameplay::Components::Velocity;
+    Gameplay::Scenes::Selection<ComponentMatch::All, Spin, Velocity> both;
+    Gameplay::Scenes::Selection<ComponentMatch::Any, Spin, Velocity> either;
+    auto countSelection = [&](auto& selection) {
+        unsigned selected = 0;
+        MUST(selection.each(scenes, game, [&](unsigned, auto&) { ++selected; }));
+        return selected;
+    };
+    CHECK(countSelection(both) == 0 && countSelection(either) == 0);
     MUST(dock->addComponent(Gameplay::Components::Velocity{8, 0, 0}));
+    CHECK(countSelection(both) == 0 && countSelection(either) == 1);
     MUST(dock->addComponent(Gameplay::Components::Spin{0, 0, 40}));
+    CHECK(countSelection(both) == 1 && countSelection(either) == 1);
     MUST(scenes.updateSystems(game, .25f));
     CHECK(dock->transform().position.x == 162 && dock->transform().rotation.z == 10);
     dock->setActive(false);
+    CHECK(countSelection(either) == 0);
     MUST(scenes.updateSystems(game, .25f));
     dock->setActive(true);
     MUST(dock->removeComponent<Gameplay::Components::Velocity>());
     MUST(dock->removeComponent<Gameplay::Components::Spin>());
+    CHECK(countSelection(both) == 0 && countSelection(either) == 0);
     MUST(dock->addComponent(Gameplay::Components::PlayerInput{2}));
     auto controls = [](unsigned port) {
         return GameInput{static_cast<unsigned short>(port == 2 ? GameButton::Right : GameButton::Left)};
@@ -233,7 +247,9 @@ void reload(Runtime& game) {
     auto* object = MUST(game.createObject("live"));
     MUST(object->addComponent(UI::RectTransform{.x = 10, .y = 10, .width = 100, .height = 8}));
     auto* bar = MUST(object->addComponent(UI::ProgressBar{}));
+    const auto membership = game.membershipRevision();
     auto handle = MUST(object->addBehaviour("Lua", "probe.lua"));
+    CHECK(game.membershipRevision() == membership);
     MUST(game.tick(.01f));
     CHECK(object->transform().position.z == 1 && bar->value == .25f);
     std::this_thread::sleep_for(std::chrono::milliseconds(280));
@@ -249,6 +265,7 @@ void reload(Runtime& game) {
     MUST(game.tick(.01f));
     CHECK(object->transform().position.z == 12);
     MUST(object->removeBehaviour(handle));
+    CHECK(game.membershipRevision() == membership);
     std::filesystem::remove(path);
 }
 

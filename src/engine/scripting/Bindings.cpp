@@ -184,6 +184,7 @@ const char* changeComponent(void* context, const char* name, bool add, std::uint
         state.components[index].removing = true;
     }
     state.changing = true;
+    state.world.scene.invalidateMembership();
     ++state.compositionRevision;
     *revision = state.componentRevision();
     return nullptr;

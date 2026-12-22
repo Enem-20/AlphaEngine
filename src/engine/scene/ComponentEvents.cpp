@@ -23,6 +23,7 @@ void ObjectState::finishChanges(bool commit) {
             if (data.added && data.script()) --scripted;
             return data.added;
         });
+        world.scene.invalidateMembership();
         ++compositionRevision;
         return;
     }
