@@ -7,7 +7,7 @@
 #include <limits>
 #include <set>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 struct DialogueProfile {
     using Path = std::filesystem::path;
     using Value = Alpha::Json::Value;

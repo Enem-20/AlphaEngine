@@ -5,7 +5,7 @@
 #include <map>
 #include <optional>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 class AssetPlacement {
     using Path = std::filesystem::path;
     using Status = Alpha::Engine::Status;

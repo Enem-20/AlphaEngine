@@ -1,6 +1,35 @@
 set(sdk "${PROJECT_BINARY_DIR}/sdk/include/Alpha/Engine")
 include("${PROJECT_SOURCE_DIR}/cmake/FixedGame.cmake")
 alpha_fixed_headers("${sdk}")
+foreach(header IN ITEMS
+        authoring/AssetImport.hpp
+        authoring/AssetPaths.hpp
+        authoring/AssetPlacement.hpp
+        authoring/CanvasPreview.hpp
+        authoring/DialogueGraphData.hpp
+        authoring/DialogueGraphLocales.hpp
+        authoring/DialogueProfile.hpp
+        authoring/JsonSource.hpp
+        authoring/LevelFormat.hpp
+        authoring/MeshPreview.hpp
+        authoring/MeshTarget.hpp
+        authoring/ModelImport.hpp
+        authoring/ModelPlacement.hpp
+        authoring/Origin.hpp
+        authoring/PlaySession.hpp
+        authoring/PreviewModel.hpp
+        authoring/PreviewTiles.hpp
+        authoring/SceneBuild.hpp
+        authoring/SceneData.hpp
+        authoring/SceneFiles.hpp
+        authoring/SceneObject.hpp
+        authoring/SceneProject.hpp
+        authoring/SpriteData.hpp
+        authoring/SpriteFiles.hpp
+        authoring/SpriteSlicer.hpp)
+    cmake_path(GET header FILENAME name)
+    configure_file("${header}" "${sdk}/Authoring/${name}" COPYONLY)
+endforeach()
 set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/Camera3D.hpp
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS

@@ -63,7 +63,7 @@ class TransformTool {
     }
     static Vec3 point(const Transform& eye, const Object& camera, Box view, float x, float y,
                       Vec3 pivot = {}) {
-        Gameplay::Layout::Basis basis(eye.rotation);
+        Alpha::Engine::Levels::Basis basis(eye.rotation);
         const auto& p = eye.position;
         float d = std::max(.1f, basis.local({p.x - pivot.x, p.y - pivot.y, p.z - pivot.z}).z);
         float scale = 2 * d * std::tan(camera.width * rad * .5f) / std::max(1, view.h);
@@ -113,15 +113,15 @@ class TransformTool {
             next.position.y += move(b.y - a.y);
             next.position.z += move(b.z - a.z);
         }
-        if (Gameplay::Layout::same(next, edit.object()->placement().transform())) return;
-        auto allowed = [spatial](Vec3 p) {
+        if (Alpha::Engine::Levels::same(next, edit.object()->placement().transform())) return;
+        auto allowed = [spatial, &scene](Vec3 p) {
             if (spatial) return std::abs(p.x) <= 1000 && std::abs(p.y) <= 1000 && std::abs(p.z) <= 1000;
-            return p.x >= -.49f && p.x <= 320.49f && p.y >= -.49f && p.y <= 240.49f;
+            return p.x >= -.49f && p.x <= scene.canvasWidth + .49f && p.y >= -.49f && p.y <= scene.canvasHeight + .49f;
         };
         if (!allowed(next.position)) return;
         for (auto& child : branch_) {
             child.changed = child.original;
-            Gameplay::Layout::follow(child.changed, original_, next);
+            Alpha::Engine::Levels::follow(child.changed, original_, next);
             if (!allowed(child.changed.position)) return;
         }
         if (!moved_) {
@@ -145,8 +145,8 @@ class TransformTool {
     static Status check(const std::filesystem::path& file) {
         Document doc(file);
         auto& scene = doc.edit.scene();
-        scene.append({"Root", "Block", 160, 120, 56, 18, "#ffffff"});
-        scene.append({"Child", "Block", 200, 120, 10, 10, "#ffffff"}, 0);
+        scene.append({"Root", "Rectangle", 160, 120, 56, 18, "#ffffff"});
+        scene.append({"Child", "Rectangle", 200, 120, 10, 10, "#ffffff"}, 0);
         doc.edit.index = 0;
         TransformTool tool;
         tool.rotate(true);

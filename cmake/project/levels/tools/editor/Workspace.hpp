@@ -2,7 +2,8 @@
 #include "EditorProject.hpp"
 
 #include "SceneView.hpp"
-#include "TransformTool.hpp"
+#include "CanvasView.hpp"
+#include "InspectorEdit.hpp"
 #include "AssetPreview.hpp"
 #include "ScriptInspector.hpp"
 #include "DialoguePreview.hpp"
@@ -36,13 +37,13 @@ class Workspace {
     PreviewTiles tiles_;
     std::filesystem::path pendingPreview_;
     SceneMouse sceneMouse_;
-    CanvasCamera canvas_;
+    CanvasView canvasView_{document_, ui_, transform_};
     Navigation navigation_;
     void resetView() {
         transform_.cancel();
         sceneMouse_.cancel();
         navigation_ = {};
-        canvas_ = {};
+        canvasView_.canvas = {};
         sceneView_.reset();
     }
     ScriptInspector script_;
@@ -64,7 +65,7 @@ class Workspace {
         tree_.reset();
         refreshAt_ = {};
         field_.clear();
-        dragging_ = false;
+        canvasView_.cancel();
         components_.reset();
         creator_.active = false;
         resetView();
@@ -95,9 +96,7 @@ class Workspace {
     ObjectTree tree_;
     FileTree files_;
     std::string originAsset_;
-    std::vector<int> movingBranch_;
-    bool error_{}, grid_{true}, snap_{}, dragging_{};
-    float dx_{}, dy_{};
+    bool error_{}, grid_{true}, snap_{};
     PanelLayout panels_;
     ComponentInspector components_;
     Box view_{};
@@ -118,7 +117,7 @@ class Workspace {
         components_.reset();
         document_.edit.index = index;
         field_.clear();
-        dragging_ = false;
+        canvasView_.cancel();
     }
     void stop() {
         auto result = play_.stop(runtime_);
@@ -165,7 +164,7 @@ class Workspace {
         savedIndex_ = document_.edit.index;
         select(savedIndex_);
         auto result = reloadModule();
-        if (result) result = play_.play(runtime_, document_.edit);
+        if (result) result = play_.play(runtime_, document_.edit.data, document_.edit.page);
         if (!result && play_.playing())
             stop();
         report(std::move(result), "Playing");
@@ -174,11 +173,11 @@ class Workspace {
         auto& edit = document_.edit;
         auto& scene = edit.scene();
         const int parent = child ? edit.index : -1;
-        auto obj = EditorFrame::defaultObject(scene.spatial(), int(scene.objects.size()));
+        auto obj = EditorFrame::defaultObject(scene, int(scene.objects.size()));
         if (parent >= 0) {
             auto& anchor = scene.objects[parent];
             obj.x = std::clamp(anchor.x + (scene.spatial() ? 100 : 24), scene.spatial() ? -100000 : 0,
-                               scene.spatial() ? 100000 : 320);
+                               scene.spatial() ? 100000 : scene.canvasWidth);
             obj.y = anchor.y;
             obj.z = anchor.z;
         }
@@ -196,7 +195,7 @@ class Workspace {
             return;
         auto next = document_.edit.data;
         next.scenes[document_.edit.page].reparent(child, parent);
-        if (auto status = next.validate(document_.catalog); !status) {
+        if (auto status = next.validate(validator(document_.catalog)); !status) {
             report(std::move(status), {});
             return;
         }
@@ -237,88 +236,7 @@ class Workspace {
             field_.clear();
             return;
         }
-        auto edit = document_.edit;
-        if (field_ == "Scene")
-            edit.scene().name = draft_;
-        else if (auto* o = edit.object()) {
-            if (field_ == "Name")
-                o->name = draft_;
-            else if (field_ == "Color")
-                o->color = draft_;
-            else if (o->spatial() && (field_.starts_with("Scale ") || field_ == "Unit size" ||
-                     field_ == "X" || field_ == "Y" || field_ == "Z" ||
-                     field_ == "Width" || field_ == "Height" || field_ == "Depth")) {
-                double n{};
-                std::ranges::replace(draft_, ',', '.');
-                auto end = draft_.data() + draft_.size();
-                auto parsed = std::from_chars(draft_.data(), end, n);
-                if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(n)) {
-                    field_.clear();
-                    report(fail("Expected a number"), {});
-                    return;
-                }
-                if (field_ == "Unit size")
-                    edit.scene().unitScale = n;
-                else if (field_.starts_with("Scale ")) {
-                    auto& axis = field_ == "Scale X" ? o->scaleX : field_ == "Scale Y" ? o->scaleY : o->scaleZ;
-                    axis = n >= .0001 && n <= 10000 ? float(n) : 0.f;
-                } else {
-                    auto& axis = field_ == "X" ? o->x : field_ == "Y" ? o->y : field_ == "Z" ? o->z :
-                                 field_ == "Width" ? o->width : field_ == "Height" ? o->height : o->depth;
-                    if (!edit.scene().stored(n, axis)) {
-                        field_.clear();
-                        report(fail("Value outside scene range"), {});
-                        return;
-                    }
-                }
-            } else if (field_.contains('.')) {
-                if (auto status = ComponentInspector::change(*o, field_, draft_); !status) {
-                    report(std::move(status), {});
-                    field_.clear();
-                    return;
-                }
-            } else {
-                int number{};
-                const auto end = draft_.data() + draft_.size();
-                auto parse = std::from_chars(draft_.data(), end, number);
-                if (parse.ec != std::errc{} || parse.ptr != end) {
-                    report(fail("Expected an integer"), {});
-                    field_.clear();
-                    return;
-                }
-                if (field_ == "X")
-                    o->x = number;
-                if (field_ == "Y")
-                    o->y = number;
-                if (field_ == "Width")
-                    o->width = number;
-                if (field_ == "Height")
-                    o->height = number;
-                if (field_ == "Z")
-                    o->z = number;
-                if (field_ == "Rot X")
-                    o->rx = number;
-                if (field_ == "Rot Y")
-                    o->ry = number;
-                if (field_ == "Rot Z")
-                    o->rz = number;
-                if (field_ == "Depth")
-                    o->depth = number;
-                if (field_ == "FOV")
-                    o->width = number;
-                if (field_ == "Priority")
-                    o->setCameraPriority(number);
-            }
-        }
-        auto title = std::exchange(field_, {});
-        auto valid = edit.scene().propagate(document_.edit.scene());
-        if (valid)
-            valid = edit.data.validate(document_.catalog);
-        if (valid) {
-            document_.store("Edit " + title);
-            document_.edit = std::move(edit);
-        }
-        report(std::move(valid), "Modified");
+        report(InspectorEdit::apply(document_, std::exchange(field_, {}), draft_), "Modified");
     }
 
     void keyboard(Window w) {
@@ -451,10 +369,10 @@ class Workspace {
         openSource(EditorStyle::path());
         refreshAt_ = {};
     }
-    void attach(const Gameplay::Layout::Component& component) {
+    void attach(const Alpha::Engine::Levels::Component& component) {
         auto* object = document_.edit.object();
         if (!object || std::ranges::find(object->components, component.type,
-                                         &Gameplay::Layout::Component::type) != object->components.end())
+                                         &Alpha::Engine::Levels::Component::type) != object->components.end())
             return;
         document_.store("Attach " + component.type);
         object->components.push_back(component);
@@ -771,10 +689,10 @@ class Workspace {
         if (add) {
             auto clip = asset_.sprites.clip();
             auto b = clip.frames[0];
-            double factor = std::min({1., 320./b.w, 240./b.h});
+            double factor = std::min({1., double(scene.canvasWidth)/b.w, double(scene.canvasHeight)/b.h});
             int w = std::max(1,int(b.w*factor)), h = std::max(1,int(b.h*factor));
-            Object object{asset_.sprites.name.substr(0,31), "Block", 160+int(w*(clip.settings.pivotX*.001f-.5f)),
-                          120+int(h*(clip.settings.pivotY*.001f-.5f)), w, h, "#ffffff"};
+            Object object{asset_.sprites.name.substr(0,31), "Rectangle", scene.canvasWidth/2+int(w*(clip.settings.pivotX*.001f-.5f)),
+                          scene.canvasHeight/2+int(h*(clip.settings.pivotY*.001f-.5f)), w, h, "#ffffff"};
             object.material = *key;
             document_.store("Add sprite");
             select(scene.append(std::move(object)));
@@ -790,7 +708,7 @@ class Workspace {
         sceneMouse_.cancel();
         const auto assets = Editor::project.root/"assets";
         if (ModelImport::image(path)) {
-            auto key = AssetDrop::importImage(runtime_,path,assets,Editor::project.build/"bin/assets");
+            auto key = AssetImport::importImage(runtime_,path,assets,Editor::project.build/"bin/assets");
             if (!key) { report(fail(key.error()),{}); return; }
             if (assets/ *key != path) files_.refresh();
             report(asset_.open(runtime_,assets/ *key,assets),"Preview " + *key);
@@ -807,8 +725,8 @@ class Workspace {
             return;
         }
         originAsset_.clear();
-        auto ext = AssetDrop::extension(path);
-        bool draggable = AssetDrop::model(path) || ext == ".mat" || ext == ".mtl";
+        auto ext = AssetImport::extension(path);
+        bool draggable = AssetImport::model(path) || ext == ".mat" || ext == ".mtl";
         if (draggable) drop_.begin(path, ui_.mouse.x, ui_.mouse.y);
         if (!build_.running() && !play_.playing() && *relative.begin() == "assets" && (draggable || ModelImport::image(path))) {
             pendingPreview_ = path;
@@ -823,7 +741,7 @@ class Workspace {
             components_.reset();
             return;
         }
-        if (AssetDrop::model(path)) {
+        if (AssetImport::model(path)) {
             report({}, "Drag model onto a 3D scene");
             return;
         }
@@ -853,7 +771,7 @@ class Workspace {
             report({},"Assigned "+relative);
             return;
         }
-        auto path=AssetDrop::import(runtime_,file,assets,Editor::project.build/"bin/assets");
+        auto path=AssetImport::import(runtime_,file,assets,Editor::project.build/"bin/assets");
         if (!path) {report(fail(path.error()),{});return;}
         files_.refresh();
         if (path->parts.empty()) {
@@ -1035,7 +953,11 @@ class Workspace {
         }
         auto* o = e.object();
         if (!o) {
-            ui_.text({x, 160, w, 24}, "No selection", dim);
+            if (e.scene().spatial()) ui_.text({x, 160, w, 24}, "No selection", dim);
+            else {
+                field(160, "Canvas W", std::to_string(e.scene().canvasWidth));
+                field(190, "Canvas H", std::to_string(e.scene().canvasHeight));
+            }
             return;
         }
         auto* object = edit ? nullptr : play_.object(runtime_, e.index);
@@ -1157,13 +1079,6 @@ class Workspace {
             field(347, "Rot Z", std::to_string(o->rz));
             field(384, "Color", o->color);
             ui_.rawFill({x, 414, w, 8}, o->rgb());
-            ui_.text({x, 432, 66, 24}, "Role", dim);
-            if (ui_.button({panels_.right + 85, 432, w - 73, 24}, o->role, false, edit)) {
-                document_.store("Change role");
-                o->role = o->role == "Player" ? "Exit" : o->role == "Exit" ? "Block" : "Player";
-                if (!e.data.validate(document_.catalog))
-                    o->role = "Exit";
-            }
         }
         if (o->role != "Camera") materials.field(ui_, x, 462, w, o->material, edit);
         int actions = o->role == "Camera" ? 392 : 494;
@@ -1186,7 +1101,9 @@ class Workspace {
     Status viewport(Box region, bool header) {
         int a = region.x, w = region.w, right = a + w + 2, top = region.y + (header ? 31 : 0),
             bottom = region.y + region.h;
-        const bool spatial = document_.edit.scene().spatial();
+        const auto& level = document_.edit.scene();
+        const bool spatial = level.spatial();
+        const int cw = level.canvasWidth, ch = level.canvasHeight;
         if (!play_.playing() && asset_.active()) {
             view_ = region;
             scale_ = 1;
@@ -1221,7 +1138,7 @@ class Workspace {
                     return {};
                 }
             } else if (w >= 550)
-                ui_.text({a + 88, region.y, 130, 31}, "320 x 240", dim);
+                ui_.text({a + 88, region.y, 130, 31}, std::to_string(cw) + " x " + std::to_string(ch), dim);
             if (!spatial && !play_.playing() && w >= 530 && !dialogue_.source().empty() &&
                 ui_.button({a + 193, region.y + 4, 85, 22}, "Dialogue", dialogue_.editing(script_))) {
                 if (dialogue_.editing(script_))
@@ -1242,7 +1159,7 @@ class Workspace {
             if (w >= 190 && !spatial && !play_.playing() &&
                 !dialogue_.toolbar(script_, ui_, {right - 187, region.y + 4, 180, 22})) {
                 if (ui_.button({right - 187, region.y + 4, 50, 22}, "Fit",
-                               canvas_.zoom == 1 && canvas_.x == 160 && canvas_.y == 120))
+                               canvasView_.canvas.zoom == 1 && canvasView_.canvas.x == cw * .5f && canvasView_.canvas.y == ch * .5f))
                     navigation_.reset = true;
                 if (ui_.button({right - 135, region.y + 4, 60, 22}, "Grid", grid_))
                     grid_ = !grid_;
@@ -1250,8 +1167,9 @@ class Workspace {
                     snap_ = !snap_;
             }
         }
-        scale_ = std::max(.1f, std::min((w - 24) / 320.f, (bottom - top - 23) / 240.f));
-        int vw = int(320 * scale_), vh = int(240 * scale_);
+        Alpha::Engine::Levels::View view{0, 0, unsigned(std::max(1, w - 24)), unsigned(std::max(1, bottom - top - 23))};
+        scale_ = view.fit(cw, ch);
+        const int vw = int(view.width), vh = int(view.height);
         view_ = {a + (w - vw) / 2, top + (bottom - top - vh) / 2, vw, vh};
         const int x = view_.x, y = view_.y;
         if (play_.playing() || spatial) {
@@ -1260,7 +1178,8 @@ class Workspace {
             ui_.fill({x + vw, y, right - 2 - x - vw, vh}, 0x222222);
             ui_.fill({a, y + vh, w, bottom - y - vh}, 0x222222);
         }
-        Gameplay::Layout::View view{x, y, unsigned(vw), unsigned(vh)};
+        view.x = x;
+        view.y = y;
         if (play_.playing()) {
             play_.view(view);
             return {};
@@ -1281,134 +1200,17 @@ class Workspace {
             }
             return status;
         }
-        auto& edit = document_.edit;
-        auto& objects = edit.scene().objects;
-        canvas_.update(navigation_, edit.object(), view_, scale_);
-        const float scale = scale_ * canvas_.zoom;
-        const int originX = int(std::lround(x + vw * .5f - canvas_.x * scale));
-        const int originY = int(std::lround(y + vh * .5f - canvas_.y * scale));
-        const Box area{a, top, w, bottom - top};
-        auto clip = [](Box r, Box bounds) {
-            int l = std::max(r.x, bounds.x), t = std::max(r.y, bounds.y);
-            int rgt = std::min(r.x + r.w, bounds.x + bounds.w);
-            int btm = std::min(r.y + r.h, bounds.y + bounds.h);
-            return Box{l, t, std::max(0, rgt - l), std::max(0, btm - t)};
-        };
-        const auto visible = clip({originX, originY, int(320 * scale), int(240 * scale)}, area);
-        auto& frame = runtime_.draw();
-        bool drawn = true;
-        auto fill = [&](Box box, unsigned rgb, const Material* material = nullptr) {
-            if (box.w > 0 && box.h > 0)
-                drawn &= frame.fill(box.x, box.y, box.w, box.h, rgb, {.material = material});
-        };
-        fill(area, 0x222222);
-        fill(visible, 0x292c30);
-        if (grid_) {
-            for (int i = 0; i < 320; i += 16)
-                fill(clip({originX + int(i * scale), visible.y, 1, visible.h}, visible),
-                         i % 64 ? 0x34373b : 0x414449);
-            for (int i = 0; i < 240; i += 16)
-                fill(clip({visible.x, originY + int(i * scale), visible.w, 1}, visible),
-                         i % 64 ? 0x34373b : 0x414449);
-        }
-        auto mx = (ui_.mouse.x - originX) / scale, my = (ui_.mouse.y - originY) / scale;
-        if (!navigation_.moving() && !dialogue_.editing(script_) && ui_.click(area)) {
-            select(-1);
-            for (int i = int(objects.size()) - 1; ui_.hover(visible) && i >= 0; --i) {
-                auto& o = objects[i];
-                if (!TransformTool::hit(o,mx,my,spriteFor(o)))
-                    continue;
-                select(i);
-                if (ui_.gestures.twice) {
-                    canvas_.update({.focus = true}, &o, view_, scale_);
-                    break;
-                }
-                if (transform_.rotating()) {
-                    transform_.begin(document_,ui_.mouse.x,ui_.mouse.y,originX+o.x*scale,originY+o.y*scale);
-                    break;
-                }
-                dx_ = mx - o.x;
-                dy_ = my - o.y;
-                dragPage_ = edit.page;
-                dragRevision_ = document_.history().head();
-                moved_ = false;
-                movingBranch_ = edit.scene().branch(i);
-                dragging_ = true;
-                break;
-            }
-        }
-        transform_.update(document_,ui_.mouse,snap_,view_);
-        if (!ui_.mouse.down ||
-            (dragging_ && (dragPage_ != edit.page || dragRevision_ != document_.history().head())))
-            dragging_ = false;
-        if (dragging_ && edit.object()) {
-            auto* o = edit.object();
-            const int step = snap_ ? 8 : 1;
-            auto nx = std::clamp(int((mx - dx_) / step + .5f) * step, 0, 320);
-            auto ny = std::clamp(int((my - dy_) / step + .5f) * step, 0, 240);
-            if (o->x != nx || o->y != ny) {
-                if (!moved_)
-                    document_.store("Move " + o->name);
-                moved_ = true;
-                dragRevision_ = document_.history().head();
-                edit.scene().move(movingBranch_, nx - o->x, ny - o->y);
-            }
-        } else
-            moved_ = false;
-        for (int i = 0; i < int(objects.size()); ++i) {
-            const auto& o = objects[i];
-            if (auto* sprite = spriteFor(o)) {
-                styled_ = true;
-                drawn &= TransformTool::sprite(frame,o,originX+o.x*scale,originY+o.y*scale,scale,*sprite,i==edit.index,visible);
-                continue;
-            }
-            if(o.rz) {
-                float px=originX+o.x*scale, py=originY+o.y*scale;
-                float radius=std::hypot(float(o.width),float(o.height))*scale*.5f;
-                if(px+radius>=visible.x && py+radius>=visible.y && px-radius<=visible.x+visible.w && py-radius<=visible.y+visible.h)
-                    drawn &= TransformTool::draw(frame,o,px,py,scale,previewSurface(o.material),i==edit.index);
-                continue;
-            }
-            int l = originX + int((o.x - o.width * .5f) * scale);
-            int t = originY + int((o.y - o.height * .5f) * scale);
-            int r = originX + int((o.x + o.width * .5f) * scale);
-            int b = originY + int((o.y + o.height * .5f) * scale);
-            auto rect = clip({l, t, std::max(1, r - l), std::max(1, b - t)}, visible);
-            if (!rect.w || !rect.h)
-                continue;
-            const Material* surface = previewSurface(o.material);
-            if (surface && (rect.x != l || rect.y != t || rect.w != r - l || rect.h != b - t)) {
-                Material cropped = *surface;
-                cropped.offsetU = float(rect.x - l) / std::max(1, r - l);
-                cropped.offsetV = float(rect.y - t) / std::max(1, b - t);
-                cropped.scaleU = float(rect.w) / std::max(1, r - l);
-                cropped.scaleV = float(rect.h) / std::max(1, b - t);
-                surface = frame.style(std::move(cropped));
-            }
-            fill(rect, o.rgb(), surface);
-            if (i == edit.index) {
-                auto outline = clip({rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4}, area);
-                fill({outline.x, outline.y, outline.w, 1}, 0xffa547);
-                fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, 0xffa547);
-                fill({outline.x, outline.y, 1, outline.h}, 0xffa547);
-                fill({outline.x + outline.w - 1, outline.y, 1, outline.h}, 0xffa547);
-                for (int px : {l, r})
-                    for (int py : {t, b})
-                        fill(clip({px - 3, py - 3, 6, 6}, area), 0xffffff);
-            }
-        }
+        auto status = canvasView_.draw(runtime_.draw(), navigation_,
+            {view_, {a, top, w, bottom - top}, scale_, snap_, grid_, dialogue_.editing(script_)}, styled_,
+            [&](int index) { select(index); }, [&](const Object& o) { return spriteFor(o); },
+            [&](const auto& path) { return previewSurface(path); });
         if (dialogue_.editing(script_)) {
             dialogue_.draw(script_, ui_, runtime_, view_);
             styled_ = true;
         }
-        if (!drawn)
-            return fail("Scene preview exceeds the draw budget");
-        return {};
+        return status;
     }
 
-    bool moved_{};
-    unsigned dragRevision_{};
-    int dragPage_{};
     Camera2D camera_{};
     void diagnostic(std::string_view text) {
         if (text.empty() || play_.playing())
@@ -1506,7 +1308,7 @@ class Workspace {
                             1,
                             camera.distance()};
         } else
-            frame.camera = {canvas_.x, canvas_.y, 0, 0, 0, 0, canvas_.zoom};
+            frame.camera = {canvasView_.canvas.x, canvasView_.canvas.y, 0, 0, 0, 0, canvasView_.canvas.zoom};
         frame.focus = field_ == "LuaField" ? customFocus_ : "";
         if (!frame.focus.empty())
             frame.draft = draft_;
@@ -1538,7 +1340,8 @@ class Workspace {
                 sceneView_.camera().place({{c.x, c.y, c.z}, {c.rx, c.ry, c.rz}},
                                           std::clamp(c.distance, .15f, 3500.f));
             else
-                canvas_ = {c.x, c.y, std::clamp(c.zoom, .25f, 32.f)};
+                canvasView_.canvas = {c.x, c.y, std::clamp(c.zoom, .25f, 32.f),
+                           document_.edit.scene().canvasWidth, document_.edit.scene().canvasHeight};
         }
         grid_ = frame.flags.grid;
         snap_ = frame.flags.snap;
@@ -1646,7 +1449,7 @@ class Workspace {
         int head = header ? 31 : 0;
         bool visible = scene.w >= 40 && scene.h >= head + 30;
         if (play_.playing() || asset_.active() || DialogueGraph::editing(script_) || !visible || (custom ? frame.flags.dragging : panels_.resizing()) ||
-            dragging_ || transform_.dragging()) {
+            canvasView_.dragging() || transform_.dragging()) {
             sceneMouse_.cancel();
             navigation_ = {};
         } else {

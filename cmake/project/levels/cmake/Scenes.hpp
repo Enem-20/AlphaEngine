@@ -50,7 +50,6 @@ class Scenes {
         float seconds{};
         bool sprites{};
 #endif
-        unsigned firstPlayer{~0u};
         bool linked{};
         unsigned branchCount{};
 #if ALPHA_EDITOR
@@ -174,8 +173,6 @@ class Scenes {
                 auto rectangle = (*object)->addComponent(shape);
                 if (!rectangle)
                     return Alpha::Engine::fail(rectangle.error());
-                if (placement.role == Layout::Role::Player && firstPlayer == ~0u)
-                    firstPlayer = size - 1;
             }
             if (placement.material && *placement.material) {
                 Alpha::Engine::Material paint;
@@ -206,7 +203,6 @@ class Scenes {
                 }
                 --size;
             }
-            firstPlayer = ~0u;
             return {};
         }
     } active_;
@@ -256,6 +252,7 @@ class Scenes {
     }
 #endif
     Layout::View view;
+    const Layout::Level& currentLevel() const { return levels_[active_.index]; }
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
     const Layout::SpriteClip* spriteClip(unsigned i) const {
         return i<active_.size ? levels_[index()].objects[i].clip : nullptr;
@@ -338,6 +335,31 @@ class Scenes {
             if (auto* item = object(runtime, index)) active_.previous[index] = item->transform();
         }
     }
+    Status fitCanvas(Runtime& runtime) {
+        if (!count_) return Alpha::Engine::fail("No scenes loaded");
+        auto window = runtime.windows().main();
+        if (!window) return {};
+        auto width = window->width().value_or(0), height = window->height().value_or(0);
+#if !ALPHA_PS1
+        if (auto mouse = window->pointer(); mouse && mouse->drawableWidth > 0 && mouse->drawableHeight > 0) {
+            width = mouse->drawableWidth;
+            height = mouse->drawableHeight;
+        }
+#endif
+        if (!width || !height) return {};
+        view = {0, 0, width, height};
+        const auto& level = levels_[index()];
+        Alpha::Engine::Camera2D camera{};
+        if (level.camera < 0) {
+            const float scale = view.fit(level.canvasWidth, level.canvasHeight);
+            camera = {-view.x / scale, -view.y / scale, scale};
+#if ALPHA_PS1
+            view = {0, 0, unsigned(level.canvasWidth), unsigned(level.canvasHeight)};
+#endif
+        }
+        if (auto current = window->camera(); current && *current == camera) return {};
+        return window->setCamera(camera.x, camera.y, camera.zoom);
+    }
     int camera(Runtime& runtime) const {
         if (!active_.size) return -1;
         const auto& level = levels_[index()];
@@ -366,7 +388,7 @@ class Scenes {
                 auto* shape = item->getComponent<Rectangle>();
                 if (!shape) continue;
                 if (auto status = clip->paint(runtime, active_.seconds, item->transform(), *shape,
-                                              view.x, view.y, view.width / 320.f); !status) return status;
+                                              view.x, view.y, float(view.width) / scene.canvasWidth); !status) return status;
             }
         }
 #endif
@@ -524,16 +546,14 @@ class Scenes {
         };
         const auto primary = input(0u);
         if (auto scene = destination(primary); scene != count_) return load(runtime, scene);
-        unsigned ordinal = 0;
-        for (unsigned i = active_.firstPlayer; i < active_.size; ++i) {
-            if (level.objects[i].role != Layout::Role::Player) continue;
-            unsigned port = ordinal++;
+        bool controlled = false;
+        for (unsigned i = 0; i < active_.size; ++i) {
             auto* player = object(runtime, i);
             if (!player || !player->active()) continue;
-            if (auto* binding = player->getComponent<Components::PlayerInput>()) {
-                if (binding->player < 0) continue;
-                port = unsigned(binding->player);
-            }
+            const auto* binding = player->getComponent<Components::PlayerInput>();
+            if (!binding || binding->player < 0) continue;
+            controlled = true;
+            const auto port = unsigned(binding->player);
             const auto keys = port ? input(port) : primary;
             if (auto scene = destination(keys); scene != count_) return load(runtime, scene);
             const int dx = keys.held(GameButton::Right) - keys.held(GameButton::Left);
@@ -552,29 +572,33 @@ class Scenes {
                 return p < 0 ? 0.f : p > end ? end : p;
             };
             auto& position = player->transform().position;
-            position.x = move(position.x, dx, 320);
-            position.y = move(position.y, dy, 240);
+            position.x = move(position.x, dx, level.canvasWidth);
+            position.y = move(position.y, dy, level.canvasHeight);
         }
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
         simulate(runtime, dt, [](float) {});
 #endif
         sync(runtime);
-        if (!ordinal) return {};
+        if (!controlled) return {};
         for (unsigned i = 0; i < active_.size; ++i) {
-            if (level.objects[i].role != Layout::Role::Exit) continue;
             auto* exit = object(runtime, i);
             if (!exit || !exit->active()) continue;
+            const auto* trigger = exit->getComponent<Components::SceneExit>();
+            if (!trigger || !trigger->enabled) continue;
+            const auto* gate = exit->getComponent<Rectangle>();
+            if (!gate) continue;
             const auto target = exit->transform().position;
-            const auto& gate = level.objects[i].rectangle;
-            for (unsigned j = active_.firstPlayer; j < active_.size; ++j) {
-                if (level.objects[j].role != Layout::Role::Player) continue;
+            for (unsigned j = 0; j < active_.size; ++j) {
+                if (i == j) continue;
                 auto* player = object(runtime, j);
                 if (!player || !player->active()) continue;
+                const auto* binding = player->getComponent<Components::PlayerInput>();
+                if (!binding || binding->player < 0) continue;
                 const auto* body = player->getComponent<Rectangle>();
-                if (!body) return fail("Player rectangle missing");
+                if (!body) continue;
                 const auto& position = player->transform().position;
-                const auto dx = (body->width + gate.width) / 2;
-                const auto dy = (body->height + gate.height) / 2;
+                const auto dx = (body->width + gate->width) / 2;
+                const auto dy = (body->height + gate->height) / 2;
                 if (position.x > target.x - dx && position.x < target.x + dx &&
                     position.y > target.y - dy && position.y < target.y + dy)
                     return load(runtime, next);

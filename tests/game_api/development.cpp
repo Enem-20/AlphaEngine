@@ -134,6 +134,9 @@ void levels(Runtime& game) {
         return total;
     };
     MUST(app.start(game));
+    Alpha::Engine::Levels::View viewport{0, 0, 320, 240};
+    CHECK(viewport.fit(640, 360) == .5f);
+    CHECK(viewport.x == 0 && viewport.y == 30 && viewport.width == 320 && viewport.height == 180);
     CHECK(!std::strcmp(scenes.name(), "Harbor"));
     CHECK(count() == 4);
     const auto revision = scenes.revision();
@@ -152,12 +155,28 @@ void levels(Runtime& game) {
     dock->setActive(true);
     MUST(dock->removeComponent<Gameplay::Components::Velocity>());
     MUST(dock->removeComponent<Gameplay::Components::Spin>());
+    MUST(dock->addComponent(Gameplay::Components::PlayerInput{2}));
+    auto controls = [](unsigned port) {
+        return GameInput{static_cast<unsigned short>(port == 2 ? GameButton::Right : GameButton::Left)};
+    };
+    MUST(scenes.updateControls(game, .1f, controls));
+    CHECK(dock->transform().position.x == 172);
+    MUST(dock->removeComponent<Gameplay::Components::PlayerInput>());
+    MUST(scenes.updateControls(game, .1f, controls));
+    CHECK(dock->transform().position.x == 172);
+    dock->transform().position.x = 162;
     MUST(scenes.updateSystems(game, .25f));
     CHECK(dock->transform().position.x == 162 && dock->transform().rotation.z == 10);
     game.each<Transform, Rectangle>([](Transform& t, const Rectangle& r) {
         if (r.width == 16)
             t.position = {275, 150};
     });
+    auto* gate = scenes.object(game, 2)->getComponent<Gameplay::Components::SceneExit>();
+    CHECK(gate);
+    gate->enabled = false;
+    MUST(app.frame(game, .01f));
+    CHECK(!std::strcmp(scenes.name(), "Harbor"));
+    gate->enabled = true;
     MUST(app.frame(game, .01f));
     CHECK(count() == 4 && !std::strcmp(scenes.name(), "Beacon"));
     for (int i = 0; i < 10; ++i)

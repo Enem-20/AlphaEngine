@@ -7,7 +7,13 @@
 #include <string>
 #include <vector>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
+template<class Replace>
+struct TextEdit {
+    const std::string& text;
+    Replace splice;
+};
+
 class DialogueGraphData {
     using Json = Alpha::Json::Codec;
     using Array = Alpha::Json::Array;
@@ -153,15 +159,16 @@ class DialogueGraphData {
         return true;
     }
     static std::string quote(std::string_view s) { return Json{}.serialize(Value(s)).value(); }
-    void connect(auto& editor, const Output& output, std::string_view target, bool alternate,
+    template<class Replace>
+    void connect(TextEdit<Replace> edit, const Output& output, std::string_view target, bool alternate,
                  bool terminal = false) const {
         auto range = output.range;
         if (output.automatic) {
-            editor.splice(range.begin, range.end, target.empty() ? "null" : quote(target));
+            edit.splice(range.begin, range.end, target.empty() ? "null" : quote(target));
             return;
         }
         auto json = Json{}.parse(
-            std::string_view(editor.document().text).substr(range.begin, range.end - range.begin));
+            std::string_view(edit.text).substr(range.begin, range.end - range.begin));
         if (!json || !json->getIf<Object>()) return;
         auto& obj = *json->getIf<Object>();
         if (terminal) {
@@ -177,13 +184,14 @@ class DialogueGraphData {
             obj.erase("action");
             obj["id"] = target;
         }
-        editor.splice(range.begin, range.end, Json{}.serialize(*json).value());
+        edit.splice(range.begin, range.end, Json{}.serialize(*json).value());
     }
-    bool addNode(auto& editor, int source, bool linked) const {
+    template<class Replace>
+    bool addNode(TextEdit<Replace> edit, int source, bool linked) const {
         const auto& from = nodes[source];
         if (linked && !canReply(from)) return false;
         auto fits = [&](const std::string& item) {
-            return item.size() + editor.document().text.size() <= DialogueProfile::limit;
+            return item.size() + edit.text.size() <= DialogueProfile::limit;
         };
         unsigned i = unsigned(nodes.size());
         std::string name;
@@ -215,22 +223,22 @@ class DialogueGraphData {
         auto end = nodes.back().range.end;
         if (!linked) {
             if (!fits(item)) return false;
-            editor.splice(end, end, item);
+            edit.splice(end, end, item);
             return true;
         }
         auto begin = from.choices.end - 1;
         auto change = std::string(automatic || from.outputs.empty() ? "" : ", ") +
                       "{\"text\": \"New answer\", \"id\": " + quote(name) + "}";
-        std::string patch = editor.document().text.substr(from.range.begin, end - from.range.begin);
+        std::string patch = edit.text.substr(from.range.begin, end - from.range.begin);
         patch.insert(begin - from.range.begin, change);
         if (automatic) {
             auto at = from.outputs.front().range;
             auto offset = at.begin - from.range.begin + (at.begin > begin ? change.size() : 0);
             patch.replace(offset, at.end - at.begin, "null");
         }
-        if (editor.document().text.size() - (end - from.range.begin) + patch.size() + item.size() > DialogueProfile::limit)
+        if (edit.text.size() - (end - from.range.begin) + patch.size() + item.size() > DialogueProfile::limit)
             return false;
-        editor.splice(from.range.begin, end, patch + item);
+        edit.splice(from.range.begin, end, patch + item);
         return true;
     }
     bool canReply(const Node& node) const {
@@ -240,6 +248,7 @@ class DialogueGraphData {
         return node.outputs.size() > profile.minReplies && !node.outputs.back().automatic;
     }
     std::string_view removalBlock(int index) const {
+        if (index < 0 || index >= int(nodes.size())) return "Invalid node";
         if (nodes.size() < 2) return "Cannot delete the last node";
         const auto& node = nodes[index];
         if (profile.entry == node.name.text) return "Cannot delete the dialogue entry node";
@@ -253,10 +262,11 @@ class DialogueGraphData {
                     return "Add another reply to the source node first";
         return {};
     }
-    bool removeNode(auto& editor, int index) const {
+    template<class Replace>
+    bool removeNode(TextEdit<Replace> edit, int index) const {
         if (!removalBlock(index).empty()) return false;
         const auto& target = nodes[index].name.text;
-        std::string_view source = editor.document().text;
+        std::string_view source = edit.text;
         std::string patch;
         Range span{};
         auto replace = [&](Range range, std::string_view value) {
@@ -306,14 +316,15 @@ class DialogueGraphData {
                 ++j;
             }
         }
-        editor.splice(span.begin, span.end, std::move(patch));
+        edit.splice(span.begin, span.end, std::move(patch));
         return true;
     }
-    void removeChoice(auto& editor, const Node& node) const {
+    template<class Replace>
+    void removeChoice(TextEdit<Replace> edit, const Node& node) const {
         const auto& outputs = node.outputs;
         if (!canRemoveChoice(node)) return;
         auto begin = outputs.size() > 1 ? outputs[outputs.size() - 2].range.end : node.choices.begin + 1;
-        editor.splice(begin, outputs.back().range.end, "");
+        edit.splice(begin, outputs.back().range.end, "");
     }
 };
 }

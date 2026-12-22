@@ -51,6 +51,7 @@ if(TARGET AlphaDevice)
     endif()
     include("${CMAKE_CURRENT_LIST_DIR}/PackTool.cmake")
     alpha_install_packer("${package_dir}")
+    install(FILES cmake/Authoring.cmake DESTINATION ${package_dir})
     # The installed project generator also prepares PS1 SDKs for portable games.
     install(FILES cmake/PlayStation.cmake cmake/PlayStationGCC.cmake
             cmake/PlayStationSDK.cmake cmake/PlayStationOptimization.cmake DESTINATION ${package_dir})

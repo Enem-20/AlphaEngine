@@ -2,18 +2,22 @@
 #include "SpriteData.hpp"
 #include <algorithm>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
+template<class Data>
 struct SpriteSlicer {
+    using SpriteCell = typename Data::SpriteCell;
+    using SpriteFrames = typename Data::SpriteFrames;
     static Result<SpriteFrames> grid(int width, int height, SpriteCell box) {
-        if (width % box.w || height % box.h) return fail("Grid cell size must divide the image dimensions");
-        if (std::int64_t(width / box.w) * (height / box.h) > SpriteData::limit) return fail("Too many cells");
+        if (width <= 0 || height <= 0 || box.w <= 0 || box.h <= 0 || width % box.w || height % box.h)
+            return fail("Grid cell size must divide the image dimensions");
+        if (std::int64_t(width / box.w) * (height / box.h) > Data::limit) return fail("Too many cells");
         SpriteFrames frames;
         for (int y = 0; y < height; y += box.h)
             for (int x = 0; x < width; x += box.w)
                 frames.push_back({x, y, box.w, box.h});
         return frames;
     }
-    static Result<SpriteFrames> alpha(const Texture &texture, int threshold) {
+    static Result<SpriteFrames> alpha(const auto &texture, int threshold) {
         int w = texture.width, h = texture.height;
         if (w < 1 || h < 1 || texture.pixels.size() != std::size_t(w) * h * 4) return fail("Expected RGBA pixels");
         struct Run {
@@ -74,7 +78,7 @@ struct SpriteSlicer {
             }
             for (int i = 0; i < int(islands.size()); ++i) {
                 if (islands[i].parent != i || islands[i].next >= 0) continue;
-                if (frames.size() == SpriteData::limit) return fail("Too many islands. Raise Alpha");
+                if (frames.size() == Data::limit) return fail("Too many islands. Raise Alpha");
                 frames.push_back(islands[i].cell);
             }
             islands.swap(live);

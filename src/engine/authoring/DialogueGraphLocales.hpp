@@ -6,7 +6,7 @@
 #include <span>
 #include <set>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 class DialogueGraphLocales {
     using Path = std::filesystem::path;
     using Status = Alpha::Engine::Status;
@@ -300,43 +300,42 @@ class DialogueGraphLocales {
     }
 
   public:
-    template<class Document>
-    static Status save(Document& active, std::span<Document*> opened) {
-        using Alpha::Engine::fail;
-        auto profile = DialogueProfile::load(active.path);
-        if (!profile) return fail(profile.error());
-        if (profile->locales.empty()) return active.write();
-        std::map<Path, Document*> docs{{active.path, &active}};
-        for (auto* doc : opened)
-            if (doc->dirty() && std::ranges::contains(profile->locales, doc->path)) docs[doc->path] = doc;
+    struct Translation {
+        const std::string& original;
+        const std::string& text;
+        DialogueGraphLocales& history;
+        unsigned currentRevision, savedRevision;
+    };
+    static Status save(const DialogueProfile& profile, const std::map<Path, Translation>& docs,
+                       auto encode, auto accept) {
         std::map<Path, Draft> drafts;
         std::map<Path, Change> changes;
-        Document* driver{};
+        const Path* driver{};
         for (const auto& [path, doc] : docs) {
             auto bytes = read(path);
-            if (!bytes || *bytes != doc->encode(doc->original_))
+            if (!bytes || *bytes != encode(path, doc.original))
                 return fail("Dialogue changed on disk / " + path.filename().string());
-            auto encoded = doc->encode(doc->text);
+            auto encoded = encode(path, doc.text);
             if (encoded.size() > limit) return fail("Dialogue exceeds 2 MiB");
             auto& draft = drafts[path];
-            if (auto status = draft.prepare(doc->original_, doc->text, *profile); !status)
+            if (auto status = draft.prepare(doc.original, doc.text, profile); !status)
                 return fail(path.filename().string() + " / " + status.error());
             if (draft.old.nodes != draft.next.nodes) {
-                if (driver && drafts.at(driver->path).next.nodes != draft.next.nodes)
+                if (driver && drafts.at(*driver).next.nodes != draft.next.nodes)
                     return fail("Conflicting dialogue structure changes");
-                driver = doc;
+                driver = &path;
             }
             changes.emplace(path, Change{path, std::move(*bytes), std::move(encoded)});
         }
         std::vector<Change> removed;
         if (driver) {
-            const auto& draft = drafts.at(driver->path);
+            const auto& draft = drafts.at(*driver);
             const auto& source = *field<Array>(draft.edited, "nodes");
             auto matches = matchReplies(draft.old, draft.next, *field<Array>(draft.original, "nodes"), source);
             if (!matches) return fail(matches.error());
-            const auto& history = driver->locales_;
-            for (const auto& path : profile->locales) {
-                if (path == driver->path) continue;
+            const auto& history = docs.at(*driver).history;
+            for (const auto& path : profile.locales) {
+                if (path == *driver) continue;
                 auto& change = changes[path];
                 if (auto it = drafts.find(path); it != drafts.end()) {
                     const auto& other = it->second;
@@ -349,7 +348,7 @@ class DialogueGraphLocales {
                     if (!bytes) return fail(bytes.error());
                     change = {path, *bytes, std::move(*bytes)};
                 }
-                if (history.restoreAt_ && driver->history().head() == history.restoreAt_) {
+                if (history.restoreAt_ && docs.at(*driver).currentRevision == history.restoreAt_) {
                     auto saved = std::ranges::find(history.removed_, path, &Change::path);
                     if (saved == history.removed_.end() || saved->after != change.after)
                         return fail("Translation changed since node deletion");
@@ -365,12 +364,12 @@ class DialogueGraphLocales {
         }
         if (auto status = commit(changes); !status) return status;
         if (driver) {
-            auto& history = driver->locales_;
-            history.restoreAt_ = removed.empty() ? 0 : driver->history().saved();
+            auto& history = docs.at(*driver).history;
+            history.restoreAt_ = removed.empty() ? 0 : docs.at(*driver).savedRevision;
             history.removed_ = std::move(removed);
         }
         for (const auto& [path, doc] : docs)
-            doc->acceptSaved(std::move(changes.at(path).after));
+            accept(path, std::move(changes.at(path).after));
         return {};
     }
 };

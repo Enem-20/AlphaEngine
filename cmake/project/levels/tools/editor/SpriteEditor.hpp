@@ -1,12 +1,13 @@
 #pragma once
-#include "ModelImport.hpp"
-#include "AssetPlacement.hpp"
+#include <Alpha/Engine/Authoring/ModelImport.hpp>
+#include <Alpha/Engine/Authoring/SpriteFiles.hpp>
 #include "Surface.hpp"
 #include "UndoTree.hpp"
-#include "SpriteSlicer.hpp"
+#include "Project.hpp"
 #include <charconv>
 
 namespace Editor {
+using Alpha::Engine::Authoring::ModelImport;
 class SpriteEditor {
     using Path = std::filesystem::path;
     struct State {
@@ -15,7 +16,7 @@ class SpriteEditor {
         unsigned selected{};
     };
     UndoTree<State, 64> history_;
-    std::map<std::string, std::string> saved_;
+    Authoring::SpriteFiles<SpriteClip> files_;
     SpriteCell draft_{};
     SpriteSettings guides_{};
     int drag_{}, startX_{}, startY_{};
@@ -68,7 +69,7 @@ class SpriteEditor {
     std::string texture, name;
     bool editing{}, grid{}, playing{}, stretched{};
     void open(std::string path, int w, int h) {
-        saved_.clear();
+        files_.clear();
         texture = std::move(path);
         name = ModelImport::clean(Path(texture).stem().string());
         width = w;
@@ -238,91 +239,28 @@ class SpriteEditor {
         return {};
     }
     Status draw(Surface &ui, Box frame, Box image);
-    Result<std::string> encode(SpriteCell b) const {
-        return Alpha::Json::Codec{}.serialize(Alpha::Json::Object{{"texture", texture},
-                                                                  {"filter", "nearest"},
-                                                                  {"blend", "alpha"},
-                                                                  {"offsetU", double(b.x) / width},
-                                                                  {"offsetV", double(b.y) / height},
-                                                                  {"scaleU", double(b.w) / width},
-                                                                  {"scaleV", double(b.h) / height}});
-    }
     bool restore(const Path &key, const Material &paint, const std::string &bytes, const Path &assets = {}) {
-        if (key.parent_path() != "materials/sprites" || key.extension() != ".mat" || paint.texture != texture ||
-            !(paint.scaleU > 0 && paint.scaleU <= 1 && paint.scaleV > 0 && paint.scaleV <= 1 &&
-              paint.offsetU >= 0 && paint.offsetU < 1 && paint.offsetV >= 0 && paint.offsetV < 1))
-            return false;
-        SpriteCell b{int(std::lround(paint.offsetU * width)), int(std::lround(paint.offsetV * height)),
-                     int(std::lround(paint.scaleU * width)), int(std::lround(paint.scaleV * height))};
-        auto encoded = encode(fit(b));
-        if (!encoded || *encoded != bytes) return false;
-        auto meta = SpriteData::metadata(key.generic_string());
-        std::error_code ec;
-        if (!assets.empty() && std::filesystem::exists(assets / meta, ec)) {
-            auto raw = readDocumentFile(assets / meta);
-            if (!raw) return false;
-            auto data = SpriteData::decode(*raw);
-            if (!data || data->texture != texture || data->width != width || data->height != height ||
-                data->frames.front() != b)
-                return false;
-            state() = {std::move(data->frames), data->settings, 0};
-            saved_[meta] = std::move(*raw);
-            if (count() > 1) tab = Animation;
-        } else if (ec)
-            return false;
-        else
-            state().frames[0] = b;
+        SpriteData data{texture, width, height, {}, {}};
+        if (!files_.restore(key, paint, bytes, assets, data)) return false;
+        state() = {std::move(data.frames), data.settings, 0};
+        if (count() > 1) tab = Animation;
         measured_ = 0;
         name = key.stem().string();
-        saved_[key.generic_string()] = bytes;
         editing = true;
         return true;
     }
     Result<std::string> save(const Path &assets, const Path &build, auto &&dirty, auto &&invalidate,
                              bool separate = false) {
-        AssetPlacement placement(assets, build);
-        std::map<std::string, std::string> files;
-        auto add = [&](const std::string &key, Result<std::string> bytes) -> Status {
-            if (!bytes) return fail(bytes.error());
-            if (dirty(assets / key)) return fail("Unsaved asset " + key);
-            auto old = saved_.find(key);
-            if (auto status = placement.add(key, *bytes, false, old == saved_.end() ? nullptr : &old->second);
-                !status)
-                return status;
-            files.emplace(key, std::move(*bytes));
-            return {};
-        };
-        std::string first;
         SpriteFrames cells;
         if (grid) {
             auto result = SpriteSlicer::grid(width, height, region());
             if (!result) return fail(result.error());
             cells = std::move(*result);
         }
-        auto spec = clip();
         if (separate) cells = state().frames;
-        for (unsigned i = 0; i < (cells.empty() ? 1 : cells.size()); ++i) {
-            auto key =
-                "materials/sprites/" + name + (cells.empty() ? std::string{} : "_" + std::to_string(i)) + ".mat";
-            if (!cells.empty()) {
-                spec.frames = &cells[i];
-                spec.count = 1;
-            }
-            if (!i) first = key;
-            if (auto status = add(key, encode(spec.frames[0])); !status) return fail(status.error());
-            auto meta = SpriteData::metadata(key);
-            std::error_code ec;
-            if (spec.count > 1 || spec.settings != SpriteSettings{} || saved_.contains(meta)) {
-                if (auto status = add(meta, SpriteData::encode(spec)); !status) return fail(status.error());
-            } else if (std::filesystem::exists(assets / meta, ec) || ec)
-                return fail("Sprite metadata conflict " + meta);
-        }
-        if (auto status = placement.install(invalidate, [](const auto &) -> Status { return {}; }); !status)
-            return fail(status.error());
-        for (auto &[key, bytes] : files)
-            saved_[key] = std::move(bytes);
-        history_.markSaved();
-        return first;
+        auto result = files_.save(assets, build, dirty, invalidate, name, clip(), std::move(cells));
+        if (result) history_.markSaved();
+        return result;
     }
     static Status check(const Path &folder) {
         std::vector<std::uint8_t> pixels(16 * 8 * 4);
@@ -414,7 +352,7 @@ class SpriteEditor {
         auto first = save();
         if (!first || *first != "materials/sprites/test_0.mat") return fail("Sprite grid export");
         auto last = "materials/sprites/test_7.mat";
-        auto expected = editor.encode({24, 8, 8, 8});
+        auto expected = editor.files_.encode(editor.texture, editor.width, editor.height, {24, 8, 8, 8});
         if (!expected || readDocumentFile(folder / "assets" / last) != expected ||
             readDocumentFile(folder / "build" / last) != expected)
             return fail("Grid coordinates");

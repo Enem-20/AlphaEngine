@@ -8,8 +8,8 @@
 
 namespace Editor {
 class ComponentInspector {
-    using Component = Gameplay::Layout::Component;
-    using Property = Gameplay::Layout::Property;
+    using Component = Alpha::Engine::Levels::Component;
+    using Property = Alpha::Engine::Levels::Property;
     enum class Tab { Transform, Attached, Add };
     Tab tab_{};
     std::vector<Component> choices_;

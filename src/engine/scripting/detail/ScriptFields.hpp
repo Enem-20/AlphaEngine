@@ -36,7 +36,9 @@ bool sceneField(T& field, double& value, bool write, bool* boolean) {
 template<class T, bool Widget=false> bool sceneFields(void* pointer, const char* component, const char* member,
                                   double& value, bool write, bool* boolean, const char** text, std::size_t* length) {
     using namespace std::meta;
-    if (!Widget && identifier_of(^^T) != component) return false;
+    if constexpr (!Widget) {
+        if (identifier_of(^^T) != component) return false;
+    }
     if (!member) return true;
     static constexpr auto fields = std::define_static_array(
         nonstatic_data_members_of(^^T, access_context::unprivileged()));

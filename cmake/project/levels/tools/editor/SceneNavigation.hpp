@@ -106,15 +106,16 @@ class SceneMouse {
 };
 
 struct CanvasCamera {
-    float x{160}, y{120}, zoom{1};
+    float x{}, y{}, zoom{1};
+    int width{}, height{};
 
-    void update(const Navigation& nav, const Object* selection, Box frame, float fit) {
-        if (nav.reset)
-            *this = {};
+    void update(const Navigation& nav, const Object* selection, Box frame, float fit, int w, int h) {
+        if (nav.reset || width != w || height != h)
+            *this = {w*.5f, h*.5f, 1, w, h};
         if (nav.focus && selection) {
             x = selection->x;
             y = selection->y;
-            zoom = std::clamp(std::min(200.f / selection->width, 150.f / selection->height), .25f, 32.f);
+            zoom = std::clamp(std::min(w*.625f / selection->width, h*.625f / selection->height), .25f, 32.f);
         }
         if (nav.mode == Navigation::Pan) {
             x -= nav.dx / (fit * zoom);
@@ -127,14 +128,14 @@ struct CanvasCamera {
             y += (nav.y - frame.y - frame.h * .5f) * delta;
             zoom = next;
         }
-        x = std::clamp(x, -130.f / zoom, 320.f + 130.f / zoom);
-        y = std::clamp(y, -100.f / zoom, 240.f + 100.f / zoom);
+        x = std::clamp(x, -130.f / zoom, float(w) + 130.f / zoom);
+        y = std::clamp(y, -100.f / zoom, float(h) + 100.f / zoom);
     }
 };
 
 class SceneCamera {
     static constexpr float rad = .01745329252f;
-    using Basis = Gameplay::Layout::Basis;
+    using Basis = Alpha::Engine::Levels::Basis;
     Transform eye_;
     float distance_{6};
     bool free_{};

@@ -1,4 +1,5 @@
 #include "PlayApi.hpp"
+#include <Scenes.hpp>
 #include "Game.hpp"
 #include "Surface.hpp"
 #include "GamePreview.hpp"
@@ -50,6 +51,20 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
                         });
                 });
             return value;
+        },
+        [](Alpha::Engine::GameObject* live, const Editor::PlayApi::Component& component,
+           const Gameplay::Layout::Property& property) {
+            bool changed = false;
+            if (live)
+                Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
+                    if (component.type != name) return;
+                    if (auto* state = live->getComponent<T>())
+                        Gameplay::Layout::properties(*state, [&](const char* key, auto& data) {
+                            if (property.name == key)
+                                changed = Gameplay::Layout::assign(data, property.value);
+                        });
+                });
+            return changed;
         },
         [](const Gameplay::Layout::Level* levels, unsigned count, unsigned first) -> void* {
             auto* game = new (std::nothrow) Game;

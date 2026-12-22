@@ -5,6 +5,21 @@ namespace Editor {
 struct WorkspaceChecks {
     Workspace& w;
 
+    static Status checkTiles() {
+        PreviewTiles target;
+        GameFrame frame;
+        Box area{8,9,258,32};
+        if (!target.begin(area)) return fail("Cannot begin tile check");
+        DrawCommand triangle{{{254,0},{258,0},{258,4},{258,4}},0x2488cc};
+        if (!target.submit(triangle) || !target.present(frame,area)) return fail("Cannot draw across tiles");
+        auto result = frame.frame();
+        if (result.count!=2 || result.commands[1].points[2].x!=266 || result.commands[1].w!=2)
+            return fail("Preview tile bounds");
+        auto* page = result.texture(result.commands[1].surface.page);
+        if (!page || !page->rgba || page->rgba[0]!=0x24 || page->rgba[1]!=0x88 || page->rgba[2]!=0xcc ||
+            page->rgba[3]!=255 || page->rgba[256*5*4+3]) return fail("Preview tile color");
+        return {};
+    }
     Status checkHierarchy(const std::filesystem::path& file) {
         Document doc(file);
         doc.catalog = w.document_.catalog;
@@ -52,16 +67,16 @@ struct WorkspaceChecks {
         auto broken = doc.edit.data;
         auto& child = broken.scenes.front().objects.front();
         child.parent = 999;
-        if (broken.validate(doc.catalog))
+        if (broken.validate(validator(doc.catalog)))
             return fail("Orphan accepted");
         child.parent = scene.objects[2].id;
-        if (broken.validate(doc.catalog))
+        if (broken.validate(validator(doc.catalog)))
             return fail("Cycle in file accepted");
         child.id = scene.objects[1].id;
         child.parent = 0;
-        if (broken.validate(doc.catalog))
+        if (broken.validate(validator(doc.catalog)))
             return fail("Duplicate object id accepted");
-        if (auto result = w.play_.play(w.runtime_, doc.edit); !result)
+        if (auto result = w.play_.play(w.runtime_, doc.edit.data, doc.edit.page); !result)
             return result;
         auto* root = w.play_.object(w.runtime_, 1);
         auto* leaf = w.play_.object(w.runtime_, 2);
@@ -78,8 +93,8 @@ struct WorkspaceChecks {
         if (scene.objects[2].x != 143)
             return fail("Play leaked hierarchy edits");
         auto spatial = Scene{"3D", {}};
-        spatial.append(EditorFrame::defaultObject(true, 0));
-        spatial.append(EditorFrame::defaultObject(true, 1), 0);
+        spatial.append(Object{"Cube", "Cube", 0, 0, 100, 100, "#61b2de"});
+        spatial.append(Object{"Child", "Cube", 0, 0, 100, 100, "#61b2de"}, 0);
         spatial.objects[1].x = 100;
         auto next = spatial;
         next.objects[0].rz = 90;
@@ -310,7 +325,7 @@ struct WorkspaceChecks {
                 return status;
             if (w.document_.edit.index != -1)
                 return fail("Orbit selected an object");
-        } else if (w.canvas_.zoom <= 1)
+        } else if (w.canvasView_.canvas.zoom <= 1)
             return fail("Canvas did not zoom");
         const float shift = std::min(80.f, w.view_.w * .18f);
         if (auto status = gesture(cx + shift, cy, {.pressX = cx, .pressY = cy, .pressed = SDL_BUTTON_MMASK});
@@ -325,7 +340,7 @@ struct WorkspaceChecks {
         if (spatial) {
             if (w.document_.edit.index != 0 || w.document_.edit.object()->z != 500)
                 return fail("Navigation modified Main Camera");
-        } else if (w.canvas_.x != 160 || w.canvas_.y != 120 || w.canvas_.zoom <= 1)
+        } else if (w.canvasView_.canvas.x != 160 || w.canvasView_.canvas.y != 120 || w.canvasView_.canvas.zoom <= 1)
             return fail("Hierarchy focus failed");
         w.resetView();
         w.select(-1);
@@ -338,7 +353,7 @@ struct WorkspaceChecks {
         auto& edit = w.document_.edit;
         for (unsigned i = 0; i < edit.data.scenes.size(); ++i) {
             edit.page = int(i);
-            if (auto result = w.play_.play(w.runtime_, edit); !result)
+            if (auto result = w.play_.play(w.runtime_, edit.data, edit.page); !result)
                 return result;
             w.play_.view({0, 0, 1280, 800});
             for (int step = 0; step < 6; ++step) {
@@ -363,8 +378,13 @@ struct WorkspaceChecks {
         if (doc.save() || std::filesystem::exists(dir / "scenes/scene-d090.json"))
             return fail("Escaped scene collision accepted");
         doc.edit.data.scenes = {{"A", {}}, {"B", {}}};
+        if (auto result = InspectorEdit::apply(doc, "Canvas W", "1920"); !result) return result;
+        if (auto result = InspectorEdit::apply(doc, "Canvas H", "1080"); !result) return result;
+        if (InspectorEdit::apply(doc, "Canvas H", "0")) return fail("Accepted empty canvas");
         if (auto result = doc.save(); !result) return result;
         if (auto result = doc.load(); !result) return result;
+        if (doc.edit.scene().canvasWidth != 1920 || doc.edit.scene().canvasHeight != 1080)
+            return fail("Lost scene canvas");
         auto b = dir / "scenes/B.json";
         auto first = readDocumentFile(index), second = readDocumentFile(b);
         if (!first || !second || !first->contains("scenes/A.json") || first->contains("objects"))
@@ -436,7 +456,7 @@ struct WorkspaceChecks {
             return status;
         if (auto result = AssetDrop::check(file.parent_path() / "hierarchy" / "models"); !result)
             return result;
-        if (auto result = PreviewTiles::check(); !result) return result;
+        if (auto result = checkTiles(); !result) return result;
         if (auto result = SpriteEditor::check(file.parent_path() / "hierarchy" / "sprites"); !result)
             return result;
         {
@@ -511,10 +531,12 @@ struct WorkspaceChecks {
         if (auto result = clickToolbar(playStop, true); !result)
             return result;
         auto* block = w.play_.object(w.runtime_, 0);
-        auto* health = block ? block->getComponent<Gameplay::Components::Health>() : nullptr;
-        if (!health || health->hp != 75)
+        const auto health = w.document_.edit.scene().objects.front().components.front();
+        auto hp = [&] { return w.document_.catalog->current(block, health, {"hp", -1}); };
+        if (!block || hp() != 75)
             return fail("Component round trip failed");
-        health->hp = 7;
+        if (!w.document_.catalog->assign(block, health, {"hp", 7}) || hp() != 7)
+            return fail("Cannot edit live component");
         if (auto result = clickToolbar(pause, true); !result)
             return result;
         if (w.play_.frames != 1)
@@ -530,8 +552,7 @@ struct WorkspaceChecks {
         if (w.play_.paused || w.play_.frames != 1)
             return fail("Restart failed");
         block = w.play_.object(w.runtime_, 0);
-        health = block ? block->getComponent<Gameplay::Components::Health>() : nullptr;
-        if (!health || health->hp != 75)
+        if (!block || hp() != 75)
             return fail("Play modified the scene component");
         if (auto result = clickToolbar(playStop, false); !result)
             return result;

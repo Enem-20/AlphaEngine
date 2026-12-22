@@ -8,7 +8,7 @@
 #include <map>
 #include <optional>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 struct ModelImport {
     using Path = std::filesystem::path;
     using Text = std::string_view;
