@@ -76,7 +76,8 @@ class SceneLights2D {
     }
     bool obstacle(Point centre, Point half, bool casts) {
         if (!scene_.sight.add(centre, half)) return false;
-        renderer_.obstacle(centre, half, casts);
+        if constexpr (requires { renderer_.obstacle(centre, half, casts); })
+            renderer_.obstacle(centre, half, casts);
         scene_.aimChanged = true;
         scene_.dirty = true;
         return true;
@@ -86,7 +87,10 @@ class SceneLights2D {
         scene_.nearRadius = nearRadius;
         scene_.cutoff = FixedMath::cos12(FixedMath::phaseFromDegrees(angle * -.5f)) / 4096.f;
         scene_.aimChanged = true;
-        return renderer_.load(batch, angle, scene_, peripheral);
+        if constexpr (requires { renderer_.loadBatch(batch, angle); })
+            return renderer_.loadBatch(batch, angle);
+        else
+            return renderer_.load(scene_, peripheral);
     }
     void aim(Point source, Point direction) {
         if (source == scene_.sight.origin && direction == scene_.direction) return;
@@ -98,11 +102,12 @@ class SceneLights2D {
         return scene_.sight.sees(p, scene_.direction, scene_.cutoff, scene_.range, scene_.nearRadius);
     }
     static unsigned tint(unsigned color, unsigned ambient) {
-        return Backend::tint(color, ambient);
+        if constexpr (requires { Backend::tint(color, ambient); }) return Backend::tint(color, ambient);
+        return color;
     }
     bool draw(SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
-              Vec3 ambient, Point lantern, unsigned cone, float gain, float strength, float time, auto&& actors) {
-        if (!renderer_.draw(scene_, batch, area, camera, ambient, lantern, cone, gain, strength, time, actors))
+              Point lantern, const auto& style, auto&& actors) {
+        if (!renderer_.draw(scene_, batch, area, camera, lantern, style, actors))
             return false;
         scene_.dirty = false;
         scene_.aimChanged = false;

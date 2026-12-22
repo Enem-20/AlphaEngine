@@ -21,6 +21,8 @@ function(alpha_fixed_headers sdk)
     foreach(header IN ITEMS core/detail/GameBuffer.hpp serialization/detail/RecordReflection.hpp
             scripting/detail/ScriptReflection.hpp scripting/detail/ScriptFields.hpp scripting/detail/SceneBehaviours.hpp
             graphics/detail/FrameLayers.hpp graphics/detail/DesktopLights2D.hpp graphics/detail/FixedLights2D.hpp
+            graphics/detail/LightComposite2D.hpp graphics/detail/StaticLightGrid2D.hpp
+            graphics/detail/ShaftLighting2D.hpp graphics/detail/LightEffects2D.hpp
             core/detail/SessionStorage.hpp core/detail/RuntimeAccess.hpp
             core/detail/RuntimeServices.hpp core/detail/PackedHost.hpp scene/detail/PackedArchive.hpp
             modules/detail/ModuleEntry.hpp modules/detail/StaticModules.hpp

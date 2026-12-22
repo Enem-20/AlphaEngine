@@ -77,8 +77,7 @@ template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
     }
 
   public:
-    void obstacle(Point, Point, bool) {}
-    bool load(SpriteBatch2D& batch, float angle, const auto&, float) {
+    bool loadBatch(SpriteBatch2D& batch, float angle) {
         alignas(4) std::uint16_t pixels[64 * 64];
         for (int y = -32; y < 32; ++y)
             for (int x = -32; x < 32; ++x) {
@@ -99,7 +98,9 @@ template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
         return modulate(color, ambient);
     }
     bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
-              Vec3, Point lantern, unsigned cone, float gain, float, float, auto& actors) {
+              Point lantern, const auto& style, auto& actors) {
+        const unsigned cone = style.coneColor();
+        const float gain = style.coneGain();
         auto& frame = batch.frame();
         auto project = [&](Point p) { return camera.project(p, area.x, area.y, area.w, area.h); };
         float unit = area.h / (2 * camera.halfHeight);
