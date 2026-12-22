@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CodeDocument.hpp"
+#include "EditorCommand.hpp"
 #include "Surface.hpp"
 #include <SDL3/SDL.h>
 #include <mutex>
@@ -21,29 +22,21 @@ class TextInput {
 
   public:
     static bool SDLCALL capture(void* context, SDL_Event* event) {
-        if (event->type != SDL_EVENT_TEXT_INPUT && event->type != SDL_EVENT_KEY_DOWN)
-            return true;
+        if (event->type != SDL_EVENT_TEXT_INPUT && event->type != SDL_EVENT_KEY_DOWN) return true;
         auto& tool = *static_cast<TextInput*>(context);
         std::lock_guard lock(tool.mutex_);
-        if (event->type == SDL_EVENT_TEXT_INPUT)
-            tool.queue_.push_back({{}, event->text.text});
-        if (event->type == SDL_EVENT_KEY_DOWN)
-            tool.queue_.push_back({event->key, {}});
+        if (event->type == SDL_EVENT_TEXT_INPUT) tool.queue_.push_back({{}, event->text.text});
+        if (event->type == SDL_EVENT_KEY_DOWN) tool.queue_.push_back({event->key, {}});
         return true;
     }
     void listen(bool on) {
-        if (on == tracking_)
-            return;
+        if (on == tracking_) return;
         tracking_ = on;
-        if (on)
-            SDL_AddEventWatch(capture, this);
-        else
-            SDL_RemoveEventWatch(capture, this);
+        if (on) SDL_AddEventWatch(capture, this);
+        else SDL_RemoveEventWatch(capture, this);
         if (auto* window = SDL_GetKeyboardFocus()) {
-            if (on)
-                SDL_StartTextInput(window);
-            else
-                SDL_StopTextInput(window);
+            if (on) SDL_StartTextInput(window);
+            else SDL_StopTextInput(window);
         }
         std::lock_guard lock(mutex_);
         queue_.clear();
@@ -71,10 +64,7 @@ class TextInput {
                      b.h - 6},
                     0x325d89);
         }
-        if (d.text.empty())
-            ui.text({b.x + 7, b.y, b.w - 12, b.h},
-                    hint,
-                    0xaaaaaa);
+        if (d.text.empty()) ui.text({b.x + 7, b.y, b.w - 12, b.h}, hint, 0xaaaaaa);
         else {
             auto begin = d.atColumn(0, left);
             ui.text({b.x + 6, b.y, b.w - 10, b.h},
@@ -88,13 +78,29 @@ class TextInput {
     static void insert(CodeDocument& d, std::string value, bool single) {
         value = CodeDocument::normalize(std::move(value));
         if (single) {
-            if (value.size() + d.text.size() - d.selection().size() > 4096)
-                return;
+            if (value.size() + d.text.size() - d.selection().size() > 4096) return;
             for (auto& ch : value)
-                if (ch == '\n' || ch == '\t')
-                    ch = ' ';
+                if (ch == '\n' || ch == '\t') ch = ' ';
         }
         d.replace(std::move(value));
+    }
+    static void execute(CodeDocument& d, EditorCommand command, bool single = false) {
+        auto p = d.cursor;
+        if (command == EditorCommand::SelectAll) {
+            d.move(0);
+            d.move(d.text.size(), true);
+        }
+        if (command == EditorCommand::Copy || command == EditorCommand::Cut) {
+            if (d.anchor != p && SDL_SetClipboardText(d.selection().c_str()) && command == EditorCommand::Cut)
+                d.replace("");
+        }
+        if (command == EditorCommand::Paste) {
+            auto* text = SDL_GetClipboardText();
+            if (text && *text) insert(d, text, single);
+            SDL_free(text);
+        }
+        if (command == EditorCommand::Undo || command == EditorCommand::Redo)
+            d.undo(command == EditorCommand::Redo);
     }
     static void edit(CodeDocument& d, SDL_KeyboardEvent e, bool single = false) {
         auto p = d.cursor;
@@ -109,24 +115,7 @@ class TextInput {
                 if (d.cursor == d.anchor) d.anchor = d.wordEdge(code == SDL_SCANCODE_DELETE);
                 d.replace("");
             }
-            if (code == SDL_SCANCODE_A) {
-                d.move(0);
-                d.move(d.text.size(), true);
-            }
-            if (code == SDL_SCANCODE_C || code == SDL_SCANCODE_X) {
-                if (d.anchor != p && SDL_SetClipboardText(d.selection().c_str()) && code == SDL_SCANCODE_X)
-                    d.replace("");
-            }
-            if (code == SDL_SCANCODE_V) {
-                auto* text = SDL_GetClipboardText();
-                if (text && *text)
-                    insert(d, text, single);
-                SDL_free(text);
-            }
-            if (code == SDL_SCANCODE_Z)
-                d.undo(shift);
-            if (code == SDL_SCANCODE_Y)
-                d.undo(true);
+            execute(d, EditorKeys::edit(e), single);
             return;
         }
         switch (code) {
@@ -144,8 +133,7 @@ class TextInput {
             break;
         case SDL_SCANCODE_BACKSPACE:
         case SDL_SCANCODE_DELETE:
-            if (d.anchor == p)
-                d.anchor = code == SDL_SCANCODE_DELETE ? d.next(p) : d.prev(p);
+            if (d.anchor == p) d.anchor = code == SDL_SCANCODE_DELETE ? d.next(p) : d.prev(p);
             d.replace("");
             break;
         default:

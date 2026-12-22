@@ -1,7 +1,7 @@
 #pragma once
 #include "EditorProject.hpp"
 
-#include "Surface.hpp"
+#include "ScrollBar.hpp"
 #include <filesystem>
 #include <set>
 
@@ -19,7 +19,8 @@ class FileTree {
     std::vector<Row> rows_;
     std::vector<std::pair<Path, std::filesystem::file_time_type>> watched_;
     Path selection_;
-    int first_{};
+    int first_{}, left_{}, longest_{};
+    ScrollBar horizontal_, vertical_;
     Uint64 next_{};
     bool all_{}, refresh_{true};
     bool visible(const Path& path) const {
@@ -75,35 +76,46 @@ class FileTree {
         rows_.clear();
         watched_.clear();
         scan(root_, 0);
+        longest_ = 0;
+        for (const auto& row : rows_)
+            longest_ = std::max(longest_, std::min(row.depth * 14, 90) + 40 + int(row.name.size()) * 9);
         refresh_ = false;
     }
 
   public:
     bool active{};
     void refresh() { refresh_ = true; }
-    static bool editable(const Path& file) {
-        auto ext = file.extension().string();
-        static constexpr std::string_view text[]{".lua", ".slang", ".slangh", ".cpp", ".hpp", ".h", ".c",
-            ".cc", ".cxx", ".hxx", ".inl", ".inc", ".json", ".mat", ".cmake", ".in", ".txt", ".md",
-            ".glsl", ".frag", ".vert", ".shade", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".xml",
-            ".csv", ".sh", ".cmd", ".ps1", ".py", ".gitignore", ".fnt"};
-        return std::ranges::find(text, ext) != std::end(text) || file.filename() == ".gitignore";
-    }
     void draw(Surface& ui, int width, int top, auto&& modified, auto&& open) {
         update();
         const int bottom = ui.height - 51;
-        const int count = std::max(1, (bottom - top) / 21);
-        first_ += ui.scroll({0, top, width, bottom - top});
-        first_ = std::clamp(first_, 0, std::max(0, int(rows_.size()) - count));
+        Box area{0, top, width, bottom - top};
+        const int total = int(rows_.size());
+        const int columns = (longest_ + 8) / 9;
+        auto visibleRows = [&](int available) {
+            int bar = columns > available / 9 ? ScrollBar::thickness : 0;
+            return std::max(1, (area.h - bar) / 21);
+        };
+        int listWidth = width - (total > visibleRows(width) ? ScrollBar::thickness : 0);
+        const int count = visibleRows(listWidth);
+        if (!ui.gestures.shift) first_ += ui.scroll(area);
+        horizontal_.horizontal(ui, {0, top, listWidth, area.h}, std::max(1, listWidth / 9), columns, left_);
+        vertical_.vertical(ui, {0, top, width, count * 21}, count, total, first_);
         for (int i = first_; i < std::min(int(rows_.size()), first_ + count); ++i) {
             auto& row = rows_[i];
-            Box box{3, top + 21 * (i - first_), width - 6, 21};
+            Box box{3, top + 21 * (i - first_), listWidth - 6, 21};
             if (row.path == selection_ || ui.hover(box))
                 ui.fill(box, row.path == selection_ ? 0x325c87 : 0x444444);
-            int x = 7 + std::min(row.depth * 14, std::max(0, width - 90));
-            if (row.folder)
+            int x = 7 + std::min(row.depth * 14, 90) - left_ * 9;
+            if (row.folder && x >= 0)
                 ui.text({x, box.y, 15, 21}, row.expanded ? "-" : "+", 0xe9c988);
-            ui.text({x + 15, box.y, width - x - 22, 21}, modified(row.path) ? row.name + " *" : row.name,
+            auto name = std::string_view(row.name);
+            int label = x + 15;
+            while (label < 0 && !name.empty()) {
+                name.remove_prefix(1);
+                while (!name.empty() && (name.front() & 0xc0) == 0x80) name.remove_prefix(1);
+                label += 9;
+            }
+            ui.text({std::max(0,label), box.y, listWidth - std::max(0,label) - 7, 21}, modified(row.path) ? std::string(name) + " *" : name,
                     row.link ? 0x999999 : row.folder ? 0xe9c988 : 0xdddddd);
             if (ui.click(box)) {
                 selection_ = row.path;

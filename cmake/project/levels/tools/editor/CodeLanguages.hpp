@@ -1,0 +1,160 @@
+#pragma once
+#include "CodeHints.hpp"
+#include <concepts>
+
+namespace Editor {
+using CodeWords = std::set<std::string, std::less<>>;
+struct LanguageData {
+    const std::filesystem::path& path;
+    CodeWords& words;
+    CodeHints& hints;
+    static void add(CodeWords& target, const char* source) {
+        std::istringstream stream(source);
+        for (std::string word; stream >> word;) target.insert(word);
+    }
+};
+struct JsonLanguage {
+    static bool accepts(const std::filesystem::path& ext) { return ext == ".json" || ext == ".mat"; }
+    static void populate(LanguageData& data) {
+        auto& [path, words_, hints] = data;
+        if (path.filename().string().ends_with(".ui.json"))
+            LanguageData::add(
+                words_,
+                "parent anchorMin anchorMax pivot position sizeDelta compact color visible sprite spriteSize "
+                "spriteFill text border "
+                "normal highlighted selected pressed disabled fade align vertical fontSize "
+                "padding spacing alignment controlHeight expandHeight minFontSize wrapText $pixelScale");
+        else if (path.parent_path().filename() == "dialogues")
+            LanguageData::add(
+                words_,
+                "characters id name nodes characterId sentences options text nextId entry alternate action");
+        else if (path.extension() == ".mat")
+            LanguageData::add(words_, "texture shader blend filter r g b a offsetU offsetV scaleU scaleV "
+                                      "parameters components variants state alpha additive linear nearest");
+        else if (path.filename() == "limits.json")
+            LanguageData::add(words_,
+                              "objects componentBytes objectNameBytes scriptArgumentBytes widgets vertices "
+                              "triangles drawCommands luaBytes luaInstances resources resourceBytes desktop "
+                              "ps1 dynamic");
+        else if (path.filename() == "scenes.json" || path.parent_path().filename() == "scenes")
+            LanguageData::add(
+                words_,
+                "scenes objects id parent name role Player Block Exit Camera Cube Pyramid x y z rx ry rz "
+                "width height depth scaleX scaleY scaleZ unitAlias unitScale color material origin "
+                "components type fields value Health PlayerInput player Velocity Spin Camera3D priority");
+        else if (path.parent_path().filename() == "ui")
+            LanguageData::add(
+                words_, "type children Column Text Button ProgressBar Slider Image id text color onClick "
+                        "value min max step font fontSize align anchor padding gap width height background "
+                        "referenceWidth referenceHeight window order script interactable");
+    }
+};
+struct LuaLanguage {
+    static bool accepts(const std::filesystem::path& ext) { return ext == ".lua"; }
+    static void populate(LanguageData& data) {
+        auto& [path, words_, hints] = data;
+        if (path.parent_path().filename() == "editor")
+            LanguageData::add(
+                words_,
+                "Panel panel background accent textColor button hierarchyWidth inspectorWidth "
+                "bottomHeight action Focus Fit Grid Snap Create Build Undo Redo "
+                "editor layout Draw Toolbar StatusBar Hierarchy Project Scene Inspector Console "
+                "Output print "
+                "History Row Column "
+                "Tabs Custom Field Space Panel describe history checkout historyId savedId head "
+                "selection selected "
+                "scene sceneName sceneCount count componentAt componentType componentCount "
+                "component fieldAt fieldCount "
+                "newObject object id parent setParent childAt childCount removeComponent select "
+                "camera zoom distance active enabled "
+                "visible split gap padding "
+                "run pressed mouseX mouseY wheel held key open file fileCount typeCount code "
+                "editing replaceCode log "
+                "fill outline label field button draw header playing paused frame New New2D "
+                "New3D NewChild Unparent Delete DeleteScene "
+                "Duplicate AddComponent TogglePlay Pause Step Play Stop Save EditorUI Scripts "
+                "Project Files Reload UndoScene "
+                "RedoScene SaveScene Preview NewComponent NewScript NewShader NewUI NewMaterial NewDialogue");
+        LanguageData::add(
+            words_, "ui mount bind state set get onClick onChange createObject destroyObject findObject "
+                    "addComponent getComponent self Awake Start Update OnEnable OnDisable OnDestroy string "
+                    "format math assert Label Icon");
+        if (!project.build.empty()) {
+            hints.read(project.build / "lua/AlphaEngine.lua");
+            hints.read(project.build / "lua/GameScripts.lua");
+        }
+        if (!project.sdk.empty())
+            hints.read(std::filesystem::path(project.sdk) / "lib/cmake/AlphaEngine/scripts/LuaEngine.lua.in");
+        if (path.parent_path().filename() == "editor") hints.read(project.root / "tools/editor/Editor.lua");
+        for (auto api : {"ui:mount(root)", "ui:state(initial)", "ui:bind(deps, compute)", "ui:findObject(id)",
+                         "self:getComponent(name)", "Update(dt)", "Start()", "Awake()"})
+            hints.add(api);
+    }
+};
+struct SlangLanguage {
+    static bool accepts(const std::filesystem::path& ext) { return ext == ".slang" || ext == ".slangh"; }
+    static void populate(LanguageData& data) {
+        auto& [path, words_, hints] = data;
+        LanguageData::add(words_,
+                          "float2 float3 float4 float4x4 half Texture2D SamplerState Sample lerp normalize "
+                          "saturate mul dot shade tint");
+        for (auto api : {"lerp(x, y, s)", "mul(x, y)", "dot(x, y)", "normalize(x)", "saturate(x)",
+                         "clamp(x, min, max)", "Sample(sampler, location)"})
+            hints.add(api);
+    }
+};
+struct CppLanguage {
+    static bool accepts(const std::filesystem::path&) { return true; }
+    static void populate(LanguageData& data) {
+        auto& [path, words_, hints] = data;
+        LanguageData::add(words_,
+                          "Alpha Engine Runtime Status GameObject Transform Game createObject destroyObject "
+                          "getComponent addComponent addBehaviour frame tick");
+        for (auto api :
+             {"createObject(name)", "getComponent<T>()", "addComponent<T>()", "start(Runtime&, Scenes&)",
+              "update(Runtime&, Scenes&, float, const Commands&)", "draw(Runtime&, Scenes&)"})
+            hints.add(api);
+        words_.insert({"Phase", "Resource", "Simulation", "Physics", "Animation", "Rendering", "between"});
+        hints.enableRuntime();
+    }
+};
+
+template<class Service>
+concept CodeLanguage = requires(LanguageData& data, const std::filesystem::path& ext) {
+    { Service::accepts(ext) } -> std::same_as<bool>;
+    { Service::populate(data) } -> std::same_as<void>;
+};
+
+template<CodeLanguage... Services> struct LanguageRegistry {
+    static void load(LanguageData data, CodeWords& keywords_, bool lua_, bool json_) {
+        auto& [path, words_, hints] = data;
+        auto ext = path.extension();
+        hints = {};
+        keywords_.clear();
+        auto keys = lua_ ? "and break do else elseif end false for function if in local nil not or repeat "
+                           "return then true until while"
+                         : "auto bool break case class const constexpr continue default do else enum false "
+                           "float for if int namespace public private return static struct template true "
+                           "unsigned using void while include define endif pragma";
+        LanguageData::add(keywords_, json_ ? "true false null" : keys);
+        words_ = keywords_;
+        (void)((Services::accepts(ext) && (Services::populate(data), true)) || ...);
+        if (json_) return;
+        hints.exportNames(words_);
+#if ALPHA_HAS_STATIC_REFLECTION
+        auto reflect = [&]<class T> {
+            using namespace std::meta;
+            words_.emplace(identifier_of(^^T));
+            static constexpr auto fields =
+                std::define_static_array(nonstatic_data_members_of(^^T, access_context::unprivileged()));
+            template for (constexpr auto member : fields) words_.emplace(identifier_of(member));
+        };
+        [&]<class Canvas> {
+            if constexpr (requires { Canvas::eachType(reflect); }) Canvas::eachType(reflect);
+            else LanguageData::add(words_, "Canvas RectTransform Button ProgressBar Slider");
+        }.template operator()<UI::GameCanvas>();
+#endif
+    }
+};
+using EditorLanguages = LanguageRegistry<JsonLanguage, LuaLanguage, SlangLanguage, CppLanguage>;
+}

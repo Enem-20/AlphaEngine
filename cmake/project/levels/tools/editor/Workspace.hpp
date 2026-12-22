@@ -5,6 +5,7 @@
 #include "CanvasView.hpp"
 #include "InspectorEdit.hpp"
 #include "AssetPreview.hpp"
+#include "AssetOpening.hpp"
 #include "ScriptInspector.hpp"
 #include "DialoguePreview.hpp"
 #include "DialogueGraph.hpp"
@@ -17,7 +18,10 @@
 #include "Commands.hpp"
 #include "ObjectTree.hpp"
 #include "FileTree.hpp"
+#include "ProjectSearch.hpp"
 #include "Origin.hpp"
+#include "SceneEdits.hpp"
+#include "FieldInput.hpp"
 #include <set>
 
 namespace Editor {
@@ -27,6 +31,7 @@ class Workspace {
     Runtime& runtime_;
     PlayModules::Lease catalog_;
     Document document_;
+    SceneEdits edits_{document_};
     PlayModules& modules_;
     PlaySession play_;
     Surface ui_;
@@ -96,6 +101,7 @@ class Workspace {
     int offset_{};
     ObjectTree tree_;
     FileTree files_;
+    ProjectFinder finder_;
     std::string originAsset_;
     bool error_{}, grid_{true}, snap_{};
     PanelLayout panels_;
@@ -170,48 +176,13 @@ class Workspace {
             stop();
         report(std::move(result), "Playing");
     }
-    void addObject(bool child = false) {
-        auto& edit = document_.edit;
-        auto& scene = edit.scene();
-        const int parent = child ? edit.index : -1;
-        auto obj = EditorFrame::defaultObject(scene, int(scene.objects.size()));
-        if (parent >= 0) {
-            auto& anchor = scene.objects[parent];
-            obj.x = std::clamp(anchor.x + (scene.spatial() ? 100 : 24), scene.spatial() ? -100000 : 0,
-                               scene.spatial() ? 100000 : scene.canvasWidth);
-            obj.y = anchor.y;
-            obj.z = anchor.z;
-        }
-        document_.store(child ? "New child" : "New object");
-        select(scene.append(std::move(obj), parent));
-    }
+    void addObject(bool child = false) { select(edits_.addObject(child)); }
     void reparent(int child, int parent) {
-        auto& scene = document_.edit.scene();
-        if (!scene.canParent(child, parent)) {
-            report(fail("Cannot parent an object to itself or its descendant"), {});
-            return;
-        }
-        auto& obj = scene.objects[child];
-        if (obj.parent == (parent < 0 ? 0 : scene.objects[parent].id))
-            return;
-        auto next = document_.edit.data;
-        next.scenes[document_.edit.page].reparent(child, parent);
-        if (auto status = next.validate(validator(document_.catalog)); !status) {
-            report(std::move(status), {});
-            return;
-        }
-        document_.store((parent < 0 ? "Unparent " : "Reparent ") + obj.name);
-        scene.reparent(child, parent);
-        select(child);
+        auto changed = edits_.reparent(child, parent);
+        if (!changed) report(fail(changed.error()), {});
+        else if (*changed) select(child);
     }
-    void eraseObject() {
-        if (!document_.edit.object() || !document_.edit.scene().canErase(document_.edit.index))
-            return;
-        document_.store("Delete " + document_.edit.object()->name);
-        document_.edit.scene().erase(document_.edit.index);
-        select(-1);
-    }
-
+    void eraseObject() { if (edits_.eraseObject()) select(-1); }
     void commit() {
         if (field_.empty())
             return;
@@ -248,7 +219,7 @@ class Workspace {
         report(InspectorEdit::apply(document_, std::exchange(field_, {}), draft_), "Modified");
     }
 
-    void keyboard(Window w) {
+    void keyboard(auto& w) {
         auto pressed = [&](int key) { return w.isKeyPressed(key); };
         bool ctrl = w.isKeyDown(224) || w.isKeyDown(228);
         if (!field_.empty()) {
@@ -260,47 +231,7 @@ class Workspace {
                 field_.clear();
                 return;
             }
-            bool canvas = field_ == "Canvas W" || field_ == "Canvas H";
-            if (canvas && ctrl && pressed(SDL_SCANCODE_A)) {
-                canvasSelected_ = true;
-                return;
-            }
-            if (canvas && canvasSelected_ && (pressed(SDL_SCANCODE_BACKSPACE) || pressed(SDL_SCANCODE_DELETE))) {
-                draft_.clear();
-                canvasSelected_ = false;
-            }
-            if (pressed(42) && !draft_.empty()) {
-                auto end = draft_.size() - 1;
-                while (end && (static_cast<unsigned char>(draft_[end]) & 192) == 128)
-                    --end;
-                draft_.resize(end);
-            }
-            bool shift = w.isKeyDown(225) || w.isKeyDown(229);
-            if (ctrl && pressed(4))
-                draft_.clear();
-            if (canvas && !ctrl) {
-                for (int i = 0; i < 10; ++i) {
-                    if (pressed(i ? SDL_SCANCODE_1 + i - 1 : SDL_SCANCODE_0) ||
-                        pressed(i ? SDL_SCANCODE_KP_1 + i - 1 : SDL_SCANCODE_KP_0)) {
-                        if (canvasSelected_) draft_.clear();
-                        canvasSelected_ = false;
-                        if (draft_.size() < 10) draft_ += char('0' + i);
-                    }
-                }
-            } else if (!ctrl && draft_.size() < 31) {
-                for (int k = 4; k < 30; ++k)
-                    if (pressed(k))
-                        draft_ += char((shift ? 'A' : 'a') + k - 4);
-                for (int k = 30; k < 40; ++k)
-                    if (pressed(k))
-                        draft_ += shift && k == 32 ? '#' : char('0' + (k - 29) % 10);
-                if (pressed(44))
-                    draft_ += ' ';
-                if (pressed(45))
-                    draft_ += shift ? '_' : '-';
-                if (pressed(55) || pressed(99))
-                    draft_ += '.';
-            }
+            if (FieldInput::edit(field_, draft_, canvasSelected_, w)) return;
             if (pressed(40) || pressed(SDL_SCANCODE_KP_ENTER) || ui_.mouse.pressed || (ctrl && pressed(22)))
                 commit();
             if (!ctrl)
@@ -308,7 +239,7 @@ class Workspace {
         }
         if (asset_.active() && !play_.playing()) {
             if (pressed(SDL_SCANCODE_ESCAPE) || (ctrl && pressed(SDL_SCANCODE_W))) asset_.close();
-            else if (ctrl && pressed(SDL_SCANCODE_P)) togglePlay();
+            else if (ctrl && pressed(SDL_SCANCODE_P)) dispatch(Cmd::TogglePlay);
             else if (ctrl && pressed(SDL_SCANCODE_S) && asset_.slicing()) saveSprite(false);
             else if (ctrl && asset_.slicing() && (pressed(SDL_SCANCODE_Z) || pressed(SDL_SCANCODE_Y)))
                 asset_.sprites.undo(pressed(SDL_SCANCODE_Y) || w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT));
@@ -319,11 +250,8 @@ class Workspace {
             }
             return;
         }
-        if (ctrl && pressed(19))
-            togglePlay();
+        if (ctrl && pressed(SDL_SCANCODE_P)) dispatch(Cmd::TogglePlay);
         else if (play_.playing()) {
-            if (pressed(41))
-                stop();
             if (ctrl && pressed(47))
                 play_.paused = !play_.paused;
             if (ctrl && pressed(48))
@@ -332,10 +260,10 @@ class Workspace {
             creator_.active = false;
             script_.cycle(w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT));
         } else if (ctrl && pressed(SDL_SCANCODE_S)) {
-            if (w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT)) save();
+            if (w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT)) dispatch(Cmd::SaveAll);
             else report(document_.save(), "Saved assets/scenes.json");
         } else if (ctrl && pressed(SDL_SCANCODE_D)) duplicate();
-        else if (ctrl && pressed(SDL_SCANCODE_B) && !build_.running()) build();
+        else if (ctrl && pressed(SDL_SCANCODE_B)) dispatch(Cmd::Build);
         else if (pressed(SDL_SCANCODE_F2) && document_.edit.object()) {
             draft_=document_.edit.object()->name;
             field_="Name";
@@ -470,45 +398,20 @@ class Workspace {
         if (!script_.active || !script_.dirty())
             report(build_.start(), "Building "+Editor::project.target);
     }
-    void newScene(bool add3d) {
-        auto& edit = document_.edit;
-        auto& scenes = edit.data.scenes;
-        document_.store(add3d ? "New 3D scene" : "New 2D scene");
-        int i = 1;
-        while (std::ranges::find(scenes, "Scene " + std::to_string(i), &Scene::name) != scenes.end())
-            ++i;
-        edit.page = int(scenes.size());
-        scenes.push_back({"Scene " + std::to_string(i), {}});
-        if (add3d)
-            edit.scene().append(
-                {"Main Camera", "Camera", 320, 260, 48, 100, "#cccccc", 520, 100, -23, 32, 0});
+    void newScene(bool spatial) {
+        edits_.newScene(spatial);
         resetView();
-        select(add3d ? 0 : -1);
+        select(spatial ? 0 : -1);
     }
     void deleteScene() {
-        auto& e = document_.edit;
-        if (e.data.scenes.size() <= 1)
-            return;
-        document_.store("Delete scene " + e.scene().name);
-        e.data.scenes.erase(e.data.scenes.begin() + e.page);
-        e.page = 0;
+        if (!edits_.deleteScene()) return;
         resetView();
         select(-1);
     }
     void duplicate() {
-        auto& e = document_.edit;
-        auto* o = e.object();
-        if (!o)
-            return;
-        auto next = e.scene();
-        int index = next.duplicate(e.index);
-        if (index < 0) {
-            report(fail("Cannot duplicate invalid hierarchy"), {});
-            return;
-        }
-        document_.store("Duplicate " + o->name);
-        e.scene() = std::move(next);
-        select(index);
+        auto index = edits_.duplicate();
+        if (!index) report(fail(index.error()), {});
+        else if (*index >= 0) select(*index);
     }
     void save() {
         if (!script_.saveAll()) {
@@ -529,6 +432,23 @@ class Workspace {
         refreshAt_ = {};
         resetView();
     }
+    using Cmd = EditorCommand;
+    bool dispatch(Cmd command) {
+        switch (command) {
+        case Cmd::FindFile: case Cmd::FindText: findProject(command == Cmd::FindText); break;
+        case Cmd::Close: script_.hide(); break;
+        case Cmd::Cycle: case Cmd::CycleBack: script_.cycle(command == Cmd::CycleBack); break;
+        case Cmd::SaveAll: save(); break;
+        case Cmd::Build: if (!build_.running()) build(); break;
+        case Cmd::TogglePlay: togglePlay(); break;
+        case Cmd::Undo: case Cmd::Redo:
+            if (script_.active) script_.undo(command == Cmd::Redo);
+            else document_.undo(command == Cmd::Redo);
+            break;
+        default: return false;
+        }
+        return true;
+    }
     void action(std::string_view key) {
         if (key == "Example") {
             example();
@@ -540,7 +460,7 @@ class Workspace {
         }
         if (key == "TogglePlay" || (key == "Play" && !play_.playing()) ||
             (key == "Stop" && play_.playing())) {
-            togglePlay();
+            dispatch(Cmd::TogglePlay);
             return;
         }
         if (play_.playing()) {
@@ -553,7 +473,7 @@ class Workspace {
         if (key == "EditorUI")
             openStyle();
         else if (key == "Save")
-            save();
+            dispatch(Cmd::SaveAll);
         else if (key == "SaveScene")
             report(document_.save(), "Scene saved");
         else if (key == "Reload" && !script_.dirty()) {
@@ -582,8 +502,7 @@ class Workspace {
             files_.refresh();
             script_.refresh();
             components_.invalidate();
-        } else if (key == "CloseFile")
-            script_.hide();
+        } else if (key == "CloseFile") dispatch(Cmd::Close);
         else if (key == "Expand")
             script_.wide = !script_.wide;
         else if (key == "Preview")
@@ -616,45 +535,27 @@ class Workspace {
             snap_ = !snap_;
         else if (key == "Create")
             beginCreate();
-        else if (key == "Build" && !build_.running())
-            build();
-        else if (key == "Undo" || key == "Redo") {
-            if (script_.active)
-                script_.undo(key == "Redo");
-            else
-                document_.undo(key == "Redo");
-        } else
+        else if (key == "Build") dispatch(Cmd::Build);
+        else if (key == "Undo") dispatch(Cmd::Undo);
+        else if (key == "Redo") dispatch(Cmd::Redo);
+        else if (key == "FindFile") dispatch(Cmd::FindFile);
+        else if (key == "FindText") dispatch(Cmd::FindText);
+        else
             report(fail("Unavailable editor action - " + std::string(key)), {});
     }
     void toolbar() {
         const int mid = std::max(550, ui_.width / 2);
         const Box playButton{mid - 90, 6, 60, 26};
-        if (ui_.click(playButton))
-            togglePlay();
+        if (ui_.click(playButton)) dispatch(Cmd::TogglePlay);
         const bool edit = !play_.playing();
         ui_.fill({0, 0, ui_.width, 38}, 0x303030);
         ui_.text({12, 0, 128, 38}, "AlphaEngine", 0xf2f2f2);
-        bool code = script_.active;
         const auto save = script_.pending() ? "Save All" : document_.dirty ? "Save *" : "Save";
-        if (ui_.button({124, 7, 58, 24}, save, false, edit)) {
-            this->save();
-        }
-        if (ui_.button({186, 7, 50, 24}, "Undo", false, edit)) {
-            if (code)
-                script_.undo(false);
-            else
-                document_.undo();
-        }
-        if (ui_.button({237, 7, 50, 24}, "Redo", false, edit)) {
-            if (code)
-                script_.undo(true);
-            else
-                document_.undo(true);
-        }
+        if (ui_.button({124, 7, 58, 24}, save, false, edit)) dispatch(Cmd::SaveAll);
+        if (ui_.button({186, 7, 50, 24}, "Undo", false, edit)) dispatch(Cmd::Undo);
+        if (ui_.button({237, 7, 50, 24}, "Redo", false, edit)) dispatch(Cmd::Redo);
         if (ui_.button({295, 7, 70, 24}, build_.running() ? "Building" : "Build", false,
-                       edit && !build_.running())) {
-            build();
-        }
+                       edit && !build_.running())) dispatch(Cmd::Build);
         if (ui_.button({370, 7, 83, 24}, "Editor UI",
                        script_.active && script_.document().path == EditorStyle::path(), edit))
             openStyle();
@@ -742,46 +643,43 @@ class Workspace {
         } else if (auto result = asset_.open(runtime_,path,assets); !result)
             report(fail(result.error()), {});
     }
-    void browse(const std::filesystem::path& path) {
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        auto relative = path.lexically_relative(Editor::project.root);
-        if (relative.empty() || *relative.begin() == ".." || fs::canonical(path, ec) != path || ec ||
-            !fs::is_regular_file(path, ec)) {
-            files_.refresh();
-            return;
-        }
+    void findProject(bool content) {
+        if (play_.playing() || !script_.finishField()) return;
+        if (!field_.empty()) commit();
+        if (!field_.empty()) return;
+        const auto& doc = script_.document();
+        auto selection = script_.active && std::max(doc.cursor,doc.anchor) - std::min(doc.cursor,doc.anchor) <= 256
+            ? doc.selection() : std::string{};
+        finder_.open(content, content ? script_.drafts() : ProjectSearch::Drafts{}, std::move(selection));
+        sceneMouse_.cancel();
+    }
+    void browse(const std::filesystem::path& path, bool fromSearch = false, std::string_view query = {}, std::size_t offset = 0) {
+        auto request = AssetOpening::resolve(Editor::project.root,path,fromSearch,!query.empty(),
+                                                !build_.running() && !play_.playing());
+        using Kind=AssetOpening::Kind;
+        if (request.kind==Kind::Invalid) { files_.refresh(); return; }
         originAsset_.clear();
-        auto ext = AssetImport::extension(path);
-        bool draggable = AssetImport::model(path) || ext == ".mat" || ext == ".mtl";
-        if (draggable) drop_.begin(path, ui_.mouse.x, ui_.mouse.y);
-        if (!build_.running() && !play_.playing() && *relative.begin() == "assets" && (draggable || ModelImport::image(path))) {
-            pendingPreview_ = path;
-            return;
-        }
+        if (request.drag) drop_.begin(path, ui_.mouse.x, ui_.mouse.y);
+        if (request.kind==Kind::Preview) { pendingPreview_=path; return; }
         asset_.close();
-        if (relative.parent_path() == "assets/origins" && originName(path.filename().generic_string())) {
+        switch(request.kind) {
+        case Kind::Origin:
             originAsset_ = path.filename().generic_string();
             script_.hide();
             creator_.active = false;
             field_.clear();
             components_.reset();
-            return;
+            break;
+        case Kind::Text:
+            creator_.active = false;
+            field_.clear();
+            script_.browse(path);
+            if (!query.empty() && script_.active && script_.document().path == path) script_.revealMatch(offset, query);
+            break;
+        case Kind::Info: report({},std::move(request.message)); break;
+        case Kind::TooLarge: report(fail("File is too large to open"),{}); break;
+        default: break;
         }
-        if (AssetImport::model(path)) {
-            report({}, "Drag model onto a 3D scene");
-            return;
-        }
-        auto size = fs::file_size(path, ec);
-        if (ec)
-            return;
-        if (!FileTree::editable(path) || size > 2 * 1024 * 1024) {
-            report({}, relative.generic_string() + "   " + std::to_string(size) + " bytes");
-            return;
-        }
-        creator_.active = false;
-        field_.clear();
-        script_.browse(path);
     }
     void dropAsset(const std::filesystem::path& file, bool place) {
         if (ModelImport::image(file)) {
@@ -851,7 +749,10 @@ class Workspace {
             files_.refresh();
         }
         if (idle && files_.active) {
-            files_.draw(ui_, width, bottom + 31, [&](const auto& path) { return script_.modified(path); },
+            int half = (width - 10) / 2;
+            if (ui_.button({4, bottom + 31, half, 22}, "Find File")) dispatch(Cmd::FindFile);
+            if (ui_.button({6 + half, bottom + 31, half, 22}, "Find Text")) dispatch(Cmd::FindText);
+            files_.draw(ui_, width, bottom + 56, [&](const auto& path) { return script_.modified(path); },
                         [&](const auto& path) { browse(path); });
             return;
         }
@@ -1416,20 +1317,26 @@ class Workspace {
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
         if (build_.ready())
             finishBuild();
-        if (window && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
+        if (window && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
             tree_.cancel();
             components_.materials.close();
         }
         if (window && window->isKeyPressed(SDL_SCANCODE_F7))
             example();
-        if (window && window->isKeyPressed(SDL_SCANCODE_F8))
+        if (window && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_F8))
             history_.toggle(script_.active);
         bool closingHistory = history_.open;
         if (history_.open && window && window->isKeyPressed(SDL_SCANCODE_ESCAPE))
             history_.open = false;
         const auto pointer = ui_.mouse;
         const auto gestures = ui_.gestures;
-        const bool modal = history_.open;
+        if (window && !history_.open && !play_.playing() && (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL))) {
+            if (window->isKeyPressed(SDL_SCANCODE_O)) dispatch(Cmd::FindFile);
+            if (window->isKeyPressed(SDL_SCANCODE_F) &&
+                (window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT))) dispatch(Cmd::FindText);
+        }
+        const bool finding = finder_.active();
+        const bool modal = history_.open || finding;
         if (modal) {
             ui_.mouse = {};
             ui_.gestures = {};
@@ -1474,7 +1381,7 @@ class Workspace {
         bool header = !custom || frame.drawing.sceneHeader;
         int head = header ? 31 : 0;
         bool visible = scene.w >= 40 && scene.h >= head + 30;
-        if (play_.playing() || asset_.active() || DialogueGraph::editing(script_) || !visible || (custom ? frame.flags.dragging : panels_.resizing()) ||
+        if (modal || play_.playing() || asset_.active() || DialogueGraph::editing(script_) || !visible || (custom ? frame.flags.dragging : panels_.resizing()) ||
             canvasView_.dragging() || transform_.dragging()) {
             sceneMouse_.cancel();
             navigation_ = {};
@@ -1489,11 +1396,7 @@ class Workspace {
                 for (const auto& event : events) {
                     const auto& key=event.key;
                     if ((key.mod & SDL_KMOD_CTRL) && !key.repeat) {
-                        if (key.scancode==SDL_SCANCODE_W) { script_.hide(); break; }
-                        if (key.scancode==SDL_SCANCODE_TAB) { script_.cycle(key.mod & SDL_KMOD_SHIFT); break; }
-                        if (key.scancode==SDL_SCANCODE_S && (key.mod & SDL_KMOD_SHIFT)) { save(); break; }
-                        if (key.scancode==SDL_SCANCODE_P) { togglePlay(); break; }
-                        if (key.scancode==SDL_SCANCODE_B && !build_.running()) { build(); break; }
+                        if (dispatch(EditorKeys::workspace(key.scancode,key.mod & SDL_KMOD_SHIFT))) break;
                     }
                     if (!graphActive || !graph_.handle(script_, event)) script_.input(event);
                 }
@@ -1583,7 +1486,7 @@ class Workspace {
         }
         console_.finish();
         diagnostic(console_.takeDiagnostic());
-        input_.listen(window && (console_.focused() || script_.active));
+        input_.listen(window && (console_.focused() || script_.active || finder_.active()));
         auto changed = [&](std::string& previous, const std::string& value, Output::Level level) {
             if (value == previous)
                 return;
@@ -1595,7 +1498,13 @@ class Workspace {
         changed(previewError_, preview_.error, Output::Error);
         changed(scriptInfo_, script_.info, Output::Info);
         style_.finish(frame);
-        if (modal && history_.open) {
+        if (finding) {
+            ui_.mouse = pointer;
+            ui_.gestures = gestures;
+            finder_.draw(ui_, events, [&](const auto& hit, const auto& query) {
+                browse(hit.path, true, query, hit.offset);
+            });
+        } else if (modal && history_.open) {
             ui_.mouse = pointer;
             ui_.gestures = gestures;
             int w = std::min(ui_.width - 16, 520), h = std::min(ui_.height - 70, 506);
