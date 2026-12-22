@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Game.hpp>
-#include <concepts>
+#include <Alpha/Engine/SystemOrder.hpp>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -22,19 +22,7 @@ namespace Alpha::Engine::Game {
 #include <Hud.inc>
 #endif
 
-template<class... Systems> struct Uses {};
-
 namespace scene_detail {
-template<class T, class... All>
-inline constexpr bool once = (0u + ... + unsigned(std::same_as<T, All>)) == 1;
-
-template<class System>
-consteval auto dependencies() {
-    if constexpr (requires { typename System::Dependencies; })
-        return std::type_identity<typename System::Dependencies>{};
-    else return std::type_identity<Uses<>>{};
-}
-
 template<class Input, class Scenes>
 decltype(auto) sample(Input& input, Runtime& runtime, Scenes& scenes) {
     if constexpr (requires { input.read(runtime, scenes); })
@@ -69,16 +57,78 @@ concept SceneSystem = std::default_initializable<System> &&
     scene_detail::valid<System, Scenes, std::remove_cvref_t<decltype(scene_detail::sample(std::declval<Input&>(), std::declval<Runtime&>(), std::declval<Scenes&>()))>>(
         scene_detail::dependencies<System>(), Uses<All...>{});
 
+template<class... Systems>
+class SystemPipeline {
+    std::optional<std::tuple<Systems...>> systems_;
+    unsigned revision_{};
+    template<class System, class... Deps>
+    Status invoke(auto& phase, std::type_identity<Uses<Deps...>>) {
+        return phase(std::get<System>(*systems_), std::get<Deps>(*systems_)...);
+    }
+    Status run(auto& scenes, auto phase) {
+        Status status{};
+        (void)((revision_ == scenes.revision() &&
+                (status = invoke<Systems>(phase, scene_detail::dependencies<Systems>())).has_value()) && ...);
+        return status;
+    }
+    Status attach(Runtime& runtime, auto& scenes) {
+        systems_.emplace();
+        revision_ = scenes.revision();
+        auto status = run(scenes, [&](auto& system, auto&... deps) -> Status {
+            if constexpr (requires { system.start(runtime, scenes, deps...); })
+                return system.start(runtime, scenes, deps...);
+            else return {};
+        });
+        if (status && revision_ != scenes.revision()) status = fail("Scene changed during system startup");
+        if (!status) systems_.reset();
+        return status;
+    }
+  public:
+    Status sync(Runtime& runtime, auto& scenes) {
+        if constexpr (sizeof...(Systems) != 0) {
+            if (!systems_ || revision_ != scenes.revision()) return attach(runtime, scenes);
+        }
+        return {};
+    }
+    void reset() { systems_.reset(); }
+    Status update(Runtime& runtime, auto& scenes, float dt, const auto& commands) {
+        auto status = run(scenes, [&](auto& system, auto&... deps) -> Status {
+            if constexpr (requires { system.update(runtime, scenes, dt, commands, deps...); })
+                return system.update(runtime, scenes, dt, commands, deps...);
+            else return {};
+        });
+        if (!status) return status;
+        return sync(runtime, scenes);
+    }
+    Status draw(Runtime& runtime, auto& scenes) {
+        return run(scenes, [&](auto& system, auto&... deps) -> Status {
+            if constexpr (requires { system.draw(runtime, scenes, deps...); })
+                return system.draw(runtime, scenes, deps...);
+            else return {};
+        });
+    }
+};
+
+template<class... Systems>
+struct SystemRegistry {
+    using Order = scene_detail::SystemOrder<Systems...>;
+    template<template<class...> class Target>
+    using Ordered = decltype(Order::template apply<Target>(std::index_sequence_for<Systems...>{}));
+    using Pipeline = Ordered<SystemPipeline>;
+    template<class Scenes, class Input>
+    static constexpr bool valid = ((scene_detail::once<Systems, Systems...> &&
+                                    SceneSystem<Systems, Scenes, Input, Systems...>) && ...);
+};
+
 template<class Scenes, class Input, class Settings, class... Systems>
-requires ((scene_detail::once<Systems, Systems...> && SceneSystem<Systems, Scenes, Input, Systems...>) && ...)
+requires SystemRegistry<Systems...>::template valid<Scenes, Input>
 class SceneApplication {
   public:
     Scenes scenes;
 
   private:
     Input input_;
-    std::optional<std::tuple<Systems...>> systems_;
-    unsigned revision_{};
+    typename SystemRegistry<Systems...>::Pipeline systems_;
 #if ALPHA_SCENE_OVERLAY
     std::optional<UI::LuaScreen> overlay_;
     Status openOverlay(Runtime& runtime) {
@@ -93,34 +143,6 @@ class SceneApplication {
 #endif
     }
 #endif
-    template<class System, class... Deps>
-    Status invoke(auto& phase, std::type_identity<Uses<Deps...>>) {
-        return phase(std::get<System>(*systems_), std::get<Deps>(*systems_)...);
-    }
-    Status run(auto phase) {
-        Status status{};
-        (void)((revision_ == scenes.revision() &&
-                (status = invoke<Systems>(phase, scene_detail::dependencies<Systems>())).has_value()) && ...);
-        return status;
-    }
-    Status attach(Runtime& runtime) {
-        systems_.emplace();
-        revision_ = scenes.revision();
-        auto status = run([&](auto& system, auto&... deps) -> Status {
-            if constexpr (requires { system.start(runtime, scenes, deps...); })
-                return system.start(runtime, scenes, deps...);
-            else return {};
-        });
-        if (status && revision_ != scenes.revision()) status = fail("Scene changed during system startup");
-        if (!status) systems_.reset();
-        return status;
-    }
-    Status sync(Runtime& runtime) {
-        if constexpr (sizeof...(Systems) != 0) {
-            if (!systems_ || revision_ != scenes.revision()) return attach(runtime);
-        }
-        return {};
-    }
     Status updateScene(Runtime& runtime, float dt) {
         if constexpr (requires { Settings::updateScene(runtime, scenes, dt); })
             return Settings::updateScene(runtime, scenes, dt);
@@ -129,15 +151,9 @@ class SceneApplication {
     Status update(Runtime& runtime, float dt, const auto& commands) {
         if constexpr (sizeof...(Systems) == 0) return updateScene(runtime, dt);
         else {
-            if (auto status = sync(runtime); !status) return status;
+            if (auto status = systems_.sync(runtime, scenes); !status) return status;
             if (auto status = updateScene(runtime, dt); !status) return status;
-            auto status = run([&](auto& system, auto&... deps) -> Status {
-                if constexpr (requires { system.update(runtime, scenes, dt, commands, deps...); })
-                    return system.update(runtime, scenes, dt, commands, deps...);
-                else return {};
-            });
-            if (!status) return status;
-            return sync(runtime);
+            return systems_.update(runtime, scenes, dt, commands);
         }
     }
 
@@ -153,21 +169,17 @@ class SceneApplication {
         if constexpr (requires { Settings::sceneVariable; }) {
             if (const char* name = std::getenv(Settings::sceneVariable)) {
                 if (auto status = scenes.load(runtime, name); !status) return status;
-                return sync(runtime);
+                return systems_.sync(runtime, scenes);
             }
         }
 #endif
         if (auto status = scenes.start(runtime); !status) return status;
-        return sync(runtime);
+        return systems_.sync(runtime, scenes);
     }
     Status paint(Runtime& runtime) {
-        if (auto status = sync(runtime); !status) return status;
+        if (auto status = systems_.sync(runtime, scenes); !status) return status;
         if (auto status = scenes.draw(runtime); !status) return status;
-        return run([&](auto& system, auto&... deps) -> Status {
-            if constexpr (requires { system.draw(runtime, scenes, deps...); })
-                return system.draw(runtime, scenes, deps...);
-            else return {};
-        });
+        return systems_.draw(runtime, scenes);
     }
     Status frame(Runtime& runtime, float dt) {
         decltype(auto) commands = scene_detail::sample(input_, runtime, scenes);
@@ -188,4 +200,10 @@ class SceneApplication {
         return runtime.tick(dt, true, [&] { return paint(runtime); });
     }
 };
+
+template<class Scenes, class Input, class Settings, class... Systems>
+auto application(SystemRegistry<Systems...>) -> SceneApplication<Scenes, Input, Settings, Systems...>;
+
+template<class Scenes, class Input, class Settings, class Registry>
+using RegisteredApplication = decltype(application<Scenes, Input, Settings>(Registry{}));
 }

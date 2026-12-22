@@ -21,26 +21,17 @@ using Alpha::Engine::Physics::RigidBody2D;
 #if ALPHA_PHYSICS_3D
 using Alpha::Engine::Physics::RigidBody3D;
 #endif
-struct Health {
-    int hp{100};
-};
-struct PlayerInput {
-    int player{};
-};
-struct SceneExit {
-    bool enabled{true};
-};
-struct Velocity {
-    float x{}, y{}, z{};
-};
-struct Spin {
-    float x{}, y{60}, z{};
-};
 }
+
+#if __has_include(<components/SceneComponents.hpp>)
+#include <components/SceneComponents.hpp>
+#else
+#include "DefaultComponents.hpp"
+#endif
 
 #if !ALPHA_EDITOR || ALPHA_PLAY_MODULE
 #if ALPHA_PROJECT_COMPONENTS
-#include "../src/Components.hpp"
+#include <Components.hpp>
 #endif
 #if __has_include(<ComponentIncludes.hpp>)
 #include <ComponentIncludes.hpp>

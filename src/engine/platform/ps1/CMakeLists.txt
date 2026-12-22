@@ -87,7 +87,9 @@ install(FILES "${cmake}/scripts/ScriptFile.cpp.in"
     "${cmake}/scripts/PlayStationMeta.cmake" "${cmake}/scripts/PlayStationCompiler.cmake" "${PROJECT_SOURCE_DIR}/tests/ps1_image.cmake"
     "${cmake}/scripts/PlayStationMemory.cmake"
     DESTINATION ${package}/scripts)
-install(FILES "${cmake}/project/starter/BuildGame.cmake" DESTINATION ${package}/project/starter)
+install(FILES "${cmake}/project/starter/BuildGame.cmake" "${cmake}/project/starter/SceneSystems.cmake"
+        "${cmake}/project/starter/StarterGame.hpp" DESTINATION ${package}/project/starter)
+install(DIRECTORY "${cmake}/project/levels/cmake" DESTINATION ${package}/project/levels)
 install(FILES ../Entry.cpp DESTINATION ${package}/platform)
 install(DIRECTORY stdlib DESTINATION ${package}/platform)
 if(ALPHA_BUILD_LUA)

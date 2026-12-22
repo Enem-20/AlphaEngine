@@ -13,6 +13,11 @@ public:
         if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
         return session_->sceneRevision;
     }
+    template<class T> bool mayHaveComponent() const noexcept {
+        if constexpr (std::is_same_v<std::remove_cv_t<T>, Transform>) return true;
+        if (!session_->access().requireOwner()) return true;
+        return session_->scene().template has<std::remove_cv_t<T>>();
+    }
     template<class... T, class F> void each(F&& fn) {
         if (!session_->access().requireOwner()) return;
         session_->scene().each<T...>(static_cast<F&&>(fn));

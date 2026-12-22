@@ -450,7 +450,7 @@ struct WorkspaceChecks {
             return result;
         if (auto result = ScenePreview::check(); !result)
             return result;
-        if (auto* src = w.components_.find("Health"); !src || src->path != "cmake/SceneComponents.hpp")
+        if (auto* src = w.components_.find("Health"); !src || src->path != "src/components/SceneComponents.hpp")
             return fail("Cannot locate Health source");
         if (auto status = PanelLayout::check(w.ui_); !status)
             return status;

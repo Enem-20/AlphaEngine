@@ -82,6 +82,16 @@ struct Invalid {
     Status start(Runtime&, Scenes&);
     void update(Runtime&, Scenes&, float, const Input::Command&);
 };
+struct Early {
+    static constexpr int order = -1;
+    Status start(Runtime&, Scenes&) { return {}; }
+};
+struct Late {
+    static constexpr int order = 1;
+    Status start(Runtime&, Scenes&) { return {}; }
+};
+using Sorted = Game::SystemRegistry<Late, Overlay, Camera, Motion, Early>;
+static_assert(std::same_as<Sorted::Pipeline, Game::SystemPipeline<Early, Motion, Camera, Overlay, Late>>);
 struct Empty {};
 struct CustomPhase {
     static Status updateScene(Runtime& game, Scenes& scenes, float dt) {
@@ -95,7 +105,9 @@ static_assert(!Registered<Camera> && !Registered<Motion, Motion>);
 static_assert(!Registered<Invalid> && !Registered<Empty>);
 
 void lifecycle(Runtime& game) {
-    Game::SceneApplication<Scenes, Input, Empty, Motion, Camera, Overlay> app;
+    using Registry = Game::SystemRegistry<Overlay, Camera, Motion>;
+    static_assert(std::same_as<Registry::Pipeline, Game::SystemPipeline<Motion, Camera, Overlay>>);
+    Game::RegisteredApplication<Scenes, Input, Empty, Registry> app;
     auto& scenes = app.scenes;
     MUST(app.start(game));
     MUST(app.frame(game, .01f));

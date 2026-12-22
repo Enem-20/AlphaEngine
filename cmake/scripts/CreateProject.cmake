@@ -342,6 +342,11 @@ file(COPY
     PATTERN "CopyShaderTools.cmake" EXCLUDE
 )
 
+if(ALPHA_PROJECT_TEMPLATE MATCHES "^(empty|levels)$")
+    file(COPY "${templates}/starter" "${templates}/levels"
+        DESTINATION "${engine}/lib/cmake/AlphaEngine/project")
+endif()
+
 file(COPY "${sdk}/bin"
     DESTINATION "${engine}"
     PATTERN "assets" EXCLUDE
