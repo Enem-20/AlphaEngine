@@ -19,6 +19,7 @@ concept ObjectScheduler = requires(T& jobs, std::size_t count, Status (*visit)(s
 class SceneStore {
     std::size_t groupCount_, nextGroup{};
     std::atomic_bool scheduleDirty{true};
+    std::atomic_uint64_t membershipRevision_{};
     std::vector<std::size_t> groupOrder, groupOffsets;
     void rebuildSchedule(const ModuleRegistry&);
 public:
@@ -54,6 +55,12 @@ public:
     void attach(Replacements replacements);
     void detach(const Plugin&);
     void invalidateSchedule() noexcept { scheduleDirty = true; }
+    void invalidateMembership() noexcept {
+        membershipRevision_.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::uint64_t membershipRevision() const noexcept {
+        return membershipRevision_.load(std::memory_order_relaxed);
+    }
 
     template<class F>
     Status parallelObjects(ObjectScheduler auto& jobs, const ModuleRegistry& modules, F&& visit, std::size_t grain = 0) {

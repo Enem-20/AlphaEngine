@@ -126,6 +126,7 @@ Result<void*> ObjectState::insertData(const Codecs::value_type& descriptor, Data
     auto* result = components.insert(it, Data{&descriptor, std::move(value)})->value.get();
     ++compositionRevision;
     if (descriptor.second.native && descriptor.second.native->script) ++scripted;
+    world.scene.invalidateMembership();
     world.scene.invalidateSchedule();
     return result;
 }
@@ -245,6 +246,7 @@ Result<GameObject*> SceneStore::create(World& world, std::string name) {
     ++nextId;
     nextGroup = (nextGroup + 1) % groupCount_;
     objects.push_back(std::move(object));
+    invalidateMembership();
     invalidateSchedule();
     return objects.back().get();
 }
@@ -262,6 +264,7 @@ GameObject* SceneStore::find(std::uint64_t id) const noexcept {
 
 Status SceneStore::destroy(std::uint64_t id) {
     if (!std::erase_if(objects, [id](auto& o) { return o->id() == id; })) return fail("Unknown object ID");
+    invalidateMembership();
     invalidateSchedule();
     return {};
 }
@@ -271,7 +274,12 @@ void SceneStore::restore(Objects& pending, std::uint64_t next) {
     orderedObjectIds = std::ranges::is_sorted(objects, {}, &GameObject::id);
     nextGroup = objects.size() % groupCount_;
     nextId = next;
+    invalidateMembership();
     invalidateSchedule();
+}
+
+std::uint64_t DesktopScene::membershipRevision() const noexcept {
+    return world_->scene.membershipRevision();
 }
 
 void DesktopScene::eachObject(void* context, void (*visit)(void*, GameObject&)) {
@@ -345,6 +353,7 @@ Status GameObject::removeData(const char* type) {
     state_->shutdownComponent(*it);
     if (it->script()) --state_->scripted;
     state_->components.erase(it);
+    state_->world.scene.invalidateMembership();
     state_->world.scene.invalidateSchedule();
     ++state_->compositionRevision;
     return {};

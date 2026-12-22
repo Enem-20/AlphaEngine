@@ -112,7 +112,7 @@ class SceneObjects {
     struct Page { SceneObject objects[width]; Page() = default; };
     ScenePages<Page, ObjectStorage::dynamic> pages_;
     SceneTraversal traversal_;
-    unsigned end_{}, free_{}, size_{}, lastScript_{};
+    unsigned end_{}, free_{}, size_{}, lastScript_{}, membershipRevision_{};
     const RuntimeAccess* access_{};
     void (*onCleanupError_)(const Status&) noexcept{};
     bool running_{};
@@ -245,6 +245,7 @@ class SceneObjects {
         object.plainRectangle_ = nullptr;
 #endif
         column->erase(cell);
+        ++membershipRevision_;
         return {};
     }
 
@@ -311,6 +312,7 @@ public:
         if (!status && onCleanupError_) onCleanupError_(status);
     }
     void setHost(ScriptHost host) noexcept { viewport_ = host; }
+    unsigned membershipRevision() const noexcept { return membershipRevision_; }
     unsigned size() const noexcept { return size_; }
     unsigned extent() const noexcept { return end_; }
 
@@ -338,6 +340,7 @@ public:
         if (!object.id_ || object.id_ > ~0u - ObjectStorage::stride) object.id_ = index + 1;
         else object.id_ += ObjectStorage::stride;
         ++size_;
+        ++membershipRevision_;
         return &object;
     }
 
@@ -367,6 +370,7 @@ public:
         object->next_ = free_;
         free_ = index + 1;
         --size_;
+        ++membershipRevision_;
         reportCleanup(cleaned);
         return {};
     }
@@ -516,6 +520,7 @@ template<class T> Result<T*> GameObject::addComponent(const T& value) {
     if (cell.script) owner_->linkScript(*this, *column, *cell.script);
 #endif
     ++column->count;
+    ++owner_->membershipRevision_;
     return result;
 }
 template<class T> Status GameObject::removeComponent() {
@@ -549,6 +554,7 @@ inline Result<GameObject::Handle> GameObject::addBehaviour(const char* type, con
     if (cell.script) owner_->linkScript(*this, *column, *cell.script);
 #endif
     ++column->count;
+    ++owner_->membershipRevision_;
     script->handle = detail::nativeHandleBit | ++owner_->lastScript_;
     return script->handle;
 }

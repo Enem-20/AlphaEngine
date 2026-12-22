@@ -62,6 +62,7 @@ public:
     template<class... T> [[nodiscard]] Status registerComponents() {
         return services_.scene().template registerComponents<T...>();
     }
+    auto membershipRevision() const noexcept { return services_.scene().membershipRevision(); }
     template<class T> bool mayHaveComponent() const noexcept {
         if constexpr (requires { services_.scene().template mayHaveComponent<T>(); })
             return services_.scene().template mayHaveComponent<T>();

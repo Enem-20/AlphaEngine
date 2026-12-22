@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Game.hpp>
 #include "Geometry.hpp"
 #include <Alpha/Engine/SceneStorage.hpp>
+#include <Alpha/Engine/SceneSelection.hpp>
 #if ALPHA_GAMEPAD && !ALPHA_PS1
 #include <Alpha/Engine/Gamepad.hpp>
 #include <map>
@@ -208,6 +209,17 @@ class Scenes {
         }
     } active_;
     unsigned revision_{};
+#if ALPHA_EDITOR
+    static constexpr unsigned selectionCapacity = 0;
+#else
+    static constexpr unsigned selectionCapacity = Layout::capacity;
+#endif
+public:
+    template<Alpha::Engine::ComponentMatch Match, class... Components>
+    using Selection = Alpha::Engine::SceneSelection<selectionCapacity, Match, Components...>;
+
+private:
+    Selection<Alpha::Engine::ComponentMatch::Any, Components::Spin, Components::Velocity> motion_;
 
 #if ALPHA_GAMEPAD && !ALPHA_PS1
     struct Pad {
@@ -273,6 +285,7 @@ class Scenes {
     }
 #endif
     unsigned revision() const { return revision_; }
+    unsigned objectCount() const { return active_.size; }
     template<class... Components, class F>
     Status each(Runtime& runtime, F&& visit) const {
         const auto revision = revision_;
@@ -487,24 +500,21 @@ class Scenes {
             v.y += speed.y * dt;
             v.z += speed.z * dt;
         };
-        for (unsigned i = 0; i < active_.size; ++i) {
-            auto* obj = object(runtime, i);
-            if (!obj || !obj->active()) continue;
-            if (auto* spin = obj->getComponent<Components::Spin>())
-                advance(obj->transform().rotation, *spin);
-            auto* speed = obj->getComponent<Components::Velocity>();
-            if (!speed) continue;
+        return motion_.each(*this, runtime, [&](unsigned, GameObject& obj) {
+            if (auto* spin = obj.getComponent<Components::Spin>())
+                advance(obj.transform().rotation, *spin);
+            auto* speed = obj.getComponent<Components::Velocity>();
+            if (!speed) return;
             if constexpr (!std::is_same_v<HandlesVelocity, std::nullptr_t>)
-                if (handles(*obj)) continue;
+                if (handles(obj)) return;
 #if ALPHA_PORTABLE_2D
-            if (obj->getComponent<Components::RigidBody2D>()) continue;
+            if (obj.getComponent<Components::RigidBody2D>()) return;
 #endif
 #if ALPHA_PORTABLE_3D
-            if (obj->getComponent<Components::RigidBody3D>()) continue;
+            if (obj.getComponent<Components::RigidBody3D>()) return;
 #endif
-            advance(obj->transform().position, *speed);
-        }
-        return {};
+            advance(obj.transform().position, *speed);
+        });
     }
 
     Status update(Runtime& runtime, float dt) {
