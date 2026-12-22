@@ -6,17 +6,30 @@
 #include <utility>
 
 namespace Alpha::Engine::Game {
-template<class... Systems> struct Uses {};
+enum class Phase : int {
+    Input = 0,
+    Simulation = 1024,
+    Physics = 2048,
+    Animation = 3072,
+    Camera = 4096,
+    Rendering = 5120
+};
+
+template<Phase First, Phase Last>
+consteval Phase between() {
+    constexpr long long first = static_cast<int>(First), last = static_cast<int>(Last);
+    static_assert(last - first > 1, "No space between scene phases");
+    return static_cast<Phase>(first + (last - first) / 2);
+}
 
 namespace scene_detail {
 template<class T, class... All>
 inline constexpr bool once = (0u + ... + unsigned(std::same_as<T, All>)) == 1;
 
 template<class System>
-consteval auto dependencies() {
-    if constexpr (requires { typename System::Dependencies; })
-        return std::type_identity<typename System::Dependencies>{};
-    else return std::type_identity<Uses<>>{};
+consteval Phase phaseOf() {
+    if constexpr (requires { System::phase; }) return System::phase;
+    else return Phase::Simulation;
 }
 
 template<class System>
@@ -27,45 +40,27 @@ consteval int priority() {
 
 template<class... Systems>
 struct SystemOrder {
-    static constexpr unsigned count = sizeof...(Systems);
     struct Plan {
-        unsigned indices[count + 1]{};
-        unsigned size{};
+        unsigned indices[sizeof...(Systems) + 1]{};
     };
-    struct Edges { bool required[count + 1]; };
-    template<class T, class... Deps>
-    static constexpr bool needs = (std::same_as<T, Deps> || ...);
-
-    template<class... Deps>
-    static consteval Edges row(std::type_identity<Uses<Deps...>>) {
-        return Edges{needs<Systems, Deps...>...};
-    }
     static consteval Plan sort() {
         Plan result{};
-        if constexpr (count != 0) {
-            constexpr int priorities[]{priority<Systems>()...};
-            constexpr Edges graph[]{row(dependencies<Systems>())...};
-            bool used[count]{};
-            unsigned incoming[count]{};
-            for (unsigned i = 0; i < count; ++i)
-                for (unsigned j = 0; j < count; ++j)
-                    incoming[i] += graph[i].required[j];
-            while (result.size < count) {
-                unsigned next = count;
-                for (unsigned i = 0; i < count; ++i)
-                    if (!used[i] && !incoming[i] && (next == count || priorities[i] < priorities[next]))
-                        next = i;
-                if (next == count) break;
-                used[next] = true;
-                result.indices[result.size++] = next;
-                for (unsigned i = 0; i < count; ++i)
-                    incoming[i] -= graph[i].required[next];
+        constexpr Phase phases[]{phaseOf<Systems>()..., Phase::Simulation};
+        constexpr int priorities[]{priority<Systems>()..., 0};
+        for (unsigned i = 0; i < sizeof...(Systems); ++i) {
+            unsigned j = i;
+            while (j) {
+                const unsigned previous = result.indices[j - 1];
+                if (phases[previous] < phases[i] ||
+                    (phases[previous] == phases[i] && priorities[previous] <= priorities[i]))
+                    break;
+                result.indices[j--] = previous;
             }
+            result.indices[j] = i;
         }
         return result;
     }
     static constexpr auto plan = sort();
-    static_assert(plan.size == count, "Cycle in scene system dependencies");
     template<template<class...> class Target, std::size_t... I>
     static auto apply(std::index_sequence<I...>) ->
         Target<std::tuple_element_t<plan.indices[I], std::tuple<Systems...>>...>;
