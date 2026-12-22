@@ -10,6 +10,22 @@ void checkPlayer(GameObject&);
 
 static void checkIteration() {
     auto game = MUST(Runtime::create({.workers = 2, .headless = true}));
+    auto saved = MUST(game.resources().emplace<int>("scope", 42));
+    auto initial = MUST(game.serializeGame());
+    CHECK_ERROR(game.endGameScope());
+    for (int i = 0; i < 3; ++i) {
+        MUST(game.beginGameScope());
+        CHECK_ERROR(game.beginGameScope());
+        auto scoped = game.resources();
+        MUST(scoped.emplace<int>("scope", 13));
+        auto* temporary = MUST(game.createObject("temporary"));
+        MUST(temporary->addComponent(Rectangle{1, 2}));
+        CHECK_ERROR(game.endGameScope());
+        MUST(game.deserializeGame(initial));
+        MUST(game.endGameScope());
+        CHECK_ERROR(scoped.handle<int>("scope"));
+        CHECK(*game.resources().get(saved) == 42);
+    }
     auto* empty = MUST(game.createObject("empty"));
     auto* first = MUST(game.createObject("first"));
     auto* removed = MUST(game.createObject("removed"));

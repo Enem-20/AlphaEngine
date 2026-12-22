@@ -53,6 +53,12 @@ public:
     auto* findObject(Id id) noexcept { return services_.scene().findObject(id); }
     [[nodiscard]] Status destroyObject(Id id) { return services_.scene().destroyObject(id); }
 
+    [[nodiscard]] Status beginGameScope() requires requires { services_.scene().beginGameScope(); } {
+        return services_.scene().beginGameScope();
+    }
+    [[nodiscard]] Status endGameScope() requires requires { services_.scene().endGameScope(); } {
+        return services_.scene().endGameScope();
+    }
     template<class... T> [[nodiscard]] Status registerComponents() {
         return services_.scene().template registerComponents<T...>();
     }

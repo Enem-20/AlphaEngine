@@ -574,7 +574,7 @@ class PlaySession {
     std::vector<std::vector<Gameplay::Layout::Placement>> objects_;
     std::vector<Gameplay::Layout::Level> levels_;
     PlayModules& modules_;
-    const PlayApi* api_{};
+    PlayModules::Lease api_;
     std::unique_ptr<void, void (*)(void*)> game_{nullptr, [](void*) {}};
     std::string empty_;
     Alpha::Engine::FrameClock clock_;
@@ -598,11 +598,11 @@ class PlaySession {
     Status play(Runtime& runtime, const Selection& edit) {
         if (playing())
             return fail("Already playing");
-        auto api = modules_.load();
+        auto api = modules_.acquire();
         if (!api)
             return fail(api.error());
         api_ = *api;
-        if (auto result = edit.data.validate(api_); !result)
+        if (auto result = edit.data.validate(api_.get()); !result)
             return result;
         sprites_.clear();
         levels_.clear();
@@ -630,12 +630,24 @@ class PlaySession {
         game_ = {api_->create(levels_.data(), unsigned(levels_.size()), edit.page), api_->destroy};
         if (!game_)
             return fail("Cannot create game instance");
-        return api_->start(game_.get(), runtime);
+        if (auto status = runtime.beginGameScope(); !status) {
+            game_.reset();
+            return status;
+        }
+        auto started = api_->start(game_.get(), runtime);
+        if (!started) {
+            if (auto cleanup = stop(runtime); !cleanup) return cleanup;
+        }
+        return started;
     }
     Status stop(Runtime& runtime) {
-        auto result = runtime.deserializeGame(empty_);
+        if (!playing()) return {};
+        if (auto status = runtime.jobs().waitIdle(); !status) return status;
+        if (auto status = runtime.deserializeGame(empty_); !status) return status;
         game_.reset();
-        return result;
+        if (auto status = runtime.endGameScope(); !status) return status;
+        api_.reset();
+        return {};
     }
     Status tick(Runtime& runtime) {
         if (!playing())

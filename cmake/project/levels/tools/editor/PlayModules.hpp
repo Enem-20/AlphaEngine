@@ -4,7 +4,7 @@
 #include <SDL3/SDL_loadso.h>
 #include <SDL3/SDL_error.h>
 #include <filesystem>
-#include <vector>
+#include <atomic>
 #include <memory>
 #include <chrono>
 
@@ -27,7 +27,7 @@ class PlayModules {
     };
 
     Path source_;
-    std::vector<std::unique_ptr<Build>> builds_;
+    std::shared_ptr<Build> current_;
 
   public:
     PlayModules(Path directory, Path library) : source_(std::move(directory) / library) {}
@@ -35,18 +35,21 @@ class PlayModules {
     explicit PlayModules(Path directory) : PlayModules(std::move(directory),ALPHA_PLAY_LIBRARY) {}
 #endif
 
-    Alpha::Engine::Result<const PlayApi*> load() {
+    using Lease = std::shared_ptr<const PlayApi>;
+
+    Alpha::Engine::Result<Lease> acquire() {
         using Alpha::Engine::fail;
         namespace fs = std::filesystem;
         std::error_code ec;
         auto stamp = fs::last_write_time(source_, ec);
         if (ec)
             return fail(source_.string() + " - " + ec.message());
-        if (!builds_.empty() && builds_.back()->stamp == stamp)
-            return builds_.back()->api;
-        auto build = std::make_unique<Build>();
+        if (current_ && current_->stamp == stamp)
+            return Lease(current_, current_->api);
+        auto build = std::make_shared<Build>();
+        static std::atomic_uint64_t sequence{};
         const auto token = std::chrono::steady_clock::now().time_since_epoch().count();
-        auto copy = source_.parent_path() / ("play-" + std::to_string(token) + source_.extension().string());
+        auto copy = source_.parent_path() / ("play-" + std::to_string(token) + "-" + std::to_string(sequence++) + source_.extension().string());
         if (!fs::copy_file(source_, copy, ec))
             return fail("Cannot stage game module - " + ec.message());
         build->copy = copy;
@@ -61,13 +64,22 @@ class PlayModules {
         if (!entry)
             return fail(SDL_GetError());
         auto* api = entry();
-        if (!api || api->version != 8 || !api->describe || !api->validate || !api->current || !api->create ||
-            !api->destroy || !api->start || !api->frame || !api->scene || !api->index || !api->object ||
-            !api->view || !api->paint || !api->allow || !api->source || !api->preview)
-            return fail("Incompatible game module");
+        if (!api || !api->compatible()) return fail("Incompatible game module");
         build->api = api;
-        builds_.push_back(std::move(build));
-        return api;
+        current_ = std::move(build);
+        return Lease(current_, api);
+    }
+
+    struct Loaded {
+        Lease lease;
+        operator const PlayApi*() const & { return lease.get(); }
+        operator const PlayApi*() const && = delete;
+        const PlayApi* operator->() const { return lease.get(); }
+    };
+    Alpha::Engine::Result<Loaded> load() {
+        auto lease = acquire();
+        if (!lease) return Alpha::Engine::fail(lease.error());
+        return Loaded{std::move(*lease)};
     }
 };
 

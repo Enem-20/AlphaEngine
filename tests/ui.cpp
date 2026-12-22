@@ -102,6 +102,12 @@ void layout() {
     auto draw = [&](bool error = false) { ui.frame({{3, child, bar}, {2, parent, panel}, {1, canvas}}, error); };
     draw();
     CHECK(ui.quads.size() == 3);
+    auto submit = ui.host.submitOverlay;
+    ui.host.submitOverlay = nullptr;
+    draw(true);
+    CHECK(ui.error == "Missing UI overlay service");
+    ui.host.submitOverlay = submit;
+    draw();
     const auto& background = ui.quads[0];
     CHECK(background.window == ui.primary && background.color == panel.color);
     CHECK(background.x == 502 && background.y == 294 && background.width == 300 && background.height == 120);

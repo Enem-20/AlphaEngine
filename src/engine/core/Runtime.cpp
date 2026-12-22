@@ -133,7 +133,11 @@ Result<const Codecs::value_type*> World::registerCodec(ComponentCodec codec) {
         return std::unexpected(std::move(status).error());
     if (!codec.type || !*codec.type) return fail("Empty component type");
     const auto it = codecs.find(std::string_view(codec.type));
-    if (it == codecs.end()) return &*codecs.emplace(codec.type, codec).first;
+    if (it == codecs.end()) {
+        auto inserted = codecs.emplace(codec.type, codec).first;
+        if (gameScope) gameScope->codecs.push_back(inserted);
+        return &*inserted;
+    }
     const auto& known = it->second;
     if (*known.identity != *codec.identity ||
         known.size != codec.size || known.alignment != codec.alignment)
@@ -294,6 +298,28 @@ detail::DesktopHost::~DesktopHost() = default;
 Jobs& detail::DesktopHost::jobs() noexcept { return world_->jobs; }
 Shared detail::DesktopHost::shared() const noexcept { return world_->host.shared(); }
 Windows detail::DesktopHost::windows() const noexcept { return world_->host.windows(); }
+Status detail::DesktopScene::beginGameScope() {
+    if (auto status = world_->access.requireIdle(); !status) return status;
+    if (world_->gameScope) return fail("Game scope already open");
+    if (auto status = world_->jobs.waitIdle(); !status) return status;
+    world_->gameScope = std::make_unique<World::GameScope>();
+    world_->gameScope->layers.swap(world_->layers);
+    world_->gameScope->cache.swap(world_->resources.cache);
+    return {};
+}
+
+Status detail::DesktopScene::endGameScope() {
+    if (auto status = world_->access.requireIdle(); !status) return status;
+    if (!world_->gameScope) return fail("No game scope");
+    if (!world_->scene.objects.empty()) return fail("Clear scene before releasing game scope");
+    if (auto status = world_->jobs.waitIdle(); !status) return status;
+    auto scope = std::move(world_->gameScope);
+    scope->layers.swap(world_->layers);
+    scope->cache.swap(world_->resources.cache);
+    for (auto it : scope->codecs) world_->codecs.erase(it);
+    return {};
+}
+
 Status detail::DesktopScene::registerCodec(detail::ComponentCodec codec) {
     if (auto status = world_->access.requireIdle(); !status) return status;
     auto registered = world_->registerCodec(codec);

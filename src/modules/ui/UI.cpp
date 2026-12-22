@@ -253,28 +253,43 @@ public:
     void reset() { for (auto& shard : shards) shard.nodes.clear(); }
 };
 
-struct ModuleState {
+class UIAccess {
     const Host& host;
+
+  public:
+    explicit UIAccess(const Host& h) : host(h) {}
+    const JobService& jobs() const { return host.jobs; }
+    bool headless() const { return host.headless; }
+    void report(const char* message) const { host.reportError(host.context, message); }
+    void present(Interface& ui) const {
+        auto status = ui.frame(host.sceneRevision, host);
+        ui.reset();
+        if (!status) report(status.error().c_str());
+        else if (!ui.commands().empty()) {
+            if (host.submitOverlay) host.submitOverlay(host.context, ui.commands());
+            else report("Missing UI overlay service");
+        }
+    }
+};
+
+struct ModuleState {
+    UIAccess access;
     Interface ui;
 
-    explicit ModuleState(const Host& h) : host(h), ui(h.windows(), h.jobs.workerCount) {}
+    explicit ModuleState(const Host& h) : access(h), ui(h.windows(), h.jobs.workerCount) {}
 
     void collect(Object& object) {
-        if (host.headless) return;
-        auto index = host.jobs.workerIndex();
-        if (index >= std::max<std::size_t>(1, host.jobs.workerCount)) {
-            host.reportError(host.context, "Invalid UI worker index");
+        if (access.headless()) return;
+        const auto& jobs = access.jobs();
+        auto index = jobs.workerIndex();
+        if (index >= std::max<std::size_t>(1, jobs.workerCount)) {
+            access.report("Invalid UI worker index");
             return;
         }
         ui.collect(object, index);
     }
 
-    void update() {
-        auto status = ui.frame(host.sceneRevision, host);
-        ui.reset();
-        if (!status) host.reportError(host.context, status.error().c_str());
-        else if (!ui.commands().empty()) host.submitOverlay(host.context, ui.commands());
-    }
+    void update() { access.present(ui); }
 };
 
 }

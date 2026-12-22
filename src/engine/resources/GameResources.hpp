@@ -250,6 +250,7 @@ public:
     void close() noexcept { storage_.closed = true; }
 #else
     SceneResources() = default;
+    void swap(SceneResources& other) noexcept { state_.swap(other.state_); }
     ~SceneResources() { close(); }
     void close() {
         std::unique_lock lock(state_->lifetime);

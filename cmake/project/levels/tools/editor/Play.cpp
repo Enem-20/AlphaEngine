@@ -15,7 +15,7 @@
 extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
     using Game = Gameplay::Game;
     static const Editor::PlayApi api{
-        8,
+        Editor::PlayApi::revision,
         [](std::vector<Editor::ComponentSource>& types) {
             Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
                 auto& entry = types.emplace_back();

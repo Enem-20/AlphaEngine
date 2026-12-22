@@ -253,5 +253,6 @@ install(FILES
 
 if(alpha_local_sdk)
     install(SCRIPT "${CMAKE_CURRENT_LIST_DIR}/project/EngineRoot.cmake")
+    install(CODE [[file(TOUCH "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/lib/cmake/AlphaEngine/sdk.stamp")]])
     install(CODE [[alpha_register_engine("${CMAKE_INSTALL_PREFIX}")]])
 endif()

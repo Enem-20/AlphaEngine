@@ -1,0 +1,575 @@
+#pragma once
+#include "Workspace.hpp"
+
+namespace Editor {
+struct WorkspaceChecks {
+    Workspace& w;
+
+    Status checkHierarchy(const std::filesystem::path& file) {
+        Document doc(file);
+        doc.catalog = w.document_.catalog;
+        auto run = [&](const std::string& body) -> Status {
+            EditorFrame f(doc, w.components_, w.script_, w.ui_, w.play_, w.runtime_, nullptr);
+            if (auto status = EditorStyle::checkFrame("function Draw(editor) " + body + " end", f); !status)
+                return status;
+            return f.commit([](int) {});
+        };
+        if (auto status = run(R"lua(
+            editor:newObject("Child").x=104
+            editor:newObject("Root").x=80
+            editor:newObject("Leaf",1).x=128
+            editor:setParent(1,2)
+            assert(editor:object(2).childCount==1 and editor:childAt(1,2)==1)
+            assert(editor:object(1).parent==2 and editor:object(3).parent==1)
+        )lua");
+            !status)
+            return status;
+        const auto original = doc.history().head();
+        if (run("editor:setParent(2,3)") || run("editor:setParent(1,1)") || doc.history().head() != original)
+            return fail("Cycle accepted");
+        if (auto result = run("editor:object(2).x=95 editor:object(2).name='Child'"); !result)
+            return result;
+        if (doc.edit.scene().objects[2].x != 143)
+            return fail("Descendant translation");
+        doc.undo();
+        if (doc.edit.scene().objects[2].x != 128)
+            return fail("Hierarchy undo");
+        doc.undo(true);
+        if (auto result = doc.save(); !result)
+            return result;
+        if (auto result = doc.load(); !result)
+            return result;
+        auto& scene = doc.edit.scene();
+        if (scene.branch(1) != std::vector<int>{1, 0, 2})
+            return fail("Hierarchy persistence");
+        auto copy = scene;
+        int clone = copy.duplicate(1);
+        if (clone != 3 || copy.branch(clone) != std::vector<int>{3, 4, 5} || copy.objects[5].x != 151)
+            return fail("Hierarchy copy");
+        copy.erase(0);
+        if (copy.objects[1].parent != copy.objects[0].id || copy.objects[1].x != 143)
+            return fail("Deleting a parent changed its child");
+        auto broken = doc.edit.data;
+        auto& child = broken.scenes.front().objects.front();
+        child.parent = 999;
+        if (broken.validate(doc.catalog))
+            return fail("Orphan accepted");
+        child.parent = scene.objects[2].id;
+        if (broken.validate(doc.catalog))
+            return fail("Cycle in file accepted");
+        child.id = scene.objects[1].id;
+        child.parent = 0;
+        if (broken.validate(doc.catalog))
+            return fail("Duplicate object id accepted");
+        if (auto result = w.play_.play(w.runtime_, doc.edit); !result)
+            return result;
+        auto* root = w.play_.object(w.runtime_, 1);
+        auto* leaf = w.play_.object(w.runtime_, 2);
+        if (!root || !leaf)
+            return fail("Missing child instance");
+        root->transform().position.x += 8;
+        if (auto status = w.play_.tick(w.runtime_); !status)
+            return status;
+        if (leaf->transform().position.x != 151)
+            return fail("Play hierarchy translation");
+        if (auto result = w.play_.stop(w.runtime_); !result)
+            return result;
+        w.ui_.reset();
+        if (scene.objects[2].x != 143)
+            return fail("Play leaked hierarchy edits");
+        auto spatial = Scene{"3D", {}};
+        spatial.append(EditorFrame::defaultObject(true, 0));
+        spatial.append(EditorFrame::defaultObject(true, 1), 0);
+        spatial.objects[1].x = 100;
+        auto next = spatial;
+        next.objects[0].rz = 90;
+        next.objects[0].width = 200;
+        if (auto result = next.propagate(spatial); !result)
+            return result;
+        auto& moved = next.objects[1];
+        if (moved.x != 0 || moved.y != 200 || moved.rz != 90 || moved.width != 100 || std::abs(moved.scaleX - 2.f) > 1e-5f)
+            return fail("3D hierarchy transform");
+        int units{};
+        spatial.unitScale = 2.5;
+        if (!spatial.stored(3.75, units) || units != 150 || spatial.display(units) != 3.75 ||
+            spatial.objects.front().placement().transform().scale.z != 1.f)
+            return fail("3D scene units");
+        doc.edit.index = 1;
+        doc.edit.object()->material = "materials/check.mat";
+        if (auto result = Origin::create(doc); !result)
+            return result;
+        const auto name = doc.edit.object()->origin;
+        auto check = [&]() -> Status {
+            doc.edit.data.scenes.push_back({"Second", {}});
+            doc.edit.page = 1;
+            if (auto result = Origin::insert(doc, name); !result)
+                return result;
+            doc.edit.object()->material = "materials/changed.mat";
+            doc.edit.scene().move(doc.edit.scene().branch(doc.edit.index), 10, 0);
+            if (auto result = Origin::apply(doc); !result)
+                return result;
+            auto matches = [&] {
+                auto& first = doc.edit.data.scenes.front();
+                return first.objects[1].material == "materials/changed.mat" &&
+                       first.objects[2].x == 143 && first.objects[1].x == 95 &&
+                       doc.edit.scene().objects[0].x == 105;
+            };
+            if (!matches())
+                return fail("Origin overrides");
+            doc.undo();
+            if (matches())
+                return fail("Origin undo");
+            doc.undo(true);
+            if (!matches())
+                return fail("Origin redo");
+            if (auto result = doc.save(); !result)
+                return result;
+            if (auto result = doc.load(); !result)
+                return result;
+            doc.edit.index = 1;
+            if (auto result = Origin::insert(doc, name, true); !result)
+                return result;
+            if (doc.edit.object()->material != "materials/changed.mat" || doc.edit.scene().branch(1).size() != 3)
+                return fail("Origin persistence");
+            return {};
+        }();
+        std::error_code ec;
+        std::filesystem::remove(doc.originFile(name), ec);
+        std::filesystem::remove(doc.originFile(name).parent_path(), ec);
+        return check;
+    }
+    Status checkWorkspace() {
+        Document doc({});
+        doc.catalog = w.document_.catalog;
+        auto frame = [&] { return EditorFrame(doc, w.components_, w.script_, w.ui_, w.play_, w.runtime_, nullptr); };
+        Output logs;
+        ConsolePanel panel(logs);
+        Commands repl(logs, panel);
+        auto submit = [&](const std::string& code) {
+            auto edit = frame();
+            return repl.execute(code, edit, [&](auto& f) -> Status {
+                if (auto result = f.commit([](int) {}); !result)
+                    return result;
+                for (auto& [kind, arg] : f.requests)
+                    if (kind == "log")
+                        logs.post(Output::Console, arg);
+                return {};
+            });
+        };
+        if (auto result = submit("lua state.n=6"); !result)
+            return result;
+        if (auto result = submit("=state.n*7"); !result)
+            return result;
+        logs.flush();
+        if (logs.lines.empty() || !logs.lines.back().text.starts_with("42"))
+            return fail("Lua command result");
+        if (submit("editor:newObject('bad') error('test')") || doc.edit.object())
+            return fail("Console rollback");
+        Output::Stream stream(logs, Output::Build);
+        stream.append("err", 3);
+        stream.append("or: x\r\ny", 8);
+        stream.finish();
+        logs.flush();
+        if (logs.lines.size() < 2 || logs.lines.back().text != "y" ||
+            logs.lines[logs.lines.size() - 2].level != Output::Error)
+            return fail("Compiler stream parse");
+        logs.clear();
+        doc.edit.scene().objects.resize(400);
+        if (auto result = submit("objects"); !result)
+            return result;
+        doc.edit.scene().objects.clear();
+        logs.flush();
+        if (logs.lines.size() != 401)
+            return fail("Console object list");
+        auto initial = frame();
+        auto layout = readDocumentFile(EditorStyle::initial());
+        if (!layout)
+            return fail(layout.error());
+        if (auto status = EditorStyle::checkFrame(*layout, initial); !status)
+            return status;
+        auto sample = readDocumentFile(EditorStyle::examplePath());
+        if (!sample)
+            return fail(sample.error());
+        auto test = frame();
+        if (auto status = EditorStyle::checkFrame(*sample, test); !status)
+            return status;
+        if (initial.pane("Scene").w <= 0 || initial.pane("Inspector").w != 300 ||
+            initial.pane("Hierarchy").w != 270)
+            return fail("Default Lua layout failed");
+        auto run = [&](const std::string& body) -> Status {
+            auto f = frame();
+            auto status = EditorStyle::checkFrame("function Draw(editor,w,h) " + body + " end", f);
+            if (!status)
+                return status;
+            return f.commit([](int) {});
+        };
+        if (auto status = run(R"lua(
+            local actor=editor:newObject("Test")
+            actor.x=125
+            local hp=editor:addComponent("Health")
+            hp.hp=21
+            assert(editor:componentAt(1)=="Health")
+            assert(editor:fieldAt(hp,1)=="hp")
+            assert(editor:object().name=="Test")
+            editor:describe("Set up")
+            editor:panel("Inspector",0,0,w/2,h)
+            editor:panel("Scene",w/2,0,w/2,h,false)
+        )lua");
+            !status)
+            return status;
+        auto base = doc.history().head();
+        if (doc.history().size() != 2 || !doc.edit.object() || doc.edit.object()->x != 125 ||
+            doc.edit.object()->components.front().fields.front().value != 21)
+            return fail("Lua edit transaction failed");
+        if (run("editor:object().x=600") || doc.history().head() != base || doc.edit.object()->x != 125)
+            return fail("Invalid Lua edit applied");
+        if (run("editor:object().x=21 error('stop')") || doc.edit.object()->x != 125)
+            return fail("Lua rollback failed");
+        if (auto status = run("editor:object().x=11"); !status)
+            return status;
+        auto left = doc.history().head();
+        doc.undo();
+        if (auto status = run("editor:removeComponent('Health')"); !status)
+            return status;
+        auto right = doc.history().head();
+        doc.checkout(left);
+        if (doc.edit.object()->x != 11 || doc.edit.object()->components.empty())
+            return fail("Scene branch lost");
+        doc.undo();
+        doc.undo(true);
+        if (doc.history().head() != left)
+            return fail("Wrong redo path");
+        doc.checkout(right);
+        if (!doc.edit.object()->components.empty() || doc.edit.object()->x != 125)
+            return fail("Wrong scene version");
+        if (auto status = run(
+                "local h=editor:history() assert(#h==4 and h[3].parent==h[4].parent and h.head==h[4].id)");
+            !status)
+            return status;
+        doc.checkout(doc.history().saved());
+        if (doc.dirty || doc.edit.object())
+            return fail("Saved scene mark lost");
+        for (int i = 0; i < 80; ++i) {
+            doc.store();
+            doc.edit.scene().name = std::to_string(i);
+        }
+        for (int i = 0; i < 80; ++i)
+            doc.undo();
+        if (doc.history().size() != 65 || doc.edit.scene().name != "15")
+            return fail("Scene undo limit");
+        UndoTree<int, 3> small;
+        small.append("A");
+        small.append("B");
+        small.append("C");
+        auto tip = small.head();
+        small.visit(small.target(false), [](int, bool) {});
+        small.append("D");
+        if (!small.contains(tip))
+            return fail("Recent branch lost at history limit");
+        CodeDocument code;
+        code.replace("abc");
+        code.move(1);
+        code.replace("12");
+        left = code.history().head();
+        code.undo();
+        code.move(1);
+        code.move(3, true);
+        code.replace("new");
+        right = code.history().head();
+        code.checkout(left);
+        if (code.text != "a12bc")
+            return fail("Code branch lost");
+        code.checkout(right);
+        if (code.text != "anew")
+            return fail("Wrong code branch");
+        for (int i = 0; i < 300; ++i)
+            code.replace("X");
+        for (int i = 0; i < 300; ++i)
+            code.undo();
+        if (code.text != "anew" + std::string(44, 'X'))
+            return fail("Code undo limit");
+        return {};
+    }
+    Status checkNavigation(bool spatial) {
+        auto gesture = [&](float x, float y, MouseFrame input, bool click = false) {
+            w.ui_.begin(nullptr);
+            w.ui_.mouse = {.x = x, .y = y, .pressed = click, .inside = true};
+            w.ui_.gestures = input;
+            return w.drawFrame(nullptr);
+        };
+        if (auto status = gesture(0, 0, {}); !status)
+            return status;
+        const float cx = w.view_.x + w.view_.w * .5f, cy = w.view_.y + w.view_.h * .5f;
+        if (auto status = gesture(cx, cy, {.wheel = 3, .wheelX = cx, .wheelY = cy}); !status)
+            return status;
+        if (spatial) {
+            if (auto status =
+                    gesture(cx - 60, cy + 32,
+                            {.pressX = cx, .pressY = cy, .pressed = SDL_BUTTON_LMASK, .alt = true}, true);
+                !status)
+                return status;
+            if (w.document_.edit.index != -1)
+                return fail("Orbit selected an object");
+        } else if (w.canvas_.zoom <= 1)
+            return fail("Canvas did not zoom");
+        const float shift = std::min(80.f, w.view_.w * .18f);
+        if (auto status = gesture(cx + shift, cy, {.pressX = cx, .pressY = cy, .pressed = SDL_BUTTON_MMASK});
+            !status)
+            return status;
+        if (auto status = gesture(cx + shift, cy, {}, true); !status)
+            return status;
+        if (w.document_.edit.index != (spatial ? 1 : 0) || w.document_.dirty)
+            return fail("Picking after navigation failed");
+        if (auto status = gesture(40, 105, {.twice = true}, true); !status)
+            return status;
+        if (spatial) {
+            if (w.document_.edit.index != 0 || w.document_.edit.object()->z != 500)
+                return fail("Navigation modified Main Camera");
+        } else if (w.canvas_.x != 160 || w.canvas_.y != 120 || w.canvas_.zoom <= 1)
+            return fail("Hierarchy focus failed");
+        w.resetView();
+        w.select(-1);
+        return w.frame();
+    }
+
+    Status checkScenes() {
+        if (auto result = w.document_.load(); !result)
+            return result;
+        auto& edit = w.document_.edit;
+        for (unsigned i = 0; i < edit.data.scenes.size(); ++i) {
+            edit.page = int(i);
+            if (auto result = w.play_.play(w.runtime_, edit); !result)
+                return result;
+            w.play_.view({0, 0, 1280, 800});
+            for (int step = 0; step < 6; ++step) {
+                w.play_.paused = step == 3 || step == 4;
+                w.play_.step = step == 4;
+                if (auto result = w.play_.tick(w.runtime_); !result)
+                    return result;
+            }
+            if (auto result = w.play_.stop(w.runtime_); !result)
+                return result;
+        }
+        return {};
+    }
+
+    Status checkSceneFiles(const std::filesystem::path& dir) {
+        auto index = dir / "scenes.json";
+        Document doc(index);
+        doc.edit.data.scenes = {{"A", {}}, {"a", {}}};
+        if (doc.save() || std::filesystem::exists(dir / "scenes/A.json"))
+            return fail("Case collision accepted");
+        doc.edit.data.scenes = {{"А", {}}, {"scene-d090", {}}};
+        if (doc.save() || std::filesystem::exists(dir / "scenes/scene-d090.json"))
+            return fail("Escaped scene collision accepted");
+        doc.edit.data.scenes = {{"A", {}}, {"B", {}}};
+        if (auto result = doc.save(); !result) return result;
+        if (auto result = doc.load(); !result) return result;
+        auto b = dir / "scenes/B.json";
+        auto first = readDocumentFile(index), second = readDocumentFile(b);
+        if (!first || !second || !first->contains("scenes/A.json") || first->contains("objects"))
+            return fail("Expected references in scene index");
+        auto concurrent = *second + "\n";
+        if (auto result = writeDocumentFile(b, concurrent); !result) return result;
+        doc.edit.data.scenes[0].unitScale = 2;
+        if (auto result = doc.save(); !result) return result;
+        if (readDocumentFile(index) != first || readDocumentFile(b).value_or("") != concurrent)
+            return fail("Saving touched unrelated scene files");
+        doc.edit.data.scenes[1].unitScale = 3;
+        if (doc.save()) return fail("Overwrote concurrent changes");
+        if (auto result = doc.load(); !result) return result;
+        if (doc.edit.data.scenes[0].unitScale != 2) return fail("Lost scene changes");
+        doc.edit.data.scenes.pop_back();
+        if (auto result = doc.save(); !result) return result;
+        doc.edit.data.scenes.push_back({"B", {}});
+        if (auto result = doc.save(); !result) return result;
+        if (!std::filesystem::exists(dir / "scenes/B-2.json") || readDocumentFile(b).value_or("") != concurrent)
+            return fail("Overwrote a detached scene");
+        if (auto result = writeDocumentFile(index, R"({"scenes":[{"name":"Old","objects":[]}]})"); !result)
+            return result;
+        if (doc.load()) return fail("Inline scene accepted");
+        if (auto result = writeDocumentFile(index, R"({"scenes":["scenes/../A.json"]})"); !result)
+            return result;
+        if (doc.load()) return fail("Unsafe scene reference accepted");
+        return {};
+    }
+
+    Status check(const std::filesystem::path& file) {
+        w.testing_ = true;
+        constexpr int playStop = -60, pause = 0, step = 60;
+        auto click = [&](int x, int y) -> Status {
+            auto window = w.runtime_.windows().main();
+            auto* main = window ? &*window : nullptr;
+            w.ui_.begin(main);
+            w.ui_.mouse.x = x;
+            w.ui_.mouse.y = y;
+            w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+            if (!main && !w.field_.empty())
+                w.commit();
+            if (auto result = w.drawFrame(main); !result)
+                return result;
+            if (w.error_)
+                return fail(w.message_);
+            return {};
+        };
+        auto clickToolbar = [&](int offset, bool expectedPlaying) -> Status {
+            if (auto status = click(w.ui_.width / 2 + offset, 19); !status)
+                return status;
+            if (w.play_.playing() != expectedPlaying)
+                return fail("Unexpected play state after toolbar click");
+            return {};
+        };
+        w.ui_.begin(nullptr);
+        if (auto status = checkSceneFiles(file.parent_path() / "hierarchy" / "merge"); !status)
+            return status;
+        if (auto status = checkHierarchy(file.parent_path() / "hierarchy" / "scenes.json"); !status)
+            return status;
+        if (auto result = checkWorkspace(); !result)
+            return result;
+        if (auto result = EditorStyle::check(); !result)
+            return result;
+        if (auto result = ScenePreview::check(); !result)
+            return result;
+        if (auto* src = w.components_.find("Health"); !src || src->path != "cmake/SceneComponents.hpp")
+            return fail("Cannot locate Health source");
+        if (auto status = PanelLayout::check(w.ui_); !status)
+            return status;
+        if (auto result = AssetDrop::check(file.parent_path() / "hierarchy" / "models"); !result)
+            return result;
+        if (auto result = PreviewTiles::check(); !result) return result;
+        if (auto result = SpriteEditor::check(file.parent_path() / "hierarchy" / "sprites"); !result)
+            return result;
+        {
+            auto folder = file.parent_path() / "hierarchy";
+            AssetPreview preview;
+            for (auto fileName : {"models/sample.obj","models/sample.mtl"}) {
+                if (auto result = preview.open(w.runtime_,folder / fileName,folder); !result) return result;
+                for (int i = 0; i < 2; ++i) {
+                    w.runtime_.draw().begin();
+                    w.ui_.begin(nullptr);
+                    if (auto result = preview.draw(w.runtime_,w.ui_,{10,20,360,300},w.tiles_); !result) return result;
+                    if (w.runtime_.draw().frame().count < 2) return fail("Empty mesh preview");
+                }
+                preview.close();
+                if (preview.active()) return fail("Cannot leave preview");
+            }
+            w.runtime_.draw().begin();
+            w.ui_.begin(nullptr);
+        }
+        if (auto result = TransformTool::check(file.parent_path() / "hierarchy" / "transforms" / "scenes.json"); !result)
+            return result;
+        if (auto result = DialogueGraph::check(file.parent_path() / "hierarchy" / "graph"); !result)
+            return result;
+        if (auto result = w.script_.check(file); !result)
+            return result;
+        if (auto result = w.frame(); !result)
+            return result;
+        w.addObject();
+        auto attach = [&](const char* name) -> Status {
+            if (auto result = click(w.ui_.width - 77, 53); !result)
+                return result;
+            w.draft_ = name;
+            return click(w.ui_.width - 95, 233);
+        };
+        if (auto result = attach("hEaLtH"); !result)
+            return result;
+        auto& added = w.document_.edit.object()->components;
+        if (added.size() != 1 || added[0].type != "Health" || added[0].fields.size() != 1 ||
+            added[0].fields[0].value != 100)
+            return fail("Add Component failed");
+        if (auto result = click(w.ui_.width - 119, 257); !result)
+            return result;
+        if (!w.script_.active || w.script_.document().path.filename() != "SceneComponents.hpp")
+            return fail("Cannot open component source");
+        w.script_.hide();
+        w.script_.scripts = false;
+        if (auto result = w.frame(); !result)
+            return result;
+        if (auto result = click(w.ui_.width - 64, 225); !result)
+            return result;
+        w.draft_ = "75";
+        w.commit();
+        if (w.error_)
+            return fail(w.message_);
+        if (auto result = click(w.ui_.width - 48, 197); !result)
+            return result;
+        if (!w.document_.edit.object()->components.empty())
+            return fail("Remove Component failed");
+        w.document_.undo();
+        w.document_.undo(true);
+        if (!w.document_.edit.object()->components.empty())
+            return fail("Redo Component failed");
+        w.document_.undo();
+        if (auto result = w.document_.save(); !result)
+            return result;
+        if (auto result = w.document_.load(); !result)
+            return result;
+        if (w.document_.edit.scene().objects.size() != 1)
+            return fail("Editor round trip failed");
+        if (auto status = checkNavigation(false); !status)
+            return status;
+        if (auto result = clickToolbar(playStop, true); !result)
+            return result;
+        auto* block = w.play_.object(w.runtime_, 0);
+        auto* health = block ? block->getComponent<Gameplay::Components::Health>() : nullptr;
+        if (!health || health->hp != 75)
+            return fail("Component round trip failed");
+        health->hp = 7;
+        if (auto result = clickToolbar(pause, true); !result)
+            return result;
+        if (w.play_.frames != 1)
+            return fail("Pause failed");
+        if (auto result = clickToolbar(step, true); !result)
+            return result;
+        if (w.play_.frames != 2)
+            return fail("Step failed");
+        if (auto result = clickToolbar(playStop, false); !result)
+            return result;
+        if (auto result = clickToolbar(playStop, true); !result)
+            return result;
+        if (w.play_.paused || w.play_.frames != 1)
+            return fail("Restart failed");
+        block = w.play_.object(w.runtime_, 0);
+        health = block ? block->getComponent<Gameplay::Components::Health>() : nullptr;
+        if (!health || health->hp != 75)
+            return fail("Play modified the scene component");
+        if (auto result = clickToolbar(playStop, false); !result)
+            return result;
+        w.document_.edit.scene().objects.clear();
+        w.document_.edit.scene().append({"Main Camera", "Camera", 0, 0, 60, 100, "#cccccc", 500});
+        w.addObject();
+        if (auto result = attach("spin"); !result)
+            return result;
+        if (auto result = w.document_.save(); !result)
+            return result;
+        if (auto result = w.document_.load(); !result)
+            return result;
+        if (auto result = checkNavigation(true); !result)
+            return result;
+        w.ui_.mouse.x = w.view_.x + w.view_.w / 2;
+        w.ui_.mouse.y = w.view_.y + w.view_.h / 2;
+        w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+        if (auto result = w.viewport(); !result)
+            return result;
+        if (w.document_.edit.index != 1)
+            return fail("3D picking failed");
+        if (auto result = clickToolbar(playStop, true); !result)
+            return result;
+        auto* cube = w.play_.object(w.runtime_, 1);
+        if (!cube)
+            return fail("Missing 3D instance");
+        if (cube->transform().rotation.y <= 0)
+            return fail("Spin component did not run");
+        cube->transform().position.x = 2;
+        if (auto result = w.frame(); !result)
+            return result;
+        if (!w.play_.playing())
+            return fail(w.message_);
+        if (auto result = clickToolbar(playStop, false); !result)
+            return result;
+        if (!w.document_.edit.object() || w.document_.edit.object()->x != 0)
+            return fail("Stop failed");
+        return w.frame();
+    }
+};
+}

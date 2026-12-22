@@ -55,6 +55,7 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
     }
 
   public:
+    using Time = S;
     PortableSolver<D, S> solver;
 
     PortableLayer() { solver.gravity[1] = S(D == 2 ? 9.81f : -9.81f); }
