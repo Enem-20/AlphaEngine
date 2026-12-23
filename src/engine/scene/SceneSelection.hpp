@@ -19,6 +19,13 @@ class SceneSelection {
     const void* runtime_{};
     unsigned long long membership_{};
     unsigned revision_{}, size_{};
+    bool visiting_{};
+
+    struct Traversal {
+        bool& visiting;
+        explicit Traversal(bool& flag) : visiting(flag) { visiting = true; }
+        ~Traversal() { visiting = false; }
+    };
 
     static bool matches(auto& object) {
         if constexpr (Match == ComponentMatch::All)
@@ -30,8 +37,17 @@ class SceneSelection {
 public:
     [[nodiscard]] Status each(const auto& scene, auto& runtime, auto&& visit) {
         const auto size = scene.objectCount();
+        if constexpr (Capacity != 0)
+            if (size > Capacity) return fail("Scene selection capacity exceeded");
+
+        if (visiting_) {
+            SceneSelection nested;
+            return nested.each(scene, runtime, static_cast<decltype(visit)&&>(visit));
+        }
         const auto revision = scene.revision();
-        const auto membership = runtime.membershipRevision();
+        const auto current = runtime.membershipRevision();
+        if (!current) return fail(current.error());
+        const auto membership = *current;
         const auto count = wordCount(size);
         if (scene_ != &scene || runtime_ != &runtime || revision_ != revision ||
             membership_ != membership || size_ != size) {
@@ -48,17 +64,22 @@ public:
             size_ = size;
         }
 
+        Traversal traversal(visiting_);
+        bool recheck = false;
         for (unsigned word = 0; word < count; ++word) {
             for (unsigned mask = words_[word]; mask; mask &= mask - 1) {
                 const unsigned index = word * bits + std::countr_zero(mask);
                 auto* object = scene.object(runtime, index);
-                if (!object || !object->active()) continue;
+                if (!object || !object->active() || (recheck && !matches(*object))) continue;
                 if constexpr (std::is_void_v<decltype(visit(index, *object))>) {
                     visit(index, *object);
                 } else {
                     if (auto status = visit(index, *object); !status) return status;
                 }
                 if (scene.revision() != revision) return {};
+                const auto current = runtime.membershipRevision();
+                if (!current) return fail(current.error());
+                recheck |= *current != membership;
             }
         }
         return {};

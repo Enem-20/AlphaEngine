@@ -278,7 +278,8 @@ void SceneStore::restore(Objects& pending, std::uint64_t next) {
     invalidateSchedule();
 }
 
-std::uint64_t DesktopScene::membershipRevision() const noexcept {
+Result<std::uint64_t> DesktopScene::membershipRevision() const {
+    if (auto status = world_->requireOwner(); !status) return fail(status.error());
     return world_->scene.membershipRevision();
 }
 

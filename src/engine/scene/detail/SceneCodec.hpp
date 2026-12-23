@@ -14,10 +14,29 @@ struct SceneOwners {
     }
 };
 
+class SceneReservePlan {
+#if ALPHA_PS1
+    friend class SceneCodec;
+    friend class SceneObjects;
+
+    static constexpr unsigned capacity = 32;
+    static constexpr unsigned pageBits = 32;
+    struct Column {
+        const SceneType* type;
+        unsigned pages, end;
+    };
+
+    Column columns_[capacity];
+    unsigned size_{}, end_{};
+    bool complete_{};
+#endif
+};
+
 class SceneCodec {
     enum class Load { Verify, Prepare, Apply, Construct };
     template<Load Stage, class Storage>
-    static Status scan(Storage& scene, GameReader& reader, SceneOwners* owners = nullptr) {
+    static Status scan(Storage& scene, GameReader& reader, SceneOwners* owners = nullptr,
+                       [[maybe_unused]] SceneReservePlan* plan = nullptr) {
         constexpr bool reserve = Stage == Load::Prepare || Stage == Load::Construct;
         constexpr bool apply = Stage == Load::Apply || Stage == Load::Construct;
         unsigned end{}, last{};
@@ -89,6 +108,14 @@ class SceneCodec {
         }
         unsigned columns{}, previous{};
         if (!reader.read(columns) || columns > SceneType::count) return fail("Invalid scene components");
+#if ALPHA_PS1
+        if constexpr (Stage == Load::Verify) {
+            if (plan && columns <= plan->capacity) {
+                plan->size_ = columns;
+                plan->end_ = end;
+            } else plan = nullptr;
+        }
+#endif
         for (unsigned c = 0; c < columns; ++c) {
             unsigned key{}, schema{}, count{};
             if (!reader.read(key, schema, count) || (c && key <= previous) || !count || count > end)
@@ -102,6 +129,9 @@ class SceneCodec {
                 if (!column) return fail("Component storage unavailable");
             } else if constexpr (apply) column = scene.lookup(type->token);
             unsigned next{};
+#if ALPHA_PS1
+            unsigned pages{};
+#endif
             for (unsigned i = 0; i < count; ++i) {
                 unsigned index{};
                 if (!reader.read(index)) return fail("Invalid component index");
@@ -111,6 +141,15 @@ class SceneCodec {
                 if constexpr (Stage == Load::Construct)
                     if (!scene.at(index).owner_) return fail("Component has no owner");
                 next = index + 1;
+#if ALPHA_PS1
+                if constexpr (Stage == Load::Verify) {
+                    if (plan) {
+                        const auto page = index >> type->pageShift;
+                        if (page < plan->pageBits) pages |= 1u << page;
+                        else plan = nullptr;
+                    }
+                }
+#endif
                 if constexpr (reserve && !GameLimits::dynamic) {
                     if (!column->reserve(next)) return fail("Component storage exhausted");
                 }
@@ -152,11 +191,35 @@ class SceneCodec {
                     if (auto status = type->restore(reader, nullptr); !status) return status;
                 }
             }
+#if ALPHA_PS1
+            if constexpr (Stage == Load::Verify)
+                if (plan) plan->columns_[c] = {type, pages, next};
+#endif
         }
-        if constexpr (Stage == Load::Verify)
+        if constexpr (Stage == Load::Verify) {
             if (owners) owners->end = end;
+#if ALPHA_PS1
+            if (plan) plan->complete_ = true;
+#endif
+        }
         return {};
     }
+
+    struct ComponentWriter {
+        GameWriter& writer;
+        const SceneType& type;
+
+        static Status write(void* context, unsigned index, SceneCell cell) {
+            auto& output = *static_cast<ComponentWriter*>(context);
+            auto& writer = output.writer;
+            if (auto* script = cell.script; script && script->handle) {
+                const auto length = static_cast<unsigned>(std::strlen(script->argument.data()));
+                if (!writer.write(index | nativeHandleBit, script->handle, !script->disabled, *cell.phase, length) ||
+                    !writer.writeBytes(script->argument.data(), length)) return fail("Cannot save script");
+            } else if (!writer.write(index)) return fail("Cannot save component index");
+            return output.type.save(writer, cell.data);
+        }
+    };
 
 public:
     [[nodiscard]] static Status write(const auto& scene, GameWriter& writer) {
@@ -178,31 +241,36 @@ public:
             if (!column->count) continue;
             const auto* type = column->type;
             if (!writer.write(type->key, type->schema, column->count)) return fail("Cannot save component header");
-            for (unsigned i = 0; i < scene.end_; ++i)
-                if (auto cell = column->cell(i)) {
-                    if (auto* script = cell.script; script && script->handle) {
-                        const auto length = static_cast<unsigned>(std::strlen(script->argument.data()));
-                        if (!writer.write(i | nativeHandleBit, script->handle, !script->disabled, *cell.phase, length) ||
-                            !writer.writeBytes(script->argument.data(), length)) return fail("Cannot save script");
-                    } else if (!writer.write(i)) return fail("Cannot save component index");
-                    if (auto status = type->save(writer, cell.data); !status) return status;
-                }
+            ComponentWriter output{writer, *type};
+            if (auto status = column->visitCells(scene.end_, &output, ComponentWriter::write); !status) return status;
         }
         return {};
     }
-    [[nodiscard]] static Status verify(const auto& scene, GameReader& reader, SceneOwners* owners) {
+    [[nodiscard]] static Status verify(const auto& scene, GameReader& reader, SceneOwners* owners,
+                                       SceneReservePlan* plan = nullptr) {
         if (owners) owners->end = 0;
-        return scan<Load::Verify>(scene, reader, owners);
+#if ALPHA_PS1
+        if (plan) plan->complete_ = false;
+#endif
+        return scan<Load::Verify>(scene, reader, owners, plan);
     }
     [[nodiscard]] static Status construct(auto& scene, GameReader& reader) {
         if (scene.running_ || scene.end_ || scene.columns_) return fail("Expected a new scene");
         return scan<Load::Construct>(scene, reader);
     }
     template<class Close>
-    [[nodiscard]] static Status replace(auto& scene, GameReader& reader, Close&& close) {
+    [[nodiscard]] static Status replace(auto& scene, GameReader& reader, Close&& close,
+                                        [[maybe_unused]] const SceneReservePlan* plan = nullptr) {
         if (scene.running_) return fail("Scene is updating");
-        auto check = reader;
-        if (auto status = scan<Load::Prepare>(scene, check); !status) return status;
+#if ALPHA_PS1
+        if (plan && plan->complete_) {
+            if (auto status = scene.reserve(*plan); !status) return status;
+        } else
+#endif
+        {
+            auto check = reader;
+            if (auto status = scan<Load::Prepare>(scene, check); !status) return status;
+        }
         close();
         scene.reportCleanup(scene.shutdown());
         scene.clear();

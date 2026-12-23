@@ -2,7 +2,7 @@
 
 #include <Alpha/Engine/Game.hpp>
 #if ALPHA_GAME_SCENES
-#include <Scenes.hpp>
+#include <LevelControls.hpp>
 #include <GameSystems.hpp>
 #endif
 
@@ -47,6 +47,7 @@ struct StarterGame {
 #endif
 #if ALPHA_GAME_SCENES
     Scenes scenes;
+    [[no_unique_address]] LevelControls controls;
 #if ALPHA_SCENE_SYSTEMS
     struct Input {
         Alpha::Engine::GameInput read(Alpha::Engine::Runtime& runtime) { return runtime.input(0); }
@@ -130,7 +131,7 @@ struct StarterGame {
         auto input = Alpha::Engine::UI::DialogueInput::read(runtime);
 #if ALPHA_GAMEPAD && !ALPHA_PS1
 #if ALPHA_GAME_SCENES
-        input.applyPad(scenes.samplePrimaryPad());
+        input.applyPad(controls.samplePrimaryPad());
 #else
         input.applyPad(dialoguePad.read().buttons);
 #endif
@@ -141,7 +142,9 @@ struct StarterGame {
             return runtime.tick(dt, true, [&] { return paint(runtime); });
 #endif
 #if ALPHA_GAME_SCENES
-        if (auto result = scenes.update(runtime, dt); !result)
+        if (auto result = scenes.updateSystems(runtime, dt); !result)
+            return result;
+        if (auto result = controls.update(runtime, scenes, dt); !result)
             return result;
 #if ALPHA_SCENE_SYSTEMS
         if (auto result = systems.sync(runtime, scenes); !result) return result;

@@ -200,6 +200,23 @@ void checkAssets(auto&& resources) {
 }
 
 void checkFrame(auto&& resources) {
+    GameFrame quads;
+    DrawCommand triangle{};
+    triangle.mapping = {{{1, 1}, {2, 1}, {1, 2}}, true};
+    CHECK(quads.submit(triangle));
+    quads.begin();
+    CHECK(quads.submitScreenQuad({12, 14}, {4, 6}, 0x123456, Sprite{1, 2, 8, 8}, {1}));
+    const auto& flipped = quads.frame().commands[0];
+    CHECK(quads.frame().count == 1 && flipped.color == 0x123456 && !flipped.mapping.mapped);
+    CHECK(flipped.points[0].x == 12 && flipped.points[0].y == 14);
+    CHECK(flipped.points[1].x == 4 && flipped.points[1].y == 14);
+    CHECK(flipped.points[2].x == 4 && flipped.points[2].y == 6);
+    CHECK(flipped.points[3].x == 12 && flipped.points[3].y == 6);
+    CHECK(flipped.u == 1 && flipped.v == 2 && flipped.w == 8 && flipped.h == 8 && flipped.surface.page == 1);
+    quads.begin();
+    CHECK(quads.fill(0, 0, 2, 3, 0xabcdef));
+    CHECK(!quads.frame().commands[0].textured() && !quads.frame().commands[0].surface.page);
+
     detail::SceneObjects scene;
     GameFrame frame;
     auto* first = MUST(scene.createObject("ship"));

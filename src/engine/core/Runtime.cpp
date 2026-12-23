@@ -176,27 +176,32 @@ Status World::update(float dt, FrameUpdate update) {
     return reload;
 }
 
-Status World::runFrame(float dt, FrameUpdate update) {
-    if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt); !status) return status;
-    auto simulate = [&](auto& object, auto& view) {
-        object.simulating = true;
-        for (auto& b : object.behaviours) {
-            if (!b->instance) continue;
-            const auto revision = object.compositionRevision;
-            b->instance->tick(view, object.active && b->enabled, dt);
-            if (revision != object.compositionRevision) view = object.view();
-        }
+static void simulateObject(ObjectState& object, Object& view, float dt) {
+    object.simulating = true;
+    for (auto& b : object.behaviours) {
+        if (!b->instance) continue;
         const auto revision = object.compositionRevision;
-        if (object.scripted || object.retiring) object.componentEvents(dt);
-        if (object.compositionRevision != revision) view = object.view();
-        object.simulating = false;
-    };
+        b->instance->tick(view, object.active && b->enabled, dt);
+        if (revision != object.compositionRevision) view = object.view();
+    }
+    const auto revision = object.compositionRevision;
+    if (object.scripted || object.retiring) object.componentEvents(dt);
+    if (object.compositionRevision != revision) view = object.view();
+    object.simulating = false;
+}
+
+Status World::runFrame(float dt, FrameUpdate update) {
+    struct FrameCleanup {
+        std::vector<OverlayQuad>& overlay;
+        ~FrameCleanup() { overlay.clear(); }
+    } cleanup{overlay};
+    if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt); !status) return status;
     if (update.after) {
         if (update.simulate) {
             auto status = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
                 auto& object = *scene.objects[i]->state_;
                 auto view = object.view();
-                simulate(object, view);
+                simulateObject(object, view, dt);
                 return {};
             });
             if (!status) return status;
@@ -207,16 +212,23 @@ Status World::runFrame(float dt, FrameUpdate update) {
         if (auto status = prepareLayers(); !status) return status;
     }
     const auto& processors = scheduler.processors();
-    auto updated = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
-        auto& object = *scene.objects[i]->state_;
-        auto view = object.view();
-        if (update.simulate && !update.after) simulate(object, view);
-        for (auto* p : processors)
-            if (object.active || p->api->phase == Phase::Layout) p->api->process(p->state, &view, dt);
-        return {};
-    });
-    if (!updated) return updated;
+    const bool simulate = update.simulate && !update.after;
+    if (simulate || !processors.empty()) {
+        auto status = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
+            auto& object = *scene.objects[i]->state_;
+            auto view = object.view();
+            if (simulate) simulateObject(object, view, dt);
+            for (auto* p : processors)
+                if (object.active || p->api->phase == Phase::Layout) p->api->process(p->state, &view, dt);
+            return {};
+        });
+        if (!status) return status;
+    }
     if (auto status = scheduler.runPhase(jobs, Phase::AfterUpdate, dt); !status) return status;
+    return presentFrame(dt);
+}
+
+Status World::presentFrame(float dt) {
     layingOut = true;
     auto status = scheduler.runPhase(jobs, Phase::Layout, dt);
     layingOut = false;
@@ -230,7 +242,6 @@ Status World::runFrame(float dt, FrameUpdate update) {
         status = scheduler.runPhase(jobs, Phase::MainThread, dt);
         host.frame = extra;
     }
-    overlay.clear();
     return status;
 }
 

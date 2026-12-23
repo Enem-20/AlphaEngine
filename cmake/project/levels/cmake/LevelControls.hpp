@@ -1,0 +1,235 @@
+#pragma once
+
+#include <Scenes.hpp>
+#include <Alpha/Engine/SceneApplication.hpp>
+#if !ALPHA_PS1
+#include <vector>
+#endif
+#if ALPHA_GAMEPAD && !ALPHA_PS1
+#include <Alpha/Engine/Gamepad.hpp>
+#include <map>
+#endif
+
+namespace Gameplay {
+using Alpha::Engine::GameInput;
+
+struct LevelInputSource {
+    void* context;
+    GameInput (*sample)(void*, unsigned);
+    GameInput read(unsigned port) const { return sample(context, port); }
+};
+
+struct LevelInputSystem {
+    static constexpr auto phase = Alpha::Engine::Game::Phase::Input;
+    struct Resource {
+        unsigned destination{};
+        bool controlled{};
+#if ALPHA_PS1
+        GameInput ports[2]{};
+
+        void reset(unsigned count) {
+            destination = count;
+            controlled = false;
+            ports[0] = ports[1] = {};
+        }
+        GameInput read(unsigned port) const { return port < 2 ? ports[port] : GameInput{}; }
+        GameInput sample(const LevelInputSource& input, unsigned port) {
+            if (port >= 2) return {};
+            ports[port] = input.read(port);
+            return ports[port];
+        }
+#else
+        struct Port { unsigned id; GameInput keys; };
+        std::vector<Port> ports;
+
+        void reset(unsigned count) {
+            destination = count;
+            controlled = false;
+            ports.clear();
+        }
+        GameInput read(unsigned port) const {
+            for (const auto& entry : ports)
+                if (entry.id == port) return entry.keys;
+            return {};
+        }
+        GameInput sample(const LevelInputSource& input, unsigned port) {
+            for (const auto& entry : ports)
+                if (entry.id == port) return entry.keys;
+            auto keys = input.read(port);
+            ports.push_back({port, keys});
+            return keys;
+        }
+#endif
+    };
+
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float,
+                                 const LevelInputSource& input, Resource& frame) {
+        using Alpha::Engine::GameButton;
+        if (!scenes.loaded()) return Alpha::Engine::fail("No scenes loaded");
+        frame.reset(scenes.count());
+        auto select = [&](GameInput keys) {
+            if (keys.down(GameButton::Start)) frame.destination = (scenes.index() + 1) % scenes.count();
+            else if (keys.down(GameButton::Select))
+                frame.destination = (scenes.index() + scenes.count() - 1) % scenes.count();
+        };
+        select(frame.sample(input, 0));
+        if (frame.destination != scenes.count()) return {};
+        return scenes.each<Components::PlayerInput>(runtime, [&](unsigned, auto&, const auto& binding) {
+            if (frame.destination == scenes.count() && binding.player > 0)
+                select(frame.sample(input, unsigned(binding.player)));
+            return Alpha::Engine::Status{};
+        });
+    }
+};
+
+struct LevelMovementSystem {
+    static constexpr auto phase = Alpha::Engine::Game::Phase::Physics;
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt,
+                                 const LevelInputSource&, LevelInputSystem::Resource& frame) {
+        using namespace Alpha::Engine;
+        if (frame.destination != scenes.count()) return {};
+        const auto& level = scenes.currentLevel();
+        for (unsigned i = 0; i < scenes.objectCount(); ++i) {
+            auto* player = scenes.object(runtime, i);
+            if (!player || !player->active()) continue;
+            const auto* binding = player->getComponent<Components::PlayerInput>();
+            if (!binding || binding->player < 0) continue;
+            frame.controlled = true;
+            const auto port = unsigned(binding->player);
+            const auto keys = frame.read(port);
+            const int dx = keys.held(GameButton::Right) - keys.held(GameButton::Left);
+            const int dy = keys.held(GameButton::Down) - keys.held(GameButton::Up);
+#if ALPHA_PORTABLE_2D
+            if (auto* rigid = player->getComponent<Components::RigidBody2D>()) {
+                if (rigid->fixed) continue;
+                const float speed = 100.f / (scenes.pixelsPerUnit > 0 ? scenes.pixelsPerUnit : 16.f);
+                rigid->vx = dx * speed;
+                if (rigid->gravity == 0) rigid->vy = dy * speed;
+                continue;
+            }
+#endif
+            auto move = [dt](float p, int direction, float end) {
+                p += direction * 100.f * dt;
+                return p < 0 ? 0.f : p > end ? end : p;
+            };
+            auto& position = player->transform().position;
+            position.x = move(position.x, dx, level.canvasWidth);
+            position.y = move(position.y, dy, level.canvasHeight);
+        }
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+        scenes.simulate(runtime, dt, [](float) {});
+#endif
+        scenes.sync(runtime);
+        return {};
+    }
+};
+
+struct LevelTransitionSystem {
+    static constexpr auto phase = Alpha::Engine::Game::between<Alpha::Engine::Game::Phase::Physics,
+                                                               Alpha::Engine::Game::Phase::Animation>();
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float,
+                                 const LevelInputSource&, const LevelInputSystem::Resource& frame) {
+        using namespace Alpha::Engine;
+        if (frame.destination != scenes.count()) return scenes.load(runtime, frame.destination);
+        if (!frame.controlled) return {};
+        for (unsigned i = 0; i < scenes.objectCount(); ++i) {
+            auto* exit = scenes.object(runtime, i);
+            if (!exit || !exit->active()) continue;
+            const auto* trigger = exit->getComponent<Components::SceneExit>();
+            if (!trigger || !trigger->enabled) continue;
+            const auto* gate = exit->getComponent<Rectangle>();
+            if (!gate) continue;
+            const auto target = exit->transform().position;
+            for (unsigned j = 0; j < scenes.objectCount(); ++j) {
+                if (i == j) continue;
+                auto* player = scenes.object(runtime, j);
+                if (!player || !player->active()) continue;
+                const auto* binding = player->getComponent<Components::PlayerInput>();
+                if (!binding || binding->player < 0) continue;
+                const auto* body = player->getComponent<Rectangle>();
+                if (!body) continue;
+                const auto& position = player->transform().position;
+                const auto dx = (body->width + gate->width) / 2;
+                const auto dy = (body->height + gate->height) / 2;
+                if (position.x > target.x - dx && position.x < target.x + dx &&
+                    position.y > target.y - dy && position.y < target.y + dy)
+                    return scenes.load(runtime, (scenes.index() + 1) % scenes.count());
+            }
+        }
+        return {};
+    }
+};
+
+using LevelControlSystems = Alpha::Engine::Game::SystemRegistry<LevelInputSystem, LevelMovementSystem, LevelTransitionSystem>;
+
+class LevelControls {
+    LevelControlSystems::Pipeline systems_;
+    using Status = Alpha::Engine::Status;
+    using Runtime = Alpha::Engine::Runtime;
+#if ALPHA_GAMEPAD && !ALPHA_PS1
+    struct Pad {
+        Alpha::Engine::Gamepad device;
+        Alpha::Engine::GameInput keys;
+        bool sampled{};
+
+        void sample(unsigned port) {
+            using Alpha::Engine::GameButton;
+            const auto previous = keys.buttons;
+            auto state = device.readPort(port);
+            keys = state.buttons;
+            if (!keys.held(GameButton::Left) && !keys.held(GameButton::Right) &&
+                !keys.held(GameButton::Up) && !keys.held(GameButton::Down)) {
+                auto axis = [&](float value, GameButton negative, GameButton positive) {
+                    if (value < -.5f) keys.buttons |= static_cast<unsigned short>(negative);
+                    if (value > .5f) keys.buttons |= static_cast<unsigned short>(positive);
+                };
+                axis(state.stick.x, GameButton::Left, GameButton::Right);
+                axis(state.stick.y, GameButton::Down, GameButton::Up);
+                keys.pressed |= keys.buttons & ~previous;
+            }
+            sampled = true;
+        }
+    };
+    std::map<unsigned, Pad> pads_;
+#endif
+
+public:
+#if ALPHA_GAMEPAD && !ALPHA_PS1
+    Alpha::Engine::GameInput samplePrimaryPad() {
+        auto& pad = pads_[0];
+        pad.sample(0);
+        return pad.keys;
+    }
+#endif
+    Status update(Runtime& runtime, Scenes& scenes, float dt) {
+#if ALPHA_GAMEPAD && !ALPHA_PS1
+        auto result = update(runtime, scenes, dt, [&](unsigned port) {
+            auto keys = runtime.input(port);
+            auto& pad = pads_[port];
+            if (!pad.sampled) pad.sample(port);
+            keys.buttons |= pad.keys.buttons;
+            keys.pressed |= pad.keys.pressed;
+            return keys;
+        });
+        for (auto it = pads_.begin(); it != pads_.end();) {
+            if (!it->second.sampled) it = pads_.erase(it);
+            else {
+                it->second.sampled = false;
+                ++it;
+            }
+        }
+        return result;
+#else
+        return update(runtime, scenes, dt, [&](unsigned port) { return runtime.input(port); });
+#endif
+    }
+    Status update(Runtime& runtime, Scenes& scenes, float dt, auto&& input) {
+        using Input = std::remove_reference_t<decltype(input)>;
+        LevelInputSource source{const_cast<void*>(static_cast<const void*>(&input)), [](void* context, unsigned port) {
+            return (*static_cast<Input*>(context))(port);
+        }};
+        if (auto result = systems_.sync(runtime, scenes); !result) return result;
+        return systems_.update(runtime, scenes, dt, source);
+    }
+};
+}

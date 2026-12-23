@@ -93,6 +93,36 @@ void lifecycle() {
     CHECK(Actor::disable == 4 && Actor::destroy == 3);
 }
 
+struct FailingTeardown {
+    static constexpr auto type = "tests.FailingTeardown";
+    inline static unsigned destroyed{};
+    Status OnDisable() { return fail("disable failed"); }
+    Status OnDestroy() {
+        ++destroyed;
+        return fail("destroy failed");
+    }
+};
+
+void teardownDiagnostics() {
+    SceneObjects scene;
+    GameJobs jobs;
+    detail::RuntimeAccess access;
+    static unsigned errors{};
+    scene.setAccess(access, [](const Status& status) noexcept {
+        CHECK(!status);
+        ++errors;
+    });
+    auto* first = MUST(scene.createObject("First"));
+    auto* second = MUST(scene.createObject("Second"));
+    auto firstId = first->id(), secondId = second->id();
+    MUST(first->addComponent<FailingTeardown>());
+    MUST(second->addComponent<FailingTeardown>());
+    MUST(scene.tick(1, {}, jobs));
+    MUST(scene.destroyObject(secondId));
+    MUST(scene.destroyObject(firstId));
+    CHECK(scene.size() == 0 && errors == 4 && FailingTeardown::destroyed == 2);
+}
+
 void namedScripts() {
     using game::OrbitMotion;
     SceneObjects scene;
@@ -269,6 +299,7 @@ void mesh() {
 
 int main() {
     lifecycle();
+    teardownDiagnostics();
     namedScripts();
     isolation();
     growth();

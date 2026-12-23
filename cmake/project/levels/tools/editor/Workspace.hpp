@@ -1311,6 +1311,7 @@ class Workspace {
             output_.post(Output::Console, status.error(), Output::Error);
     }
     Status drawFrame(Window* window, float dt = 1.f / 60) {
+        if (!finder_.active()) finder_.collectCompleted();
         const int page = document_.edit.page;
         const bool wasPlaying = play_.playing();
         if (asset_.slicing()) asset_.sprites.advance(dt);

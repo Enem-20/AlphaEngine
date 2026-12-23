@@ -70,6 +70,7 @@ struct World {
     Status resolveComponent(std::string_view type);
     Status update(float dt, FrameUpdate update);
     Status runFrame(float dt, FrameUpdate update);
+    Status presentFrame(float dt);
     Status prepareLayers();
 };
 

@@ -4,10 +4,6 @@
 #include "Geometry.hpp"
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/SceneSelection.hpp>
-#if ALPHA_GAMEPAD && !ALPHA_PS1
-#include <Alpha/Engine/Gamepad.hpp>
-#include <map>
-#endif
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
 #include <Alpha/Engine/ScenePhysics.hpp>
 #endif
@@ -209,44 +205,36 @@ class Scenes {
         }
     } active_;
     unsigned revision_{};
+    bool loaded_{};
 #if ALPHA_EDITOR
     static constexpr unsigned selectionCapacity = 0;
 #else
     static constexpr unsigned selectionCapacity = Layout::capacity;
 #endif
 public:
+    struct BodyBudget {
+        unsigned flat{}, solid{};
+    };
+
+    class Pending {
+        Runtime& runtime_;
+        const Instance& instance_;
+
+    public:
+        Pending(Runtime& runtime, const Instance& instance) : runtime_(runtime), instance_(instance) {}
+        unsigned size() const { return instance_.size; }
+        const Alpha::Engine::GameObject* object(unsigned index) const {
+            return index < size() ? runtime_.findObject(instance_.ids[index]) : nullptr;
+        }
+    };
+
     template<Alpha::Engine::ComponentMatch Match, class... Components>
     using Selection = Alpha::Engine::SceneSelection<selectionCapacity, Match, Components...>;
 
 private:
+    Status (*prepare_)(const Pending&, BodyBudget&){};
     Selection<Alpha::Engine::ComponentMatch::Any, Components::Spin, Components::Velocity> motion_;
 
-#if ALPHA_GAMEPAD && !ALPHA_PS1
-    struct Pad {
-        Alpha::Engine::Gamepad device;
-        Alpha::Engine::GameInput keys;
-        bool sampled{};
-
-        void sample(unsigned port) {
-            using Alpha::Engine::GameButton;
-            const auto previous = keys.buttons;
-            auto state = device.readPort(port);
-            keys = state.buttons;
-            if (!keys.held(GameButton::Left) && !keys.held(GameButton::Right) &&
-                !keys.held(GameButton::Up) && !keys.held(GameButton::Down)) {
-                auto axis = [&](float value, GameButton negative, GameButton positive) {
-                    if (value < -.5f) keys.buttons |= static_cast<unsigned short>(negative);
-                    if (value > .5f) keys.buttons |= static_cast<unsigned short>(positive);
-                };
-                axis(state.stick.x, GameButton::Left, GameButton::Right);
-                axis(state.stick.y, GameButton::Down, GameButton::Up);
-                keys.pressed |= keys.buttons & ~previous;
-            }
-            sampled = true;
-        }
-    };
-    std::map<unsigned, Pad> pads_;
-#endif
 
 #if ALPHA_EDITOR
     const Layout::Level* levels_{};
@@ -257,6 +245,19 @@ private:
 #endif
 
   public:
+    void prepareWith(Status (*validate)(const Pending&, BodyBudget&)) { prepare_ = validate; }
+    bool loaded() const { return loaded_; }
+
+    void abortActivation(Runtime& runtime) {
+        loaded_ = false;
+        ++revision_;
+        (void)active_.clear(runtime);
+        active_ = {};
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+        physics.reset();
+#endif
+    }
+
 #if ALPHA_EDITOR
     void source(const Layout::Level* levels, unsigned count, unsigned first) {
         levels_ = levels;
@@ -448,24 +449,96 @@ private:
             (void)next.clear(runtime);
             return Alpha::Engine::fail("Invalid scene hierarchy");
         }
+        BodyBudget budget;
+        Pending pending(runtime, next);
+        if (prepare_) {
+            if (auto result = prepare_(pending, budget); !result) {
+                (void)next.clear(runtime);
+                return result;
+            }
+        }
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+#if ALPHA_PHYSICS_2D
+        const bool hasFlat = runtime.mayHaveComponent<Alpha::Engine::Physics::RigidBody2D>();
+#else
+        constexpr bool hasFlat = false;
+#endif
+#if ALPHA_PHYSICS_3D
+        const bool hasSolid = runtime.mayHaveComponent<Alpha::Engine::Physics::RigidBody3D>();
+#else
+        constexpr bool hasSolid = false;
+#endif
+        auto needsPhysics = [&](Layout::Role role) {
+            return role < Layout::Role::Camera ? hasFlat : role > Layout::Role::Camera && hasSolid;
+        };
+        for (unsigned i = 0; (hasFlat || hasSolid) && i < next.size; ++i) {
+            const auto role = level.objects[i].role;
+            if (!needsPhysics(role)) continue;
+            const auto* item = pending.object(i);
+            if (!item) {
+                (void)next.clear(runtime);
+                return Alpha::Engine::fail("Missing scene object");
+            }
+#if ALPHA_PHYSICS_2D
+            if (role < Layout::Role::Camera && item->getComponent<Alpha::Engine::Physics::RigidBody2D>())
+                ++budget.flat;
+#endif
+#if ALPHA_PHYSICS_3D
+            if (role > Layout::Role::Camera && item->getComponent<Alpha::Engine::Physics::RigidBody3D>())
+                ++budget.solid;
+#endif
+        }
+        auto preparePhysics = [&](ScenePhysics& target) -> Status {
+#if ALPHA_PHYSICS_2D
+            target.pixelsPerUnit(pixelsPerUnit);
+#endif
+            for (unsigned i = 0; (hasFlat || hasSolid) && i < next.size; ++i) {
+                const auto& placement = level.objects[i];
+                if (!needsPhysics(placement.role)) continue;
+                auto* item = runtime.findObject(next.ids[i]);
+                if (!item || !target.add(i, *item, placement.role > Layout::Role::Camera,
+                                         placement.rectangle.width, placement.rectangle.height))
+                    return Alpha::Engine::fail("Cannot prepare scene physics");
+            }
+            return {};
+        };
+#if ALPHA_PS1
+        if (!physics.reserveReplacement(budget.flat, budget.solid)) {
+            (void)next.clear(runtime);
+            return Alpha::Engine::fail("Physics body storage exhausted");
+        }
+#else
+        ScenePhysics preparedPhysics;
+        preparedPhysics.inheritSettings(physics);
+        if (!preparedPhysics.reserveReplacement(budget.flat, budget.solid)) {
+            (void)next.clear(runtime);
+            return Alpha::Engine::fail("Physics body storage exhausted");
+        }
+        if (auto result = preparePhysics(preparedPhysics); !result) {
+            (void)next.clear(runtime);
+            return result;
+        }
+#endif
+#endif
         if (auto result = active_.clear(runtime); !result) {
             (void)next.clear(runtime);
             return result;
         }
-        active_ = std::move(next);
-        ++revision_;
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+#if ALPHA_PS1
         physics.reset();
-#if ALPHA_PHYSICS_2D
-        physics.pixelsPerUnit(pixelsPerUnit);
-#endif
-        for (unsigned i = 0; i < active_.size; ++i) {
-            const auto& p = level.objects[i];
-            if (p.role != Layout::Role::Camera &&
-                !physics.add(i, *object(runtime, i), p.role > Layout::Role::Camera, p.rectangle.width, p.rectangle.height))
-                return Alpha::Engine::fail("Physics body storage exhausted");
+        if (auto result = preparePhysics(physics); !result) {
+            (void)next.clear(runtime);
+            abortActivation(runtime);
+            return result;
         }
+#else
+        physics = std::move(preparedPhysics);
 #endif
+#endif
+        active_ = std::move(next);
+        loaded_ = true;
+        ++revision_;
         return {};
     }
 
@@ -480,7 +553,7 @@ private:
     template<class HandlesVelocity = std::nullptr_t>
     Status updateSystems(Runtime& runtime, float dt, HandlesVelocity handles = nullptr) {
         using namespace Alpha::Engine;
-        if (!count_)
+        if (!loaded_)
             return fail("No scenes loaded");
 #if ALPHA_SCENE_UI
 #if ALPHA_EDITOR
@@ -518,111 +591,7 @@ private:
     }
 
     Status update(Runtime& runtime, float dt) {
-        using namespace Alpha::Engine;
-        if (auto result = updateSystems(runtime, dt); !result)
-            return result;
-        return updateControls(runtime, dt);
-    }
-#if ALPHA_GAMEPAD && !ALPHA_PS1
-    Alpha::Engine::GameInput samplePrimaryPad() {
-        auto& pad = pads_[0];
-        pad.sample(0);
-        return pad.keys;
-    }
-#endif
-    Status updateControls(Runtime& runtime, float dt) {
-#if ALPHA_GAMEPAD && !ALPHA_PS1
-        auto result = updateControls(runtime, dt, [&](unsigned port) {
-            auto keys = runtime.input(port);
-            auto& pad = pads_[port];
-            if (!pad.sampled) pad.sample(port);
-            keys.buttons |= pad.keys.buttons;
-            keys.pressed |= pad.keys.pressed;
-            return keys;
-        });
-        for (auto it = pads_.begin(); it != pads_.end();) {
-            if (!it->second.sampled) it = pads_.erase(it);
-            else {
-                it->second.sampled = false;
-                ++it;
-            }
-        }
-        return result;
-#else
-        return updateControls(runtime, dt, [&](unsigned port) { return runtime.input(port); });
-#endif
-    }
-    Status updateControls(Runtime& runtime, float dt, auto&& input) {
-        using namespace Alpha::Engine;
-        if (!count_) return fail("No scenes loaded");
-        const auto next = (active_.index + 1) % count_;
-        const auto& level = levels_[active_.index];
-        auto destination = [&](GameInput keys) {
-            if (keys.down(GameButton::Start)) return next;
-            if (keys.down(GameButton::Select)) return (active_.index + count_ - 1) % count_;
-            return count_;
-        };
-        const auto primary = input(0u);
-        if (auto scene = destination(primary); scene != count_) return load(runtime, scene);
-        bool controlled = false;
-        for (unsigned i = 0; i < active_.size; ++i) {
-            auto* player = object(runtime, i);
-            if (!player || !player->active()) continue;
-            const auto* binding = player->getComponent<Components::PlayerInput>();
-            if (!binding || binding->player < 0) continue;
-            controlled = true;
-            const auto port = unsigned(binding->player);
-            const auto keys = port ? input(port) : primary;
-            if (auto scene = destination(keys); scene != count_) return load(runtime, scene);
-            const int dx = keys.held(GameButton::Right) - keys.held(GameButton::Left);
-            const int dy = keys.held(GameButton::Down) - keys.held(GameButton::Up);
-#if ALPHA_PORTABLE_2D
-            if (auto* rigid = player->getComponent<Components::RigidBody2D>()) {
-                if (rigid->fixed) continue;
-                const float speed = 100.f / (pixelsPerUnit > 0 ? pixelsPerUnit : 16.f);
-                rigid->vx = dx * speed;
-                if (rigid->gravity == 0) rigid->vy = dy * speed;
-                continue;
-            }
-#endif
-            auto move = [dt](float p, int direction, float end) {
-                p += direction * 100.f * dt;
-                return p < 0 ? 0.f : p > end ? end : p;
-            };
-            auto& position = player->transform().position;
-            position.x = move(position.x, dx, level.canvasWidth);
-            position.y = move(position.y, dy, level.canvasHeight);
-        }
-#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
-        simulate(runtime, dt, [](float) {});
-#endif
-        sync(runtime);
-        if (!controlled) return {};
-        for (unsigned i = 0; i < active_.size; ++i) {
-            auto* exit = object(runtime, i);
-            if (!exit || !exit->active()) continue;
-            const auto* trigger = exit->getComponent<Components::SceneExit>();
-            if (!trigger || !trigger->enabled) continue;
-            const auto* gate = exit->getComponent<Rectangle>();
-            if (!gate) continue;
-            const auto target = exit->transform().position;
-            for (unsigned j = 0; j < active_.size; ++j) {
-                if (i == j) continue;
-                auto* player = object(runtime, j);
-                if (!player || !player->active()) continue;
-                const auto* binding = player->getComponent<Components::PlayerInput>();
-                if (!binding || binding->player < 0) continue;
-                const auto* body = player->getComponent<Rectangle>();
-                if (!body) continue;
-                const auto& position = player->transform().position;
-                const auto dx = (body->width + gate->width) / 2;
-                const auto dy = (body->height + gate->height) / 2;
-                if (position.x > target.x - dx && position.x < target.x + dx &&
-                    position.y > target.y - dy && position.y < target.y + dy)
-                    return load(runtime, next);
-            }
-        }
-        return {};
+        return updateSystems(runtime, dt);
     }
 };
 

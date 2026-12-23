@@ -39,11 +39,13 @@ template<class Adapter> class Layer {
         entries_.clear();
         world_.reset();
     }
+    void inheritSettings(const Layer& other) { adapter_ = other.adapter_; }
     void pixelsPerUnit(float value) {
         if (!world_ && value >= .001f) adapter_.unit = value;
     }
     bool add(unsigned index, const Transform& t, const Component& rb, float width, float height) {
         auto body = adapter_.create(world(), t, rb, width, height);
+        if (!adapter_.valid(body)) return false;
         if (!rb.fixed) adapter_.velocity(body, rb);
         entries_.push_back({index, body, adapter_.pose(t), rb});
         return true;
@@ -106,11 +108,15 @@ struct Plane {
     Handle create(World& world, const Transform& t, const Component& rb, float w, float h) const {
         auto id = world.create({t.position.x / unit, t.position.y / unit}, rb.fixed ? b2_staticBody : b2_dynamicBody,
                                t.rotation.z * rad, rb.gravity, rb.lockRotation, rb.damping);
+        if (!valid(id)) return id;
         auto mat = World::surface(rb.friction, rb.restitution, rb.density);
         b2Vec2 size{w / unit, h / unit};
-        if (rb.circle) World::disc(id, std::min(size.x, size.y) / 2, mat);
-        else if (rb.capsule) World::capsule(id, size, mat);
-        else World::rectangle(id, size, mat);
+        auto shape = rb.circle ? World::disc(id, std::min(size.x, size.y) / 2, mat)
+                     : rb.capsule ? World::capsule(id, size, mat) : World::rectangle(id, size, mat);
+        if (!b2Shape_IsValid(shape)) {
+            b2DestroyBody(id);
+            return b2_nullBodyId;
+        }
         return id;
     }
     static bool valid(Handle id) { return b2Body_IsValid(id); }

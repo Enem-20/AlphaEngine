@@ -1,7 +1,7 @@
 #include "../Check.hpp"
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/SceneApplication.hpp>
-#include <Scenes.hpp>
+#include <LevelControls.hpp>
 #include "features.hpp"
 #include <Alpha/Engine/LuaUI.hpp>
 #include <chrono>
@@ -149,6 +149,65 @@ void defaults(Runtime& game) {
 }
 }
 
+namespace {
+struct SelectionObject {
+    bool included = true;
+    int value{};
+    bool active() const { return true; }
+
+    template<class T>
+    T* getComponent() { return included ? &value : nullptr; }
+};
+
+struct SelectionRuntime {
+    unsigned membership{};
+    Result<unsigned> membershipRevision() const { return membership; }
+};
+
+struct SelectionScene {
+    mutable SelectionObject objects[64];
+    unsigned size = 64;
+    unsigned objectCount() const { return size; }
+    unsigned revision() const { return 0; }
+    SelectionObject* object(SelectionRuntime&, unsigned index) const { return &objects[index]; }
+};
+
+void selectionContracts() {
+    SelectionScene scene, other;
+    SelectionRuntime runtime;
+    SceneSelection<64, ComponentMatch::All, int> selection;
+    scene.size = 2;
+    unsigned visited = 0;
+    MUST(selection.each(scene, runtime, [&](unsigned index, SelectionObject&) {
+        CHECK(index == 0);
+        scene.objects[1].included = false;
+        ++runtime.membership;
+        ++visited;
+    }));
+    CHECK(visited == 1);
+    for (auto& object : other.objects) object.included = false;
+    scene.size = 64;
+    scene.objects[1].included = true;
+    ++runtime.membership;
+    visited = 0;
+    MUST(selection.each(scene, runtime, [&](unsigned index, SelectionObject&) -> Status {
+        CHECK(index == visited++);
+        if (index == 0)
+            return selection.each(other, runtime, [](unsigned, SelectionObject&) { CHECK(false); });
+        return {};
+    }));
+    CHECK(visited == 64);
+
+    SceneSelection<42, ComponentMatch::All, int> bounded;
+    scene.size = 42;
+    visited = 0;
+    MUST(bounded.each(scene, runtime, [&](unsigned, SelectionObject&) { ++visited; }));
+    CHECK(visited == 42);
+    scene.size = 43;
+    CHECK_ERROR(bounded.each(scene, runtime, [](unsigned, SelectionObject&) { CHECK(false); }));
+}
+}
+
 void levels(Runtime& game) {
     struct Overlay {
         Status draw(Runtime&, Gameplay::Scenes&) { return {}; }
@@ -169,6 +228,15 @@ void levels(Runtime& game) {
     const auto revision = scenes.revision();
     CHECK_ERROR(scenes.load(game, "Unknown"));
     CHECK(scenes.revision() == revision && count() == 4 && !std::strcmp(scenes.name(), "Harbor"));
+    const auto previous = scenes.object(game, 0)->id();
+    scenes.prepareWith([](const Gameplay::Scenes::Pending& pending, Gameplay::Scenes::BodyBudget&) -> Status {
+        CHECK(pending.size() > 0 && pending.object(0));
+        return fail("Preflight rejected scene");
+    });
+    CHECK_ERROR(scenes.load(game, "Beacon"));
+    CHECK(scenes.loaded() && scenes.revision() == revision && count() == 4);
+    CHECK(scenes.object(game, 0)->id() == previous);
+    scenes.prepareWith(nullptr);
     MUST(scenes.load(game, "Harbor"));
     CHECK(scenes.revision() != revision && count() == 4);
     auto* dock = scenes.object(game, 0);
@@ -197,13 +265,14 @@ void levels(Runtime& game) {
     MUST(dock->removeComponent<Gameplay::Components::Spin>());
     CHECK(countSelection(both) == 0 && countSelection(either) == 0);
     MUST(dock->addComponent(Gameplay::Components::PlayerInput{2}));
+    Gameplay::LevelControls input;
     auto controls = [](unsigned port) {
         return GameInput{static_cast<unsigned short>(port == 2 ? GameButton::Right : GameButton::Left)};
     };
-    MUST(scenes.updateControls(game, .1f, controls));
+    MUST(input.update(game, scenes, .1f, controls));
     CHECK(dock->transform().position.x == 172);
     MUST(dock->removeComponent<Gameplay::Components::PlayerInput>());
-    MUST(scenes.updateControls(game, .1f, controls));
+    MUST(input.update(game, scenes, .1f, controls));
     CHECK(dock->transform().position.x == 172);
     dock->transform().position.x = 162;
     MUST(scenes.updateSystems(game, .25f));
@@ -219,7 +288,16 @@ void levels(Runtime& game) {
     CHECK(!std::strcmp(scenes.name(), "Harbor"));
     gate->enabled = true;
     MUST(app.frame(game, .01f));
+    CHECK(!std::strcmp(scenes.name(), "Harbor"));
+    auto neutral = [](unsigned) { return GameInput{}; };
+    MUST(input.update(game, scenes, .01f, neutral));
     CHECK(count() == 4 && !std::strcmp(scenes.name(), "Beacon"));
+    auto select = [](unsigned) { return GameInput{0, static_cast<unsigned short>(GameButton::Select)}; };
+    auto start = [](unsigned) { return GameInput{0, static_cast<unsigned short>(GameButton::Start)}; };
+    MUST(input.update(game, scenes, .01f, select));
+    CHECK(!std::strcmp(scenes.name(), "Harbor"));
+    MUST(input.update(game, scenes, .01f, start));
+    CHECK(!std::strcmp(scenes.name(), "Beacon"));
     for (int i = 0; i < 10; ++i)
         MUST(scenes.load(game, unsigned(i % 2)));
     CHECK(count() == 4);
@@ -232,6 +310,14 @@ void levels(Runtime& game) {
     MUST(game.tick(.01f));
     MUST(scenes.load(game, "Harbor"));
     CHECK(count() == 4);
+    struct FailingStartup {
+        Status start(Runtime&, Gameplay::Scenes&) { return fail("Startup failed"); }
+    };
+    Game::SystemPipeline<FailingStartup> systems;
+    CHECK_ERROR(systems.sync(game, scenes));
+    CHECK(!scenes.loaded() && count() == 0);
+    MUST(scenes.load(game, "Harbor"));
+    CHECK(scenes.loaded() && count() == 4);
 }
 
 void reload(Runtime& game) {
@@ -365,6 +451,7 @@ int main(int, char** argv) {
     config.silent = true;
     auto runtime = MUST(Game::create(argv[0], config));
     gameFeatures();
+    selectionContracts();
     scene_systems::defaults(runtime);
     scene_systems::lifecycle(runtime);
     levels(runtime);

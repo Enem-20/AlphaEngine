@@ -19,20 +19,32 @@ class World3D {
     }
     World3D(const World3D&) = delete;
     World3D& operator=(const World3D&) = delete;
-    ~World3D() { common_.destroyPhysicsWorld(world_); }
+    ~World3D() { if (world_) common_.destroyPhysicsWorld(world_); }
     auto& world() { return *world_; }
     reactphysics3d::RigidBody* create(V p, V angles, V size, reactphysics3d::BodyType type,
                                       bool sphere = false, float density = 1, float friction = .3f,
                                       float bounce = 0, bool gravity = true, bool lock = false,
                                       float damping = 0) {
+        if (!world_) return nullptr;
         auto* body = world_->createRigidBody({p, Q::fromEulerAngles(angles)});
+        if (!body) return nullptr;
         V extent{std::max(.005f, size.x / 2), std::max(.005f, size.y / 2), std::max(.005f, size.z / 2)};
         reactphysics3d::CollisionShape* shape;
         if (sphere)
             shape = common_.createSphereShape(std::min({extent.x, extent.y, extent.z}));
         else
             shape = common_.createBoxShape(extent);
+        if (!shape) {
+            world_->destroyRigidBody(body);
+            return nullptr;
+        }
         auto* collider = body->addCollider(shape, reactphysics3d::Transform::identity());
+        if (!collider) {
+            world_->destroyRigidBody(body);
+            if (sphere) common_.destroySphereShape(static_cast<reactphysics3d::SphereShape*>(shape));
+            else common_.destroyBoxShape(static_cast<reactphysics3d::BoxShape*>(shape));
+            return nullptr;
+        }
         auto& surface = collider->getMaterial();
         surface.setMassDensity(std::clamp(density, .001f, 1e5f));
         surface.setBounciness(std::clamp(bounce, 0.f, 1.f));
