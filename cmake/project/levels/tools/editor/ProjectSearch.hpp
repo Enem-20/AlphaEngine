@@ -1,5 +1,6 @@
 #pragma once
 #include "ProjectIndex.hpp"
+#include "ProjectReplaceJob.hpp"
 #include "TextInput.hpp"
 #include "ScrollBar.hpp"
 #include <array>
@@ -9,7 +10,7 @@ namespace Editor {
 class ProjectFinder {
     using Results = ProjectSearch::Results;
     enum Field { Query, Replacement, Include, Exclude, Fields };
-    bool active_{}, content_{}, replacing_{}, pending_{}, openFirst_{};
+    bool active_{}, content_{}, replacing_{}, pending_{}, openFirst_{}, probing_{};
     SearchOptions modes_[2]{{.matchCase = false}, {}};
     std::array<CodeDocument, Fields> fields_;
     int left_[Fields]{};
@@ -17,9 +18,10 @@ class ProjectFinder {
     ScrollBar vertical_;
     std::string previous_[2], message_;
     int index_{}, first_{};
-    Uint64 due_{};
+    Uint64 due_{}, nextIndexCheck_{};
     Results results_;
     std::vector<ProjectChange> last_;
+    ProjectReplaceJob replacementJob_;
     ProjectSearch::Path root_;
     std::future<Results> job_;
     std::stop_source cancel_;
@@ -39,8 +41,12 @@ class ProjectFinder {
         message_.clear();
         index_ = first_ = 0;
     }
-    void update() {
-        if (!collectCompleted() || !pending_ || SDL_GetTicks() < due_) return;
+    void update(bool interacting) {
+        if (!collectCompleted()) return;
+        const auto now = SDL_GetTicks();
+        if (pending_ ? now < due_ : interacting || now < nextIndexCheck_ || (content_ && fields_[Query].text.empty()))
+            return;
+        probing_ = !pending_;
         pending_ = false;
         cancel_ = {};
         std::optional<std::string> replacement;
@@ -49,10 +55,11 @@ class ProjectFinder {
                                                content = content_, settings = options(),
                                                include = content_ ? fields_[Include].text : std::string{},
                                                exclude = content_ ? fields_[Exclude].text : std::string{},
-                                               replacement = std::move(replacement),
+                                               replacement = std::move(replacement), probe = probing_,
                                                token = cancel_.get_token()] {
             return session->index.scan(root, query, content, session->drafts, token, settings, include, exclude,
-                                       replacement ? std::optional<std::string_view>(*replacement) : std::nullopt);
+                                       replacement ? std::optional<std::string_view>(*replacement) : std::nullopt,
+                                       probe);
         });
     }
     void close() {
@@ -80,36 +87,79 @@ class ProjectFinder {
             }
         }
     }
-    void applyChanges(std::span<const ProjectChange> changes, bool undo, auto&& apply, auto&& drafts) {
-        const auto result = apply(changes);
-        if (!result) {
-            message_ = result.error();
+    void startChanges(ProjectChangeDirection direction, std::optional<std::size_t> file, auto&& prepare) {
+        const bool undo = direction == ProjectChangeDirection::Undo;
+        auto& source = undo ? last_ : results_.changes;
+        auto changes = std::span<const ProjectChange>(source);
+        if (file) changes = changes.subspan(*file, 1);
+        if (auto status = prepare(changes, direction); !status) {
+            message_ = status.error();
             return;
         }
-        const auto count = changes.size();
-        if (undo) last_.clear();
-        else {
-            last_.assign(changes.begin(), changes.end());
-            for (auto& file : last_) std::swap(file.before, file.after);
+        std::vector<ProjectChange> plan;
+        if (file) plan.push_back(std::move(source[*file]));
+        else plan = std::move(source);
+        results_ = {};
+        replacementJob_.start(root_, std::move(plan), direction);
+    }
+    void collectReplacement(auto&& accept, auto&& drafts) {
+        auto result = replacementJob_.collect();
+        if (!result) return;
+        const bool undo = result->direction == ProjectChangeDirection::Undo;
+        const auto count = result->changes.size();
+        if (result->status) {
+            accept(result->changes, result->direction);
+            if (!undo) last_ = std::move(result->changes);
+            session_->drafts = drafts();
+        } else if (undo) {
+            last_ = std::move(result->changes);
         }
-        session_->drafts = drafts();
         changed();
-        message_ = (undo ? "Restored " : "Updated ") + std::to_string(count) + " files";
+        message_ = result->status ? (undo ? "Restored " : "Updated ") + std::to_string(count) + " files"
+                                  : result->status.error();
         due_ = 0;
+    }
+    void drawProgress(Surface& ui, const auto& events) {
+        const auto progress = replacementJob_.progress();
+        const bool rollback = progress.phase == ProjectChangePhase::Rollback;
+        const auto title = rollback ? "Rolling back" : progress.phase == ProjectChangePhase::Verify
+                            ? "Checking files" : progress.direction == ProjectChangeDirection::Undo
+                            ? "Restoring files" : "Writing files";
+        const int width = std::clamp(ui.width - 24, 1, 440);
+        Box box{(ui.width - width) / 2, std::max(8, (ui.height - 100) / 3), width, 100};
+        ui.fill(box, 0x292b2f);
+        ui.outline(box, 0x66696b);
+        const auto counter = std::to_string(progress.done) + " / " + std::to_string(progress.total);
+        ui.text({box.x + 12, box.y + 7, width - 24, 24}, std::string(title) + "   " + counter);
+        Box bar{box.x + 12, box.y + 41, std::max(0, width - 24), 8};
+        ui.fill(bar, 0x1f2022);
+        ui.fill({bar.x, bar.y, int(std::size_t(bar.w) * progress.done / std::max(std::size_t{1}, progress.total)),
+                 bar.h}, 0x467dae);
+        const bool escape = std::ranges::any_of(events, [](const auto& event) {
+            return event.key.scancode == SDL_SCANCODE_ESCAPE;
+        });
+        const bool stopping = replacementJob_.stopping();
+        if ((ui.button({box.x + width - 110, box.y + 62, 98, 25}, stopping ? "Cancelling..." : "Cancel",
+                       false, !stopping && !rollback) || escape) && !rollback)
+            replacementJob_.cancel();
     }
 
   public:
     explicit ProjectFinder(ProjectSearch::Path root = project.root) : root_(std::move(root)) {}
     ~ProjectFinder() { cancel_.request_stop(); }
     bool active() const { return active_; }
+    bool writing() const { return replacementJob_.active(); }
     bool collectCompleted() {
         if (!job_.valid()) return true;
         if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
         auto result = job_.get();
-        if (active_ && !cancel_.stop_requested()) results_ = std::move(result);
+        if (active_ && !cancel_.stop_requested() && !result.unchanged) results_ = std::move(result);
+        probing_ = false;
+        nextIndexCheck_ = SDL_GetTicks() + 750;
         return true;
     }
     void open(bool content, ProjectSearch::Drafts drafts, std::string selection, bool replace = false) {
+        if (writing()) return;
         if (active_) close();
         active_ = true;
         content_ = content;
@@ -127,7 +177,9 @@ class ProjectFinder {
         due_ = 0;
     }
 
-    void draw(Surface& ui, const auto& events, auto choose, auto apply, auto drafts) {
+    void draw(Surface& ui, const auto& events, auto choose, auto prepare, auto acceptChanges, auto drafts) {
+        collectReplacement(acceptChanges, drafts);
+        if (writing()) return drawProgress(ui, events);
         const int width = std::clamp(ui.width - 24, 1, 820), step = content_ ? 42 : 23;
         const int header = replacing_ ? 132 : content_ ? 100 : 68;
         const int footer = replacing_ ? 62 : 36;
@@ -135,12 +187,17 @@ class ProjectFinder {
         const Box box{(ui.width - width) / 2, std::max(8, (ui.height - rows * step - header - footer) / 3),
                       width, rows * step + header + footer};
         if (ui.mouse.pressed && !ui.hover(box)) return close();
-        update();
+        update(ui.mouse.pressed || !events.empty());
         bool accept = false, replaceAll = false;
         for (const auto& event : events) {
             auto key = event.key.scancode;
             const bool alt = event.key.mod & SDL_KMOD_ALT;
             if (key == SDL_SCANCODE_ESCAPE) return close();
+            if (key == SDL_SCANCODE_F5) {
+                changed();
+                due_ = 0;
+                continue;
+            }
             if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) {
                 replaceAll = replacing_ && (event.key.mod & SDL_KMOD_CTRL);
                 accept = !replaceAll;
@@ -227,7 +284,7 @@ class ProjectFinder {
         if (!message_.empty()) ui.text({x, box.y + box.h - footer + 2, right - x, 24}, message_);
         else {
             auto status = !results_.error.empty() ? results_.error
-                : busy() ? "Searching..."
+                : busy() && !probing_ ? "Searching..."
                 : replacing_ ? std::to_string(results_.replacements) + " changes in " + std::to_string(count) + " files"
                              : std::to_string(count) + (results_.capped ? "+" : "") + " results";
             if (results_.skipped) status += "   Skipped " + std::to_string(results_.skipped) + " large or unreadable files";
@@ -237,16 +294,16 @@ class ProjectFinder {
         if (replacing_) {
             auto y = box.y + box.h - 31;
             if (ui.button({x, y, 122, 24}, "Undo Replace", false, !busy() && !last_.empty())) {
-                applyChanges(last_, true, apply, drafts);
+                startChanges(ProjectChangeDirection::Undo, {}, prepare);
                 return;
             }
             if (canReplace && index_ < int(results_.changes.size()) &&
                 ui.button({right - 208, y, 102, 24}, "Replace File")) {
-                applyChanges(std::span<const ProjectChange>(results_.changes).subspan(index_, 1), false, apply, drafts);
+                startChanges(ProjectChangeDirection::Replace, std::size_t(index_), prepare);
                 return;
             }
             if (ui.button({right - 100, y, 100, 24}, "Replace All", false, canReplace) || (replaceAll && canReplace)) {
-                applyChanges(results_.changes, false, apply, drafts);
+                startChanges(ProjectChangeDirection::Replace, {}, prepare);
                 return;
             }
         }
