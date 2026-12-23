@@ -51,6 +51,19 @@ inline void lightingFeatures() {
     CHECK(penumbra(2.2f) > 0);
     CHECK(penumbra(6) > penumbra(2.2f));
 
+    for (float sign : {-1.f, 1.f}) {
+        const Occluder2D oblique[]{{{4 * sign, sign}, {.5f, .1f}}};
+        shadow.cast({}, oblique, 12);
+        for (float y : {.87f, .89f, .899f}) {
+            Point2D before{4.1f * sign, y * sign};
+            CHECK(shadow.transmission(before, .18f, .1f) == 1);
+            CHECK(shadow.filtered(before, .16f) == 1);
+        }
+        CHECK(shadow.transmission({4.8f * sign, 1.02f * sign}, .18f, .1f) < .5f);
+        shadow.cast({}, {}, 12);
+        CHECK(shadow.transmission({4.8f * sign, 1.02f * sign}, .18f, .1f) == 1);
+    }
+
     std::array<std::uint8_t, 8 * 4 * 4> pixels{};
     for (unsigned y = 0; y < 4; ++y)
         for (unsigned x = 0; x < 8; ++x)

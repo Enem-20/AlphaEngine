@@ -16,6 +16,7 @@ class Visibility2D {
     static constexpr int side = 128;
     std::array<float, side * 4> limits_{};
     std::array<float, side * 4> clearTo_{};
+    std::array<Point2D, side * 4> contacts_{};
     static Point2D ray(int i) {
         float t = (i % side + .5f) * 2 / side - 1;
         switch (i / side) {
@@ -42,12 +43,20 @@ class Visibility2D {
         const auto [face, slot] = angularPosition(delta);
         return face + std::clamp(int(slot), 0, side - 1);
     }
+    float occlusionGap(int i, Point2D delta, float distance) const {
+        const auto contact = contacts_[i];
+        float gap = limits_[i] - distance;
+        if (contact.x != 0) gap = std::max(gap, (contact.x - delta.x) * std::copysign(1.f, contact.x));
+        if (contact.y != 0) gap = std::max(gap, (contact.y - delta.y) * std::copysign(1.f, contact.y));
+        return gap;
+    }
 
   public:
     Point2D origin{};
     void cast(Point2D source, std::span<const Occluder2D> geometry, float range) {
         origin = source;
         limits_.fill(range);
+        contacts_.fill({});
         for (auto box : geometry) {
             auto delta = box.centre - source;
             auto lo = delta - box.half, hi = delta + box.half;
@@ -55,6 +64,7 @@ class Visibility2D {
                 continue;
             if (lo.x <= 0 && hi.x >= 0 && lo.y <= 0 && hi.y >= 0)
                 continue;
+            const Point2D contact{std::clamp(0.f, lo.x, hi.x), std::clamp(0.f, lo.y, hi.y)};
             int first = sector(delta);
             int a = 0, b = 0;
             for (auto corner : {lo, hi, Point2D{lo.x, hi.y}, Point2D{hi.x, lo.y}}) {
@@ -67,8 +77,10 @@ class Visibility2D {
                 auto d = ray(i);
                 float x0 = lo.x / d.x, x1 = hi.x / d.x, y0 = lo.y / d.y, y1 = hi.y / d.y;
                 float t = std::max(std::min(x0, x1), std::min(y0, y1));
-                if (t >= 0 && t <= std::min(std::max(x0, x1), std::max(y0, y1)))
-                    limits_[i] = std::min(limits_[i], t);
+                if (t >= 0 && t < limits_[i] && t <= std::min(std::max(x0, x1), std::max(y0, y1))) {
+                    limits_[i] = t;
+                    contacts_[i] = contact;
+                }
             }
         }
         for (int i = 0; i < 4 * side; ++i) {
@@ -88,7 +100,7 @@ class Visibility2D {
         if (distance <= clearTo_[i]) return 1;
         float inverse = 1.f / std::max(softness, .001f);
         auto sample = [&](int offset) {
-            const float gap = limits_[(i + offset + 4 * side) % (4 * side)] - distance;
+            const float gap = occlusionGap((i + offset + 4 * side) % (4 * side), delta, distance);
             return std::clamp(1.f + gap * inverse, 0.f, 1.f);
         };
         return (sample(-2) + 2 * sample(-1) + 3 * sample(0) + 2 * sample(1) + sample(2)) / 9;
@@ -108,7 +120,7 @@ class Visibility2D {
         const float spread = std::min(6.f, penumbra * (side * .5f) / distance);
         const float inverseTexel = 1 / std::max(.001f, texel);
         auto visibility = [&](int i) {
-            return std::clamp(1.f + (limits_[i & mask] - distance) * inverseTexel, 0.f, 1.f);
+            return std::clamp(1.f + occlusionGap(i & mask, delta, distance) * inverseTexel, 0.f, 1.f);
         };
         auto sample = [&](float offset) {
             const float position = angle + offset + 4 * side - .5f;
