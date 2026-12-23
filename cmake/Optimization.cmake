@@ -18,6 +18,8 @@ set(ALPHA_LTO_OBJECTS "FAT" CACHE STRING
 set_property(CACHE ALPHA_LTO_OBJECTS PROPERTY STRINGS
     FAT SLIM)
 
+option(ALPHA_FAST_LINKER "Use LLD for native Linux links without GCC LTO" ON)
+
 include("${CMAKE_CURRENT_LIST_DIR}/toolchains/GCC/Capabilities.cmake")
 
 function(alpha_probe_lto out)
@@ -117,6 +119,26 @@ macro(alpha_initialize_optimization)
                 "${ALPHA_LTO_RANLIB}")
         endforeach()
 
+    endif()
+
+    set(ALPHA_NATIVE_LLD FALSE)
+    if(ALPHA_FAST_LINKER AND NOT CMAKE_CROSSCOMPILING AND
+       CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+       NOT DEFINED CMAKE_LINKER_TYPE)
+        find_program(alpha_native_lld NAMES ld.lld NO_CACHE)
+        if(alpha_native_lld)
+            file(TIMESTAMP "${alpha_native_lld}" alpha_lld_timestamp UTC)
+            string(SHA256 alpha_lld_probe
+                "${CMAKE_CXX_COMPILER}|${alpha_native_lld}|${alpha_lld_timestamp}")
+            include(CheckLinkerFlag)
+            check_linker_flag(CXX
+                "-fuse-ld=lld;-Wl,--dependency-file,${CMAKE_BINARY_DIR}/CMakeFiles/AlphaLLD.d"
+                "ALPHA_NATIVE_LLD_${alpha_lld_probe}")
+            if(ALPHA_NATIVE_LLD_${alpha_lld_probe})
+                set(ALPHA_NATIVE_LLD TRUE)
+                message(STATUS "Alpha linker: LLD for native Linux links without LTO")
+            endif()
+        endif()
     endif()
 
     message(STATUS "===== Alpha optimization policy =====")
@@ -238,6 +260,18 @@ function(alpha_apply_optimization target)
 
     if(type MATCHES
         "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+
+        if(ALPHA_NATIVE_LLD)
+            get_property(linker_override TARGET "${target}" PROPERTY LINKER_TYPE SET)
+            if(NOT linker_override)
+                if(ipo)
+                    target_link_options("${target}" PRIVATE
+                        "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-fuse-ld=lld>")
+                else()
+                    target_link_options("${target}" PRIVATE -fuse-ld=lld)
+                endif()
+            endif()
+        endif()
 
         if(ipo)
 
