@@ -3,7 +3,18 @@
 #include <Alpha/Engine/ShadowMap2D.hpp>
 #include <Alpha/Engine/SpriteBatch2D.hpp>
 #include <Alpha/Engine/detail/LightEffects2D.hpp>
+#include <array>
 #include <tuple>
+
+namespace Alpha::Engine {
+struct DesktopLightSettings2D {
+    StaticLightShadows2D staticShadows;
+    PointShadow2D lanternShadow{.95f, .18f};
+    std::array<float, 3> lanternColor{1, .65f, .32f};
+    float lanternRadius{4.1f}, lanternInner{.6f};
+    bool operator==(const DesktopLightSettings2D&) const = default;
+};
+}
 
 namespace Alpha::Engine::detail {
 template<class Scene, class Style>
@@ -24,14 +35,17 @@ class DesktopLighting2D {
     Visibility2D vision_, shadows_;
     ViewLight2D view_{};
     std::vector<Occluder2D> solids_, casters_;
+    std::size_t fixedCasters_{};
     std::vector<LightSource2D> baked_;
+    DesktopLightSettings2D lastSettings_;
     Point lastLantern_{};
     float lastStrength_{}, overlayFrame_{};
-    bool geometryChanged_{true};
+    bool geometryChanged_{true}, castersChanged_{};
 
     bool update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
-                Point lantern, float strength, bool shaderChanged) {
-        bool bake = scene.dirty || map_.changed(area.w, area.h, camera);
+                Point lantern, float strength, const DesktopLightSettings2D& settings, bool shaderChanged) {
+        const bool staticChanged = settings.staticShadows != lastSettings_.staticShadows;
+        const bool bake = scene.dirty || castersChanged_ || staticChanged || map_.changed(area.w, area.h, camera);
         if (scene.dirty) {
             baked_.clear();
             for (const auto& light : scene.sources)
@@ -41,28 +55,43 @@ class DesktopLighting2D {
         }
         bool background = map_.setAmbient(ambient);
         if (bake) map_.update(area.w, area.h, camera, baked_, casters_,
-                              {scene.shafts.data(), scene.shafts.size()}, scene.dirty, .95f);
+                              {scene.shafts.data(), scene.shafts.size()}, scene.dirty || castersChanged_,
+                              settings.staticShadows);
         bool viewpoint = geometryChanged_ || vision_.origin != scene.sight.origin;
         if (viewpoint)
             vision_.cast(scene.sight.origin, solids_, scene.range);
-        bool moved = geometryChanged_ || lastLantern_ != lantern;
-        if (moved) shadows_.cast(lantern, casters_, 4.1f);
-        bool changed = bake || background || viewpoint || moved || strength != lastStrength_ || shaderChanged;
+        bool moved = geometryChanged_ || castersChanged_ || lastLantern_ != lantern ||
+                     settings.lanternRadius != lastSettings_.lanternRadius;
+        if (moved) shadows_.cast(lantern, casters_, settings.lanternRadius);
+        bool changed = bake || background || viewpoint || moved || strength != lastStrength_ ||
+                       settings != lastSettings_ || shaderChanged;
         if (changed || scene.aimChanged) {
             view_.direction = scene.direction;
-            map_.expose(vision_, view_, {lantern, 1, .65f, .32f, strength, .6f, 4.1f}, shadows_, 1, !changed);
+            const auto [r, g, b] = settings.lanternColor;
+            map_.expose(vision_, view_, {lantern, r, g, b, strength, settings.lanternInner, settings.lanternRadius},
+                        shadows_, 1, !changed, settings.lanternShadow);
             lastLantern_ = lantern;
             lastStrength_ = strength;
+            lastSettings_ = settings;
         }
         geometryChanged_ = false;
+        castersChanged_ = false;
         return changed || scene.aimChanged;
     }
 
   public:
     void obstacle(Point centre, Point half, bool casts) {
         solids_.push_back({centre, half});
-        if (casts) casters_.push_back({centre, half});
+        if (casts) {
+            casters_.insert(casters_.begin() + fixedCasters_, Occluder2D{centre, half});
+            ++fixedCasters_;
+        }
         geometryChanged_ = true;
+    }
+    void spriteShadows(std::span<const Occluder2D> shapes) {
+        casters_.resize(fixedCasters_);
+        casters_.insert(casters_.end(), shapes.begin(), shapes.end());
+        castersChanged_ = true;
     }
     bool load(const auto& scene, float peripheral) {
         view_ = {scene.direction, scene.cutoff, scene.range, scene.nearRadius, peripheral};
@@ -75,8 +104,13 @@ class DesktopLighting2D {
         std::string_view shader;
         if constexpr (requires { style.lightShader(); })
             shader = style.lightShader();
+        const auto settings = [&] {
+            if constexpr (requires { style.lighting(); }) return style.lighting();
+            else return DesktopLightSettings2D{};
+        }();
         bool shaderChanged = map_.selectShader(shader, batch.shaderRuntime());
-        bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), shaderChanged);
+        bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), settings,
+                              shaderChanged);
         if constexpr (requires { style.overlayFrame(); }) {
             float frame = style.overlayFrame();
             refresh |= overlayFrame_ != frame;

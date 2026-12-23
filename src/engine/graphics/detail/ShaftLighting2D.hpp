@@ -11,7 +11,7 @@ class ShaftLighting2D {
     std::vector<ShadowInterval> intervals_;
 
     void projectShadows(const LightShaft2D& shaft, std::span<const Occluder2D> blockers,
-                        float depth, float radius, float texel, float rise = 0) {
+                        float depth, float radius, float texel, float spread, float rise = 0) {
         intervals_.clear();
         if (depth <= -rise) return;
         for (const auto& box : blockers) {
@@ -20,7 +20,7 @@ class ShaftLighting2D {
             if (top >= bottom) continue;
             float centre = box.centre.x - shaft.origin.x - shaft.slope * ((top + bottom) * .5f);
             float width = box.half.x + std::abs(shaft.slope) * ((bottom - top) * .5f);
-            const float penumbra = texel * .5f + std::min(.34f, (depth - bottom) * .07f);
+            const float penumbra = texel * .5f + std::min(.34f, (depth - bottom) * spread);
             if (std::abs(centre) < width + radius + penumbra)
                 intervals_.push_back({centre, width, .5f / penumbra});
         }
@@ -37,7 +37,7 @@ class ShaftLighting2D {
     }
 
     void apertureBand(const LightRegion2D& region, const LightShaft2D& shaft, std::span<const Occluder2D> blockers,
-                      unsigned row, float depth, Vec3 color) {
+                      unsigned row, float depth, Vec3 color, float spread) {
         const float dx = region.dx;
         const float slope = std::abs(shaft.slope);
         if (slope < .001f || shaft.apertureHeight <= 0) return;
@@ -53,7 +53,7 @@ class ShaftLighting2D {
         const unsigned end = std::min(region.cols, region.column(left + span + width) + 1);
         if (left - width >= region.x0 + region.cols * dx || left + span + width <= region.x0) return;
         const float radius = width + std::max(std::abs(low), std::abs(high)) * slope;
-        projectShadows(shaft, blockers, depth, radius, dx, high);
+        projectShadows(shaft, blockers, depth, radius, dx, spread, high);
         for (unsigned x = region.column(left - width); x < end; ++x) {
             auto& sample = region.at(x, row);
             const float offset = region.point(x, row).x - centre;
@@ -73,7 +73,7 @@ class ShaftLighting2D {
     }
 
   public:
-    void paint(const LightRegion2D& region, const LightShaft2D& shaft, std::span<const Occluder2D> blockers) {
+    void paint(const LightRegion2D& region, const LightShaft2D& shaft, std::span<const Occluder2D> blockers, float spread) {
         const float dx = region.dx;
         if (!shaft.valid() || !shaft.intensity) return;
         const auto start = shaft.origin;
@@ -83,7 +83,7 @@ class ShaftLighting2D {
         for (unsigned y = 0; y < region.rows; ++y) {
             const float offsetY = start.y - (region.point(0, y).y);
             if (offsetY < -shaft.apertureHeight || offsetY >= shaft.drop) continue;
-            apertureBand(region, shaft, blockers, y, offsetY, {r, g, b});
+            apertureBand(region, shaft, blockers, y, offsetY, {r, g, b}, spread);
             const bool pane = offsetY < 0;
             const float depth = std::max(0.f, offsetY);
             float t = depth / shaft.drop;
@@ -97,7 +97,7 @@ class ShaftLighting2D {
             const float rim = 1 - .45f * ViewLight2D::smooth(std::abs(shaft.slope) * shaft.apertureHeight);
             const float gain = shaft.intensity * (pane ? 2.2f * ViewLight2D::smooth(
                 (shaft.apertureHeight + offsetY) / .25f) : fade * rim);
-            projectShadows(shaft, blockers, depth, radius, dx);
+            projectShadows(shaft, blockers, depth, radius, dx, spread);
             unsigned end = std::min(region.cols, region.column(centre + radius) + 1);
             for (unsigned x = region.column(centre - radius); x < end; ++x) {
                 auto& s = region.at(x, y);

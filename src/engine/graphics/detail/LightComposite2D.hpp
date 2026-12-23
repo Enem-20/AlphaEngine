@@ -17,6 +17,7 @@ struct LightExposure2D {
     const Visibility2D& shadows;
     Vec3 ambient;
     float pulse;
+    PointShadow2D lanternShadow;
 
     template<bool Shader>
     void shade(const Irradiance2D& sample, Point2D point, float edge, float texel, std::uint8_t* out) const {
@@ -26,7 +27,8 @@ struct LightExposure2D {
         float visible = eye.exposure(vision, d, len, near);
         float spot = lantern.sample(point, {});
         if (spot > 0)
-            spot *= std::lerp(.05f, 1.f, shadows.transmission(point - lantern.position, .18f, texel));
+            spot *= std::lerp(1 - lanternShadow.opacity, 1.f,
+                              shadows.transmission(point - lantern.position, lanternShadow.emitterRadius, texel));
         const float bounce = .58f * near * (1 - visible);
         float dim = (1 - visible - bounce) * std::clamp(eye.peripheral, 0.f, 1.f);
         float lit = visible * (1 + .10f * near) + bounce;

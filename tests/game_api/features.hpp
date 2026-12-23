@@ -5,6 +5,7 @@
 #include <Alpha/Engine/LightField2D.hpp>
 #include <Alpha/Engine/ShadowMap2D.hpp>
 #include <Alpha/Engine/SceneLights2D.hpp>
+#include <Alpha/Engine/SpriteShadow2D.hpp>
 #include <Alpha/Engine/Motion2D.hpp>
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
@@ -34,6 +35,8 @@ inline void lightingFeatures() {
     Visibility2D shadow;
     shadow.cast({}, post, 12);
     CHECK(shadow.transmission({1, 0}, .24f, .02f) == 1);
+    CHECK(shadow.transmission({1.875f, 0}, .24f, .1f) == 1);
+    CHECK(shadow.transmission({1.925f, 0}, .24f, .1f) < 1);
     CHECK(shadow.transmission({6, 0}, .24f, .02f) == 0);
     CHECK(shadow.transmission({6, 6}, .24f, .02f) == 1);
     auto penumbra = [&](float distance) {
@@ -47,6 +50,31 @@ inline void lightingFeatures() {
     };
     CHECK(penumbra(2.2f) > 0);
     CHECK(penumbra(6) > penumbra(2.2f));
+
+    std::array<std::uint8_t, 8 * 4 * 4> pixels{};
+    for (unsigned y = 0; y < 4; ++y)
+        for (unsigned x = 0; x < 8; ++x)
+            if ((x < 4 && (x == 0 || y == 3)) || (x == 7 && y == 1))
+                pixels[(y * 8 + x) * 4 + 3] = 255;
+    Texture texture{8, 4, {pixels.data(), pixels.size()}};
+    const auto firstFrame = SpriteShadow2D::make(texture, 0, 0, .5f, 1);
+    const auto secondFrame = SpriteShadow2D::make(texture, .5f, 0, .5f, 1);
+    CHECK(firstFrame && secondFrame);
+    auto matchesPixels = [&](const SpriteShadow2D& frame, unsigned start, bool mirror) {
+        std::vector<Occluder2D> shape;
+        frame.place(shape, {8, 4}, {4, 4}, mirror);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < 4; ++x) {
+                const Point2D sample{6.5f + x, 5.5f - y};
+                const bool opaque = std::ranges::any_of(shape, [&](const Occluder2D& patch) {
+                    auto d = sample - patch.centre;
+                    return std::abs(d.x) < patch.half.x && std::abs(d.y) < patch.half.y;
+                });
+                CHECK(opaque == (pixels[(y * 8 + start + (mirror ? 3 - x : x)) * 4 + 3] != 0));
+            }
+    };
+    matchesPixels(*firstFrame, 0, false);
+    matchesPixels(*secondFrame, 4, true);
 
     ShadowMap2D map;
     LightShaft2D beam{{0, 2}, 0, 4, .5f, 1, 0xffffff, 1};

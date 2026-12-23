@@ -6,6 +6,11 @@
 #include <vector>
 
 namespace Alpha::Engine {
+struct PointShadow2D {
+    float opacity{.95f}, emitterRadius{.14f};
+    bool operator==(const PointShadow2D&) const = default;
+};
+
 struct HeightField2D {
     int x{}, y{}, width{}, height{};
     std::span<const unsigned short> tiles;
