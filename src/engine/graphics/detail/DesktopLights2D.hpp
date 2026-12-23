@@ -72,9 +72,10 @@ class DesktopLighting2D {
     bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
               Point lantern, const auto& style, auto& actors) {
         if (!actors()) return false;
-        bool shaderChanged = false;
+        std::string_view shader;
         if constexpr (requires { style.lightShader(); })
-            shaderChanged = map_.useShader(style.lightShader());
+            shader = style.lightShader();
+        bool shaderChanged = map_.selectShader(shader, batch.shaderRuntime());
         bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), shaderChanged);
         if constexpr (requires { style.overlayFrame(); }) {
             float frame = style.overlayFrame();

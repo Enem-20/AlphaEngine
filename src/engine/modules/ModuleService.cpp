@@ -34,6 +34,20 @@ Result<bool> detail::ModuleService::hasModule(std::string_view name) const {
     return world_->modules.entries().contains(name);
 }
 
+std::uint64_t detail::ModuleService::shaderRevision() const noexcept {
+    return world_ ? world_->resources.revision() : 0;
+}
+
+Status detail::ModuleService::validateSpriteShader(const Material& material) const {
+    if (!world_) return fail("Device is not open");
+    if (auto status = world_->requireOwner(); !status) return status;
+    for (const auto& [_, plugin] : world_->modules.entries()) {
+        if (const auto* provider = plugin->api->service<SpriteShaderProvider>())
+            return provider->validate(plugin->state, material);
+    }
+    return fail("Sprite shader validation unavailable");
+}
+
 Status detail::ModuleService::unloadModule(std::string_view name) {
     if (auto status = requireOwner(); !status) return status;
     return world_->reloader.unload(name);

@@ -23,6 +23,8 @@
 
 namespace Alpha::Engine {
 
+struct Material;
+
 inline constexpr std::uint32_t ModuleABI = 33;
 
 struct Behaviour;
@@ -101,6 +103,13 @@ struct PresentationFeatures {
     bool multipleWindows{};
     bool programmableShaders{};
     bool nativeGeometry{};
+};
+
+struct SpriteShaderProvider {
+    static constexpr auto serviceId = "Alpha.SpriteShader.v1";
+    Status (*validate)(void*, const Material&) noexcept{};
+
+    bool validService(bool stateful) const noexcept { return stateful && validate; }
 };
 
 struct ScriptProvider {
