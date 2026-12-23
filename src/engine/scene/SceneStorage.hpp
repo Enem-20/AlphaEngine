@@ -18,20 +18,10 @@ struct ComponentName {
 };
 
 #if ALPHA_PS1
-template<auto& Levels>
+template<auto Capacity>
 struct SceneStorage {
     static consteval unsigned capacity(std::string_view component) {
-        unsigned maximum = 1;
-        for (const auto& level : Levels) {
-            unsigned count = 0;
-            for (unsigned i = 0; i < level.count; ++i) {
-                const auto& obj = level.objects[i];
-                for (unsigned j = 0; j < obj.componentCount; ++j)
-                    if (obj.components[j].type == component) ++count;
-            }
-            if (count > maximum) maximum = count;
-        }
-        return maximum;
+        return Capacity(component);
     }
     template<class T, ComponentName Name>
     using List = GameList<T, capacity(Name.value)>;
