@@ -24,6 +24,7 @@ class SpriteBatch2D {
     unsigned short pages_[3]{};
 #else
     std::optional<UI::WidgetCanvas> canvas_;
+    const Runtime* runtime_{};
 #endif
 
   public:
@@ -105,12 +106,21 @@ class SpriteBatch2D {
         if (background && !frame.fill(viewport.x, viewport.y, viewport.w, viewport.h, background))
             return fail("Cannot clear sprite viewport");
 #else
+        runtime_ = nullptr;
         static const UI::BitmapFont empty;
         canvas_.emplace(frame, viewport, empty);
         canvas_->box(viewport, background);
 #endif
         return {};
     }
+#if !ALPHA_PS1
+    Status begin(Runtime& runtime, Area viewport, unsigned background) {
+        auto status = begin(runtime.draw(), viewport, background);
+        if (status) runtime_ = &runtime;
+        return status;
+    }
+    const Runtime* shaderRuntime() const { return runtime_; }
+#endif
     bool draw(Image image, Area r, unsigned color, int frame = 0, unsigned columns = 1,
               bool flipX = false, bool flipY = false, float alpha = 1, Crop crop = {0,0,0,0,0,0}) {
         if (r.w <= 0 || r.h <= 0) return true;

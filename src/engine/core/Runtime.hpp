@@ -45,6 +45,12 @@ public:
 
     [[nodiscard]] auto resources() const { return services_.resources(); }
     [[nodiscard]] auto assetRevision() const { return services_.assetRevision(); }
+#if !ALPHA_PS1
+    [[nodiscard]] auto spriteShaderRevision() const { return services_.device().modules().shaderRevision(); }
+    [[nodiscard]] Status validateSpriteShader(const Material& material) const {
+        return services_.device().modules().validateSpriteShader(material);
+    }
+#endif
     [[nodiscard]] auto loadResource(Name path) { return resources().loadResource(static_cast<Name&&>(path)); }
     [[nodiscard]] Status invalidateResource(const Name& path) { return resources().invalidateResource(path); }
 

@@ -45,6 +45,21 @@ struct State {
         return plan.refresh(host, renderer.usesSpirv(), renderer.limits());
     }
 
+    Status validateSpriteShader(const Material& material) {
+        if (renderer.backend() == GraphicsBackend::None) return fail("No active renderer");
+        const ResourceAccess resources(host);
+        auto program = loadShader(resources, material.shader, {}, renderer.usesSpirv(), renderer.limits());
+        if (!program) return fail(program.error());
+        if (!(*program)->vertex.spirv.empty() || !(*program)->geometry.spirv.empty() ||
+            !(*program)->hull.spirv.empty())
+            return fail("Sprite shaders must use the default vertex stage");
+        ShaderPacket packet;
+        if (auto status = packet.prepare(std::move(*program), 1); !status) return status;
+        ShaderPlan bindings;
+        std::vector<ComponentView> scratch;
+        return bindings.capture(resources, {}, material.components, packet, scratch, nullptr, material.parameters);
+    }
+
     Status draw() {
         if (renderer.backend() == GraphicsBackend::None) return {};
         auto geometry = meshes.resolve(host, scene, plan.passes());
@@ -245,6 +260,11 @@ std::uint64_t Renderer::maxMaterialTextures(const NativeContext& context) noexce
 }
 
 ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
+    static constexpr Alpha::Engine::SpriteShaderProvider spriteShaders{
+        .validate = [](void* instance, const Material& material) noexcept {
+            return static_cast<State*>(instance)->validateSpriteShader(material);
+        },
+    };
     static constexpr Alpha::Engine::PresentationFeatures features{
         .multipleWindows = true, .programmableShaders = true, .nativeGeometry = true
     };
@@ -264,7 +284,7 @@ ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {
         .update = update,
         .process = process,
         .graphicsInfo = info,
-        .services = Alpha::Engine::exportServices<windows, features>,
+        .services = Alpha::Engine::exportServices<windows, features, spriteShaders>,
         .engineConcurrency = Alpha::Engine::NativeConcurrency::Concurrent,
     };
     return &api;

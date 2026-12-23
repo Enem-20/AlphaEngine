@@ -55,14 +55,11 @@ class ShadowMap2D {
     }
     auto& glow() { return composite_.glow(); }
     void clearOverlay() { composite_.clearOverlay(); }
-    bool useShader(std::string_view shader) { return composite_.useShader(shader); }
+    bool selectShader(std::string_view shader, const Runtime* runtime) { return composite_.selectShader(shader, runtime); }
     void expose(const Visibility2D& vision, const ViewLight2D& eye, const LightSource2D& lantern,
                 const Visibility2D& shadows, float pulse = 1, bool rotationOnly = false) {
         const detail::LightExposure2D exposure{vision, eye, lantern, shadows, ambient_, pulse};
-        if (composite_.programmable())
-            composite_.render<true>(width_, height_, cols_, rows_, last_, grid_, exposure, rotationOnly);
-        else
-            composite_.render<false>(width_, height_, cols_, rows_, last_, grid_, exposure, rotationOnly);
+        composite_.expose(width_, height_, cols_, rows_, last_, grid_, exposure, rotationOnly);
     }
     bool draw(GameFrame& frame, int x, int y, float time = 0) const { return composite_.draw(frame, x, y, last_, time); }
 };
