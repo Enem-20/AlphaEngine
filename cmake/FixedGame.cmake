@@ -30,7 +30,7 @@ function(alpha_fixed_headers sdk)
             scene/detail/SceneColumns.hpp scene/detail/SceneObjects.hpp scene/detail/TypedScene.hpp core/detail/GameSession.hpp
             graphics/detail/Primitive.hpp graphics/detail/PackedModel.hpp resources/detail/PackedResources.hpp resources/detail/PackedSlots.hpp graphics/detail/SceneMaterials.hpp
             graphics/detail/SceneMaterialAssets.hpp graphics/detail/MaterialClass.hpp
-            graphics/detail/SceneMaterialTypes.hpp scripting/detail/SceneScriptDiscovery.hpp)
+            graphics/detail/SceneMaterialTypes.hpp graphics/detail/MaterialSampling.hpp scripting/detail/SceneScriptDiscovery.hpp)
         cmake_path(GET header FILENAME name)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()

@@ -1,5 +1,6 @@
 #include "Materials.hpp"
 #include <Alpha/Engine/detail/FieldVisitor.hpp>
+#include <Alpha/Engine/detail/MaterialSampling.hpp>
 
 #include <cmath>
 
@@ -9,14 +10,10 @@ namespace {
 Status compose(Quad& quad, const Material& m, bool blend, bool filter) {
     const std::array tint{m.r, m.g, m.b, m.a};
     for (std::size_t i = 0; i < tint.size(); ++i) {
-        if (!(tint[i] >= 0 && tint[i] <= 1)) return fail("Material tint must be in [0, 1]");
+        if (!detail::validMaterialTint(tint[i])) return fail("Material tint must be in [0, 1]");
         quad.color[i] *= tint[i];
     }
-    quad.uv = {m.offsetU + quad.uv[0] * m.scaleU, m.offsetV + quad.uv[1] * m.scaleV,
-               m.scaleU * quad.uv[2], m.scaleV * quad.uv[3]};
-    if (!std::isfinite(quad.uv[0]) || !std::isfinite(quad.uv[1]) ||
-        !std::isfinite(quad.uv[0] + quad.uv[2]) || !std::isfinite(quad.uv[1] + quad.uv[3]))
-        return fail("Non-finite material UV");
+    if (auto status = detail::composeMaterialUV(quad.uv, m); !status) return status;
     if (blend && !m.blend.empty()) {
         const auto mode = detail::lowerCamelEnum<MaterialBlend>(m.blend);
         if (!mode) return fail("Unknown material blend: " + m.blend);
@@ -194,8 +191,7 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
         }
         return {};
     };
-    auto reject = [&](const std::string& path, const std::string& error) -> Status {
-        std::string text = "Material " + path + ": " + error;
+    auto reject = [&](std::string text) -> Status {
         if (!base && !texture && !previous) return fail(std::move(text));
         if (text != diagnostic) {
             diagnostic = std::move(text);
@@ -209,26 +205,14 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
         previous = packet;
         return {};
     }
-    auto reader = host.assets;
-    Asset<Material> nextBase;
-    if (!key.source.empty()) {
-        auto loaded = reader.load<Material>(key.source);
-        if (!loaded) return reject(key.source, loaded.error());
-        nextBase = std::move(*loaded);
-    }
-    const auto& path = key.texture.empty() && nextBase ? nextBase->texture : key.texture;
-    Asset<Texture> nextTexture;
-    if (!path.empty()) {
-        auto loaded = reader.load<Texture>(path);
-        if (!loaded) return reject(path, loaded.error());
-        nextTexture = std::move(*loaded);
-    }
-    if (auto status = capture(nextBase, false); !status)
-        return reject(key.source.empty() ? key.shader : key.source, status.error());
+    auto images = detail::resolveMaterialImages(host.assets, key.source, key.texture);
+    if (!images) return reject(std::move(images).error());
+    if (auto status = capture(images->base, false); !status)
+        return reject("Material " + (key.source.empty() ? key.shader : key.source) + ": " + status.error());
     capabilities = limits;
     checked = epoch;
-    base = std::move(nextBase);
-    texture = std::move(nextTexture);
+    base = std::move(images->base);
+    texture = std::move(images->texture);
     previous = packet;
     diagnostic.clear();
     return {};
