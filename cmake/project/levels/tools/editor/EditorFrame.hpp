@@ -85,7 +85,8 @@ class EditorFrame {
             rows = ui_.scroll(box);
         } else {
             if (op != "Hierarchy" && op != "Inspector" && op != "Scene" && op != "Project" &&
-                op != "Console" && op != "Output" && op != "StatusBar" && op != "Toolbar" && op != "History")
+                op != "Console" && op != "Output" && op != "Terminal" && op != "StatusBar" &&
+                op != "Toolbar" && op != "History")
                 return false;
             if (drawing.panes.contains(op))
                 return false;
@@ -205,6 +206,12 @@ class EditorFrame {
     }
     bool state(std::string_view key, Query q) {
         auto& e = current();
+        if (key == "terminalToggle" && !q.write)
+            return q.number(terminalToggle, true);
+        if (key == "terminalDock" && q.write && !q.text && q.boolean && *q.boolean) {
+            drawing.terminalDock = q.value != 0;
+            return true;
+        }
         if (key == "retain" && q.write && !q.text && q.boolean && *q.boolean) {
             retain = q.value != 0;
             return true;
@@ -402,7 +409,7 @@ class EditorFrame {
     };
     std::optional<LayoutKey> cacheKey() const {
         if (play_.playing() || ui_.mouse.pressed || ui_.mouse.released || ui_.mouse.down ||
-            ui_.gestures.wheel || !focus.empty() || !submitted.empty())
+            ui_.gestures.wheel || terminalToggle || !focus.empty() || !submitted.empty())
             return {};
         return LayoutKey{ui_.width,
                          ui_.height,
@@ -428,8 +435,10 @@ class EditorFrame {
         std::vector<Item> items;
         std::map<std::string, Box, std::less<>> panes;
         bool sceneHeader{true};
+        bool terminalDock{};
     } drawing;
     bool retain{};
+    bool terminalToggle{};
     std::vector<std::pair<std::string, std::string>> requests;
     std::string focus, draft, label{"Lua edit"};
     std::string_view message, submitted, answer;

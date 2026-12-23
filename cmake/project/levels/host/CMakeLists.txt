@@ -5,6 +5,21 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}/../tools/editor")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp")
+set(vterm "${editor_sources}/terminal/libvterm")
+file(GLOB vterm_sources "${vterm}/src/*.c")
+target_sources(AlphaEditor PRIVATE
+    "${editor_sources}/TerminalPanel.cpp"
+    "${editor_sources}/terminal/TerminalProcess.cpp"
+    "${editor_sources}/terminal/TerminalScreen.cpp"
+    ${vterm_sources})
+target_include_directories(AlphaEditor PRIVATE "${vterm}/include")
+if(UNIX AND NOT APPLE)
+    find_library(alpha_terminal_util util)
+    if(alpha_terminal_util)
+        target_link_libraries(AlphaEditor PRIVATE "${alpha_terminal_util}")
+    endif()
+endif()
+install(FILES "${vterm}/LICENSE" DESTINATION licenses RENAME libvterm.txt)
 target_compile_definitions(AlphaEditor PRIVATE ALPHA_EDITOR=1 ALPHA_GAME_SCENES=1)
 if(PROJECT_IS_TOP_LEVEL)
     include("${AlphaEngine_DIR}/Authoring.cmake")

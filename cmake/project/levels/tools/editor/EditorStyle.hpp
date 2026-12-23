@@ -84,7 +84,7 @@ class EditorStyle {
                     constexpr const char* names[]{
                         "Canvas",    "Panel",     "Button",  "Label", "RectTransform", "Toolbar", "History",
                         "StatusBar", "Hierarchy", "Project", "Scene", "Inspector",     "Console", "Row",
-                        "Column",    "Tabs",      "Custom",  "Space", "Field",         "Output"};
+                        "Column",    "Tabs",      "Custom",  "Space", "Field",         "Output", "Terminal"};
                     return i < std::size(names) ? names[i] : nullptr;
                 },
                 [](void* p) -> unsigned {

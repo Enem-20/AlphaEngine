@@ -42,6 +42,7 @@ editor:layout(Column{retain=true,
             Tabs{height=142, min=105, background=0x303030,
                 Console{},
                 Output{},
+                Terminal{},
                 History{},
                 Panel{text="Tools", padding=8, gap=6,
                     Label{height=22, text=function()
