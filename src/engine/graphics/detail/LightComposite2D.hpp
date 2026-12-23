@@ -11,7 +11,8 @@ struct LightFieldEncoding2D {
 };
 
 struct LightExposure2D {
-    const Visibility2D& vision;
+    Point2D viewpoint;
+    const Visibility2D* obstruction;
     const ViewLight2D& eye;
     const LightSource2D& lantern;
     const Visibility2D& shadows;
@@ -21,10 +22,11 @@ struct LightExposure2D {
 
     template<bool Shader>
     void shade(const Irradiance2D& sample, Point2D point, float edge, float texel, std::uint8_t* out) const {
-        auto d = point - vision.origin;
+        auto d = point - viewpoint;
         float len = d.length();
         float near = eye.proximity(len);
-        float visible = eye.exposure(vision, d, len, near);
+        const float visible = obstruction ? eye.exposure(*obstruction, d, len, near) :
+                                            eye.directionalExposure(d, len, near);
         float spot = lantern.sample(point, {});
         if (spot > 0)
             spot *= std::lerp(1 - lanternShadow.opacity, 1.f,
@@ -167,7 +169,7 @@ class LightComposite2D {
             float py = y0 - (y + .5f) * dy;
             for (unsigned x = 0; x < cols; ++x) {
                 Point2D point{x0 + (x + .5f) * dx, py};
-                auto d = point - exposure.vision.origin;
+                auto d = point - exposure.viewpoint;
                 if (!rotationOnly || std::max(lastDirection_.dot(d), exposure.eye.direction.dot(d)) >
                                          (exposure.eye.cutoff - .14f) * d.length()) {
                     float u = (2 * x + 1.f) / cols - 1;

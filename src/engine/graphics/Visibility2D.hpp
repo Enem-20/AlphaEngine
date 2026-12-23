@@ -149,13 +149,16 @@ struct ViewLight2D {
     float proximity(float distance) const {
         return nearRadius > 0 ? smooth((nearRadius - distance) / (.65f * nearRadius)) : 0;
     }
-    float exposure(const Visibility2D& sight, Point2D delta, float distance, float near) const {
+    float directionalExposure(Point2D delta, float distance, float near) const {
         if (distance >= range) return 0;
         const float projection = direction.dot(delta);
         if (!near && cutoff > -1 && projection <= (cutoff - .14f) * distance) return 0;
         const float cosine = projection / std::max(.001f, distance);
         const float cone = cutoff <= -1 ? 1 : smooth((cosine - cutoff + .14f) / .34f);
-        const float weight = std::max(near, cone) * smooth((range - distance) / (.38f * range));
+        return std::max(near, cone) * smooth((range - distance) / (.38f * range));
+    }
+    float exposure(const Visibility2D& sight, Point2D delta, float distance, float near) const {
+        const float weight = directionalExposure(delta, distance, near);
         return weight > 0 ? weight * sight.filtered(delta, .16f) : 0;
     }
 };

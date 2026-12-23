@@ -72,7 +72,13 @@ class ShadowMap2D {
     void expose(const Visibility2D& vision, const ViewLight2D& eye, const LightSource2D& lantern,
                 const Visibility2D& shadows, float pulse = 1, bool rotationOnly = false,
                 PointShadow2D lanternShadow = {.95f, .18f}) {
-        const detail::LightExposure2D exposure{vision, eye, lantern, shadows, ambient_, pulse, lanternShadow};
+        const detail::LightExposure2D exposure{vision.origin, &vision, eye, lantern, shadows, ambient_, pulse, lanternShadow};
+        composite_.expose(width_, height_, cols_, rows_, last_, grid_, exposure, rotationOnly);
+    }
+    void exposeDirectional(Point2D viewpoint, const ViewLight2D& eye, const LightSource2D& lantern,
+                           const Visibility2D& shadows, float pulse = 1, bool rotationOnly = false,
+                           PointShadow2D lanternShadow = {.95f, .18f}) {
+        const detail::LightExposure2D exposure{viewpoint, nullptr, eye, lantern, shadows, ambient_, pulse, lanternShadow};
         composite_.expose(width_, height_, cols_, rows_, last_, grid_, exposure, rotationOnly);
     }
     bool draw(GameFrame& frame, int x, int y, float time = 0) const { return composite_.draw(frame, x, y, last_, time); }

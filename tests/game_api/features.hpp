@@ -64,6 +64,24 @@ inline void lightingFeatures() {
         CHECK(shadow.transmission({4.8f * sign, 1.02f * sign}, .18f, .1f) == 1);
     }
 
+    Visibility2D openSight;
+    openSight.cast({}, {}, 8);
+    LightSource2D unlitLantern;
+    unlitLantern.intensity = 0;
+    const detail::Irradiance2D lampSample{{.4f, .2f, .1f}, .25f};
+    auto checkExposure = [&]<bool Shader>() {
+        const detail::LightExposure2D directional{sight.origin, nullptr, view, unlitLantern, shadow, {}, 1, {}};
+        const detail::LightExposure2D unobstructed{openSight.origin, &openSight, view, unlitLantern, shadow, {}, 1, {}};
+        const detail::LightExposure2D obstructed{sight.origin, &sight, view, unlitLantern, shadow, {}, 1, {}};
+        std::array<std::uint8_t, 4> directLight{}, openLight{}, blockedLight{};
+        directional.shade<Shader>(lampSample, {3, 0}, 1, .1f, directLight.data());
+        unobstructed.shade<Shader>(lampSample, {3, 0}, 1, .1f, openLight.data());
+        obstructed.shade<Shader>(lampSample, {3, 0}, 1, .1f, blockedLight.data());
+        CHECK(directLight == openLight && directLight[0] > blockedLight[0]);
+    };
+    checkExposure.operator()<false>();
+    checkExposure.operator()<true>();
+
     std::array<std::uint8_t, 8 * 4 * 4> pixels{};
     for (unsigned y = 0; y < 4; ++y)
         for (unsigned x = 0; x < 8; ++x)
