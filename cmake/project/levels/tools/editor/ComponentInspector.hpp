@@ -15,6 +15,7 @@ class ComponentInspector {
     std::vector<Component> choices_;
     std::string filter_;
     int first_{};
+    std::string openComponent_, openField_;
 
     std::vector<ComponentSource> sources_;
     static std::filesystem::path folder(std::string_view type) {
@@ -38,6 +39,7 @@ class ComponentInspector {
 
   public:
     void open() {
+        closeChoices();
         scan();
         tab_ = Tab::Add;
         first_ = 0;
@@ -71,6 +73,12 @@ class ComponentInspector {
     }
 
   public:
+    bool closeChoices() {
+        const bool open = !openField_.empty();
+        openComponent_.clear();
+        openField_.clear();
+        return open;
+    }
     const auto& available() {
         if (choices_.empty())
             scan();
@@ -93,6 +101,7 @@ class ComponentInspector {
         return nullptr;
     }
     void refresh(const PlayApi& api, Document& doc) {
+        closeChoices();
         std::vector<ComponentSource> next;
         api.describe(next);
         bool stored = false;
@@ -131,6 +140,7 @@ class ComponentInspector {
     }
     void reset() {
         materials.close();
+        closeChoices();
         tab_ = Tab::Transform;
         first_ = 0;
     }
@@ -161,6 +171,7 @@ class ComponentInspector {
         auto* renderer = live ? live->getComponent<MeshRenderer>() : nullptr;
         const bool mesh = live ? renderer != nullptr : !doc.edit.object()->model.empty();
         const bool edit = !live;
+        if (!edit) closeChoices();
         if (ui.button({x + w - 134, 43, 134, 24}, tab_ == Tab::Add ? "Cancel" : "+ Add Component",
                       tab_ == Tab::Add, edit)) {
             if (tab_ == Tab::Add) {
@@ -177,6 +188,7 @@ class ComponentInspector {
             reset();
         if (ui.button({x + w * 2 / 5 + 1, 148, w - w * 2 / 5 - 1, 26},
                       "Components (" + std::to_string(entries.size() + unsigned(mesh)) + ")", tab_ != Tab::Transform)) {
+            closeChoices();
             tab_ = Tab::Attached;
             first_ = 0;
         }
@@ -229,6 +241,8 @@ class ComponentInspector {
         int count = int(entries.size()) * 2 + (mesh ? 3 : 0);
         for (const auto& c : entries)
             count += int(c.fields.size()) + int(c.type.starts_with("UI/"));
+        if (const auto* source = find(openComponent_))
+            count += int(std::ranges::count(source->choices, openField_, &ComponentChoice::field));
         int rows = std::max(1, (ui.height - 245) / 30);
         page(ui, x, w, count, rows);
         int row = -first_;
@@ -257,6 +271,7 @@ class ComponentInspector {
                 ui.fill({x, y, w, 26}, 0x2a2a2a);
                 ui.text({x + 6, y, w - 80, 26}, it->type, 0xeeeeee);
                 if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit)) {
+                    closeChoices();
                     doc.store("Remove " + it->type);
                     entries.erase(it);
                     return true;
@@ -268,11 +283,57 @@ class ComponentInspector {
                     materials.field(ui, x, 186 + row * 30, w, it->material, edit, it->type);
                 ++row;
             }
-            for (const auto& field : it->fields) {
-                if (row >= 0 && row < rows)
-                    input(186 + row * 30, field.name, number(doc.catalog->current(live, *it, field)),
-                          it->type + "." + field.name);
+            const auto* source = find(it->type);
+            for (auto& field : it->fields) {
+                const bool shown = row >= 0 && row < rows;
+                const auto options = source ? int(std::ranges::count(source->choices, field.name,
+                                                                  &ComponentChoice::field)) : 0;
+                const int y = 186 + row * 30;
+                if (!options) {
+                    if (shown)
+                        input(y, field.name, number(doc.catalog->current(live, *it, field)),
+                              it->type + "." + field.name);
+                    ++row;
+                    continue;
+                }
+                const auto value = doc.catalog->current(live, *it, field);
+                const bool expanded = openComponent_ == it->type && openField_ == field.name;
+                if (shown) {
+                    const auto selected = std::ranges::find_if(source->choices, [&](const auto& choice) {
+                        return choice.field == field.name && choice.value == value;
+                    });
+                    auto label = selected == source->choices.end() ? number(value) : selected->label;
+                    ui.text({x, y, 69, 24}, field.name, 0xcccccc);
+                    const bool clicked = ui.button({x + 73, y, w - 73, 24}, label, expanded, edit);
+                    const unsigned arrow = edit ? 0xd0d0d0 : 0x808080;
+                    for (int i = 0; i < 3; ++i)
+                        ui.fill({x + w - 17 + i, y + 10 + i, 7 - i * 2, 1}, arrow);
+                    if (clicked) {
+                        focus.clear();
+                        if (expanded) closeChoices();
+                        else {
+                            openComponent_ = it->type;
+                            openField_ = field.name;
+                            first_ += std::clamp(row + options + 1 - rows, 0, row);
+                        }
+                        return true;
+                    }
+                }
                 ++row;
+                if (expanded)
+                    for (const auto& choice : source->choices) {
+                        if (choice.field != field.name) continue;
+                        if (row >= 0 && row < rows &&
+                            ui.button({x + 73, 186 + row * 30, w - 73, 24}, choice.label, choice.value == value)) {
+                            if (field.value != choice.value) {
+                                doc.store("Set " + it->type + "." + field.name);
+                                field.value = choice.value;
+                            }
+                            closeChoices();
+                            return true;
+                        }
+                        ++row;
+                    }
             }
             if (row >= 0 && row < rows) {
                 auto* src = find(it->type);

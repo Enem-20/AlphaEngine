@@ -25,6 +25,10 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
                 Gameplay::Layout::properties(defaults, [&](const char* key, auto value) {
                     entry.value.fields.push_back({key, double(value)});
                 });
+                auto choice = [&](const char* field, double value, const char* label) {
+                    entry.choices.push_back({field, label, value});
+                };
+                if constexpr (requires { T::editorChoices(choice); }) T::editorChoices(choice);
 #if ALPHA_HAS_STATIC_REFLECTION
                 constexpr auto location = std::meta::source_location_of(^^T);
                 entry.path = std::filesystem::path(location.file_name()).lexically_proximate(ALPHA_PROJECT_ROOT).generic_string();

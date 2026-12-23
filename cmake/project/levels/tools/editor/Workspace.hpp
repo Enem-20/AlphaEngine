@@ -16,6 +16,7 @@
 #include "EditorStyle.hpp"
 #include "HistoryPanel.hpp"
 #include "Commands.hpp"
+#include "TerminalPanel.hpp"
 #include "ObjectTree.hpp"
 #include "FileTree.hpp"
 #include "ProjectSearch.hpp"
@@ -59,9 +60,10 @@ class Workspace {
     Build build_{output_};
     TextInput input_;
     ConsolePanel console_{output_};
+    TerminalPanel terminal_;
     Commands commands_{output_, console_};
     std::string pendingCommand_, styleError_, previewError_, scriptInfo_;
-    bool outputTab_{};
+    bool outputTab_{}, terminalTab_{}, dockedTerminal_{};
     Creator creator_;
     EditorStyle style_;
     HistoryPanel history_;
@@ -268,6 +270,7 @@ class Workspace {
             draft_=document_.edit.object()->name;
             field_="Name";
         } else if (pressed(SDL_SCANCODE_ESCAPE)) {
+            if (components_.closeChoices()) return;
             creator_.active=false;
             select(-1);
         } else if (!ctrl && (pressed(SDL_SCANCODE_UP) || pressed(SDL_SCANCODE_DOWN) ||
@@ -1154,25 +1157,58 @@ class Workspace {
         if (script_.active && script_.document().path == path)
             script_.buildMessage(location.line, location.column, location.message);
     }
-    void showConsole(Box box, bool output) {
+    void selectTerminal(bool active) {
+        terminalTab_ = active;
+        if (active) {
+            outputTab_ = false;
+            terminal_.activate();
+        }
+    }
+    void drawConsole(Box box, bool output) {
         auto command = console_.draw(ui_, box, output);
         if (!command.empty())
             pendingCommand_ = std::move(command);
+    }
+    void showConsole(Box box, bool output, bool ownTabs = true) {
+        if (!output && box.w >= 135 && box.h >= 73 && ownTabs) {
+            const auto width = terminalTab_ ? 110 : 84;
+            if (ui_.button({box.x + 3, box.y + 2, width, 22}, terminalTab_ ? "Editor Console" : "Terminal"))
+                selectTerminal(!terminalTab_);
+            if (terminalTab_)
+                ui_.text({box.x + width + 9, box.y + 2, box.w - width - 12, 22}, "Terminal");
+            box.y += 27;
+            box.h -= 27;
+        }
+        if (!output && terminalTab_) {
+            terminal_.draw(ui_, box, Editor::project.root);
+            return;
+        }
+        drawConsole(box, output);
     }
     void console(int x, int y, int w) {
         const int h = ui_.height - y - 23;
         ui_.fill({x, y, w, h}, 0x303030);
         if (style_.tabs(ui_, {x, y, w, h}, !play_.playing(), [&](auto key) { action(key); }))
             return;
-        if (!style_.hasTabs() && ui_.button({x + 3, y + 2, 84, 22}, "Console", !outputTab_))
-            outputTab_ = false;
-        if (ui_.button({style_.hasTabs() ? x + w - 76 : x + 89, y + 2, 73, 22},
-                       outputTab_ && style_.hasTabs() ? "Back" : "Output", outputTab_))
-            outputTab_ = !outputTab_;
-        if (!style_.hasTabs() && w >= 240 &&
-            ui_.button({x + w - 75, y + 2, 70, 22}, "Reload", false, !play_.playing() && !script_.active))
-            action("Reload");
-        showConsole({x, y + 27, w, h - 27}, outputTab_);
+        const bool customTabs = style_.hasTabs();
+        if (customTabs) {
+            if (ui_.button({x + w - 76, y + 2, 73, 22}, outputTab_ ? "Console" : "Output", outputTab_))
+                outputTab_ = !outputTab_;
+        } else {
+            const auto width = std::min(84, (w - 12) / 3);
+            if (ui_.button({x + 3, y + 2, width, 22}, "Console", !outputTab_ && !terminalTab_)) {
+                outputTab_ = false;
+                selectTerminal(false);
+            }
+            if (ui_.button({x + width + 6, y + 2, width, 22}, "Output", outputTab_))
+                outputTab_ = true;
+            if (ui_.button({x + 2 * width + 9, y + 2, width, 22}, "Terminal", !outputTab_ && terminalTab_))
+                selectTerminal(true);
+            if (w >= 3 * width + 88 &&
+                ui_.button({x + w - 75, y + 2, 70, 22}, "Reload", false, !play_.playing() && !script_.active))
+                action("Reload");
+        }
+        showConsole({x, y + 27, w, h - 27}, outputTab_, customTabs);
     }
     void statusBar(bool overScene) {
         ui_.fill({0, ui_.height - 22, ui_.width, 22}, 0x242424);
@@ -1318,20 +1354,21 @@ class Workspace {
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
         if (build_.ready())
             finishBuild();
-        if (window && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
+        auto* shortcuts = terminal_.focused() ? nullptr : window;
+        if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
             tree_.cancel();
             components_.materials.close();
         }
-        if (window && window->isKeyPressed(SDL_SCANCODE_F7))
+        if (shortcuts && window->isKeyPressed(SDL_SCANCODE_F7))
             example();
-        if (window && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_F8))
+        if (shortcuts && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_F8))
             history_.toggle(script_.active);
         bool closingHistory = history_.open;
         if (history_.open && window && window->isKeyPressed(SDL_SCANCODE_ESCAPE))
             history_.open = false;
         const auto pointer = ui_.mouse;
         const auto gestures = ui_.gestures;
-        if (window && !history_.open && !play_.playing() && (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL))) {
+        if (shortcuts && !history_.open && !play_.playing() && (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL))) {
             if (window->isKeyPressed(SDL_SCANCODE_O)) dispatch(Cmd::FindFile);
             if (window->isKeyPressed(SDL_SCANCODE_F) &&
                 (window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT))) dispatch(Cmd::FindText);
@@ -1342,21 +1379,25 @@ class Workspace {
             ui_.mouse = {};
             ui_.gestures = {};
         }
-        if (window && window->isKeyPressed(SDL_SCANCODE_F10)) {
+        if (shortcuts && window->isKeyPressed(SDL_SCANCODE_F10)) {
             style_.toggleSafe(ui_, panels_);
             sceneMouse_.cancel();
             field_.clear();
             report({}, style_.safe() ? "Default layout   /   F10 to resume Lua" : "Lua layout enabled");
         }
-        if (window && !play_.playing() && window->isKeyPressed(SDL_SCANCODE_F9)) {
+        if (shortcuts && !play_.playing() && window->isKeyPressed(SDL_SCANCODE_F9)) {
             if (!style_.safe())
                 style_.toggleSafe(ui_, panels_);
             openStyle();
         }
         auto events = input_.take();
+        const bool terminalShortcut = window && !modal && window->isKeyPressed(SDL_SCANCODE_GRAVE) &&
+            (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL));
+        terminal_.begin(modal || ui_.mouse.pressed || terminalShortcut);
         console_.begin(modal || ui_.mouse.pressed);
-        bool typing = console_.focused() || closingHistory;
-        if (console_.focused()) {
+        bool typing = terminalShortcut || terminal_.focused() || console_.focused() || closingHistory;
+        if (terminal_.focused()) terminal_.events(events);
+        else if (!terminalShortcut && console_.focused()) {
             auto command = console_.events(events);
             if (!command.empty())
                 pendingCommand_ = std::move(command);
@@ -1370,12 +1411,16 @@ class Workspace {
         auto now = std::chrono::steady_clock::now();
         bool refresh = now >= refreshAt_ && !testing_;
         EditorFrame frame(document_, components_, script_, ui_, play_, runtime_, window);
+        frame.terminalToggle = terminalShortcut;
         if (refresh) {
             refreshAt_ = now + std::chrono::milliseconds(180);
             if (!style_.safe())
                 style_.refresh(script_.document(), frame);
         }
         bool custom = style_.enabled() && layout(frame, dt);
+        const bool terminalDock = custom && frame.drawing.terminalDock;
+        if (terminalShortcut && !terminalDock)
+            selectTerminal(outputTab_ || !terminalTab_);
         if (!custom)
             panels_.update(ui_, script_.active, script_.wide, window != nullptr);
         auto scene = custom ? frame.pane("Scene") : nativeView();
@@ -1459,12 +1504,22 @@ class Workspace {
             if (play_.playing())
                 play_.view({0, 0, 1, 1});
         }
+        auto terminalBox = custom ? frame.pane("Terminal") : Box{};
+        const bool terminalVisible = terminalBox.w > 0 && terminalBox.h > 0;
         if (custom) {
             controls(frame);
             auto i = frame.pane("Inspector");
             ui_.region(i, panels_.right, 40, panels_.right + i.w, i.h + 63, [&] { inspector(); });
-            showConsole(frame.pane("Console"), false);
-            showConsole(frame.pane("Output"), true);
+            if (terminalDock)
+                drawConsole(frame.pane("Console"), false);
+            else
+                showConsole(frame.pane("Console"), false);
+            drawConsole(frame.pane("Output"), true);
+            if (terminalVisible) {
+                if (!dockedTerminal_ && !modal)
+                    terminal_.activate();
+                terminal_.draw(ui_, terminalBox, Editor::project.root);
+            }
             auto historyBox = frame.pane("History");
             history_.draw(ui_, historyBox, document_, script_, !play_.playing(), [&] { restoreHistory(); });
             auto s = frame.pane("StatusBar");
@@ -1476,6 +1531,7 @@ class Workspace {
             statusBar(ui_.hover(scene));
             panels_.draw(ui_);
         }
+        dockedTerminal_ = terminalVisible;
         if (!play_.playing() && !modal && !build_.running()) {
             for (const auto& path:ui_.gestures.files)
                 dropAsset(std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.data()),path.size())), visible && ui_.hover(view_));
@@ -1486,8 +1542,9 @@ class Workspace {
             }
         }
         console_.finish();
+        terminal_.finish();
         diagnostic(console_.takeDiagnostic());
-        input_.listen(window && (console_.focused() || script_.active || finder_.active()));
+        input_.listen(window && (terminal_.focused() || console_.focused() || script_.active || finder_.active()));
         auto changed = [&](std::string& previous, const std::string& value, Output::Level level) {
             if (value == previous)
                 return;

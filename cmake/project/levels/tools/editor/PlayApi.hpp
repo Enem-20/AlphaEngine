@@ -2,20 +2,27 @@
 
 #include <Alpha/Engine/Authoring/LevelFormat.hpp>
 #include <filesystem>
+#include <vector>
 
 namespace Editor {
+
+struct ComponentChoice {
+    std::string field, label;
+    double value{};
+};
 
 struct ComponentSource {
     Alpha::Engine::Levels::Component value;
     std::string path;
     unsigned line{};
+    std::vector<ComponentChoice> choices;
 };
 struct Surface;
 struct Box;
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 9;
+    static constexpr unsigned revision = 10;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);

@@ -193,6 +193,19 @@ paint=function(n,x,y,w,h,depth)
     elseif kind=="Tabs" then
         local left=x
         local current=n.active or 1
+        local console,terminal
+        for i=1,#n do
+            local c=n[i]
+            if c.kind=="Console" and visible(c) then console=i end
+            if c.kind=="Terminal" and visible(c) then terminal=i end
+        end
+        if terminal then
+            api.terminalDock=true
+            if api.terminalToggle then
+                current=current==terminal and (console or current) or terminal
+                n.active=current
+            end
+        end
         if not n[current] or not visible(n[current]) then current=0 end
         for i=1,#n do
             local c=n[i]
