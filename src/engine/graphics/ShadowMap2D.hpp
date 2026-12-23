@@ -4,6 +4,12 @@
 #include <Alpha/Engine/detail/ShaftLighting2D.hpp>
 
 namespace Alpha::Engine {
+struct StaticLightShadows2D {
+    PointShadow2D points;
+    float shaftSpread{.07f};
+    bool operator==(const StaticLightShadows2D&) const = default;
+};
+
 class ShadowMap2D {
     detail::StaticLightGrid2D grid_;
     detail::PointLights2D points_;
@@ -12,6 +18,7 @@ class ShadowMap2D {
     unsigned width_{}, height_{}, cols_{}, rows_{};
     CameraProjection2D last_{};
     Vec3 ambient_{};
+    StaticLightShadows2D shadows_;
 
   public:
     unsigned refreshedSamples() const { return grid_.refreshed(); }
@@ -33,8 +40,9 @@ class ShadowMap2D {
     }
     void update(unsigned w, unsigned h, const CameraProjection2D& cam,
                 std::span<const LightSource2D> lamps, std::span<const Occluder2D> solids,
-                std::span<const LightShaft2D> shafts, bool dirty, float shadow = .84f) {
-        dirty |= !cols_ || points_.size() != lamps.size();
+                std::span<const LightShaft2D> shafts, bool dirty, StaticLightShadows2D shadows) {
+        dirty |= !cols_ || points_.size() != lamps.size() || shadows != shadows_;
+        shadows_ = shadows;
         width_ = w;
         height_ = h;
         last_ = cam;
@@ -43,9 +51,14 @@ class ShadowMap2D {
         rows_ = std::max(1u, unsigned(h * scale));
         if (dirty) points_.prepare(lamps, solids);
         grid_.update(cols_, rows_, cam, dirty, [&](const detail::LightRegion2D& region) {
-            points_.paint(region, lamps, shadow);
-            for (const auto& shaft : shafts) shafts_.paint(region, shaft, solids);
+            points_.paint(region, lamps, shadows.points);
+            for (const auto& shaft : shafts) shafts_.paint(region, shaft, solids, shadows.shaftSpread);
         });
+    }
+    void update(unsigned w, unsigned h, const CameraProjection2D& cam,
+                std::span<const LightSource2D> lamps, std::span<const Occluder2D> solids,
+                std::span<const LightShaft2D> shafts, bool dirty, float shadow = .84f) {
+        update(w, h, cam, lamps, solids, shafts, dirty, StaticLightShadows2D{{shadow}});
     }
     void bake(unsigned w, unsigned h, const CameraProjection2D& cam, Vec3 ambient,
               std::span<const LightSource2D> lamps, std::span<const Occluder2D> solids, float shadow = .84f,
@@ -57,8 +70,9 @@ class ShadowMap2D {
     void clearOverlay() { composite_.clearOverlay(); }
     bool selectShader(std::string_view shader, const Runtime* runtime) { return composite_.selectShader(shader, runtime); }
     void expose(const Visibility2D& vision, const ViewLight2D& eye, const LightSource2D& lantern,
-                const Visibility2D& shadows, float pulse = 1, bool rotationOnly = false) {
-        const detail::LightExposure2D exposure{vision, eye, lantern, shadows, ambient_, pulse};
+                const Visibility2D& shadows, float pulse = 1, bool rotationOnly = false,
+                PointShadow2D lanternShadow = {.95f, .18f}) {
+        const detail::LightExposure2D exposure{vision, eye, lantern, shadows, ambient_, pulse, lanternShadow};
         composite_.expose(width_, height_, cols_, rows_, last_, grid_, exposure, rotationOnly);
     }
     bool draw(GameFrame& frame, int x, int y, float time = 0) const { return composite_.draw(frame, x, y, last_, time); }

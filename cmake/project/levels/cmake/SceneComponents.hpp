@@ -103,6 +103,7 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
                     visit(propertyName<Path..., member>(), value.[:member:]);
                 else if constexpr (std::is_class_v<Field>) {
                     if constexpr (parent_of(dealias(^^Field)) == ^^Gameplay::Components ||
+                                  parent_of(dealias(^^Field)) == ^^T ||
                                   std::is_same_v<Field, Alpha::Engine::Physics::RigidBody2D> ||
                                   std::is_same_v<Field, Alpha::Engine::Physics::RigidBody3D>)
                         visitProperties<Path..., member>(value.[:member:], visit);

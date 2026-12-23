@@ -9,6 +9,7 @@
 namespace Alpha::Engine {
 struct Occluder2D {
     Point2D centre, half;
+    bool operator==(const Occluder2D&) const = default;
 };
 
 class Visibility2D {
@@ -101,13 +102,13 @@ class Visibility2D {
         const int index = int(angle);
         const float blocker = std::min({clearTo_[index & mask], clearTo_[(index - 5) & mask],
                                        clearTo_[(index + 5) & mask]});
-        if (distance + .5f * texel <= blocker) return 1;
+        if (distance <= blocker) return 1;
         const float penumbra = emitterRadius * std::max(0.f, distance - blocker) /
                                std::max(.02f, blocker);
         const float spread = std::min(6.f, penumbra * (side * .5f) / distance);
         const float inverseTexel = 1 / std::max(.001f, texel);
         auto visibility = [&](int i) {
-            return std::clamp(.5f + (limits_[i & mask] - distance) * inverseTexel, 0.f, 1.f);
+            return std::clamp(1.f + (limits_[i & mask] - distance) * inverseTexel, 0.f, 1.f);
         };
         auto sample = [&](float offset) {
             const float position = angle + offset + 4 * side - .5f;

@@ -82,6 +82,12 @@ class SceneLights2D {
         scene_.dirty = true;
         return true;
     }
+#if !ALPHA_PS1
+    void spriteShadows(std::span<const Occluder2D> shapes)
+        requires requires { renderer_.spriteShadows(shapes); } {
+        renderer_.spriteShadows(shapes);
+    }
+#endif
     bool load(SpriteBatch2D& batch, float angle, float radius, float nearRadius, float peripheral) {
         scene_.range = std::max(1.f, radius);
         scene_.nearRadius = nearRadius;
