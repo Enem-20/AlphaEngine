@@ -19,6 +19,7 @@ enum class EditorCommand {
     Save,
     FindFile,
     FindText,
+    ReplaceText,
     TogglePlay,
     Build,
     SaveAll,
@@ -59,6 +60,8 @@ struct EditorKeys {
             return Cmd::FindFile;
         case SDL_SCANCODE_F:
             return shift ? Cmd::FindText : Cmd::None;
+        case SDL_SCANCODE_H:
+            return shift ? Cmd::ReplaceText : Cmd::None;
         case SDL_SCANCODE_P:
             return Cmd::TogglePlay;
         case SDL_SCANCODE_B:

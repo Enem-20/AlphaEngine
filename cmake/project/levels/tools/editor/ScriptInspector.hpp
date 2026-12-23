@@ -272,17 +272,31 @@ class ScriptInspector {
     const CodeDocument& document() const { return doc(); }
     void browse(const Path& file) { open(file); }
     auto drafts() const { return session_.drafts(); }
-    void revealMatch(std::size_t offset, std::string_view query) {
+    Status replaceProject(std::span<const ProjectChange> changes) {
+        if (!finishField()) return fail("Finish editing the current field before replacing");
+        if (auto status = session_.replaceProject(Editor::project.root, changes); !status) return status;
+        menu_.reveal();
+        viewport_.reveal = true;
+        return {};
+    }
+    void revealMatch(std::size_t offset, std::string_view query, SearchOptions options = {}) {
         mode(false);
         search_.close();
-        if (doc().text.compare(std::min(offset, doc().text.size()), query.size(), query) != 0) {
-            offset = doc().text.find(query);
-            if (offset == doc().text.npos) {
-                info = "File changed. Search again.";
-                return;
-            }
+        auto pattern = SearchPattern::compile(query, options);
+        if (!pattern) {
+            info = pattern.error();
+            return;
         }
-        selectText(offset, offset + query.size());
+        std::optional<SearchSpan> closest;
+        auto status = pattern->scan(doc().text, [&](SearchSpan span, auto) {
+            if (!closest || span.begin >= offset) closest = span;
+            return span.begin < offset;
+        });
+        if (!status || !closest) {
+            info = status ? "File changed. Search again." : status.error();
+            return;
+        }
+        selectText(closest->begin, closest->end);
     }
     void buildMessage(unsigned line, unsigned column, std::string_view message) {
         if (!line || line > unsigned(doc().lineCount())) return;

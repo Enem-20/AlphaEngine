@@ -453,7 +453,9 @@ class Workspace {
     using Cmd = EditorCommand;
     bool dispatch(Cmd command) {
         switch (command) {
-        case Cmd::FindFile: case Cmd::FindText: findProject(command == Cmd::FindText); break;
+        case Cmd::FindFile: case Cmd::FindText: case Cmd::ReplaceText:
+            findProject(command != Cmd::FindFile, command == Cmd::ReplaceText);
+            break;
         case Cmd::Close: script_.hide(); break;
         case Cmd::Cycle: case Cmd::CycleBack: script_.cycle(command == Cmd::CycleBack); break;
         case Cmd::SaveAll: save(); break;
@@ -661,17 +663,39 @@ class Workspace {
         } else if (auto result = asset_.open(runtime_,path,assets); !result)
             report(fail(result.error()), {});
     }
-    void findProject(bool content) {
+    void findProject(bool content, bool replace = false) {
         if (play_.playing() || !script_.finishField()) return;
         if (!field_.empty()) commit();
         if (!field_.empty()) return;
         const auto& doc = script_.document();
-        auto selection = script_.active && std::max(doc.cursor,doc.anchor) - std::min(doc.cursor,doc.anchor) <= 256
+        auto selection = !finder_.active() && script_.active &&
+                         std::max(doc.cursor,doc.anchor) - std::min(doc.cursor,doc.anchor) <= 256
             ? doc.selection() : std::string{};
-        finder_.open(content, content ? script_.drafts() : ProjectSearch::Drafts{}, std::move(selection));
+        finder_.open(content, content ? script_.drafts() : ProjectSearch::Drafts{}, std::move(selection), replace);
         sceneMouse_.cancel();
     }
-    void browse(const std::filesystem::path& path, bool fromSearch = false, std::string_view query = {}, std::size_t offset = 0) {
+    Status replaceInProject(std::span<const ProjectChange> changes) {
+        const auto assets = Editor::project.root / "assets";
+        const bool scenes = std::ranges::any_of(changes, [&](const auto& change) {
+            if (change.draft) return false;
+            if (change.path == assets / "scenes.json") return true;
+            auto relative = change.path.lexically_relative(assets);
+            return !relative.empty() && (*relative.begin() == "scenes" || *relative.begin() == "origins");
+        });
+        if (scenes && document_.dirty) return fail("Save scene edits before replacing text in scene files");
+        if (auto status = script_.replaceProject(changes); !status) return status;
+        files_.refresh();
+        if (scenes) {
+            if (auto status = document_.load(); !status) report(std::move(status), {});
+            else {
+                restoreHistory();
+                select(-1);
+            }
+        }
+        return {};
+    }
+    void browse(const std::filesystem::path& path, bool fromSearch = false, std::string_view query = {},
+                std::size_t offset = 0, SearchOptions options = {}) {
         auto request = AssetOpening::resolve(Editor::project.root,path,fromSearch,!query.empty(),
                                                 !build_.running() && !play_.playing());
         using Kind=AssetOpening::Kind;
@@ -692,7 +716,7 @@ class Workspace {
             creator_.active = false;
             field_.clear();
             script_.browse(path);
-            if (!query.empty() && script_.active && script_.document().path == path) script_.revealMatch(offset, query);
+            if (!query.empty() && script_.active && script_.document().path == path) script_.revealMatch(offset, query, options);
             break;
         case Kind::Info: report({},std::move(request.message)); break;
         case Kind::TooLarge: report(fail("File is too large to open"),{}); break;
@@ -1435,8 +1459,10 @@ class Workspace {
         const auto gestures = ui_.gestures;
         if (shortcuts && !history_.open && !play_.playing() && (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL))) {
             if (window->isKeyPressed(SDL_SCANCODE_O)) dispatch(Cmd::FindFile);
-            if (window->isKeyPressed(SDL_SCANCODE_F) &&
-                (window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT))) dispatch(Cmd::FindText);
+            if (window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT)) {
+                if (window->isKeyPressed(SDL_SCANCODE_F)) dispatch(Cmd::FindText);
+                if (window->isKeyPressed(SDL_SCANCODE_H)) dispatch(Cmd::ReplaceText);
+            }
         }
         const bool finding = finder_.active();
         const bool modal = history_.open || finding;
@@ -1655,9 +1681,9 @@ class Workspace {
         if (finding) {
             ui_.mouse = pointer;
             ui_.gestures = gestures;
-            finder_.draw(ui_, events, [&](const auto& hit, const auto& query) {
-                browse(hit.path, true, query, hit.offset);
-            });
+            finder_.draw(ui_, events, [&](const auto& hit, const auto& query, SearchOptions options) {
+                browse(hit.path, true, query, hit.offset, options);
+            }, [&](auto changes) { return replaceInProject(changes); }, [&] { return script_.drafts(); });
         } else if (modal && history_.open) {
             ui_.mouse = pointer;
             ui_.gestures = gestures;

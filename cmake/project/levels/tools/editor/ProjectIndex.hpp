@@ -1,5 +1,6 @@
 #pragma once
-#include <filesystem>
+#include "ProjectChanges.hpp"
+#include "SearchPaths.hpp"
 #include <algorithm>
 #include <SDL3/SDL_stdinc.h>
 #include <vector>
@@ -18,10 +19,13 @@ struct ProjectSearch {
     struct Hit {
         Path path;
         std::string label, preview;
-        std::size_t offset{};
+        std::size_t offset{}, length{};
     };
     struct Results {
         std::vector<Hit> hits;
+        std::vector<ProjectChange> changes;
+        std::string error;
+        std::size_t replacements{};
         bool capped{};
         unsigned skipped{};
     };
@@ -54,8 +58,14 @@ struct ProjectSearch {
             const auto& path = it->path();
             std::error_code error;
             if (it->is_symlink(error) || error) continue;
+            const auto name = path.filename();
+            const bool metadata = name == ".git" || name == ".hg" || name == ".svn" ||
+                                  name == ".codex" || name == ".codex-attachments" || name == ".agents";
+            if (metadata || path == build) {
+                if (it->is_directory(error)) it.disable_recursion_pending();
+                continue;
+            }
             if (it->is_directory(error)) {
-                if (path.filename() == ".git" || path == build) it.disable_recursion_pending();
                 continue;
             }
             if (!it->is_regular_file(error)) continue;
@@ -67,12 +77,35 @@ struct ProjectSearch {
         }
         ready = !ec && !stop.stop_requested();
     }
-    bool read(Entry& entry, std::string& storage, std::string_view& text, Results& out, std::stop_token stop,
-              bool fresh) {
-        namespace fs = std::filesystem;
-        auto& path = entry.path;
+    static bool readRaw(const Path& path, std::string& storage, Results& out, std::stop_token stop,
+                        bool* binary = nullptr) {
         std::error_code error;
-        auto stamp = fs::last_write_time(path, error);
+        const auto size = std::filesystem::file_size(path, error);
+        if (error || size > maxBytes) {
+            ++out.skipped;
+            return false;
+        }
+        std::ifstream file(path, std::ios::binary);
+        char chunk[8192];
+        while (file && !stop.stop_requested()) {
+            file.read(chunk, sizeof chunk);
+            std::string_view block(chunk, file.gcount());
+            if (block.contains('\0')) {
+                if (binary) *binary = true;
+                return false;
+            }
+            if (storage.size() + block.size() > size) return false;
+            storage.append(block);
+        }
+        if (!file.eof() || storage.size() != size) return false;
+        const bool text = ProjectChanges::text(storage);
+        if (binary) *binary = !text;
+        return text;
+    }
+
+    bool read(Entry& entry, std::string& storage, std::string_view& text, Results& out, std::stop_token stop) {
+        std::error_code error;
+        const auto stamp = std::filesystem::last_write_time(entry.path, error);
         if (error) return false;
         if (entry.stamp == stamp) {
             if (entry.binary) return false;
@@ -85,28 +118,8 @@ struct ProjectSearch {
         entry.binary = entry.loaded = false;
         cachedBytes -= entry.cached.size();
         std::string{}.swap(entry.cached);
-        if (!fresh && (fs::canonical(path, error) != path || error || !fs::is_regular_file(path, error)))
-            return false;
-        auto size = fs::file_size(path, error);
-        if (size > maxBytes || error) {
-            ++out.skipped;
-            return false;
-        }
-        std::ifstream file(path, std::ios::binary);
-        char chunk[8192];
-        while (file && !stop.stop_requested()) {
-            file.read(chunk, sizeof chunk);
-            std::string_view block(chunk, file.gcount());
-            if (block.contains('\0')) {
-                entry.binary = true;
-                break;
-            }
-            if (storage.size() + block.size() > size) break;
-            storage.append(block);
-        }
-        if (entry.binary || !file.eof() || storage.size() != size) return false;
+        if (!readRaw(entry.path, storage, out, stop, &entry.binary)) return false;
         std::erase(storage, '\r');
-
         if (storage.starts_with("\xef\xbb\xbf")) storage.erase(0, 3);
         if (storage.size() <= cacheLimit - cachedBytes) {
             cachedBytes += storage.size();
@@ -116,51 +129,129 @@ struct ProjectSearch {
         } else text = storage;
         return true;
     }
+
+    static std::string preview(std::string_view text, std::size_t start, std::size_t at, std::size_t end) {
+        start = std::max(start, at > 30 ? at - 30 : 0);
+        while (start < at && (text[start] & 0xc0) == 0x80) ++start;
+        auto last = std::min({text.size(), end, at + 96});
+        while (last < text.size() && (text[last] & 0xc0) == 0x80) --last;
+        std::string sample(text.substr(start, last - start));
+        std::ranges::replace(sample, '\t', ' ');
+        return sample;
+    }
+    static std::string excerpt(std::string_view text) {
+        auto end = std::min<std::size_t>(48, text.size());
+        while (end < text.size() && (text[end] & 0xc0) == 0x80) --end;
+        std::string fragment(text.substr(0, end));
+        std::ranges::replace(fragment, '\n', ' ');
+        std::ranges::replace(fragment, '\t', ' ');
+        if (end < text.size()) fragment += "...";
+        return fragment.empty() ? "(empty)" : fragment;
+    }
+
+    void replace(Entry& entry, const SearchPattern& pattern, std::string_view replacement, const Drafts& drafts,
+                 Results& out, std::size_t& planBytes, std::stop_token stop) {
+        ProjectChange change;
+        change.path = entry.path;
+        auto draft = drafts.find(entry.path);
+        change.draft = draft != drafts.end();
+        if (change.draft) change.before = draft->second;
+        else if (!readRaw(entry.path, change.before, out, stop)) return;
+        auto normalized = ProjectChanges::normalized(change.before);
+        ProjectChanges::FileText bytes(change.before);
+        std::size_t copied{};
+        auto result = pattern.scan(normalized, [&](SearchSpan span, std::string_view value) {
+            if (normalized.substr(span.begin, span.end - span.begin) == value) return true;
+            if (change.count == 0) {
+                change.first = span;
+                change.preview = excerpt(normalized.substr(span.begin, span.end - span.begin)) + "  →  " + excerpt(value);
+            }
+            ++change.count;
+            const auto start = bytes.seek(span.begin);
+            change.after.append(change.before, copied, start - copied);
+            bytes.append(change.after, value);
+            copied = bytes.seek(span.end);
+            return change.after.size() <= SearchPattern::maxReplacementBytes;
+        }, stop, replacement);
+        if (!result) {
+            out.error = entry.label + ": " + result.error();
+            return;
+        }
+        if (stop.stop_requested() || !change.count) return;
+        change.after.append(change.before, copied);
+        constexpr std::size_t maxPlanBytes = 64 * 1024 * 1024;
+        if (change.after.size() > SearchPattern::maxReplacementBytes ||
+            change.after.size() + change.before.size() > maxPlanBytes - planBytes) {
+            out.error = "Replacement is too large. Narrow the search using file filters.";
+            return;
+        }
+        planBytes += change.before.size() + change.after.size();
+        const auto line = 1 + std::ranges::count(std::string_view(normalized).substr(0, change.first.begin), '\n');
+        out.hits.push_back({entry.path, entry.label + ":" + std::to_string(line) + "  (" +
+                                       std::to_string(change.count) + ")", change.preview, change.first.begin,
+                            change.first.end - change.first.begin});
+        out.replacements += change.count;
+        out.changes.push_back(std::move(change));
+    }
     Results scan(const Path& root, std::string_view query, bool content, const Drafts& drafts,
-                 std::stop_token stop = {}) {
-        namespace fs = std::filesystem;
+                 std::stop_token stop = {}, std::optional<SearchOptions> options = {}, std::string_view include = {},
+                 std::string_view exclude = {}, std::optional<std::string_view> replacement = {}) {
         Results out;
         if (query.empty() && content) return out;
-        const std::string filter(query);
+        auto pattern = SearchPattern::compile(query, options.value_or(SearchOptions{.matchCase = content}));
+        auto paths = SearchPaths::compile(include, exclude);
+        if (!pattern || !paths) {
+            out.error = !pattern ? pattern.error() : paths.error();
+            return out;
+        }
+        std::size_t planBytes = 0;
+        auto done = [&] { return out.capped || !out.error.empty() || stop.stop_requested(); };
         auto visit = [&](Entry& entry, bool fresh) {
-            auto& path = entry.path;
-            auto& label = entry.label;
-            if (out.capped || stop.stop_requested()) return;
+            if (done() || !paths->includes(entry.label) ||
+                (!fresh && !ProjectChanges::inside(root, entry.path))) return;
+            if (replacement) {
+                replace(entry, *pattern, *replacement, drafts, out, planBytes, stop);
+                return;
+            }
             if (!content) {
-                if (query.empty() || SDL_strcasestr(label.c_str(), filter.c_str()))
-                    out.hits.push_back({path, label, {}});
+                if (query.empty()) out.hits.push_back({entry.path, entry.label, {}});
+                else if (auto result = pattern->scan(entry.label, [&](SearchSpan, auto) {
+                    out.hits.push_back({entry.path, entry.label, {}});
+                    return false;
+                }, stop); !result) out.error = result.error();
             } else {
                 std::string storage;
                 std::string_view text;
-                if (auto draft = drafts.find(path); draft != drafts.end()) text = draft->second;
-                else if (!read(entry, storage, text, out, stop, fresh)) return;
+                if (auto draft = drafts.find(entry.path); draft != drafts.end()) text = draft->second;
+                else if (!read(entry, storage, text, out, stop)) return;
                 std::size_t line = 1, begin = 0;
                 auto lineEnd = text.find('\n');
-                for (auto at = text.find(query); at != text.npos; at = text.find(query, at + query.size())) {
-                    while (lineEnd < at) {
+                auto result = pattern->scan(text, [&](SearchSpan span, auto) {
+                    while (lineEnd < span.begin) {
                         ++line;
                         begin = lineEnd + 1;
                         lineEnd = text.find('\n', begin);
                     }
-                    auto start = std::max(begin, at > 30 ? at - 30 : 0);
-                    while (start < at && (text[start] & 0xc0) == 0x80) ++start;
-                    auto last = std::min({text.size(), lineEnd, at + 96});
-                    while (last < text.size() && (text[last] & 0xc0) == 0x80) --last;
-                    std::string preview(text.substr(start, last - start));
-                    std::replace(preview.begin(), preview.end(), '\t', ' ');
-                    out.hits.push_back({path, label + ":" + std::to_string(line), std::move(preview), at});
-                    if (out.hits.size() >= maxHits || stop.stop_requested()) break;
-                }
+                    out.hits.push_back({entry.path, entry.label + ":" + std::to_string(line),
+                                        preview(text, begin, span.begin, lineEnd), span.begin, span.end - span.begin});
+                    return out.hits.size() < maxHits;
+                }, stop);
+                if (!result) out.error = entry.label + ": " + result.error();
             }
             out.capped = out.hits.size() >= maxHits;
         };
-        if (!ready || indexedRoot != root) index(root, stop, visit);
+        if (!ready || indexedRoot != root || replacement) index(root, stop, visit);
         else
             for (auto& entry : files) {
-                if (out.capped || stop.stop_requested()) break;
+                if (done()) break;
                 visit(entry, false);
             }
         std::ranges::stable_sort(out.hits, {}, &Hit::path);
+        std::ranges::sort(out.changes, {}, &ProjectChange::path);
+        if (replacement && !out.error.empty()) {
+            out.changes.clear();
+            out.replacements = 0;
+        }
         return out;
     }
 };

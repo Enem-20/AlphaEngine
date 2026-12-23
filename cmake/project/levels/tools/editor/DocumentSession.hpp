@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeDocument.hpp"
+#include "ProjectChanges.hpp"
 #include <Alpha/Engine/Authoring/DialogueGraphLocales.hpp>
 
 namespace Editor {
@@ -76,6 +77,37 @@ class DocumentSession {
         add(current_);
         for (auto& entry : recent_) add(entry);
         return result;
+    }
+    Status replaceProject(const Path& root, std::span<const ProjectChange> changes) {
+        auto opened = documents();
+        auto find = [&](const Path& path) -> OpenFile* {
+            auto it = std::ranges::find_if(opened, [&](const auto* file) { return file->doc.path == path; });
+            return it == opened.end() ? nullptr : *it;
+        };
+        for (const auto& change : changes) {
+            auto* file = find(change.path);
+            if (change.draft) {
+                if (!file || file->doc.text != change.before)
+                    return fail("Unsaved editor text changed since preview: " + change.path.filename().string());
+            } else if (file && (file->doc.dirty() || file->doc.text != ProjectChanges::normalized(change.before))) {
+                return fail("Open file changed since preview: " + change.path.filename().string());
+            }
+        }
+        if (auto result = ProjectChanges::commit(root, changes); !result) return result;
+        for (const auto& change : changes) {
+            auto* file = find(change.path);
+            if (!file) continue;
+            if (change.draft) {
+                auto& doc = file->doc;
+                doc.move(0);
+                doc.move(doc.text.size(), true);
+                doc.replace(change.after);
+            } else {
+                file->doc.acceptSaved(change.after);
+            }
+            file->locales = {};
+        }
+        return {};
     }
     Path next(bool reverse) const {
         if (recent_.empty()) return {};

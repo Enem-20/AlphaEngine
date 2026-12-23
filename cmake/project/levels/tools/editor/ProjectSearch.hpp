@@ -2,18 +2,24 @@
 #include "ProjectIndex.hpp"
 #include "TextInput.hpp"
 #include "ScrollBar.hpp"
+#include <array>
 #include <future>
 
 namespace Editor {
 class ProjectFinder {
     using Results = ProjectSearch::Results;
-    bool active_{}, content_{}, pending_{}, openFirst_{};
-    CodeDocument field_;
+    enum Field { Query, Replacement, Include, Exclude, Fields };
+    bool active_{}, content_{}, replacing_{}, pending_{}, openFirst_{};
+    SearchOptions modes_[2]{{.matchCase = false}, {}};
+    std::array<CodeDocument, Fields> fields_;
+    int left_[Fields]{};
+    Field focus_{Query};
     ScrollBar vertical_;
-    std::string previous_[2];
-    int left_{}, index_{}, first_{};
+    std::string previous_[2], message_;
+    int index_{}, first_{};
     Uint64 due_{};
     Results results_;
+    std::vector<ProjectChange> last_;
     ProjectSearch::Path root_;
     std::future<Results> job_;
     std::stop_source cancel_;
@@ -22,32 +28,74 @@ class ProjectFinder {
         ProjectSearch::Drafts drafts;
     };
     std::shared_ptr<Session> session_;
+    auto& options() { return modes_[content_]; }
+    bool busy() const { return pending_ || job_.valid(); }
     void changed() {
         cancel_.request_stop();
         pending_ = true;
         openFirst_ = false;
         due_ = SDL_GetTicks() + 140;
         results_ = {};
+        message_.clear();
         index_ = first_ = 0;
     }
     void update() {
-        if (!collectCompleted()) return;
-        if (!pending_ || SDL_GetTicks() < due_) return;
+        if (!collectCompleted() || !pending_ || SDL_GetTicks() < due_) return;
         pending_ = false;
         cancel_ = {};
-        job_ = std::async(std::launch::async, [session = session_, root = root_, query = field_.text,
-                                               content = content_, token = cancel_.get_token()] {
-            return session->index.scan(root, query, content, session->drafts, token);
+        std::optional<std::string> replacement;
+        if (replacing_) replacement = fields_[Replacement].text;
+        job_ = std::async(std::launch::async, [session = session_, root = root_, query = fields_[Query].text,
+                                               content = content_, settings = options(),
+                                               include = content_ ? fields_[Include].text : std::string{},
+                                               exclude = content_ ? fields_[Exclude].text : std::string{},
+                                               replacement = std::move(replacement),
+                                               token = cancel_.get_token()] {
+            return session->index.scan(root, query, content, session->drafts, token, settings, include, exclude,
+                                       replacement ? std::optional<std::string_view>(*replacement) : std::nullopt);
         });
     }
     void close() {
-        previous_[content_] = field_.text;
+        previous_[content_] = fields_[Query].text;
         active_ = pending_ = false;
         cancel_.request_stop();
         results_ = {};
         session_.reset();
-        field_ = {};
+        fields_[Query] = {};
         collectCompleted();
+    }
+    void field(Surface& ui, Box box, Field key, std::string_view placeholder) {
+        if (TextInput::field(ui, box, fields_[key], left_[key], focus_ == key, placeholder)) focus_ = key;
+    }
+    void tab(bool back) {
+        constexpr Field order[]{Query, Replacement, Include, Exclude};
+        for (int i = 1; i <= Fields; ++i) {
+            const auto next = order[(focus_ + Fields + (back ? -i : i)) % Fields];
+            if (content_ && (replacing_ || next != Replacement)) {
+                focus_ = next;
+                auto& field = fields_[focus_];
+                field.move(0);
+                field.move(field.text.size(), true);
+                break;
+            }
+        }
+    }
+    void applyChanges(std::span<const ProjectChange> changes, bool undo, auto&& apply, auto&& drafts) {
+        const auto result = apply(changes);
+        if (!result) {
+            message_ = result.error();
+            return;
+        }
+        const auto count = changes.size();
+        if (undo) last_.clear();
+        else {
+            last_.assign(changes.begin(), changes.end());
+            for (auto& file : last_) std::swap(file.before, file.after);
+        }
+        session_->drafts = drafts();
+        changed();
+        message_ = (undo ? "Restored " : "Updated ") + std::to_string(count) + " files";
+        due_ = 0;
     }
 
   public:
@@ -61,59 +109,105 @@ class ProjectFinder {
         if (active_ && !cancel_.stop_requested()) results_ = std::move(result);
         return true;
     }
-    void open(bool content, ProjectSearch::Drafts drafts, std::string selection) {
+    void open(bool content, ProjectSearch::Drafts drafts, std::string selection, bool replace = false) {
         if (active_) close();
         active_ = true;
         content_ = content;
+        replacing_ = content && replace;
         session_ = std::make_shared<Session>();
         session_->drafts = std::move(drafts);
-        field_ = {};
-        left_ = 0;
-        field_.text = content && !selection.empty() && !selection.contains('\n') && selection.size() <= 256
-                          ? selection
-                          : previous_[content];
-        field_.move(field_.text.size(), true);
+        fields_[Query] = {};
+        focus_ = Query;
+        left_[Query] = 0;
+        const bool seed = content && !selection.empty() && !selection.contains('\n') && selection.size() <= 256;
+        if (seed) options().regex = false;
+        fields_[Query].text = seed ? std::move(selection) : previous_[content];
+        fields_[Query].move(fields_[Query].text.size(), true);
         changed();
         due_ = 0;
     }
-    void draw(Surface& ui, const auto& events, auto choose) {
-        int width = std::min(780, ui.width - 24), step = content_ ? 42 : 23;
-        int rows = std::clamp((ui.height - 140) / step, 1, content_ ? 10 : 16);
-        Box box{(ui.width - width) / 2, std::max(8, (ui.height - rows * step - 104) / 3), width,
-                rows * step + 104};
-        bool accept = false;
+
+    void draw(Surface& ui, const auto& events, auto choose, auto apply, auto drafts) {
+        const int width = std::clamp(ui.width - 24, 1, 820), step = content_ ? 42 : 23;
+        const int header = replacing_ ? 132 : content_ ? 100 : 68;
+        const int footer = replacing_ ? 62 : 36;
+        const int rows = std::clamp((ui.height - header - footer - 24) / step, 1, content_ ? 10 : 16);
+        const Box box{(ui.width - width) / 2, std::max(8, (ui.height - rows * step - header - footer) / 3),
+                      width, rows * step + header + footer};
         if (ui.mouse.pressed && !ui.hover(box)) return close();
         update();
+        bool accept = false, replaceAll = false;
         for (const auto& event : events) {
             auto key = event.key.scancode;
+            const bool alt = event.key.mod & SDL_KMOD_ALT;
             if (key == SDL_SCANCODE_ESCAPE) return close();
             if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) {
-                accept = true;
+                replaceAll = replacing_ && (event.key.mod & SDL_KMOD_CTRL);
+                accept = !replaceAll;
                 break;
             }
-            if (key == SDL_SCANCODE_DOWN) ++index_;
+            if (key == SDL_SCANCODE_TAB && content_) tab(event.key.mod & SDL_KMOD_SHIFT);
+            else if (alt && (key == SDL_SCANCODE_R || key == SDL_SCANCODE_C || (content_ && key == SDL_SCANCODE_W))) {
+                if (key == SDL_SCANCODE_R) options().regex = !options().regex;
+                else if (key == SDL_SCANCODE_C) options().matchCase = !options().matchCase;
+                else options().wholeWord = !options().wholeWord;
+                changed();
+            } else if (key == SDL_SCANCODE_DOWN) ++index_;
             else if (key == SDL_SCANCODE_UP) --index_;
             else if (key == SDL_SCANCODE_PAGEDOWN) index_ += rows;
             else if (key == SDL_SCANCODE_PAGEUP) index_ -= rows;
             else {
-                auto revision = field_.history().head();
-                if (!event.text.empty()) TextInput::insert(field_, event.text, true);
-                else TextInput::edit(field_, event.key, true);
-                if (revision != field_.history().head()) changed();
+                auto& input = fields_[focus_];
+                const auto revision = input.history().head();
+                if (!event.text.empty()) TextInput::insert(input, event.text, true);
+                else TextInput::edit(input, event.key, true);
+                if (revision != input.history().head()) changed();
             }
         }
         ui.fill(box, 0x292b2f);
         ui.outline(box, 0x66696b);
-        ui.text({box.x + 12, box.y + 5, width - 50, 24},
-                content_ ? "Find in Files    Ctrl+Shift+F" : "Find File    Ctrl+O");
-        if (ui.button({box.x + width - 32, box.y + 5, 24, 22}, "x")) return close();
-        TextInput::field(ui, {box.x + 10, box.y + 34, width - 20, 26}, field_, left_, true,
-                         content_ ? "Text (case sensitive)" : "File name or path");
-        int count = int(results_.hits.size());
+        ui.text({box.x + 12, box.y + 5, width - 156, 24},
+                replacing_ ? "Replace in Files" : content_ ? "Find in Files" : "Find File");
+        const int right = box.x + box.w - 10, x = box.x + 10;
+        if (ui.button({right - 24, box.y + 5, 24, 22}, "x")) return close();
+        if (content_ && ui.button({right - 116, box.y + 5, 86, 22}, replacing_ ? "Find Only" : "Replace...")) {
+            replacing_ = !replacing_;
+            focus_ = replacing_ ? Replacement : Query;
+            changed();
+            return;
+        }
+        const int switches = content_ ? 3 : 2;
+        const int controls = right - switches * 28;
+        auto& flags = options();
+        field(ui, {x, box.y + 34, controls - x - 5, 26}, Query, content_ ? "Search" : "File name or path");
+        bool toggled{};
+        if (ui.button({controls, box.y + 34, 26, 26}, ".*", flags.regex)) {
+            flags.regex = !flags.regex;
+            toggled = true;
+        }
+        if (ui.button({controls + 28, box.y + 34, 26, 26}, "Aa", flags.matchCase)) {
+            flags.matchCase = !flags.matchCase;
+            toggled = true;
+        }
+        if (content_ && ui.button({controls + 56, box.y + 34, 26, 26}, "Ab", flags.wholeWord)) {
+            flags.wholeWord = !flags.wholeWord;
+            toggled = true;
+        }
+        if (toggled) changed();
+        if (replacing_) field(ui, {x, box.y + 66, right - x, 26}, Replacement,
+                              flags.regex ? "Replace ($1, $2 or ${name})" : "Replace");
+        if (content_) {
+            const int filterY = box.y + header - 34;
+            const int half = (right - x - 6) / 2;
+            field(ui, {x, filterY, half, 26}, Include, "Include files (e.g. src/**/*.cpp)");
+            field(ui, {x + half + 6, filterY, right - x - half - 6, 26}, Exclude, "Exclude files");
+        }
+
+        const int count = int(results_.hits.size());
         index_ = std::clamp(index_, 0, std::max(0, count - 1));
         first_ = std::clamp(first_, index_ - rows + 1, index_);
         first_ += ui.scroll(box);
-        Box list{box.x + 10, box.y + 68, width - 20, rows * step};
+        Box list{x, box.y + header, right - x, rows * step};
         vertical_.vertical(ui, list, rows, count, first_);
         if (count > rows) list.w -= ScrollBar::thickness;
         index_ = std::clamp(index_, first_, first_ + rows - 1);
@@ -125,23 +219,47 @@ class ProjectFinder {
             if (content_) ui.text({b.x + 6, b.y + 21, b.w - 12, 20}, hit.preview, 0xc4c4c4, false, true);
             if (ui.click(b)) {
                 index_ = i;
-                accept = true;
+                accept = !replacing_ || ui.gestures.twice;
             }
         }
-        std::string status = pending_ || job_.valid()
-                                 ? "Searching..."
-                                 : std::to_string(count) + (results_.capped ? "+" : "") + " results";
-        if (results_.skipped) status += "    Skipped " + std::to_string(results_.skipped) + " large files";
-        ui.text({box.x + 12, box.y + box.h - 30, width - 24, 24}, status + "    Enter Open    Esc Close");
-        if (accept && (pending_ || job_.valid())) {
+
+        const bool canReplace = !busy() && results_.error.empty() && !results_.changes.empty();
+        if (!message_.empty()) ui.text({x, box.y + box.h - footer + 2, right - x, 24}, message_);
+        else {
+            auto status = !results_.error.empty() ? results_.error
+                : busy() ? "Searching..."
+                : replacing_ ? std::to_string(results_.replacements) + " changes in " + std::to_string(count) + " files"
+                             : std::to_string(count) + (results_.capped ? "+" : "") + " results";
+            if (results_.skipped) status += "   Skipped " + std::to_string(results_.skipped) + " large or unreadable files";
+            ui.text({x, box.y + box.h - footer + 2, right - x, 24}, status,
+                    results_.error.empty() ? 0xd0d0d0 : 0xff9688);
+        }
+        if (replacing_) {
+            auto y = box.y + box.h - 31;
+            if (ui.button({x, y, 122, 24}, "Undo Replace", false, !busy() && !last_.empty())) {
+                applyChanges(last_, true, apply, drafts);
+                return;
+            }
+            if (canReplace && index_ < int(results_.changes.size()) &&
+                ui.button({right - 208, y, 102, 24}, "Replace File")) {
+                applyChanges(std::span<const ProjectChange>(results_.changes).subspan(index_, 1), false, apply, drafts);
+                return;
+            }
+            if (ui.button({right - 100, y, 100, 24}, "Replace All", false, canReplace) || (replaceAll && canReplace)) {
+                applyChanges(results_.changes, false, apply, drafts);
+                return;
+            }
+        }
+        if (accept && busy()) {
             openFirst_ = true;
             due_ = 0;
         }
-        if ((accept || openFirst_) && count) {
+        if ((accept || openFirst_) && count && !busy()) {
             auto hit = std::move(results_.hits[index_]);
-            auto query = content_ ? field_.text : std::string{};
+            auto query = content_ ? fields_[Query].text : std::string{};
+            const auto selectedOptions = options();
             close();
-            choose(hit, query);
+            choose(hit, query, selectedOptions);
         }
     }
 };
