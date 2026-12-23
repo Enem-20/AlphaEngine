@@ -282,7 +282,10 @@ class Workspace {
             if (w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT)) dispatch(Cmd::SaveAll);
             else report(document_.save(), "Saved assets/scenes.json");
         } else if (ctrl && pressed(SDL_SCANCODE_D)) duplicate();
-        else if (ctrl && pressed(SDL_SCANCODE_B)) dispatch(Cmd::Build);
+        else if (ctrl && pressed(SDL_SCANCODE_B)) {
+            const bool shift = w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT);
+            dispatch(EditorKeys::workspace(SDL_SCANCODE_B, shift));
+        }
         else if (pressed(SDL_SCANCODE_F2) && document_.edit.object()) {
             focusField(InspectorField::name(), document_.edit.object()->name);
         } else if (pressed(SDL_SCANCODE_ESCAPE)) {
@@ -389,6 +392,10 @@ class Workspace {
     }
     void finishBuild() {
         auto status = build_.finish();
+        if (build_.standalone()) {
+            report(std::move(status), "Game build finished");
+            return;
+        }
         previewFailed_ = false;
         if (status)
             status = reloadModule();
@@ -410,11 +417,11 @@ class Workspace {
         } else
             report({}, "Use Add Component to attach " + name);
     }
-    void build() {
-        if (script_.active && script_.dirty())
-            script_.save();
-        if (!script_.active || !script_.dirty())
-            report(build_.start(), "Building "+Editor::project.target);
+    void build(bool game) {
+        if (play_.playing())
+            return;
+        if (save())
+            report(build_.start(game), "Building " + (game ? Editor::project.name : Editor::project.target));
     }
     void newScene(bool spatial) {
         edits_.newScene(spatial);
@@ -431,13 +438,16 @@ class Workspace {
         if (!index) report(fail(index.error()), {});
         else if (*index >= 0) select(*index);
     }
-    void save() {
+    bool save() {
         if (!script_.saveAll()) {
             report(fail(script_.info), {});
-            return;
+            return false;
         }
-        if (document_.dirty) report(document_.save(), "Saved assets/scenes.json");
-        else report({}, "Saved assets");
+        const bool saveScene = document_.dirty;
+        auto status = saveScene ? document_.save() : Status{};
+        const bool saved = bool(status);
+        report(std::move(status), saveScene ? "Saved assets/scenes.json" : "Saved assets");
+        return saved;
     }
     void example() {
         if (play_.playing())
@@ -459,7 +469,9 @@ class Workspace {
         case Cmd::Close: script_.hide(); break;
         case Cmd::Cycle: case Cmd::CycleBack: script_.cycle(command == Cmd::CycleBack); break;
         case Cmd::SaveAll: save(); break;
-        case Cmd::Build: if (!build_.running()) build(); break;
+        case Cmd::Build: case Cmd::BuildGame:
+            if (!build_.running()) build(command == Cmd::BuildGame);
+            break;
         case Cmd::TogglePlay: togglePlay(); break;
         case Cmd::Undo: case Cmd::Redo:
             if (script_.active) script_.undo(command == Cmd::Redo);
@@ -556,6 +568,7 @@ class Workspace {
         else if (key == "Create")
             beginCreate();
         else if (key == "Build") dispatch(Cmd::Build);
+        else if (key == "BuildGame") dispatch(Cmd::BuildGame);
         else if (key == "Undo") dispatch(Cmd::Undo);
         else if (key == "Redo") dispatch(Cmd::Redo);
         else if (key == "FindFile") dispatch(Cmd::FindFile);
@@ -564,7 +577,7 @@ class Workspace {
             report(fail("Unavailable editor action - " + std::string(key)), {});
     }
     void toolbar() {
-        const int mid = std::max(550, ui_.width / 2);
+        const int mid = std::max(670, ui_.width / 2);
         const Box playButton{mid - 90, 6, 60, 26};
         if (ui_.click(playButton)) dispatch(Cmd::TogglePlay);
         const bool edit = !play_.playing();
@@ -574,9 +587,10 @@ class Workspace {
         if (ui_.button({124, 7, 58, 24}, save, false, edit)) dispatch(Cmd::SaveAll);
         if (ui_.button({186, 7, 50, 24}, "Undo", false, edit)) dispatch(Cmd::Undo);
         if (ui_.button({237, 7, 50, 24}, "Redo", false, edit)) dispatch(Cmd::Redo);
-        if (ui_.button({295, 7, 70, 24}, build_.running() ? "Building" : "Build", false,
-                       edit && !build_.running())) dispatch(Cmd::Build);
-        if (ui_.button({370, 7, 83, 24}, "Editor UI",
+        const bool canBuild = edit && !build_.running();
+        if (ui_.button({295, 7, 105, 24}, "Build Module", false, canBuild)) dispatch(Cmd::Build);
+        if (ui_.button({405, 7, 90, 24}, "Build Game", false, canBuild)) dispatch(Cmd::BuildGame);
+        if (ui_.button({500, 7, 83, 24}, "Editor UI",
                        script_.active && script_.document().path == EditorStyle::path(), edit))
             openStyle();
         style_.toolbar(ui_, mid + 105, ui_.width - 226, edit, [&](auto key) { action(key); });
