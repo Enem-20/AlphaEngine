@@ -180,6 +180,21 @@ class SceneObjects {
     }
 
 #if ALPHA_PS1
+    Status reserve(const SceneReservePlan& plan) {
+        if (!reserve(plan.end_)) return fail("Scene allocation failed");
+        for (unsigned i = 0; i < plan.size_; ++i) {
+            const auto& entry = plan.columns_[i];
+            auto* column = bind(*entry.type, 0);
+            if (!column) return fail("Component storage unavailable");
+            for (auto pages = entry.pages; pages; pages &= pages - 1) {
+                const auto end = (std::countr_zero(pages) + 1u) << entry.type->pageShift;
+                if (!column->reserve(end < entry.end ? end : entry.end))
+                    return fail("Component storage exhausted");
+            }
+        }
+        return {};
+    }
+
     static SceneColumn*& scriptLink(SceneObject& object, const SceneColumn& column) {
         auto** link = &object.firstScript_;
         while (*link && (*link)->type->key < column.type->key)
@@ -218,10 +233,15 @@ class SceneObjects {
             if (status) phase = next;
             return status;
         };
-        if (!active || destroy) {
+        if (destroy) {
+            if (phase == Enabled || phase == Running)
+                reportCleanup(step(Event::OnDisable, phase == Running ? Paused : Awake));
+            if (phase != Fresh) reportCleanup(step(Event::OnDestroy, Fresh));
+            return {};
+        }
+        if (!active) {
             if (phase == Enabled || phase == Running)
                 if (auto status = step(Event::OnDisable, phase == Running ? Paused : Awake); !status) return status;
-            if (destroy && phase != Fresh) return step(Event::OnDestroy, Fresh);
             return {};
         }
         if (phase == Fresh)
@@ -276,6 +296,7 @@ class SceneObjects {
     }
 
     void clear() {
+        traversal_.cancel();
         for (auto* column = columns_; column; column = column->next)
             for (unsigned i = 0; i < column->extent && column->count; ++i)
                 if (auto cell = column->cell(i)) column->erase(cell);
@@ -434,13 +455,19 @@ public:
     }
 
     [[nodiscard]] Status write(GameWriter& writer) const { return SceneCodec::write(*this, writer); }
-    [[nodiscard]] Status verify(GameReader& reader, SceneOwners* owners = nullptr) const {
-        return SceneCodec::verify(*this, reader, owners);
+    [[nodiscard]] Status verify(GameReader& reader, SceneOwners* owners = nullptr,
+                                SceneReservePlan* plan = nullptr) const {
+        return SceneCodec::verify(*this, reader, owners, plan);
     }
-    template<class Close> [[nodiscard]] Status replace(GameReader& reader, Close&& close) {
-        return SceneCodec::replace(*this, reader, static_cast<Close&&>(close));
+    template<class Close> [[nodiscard]] Status replace(GameReader& reader, Close&& close,
+                                                       const SceneReservePlan* plan = nullptr) {
+        return SceneCodec::replace(*this, reader, static_cast<Close&&>(close), plan);
     }
     [[nodiscard]] Status read(GameReader& reader) { return replace(reader, [] {}); }
+    void discard() {
+        reportCleanup(shutdown());
+        clear();
+    }
 };
 
 }

@@ -31,11 +31,7 @@ class ProjectFinder {
         index_ = first_ = 0;
     }
     void update() {
-        if (job_.valid()) {
-            if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-            auto result = job_.get();
-            if (!cancel_.stop_requested()) results_ = std::move(result);
-        }
+        if (!collectCompleted()) return;
         if (!pending_ || SDL_GetTicks() < due_) return;
         pending_ = false;
         cancel_ = {};
@@ -50,12 +46,21 @@ class ProjectFinder {
         cancel_.request_stop();
         results_ = {};
         session_.reset();
+        field_ = {};
+        collectCompleted();
     }
 
   public:
     explicit ProjectFinder(ProjectSearch::Path root = project.root) : root_(std::move(root)) {}
     ~ProjectFinder() { cancel_.request_stop(); }
     bool active() const { return active_; }
+    bool collectCompleted() {
+        if (!job_.valid()) return true;
+        if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        auto result = job_.get();
+        if (active_ && !cancel_.stop_requested()) results_ = std::move(result);
+        return true;
+    }
     void open(bool content, ProjectSearch::Drafts drafts, std::string selection) {
         if (active_) close();
         active_ = true;
@@ -134,8 +139,9 @@ class ProjectFinder {
         }
         if ((accept || openFirst_) && count) {
             auto hit = std::move(results_.hits[index_]);
+            auto query = content_ ? field_.text : std::string{};
             close();
-            choose(hit, content_ ? field_.text : std::string{});
+            choose(hit, query);
         }
     }
 };

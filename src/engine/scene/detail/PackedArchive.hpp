@@ -3,6 +3,7 @@
 #include <Alpha/Engine/detail/GameSession.hpp>
 #include <Alpha/Engine/detail/PackedSlots.hpp>
 #include <Alpha/Engine/GameArchive.hpp>
+#include <stdlib.h>
 #if !ALPHA_PS1
 #include <Alpha/Engine/SaveFile.hpp>
 #endif
@@ -20,12 +21,92 @@ class PackedArchive final {
         return fixed_detail::mix(fixed_detail::hash("Alpha.Scene.v1"), fixed_detail::Members<T...>::digest());
     }
 
-    template<class... T> Result<unsigned> snapshot(GameWriter out, const T&... progress) const {
-        if (auto status = session_->access().requireIdle(); !status) return fail(status.error());
+    template<class... T> Result<unsigned> writeSnapshot(GameWriter out, const T&... progress) const {
         if (auto status = session_->scene().write(out); !status) return fail(status.error());
         if (auto status = session_->active->behaviours.write(out); !status) return fail(status.error());
         if (auto status = out.write(progress...); !status) return fail(status.error());
         return out.finish();
+    }
+
+    template<class... T> Result<unsigned> snapshot(GameWriter out, const T&... progress) const {
+        if (auto status = session_->access().requireIdle(); !status) return fail(status.error());
+        return writeSnapshot(out, progress...);
+    }
+
+    struct RecoveryBuffer {
+        void* data{};
+        ~RecoveryBuffer() { ::free(data); }
+        RecoveryBuffer() = default;
+        RecoveryBuffer(const RecoveryBuffer&) = delete;
+        RecoveryBuffer& operator=(const RecoveryBuffer&) = delete;
+
+        void reset() {
+            ::free(data);
+            data = nullptr;
+        }
+
+        bool allocate(unsigned size) {
+            reset();
+            data = ::malloc(size);
+            return data != nullptr;
+        }
+    };
+
+    template<class... T> Result<unsigned> prepareRecovery(RecoveryBuffer& backup, unsigned incomingSize,
+                                                          const T&... progress) const {
+        constexpr auto format = schema<T...>();
+        constexpr unsigned maxSpeculativeBytes = 16 * 1024;
+        auto measureAndWrite = [&](Result<unsigned>* previous) -> Result<unsigned> {
+            auto size = writeSnapshot(GameWriter::measure(format), progress...);
+            if (!size) return fail(size.error());
+            if (previous && *size <= incomingSize) return static_cast<Result<unsigned>&&>(*previous);
+            if (!backup.allocate(*size)) return fail("Insufficient memory to protect the current scene");
+            auto saved = writeSnapshot(GameWriter(backup.data, *size, format), progress...);
+            if (!saved) return fail(saved.error());
+            if (*saved != *size) return fail("Current scene changed during recovery snapshot");
+            return saved;
+        };
+        if (incomingSize <= maxSpeculativeBytes && backup.allocate(incomingSize)) {
+            auto result = writeSnapshot(GameWriter(backup.data, incomingSize, format), progress...);
+            if (result) return result;
+            backup.reset();
+            return measureAndWrite(&result);
+        }
+        return measureAndWrite(nullptr);
+    }
+
+    template<class... T> Status restoreFixed(GameReader in, unsigned incomingSize,
+                                            const SceneReservePlan& plan, T&... progress) {
+        RecoveryBuffer backup;
+        auto saved = prepareRecovery(backup, incomingSize, progress...);
+        if (!saved) return fail(saved.error());
+
+        auto& world = session_->scene();
+        auto& behaviours = session_->active->behaviours;
+        auto replace = [&](GameReader reader, bool& committed, const SceneReservePlan* reservation) -> Status {
+            if (auto status = world.replace(reader, [&] {
+                    committed = true;
+                    ++session_->sceneRevision;
+                    world.reportCleanup(behaviours.close());
+                }, reservation); !status) return status;
+            if (auto status = behaviours.read(reader, world); !status) return status;
+            if (auto status = reader.read(progress...); !status) return status;
+            return reader.finish();
+        };
+        bool committed = false;
+        auto result = replace(in, committed, &plan);
+        if (result || !committed) return result;
+
+        bool recovering = false;
+        auto restored = replace(GameReader(backup.data, *saved, schema<T...>()), recovering, nullptr);
+        if (restored) return result;
+
+        world.reportCleanup(result);
+        world.reportCleanup(restored);
+        world.reportCleanup(behaviours.close());
+        world.discard();
+        ++session_->sceneRevision;
+        return fail("Save restore and recovery failed. The scene was cleared");
     }
 
 #if __has_include(<string>) && __has_include(<string_view>)
@@ -80,18 +161,19 @@ class PackedArchive final {
         if (!check.valid()) return fail("Invalid or incompatible save");
         auto& world = session_->scene();
         SceneOwners owners;
-        if (auto status = world.verify(check, &owners); !status) return status;
+        SceneReservePlan plan;
+        if (auto status = world.verify(check, &owners, &plan); !status) return status;
         if (auto status = session_->active->behaviours.verify(check, &owners); !status) return status;
         if (auto status = check.verify(progress...); !status) return status;
         if (auto status = check.finish(); !status) return status;
         RuntimeAccess::Exclusive operation(session_->access(), "Scene restore in progress");
-        auto finish = [&](SessionScene& state) -> Status {
-            if (auto status = state.behaviours.read(in, *state.objects.value); !status) return status;
-            if (auto status = in.read(progress...); !status) return status;
-            return in.finish();
-        };
 #if !ALPHA_PS1
         if constexpr (GameLimits::dynamic) {
+            auto finish = [&](SessionScene& state) -> Status {
+                if (auto status = state.behaviours.read(in, *state.objects.value); !status) return status;
+                if (auto status = in.read(progress...); !status) return status;
+                return in.finish();
+            };
             std::unique_ptr<SessionScene> next{new (std::nothrow) SessionScene};
             if (!next) return fail("Scene allocation failed");
             if (auto status = SceneCodec::construct(session_->bind(*next), in); !status) return status;
@@ -103,13 +185,7 @@ class PackedArchive final {
             return {};
         }
 #endif
-        // Fixed pools cannot hold two scenes. Reserve and validate the new
-        // columns before entering the irreversible teardown phase.
-        if (auto status = world.replace(in, [&] {
-                ++session_->sceneRevision;
-                world.reportCleanup(session_->active->behaviours.close());
-            }); !status) return status;
-        return finish(*session_->active);
+        return restoreFixed(in, size, plan, progress...);
     }
 
 public:

@@ -13,8 +13,10 @@ public:
         if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
         return session_->sceneRevision;
     }
-    unsigned long long membershipRevision() const noexcept {
-        return (session_->sceneRevision << 32) | session_->scene().membershipRevision();
+    [[nodiscard]] Result<unsigned long long> membershipRevision() const {
+        if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
+        const auto* objects = session_->active->objects.value;
+        return (session_->sceneRevision << 32) | (objects ? objects->membershipRevision() : 0u);
     }
     template<class T> bool mayHaveComponent() const noexcept {
         if constexpr (std::is_same_v<std::remove_cv_t<T>, Transform>) return true;

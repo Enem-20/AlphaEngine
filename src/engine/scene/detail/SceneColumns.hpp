@@ -7,6 +7,9 @@
 #include <Alpha/Engine/detail/ScriptFields.hpp>
 #include <Alpha/Engine/GameScene.hpp>
 #include <cstring>
+#if ALPHA_PS1
+#include <bit>
+#endif
 #include <Alpha/Engine/detail/MaterialClass.hpp>
 #if ALPHA_HAS_STATIC_REFLECTION && !ALPHA_PS1
 #include <Alpha/Engine/detail/ComponentFields.hpp>
@@ -38,6 +41,8 @@ struct SceneCell {
     explicit operator bool() const noexcept { return phase && *phase; }
 };
 
+using SceneCellVisitor = Status (*)(void*, unsigned, SceneCell);
+
 struct SceneType {
     inline static constinit SceneType* catalog{};
     inline static constinit unsigned count{};
@@ -62,6 +67,9 @@ struct SceneType {
     const char* alias{};
 #if !ALPHA_PS1
     ComponentView attributes{};
+#else
+    unsigned pageShift{};
+    const unsigned char* (*pagePhases)(const SceneColumn&, unsigned){};
 #endif
 
     static const SceneType* find(unsigned key) {
@@ -83,6 +91,27 @@ struct SceneColumn {
 
     SceneCell cell(unsigned index) const noexcept {
         return index < extent ? type->at(*this, index) : SceneCell{};
+    }
+    Status visitCells(unsigned limit, void* context, SceneCellVisitor visit) const {
+        if (limit > extent) limit = extent;
+#if ALPHA_PS1
+        const auto width = 1u << type->pageShift;
+        for (unsigned base = 0; base < limit; base += width) {
+            const auto* phases = type->pagePhases(*this, base >> type->pageShift);
+            if (!phases) continue;
+            const auto count = limit - base < width ? limit - base : width;
+            for (unsigned offset = 0; offset < count; ++offset) {
+                if (!phases[offset]) continue;
+                const auto index = base + offset;
+                if (auto status = visit(context, index, type->at(*this, index)); !status) return status;
+            }
+        }
+#else
+        for (unsigned i = 0; i < limit; ++i)
+            if (auto entry = cell(i))
+                if (auto status = visit(context, i, entry); !status) return status;
+#endif
+        return {};
     }
     bool reserve(unsigned length) {
 #if !ALPHA_PS1
@@ -193,10 +222,18 @@ struct ScenePool {
 #else
         auto& page = slot;
 #endif
-        SceneCell cell{page.cells[index % width], &page.phases[index % width]};
-        if constexpr (FixedScript<T>) cell.script = &page.scripts[index % width];
+        const auto offset = index % width;
+        SceneCell cell{page.cells[offset], &page.phases[offset]};
+        if constexpr (FixedScript<T>) cell.script = &page.scripts[offset];
         return cell;
     }
+
+#if ALPHA_PS1
+    static const unsigned char* pagePhases(const SceneColumn& column, unsigned index) {
+        const auto* page = static_cast<ScenePool*>(column.storage)->pages[index];
+        return page ? page->phases : nullptr;
+    }
+#endif
 
     static Status save(GameWriter& writer, const void* pointer) {
         if constexpr (!requires { T{}; }) return fail("Component has no default constructor");
@@ -230,6 +267,10 @@ struct ScenePool {
                    create, release, reserve, at, [](void* p) { static_cast<T*>(p)->~T(); }, save, restore} {
             type.token.slot = ++SceneType::count;
             SceneType::catalog = &type;
+#if ALPHA_PS1
+            type.pageShift = std::countr_zero(width);
+            type.pagePhases = pagePhases;
+#endif
             if constexpr (MaterialClass<T>) type.material = &classMaterial<T>;
 #if ALPHA_HAS_STATIC_REFLECTION
             if constexpr (binary::userRecord<T>() && std::meta::has_identifier(^^T)) {

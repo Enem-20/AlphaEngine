@@ -269,6 +269,23 @@ struct WorkspaceChecks {
         unsaved.revealMatch(buffer.hits.front().offset,"текст");
         if (unsaved.document().selection()!="текст" || !unsaved.dirty()) return fail("Search lost draft");
         ProjectFinder finder(root);
+        std::vector<TextInput::Input> escape(1);
+        escape.front().key.scancode = SDL_SCANCODE_ESCAPE;
+        const std::vector<TextInput::Input> noEvents;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            finder.open(true, unsaved.drafts(), "текст");
+            surface.begin(nullptr);
+            finder.draw(surface, noEvents, [](const auto&, const auto&) {});
+            surface.begin(nullptr);
+            finder.draw(surface, escape, [](const auto&, const auto&) {});
+            if (finder.active()) return fail("Project search did not close");
+            bool collected = false;
+            for (int frame = 0; frame < 1000 && !collected; ++frame) {
+                collected = finder.collectCompleted();
+                if (!collected) SDL_Delay(1);
+            }
+            if (!collected) return fail("Closed project search retained its task");
+        }
         finder.open(true, unsaved.drafts(), "текст");
         std::vector<TextInput::Input> events(1);
         events.front().key.scancode = SDL_SCANCODE_RETURN;

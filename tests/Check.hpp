@@ -13,7 +13,11 @@
 
 namespace test {
 [[noreturn]] inline void failed(const char* expr, const char* file, int line, const char* reason = "") {
+#if ALPHA_PS1
+    std::printf("%s:%d: %s %s\n", file, line, expr, reason);
+#else
     std::fprintf(stderr, "%s:%d: %s %s\n", file, line, expr, reason);
+#endif
     std::abort();
 }
 

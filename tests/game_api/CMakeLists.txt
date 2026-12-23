@@ -19,6 +19,13 @@ add_test(NAME scene_runtime COMMAND test_scene_runtime)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scene-save")
 set_tests_properties(scene_runtime PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scene-save")
 
+if(TARGET AlphaPortableLua AND (NOT DEFINED ALPHA_GAME_LUA OR ALPHA_GAME_LUA))
+    alpha_add_game(test_fixed_restore MAIN fixed_restore.cpp LUA scene_lua
+        LIMITS "${CMAKE_CURRENT_SOURCE_DIR}/fixed_restore.json"
+        ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+    add_test(NAME fixed_restore_recovery COMMAND test_fixed_restore --headless --silent)
+endif()
+
 alpha_add_game(test_scene_materials OWN_MAIN MAIN ../scene_materials.cpp
     ASSETS "${PROJECT_SOURCE_DIR}/tests/scene_materials")
 add_test(NAME scene_materials COMMAND test_scene_materials)

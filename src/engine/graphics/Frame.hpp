@@ -167,19 +167,27 @@ public:
 #endif
         return true;
     }
-    [[nodiscard]] bool fill(int x, int y, int w, int h, unsigned rgb, DrawSurface surface = {}) {
-        if (!commands_ || size_ >= capacity_ ||
-            x < -32767 || y < -32767 || x > 32767 || y > 32767 || w <= 0 || h <= 0 ||
-            w > 32767 - x || h > 32767 - y) return false;
+    [[nodiscard]] bool submitScreenQuad(DrawCommand::Point first, DrawCommand::Point opposite,
+                                        unsigned rgb, Sprite uv, DrawSurface surface) {
+        if (!commands_ || size_ >= capacity_) return false;
         auto& command = commands_[size_++];
-        command = {};
-        command.points[0] = {short(x), short(y)};
-        command.points[1] = {short(x+w), short(y)};
-        command.points[2] = {short(x+w), short(y+h)};
-        command.points[3] = {short(x), short(y+h)};
+        command.points[0] = first;
+        command.points[1] = {opposite.x, first.y};
+        command.points[2] = opposite;
+        command.points[3] = {first.x, opposite.y};
         command.color = rgb;
+        command.u = uv.u;
+        command.v = uv.v;
+        command.w = uv.w;
+        command.h = uv.h;
         command.surface = surface;
+        command.mapping = {};
         return true;
+    }
+    [[nodiscard]] bool fill(int x, int y, int w, int h, unsigned rgb, DrawSurface surface = {}) {
+        if (x < -32767 || y < -32767 || x > 32767 || y > 32767 || w <= 0 || h <= 0 ||
+            w > 32767 - x || h > 32767 - y) return false;
+        return submitScreenQuad({short(x), short(y)}, {short(x + w), short(y + h)}, rgb, {}, surface);
     }
     [[nodiscard]] bool draw(const Transform& t, const Rectangle& r) {
         if (!r.a) return true;

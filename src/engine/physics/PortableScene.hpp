@@ -60,13 +60,20 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
 
     PortableLayer() { solver.gravity[1] = S(D == 2 ? 9.81f : -9.81f); }
     void reset() { count_ = used_ = 0; }
+    void inheritSettings(const PortableLayer& other) {
+        solver = other.solver;
+        unit_ = other.unit_;
+    }
+    bool reserve(unsigned count) {
+        return bodies_.ensure(count) && order_.ensure(count) && masses_.ensure(count);
+    }
     void pixelsPerUnit(float scale) {
         if (D == 2 && count_ == 0 && scale >= .001f)
             unit_ = scale;
     }
     static constexpr unsigned invalid = ~0u;
     unsigned insert(Body body) {
-        if (!bodies_.ensure(count_ + 1) || !order_.ensure(count_ + 1) || !masses_.ensure(count_ + 1))
+        if (!reserve(count_ + 1))
             return invalid;
         if (count_ == used_)
             order_[count_] = used_++;

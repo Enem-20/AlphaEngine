@@ -16,10 +16,11 @@ class World2D {
     }
     World2D(const World2D&) = delete;
     World2D& operator=(const World2D&) = delete;
-    ~World2D() { b2DestroyWorld(id_); }
+    ~World2D() { if (b2World_IsValid(id_)) b2DestroyWorld(id_); }
     b2WorldId id() const { return id_; }
     b2BodyId create(b2Vec2 p, b2BodyType type = b2_staticBody, float radians = 0, float gravity = 1,
                     bool lock = false, float damping = 0) {
+        if (!b2World_IsValid(id_)) return b2_nullBodyId;
         auto config = b2DefaultBodyDef();
         config.position = p;
         config.type = type;
@@ -53,11 +54,10 @@ class World2D {
         b2Capsule c{{-axis.x, -axis.y}, axis, r};
         return b2CreateCapsuleShape(id, &s, &c);
     }
-    static void edge(b2BodyId id, b2Vec2 a, b2Vec2 b, const b2ShapeDef& s) {
-        if (b2Distance(a, b) < .005f)
-            return;
+    static b2ShapeId edge(b2BodyId id, b2Vec2 a, b2Vec2 b, const b2ShapeDef& s) {
+        if (b2Distance(a, b) < .005f) return b2_nullShapeId;
         b2Segment line{a, b};
-        b2CreateSegmentShape(id, &s, &line);
+        return b2CreateSegmentShape(id, &s, &line);
     }
     void step(float dt) { b2World_Step(id_, dt, 4); }
 };

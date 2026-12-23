@@ -71,13 +71,18 @@ class SystemPipeline {
             });
         });
         if (status && revision_ != scenes.revision()) status = fail("Scene changed during system startup");
-        if (!status) session_.reset();
+        if (!status) {
+            session_.reset();
+            if constexpr (requires { scenes.abortActivation(runtime); }) scenes.abortActivation(runtime);
+        }
         return status;
     }
 
   public:
     Status sync(Runtime& runtime, auto& scenes) {
         if constexpr (sizeof...(Systems) != 0) {
+            if constexpr (requires { scenes.loaded(); })
+                if (!scenes.loaded()) return fail("No scene is active");
             if (!session_ || revision_ != scenes.revision()) return attach(runtime, scenes);
         }
         return {};
@@ -158,6 +163,8 @@ class SceneApplication {
   public:
     Status start(Runtime& runtime) {
         systems_.reset();
+        if constexpr (requires { scenes.prepareWith(&Settings::prepareScene); })
+            scenes.prepareWith(&Settings::prepareScene);
 #if ALPHA_SCENE_OVERLAY
         if (auto result = openOverlay(runtime); !result) return result;
 #endif

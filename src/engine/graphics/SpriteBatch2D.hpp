@@ -142,9 +142,9 @@ class SpriteBatch2D {
         if (flipX) std::swap(l, right);
         if (flipY) std::swap(t, bottom);
         if (opacity < 0x3f800000u) color = detail::modulate(color, unsigned(255 * alpha) * 0x010101);
-        return frame_->submit({{{l,t},{right,t},{right,bottom},{l,bottom}}, color,
-            static_cast<unsigned char>(left), static_cast<unsigned char>(top),
-            static_cast<unsigned short>(width), uv.h, {pages_[image.region.page]}});
+        return frame_->submitScreenQuad({l, t}, {right, bottom}, color,
+            {static_cast<unsigned char>(left), static_cast<unsigned char>(top), static_cast<unsigned short>(width), uv.h},
+            {pages_[image.region.page]});
 #else
         auto* material = image.source;
         if (alpha < 1) {

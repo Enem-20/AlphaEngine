@@ -13,7 +13,7 @@ public:
     [[nodiscard]] Status beginGameScope();
     [[nodiscard]] Status endGameScope();
     [[nodiscard]] Result<std::uint64_t> revision() const;
-    std::uint64_t membershipRevision() const noexcept;
+    [[nodiscard]] Result<std::uint64_t> membershipRevision() const;
     [[nodiscard]] Result<GameObject*> createObject(std::string name);
     GameObject* findObject(std::uint64_t id) const noexcept;
     [[nodiscard]] Status destroyObject(std::uint64_t id);

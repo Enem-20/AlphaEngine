@@ -129,20 +129,28 @@ struct Controller2D {
 
     bool spawn(World& world, Point2D p, Point2D box = {}) {
         player = world.create(convert(p), b2_dynamicBody, 0, 0, true);
-        if (box.x > 0 && box.y > 0)
-            World::rectangle(player, {box.x, box.y}, World::surface(0));
-        else
-            World::disc(player, bodyRadius, World::surface(0));
-        return b2Body_IsValid(player);
+        if (!b2Body_IsValid(player)) return false;
+        auto shape = box.x > 0 && box.y > 0
+            ? World::rectangle(player, {box.x, box.y}, World::surface(0))
+            : World::disc(player, bodyRadius, World::surface(0));
+        if (b2Shape_IsValid(shape)) return true;
+        b2DestroyBody(player);
+        player = b2_nullBodyId;
+        return false;
     }
 
     bool boundary(World& world, Point2D anchor, std::span<const Point2D> edge, bool closed = true) const {
         if (edge.size() < 2)
             return true;
         auto body = world.create(convert(anchor));
+        if (!b2Body_IsValid(body)) return false;
         Point2D a = closed ? edge.back() : edge.front();
         for (auto b : edge) {
-            World::edge(body, {a.x, -a.y}, {b.x, -b.y}, World::surface(0));
+            b2Vec2 from{a.x, -a.y}, to{b.x, -b.y};
+            if (b2Distance(from, to) >= .005f && !b2Shape_IsValid(World::edge(body, from, to, World::surface(0)))) {
+                b2DestroyBody(body);
+                return false;
+            }
             a = b;
         }
         return true;
@@ -150,12 +158,13 @@ struct Controller2D {
 
     bool obstacle(World& world, Point2D anchor, const Obstacle2D auto& shape) const {
         auto id = world.create(convert(anchor + Point2D{float(shape.x), float(shape.y)}));
+        if (!b2Body_IsValid(id)) return false;
         b2Vec2 size{std::abs(float(shape.width)), std::abs(float(shape.height))};
-        if (shape.capsule)
-            World::capsule(id, size, World::surface());
-        else
-            World::rectangle(id, size, World::surface());
-        return true;
+        auto collider = shape.capsule ? World::capsule(id, size, World::surface())
+                                      : World::rectangle(id, size, World::surface());
+        if (b2Shape_IsValid(collider)) return true;
+        b2DestroyBody(id);
+        return false;
     }
 
     void teleport(Point2D p) { b2Body_SetTransform(player, convert(p), b2Rot_identity); }

@@ -40,6 +40,25 @@ class ScenePhysics {
         solid.reset();
 #endif
     }
+    bool reserveReplacement([[maybe_unused]] unsigned flatBodies, [[maybe_unused]] unsigned solidBodies) {
+#if ALPHA_PORTABLE_2D
+        if (!flat.reserve(flatBodies)) return false;
+#endif
+#if ALPHA_PORTABLE_3D
+        if (!solid.reserve(solidBodies)) return false;
+#endif
+        return true;
+    }
+#if !ALPHA_PS1
+    void inheritSettings(const ScenePhysics& previous) {
+#if ALPHA_PHYSICS_2D
+        flat.inheritSettings(previous.flat);
+#endif
+#if ALPHA_PHYSICS_3D
+        solid.inheritSettings(previous.solid);
+#endif
+    }
+#endif
     bool add(unsigned index, GameObject& item, bool spatial, float width = 0, float height = 0) {
 #if ALPHA_PHYSICS_2D
         if (!spatial)

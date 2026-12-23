@@ -192,6 +192,10 @@ public:
 #else
     [[nodiscard]] bool submit(DrawCommand command) { return prepare() && encoder_.submit(command); }
 #endif
+    [[nodiscard]] bool submitScreenQuad(DrawCommand::Point first, DrawCommand::Point opposite,
+                                        unsigned rgb, Sprite uv, DrawSurface surface = {}) {
+        return prepare() && encoder_.submitScreenQuad(first, opposite, rgb, uv, surface);
+    }
     [[nodiscard]] bool fill(int x, int y, int width, int height, unsigned rgb, DrawSurface surface = {}) {
         return prepare() && encoder_.fill(x, y, width, height, rgb, surface);
     }
