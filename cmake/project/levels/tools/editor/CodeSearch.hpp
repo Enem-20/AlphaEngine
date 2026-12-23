@@ -1,5 +1,6 @@
 #pragma once
 #include "TextInput.hpp"
+#include "SearchPattern.hpp"
 #include <charconv>
 
 namespace Editor {
@@ -9,52 +10,96 @@ class CodeSearch {
     CodeDocument find_, replacement_, line_;
     int left_[3]{};
     bool second_{};
-    std::vector<std::size_t> hits_;
+    std::vector<SearchSpan> hits_;
+    std::optional<SearchPattern> pattern_;
+    std::optional<SearchSpan> selected_;
+    SearchOptions options_, cachedOptions_;
     unsigned revision_{};
     std::size_t origin_{};
-    std::string query_;
+    std::string query_, error_;
+    bool capped_{};
 
     void refresh(const CodeDocument& d) {
-        if (revision_ == d.history().head() && query_ == find_.text) return;
+        if (revision_ == d.history().head() && query_ == find_.text && cachedOptions_ == options_) return;
         revision_ = d.history().head();
+        cachedOptions_ = options_;
         query_ = find_.text;
+        error_.clear();
         hits_.clear();
+        selected_.reset();
+        capped_ = false;
+        pattern_.reset();
         if (query_.empty()) return;
-        for (auto at = d.text.find(query_); at != d.text.npos; at = d.text.find(query_, at + query_.size()))
-            hits_.push_back(at);
+        auto pattern = SearchPattern::compile(query_, options_);
+        if (!pattern) {
+            error_ = pattern.error();
+            return;
+        }
+        pattern_.emplace(std::move(*pattern));
+        auto result = pattern_->scan(d.text, [&](SearchSpan span, auto) {
+            hits_.push_back(span);
+            capped_ = hits_.size() >= 20000;
+            return !capped_;
+        });
+        if (!result) {
+            error_ = result.error();
+            hits_.clear();
+        }
     }
-    void locate(CodeDocument& d, std::size_t at, bool back = false) {
+    void locate(CodeDocument& d, std::size_t at, bool back = false, bool skipEmpty = false) {
         refresh(d);
         if (hits_.empty()) return;
-        auto it = std::lower_bound(hits_.begin(), hits_.end(), at);
+        auto it = std::ranges::lower_bound(hits_, at, {}, &SearchSpan::begin);
         if (back) it = std::prev(it == hits_.begin() ? hits_.end() : it);
-        else if (it == hits_.end()) it = hits_.begin();
-        d.move(*it);
-        d.move(*it + query_.size(), true);
+        else {
+            if (skipEmpty && it != hits_.end() && it->begin == at && it->end == at) ++it;
+            if (it == hits_.end()) it = hits_.begin();
+        }
+        selected_ = *it;
+        d.move(it->begin);
+        d.move(it->end, true);
     }
     void step(CodeDocument& d, bool back) {
-        locate(d, back ? std::min(d.cursor, d.anchor) : std::max(d.cursor, d.anchor), back);
+        const bool empty = selected_ && selected_->begin == d.cursor && selected_->end == d.anchor;
+        locate(d, back ? std::min(d.cursor, d.anchor) : std::max(d.cursor, d.anchor), back, empty);
     }
     void replace(CodeDocument& d, bool all) {
         refresh(d);
-        if (hits_.empty()) return;
-        if (!all) {
-            if (d.selection() == query_) d.replace(replacement_.text);
+        if (!pattern_ || hits_.empty()) return;
+        const SearchSpan selection{std::min(d.cursor, d.anchor), std::max(d.cursor, d.anchor)};
+        if (!all && !std::ranges::contains(hits_, selection)) {
             locate(d, d.cursor);
             return;
         }
         std::string result;
-        auto first = hits_.front(), start = first;
-        for (auto pos : hits_) {
-            result.append(d.text, start, pos - start);
-            result += replacement_.text;
-            start = pos + query_.size();
+        auto first = d.text.npos, start = std::size_t{}, inserted = std::size_t{};
+        auto status = pattern_->scan(d.text, [&](SearchSpan span, std::string_view value) {
+            if (!all && span != selection) return true;
+            if (first == d.text.npos) {
+                first = start = span.begin;
+                inserted = value.size();
+            }
+            result.append(d.text, start, span.begin - start);
+            result += value;
+            start = span.end;
+            return all && result.size() <= SearchPattern::maxReplacementBytes;
+        }, {}, replacement_.text);
+        if (!status || result.size() > SearchPattern::maxReplacementBytes) {
+            error_ = status ? "Replacement is too large" : status.error();
+            return;
         }
+        if (first == d.text.npos) return;
         d.move(first);
         d.move(start, true);
         d.replace(std::move(result));
-        d.move(first + replacement_.text.size());
+        if (all) d.move(first + inserted);
+        else locate(d, d.cursor, false, selection.begin == selection.end && replacement_.text.empty());
         refresh(d);
+    }
+    void findFromOrigin(CodeDocument& d) {
+        auto start = std::min(origin_, d.text.size());
+        while (start && start < d.text.size() && (d.text[start] & 0xc0) == 0x80) --start;
+        locate(d, start);
     }
     int number(const CodeDocument& d) const {
         int n{};
@@ -76,6 +121,7 @@ class CodeSearch {
   public:
     std::string_view help() const {
         if (mode_ == Mode::Line) return "Line number   Enter Go";
+        if (!error_.empty()) return error_;
         if (mode_ == Mode::Replace && second_) return "Enter Replace   Ctrl+Enter All";
         return "Enter Next   Shift+Enter Prev   Esc Close";
     }
@@ -84,12 +130,17 @@ class CodeSearch {
         second_ = false;
         revision_ = 0;
         query_.clear();
+        error_.clear();
+        pattern_.reset();
+        selected_.reset();
         hits_.clear();
     }
     bool active() const { return mode_ != Mode::Closed; }
     void open(CodeDocument& d, EditorCommand command) {
         d.choices.clear();
         origin_ = std::min(d.anchor, d.cursor);
+        const auto selection = SearchSpan{origin_, std::max(d.cursor, d.anchor)};
+        const bool sameMatch = active() && selected_ == selection;
         second_ = false;
         if (command == EditorCommand::GoToLine) {
             mode_ = Mode::Line;
@@ -97,11 +148,12 @@ class CodeSearch {
             return;
         }
         mode_ = command == EditorCommand::Replace ? Mode::Replace : Mode::Find;
-        if (std::max(d.cursor, d.anchor) - origin_ <= 4096 && d.cursor != d.anchor) {
+        if (!sameMatch && selection.end - selection.begin <= 4096 && selection.begin != selection.end) {
             auto value = d.selection();
             if (!value.contains('\n') && !value.contains('\t')) {
                 find_ = {};
                 find_.text = std::move(value);
+                options_.regex = false;
             }
         }
         select(find_);
@@ -126,8 +178,14 @@ class CodeSearch {
             return false;
         }
         bool line = mode_ == Mode::Line;
+        const bool alt = event.key.mod & SDL_KMOD_ALT;
         if (key == SDL_SCANCODE_ESCAPE) close();
-        else if (key == SDL_SCANCODE_TAB && mode_ == Mode::Replace) {
+        else if (!line && alt && (key == SDL_SCANCODE_R || key == SDL_SCANCODE_C || key == SDL_SCANCODE_W)) {
+            if (key == SDL_SCANCODE_R) options_.regex = !options_.regex;
+            else if (key == SDL_SCANCODE_C) options_.matchCase = !options_.matchCase;
+            else options_.wholeWord = !options_.wholeWord;
+            findFromOrigin(d);
+        } else if (key == SDL_SCANCODE_TAB && mode_ == Mode::Replace) {
             second_ = !second_;
             select(second_ ? replacement_ : find_);
         } else if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) {
@@ -138,12 +196,8 @@ class CodeSearch {
             auto& input = line ? line_ : second_ ? replacement_ : find_;
             if (!event.text.empty()) TextInput::insert(input, event.text, true);
             else TextInput::edit(input, event.key, true);
-            if (!line && !second_ && find_.text != query_) {
-                auto start = std::min(origin_, d.text.size());
-                while (start && start < d.text.size() && (d.text[start] & 0xc0) == 0x80) --start;
-                d.move(start);
-                locate(d, d.cursor);
-            }
+            if (!line && !second_ && find_.text != query_) findFromOrigin(d);
+            else if (second_) error_.clear();
         }
         return true;
     }
@@ -151,7 +205,7 @@ class CodeSearch {
         if (!active()) return top;
         bool line = mode_ == Mode::Line, replacing = mode_ == Mode::Replace;
         const int x = right + 6, end = ui.width - 6;
-        const int width = std::max(36, end - x - 132);
+        const int width = std::max(36, end - x - (line ? 132 : 211));
         if (!line) refresh(d);
         if (TextInput::field(ui, {x, top, width, 22}, line ? line_ : find_, left_[line ? 2 : 0], !second_,
                              line ? "Line" : "Find"))
@@ -163,9 +217,27 @@ class CodeSearch {
                 reveal = true;
             }
         } else {
-            auto hit = std::lower_bound(hits_.begin(), hits_.end(), std::min(d.cursor, d.anchor));
-            auto index = hit == hits_.end() ? 0 : hit - hits_.begin() + 1;
-            ui.text({end - 129, top, 58, 22}, std::to_string(index) + "/" + std::to_string(hits_.size()),
+            bool changed = false;
+            if (ui.button({end - 209, top, 24, 22}, ".*", options_.regex)) {
+                options_.regex = !options_.regex;
+                changed = true;
+            }
+            if (ui.button({end - 183, top, 24, 22}, "Aa", options_.matchCase)) {
+                options_.matchCase = !options_.matchCase;
+                changed = true;
+            }
+            if (ui.button({end - 157, top, 24, 22}, "Ab", options_.wholeWord)) {
+                options_.wholeWord = !options_.wholeWord;
+                changed = true;
+            }
+            if (changed) {
+                findFromOrigin(d);
+                reveal = true;
+            }
+            const auto hit = std::ranges::lower_bound(hits_, std::min(d.cursor, d.anchor), {}, &SearchSpan::begin);
+            const auto index = hit == hits_.end() ? 0 : hit - hits_.begin() + 1;
+            ui.text({end - 129, top, 58, 22},
+                    std::to_string(index) + "/" + std::to_string(hits_.size()) + (capped_ ? "+" : ""),
                     hits_.empty() && !query_.empty() ? 0xff9688 : 0xbdbdbd, true);
             for (int i : {0, 1})
                 if (ui.button({end - 70 + i * 24, top, 22, 22}, i ? ">" : "<", false, !hits_.empty())) {
@@ -193,12 +265,16 @@ class CodeSearch {
     void highlight(Surface& ui, const CodeDocument& d, Box box, std::size_t pos, std::size_t stop,
                    int left) const {
         if (!active() || mode_ == Mode::Line || hits_.empty()) return;
-        auto it = std::lower_bound(hits_.begin(), hits_.end(), pos);
-        auto last = d.atColumn(pos, left + box.w / 9);
-        for (; it != hits_.end() && *it < std::min(last, stop); ++it) {
-            int a = std::max(0, d.column(*it) - left);
-            int b = std::min(box.w / 9, d.column(*it + query_.size()) - left);
+        auto it = std::ranges::lower_bound(hits_, pos, {}, &SearchSpan::begin);
+        if (it != hits_.begin() && std::prev(it)->end > pos) --it;
+        const auto last = d.atColumn(pos, left + box.w / 9);
+        for (; it != hits_.end() && it->begin <= std::min(last, stop); ++it) {
+            if (it->end < pos) continue;
+            const int a = std::max(0, d.column(std::max(pos, it->begin)) - left);
+            const int b = std::min(box.w / 9, d.column(std::min(stop, it->end)) - left);
             if (b > a) ui.fill({box.x + a * 9, box.y, (b - a) * 9, box.h}, 0x695428);
+            else if (it->begin == it->end && a < box.w / 9)
+                ui.fill({box.x + a * 9, box.y, 2, box.h}, 0x695428);
         }
     }
 };

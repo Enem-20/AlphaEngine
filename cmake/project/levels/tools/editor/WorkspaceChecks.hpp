@@ -269,15 +269,17 @@ struct WorkspaceChecks {
         unsaved.revealMatch(buffer.hits.front().offset,"текст");
         if (unsaved.document().selection()!="текст" || !unsaved.dirty()) return fail("Search lost draft");
         ProjectFinder finder(root);
+        auto replace = [](std::span<const ProjectChange>) -> Status { return {}; };
+        auto drafts = [&] { return unsaved.drafts(); };
         std::vector<TextInput::Input> escape(1);
         escape.front().key.scancode = SDL_SCANCODE_ESCAPE;
         const std::vector<TextInput::Input> noEvents;
         for (int attempt = 0; attempt < 3; ++attempt) {
             finder.open(true, unsaved.drafts(), "текст");
             surface.begin(nullptr);
-            finder.draw(surface, noEvents, [](const auto&, const auto&) {});
+            finder.draw(surface, noEvents, [](const auto&...) {}, replace, drafts);
             surface.begin(nullptr);
-            finder.draw(surface, escape, [](const auto&, const auto&) {});
+            finder.draw(surface, escape, [](const auto&...) {}, replace, drafts);
             if (finder.active()) return fail("Project search did not close");
             bool collected = false;
             for (int frame = 0; frame < 1000 && !collected; ++frame) {
@@ -292,13 +294,14 @@ struct WorkspaceChecks {
         bool opened = false;
         for (int frame = 0; frame < 1000 && finder.active(); ++frame) {
             surface.begin(nullptr);
-            finder.draw(surface, events, [&](const auto& hit, auto query) {
+            finder.draw(surface, events, [&](const auto& hit, auto query, SearchOptions) {
                 opened = hit.path == source && hit.offset == 6 && query == "текст";
-            });
+            }, replace, drafts);
             events.clear();
             if (finder.active()) SDL_Delay(1);
         }
         if (!opened) return fail("Asynchronous project search failed");
+        if (auto status = checkProjectReplace(root / "replace"); !status) return status;
         CodeDocument wide;
         wide.replace("abc\n\tтест");
         if (wide.maxColumns()!=8) return fail("Horizontal text width failed");
@@ -564,6 +567,77 @@ struct WorkspaceChecks {
         w.resetView();
         w.select(-1);
         return w.frame();
+    }
+
+    Status checkProjectReplace(const std::filesystem::path& root) {
+        const auto first = root / "src" / "One.lua", second = root / "src" / "nested" / "Two.lua";
+        const auto excluded = root / "src" / "excluded" / "Three.lua";
+        const std::string diskFirst = "\xef\xbb\xbfName: Тест\r\nName: Второй\r\nunchanged\n";
+        const std::string diskSecond = "Name: Диск\n";
+        if (auto status = writeDocumentFile(first, diskFirst); !status) return status;
+        if (auto status = writeDocumentFile(second, diskSecond); !status) return status;
+        if (auto status = writeDocumentFile(excluded, diskSecond); !status) return status;
+        DocumentSession files;
+        if (auto status = files.open(second, false); !status) return status;
+        auto& draft = files.current();
+        draft.move(0);
+        draft.move(draft.text.size(), true);
+        draft.replace("Name: Черновик\n");
+        ProjectSearch search;
+        const SearchOptions regex{.regex = true, .matchCase = false};
+        auto names = search.scan(root, "^src/(?:nested/)?(?:one|two)\\.lua$", false, {}, {}, regex);
+        if (!names.error.empty() || names.hits.size() != 2) return fail("Regex file search failed");
+        auto invalid = search.scan(root, "(", true, {}, {}, regex);
+        if (invalid.error.empty() || !invalid.hits.empty()) return fail("Invalid regex accepted");
+        auto plan = [&] {
+            return search.scan(root, "^name: (\\p{L}+)$", true, files.drafts(), {}, regex,
+                               "src/**/*.lua", "**/excluded/**", "Value: $1");
+        };
+        auto preview = plan();
+        if (!preview.error.empty()) return fail(preview.error);
+        if (preview.changes.size() != 2 || preview.replacements != 3 || preview.hits[0].length != 14 ||
+            readDocumentFile(first) != diskFirst || !draft.text.starts_with("Name:"))
+            return fail("Replace preview changed or missed a file");
+#ifndef _WIN32
+        std::error_code error;
+        std::filesystem::permissions(first, std::filesystem::perms::owner_exec,
+                                     std::filesystem::perm_options::add, error);
+        if (error) return fail(error.message());
+#endif
+        if (auto status = files.replaceProject(root, preview.changes); !status) return status;
+        if (readDocumentFile(first) != "\xef\xbb\xbfValue: Тест\r\nValue: Второй\r\nunchanged\n" ||
+            readDocumentFile(second) != diskSecond || readDocumentFile(excluded) != diskSecond ||
+            draft.text != "Value: Черновик\n")
+            return fail("Project replacement lost a draft, file filter or line endings");
+#ifndef _WIN32
+        if ((std::filesystem::status(first, error).permissions() & std::filesystem::perms::owner_exec) ==
+                std::filesystem::perms::none || error)
+            return fail("Replacement removed the executable bit");
+#endif
+        for (auto& change : preview.changes) std::swap(change.before, change.after);
+        if (auto status = files.replaceProject(root, preview.changes); !status) return status;
+        auto stale = plan();
+        if (auto status = writeDocumentFile(first, "External\n"); !status) return status;
+        if (files.replaceProject(root, stale.changes) || readDocumentFile(first) != "External\n" ||
+            draft.text != "Name: Черновик\n")
+            return fail("Replacing stale results changed files");
+
+        auto zero = SearchPattern::compile("(?=.)", regex);
+        if (!zero) return fail(zero.error());
+        std::vector<std::size_t> offsets;
+        if (auto status = zero->scan("яa", [&](SearchSpan span, auto) {
+                offsets.push_back(span.begin);
+                return true;
+            }); !status) return status;
+        if (offsets != std::vector<std::size_t>{0, 2}) return fail("Zero-length match lost a UTF-8 boundary");
+        auto cap = root / "many.txt";
+        std::string many;
+        for (int i = 0; i < 2200; ++i) many += "token ";
+        if (auto status = writeDocumentFile(cap, many); !status) return status;
+        auto all = search.scan(root, "token", true, {}, {}, {}, "*.txt", {}, "value");
+        if (!all.error.empty() || all.changes.size() != 1 || all.replacements != 2200)
+            return fail("Replace All stopped at the search-result limit");
+        return {};
     }
 
     Status checkScenes() {

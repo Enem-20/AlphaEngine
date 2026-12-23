@@ -161,6 +161,13 @@ public:
 
     Status read(char* data, std::size_t size) { return transfer<false>(data, size); }
     Status write(std::string_view bytes) { return transfer<true>(bytes.data(), bytes.size()); }
+#ifndef _WIN32
+    Status permissions(fs::perms value) {
+        if (::fchmod(handle_, static_cast<mode_t>(value & fs::perms::mask) & 0777) != 0)
+            return ioError("Set document permissions", path_);
+        return {};
+    }
+#endif
 
     Status finishCreation() {
         if (!close()) return ioError("Close document", path_);
@@ -228,6 +235,15 @@ Status writeFile(const fs::path& path, std::string_view payload, Envelope envelo
             if (auto status = file.write({header.data(), header.size()}); !status) return status;
         }
         if (auto status = file.write(payload); !status) return status;
+#ifndef _WIN32
+        if (envelope == Envelope::None) {
+            auto existing = fs::symlink_status(path, error);
+            if (error && error != std::errc::no_such_file_or_directory)
+                return fail("Cannot read document permissions: " + error.message());
+            if (fs::is_regular_file(existing))
+                if (auto status = file.permissions(existing.permissions()); !status) return status;
+        }
+#endif
         if (auto status = file.publish(path); !status) return status;
         break;
     }
