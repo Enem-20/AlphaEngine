@@ -6,12 +6,12 @@
 namespace Alpha::Engine::detail {
 class ShaftLighting2D {
     struct ShadowInterval {
-        float centre, halfWidth;
+        float centre, halfWidth, inversePenumbra;
     };
     std::vector<ShadowInterval> intervals_;
 
     void projectShadows(const LightShaft2D& shaft, std::span<const Occluder2D> blockers,
-                        float depth, float radius, float blur, float rise = 0) {
+                        float depth, float radius, float texel, float rise = 0) {
         intervals_.clear();
         if (depth <= -rise) return;
         for (const auto& box : blockers) {
@@ -20,9 +20,20 @@ class ShaftLighting2D {
             if (top >= bottom) continue;
             float centre = box.centre.x - shaft.origin.x - shaft.slope * ((top + bottom) * .5f);
             float width = box.half.x + std::abs(shaft.slope) * ((bottom - top) * .5f);
-            if (std::abs(centre) < width + radius + blur)
-                intervals_.push_back({centre, width});
+            const float penumbra = texel * .5f + std::min(.34f, (depth - bottom) * .07f);
+            if (std::abs(centre) < width + radius + penumbra)
+                intervals_.push_back({centre, width, .5f / penumbra});
         }
+    }
+
+    float transmission(float offset) const {
+        float amount = 1;
+        for (const auto& shadow : intervals_) {
+            const float edge = std::abs(offset - shadow.centre) - shadow.halfWidth;
+            amount = std::min(amount, ViewLight2D::smooth(.5f + edge * shadow.inversePenumbra));
+            if (amount == 0) break;
+        }
+        return amount;
     }
 
     void apertureBand(const LightRegion2D& region, const LightShaft2D& shaft, std::span<const Occluder2D> blockers,
@@ -41,7 +52,8 @@ class ShaftLighting2D {
         const float left = centre + std::min(low * shaft.slope, high * shaft.slope);
         const unsigned end = std::min(region.cols, region.column(left + span + width) + 1);
         if (left - width >= region.x0 + region.cols * dx || left + span + width <= region.x0) return;
-        projectShadows(shaft, blockers, depth, high * slope + width, blur, high);
+        const float radius = width + std::max(std::abs(low), std::abs(high)) * slope;
+        projectShadows(shaft, blockers, depth, radius, dx, high);
         for (unsigned x = region.column(left - width); x < end; ++x) {
             auto& sample = region.at(x, row);
             const float offset = region.point(x, row).x - centre;
@@ -51,9 +63,8 @@ class ShaftLighting2D {
             const float height = (from + to) * .5f / slope;
             const float t = (depth + height) / shaft.drop;
             const float coverage = ViewLight2D::smooth((to - from) / (2 * width));
-            float energy = shaft.intensity * shaft.sections * coverage * (1 - t) * (1 + .65f * t);
-            for (const auto& shadow : intervals_)
-                energy *= ViewLight2D::smooth(.5f + (std::abs(offset - shadow.centre) - shadow.halfWidth) / blur);
+            float energy = shaft.intensity * shaft.sections * coverage * (1 - t) * (1 + .65f * t) *
+                           transmission(offset);
             sample.light.x += color.x * energy * .32f;
             sample.light.y += color.y * energy * .32f;
             sample.light.z += color.z * energy * .32f;
@@ -86,27 +97,23 @@ class ShaftLighting2D {
             const float rim = 1 - .45f * ViewLight2D::smooth(std::abs(shaft.slope) * shaft.apertureHeight);
             const float gain = shaft.intensity * (pane ? 2.2f * ViewLight2D::smooth(
                 (shaft.apertureHeight + offsetY) / .25f) : fade * rim);
-            projectShadows(shaft, blockers, depth, radius, blur);
+            projectShadows(shaft, blockers, depth, radius, dx);
             unsigned end = std::min(region.cols, region.column(centre + radius) + 1);
             for (unsigned x = region.column(centre - radius); x < end; ++x) {
                 auto& s = region.at(x, y);
                 float offset = region.point(x, y).x - centre;
                 const float distance = std::abs(offset);
                 if (distance >= radius) continue;
-                float transmission = gain;
-                for (const auto& shadow : intervals_) {
-                    float edge = std::abs(offset - shadow.centre) - shadow.halfWidth;
-                    transmission *= ViewLight2D::smooth(.5f + edge / blur);
-                }
-                if (transmission <= 0) continue;
+                const float incoming = gain * transmission(offset);
+                if (incoming <= 0) continue;
                 float direct = ViewLight2D::smooth((core - distance) / (2 * blur));
                 float halo = ViewLight2D::smooth(1 - distance / radius);
                 float pool = floor * (.48f * direct + .82f * halo);
-                float power = transmission * (direct + .22f * halo + 2.8f * pool);
+                float power = incoming * (direct + .22f * halo + 2.8f * pool);
                 s.light.x += power * r;
                 s.light.y += power * g;
                 s.light.z += power * b;
-                s.scatter += transmission * (pane ? 2.2f * direct + .15f * halo :
+                s.scatter += incoming * (pane ? 2.2f * direct + .15f * halo :
                                               1.28f * direct + .43f * halo + .6f * pool);
             }
         }
