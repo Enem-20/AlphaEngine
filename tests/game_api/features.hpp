@@ -76,6 +76,18 @@ inline void lightingFeatures() {
     matchesPixels(*firstFrame, 0, false);
     matchesPixels(*secondFrame, 4, true);
 
+    constexpr unsigned side = 1024;
+    std::vector<std::uint8_t> fragmented(side * side * 4);
+    for (unsigned y = 0; y < side; ++y)
+        for (unsigned x = 0; x < side / 2; ++x)
+            if ((x + y) % 2) fragmented[(y * side + x) * 4 + 3] = 255;
+    const auto reduced = SpriteShadow2D::make({side, side, {fragmented.data(), fragmented.size()}}, 0, 0, 1, 1);
+    CHECK(reduced);
+    std::vector<Occluder2D> reducedShape;
+    reduced->place(reducedShape, {}, {2, 2}, true);
+    CHECK(!reducedShape.empty() && reducedShape.size() <= SpriteShadow2D::maxPatches);
+    CHECK(std::ranges::all_of(reducedShape, [](const auto& patch) { return patch.centre.x - patch.half.x >= 0; }));
+
     ShadowMap2D map;
     LightShaft2D beam{{0, 2}, 0, 4, .5f, 1, 0xffffff, 1};
     CHECK(beam.valid());
