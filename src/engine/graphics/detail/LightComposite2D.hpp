@@ -11,6 +11,7 @@ struct LightExposure2D {
     Vec3 ambient;
     float pulse;
 
+    template<bool Shader>
     void shade(const Irradiance2D& sample, Point2D point, float edge, std::uint8_t* out) const {
         auto d = point - vision.origin;
         float len = d.length();
@@ -23,13 +24,17 @@ struct LightExposure2D {
         float dim = (1 - visible - bounce) * std::clamp(eye.peripheral, 0.f, 1.f);
         float lit = visible * (1 + .10f * near) + bounce;
         auto channel = [&](float base, float background, float lamp, float gain) {
-            return std::sqrt(std::max(0.f, (base + background) * pulse + spot * lamp)) * gain * edge;
+            const float energy = std::max(0.f, (base + background) * pulse + spot * lamp);
+            const float weight = gain * edge;
+            if constexpr (Shader) return energy * weight * weight * .25f;
+            else return std::sqrt(energy) * weight;
         };
         auto byte = [](float v) { return std::uint8_t(std::clamp(v * 255.f, 0.f, 255.f)); };
         float red = channel(sample.light.x, ambient.x, lantern.r, .86f * dim + 1.03f * lit);
         float green = channel(sample.light.y, ambient.y, lantern.g, 1.02f * dim + .98f * lit);
         float blue = channel(sample.light.z, ambient.z, lantern.b, 1.16f * dim + .91f * lit);
-        float glow = std::max(0.f, red - .98f) * .12f + sample.scatter * (.36f - .17f * visible);
+        float glow = sample.scatter * (.36f - .17f * visible);
+        if constexpr (!Shader) glow += std::max(0.f, red - .98f) * .12f;
         out[0] = byte(red);
         out[1] = byte(green);
         out[2] = byte(blue);
@@ -97,6 +102,14 @@ class LightComposite2D {
     void clearOverlay() {
         overlay_.restore();
     }
+    bool useShader(std::string_view shader) {
+        if (multiply_.shader == shader) return false;
+        multiply_.shader = shader;
+        glow_.shader = shader;
+        return true;
+    }
+    bool programmable() const { return !multiply_.shader.empty(); }
+    template<bool Shader>
     void render(unsigned w, unsigned h, unsigned cols, unsigned rows, const CameraProjection2D& camera,
                 const StaticLightGrid2D& grid, const LightExposure2D& exposure, bool rotationOnly) {
         rotationOnly &= cols_ == cols && rows_ == rows;
@@ -120,9 +133,9 @@ class LightComposite2D {
                                          (exposure.eye.cutoff - .14f) * d.length()) {
                     float u = (2 * x + 1.f) / cols - 1;
                     float edge = 1 - .57f * std::clamp((u * u + v * v - .38f) / 1.44f, 0.f, 1.f);
-                    exposure.shade(grid.sample(x, y), point, edge, out);
+                    exposure.shade<Shader>(grid.sample(x, y), point, edge, out);
                 }
-                if (out[3]) {
+                if (out[3] || (Shader && out[0] >= 61)) {
                     l_ = std::min(l_, x);
                     r_ = std::max(r_, x + 1);
                     t_ = std::min(t_, y);
@@ -133,18 +146,30 @@ class LightComposite2D {
         }
         lastDirection_ = exposure.eye.direction;
     }
-    bool draw(GameFrame& frame, int x, int y) const {
+    bool draw(GameFrame& frame, int x, int y, const CameraProjection2D& camera, float time) const {
         auto page = frame.bind(overlay_.page());
         if (!page)
             return false;
+        auto style = [&](const Material& original, float scatterPass) -> const Material* {
+            if (!programmable()) return &original;
+            auto material = original;
+            if (!material.setFloat("scatterPass", scatterPass) || !material.setFloat("time", time) ||
+                !material.setVec4("view", camera.centre.x, camera.centre.y, camera.halfWidth, camera.halfHeight))
+                return nullptr;
+            return frame.style(std::move(material));
+        };
+        const auto* light = style(multiply_, 0);
+        if (!light) return false;
         short l = short(x), t = short(y), r = short(x + width_), b = short(y + height_);
         DrawCommand command{
             {{l, t}, {r, t}, {r, b}, {l, b}},   0xffffff,           0, 0, static_cast<unsigned short>(cols_),
-            static_cast<unsigned short>(rows_), {*page, &multiply_}};
+            static_cast<unsigned short>(rows_), {*page, light}};
         if (!frame.submit(command))
             return false;
         if (l_ >= r_ || t_ >= b_)
             return true;
+        const auto* glow = style(glow_, 1);
+        if (!glow) return false;
         auto edge = [](int start, unsigned extent, unsigned n, unsigned total) {
             return short(start + int((extent * n + total / 2) / total));
         };
@@ -156,7 +181,7 @@ class LightComposite2D {
                           static_cast<unsigned char>(t_),
                           static_cast<unsigned short>(r_ - l_),
                           static_cast<unsigned short>(b_ - t_),
-                          {*page, &glow_}};
+                          {*page, glow}};
         return frame.submit(bloom);
     }
 

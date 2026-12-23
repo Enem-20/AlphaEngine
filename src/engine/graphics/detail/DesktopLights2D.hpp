@@ -30,7 +30,7 @@ class DesktopLighting2D {
     bool geometryChanged_{true};
 
     bool update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
-                Point lantern, float strength) {
+                Point lantern, float strength, bool shaderChanged) {
         bool bake = scene.dirty || map_.changed(area.w, area.h, camera);
         if (scene.dirty) {
             baked_.clear();
@@ -47,7 +47,7 @@ class DesktopLighting2D {
             vision_.cast(scene.sight.origin, solids_, scene.range);
         bool moved = geometryChanged_ || lastLantern_ != lantern;
         if (moved) shadows_.cast(lantern, casters_, 4.1f);
-        bool changed = bake || background || viewpoint || moved || strength != lastStrength_;
+        bool changed = bake || background || viewpoint || moved || strength != lastStrength_ || shaderChanged;
         if (changed || scene.aimChanged) {
             view_.direction = scene.direction;
             map_.expose(vision_, view_, {lantern, 1, .65f, .32f, strength, .6f, 4.1f}, shadows_, 1, !changed);
@@ -72,7 +72,10 @@ class DesktopLighting2D {
     bool draw(const auto& scene, SpriteBatch2D& batch, UI::WidgetArea area, const CameraProjection2D& camera,
               Point lantern, const auto& style, auto& actors) {
         if (!actors()) return false;
-        bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength());
+        bool shaderChanged = false;
+        if constexpr (requires { style.lightShader(); })
+            shaderChanged = map_.useShader(style.lightShader());
+        bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), shaderChanged);
         if constexpr (requires { style.overlayFrame(); }) {
             float frame = style.overlayFrame();
             refresh |= overlayFrame_ != frame;
@@ -88,7 +91,9 @@ class DesktopLighting2D {
             map_.clearOverlay();
             std::apply([&](auto&... effect) { (prepare(effect), ...); }, effects_);
         }
-        if (!map_.draw(batch.frame(), area.x, area.y)) return false;
+        float time = 0;
+        if constexpr (requires { style.time; }) time = style.time;
+        if (!map_.draw(batch.frame(), area.x, area.y, time)) return false;
         auto draw = [&](auto& effect) {
             if constexpr (requires { effect.draw(context); }) return effect.draw(context);
             return true;
