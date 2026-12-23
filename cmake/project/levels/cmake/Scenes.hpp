@@ -11,6 +11,8 @@
 #include <utility>
 #if ALPHA_EDITOR
 #include <vector>
+#else
+#include <LevelLayout.hpp>
 #endif
 
 #if ALPHA_SCENE_SCREENS || (defined(ALPHA_SCREEN_PATH) && ALPHA_PLAY_MODULE)
@@ -24,14 +26,6 @@
 #endif
 
 namespace Gameplay {
-namespace Layout {
-
-#if !ALPHA_EDITOR
-#include <Levels.inc>
-inline constexpr unsigned count = sizeof(levels) / sizeof(*levels);
-#endif
-
-}
 
 class Scenes {
     using Runtime = Alpha::Engine::Runtime;
@@ -266,7 +260,7 @@ private:
     }
 #endif
 #if ALPHA_PS1
-    using Storage = Alpha::Engine::Levels::SceneStorage<Layout::levels>;
+    using Storage = Alpha::Engine::Levels::SceneStorage<Layout::componentCapacity>;
 #else
     using Storage = Alpha::Engine::Levels::SceneStorage;
 #endif
