@@ -183,18 +183,22 @@ class Surface {
         fill({b.x, b.y, 1, b.h}, color);
         fill({b.x + b.w - 1, b.y, 1, b.h}, color);
     }
-    void text(Box area, std::string_view text, unsigned color = 0xd0d0d0, bool center = false,
-              bool mono = false) {
+    void textWithFont(Box area, std::string_view text, unsigned color, std::string_view font, float size,
+                      bool center = false) {
         if (auto* el = take(area)) {
             el->image->color = 0;
             el->label->text = text;
             el->label->align = center ? "center" : "left";
-            el->label->font = mono ? "ui/Code.fnt" : "";
-            el->label->size = mono ? 9.f * 36 / 22 : 14;
+            el->label->font = font;
+            el->label->size = size;
             if (color == 0xd0d0d0 || color == 0xe0e0e0)
                 color = theme.textColor;
             el->label->color = color << 8 | 255;
         }
+    }
+    void text(Box area, std::string_view text, unsigned color = 0xd0d0d0, bool center = false,
+              bool mono = false) {
+        textWithFont(area, text, color, mono ? "ui/Code.fnt" : "", mono ? 9.f * 36 / 22 : 14, center);
     }
     bool button(Box b, std::string_view title, bool active = false, bool enabled = true) {
         fill(b, active ? 0x325d89 : hover(b) && enabled ? 0x565656 : 0x404040);
