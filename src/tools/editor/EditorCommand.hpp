@@ -22,6 +22,7 @@ enum class EditorCommand {
     ReplaceText,
     TogglePlay,
     Build,
+    BuildGame,
     SaveAll,
     Close,
     Cycle,
@@ -65,7 +66,7 @@ struct EditorKeys {
         case SDL_SCANCODE_P:
             return Cmd::TogglePlay;
         case SDL_SCANCODE_B:
-            return Cmd::Build;
+            return shift ? Cmd::BuildGame : Cmd::Build;
         case SDL_SCANCODE_S:
             return shift ? Cmd::SaveAll : Cmd::None;
         case SDL_SCANCODE_W:

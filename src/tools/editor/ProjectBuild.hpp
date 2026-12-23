@@ -15,18 +15,39 @@ class ProjectBuild {
         SDL_DestroyProcess(process);
         return code == 0;
     }
-    static std::filesystem::path editorBuild() {
+    static Path editorSdk() {
         namespace fs = std::filesystem;
         const fs::path init = "lib/cmake/AlphaEngine/EditorBuild.cmake";
         if (auto sdk = SDL_getenv("ALPHA_ENGINE_ROOT"); sdk && *sdk)
-            return fs::path(sdk)/init;
+            return fs::path(sdk);
         if (auto base = SDL_GetBasePath()) {
             auto prefix = (fs::path(base)/"..").lexically_normal();
             std::error_code ec;
-            if (fs::is_regular_file(prefix/init,ec)) return prefix/init;
-            return prefix/"install"/init;
+            if (fs::is_regular_file(prefix/init,ec)) return prefix;
+            return prefix/"install";
         }
         return {};
+    }
+    static bool restoreLocalSdk(const Path& sdk) {
+        if (sdk.empty()) return true;
+        const auto* base = SDL_GetBasePath();
+        if (!base) return true;
+        const auto build = (Path(base) / "..").lexically_normal();
+        if (sdk.lexically_normal() != build / "install") return true;
+        std::error_code ec;
+        const auto package = sdk / "lib/cmake/AlphaEngine";
+        if (std::filesystem::is_regular_file(package / "LocalSDK.cmake", ec) &&
+            std::filesystem::is_regular_file(package / "EditorBuild.cmake", ec) &&
+            std::filesystem::is_regular_file(package / "AlphaEngineConfig.cmake", ec))
+            return true;
+        if (!std::filesystem::is_regular_file(build / "cmake_install.cmake", ec) ||
+            !std::filesystem::is_regular_file(build / "EditorBuild.cmake", ec))
+            return true;
+        const auto directory = build.string();
+        const auto prefix = sdk.string();
+        const char* args[]{"cmake", "--install", directory.c_str(), "--prefix", prefix.c_str(), nullptr};
+        std::cout << "Restoring AlphaEngine SDK in " << sdk << '\n';
+        return run(args);
     }
     static bool changed(const Path& path, std::filesystem::file_time_type stamp) {
         namespace fs = std::filesystem;
@@ -97,12 +118,21 @@ class ProjectBuild {
 #endif
         build = root/"build"/preset;
         project.bin = build/"bin";
-        Path init;
-        if (fs::exists(root/"cmake/ManagedToolchain.cmake",ec) &&
-            !fs::exists(root/"external/preloaded/toolchain-manager/toolchains/Acquire.cmake",ec))
-            init = editorBuild();
+        const bool hasManifest = project.readManifest();
+        if (!restoreLocalSdk(Path(project.sdk))) return false;
+        Path sdk;
+        if (fs::exists(root/"cmake/ManagedToolchain.cmake",ec)) {
+            sdk = editorSdk();
+            if (!restoreLocalSdk(sdk)) return false;
+            const auto* explicitSdk = SDL_getenv("ALPHA_ENGINE_ROOT");
+            if (!(explicitSdk && *explicitSdk) &&
+                !fs::is_regular_file(sdk / "lib/cmake/AlphaEngine/EditorBuild.cmake", ec) &&
+                fs::is_regular_file(root/"external/preloaded/toolchain-manager/toolchains/Acquire.cmake", ec))
+                sdk.clear();
+        }
+        const auto init = sdk.empty() ? Path{} : sdk / "lib/cmake/AlphaEngine/EditorBuild.cmake";
         const auto marker = build/"editor.ready";
-        if (!project.readManifest() || !fs::is_regular_file(build/"CMakeCache.txt",ec) ||
+        if (!hasManifest || !fs::is_regular_file(build/"CMakeCache.txt",ec) ||
             !fs::is_regular_file(project.cmake,ec) ||
             (!init.empty() && !fs::equivalent(init,Path(project.sdk)/"lib/cmake/AlphaEngine/EditorBuild.cmake",ec))) {
             if (!configure(preset,init) || !project.readManifest()) return false;
