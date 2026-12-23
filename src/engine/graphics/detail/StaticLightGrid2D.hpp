@@ -96,8 +96,10 @@ class PointLights2D {
             shadows_[i].cast(lights[i].position, solids, lights[i].radius);
     }
     void paint(const LightRegion2D& region, std::span<const LightSource2D> lights, float shadow) const {
+        const float texel = std::max(region.dx, region.dy);
         for (size_t i = 0; i < lights.size(); ++i) {
             const auto& lamp = lights[i];
+            const float emitterRadius = std::min(.14f, lamp.radius * .035f);
             auto x1 = region.column(lamp.position.x - lamp.radius);
             auto x2 = std::min(region.cols, 1 + region.column(lamp.position.x + lamp.radius));
             auto y1 = region.row(lamp.position.y + lamp.radius);
@@ -107,7 +109,8 @@ class PointLights2D {
                     auto p = region.point(x, y);
                     float power = lamp.sample(p, {});
                     if (power <= 0) continue;
-                    power *= 1 - shadow * (1 - shadows_[i].clear(p - lamp.position, .16f));
+                    power *= std::lerp(1 - shadow, 1.f,
+                                      shadows_[i].transmission(p - lamp.position, emitterRadius, texel));
                     auto& light = region.at(x, y).light;
                     light.x += lamp.r * power;
                     light.y += lamp.g * power;

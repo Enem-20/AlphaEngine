@@ -41,7 +41,7 @@ class DesktopLighting2D {
         }
         bool background = map_.setAmbient(ambient);
         if (bake) map_.update(area.w, area.h, camera, baked_, casters_,
-                              {scene.shafts.data(), scene.shafts.size()}, scene.dirty);
+                              {scene.shafts.data(), scene.shafts.size()}, scene.dirty, .95f);
         bool viewpoint = geometryChanged_ || vision_.origin != scene.sight.origin;
         if (viewpoint)
             vision_.cast(scene.sight.origin, solids_, scene.range);

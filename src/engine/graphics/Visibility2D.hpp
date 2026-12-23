@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <span>
+#include <utility>
 
 namespace Alpha::Engine {
 struct Occluder2D {
@@ -27,14 +28,18 @@ class Visibility2D {
             return {t, -1};
         }
     }
-    static int sector(Point2D p) {
+    static std::pair<int, float> angularPosition(Point2D p) {
         float x = std::abs(p.x), y = std::abs(p.y);
         if (x + y == 0)
-            return 0;
-        auto slot = [](float t) { return std::clamp(int((t + 1) * (side / 2)), 0, side - 1); };
+            return {0, 0};
+        auto slot = [](float t) { return (t + 1) * (side * .5f); };
         if (x >= y)
-            return (p.x > 0 ? 0 : 2 * side) + slot(p.y / p.x);
-        return (p.y > 0 ? side : 3 * side) + slot(-p.x / p.y);
+            return {p.x > 0 ? 0 : 2 * side, slot(p.y / p.x)};
+        return {p.y > 0 ? side : 3 * side, slot(-p.x / p.y)};
+    }
+    static int sector(Point2D delta) {
+        const auto [face, slot] = angularPosition(delta);
+        return face + std::clamp(int(slot), 0, side - 1);
     }
 
   public:
@@ -86,6 +91,31 @@ class Visibility2D {
             return std::clamp(1.f + gap * inverse, 0.f, 1.f);
         };
         return (sample(-2) + 2 * sample(-1) + 3 * sample(0) + 2 * sample(1) + sample(2)) / 9;
+    }
+    float transmission(Point2D delta, float emitterRadius, float texel) const {
+        constexpr int mask = 4 * side - 1;
+        const float distance = std::max(std::abs(delta.x), std::abs(delta.y));
+        if (distance <= .001f) return 1;
+        const auto [face, slot] = angularPosition(delta);
+        const float angle = face + slot;
+        const int index = int(angle);
+        const float blocker = std::min({clearTo_[index & mask], clearTo_[(index - 5) & mask],
+                                       clearTo_[(index + 5) & mask]});
+        if (distance + .5f * texel <= blocker) return 1;
+        const float penumbra = emitterRadius * std::max(0.f, distance - blocker) /
+                               std::max(.02f, blocker);
+        const float spread = std::min(6.f, penumbra * (side * .5f) / distance);
+        const float inverseTexel = 1 / std::max(.001f, texel);
+        auto visibility = [&](int i) {
+            return std::clamp(.5f + (limits_[i & mask] - distance) * inverseTexel, 0.f, 1.f);
+        };
+        auto sample = [&](float offset) {
+            const float position = angle + offset + 4 * side - .5f;
+            const int first = int(position);
+            return std::lerp(visibility(first), visibility(first + 1), position - first);
+        };
+        const float centre = sample(0);
+        return spread > 0 ? (sample(-spread) + 2 * centre + sample(spread)) * .25f : centre;
     }
     bool sees(Point2D target, Point2D direction, float cutoff, float range, float nearRadius) const {
         auto d = target - origin;

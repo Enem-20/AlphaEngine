@@ -19,14 +19,14 @@ struct LightExposure2D {
     float pulse;
 
     template<bool Shader>
-    void shade(const Irradiance2D& sample, Point2D point, float edge, std::uint8_t* out) const {
+    void shade(const Irradiance2D& sample, Point2D point, float edge, float texel, std::uint8_t* out) const {
         auto d = point - vision.origin;
         float len = d.length();
         float near = eye.proximity(len);
         float visible = eye.exposure(vision, d, len, near);
         float spot = lantern.sample(point, {});
         if (spot > 0)
-            spot *= .16f + .84f * shadows.filtered(point - lantern.position, .25f);
+            spot *= std::lerp(.05f, 1.f, shadows.transmission(point - lantern.position, .18f, texel));
         const float bounce = .58f * near * (1 - visible);
         float dim = (1 - visible - bounce) * std::clamp(eye.peripheral, 0.f, 1.f);
         float lit = visible * (1 + .10f * near) + bounce;
@@ -158,6 +158,7 @@ class LightComposite2D {
         t_ = rows;
         r_ = b_ = 0;
         const float dx = 2 * camera.halfWidth / cols, dy = 2 * camera.halfHeight / rows;
+        const float texel = std::max(dx, dy);
         const float x0 = camera.centre.x - camera.halfWidth, y0 = camera.centre.y + camera.halfHeight;
         for (unsigned y = 0; y < rows; ++y) {
             float v = (2 * y + 1.f) / rows - 1;
@@ -169,7 +170,7 @@ class LightComposite2D {
                                          (exposure.eye.cutoff - .14f) * d.length()) {
                     float u = (2 * x + 1.f) / cols - 1;
                     float edge = 1 - .57f * std::clamp((u * u + v * v - .38f) / 1.44f, 0.f, 1.f);
-                    exposure.shade<Shader>(grid.sample(x, y), point, edge, out);
+                    exposure.shade<Shader>(grid.sample(x, y), point, edge, texel, out);
                 }
                 if (out[3] || (Shader && out[0] >= LightFieldEncoding2D::encodedGlare)) {
                     l_ = std::min(l_, x);

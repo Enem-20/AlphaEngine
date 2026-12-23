@@ -30,6 +30,24 @@ inline void lightingFeatures() {
     CHECK(exposure({3, 0}) == 0);
     CHECK(exposure({.5f, 0}) == 1);
 
+    const Occluder2D post[]{{{2, 0}, {.1f, .6f}}};
+    Visibility2D shadow;
+    shadow.cast({}, post, 12);
+    CHECK(shadow.transmission({1, 0}, .24f, .02f) == 1);
+    CHECK(shadow.transmission({6, 0}, .24f, .02f) == 0);
+    CHECK(shadow.transmission({6, 6}, .24f, .02f) == 1);
+    auto penumbra = [&](float distance) {
+        int partial = 0;
+        const float edge = distance * .6f / 1.9f;
+        for (int step = -80; step <= 80; ++step) {
+            const float shade = shadow.transmission({distance, edge + step * .01f}, .24f, .02f);
+            partial += shade > .02f && shade < .98f;
+        }
+        return partial;
+    };
+    CHECK(penumbra(2.2f) > 0);
+    CHECK(penumbra(6) > penumbra(2.2f));
+
     ShadowMap2D map;
     LightShaft2D beam{{0, 2}, 0, 4, .5f, 1, 0xffffff, 1};
     CHECK(beam.valid());
