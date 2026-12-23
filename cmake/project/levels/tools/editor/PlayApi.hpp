@@ -11,18 +11,25 @@ struct ComponentChoice {
     double value{};
 };
 
+struct ComponentNumber {
+    std::string field;
+    double minimum{}, maximum{};
+    bool integral{};
+};
+
 struct ComponentSource {
     Alpha::Engine::Levels::Component value;
     std::string path;
     unsigned line{};
     std::vector<ComponentChoice> choices;
+    std::vector<ComponentNumber> numbers;
 };
 struct Surface;
 struct Box;
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 10;
+    static constexpr unsigned revision = 11;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);

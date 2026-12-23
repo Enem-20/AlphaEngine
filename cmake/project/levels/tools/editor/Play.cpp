@@ -23,7 +23,13 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
                 entry.value.type = name;
                 T defaults{};
                 Gameplay::Layout::properties(defaults, [&](const char* key, auto value) {
+                    using Value = decltype(value);
+                    using Limits = std::numeric_limits<Value>;
                     entry.value.fields.push_back({key, double(value)});
+                    double upper = double((Limits::max)());
+                    if constexpr (std::is_integral_v<Value> && sizeof(Value) >= 8)
+                        upper = std::nextafter(upper, 0.);
+                    entry.numbers.push_back({key, double(Limits::lowest()), upper, std::is_integral_v<Value>});
                 });
                 auto choice = [&](const char* field, double value, const char* label) {
                     entry.choices.push_back({field, label, value});

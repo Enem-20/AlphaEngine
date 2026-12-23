@@ -108,8 +108,8 @@ class PanelLayout {
             }
             m.down = m.pressed = m.released = m.inside = false;
         }
-        cursor(hover_);
     }
+    void finishPointer(bool custom, bool numeric) { cursor(numeric ? Edge::Right : custom ? Edge::None : hover_); }
     void draw(Surface& ui) const {
         auto line = [&](Edge edge, Box box) { ui.fill(box, edge == hover_ ? 0x538ac2 : 0x191919); };
         line(Edge::Left, {left - 1, 40, 3, ui.height - 63});

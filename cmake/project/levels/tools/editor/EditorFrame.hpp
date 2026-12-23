@@ -105,6 +105,8 @@ class EditorFrame {
     bool object(unsigned index, std::string_view type, const char* key, Query q) {
         if (index >= current().scene().objects.size() || (q.write && play_.playing()))
             return false;
+        if (q.write && documentLocked)
+            return true;
         if (type == "Object") {
             const std::string_view name = key;
             auto& scene = current().scene();
@@ -184,6 +186,8 @@ class EditorFrame {
         return true;
     }
     bool componentChange(std::string_view type, bool add) {
+        if (documentLocked)
+            return true;
         if (play_.playing() || query_.index < 1 || unsigned(query_.index) > current().scene().objects.size())
             return false;
         auto& list = change(true).scene().objects[query_.index - 1].components;
@@ -219,6 +223,8 @@ class EditorFrame {
         if (key == "selection") {
             if (!q.write)
                 return q.number(e.index + 1);
+            if (documentLocked)
+                return true;
             if (!q.index(int(e.scene().objects.size()), 0))
                 return false;
             change(false).index = int(q.value) - 1;
@@ -227,6 +233,8 @@ class EditorFrame {
         if (key == "scene") {
             if (!q.write)
                 return q.number(e.page + 1);
+            if (documentLocked)
+                return true;
             if (play_.playing() || !q.index(int(e.data.scenes.size())))
                 return false;
             auto& target = change(false);
@@ -237,12 +245,16 @@ class EditorFrame {
         if (key == "sceneName") {
             if (!q.write)
                 return q.string(e.scene().name);
+            if (documentLocked)
+                return true;
             if (play_.playing() || !q.text)
                 return false;
             change(true).scene().name = q.input();
             return true;
         }
         if (key == "unitAlias" || key == "unitScale" || key == "canvasWidth" || key == "canvasHeight") {
+            if (q.write && documentLocked)
+                return true;
             if (q.write && play_.playing())
                 return false;
             return q.access((q.write ? change(true) : current()).scene(), key.data());
@@ -366,6 +378,8 @@ class EditorFrame {
                 true);
         }
         if (key == "newObject" && q.write && q.text && !play_.playing()) {
+            if (documentLocked)
+                return true;
             label = "New object";
             auto& next = change(true);
             auto& s = next.scene();
@@ -438,7 +452,7 @@ class EditorFrame {
         bool terminalDock{};
     } drawing;
     bool retain{};
-    bool terminalToggle{};
+    bool terminalToggle{}, documentLocked{};
     std::vector<std::pair<std::string, std::string>> requests;
     std::string focus, draft, label{"Lua edit"};
     std::string_view message, submitted, answer;

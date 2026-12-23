@@ -593,6 +593,63 @@ struct WorkspaceChecks {
         return {};
     }
 
+    Status checkInspectorEdits() {
+        const PlayApi catalog{.validate = [](const PlayApi::Component& component) -> Status {
+            const auto value = component.fields.front().value;
+            return value >= 0 && value <= 2 && std::trunc(value) == value ? Status{} : fail("Invalid mode");
+        }};
+        Document doc({});
+        doc.catalog = &catalog;
+        doc.edit.scene().objects = {
+            {.name = "Parent", .role = "Rectangle", .x = 24, .width = 10, .height = 10, .color = "#ffffff",
+             .components = {{"CameraFollower", {{"mode", 2}}}}, .id = 1},
+            {.name = "Child", .role = "Rectangle", .x = 48, .width = 10, .height = 10, .color = "#ffffff",
+             .id = 2, .parent = 1},
+            {.name = "Leaf", .role = "Rectangle", .x = 72, .width = 10, .height = 10, .color = "#ffffff",
+             .id = 3, .parent = 2},
+        };
+        doc.edit.index = 0;
+        const auto mode = InspectorField::component("CameraFollower", "mode");
+        const auto original = doc.history().head();
+        if (InspectorEdit::apply(doc, mode, 3.) || doc.history().head() != original ||
+            doc.edit.object()->components.front().fields.front().value != 2.)
+            return fail("Invalid inspector choice changed the document");
+        if (auto choice = InspectorEdit::apply(doc, mode, 1.); !choice || !*choice)
+            return fail("Valid inspector choice failed");
+        const auto chosen = doc.history().head();
+        InspectorNumberDrag drag;
+        auto start = [&] {
+            drag.begin(doc, {.x = 10, .y = 20, .down = true}, {0, 0, 150, 24},
+                       InspectorField::positionX(), "24", 24, InspectorNumber::integer());
+        };
+        auto move = [&](float x, bool down = true) {
+            return drag.update(doc, {.x = x, .y = 20, .down = down, .released = !down}, 1., [](auto&&...) {});
+        };
+        auto matches = [&](int x) {
+            const auto& objects = doc.edit.scene().objects;
+            return objects[0].x == x && objects[1].x == x + 24 && objects[2].x == x + 48;
+        };
+        start();
+        if (!move(50) || !move(90) || !matches(44) || doc.history().head() != chosen)
+            return fail("Inspector preview or descendant movement failed");
+        drag.cancel(doc);
+        if (!matches(24) || doc.history().head() != chosen)
+            return fail("Inspector cancel changed the saved state or history");
+        start();
+        if (!move(50) || !move(10, false) || doc.history().head() != chosen || !matches(24))
+            return fail("Returning to the start made an inspector edit");
+        start();
+        if (!move(50) || !move(90, false) || doc.history().head() == chosen || !matches(44))
+            return fail("Inspector commit failed");
+        doc.undo();
+        if (!matches(24) || doc.history().head() != chosen)
+            return fail("Inspector drag requires more than one Undo");
+        doc.undo(true);
+        if (!matches(44))
+            return fail("Inspector drag redo lost descendants");
+        return {};
+    }
+
     Status checkSceneFiles(const std::filesystem::path& dir) {
         auto index = dir / "scenes.json";
         Document doc(index);
@@ -603,9 +660,9 @@ struct WorkspaceChecks {
         if (doc.save() || std::filesystem::exists(dir / "scenes/scene-d090.json"))
             return fail("Escaped scene collision accepted");
         doc.edit.data.scenes = {{"A", {}}, {"B", {}}};
-        if (auto result = InspectorEdit::apply(doc, "Canvas W", "1920"); !result) return result;
-        if (auto result = InspectorEdit::apply(doc, "Canvas H", "1080"); !result) return result;
-        if (InspectorEdit::apply(doc, "Canvas H", "0")) return fail("Accepted empty canvas");
+        if (auto result = InspectorEdit::apply(doc, InspectorField::canvasWidth(), "1920"); !result) return fail(result.error());
+        if (auto result = InspectorEdit::apply(doc, InspectorField::canvasHeight(), "1080"); !result) return fail(result.error());
+        if (InspectorEdit::apply(doc, InspectorField::canvasHeight(), "0")) return fail("Accepted empty canvas");
         if (auto result = doc.save(); !result) return result;
         if (auto result = doc.load(); !result) return result;
         if (doc.edit.scene().canvasWidth != 1920 || doc.edit.scene().canvasHeight != 1080)
@@ -665,6 +722,8 @@ struct WorkspaceChecks {
             return {};
         };
         w.ui_.begin(nullptr);
+        if (auto status = checkInspectorEdits(); !status)
+            return status;
         if (auto status = checkSceneFiles(file.parent_path() / "hierarchy" / "merge"); !status)
             return status;
         if (auto status = checkHierarchy(file.parent_path() / "hierarchy" / "scenes.json"); !status)

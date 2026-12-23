@@ -4,6 +4,7 @@
 #include "SceneView.hpp"
 #include "CanvasView.hpp"
 #include "InspectorEdit.hpp"
+#include "InspectorNumberDrag.hpp"
 #include "AssetPreview.hpp"
 #include "AssetOpening.hpp"
 #include "ScriptInspector.hpp"
@@ -98,7 +99,8 @@ class Workspace {
         document_.edit.page = savedPage_;
         select(savedIndex_);
     }
-    std::string message_{"Ready"}, field_, draft_;
+    std::string message_{"Ready"}, field_, draft_, originalField_, originalDraft_;
+    std::optional<InspectorField> focusedField_;
     bool canvasSelected_{};
     int offset_{};
     ObjectTree tree_;
@@ -108,6 +110,8 @@ class Workspace {
     bool error_{}, grid_{true}, snap_{};
     PanelLayout panels_;
     ComponentInspector components_;
+    InspectorNumberDrag numberDrag_;
+    bool numberHover_{};
     Box view_{};
     float scale_{};
     static constexpr unsigned panel = 0x383838, border = 0x1b1b1b, dim = 0xaaaaaa, blue = 0x467dae;
@@ -185,9 +189,19 @@ class Workspace {
         else if (*changed) select(child);
     }
     void eraseObject() { if (edits_.eraseObject()) select(-1); }
+    void applyField(InspectorField field, auto&& value) {
+        auto result = InspectorEdit::apply(document_, std::move(field), std::forward<decltype(value)>(value));
+        if (!result) report(fail(result.error()), {});
+        else if (*result) report({}, "Modified");
+    }
     void commit() {
         if (field_.empty())
             return;
+        if (field_ == std::exchange(originalField_, {}) && draft_ == originalDraft_) {
+            field_.clear();
+            canvasSelected_ = false;
+            return;
+        }
         if (field_ == "Canvas W" || field_ == "Canvas H") {
             canvasSelected_ = false;
             auto size = field_ == "Canvas W" ? document_.edit.scene().canvasWidth : document_.edit.scene().canvasHeight;
@@ -218,7 +232,10 @@ class Workspace {
             field_.clear();
             return;
         }
-        report(InspectorEdit::apply(document_, std::exchange(field_, {}), draft_), "Modified");
+        const auto editing = std::exchange(field_, {});
+        if (focusedField_ && focusedField_->label() == editing)
+            applyField(*focusedField_, draft_);
+        focusedField_.reset();
     }
 
     void keyboard(auto& w) {
@@ -267,10 +284,8 @@ class Workspace {
         } else if (ctrl && pressed(SDL_SCANCODE_D)) duplicate();
         else if (ctrl && pressed(SDL_SCANCODE_B)) dispatch(Cmd::Build);
         else if (pressed(SDL_SCANCODE_F2) && document_.edit.object()) {
-            draft_=document_.edit.object()->name;
-            field_="Name";
+            focusField(InspectorField::name(), document_.edit.object()->name);
         } else if (pressed(SDL_SCANCODE_ESCAPE)) {
-            if (components_.closeChoices()) return;
             creator_.active=false;
             select(-1);
         } else if (!ctrl && (pressed(SDL_SCANCODE_UP) || pressed(SDL_SCANCODE_DOWN) ||
@@ -791,27 +806,66 @@ class Workspace {
         }
     }
 
-    void field(int y, std::string title, std::string value, std::string key = {}) {
-        if (key.empty())
-            key = title;
+    Box fieldBox(int y, std::string_view title) {
         int offset = title.contains('.') ? std::clamp(int(title.size()) * 8 + 20, 85,
                                                       std::max(85, ui_.width - panels_.right - 88))
                                          : 85;
-        Box input{panels_.right + offset, y, ui_.width - panels_.right - offset - 13, 24};
         ui_.text({panels_.right + 12, y, offset - 15, 24}, title, dim);
-        editBox(input, value, key);
+        return {panels_.right + offset, y, ui_.width - panels_.right - offset - 13, 24};
+    }
+    void field(int y, std::string title, std::string value, std::string key = {}) {
+        editBox(fieldBox(y, title), value, key.empty() ? title : key);
+    }
+    void textField(int y, InspectorField field, const std::string& value) {
+        const auto input = fieldBox(y, field.label());
+        drawField(input, value, field.label());
+        if (!play_.playing() && ui_.click(input)) focusField(field, value);
+    }
+    void focusField(const InspectorField& field, const std::string& value) {
+        focusField(field.label(), value);
+        focusedField_ = field;
+    }
+    void focusField(const std::string& key, const std::string& value) {
+        focusedField_.reset();
+        field_ = key;
+        canvasSelected_ = key == "Canvas W" || key == "Canvas H";
+        draft_ = value;
+        originalField_ = key;
+        originalDraft_ = value;
+    }
+    void drawField(Box input, const std::string& value, const std::string& key, bool hovered = false) {
+        bool selected = canvasSelected_ && key == field_ && (key == "Canvas W" || key == "Canvas H");
+        ui_.fill(input, selected ? 0x325d89 : hovered ? 0x303030 : 0x242424);
+        ui_.outline(input, key == field_ || numberDrag_.editing(key) ? blue : border);
+        ui_.text({input.x + 6, input.y, input.w - 10, 24}, key == field_ ? draft_ + "|" : value);
     }
     void editBox(Box input, const std::string& value, const std::string& key) {
-        int y = input.y;
-        bool selected = canvasSelected_ && key == field_ && (key == "Canvas W" || key == "Canvas H");
-        ui_.fill(input, selected ? 0x325d89 : 0x242424);
-        ui_.outline(input, key == field_ ? blue : border);
-        ui_.text({input.x + 6, y, input.w - 10, 24}, key == field_ ? draft_ + "|" : value);
-        if (!play_.playing() && ui_.click(input)) {
-            field_ = key;
-            canvasSelected_ = key == "Canvas W" || key == "Canvas H";
-            draft_ = value;
+        drawField(input, value, key);
+        if (!play_.playing() && ui_.click(input)) focusField(key, value);
+    }
+    void numberBox(Box input, double value, InspectorField field, InspectorNumber number) {
+        const auto& key = field.label();
+        const bool hover = !play_.playing() && !components_.choicesOpen() && !numberDrag_.active() && ui_.hover(input);
+        const auto label = InspectorNumber::text(value);
+        numberHover_ |= hover && field_ != key;
+        drawField(input, label, key, hover);
+        if (!hover || !ui_.click(input)) return;
+        if (!ui_.mouse.down) {
+            focusField(field, label);
+        } else {
+            const auto box = ui_.absolute(input);
+            auto mouse = ui_.mouse;
+            mouse.x += box.x - input.x;
+            mouse.y += box.y - input.y;
+            mouse.pressX += box.x - input.x;
+            mouse.pressY += box.y - input.y;
+            field_.clear();
+            numberDrag_.begin(document_, mouse, box, std::move(field), label, value, number);
         }
+    }
+    void numericField(int y, InspectorField field, double value, InspectorNumber number) {
+        const auto box = fieldBox(y, field.label());
+        numberBox(box, value, std::move(field), number);
     }
     void originResult(Status result, const std::string& message) {
         if (result) {
@@ -871,7 +925,7 @@ class Workspace {
             return;
         }
         ui_.text({x, 40, w, 26}, "Inspector");
-        field(78, "Scene", e.scene().name);
+        textField(78, InspectorField::sceneName(), e.scene().name);
         if (ui_.button({x, 110, w, 23}, "Delete Scene", false, edit && e.data.scenes.size() > 1)) {
             deleteScene();
         }
@@ -888,8 +942,8 @@ class Workspace {
         if (!o) {
             if (e.scene().spatial()) ui_.text({x, 160, w, 24}, "No selection", dim);
             else {
-                field(160, "Canvas W", std::to_string(e.scene().canvasWidth));
-                field(190, "Canvas H", std::to_string(e.scene().canvasHeight));
+                numericField(160, InspectorField::canvasWidth(), e.scene().canvasWidth, InspectorNumber::integer(1));
+                numericField(190, InspectorField::canvasHeight(), e.scene().canvasHeight, InspectorNumber::integer(1));
             }
             return;
         }
@@ -916,6 +970,10 @@ class Workspace {
         if (components_.draw(ui_, document_, x, w, object, field_, draft_,
                              [&](int y, const auto& label, const auto& value, const auto& key) {
                                  field(y, label, value, key);
+                             }, [&](int y, const auto& label, double value, const auto& type, const ComponentNumber* info) {
+                                 InspectorNumber number;
+                                 if (info) number = {info->integral ? .25 : .01, info->minimum, info->maximum, info->integral};
+                                 numberBox(fieldBox(y, label), value, InspectorField::component(type, label), number);
                              })) {
             if (std::exchange(components_.createRequested, false))
                 beginCreate();
@@ -958,16 +1016,11 @@ class Workspace {
             }
             o = &live;
         }
-        field(188, "Name", o->name);
+        textField(188, InspectorField::name(), o->name);
         if (o->spatial()) {
-            auto num = [](double v) {
-                char text[32];
-                auto r = std::to_chars(text, text + sizeof(text), v, std::chars_format::general, 7);
-                return std::string(text, r.ptr);
-            };
             auto& scene = e.scene();
             ui_.text({x, 219, 69, 24}, "1 unit =", dim);
-            editBox({x + 73, 219, w - 141, 24}, num(scene.unitScale), "Unit size");
+            numberBox({x + 73, 219, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
             if (ui_.button({x + w - 65, 219, 65, 24}, scene.unitAlias.empty() ? "Units" : scene.unitAlias,
                            false, edit)) {
                 document_.store("Change unit label");
@@ -977,25 +1030,30 @@ class Workspace {
             for (int i = 0; i < 3; ++i)
                 ui_.text({x + 73 + i * step, 247, step - 3, 18}, i == 0 ? "X" : i == 1 ? "Y" : "Z",
                          i == 0 ? 0xe58d88 : i == 1 ? 0x97ca96 : 0x81b4e1, true);
-            auto row = [&](int y, const std::string& title, const char* kx, const char* ky, const char* kz,
-                           double vx, double vy, double vz) {
+            auto row = [&](int y, const std::string& title, InspectorField kx, InspectorField ky, InspectorField kz,
+                           double vx, double vy, double vz, InspectorNumber number) {
                 ui_.text({x, y, 71, 24}, title, dim);
-                editBox({x + 73, y, step - 3, 24}, num(vx), kx);
-                editBox({x + 73 + step, y, step - 3, 24}, num(vy), ky);
-                editBox({x + 73 + step * 2, y, step - 3, 24}, num(vz), kz);
+                numberBox({x + 73, y, step - 3, 24}, vx, std::move(kx), number);
+                numberBox({x + 73 + step, y, step - 3, 24}, vy, std::move(ky), number);
+                numberBox({x + 73 + step * 2, y, step - 3, 24}, vz, std::move(kz), number);
             };
             const auto suffix = scene.unitAlias.empty() ? "" : " " + scene.unitAlias;
-            row(268, "Pos" + suffix, "X", "Y", "Z", scene.display(o->x), scene.display(o->y), scene.display(o->z));
-            row(298, "Rotation", "Rot X", "Rot Y", "Rot Z", o->rx, o->ry, o->rz);
+            row(268, "Pos" + suffix, InspectorField::positionX(), InspectorField::positionY(), InspectorField::positionZ(),
+                scene.display(o->x), scene.display(o->y), scene.display(o->z),
+                {scene.display(1), scene.display(-100000), scene.display(100000)});
+            row(298, "Rotation", InspectorField::rotationX(), InspectorField::rotationY(), InspectorField::rotationZ(),
+                o->rx, o->ry, o->rz, InspectorNumber::integer(-360, 360));
             if (o->role == "Camera") {
                 auto* lens = object ? object->getComponent<Camera3D>() : nullptr;
-                field(328, "FOV", std::to_string(lens ? int(lens->verticalFov) : o->width));
-                field(358, "Priority", std::to_string(lens ? lens->priority : o->cameraPriority()));
+                numericField(328, InspectorField::fov(), lens ? lens->verticalFov : o->width, InspectorNumber::integer(1, 179));
+                numericField(358, InspectorField::priority(), lens ? lens->priority : o->cameraPriority(), InspectorNumber::integer());
             } else {
-                row(328, "Size" + suffix, "Width", "Height", "Depth", scene.display(o->width),
-                    scene.display(o->height), scene.display(o->depth));
-                row(358, "Scale", "Scale X", "Scale Y", "Scale Z", o->scaleX, o->scaleY, o->scaleZ);
-                field(392, "Color", o->color);
+                row(328, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
+                    scene.display(o->width), scene.display(o->height), scene.display(o->depth),
+                    {scene.display(1), scene.display(1), scene.display(10000)});
+                row(358, "Scale", InspectorField::scaleX(), InspectorField::scaleY(), InspectorField::scaleZ(),
+                    o->scaleX, o->scaleY, o->scaleZ, {.01, .0001, 10000});
+                textField(392, InspectorField::color(), o->color);
                 ui_.rawFill({x, 420, w, 5}, o->rgb());
                 if (o->role=="Model") ui_.text({x,433,w,24},o->model,0xadc9e4);
                 else if (ui_.button({x, 433, w, 24}, o->role, false, edit)) {
@@ -1004,13 +1062,13 @@ class Workspace {
                 }
             }
         } else {
-            field(218, "X", std::to_string(o->x));
-            field(248, "Y", std::to_string(o->y));
-            field(278, "Width", std::to_string(o->width));
-            field(308, "Height", std::to_string(o->height));
+            numericField(218, InspectorField::positionX(), o->x, InspectorNumber::integer(0, e.scene().canvasWidth));
+            numericField(248, InspectorField::positionY(), o->y, InspectorNumber::integer(0, e.scene().canvasHeight));
+            numericField(278, InspectorField::width(), o->width, InspectorNumber::integer(1, e.scene().canvasWidth));
+            numericField(308, InspectorField::height(), o->height, InspectorNumber::integer(1, e.scene().canvasHeight));
             ui_.fill({panels_.right, 346, ui_.width - panels_.right, 27}, 0x303030);
-            field(347, "Rot Z", std::to_string(o->rz));
-            field(384, "Color", o->color);
+            numericField(347, InspectorField::rotationZ(), o->rz, InspectorNumber::integer(-360, 360));
+            textField(384, InspectorField::color(), o->color);
             ui_.rawFill({x, 414, w, 8}, o->rgb());
         }
         if (o->role != "Camera") materials.field(ui_, x, 462, w, o->material, edit);
@@ -1285,8 +1343,9 @@ class Workspace {
         if (!applied)
             return false;
         const bool custom = !frame.drawing.items.empty() || !frame.drawing.panes.empty();
-        if (auto result = apply(frame); !result)
-            report(std::move(result), {});
+        if (!frame.documentLocked)
+            if (auto result = apply(frame); !result)
+                report(std::move(result), {});
         return custom;
     }
     Status apply(EditorFrame& frame, bool fromConsole = false) {
@@ -1352,9 +1411,15 @@ class Workspace {
         const bool wasPlaying = play_.playing();
         if (asset_.slicing()) asset_.sprites.advance(dt);
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
-        if (build_.ready())
+        if (build_.ready()) {
+            numberDrag_.cancel(document_);
             finishBuild();
-        auto* shortcuts = terminal_.focused() ? nullptr : window;
+        }
+        const bool choosing = components_.choicesOpen();
+        const bool scrubbing = numberDrag_.active();
+        components_.beginChoices();
+        numberHover_ = false;
+        auto* shortcuts = terminal_.focused() || choosing || scrubbing ? nullptr : window;
         if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
             tree_.cancel();
             components_.materials.close();
@@ -1375,7 +1440,19 @@ class Workspace {
         }
         const bool finding = finder_.active();
         const bool modal = history_.open || finding;
-        if (modal) {
+        if (scrubbing) {
+            if (!window || modal || play_.playing() || window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
+                numberDrag_.cancel(document_);
+            } else {
+                const bool shift = window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT);
+                const bool alt = window->isKeyDown(SDL_SCANCODE_LALT) || window->isKeyDown(SDL_SCANCODE_RALT);
+                auto result = numberDrag_.update(document_, pointer, shift ? 10. : alt ? .1 : 1.,
+                                                [&](const auto& key, const auto& value) { focusField(key, value); });
+                if (!result) report(fail(result.error()), {});
+                else if (*result) report({}, "Modified");
+            }
+        }
+        if (modal || choosing || scrubbing) {
             ui_.mouse = {};
             ui_.gestures = {};
         }
@@ -1391,11 +1468,11 @@ class Workspace {
             openStyle();
         }
         auto events = input_.take();
-        const bool terminalShortcut = window && !modal && window->isKeyPressed(SDL_SCANCODE_GRAVE) &&
+        const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(SDL_SCANCODE_GRAVE) &&
             (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL));
         terminal_.begin(modal || ui_.mouse.pressed || terminalShortcut);
         console_.begin(modal || ui_.mouse.pressed);
-        bool typing = terminalShortcut || terminal_.focused() || console_.focused() || closingHistory;
+        bool typing = choosing || scrubbing || terminalShortcut || terminal_.focused() || console_.focused() || closingHistory;
         if (terminal_.focused()) terminal_.events(events);
         else if (!terminalShortcut && console_.focused()) {
             auto command = console_.events(events);
@@ -1412,6 +1489,7 @@ class Workspace {
         bool refresh = now >= refreshAt_ && !testing_;
         EditorFrame frame(document_, components_, script_, ui_, play_, runtime_, window);
         frame.terminalToggle = terminalShortcut;
+        frame.documentLocked = choosing || scrubbing;
         if (refresh) {
             refreshAt_ = now + std::chrono::milliseconds(180);
             if (!style_.safe())
@@ -1532,6 +1610,24 @@ class Workspace {
             panels_.draw(ui_);
         }
         dockedTerminal_ = terminalVisible;
+        if (components_.choicesOpen()) {
+            if (modal || play_.playing()) components_.closeChoices();
+            else {
+                ui_.mouse = pointer;
+                ui_.gestures = gestures;
+                if (!choosing) {
+                    ui_.mouse.pressed = false;
+                    ui_.gestures.rows = 0;
+                }
+                components_.drawChoices(ui_, document_, choosing ? window : nullptr,
+                                        [&](InspectorField field, double value) { applyField(std::move(field), value); });
+                if (choosing) {
+                    ui_.mouse = {};
+                    ui_.gestures = {};
+                }
+            }
+        }
+        panels_.finishPointer(custom, !modal && (numberHover_ || numberDrag_.active()));
         if (!play_.playing() && !modal && !build_.running()) {
             for (const auto& path:ui_.gestures.files)
                 dropAsset(std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.data()),path.size())), visible && ui_.hover(view_));

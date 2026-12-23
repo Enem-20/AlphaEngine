@@ -5,6 +5,7 @@
 #include <cmath>
 #include <random>
 #include <unordered_map>
+#include <utility>
 
 namespace Alpha::Engine::Authoring {
 template<class Layout>
@@ -155,6 +156,40 @@ struct Scene {
         move(copies, spatial() ? 50 : 8, spatial() ? 0 : 8);
         return mapping[index];
     }
+    using Transform = decltype(std::declval<Object>().placement().transform());
+    static void followChild(Object& o, const typename Object::Pose& old, const Transform& before,
+                            const Transform& after) {
+        if (Layout::same(before, after))
+            return;
+        auto pose = o.placement().transform();
+        Layout::follow(pose, before, after);
+        auto rounded = [](float v) { return int(std::round(std::clamp(v, -100001.f, 100001.f))); };
+        const float unit = o.spatial() ? 100.f : 1.f;
+        if (o.x == old.x)
+            o.x = rounded(pose.position.x * unit);
+        if (o.y == old.y)
+            o.y = rounded(pose.position.y * unit);
+        if (!o.spatial()) {
+            if (o.rz == old.rz) o.rz = rounded(std::remainder(pose.rotation.z, 360.f));
+            return;
+        }
+        if (o.z == old.z)
+            o.z = rounded(pose.position.z * unit);
+        if (o.rx == old.rx)
+            o.rx = rounded(pose.rotation.x);
+        if (o.ry == old.ry)
+            o.ry = rounded(pose.rotation.y);
+        if (o.rz == old.rz)
+            o.rz = rounded(pose.rotation.z);
+        if (o.role == "Camera")
+            return;
+        if (o.width == old.width && o.scaleX == old.scaleX && o.width)
+            o.scaleX = pose.scale.x / (o.width * .01f);
+        if (o.height == old.height && o.scaleY == old.scaleY && o.height)
+            o.scaleY = pose.scale.y / (o.height * .01f);
+        if (o.depth == old.depth && o.scaleZ == old.scaleZ && o.depth)
+            o.scaleZ = pose.scale.z / (o.depth * .01f);
+    }
     Status propagate(const Scene& original) {
         if (std::ranges::none_of(objects, [](auto& o) { return o.parent != 0; }))
             return {};
@@ -171,36 +206,7 @@ struct Scene {
                 continue;
             auto before = original.objects[p].placement().transform();
             auto after = objects[p].placement().transform();
-            if (Layout::same(before, after))
-                continue;
-            auto pose = o.placement().transform();
-            Layout::follow(pose, before, after);
-            auto rounded = [](float v) { return int(std::round(std::clamp(v, -100001.f, 100001.f))); };
-            const float unit = o.spatial() ? 100.f : 1.f;
-            if (o.x == old.x)
-                o.x = rounded(pose.position.x * unit);
-            if (o.y == old.y)
-                o.y = rounded(pose.position.y * unit);
-            if (!o.spatial()) {
-                if (o.rz == old.rz) o.rz = rounded(std::remainder(pose.rotation.z,360.f));
-                continue;
-            }
-            if (o.z == old.z)
-                o.z = rounded(pose.position.z * unit);
-            if (o.rx == old.rx)
-                o.rx = rounded(pose.rotation.x);
-            if (o.ry == old.ry)
-                o.ry = rounded(pose.rotation.y);
-            if (o.rz == old.rz)
-                o.rz = rounded(pose.rotation.z);
-            if (o.role == "Camera")
-                continue;
-            if (o.width == old.width && o.scaleX == old.scaleX && o.width)
-                o.scaleX = pose.scale.x / (o.width * .01f);
-            if (o.height == old.height && o.scaleY == old.scaleY && o.height)
-                o.scaleY = pose.scale.y / (o.height * .01f);
-            if (o.depth == old.depth && o.scaleZ == old.scaleZ && o.depth)
-                o.scaleZ = pose.scale.z / (o.depth * .01f);
+            followChild(o, old.pose(), before, after);
         }
         return {};
     }
