@@ -21,6 +21,25 @@ struct SceneObject {
     std::string origin{};
     float scaleX{1}, scaleY{1}, scaleZ{1};
     std::string model{};
+    struct Pose {
+        int x, y, z, width, height, depth, rx, ry, rz;
+        float scaleX, scaleY, scaleZ;
+    };
+    Pose pose() const { return {x, y, z, width, height, depth, rx, ry, rz, scaleX, scaleY, scaleZ}; }
+    void pose(const Pose& value) {
+        x = value.x;
+        y = value.y;
+        z = value.z;
+        width = value.width;
+        height = value.height;
+        depth = value.depth;
+        rx = value.rx;
+        ry = value.ry;
+        rz = value.rz;
+        scaleX = value.scaleX;
+        scaleY = value.scaleY;
+        scaleZ = value.scaleZ;
+    }
     bool spatial() const { return role == "Model" || role == "Cube" || role == "Camera" || role == "Pyramid"; }
     int cameraPriority() const {
         int priority{};

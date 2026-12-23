@@ -3,6 +3,8 @@
 
 #include "Project.hpp"
 #include "MaterialPicker.hpp"
+#include "InspectorDropdown.hpp"
+#include "InspectorField.hpp"
 #include "Surface.hpp"
 #include <cctype>
 
@@ -15,7 +17,13 @@ class ComponentInspector {
     std::vector<Component> choices_;
     std::string filter_;
     int first_{};
+    InspectorDropdown dropdown_;
     std::string openComponent_, openField_;
+    std::vector<const ComponentChoice*> options_;
+    std::vector<std::string_view> labels_;
+    int chosen_{-1}, page_{}, objectId_{};
+    unsigned revision_{};
+    bool anchored_{};
 
     std::vector<ComponentSource> sources_;
     static std::filesystem::path folder(std::string_view type) {
@@ -73,11 +81,25 @@ class ComponentInspector {
     }
 
   public:
-    bool closeChoices() {
-        const bool open = !openField_.empty();
-        openComponent_.clear();
-        openField_.clear();
-        return open;
+    bool choicesOpen() const { return dropdown_.active(); }
+    void closeChoices() {
+        dropdown_.close();
+        options_.clear();
+        labels_.clear();
+    }
+    void beginChoices() { anchored_ = false; }
+    void drawChoices(Surface& ui, Document& doc, Window* window, auto&& apply) {
+        if (!choicesOpen()) return;
+        auto* object = doc.edit.object();
+        if (!anchored_ || !object || object->id != objectId_ || doc.edit.page != page_ ||
+            doc.history().head() != revision_) {
+            closeChoices();
+            return;
+        }
+        const int index = dropdown_.draw(ui, labels_, chosen_, window);
+        if (index >= 0)
+            apply(InspectorField::component(openComponent_, openField_), options_[index]->value);
+        if (!choicesOpen()) closeChoices();
     }
     const auto& available() {
         if (choices_.empty())
@@ -150,23 +172,8 @@ class ComponentInspector {
             first_ = 0;
         }
     }
-    static Status change(Object& object, std::string_view key, std::string_view text) {
-        double value{};
-        const auto end = text.data() + text.size();
-        auto result = std::from_chars(text.data(), end, value);
-        if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(value))
-            return fail("Expected a number");
-        for (auto& component : object.components)
-            for (auto& field : component.fields)
-                if (component.type + "." + field.name == key) {
-                    field.value = value;
-                    return {};
-                }
-        return fail("Component field not found");
-    }
-
     bool draw(Surface& ui, Document& doc, int x, int w, GameObject* live, std::string& focus,
-              std::string& draft, auto&& input) {
+              std::string& draft, auto&& input, auto&& numeric) {
         auto& entries = doc.edit.object()->components;
         auto* renderer = live ? live->getComponent<MeshRenderer>() : nullptr;
         const bool mesh = live ? renderer != nullptr : !doc.edit.object()->model.empty();
@@ -241,8 +248,6 @@ class ComponentInspector {
         int count = int(entries.size()) * 2 + (mesh ? 3 : 0);
         for (const auto& c : entries)
             count += int(c.fields.size()) + int(c.type.starts_with("UI/"));
-        if (const auto* source = find(openComponent_))
-            count += int(std::ranges::count(source->choices, openField_, &ComponentChoice::field));
         int rows = std::max(1, (ui.height - 245) / 30);
         page(ui, x, w, count, rows);
         int row = -first_;
@@ -285,55 +290,53 @@ class ComponentInspector {
             }
             const auto* source = find(it->type);
             for (auto& field : it->fields) {
-                const bool shown = row >= 0 && row < rows;
-                const auto options = source ? int(std::ranges::count(source->choices, field.name,
-                                                                  &ComponentChoice::field)) : 0;
-                const int y = 186 + row * 30;
+                const int fieldRow = row++;
+                if (fieldRow < 0 || fieldRow >= rows)
+                    continue;
+                const int y = 186 + fieldRow * 30;
+                const auto options = source ? std::ranges::count(source->choices, field.name, &ComponentChoice::field) : 0;
+                const auto value = doc.catalog ? doc.catalog->current(live, *it, field) : field.value;
                 if (!options) {
-                    if (shown)
-                        input(y, field.name, number(doc.catalog->current(live, *it, field)),
-                              it->type + "." + field.name);
-                    ++row;
+                    const ComponentNumber* number = nullptr;
+                    if (source) {
+                        const auto found = std::ranges::find(source->numbers, field.name, &ComponentNumber::field);
+                        if (found != source->numbers.end()) number = &*found;
+                    }
+                    numeric(y, field.name, value, it->type, number);
                     continue;
                 }
-                const auto value = doc.catalog->current(live, *it, field);
-                const bool expanded = openComponent_ == it->type && openField_ == field.name;
-                if (shown) {
-                    const auto selected = std::ranges::find_if(source->choices, [&](const auto& choice) {
-                        return choice.field == field.name && choice.value == value;
-                    });
-                    auto label = selected == source->choices.end() ? number(value) : selected->label;
-                    ui.text({x, y, 69, 24}, field.name, 0xcccccc);
-                    const bool clicked = ui.button({x + 73, y, w - 73, 24}, label, expanded, edit);
-                    const unsigned arrow = edit ? 0xd0d0d0 : 0x808080;
-                    for (int i = 0; i < 3; ++i)
-                        ui.fill({x + w - 17 + i, y + 10 + i, 7 - i * 2, 1}, arrow);
-                    if (clicked) {
-                        focus.clear();
-                        if (expanded) closeChoices();
-                        else {
-                            openComponent_ = it->type;
-                            openField_ = field.name;
-                            first_ += std::clamp(row + options + 1 - rows, 0, row);
-                        }
-                        return true;
+                const bool expanded = choicesOpen() && openComponent_ == it->type && openField_ == field.name;
+                const auto selected = std::ranges::find_if(source->choices, [&](const auto& choice) {
+                    return choice.field == field.name && choice.value == value;
+                });
+                auto label = selected == source->choices.end() ? number(value) : selected->label;
+                const Box box{x + 73, y, w - 73, 24};
+                ui.text({x, y, 69, 24}, field.name, 0xcccccc);
+                ui.fill(box, expanded ? 0x325d89 : ui.hover(box) && edit ? 0x404040 : 0x242424);
+                ui.outline(box, expanded ? 0x467dae : 0x1b1b1b);
+                ui.text({box.x + 6, y, box.w - 29, 24}, label, edit ? 0xe0e0e0 : 0x808080);
+                for (int i = 0; i < 4; ++i)
+                    ui.fill({x + w - 17 + i, y + 10 + i, 8 - i * 2, 1}, edit ? 0xd0d0d0 : 0x808080);
+                if (expanded) {
+                    anchored_ = true;
+                    dropdown_.place(ui.absolute(box));
+                } else if (edit && ui.click(box)) {
+                    focus.clear();
+                    openComponent_ = it->type;
+                    openField_ = field.name;
+                    objectId_ = doc.edit.object()->id;
+                    page_ = doc.edit.page;
+                    revision_ = doc.history().head();
+                    chosen_ = -1;
+                    for (const auto& option : source->choices) {
+                        if (option.field != field.name) continue;
+                        if (option.value == value) chosen_ = int(options_.size());
+                        options_.push_back(&option);
+                        labels_.push_back(option.label);
                     }
+                    anchored_ = true;
+                    dropdown_.open(ui.absolute(box), std::max(0, chosen_));
                 }
-                ++row;
-                if (expanded)
-                    for (const auto& choice : source->choices) {
-                        if (choice.field != field.name) continue;
-                        if (row >= 0 && row < rows &&
-                            ui.button({x + 73, 186 + row * 30, w - 73, 24}, choice.label, choice.value == value)) {
-                            if (field.value != choice.value) {
-                                doc.store("Set " + it->type + "." + field.name);
-                                field.value = choice.value;
-                            }
-                            closeChoices();
-                            return true;
-                        }
-                        ++row;
-                    }
             }
             if (row >= 0 && row < rows) {
                 auto* src = find(it->type);

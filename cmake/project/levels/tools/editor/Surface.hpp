@@ -143,6 +143,13 @@ class Surface {
         return {};
     }
     bool hover(Box box) const { return mouse.inside && box.contains(mouse.x, mouse.y); }
+    Box absolute(Box box) const {
+        if (local_) {
+            box.x += dx_;
+            box.y += dy_;
+        }
+        return box;
+    }
     bool click(Box box) const { return mouse.pressed && hover(box); }
     int horizontal(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.columns : 0; }
     int scroll(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.rows : 0; }
