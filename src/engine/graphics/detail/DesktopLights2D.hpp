@@ -32,13 +32,13 @@ class DesktopLighting2D {
     std::tuple<Effects...> effects_;
     using Point = Point2D;
     ShadowMap2D map_;
-    Visibility2D vision_, shadows_;
+    Visibility2D shadows_;
     ViewLight2D view_{};
-    std::vector<Occluder2D> solids_, casters_;
+    std::vector<Occluder2D> casters_;
     std::size_t fixedCasters_{};
     std::vector<LightSource2D> baked_;
     DesktopLightSettings2D lastSettings_;
-    Point lastLantern_{};
+    Point lastViewpoint_{}, lastLantern_{};
     float lastStrength_{}, overlayFrame_{};
     bool geometryChanged_{true}, castersChanged_{};
 
@@ -57,20 +57,20 @@ class DesktopLighting2D {
         if (bake) map_.update(area.w, area.h, camera, baked_, casters_,
                               {scene.shafts.data(), scene.shafts.size()}, scene.dirty || castersChanged_,
                               settings.staticShadows);
-        bool viewpoint = geometryChanged_ || vision_.origin != scene.sight.origin;
-        if (viewpoint)
-            vision_.cast(scene.sight.origin, solids_, scene.range);
+        const Point viewpoint = scene.sight.origin;
         bool moved = geometryChanged_ || castersChanged_ || lastLantern_ != lantern ||
                      settings.lanternRadius != lastSettings_.lanternRadius;
         if (moved) shadows_.cast(lantern, casters_, settings.lanternRadius);
-        bool changed = bake || background || viewpoint || moved || strength != lastStrength_ ||
+        bool changed = bake || background || viewpoint != lastViewpoint_ || moved || strength != lastStrength_ ||
                        settings != lastSettings_ || shaderChanged;
         if (changed || scene.aimChanged) {
             view_.direction = scene.direction;
             const auto [r, g, b] = settings.lanternColor;
-            map_.expose(vision_, view_, {lantern, r, g, b, strength, settings.lanternInner, settings.lanternRadius},
-                        shadows_, 1, !changed, settings.lanternShadow);
+            map_.exposeDirectional(viewpoint, view_,
+                                   {lantern, r, g, b, strength, settings.lanternInner, settings.lanternRadius},
+                                   shadows_, 1, !changed, settings.lanternShadow);
             lastLantern_ = lantern;
+            lastViewpoint_ = viewpoint;
             lastStrength_ = strength;
             lastSettings_ = settings;
         }
@@ -81,12 +81,11 @@ class DesktopLighting2D {
 
   public:
     void obstacle(Point centre, Point half, bool casts) {
-        solids_.push_back({centre, half});
         if (casts) {
             casters_.insert(casters_.begin() + fixedCasters_, Occluder2D{centre, half});
             ++fixedCasters_;
+            geometryChanged_ = true;
         }
-        geometryChanged_ = true;
     }
     void spriteShadows(std::span<const Occluder2D> shapes) {
         casters_.resize(fixedCasters_);
