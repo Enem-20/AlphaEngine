@@ -2,7 +2,7 @@
 
 namespace Editor {
 namespace {
-constexpr int cellWidth = 9, cellHeight = 18;
+constexpr int cellWidth = 9, cellHeight = 18, fontSize = 15;
 constexpr unsigned background = 0x1b1b1b, foreground = 0xebebeb;
 
 VTermKey terminalKey(SDL_Scancode code) {
@@ -188,7 +188,7 @@ void TerminalPanel::draw(Surface& ui, Box box, const std::filesystem::path& dire
             Box run{body.x + start * cellWidth, body.y + row * cellHeight, (end - start) * cellWidth, cellHeight};
             if (paint.bg != background) ui.fill(run, paint.bg);
             if (text.find_first_not_of(' ') != std::string::npos)
-                ui.text(run, text, paint.fg, false, true);
+                ui.textWithFont(run, text, paint.fg, "ui/AlphaEditorTerminal.fnt", fontSize);
             text.clear();
         };
         for (int column = 0; column < columns;) {

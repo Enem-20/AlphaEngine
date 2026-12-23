@@ -463,6 +463,7 @@ function(alpha_deploy_assets target)
         install(FILES "${index}" DESTINATION bin/${asset_root})
     endif()
     set(ui_assets "")
+    set(editor_assets "")
     if(TARGET Alpha::UI AND NOT game_PORTABLE)
         if(installed)
             set(ui_assets "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ui-assets")
@@ -471,10 +472,14 @@ function(alpha_deploy_assets target)
             set(ui_assets "${ui_module}/assets")
         endif()
         install(DIRECTORY "${ui_assets}/" DESTINATION bin/${asset_root})
+        if(game_PLAY_MODULE AND IS_DIRECTORY "${parent}/terminal/assets")
+            set(editor_assets "${parent}/terminal/assets")
+            install(DIRECTORY "${editor_assets}/" DESTINATION bin/${asset_root})
+        endif()
     endif()
     add_custom_target(${target}Assets
         COMMAND "${CMAKE_COMMAND}" "-DASSETS=${game_ASSETS}" "-DLUA=${game_LUA}" "-DCOMPONENTS=${component_dir}"
-            "-DUI_ASSETS=${ui_assets}" "-DPORTABLE=${game_PORTABLE}"
+            "-DUI_ASSETS=${ui_assets}" "-DEDITOR_ASSETS=${editor_assets}" "-DPORTABLE=${game_PORTABLE}"
             "-DSHADERS=${shader_dir}" "-DCATALOG=${index}"
             "-DDEST=$<TARGET_FILE_DIR:${target}>/${asset_root}" "-DMANIFEST=${game_dir}/assets.txt"
             -P "${templates}/game/SyncAssets.cmake"
