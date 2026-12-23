@@ -78,36 +78,36 @@ class DocumentSession {
         for (auto& entry : recent_) add(entry);
         return result;
     }
-    Status replaceProject(const Path& root, std::span<const ProjectChange> changes) {
+    Status validateProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
         auto opened = documents();
-        auto find = [&](const Path& path) -> OpenFile* {
-            auto it = std::ranges::find_if(opened, [&](const auto* file) { return file->doc.path == path; });
-            return it == opened.end() ? nullptr : *it;
-        };
         for (const auto& change : changes) {
-            auto* file = find(change.path);
+            auto it = std::ranges::find_if(opened, [&](const auto* file) { return file->doc.path == change.path; });
+            auto* file = it == opened.end() ? nullptr : *it;
+            const auto& source = change.source(direction);
             if (change.draft) {
-                if (!file || file->doc.text != change.before)
+                if (!file || file->doc.text != source)
                     return fail("Unsaved editor text changed since preview: " + change.path.filename().string());
-            } else if (file && (file->doc.dirty() || file->doc.text != ProjectChanges::normalized(change.before))) {
+            } else if (file && (file->doc.dirty() || file->doc.text != ProjectChanges::normalized(source))) {
                 return fail("Open file changed since preview: " + change.path.filename().string());
             }
         }
-        if (auto result = ProjectChanges::commit(root, changes); !result) return result;
-        for (const auto& change : changes) {
-            auto* file = find(change.path);
-            if (!file) continue;
-            if (change.draft) {
-                auto& doc = file->doc;
+        return {};
+    }
+    void acceptProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
+        for (auto* file : documents()) {
+            auto it = std::ranges::find(changes, file->doc.path, &ProjectChange::path);
+            if (it == changes.end()) continue;
+            const auto& target = it->target(direction);
+            auto& doc = file->doc;
+            if (it->draft) {
                 doc.move(0);
                 doc.move(doc.text.size(), true);
-                doc.replace(change.after);
+                doc.replace(target);
             } else {
-                file->doc.acceptSaved(change.after);
+                doc.acceptSaved(target);
             }
             file->locales = {};
         }
-        return {};
     }
     Path next(bool reverse) const {
         if (recent_.empty()) return {};

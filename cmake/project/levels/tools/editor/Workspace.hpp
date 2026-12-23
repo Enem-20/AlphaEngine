@@ -664,7 +664,7 @@ class Workspace {
             report(fail(result.error()), {});
     }
     void findProject(bool content, bool replace = false) {
-        if (play_.playing() || !script_.finishField()) return;
+        if (play_.playing() || finder_.writing() || !script_.finishField()) return;
         if (!field_.empty()) commit();
         if (!field_.empty()) return;
         const auto& doc = script_.document();
@@ -674,25 +674,29 @@ class Workspace {
         finder_.open(content, content ? script_.drafts() : ProjectSearch::Drafts{}, std::move(selection), replace);
         sceneMouse_.cancel();
     }
-    Status replaceInProject(std::span<const ProjectChange> changes) {
+    static bool replacesScenes(std::span<const ProjectChange> changes) {
         const auto assets = Editor::project.root / "assets";
-        const bool scenes = std::ranges::any_of(changes, [&](const auto& change) {
+        return std::ranges::any_of(changes, [&](const auto& change) {
             if (change.draft) return false;
             if (change.path == assets / "scenes.json") return true;
             auto relative = change.path.lexically_relative(assets);
             return !relative.empty() && (*relative.begin() == "scenes" || *relative.begin() == "origins");
         });
-        if (scenes && document_.dirty) return fail("Save scene edits before replacing text in scene files");
-        if (auto status = script_.replaceProject(changes); !status) return status;
+    }
+    Status prepareProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
+        if (document_.dirty && replacesScenes(changes)) return fail("Save scene edits before replacing text in scene files");
+        return script_.validateProjectChanges(changes, direction);
+    }
+    void finishProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
+        script_.acceptProjectChanges(changes, direction);
         files_.refresh();
-        if (scenes) {
+        if (replacesScenes(changes)) {
             if (auto status = document_.load(); !status) report(std::move(status), {});
             else {
                 restoreHistory();
                 select(-1);
             }
         }
-        return {};
     }
     void browse(const std::filesystem::path& path, bool fromSearch = false, std::string_view query = {},
                 std::size_t offset = 0, SearchOptions options = {}) {
@@ -1435,7 +1439,7 @@ class Workspace {
         const bool wasPlaying = play_.playing();
         if (asset_.slicing()) asset_.sprites.advance(dt);
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
-        if (build_.ready()) {
+        if (!finder_.writing() && build_.ready()) {
             numberDrag_.cancel(document_);
             finishBuild();
         }
@@ -1443,7 +1447,7 @@ class Workspace {
         const bool scrubbing = numberDrag_.active();
         components_.beginChoices();
         numberHover_ = false;
-        auto* shortcuts = terminal_.focused() || choosing || scrubbing ? nullptr : window;
+        auto* shortcuts = terminal_.focused() || choosing || scrubbing || finder_.writing() ? nullptr : window;
         if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
             tree_.cancel();
             components_.materials.close();
@@ -1505,7 +1509,7 @@ class Workspace {
             if (!command.empty())
                 pendingCommand_ = std::move(command);
         }
-        if (!pendingCommand_.empty())
+        if (!finder_.writing() && !pendingCommand_.empty())
             execute(std::exchange(pendingCommand_, {}), window);
         output_.flush();
         bool customInput = field_ == "LuaField";
@@ -1515,7 +1519,7 @@ class Workspace {
         bool refresh = now >= refreshAt_ && !testing_;
         EditorFrame frame(document_, components_, script_, ui_, play_, runtime_, window);
         frame.terminalToggle = terminalShortcut;
-        frame.documentLocked = choosing || scrubbing;
+        frame.documentLocked = choosing || scrubbing || finder_.writing();
         if (refresh) {
             refreshAt_ = now + std::chrono::milliseconds(180);
             if (!style_.safe())
@@ -1683,7 +1687,9 @@ class Workspace {
             ui_.gestures = gestures;
             finder_.draw(ui_, events, [&](const auto& hit, const auto& query, SearchOptions options) {
                 browse(hit.path, true, query, hit.offset, options);
-            }, [&](auto changes) { return replaceInProject(changes); }, [&] { return script_.drafts(); });
+            }, [&](auto changes, auto direction) { return prepareProjectChanges(changes, direction); },
+               [&](auto changes, auto direction) { finishProjectChanges(changes, direction); },
+               [&] { return script_.drafts(); });
         } else if (modal && history_.open) {
             ui_.mouse = pointer;
             ui_.gestures = gestures;

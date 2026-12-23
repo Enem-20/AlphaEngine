@@ -2,12 +2,14 @@
 
 #include "SearchPattern.hpp"
 #include <Alpha/Engine/SaveFile.hpp>
-#include <SDL3/SDL_stdinc.h>
 #include <filesystem>
 #include <span>
 #include <vector>
 
 namespace Editor {
+enum class ProjectChangeDirection { Replace, Undo };
+enum class ProjectChangePhase { Verify, Write, Rollback };
+
 struct ProjectChange {
     std::filesystem::path path;
     std::string before, after;
@@ -15,6 +17,13 @@ struct ProjectChange {
     std::size_t count{};
     SearchSpan first{};
     std::string preview;
+
+    const std::string& source(ProjectChangeDirection direction) const {
+        return direction == ProjectChangeDirection::Replace ? before : after;
+    }
+    const std::string& target(ProjectChangeDirection direction) const {
+        return direction == ProjectChangeDirection::Replace ? after : before;
+    }
 };
 
 struct ProjectChanges {
@@ -24,23 +33,6 @@ struct ProjectChanges {
         std::error_code error;
         return !relative.empty() && *relative.begin() != ".." && std::filesystem::canonical(path, error) == path &&
                !error && std::filesystem::is_regular_file(path, error) && !error;
-    }
-    static bool text(std::string_view input) {
-        const auto* cursor = input.data();
-        auto size = input.size();
-        while (size) {
-            const auto byte = static_cast<unsigned char>(*cursor);
-            if (byte < 128) {
-                if (byte < 32 && byte != '\n' && byte != '\r' && byte != '\t' && byte != '\f') return false;
-                ++cursor;
-                --size;
-            } else {
-                const auto before = size;
-                if (SDL_StepUTF8(&cursor, &size) == SDL_INVALID_UNICODE_CODEPOINT && before - size != 3)
-                    return false;
-            }
-        }
-        return true;
     }
     static auto normalized(std::string_view bytes) {
         if (bytes.starts_with("\xef\xbb\xbf")) bytes.remove_prefix(3);
@@ -76,8 +68,15 @@ struct ProjectChanges {
         }
     };
 
-    static Alpha::Engine::Status commit(const Path& root, std::span<const ProjectChange> changes) {
+    using Progress = void (*)(void*, ProjectChangePhase, std::size_t, std::size_t);
+
+    static Alpha::Engine::Status commit(const Path& root, std::span<const ProjectChange> changes,
+                                         ProjectChangeDirection direction = ProjectChangeDirection::Replace,
+                                         std::stop_token stop = {}, Progress progress = nullptr, void* context = nullptr) {
         using namespace Alpha::Engine;
+        auto update = [&](ProjectChangePhase phase, std::size_t count) {
+            if (progress) progress(context, phase, count, changes.size());
+        };
         auto matches = [&](const ProjectChange& change, std::string_view expected) {
             if (!inside(root, change.path)) return false;
             std::error_code error;
@@ -85,30 +84,47 @@ struct ProjectChanges {
             auto current = readDocumentFile(change.path);
             return current && *current == expected;
         };
-        for (const auto& change : changes)
-            if (!change.draft && !matches(change, change.before))
+        update(ProjectChangePhase::Verify, 0);
+        for (std::size_t i = 0; i < changes.size(); ++i) {
+            if (stop.stop_requested()) return fail("Replacement cancelled");
+            const auto& change = changes[i];
+            if (!change.draft && !matches(change, change.source(direction)))
                 return fail("File changed since preview: " + change.path.filename().string());
-        auto it = changes.begin();
+            update(ProjectChangePhase::Verify, i + 1);
+        }
+        std::size_t i = 0;
         Status status{};
-        for (; it != changes.end(); ++it) {
-            if (it->draft) continue;
-            if (!matches(*it, it->before)) {
-                status = fail("File changed during replacement: " + it->path.filename().string());
+        update(ProjectChangePhase::Write, 0);
+        for (; i < changes.size(); ++i) {
+            if (stop.stop_requested()) {
+                status = fail("Replacement cancelled");
                 break;
             }
-            status = writeDocumentFile(it->path, it->after);
-            if (!status) {
-                status.error() += " / " + it->path.filename().string();
-                break;
+            const auto& change = changes[i];
+            if (!change.draft) {
+                if (!matches(change, change.source(direction))) {
+                    status = fail("File changed during replacement: " + change.path.filename().string());
+                    break;
+                }
+                status = writeDocumentFile(change.path, change.target(direction));
+                if (!status) {
+                    status.error() += " / " + change.path.filename().string();
+                    break;
+                }
+            }
+            update(ProjectChangePhase::Write, i + 1);
+        }
+        if (!status && i) {
+            const auto written = i;
+            if (progress) progress(context, ProjectChangePhase::Rollback, 0, written);
+            while (i) {
+                const auto& change = changes[--i];
+                if (!change.draft &&
+                    (!matches(change, change.target(direction)) || !writeDocumentFile(change.path, change.source(direction))))
+                    status.error() += " / Cannot roll back " + change.path.filename().string();
+                if (progress) progress(context, ProjectChangePhase::Rollback, written - i, written);
             }
         }
-        if (!status)
-            while (it != changes.begin()) {
-                --it;
-                if (it->draft) continue;
-                if (!matches(*it, it->after) || !writeDocumentFile(it->path, it->before))
-                    status.error() += " / Cannot roll back " + it->path.filename().string();
-            }
         return status;
     }
 };

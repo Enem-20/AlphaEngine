@@ -272,12 +272,14 @@ class ScriptInspector {
     const CodeDocument& document() const { return doc(); }
     void browse(const Path& file) { open(file); }
     auto drafts() const { return session_.drafts(); }
-    Status replaceProject(std::span<const ProjectChange> changes) {
+    Status validateProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
         if (!finishField()) return fail("Finish editing the current field before replacing");
-        if (auto status = session_.replaceProject(Editor::project.root, changes); !status) return status;
+        return session_.validateProjectChanges(changes, direction);
+    }
+    void acceptProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
+        session_.acceptProjectChanges(changes, direction);
         menu_.reveal();
         viewport_.reveal = true;
-        return {};
     }
     void revealMatch(std::size_t offset, std::string_view query, SearchOptions options = {}) {
         mode(false);

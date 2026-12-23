@@ -249,7 +249,7 @@ struct WorkspaceChecks {
         auto found = index.scan(root, "тест", true, {});
         if (found.hits.size()!=2 || found.hits.front().offset!=5 || !found.hits.front().label.ends_with(":2"))
             return fail("Project content search failed");
-        if (index.cachedBytes == 0 || index.cachedBytes > ProjectSearch::cacheLimit)
+        if (index.cachedBytes() == 0 || index.cachedBytes() > ProjectSearch::cacheLimit)
             return fail("Search cache size failed");
         if (auto result = writeDocumentFile(source, "modified"); !result) return result;
         std::error_code stampError;
@@ -257,6 +257,19 @@ struct WorkspaceChecks {
             std::chrono::seconds(2),stampError);
         if (stampError || index.scan(root,"modified",true,{}).hits.size()!=1 ||
             !index.scan(root,"тест",true,{}).hits.empty()) return fail("Search cache not refreshed");
+        const auto added = source.parent_path() / "New.lua";
+        if (auto status = writeDocumentFile(added, "created after initial search"); !status) return status;
+        const auto addedFiles = index.scan(root, "new.lua", false, {});
+        if (addedFiles.hits.size() != 1 || addedFiles.hits.front().path != added)
+            return fail("Search index missed a created file");
+        const auto moved = source.parent_path() / "Renamed.lua";
+        std::filesystem::rename(added, moved, stampError);
+        if (stampError || !index.scan(root, "new.lua", false, {}).hits.empty() ||
+            index.scan(root, "renamed.lua", false, {}).hits.size() != 1)
+            return fail("Search index missed a rename");
+        std::filesystem::remove(moved, stampError);
+        if (stampError || !index.scan(root, "renamed.lua", false, {}).hits.empty())
+            return fail("Search index retained a deleted file");
         std::stop_source cancelled;
         cancelled.request_stop();
         if (!index.scan(root,"modified",true,{},cancelled.get_token()).hits.empty())
@@ -269,7 +282,8 @@ struct WorkspaceChecks {
         unsaved.revealMatch(buffer.hits.front().offset,"текст");
         if (unsaved.document().selection()!="текст" || !unsaved.dirty()) return fail("Search lost draft");
         ProjectFinder finder(root);
-        auto replace = [](std::span<const ProjectChange>) -> Status { return {}; };
+        auto prepare = [](std::span<const ProjectChange>, ProjectChangeDirection) -> Status { return {}; };
+        auto accept = [](std::span<const ProjectChange>, ProjectChangeDirection) {};
         auto drafts = [&] { return unsaved.drafts(); };
         std::vector<TextInput::Input> escape(1);
         escape.front().key.scancode = SDL_SCANCODE_ESCAPE;
@@ -277,9 +291,9 @@ struct WorkspaceChecks {
         for (int attempt = 0; attempt < 3; ++attempt) {
             finder.open(true, unsaved.drafts(), "текст");
             surface.begin(nullptr);
-            finder.draw(surface, noEvents, [](const auto&...) {}, replace, drafts);
+            finder.draw(surface, noEvents, [](const auto&...) {}, prepare, accept, drafts);
             surface.begin(nullptr);
-            finder.draw(surface, escape, [](const auto&...) {}, replace, drafts);
+            finder.draw(surface, escape, [](const auto&...) {}, prepare, accept, drafts);
             if (finder.active()) return fail("Project search did not close");
             bool collected = false;
             for (int frame = 0; frame < 1000 && !collected; ++frame) {
@@ -296,7 +310,7 @@ struct WorkspaceChecks {
             surface.begin(nullptr);
             finder.draw(surface, events, [&](const auto& hit, auto query, SearchOptions) {
                 opened = hit.path == source && hit.offset == 6 && query == "текст";
-            }, replace, drafts);
+            }, prepare, accept, drafts);
             events.clear();
             if (finder.active()) SDL_Delay(1);
         }
@@ -604,7 +618,23 @@ struct WorkspaceChecks {
                                      std::filesystem::perm_options::add, error);
         if (error) return fail(error.message());
 #endif
-        if (auto status = files.replaceProject(root, preview.changes); !status) return status;
+        ProjectReplaceJob job;
+        auto apply = [&](std::vector<ProjectChange>& changes, ProjectChangeDirection direction) -> Status {
+            if (auto status = files.validateProjectChanges(changes, direction); !status) return status;
+            const auto* plan = changes.data();
+            job.start(root, std::move(changes), direction);
+            for (int i = 0; i < 3000; ++i) {
+                if (auto result = job.collect()) {
+                    changes = std::move(result->changes);
+                    if (changes.data() != plan) return fail("Replacement copied its plan");
+                    if (result->status) files.acceptProjectChanges(changes, direction);
+                    return std::move(result->status);
+                }
+                SDL_Delay(1);
+            }
+            return fail("Background replacement did not finish");
+        };
+        if (auto status = apply(preview.changes, ProjectChangeDirection::Replace); !status) return status;
         if (readDocumentFile(first) != "\xef\xbb\xbfValue: Тест\r\nValue: Второй\r\nunchanged\n" ||
             readDocumentFile(second) != diskSecond || readDocumentFile(excluded) != diskSecond ||
             draft.text != "Value: Черновик\n")
@@ -614,13 +644,27 @@ struct WorkspaceChecks {
                 std::filesystem::perms::none || error)
             return fail("Replacement removed the executable bit");
 #endif
-        for (auto& change : preview.changes) std::swap(change.before, change.after);
-        if (auto status = files.replaceProject(root, preview.changes); !status) return status;
+        if (auto status = apply(preview.changes, ProjectChangeDirection::Undo); !status) return status;
         auto stale = plan();
         if (auto status = writeDocumentFile(first, "External\n"); !status) return status;
-        if (files.replaceProject(root, stale.changes) || readDocumentFile(first) != "External\n" ||
+        if (apply(stale.changes, ProjectChangeDirection::Replace) || readDocumentFile(first) != "External\n" ||
             draft.text != "Name: Черновик\n")
             return fail("Replacing stale results changed files");
+
+        struct Cancellation {
+            std::stop_source stop;
+            bool rolledBack{};
+        } cancel;
+        const ProjectChange changes[]{{first, "External\n", "First"}, {second, diskSecond, "Second"}};
+        auto progress = [](void* context, ProjectChangePhase phase, std::size_t done, std::size_t) {
+            auto& test = *static_cast<Cancellation*>(context);
+            if (phase == ProjectChangePhase::Write && done == 1) test.stop.request_stop();
+            if (phase == ProjectChangePhase::Rollback && done == 1) test.rolledBack = true;
+        };
+        if (ProjectChanges::commit(root, changes, ProjectChangeDirection::Replace, cancel.stop.get_token(),
+                                   progress, &cancel) ||
+            !cancel.rolledBack || readDocumentFile(first) != "External\n" || readDocumentFile(second) != diskSecond)
+            return fail("Cancelled replacement failed to roll back written files");
 
         auto zero = SearchPattern::compile("(?=.)", regex);
         if (!zero) return fail(zero.error());
