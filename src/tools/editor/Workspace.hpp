@@ -1214,22 +1214,6 @@ class Workspace {
             openSource(Editor::project.root / std::exchange(materials.requested, {}));
             return;
         }
-        if (components_.draw(ui_, document_, x, w, object, field_, draft_,
-                             [&](int y, const auto& label, const auto& value, const auto& key) {
-                                 field(y, label, value, key);
-                             }, [&](int y, const auto& label, double value, const auto& type, const ComponentNumber* info) {
-                                 InspectorNumber number;
-                                 if (info) number = {info->integral ? .25 : .01, info->minimum, info->maximum, info->integral};
-                                 numberBox(fieldBox(y, label), value, InspectorField::component(type, label), number);
-                             })) {
-            if (std::exchange(components_.createRequested, false))
-                beginCreate();
-            else if (!components_.requested.empty())
-                openSource(Editor::project.root /
-                               std::exchange(components_.requested, {}),
-                           components_.line);
-            return;
-        }
         const int parent = e.scene().indexOf(o->parent);
         auto parentRow = [&](int top) {
             ui_.text({x, top, 53, 23}, "Parent", dim);
@@ -1264,18 +1248,42 @@ class Workspace {
             o = &live;
         }
         textField(188, InspectorField::name(), o->name);
+        ui_.text({x, 218, 53, 23}, "Type", dim);
+        if (o->role == "Cube" || o->role == "Pyramid") {
+            if (ui_.button({x + 54, 218, w - 54, 23}, o->role, false, edit)) {
+                document_.store("Change shape");
+                o->role = o->role == "Cube" ? "Pyramid" : "Cube";
+            }
+        } else {
+            ui_.text({x + 60, 218, w - 60, 23}, o->role, 0xe0e0e0);
+        }
+        parentRow(248);
+        if (ui_.button({x, 278, w / 2 - 2, 25}, "Duplicate", false, edit))
+            duplicate();
+        if (ui_.button({x + w / 2, 278, w / 2, 25}, "Delete", false, edit && e.scene().canErase(e.index))) {
+            eraseObject();
+            return;
+        }
+        if (e.object() && edit)
+            originControls(x, 310, w, *e.object(), edit);
+        auto section = [&](int y, const char* title) {
+            ui_.fill({x, y, w, 24}, 0x303030);
+            ui_.text({x + 6, y, w - 12, 24}, title, 0xeeeeee);
+        };
+        section(370, "Components");
+        section(400, "Transform");
         if (o->spatial()) {
             auto& scene = e.scene();
-            ui_.text({x, 219, 69, 24}, "1 unit =", dim);
-            numberBox({x + 73, 219, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
-            if (ui_.button({x + w - 65, 219, 65, 24}, scene.unitAlias.empty() ? "Units" : scene.unitAlias,
+            ui_.text({x, 430, 69, 24}, "1 unit =", dim);
+            numberBox({x + 73, 430, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
+            if (ui_.button({x + w - 65, 430, 65, 24}, scene.unitAlias.empty() ? "Units" : scene.unitAlias,
                            false, edit)) {
                 document_.store("Change unit label");
                 scene.unitAlias = scene.unitAlias.empty() ? "m" : scene.unitAlias == "m" ? "ft" : "";
             }
             const int step = (w - 72) / 3;
             for (int i = 0; i < 3; ++i)
-                ui_.text({x + 73 + i * step, 247, step - 3, 18}, i == 0 ? "X" : i == 1 ? "Y" : "Z",
+                ui_.text({x + 73 + i * step, 457, step - 3, 18}, i == 0 ? "X" : i == 1 ? "Y" : "Z",
                          i == 0 ? 0xe58d88 : i == 1 ? 0x97ca96 : 0x81b4e1, true);
             auto row = [&](int y, const std::string& title, InspectorField kx, InspectorField ky, InspectorField kz,
                            double vx, double vy, double vz, InspectorNumber number) {
@@ -1285,51 +1293,65 @@ class Workspace {
                 numberBox({x + 73 + step * 2, y, step - 3, 24}, vz, std::move(kz), number);
             };
             const auto suffix = scene.unitAlias.empty() ? "" : " " + scene.unitAlias;
-            row(268, "Pos" + suffix, InspectorField::positionX(), InspectorField::positionY(), InspectorField::positionZ(),
+            row(477, "Pos" + suffix, InspectorField::positionX(), InspectorField::positionY(), InspectorField::positionZ(),
                 scene.display(o->x), scene.display(o->y), scene.display(o->z),
                 {scene.display(1), scene.display(-100000), scene.display(100000)});
-            row(298, "Rotation", InspectorField::rotationX(), InspectorField::rotationY(), InspectorField::rotationZ(),
+            row(507, "Rotation", InspectorField::rotationX(), InspectorField::rotationY(), InspectorField::rotationZ(),
                 o->rx, o->ry, o->rz, InspectorNumber::integer(-360, 360));
             if (o->role == "Camera") {
                 auto* lens = object ? object->getComponent<Camera3D>() : nullptr;
-                numericField(328, InspectorField::fov(), lens ? lens->verticalFov : o->width, InspectorNumber::integer(1, 179));
-                numericField(358, InspectorField::priority(), lens ? lens->priority : o->cameraPriority(), InspectorNumber::integer());
+                numericField(537, InspectorField::fov(), lens ? lens->verticalFov : o->width, InspectorNumber::integer(1, 179));
+                numericField(567, InspectorField::priority(), lens ? lens->priority : o->cameraPriority(), InspectorNumber::integer());
             } else {
-                row(328, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
+                row(537, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
                     scene.display(o->width), scene.display(o->height), scene.display(o->depth),
                     {scene.display(1), scene.display(1), scene.display(10000)});
-                row(358, "Scale", InspectorField::scaleX(), InspectorField::scaleY(), InspectorField::scaleZ(),
+                row(567, "Scale", InspectorField::scaleX(), InspectorField::scaleY(), InspectorField::scaleZ(),
                     o->scaleX, o->scaleY, o->scaleZ, {.01, .0001, 10000});
-                textField(392, InspectorField::color(), o->color);
-                ui_.rawFill({x, 420, w, 5}, o->rgb());
-                if (o->role=="Model") ui_.text({x,433,w,24},o->model,0xadc9e4);
-                else if (ui_.button({x, 433, w, 24}, o->role, false, edit)) {
-                    document_.store("Change shape");
-                    o->role = o->role == "Cube" ? "Pyramid" : "Cube";
-                }
             }
         } else {
-            numericField(218, InspectorField::positionX(), o->x, InspectorNumber::integer(0, e.scene().canvasWidth));
-            numericField(248, InspectorField::positionY(), o->y, InspectorNumber::integer(0, e.scene().canvasHeight));
-            numericField(278, InspectorField::width(), o->width, InspectorNumber::integer(1, e.scene().canvasWidth));
-            numericField(308, InspectorField::height(), o->height, InspectorNumber::integer(1, e.scene().canvasHeight));
-            ui_.fill({panels_.right, 346, ui_.width - panels_.right, 27}, 0x303030);
-            numericField(347, InspectorField::rotationZ(), o->rz, InspectorNumber::integer(-360, 360));
-            textField(384, InspectorField::color(), o->color);
-            ui_.rawFill({x, 414, w, 8}, o->rgb());
+            numericField(430, InspectorField::positionX(), o->x, InspectorNumber::integer(0, e.scene().canvasWidth));
+            numericField(460, InspectorField::positionY(), o->y, InspectorNumber::integer(0, e.scene().canvasHeight));
+            numericField(490, InspectorField::width(), o->width, InspectorNumber::integer(1, e.scene().canvasWidth));
+            numericField(520, InspectorField::height(), o->height, InspectorNumber::integer(1, e.scene().canvasHeight));
+            numericField(550, InspectorField::rotationZ(), o->rz, InspectorNumber::integer(-360, 360));
         }
-        if (o->role != "Camera") materials.field(ui_, x, 462, w, o->material, edit);
-        int actions = o->role == "Camera" ? 392 : 494;
-        parentRow(actions + 32);
-        if (ui_.button({x, actions, w / 2 - 2, 25}, "Duplicate", false, edit)) {
-            duplicate();
+        int componentTop;
+        if (o->role != "Camera") {
+            const int appearanceTop = o->spatial() ? 600 : 592;
+            section(appearanceTop, "Appearance");
+            textField(appearanceTop + 30, InspectorField::color(), o->color);
+            ui_.rawFill({x, appearanceTop + 58, w, 7}, o->rgb());
+            int row = appearanceTop + 72;
+            if (o->role == "Model") {
+                const auto model = object && object->getComponent<MeshRenderer>()
+                                       ? object->getComponent<MeshRenderer>()->model.path
+                                       : o->model;
+                ui_.text({x, row, w, 24}, "Model: " + std::string(model), 0xadc9e4);
+                row += 30;
+            }
+            const auto material = object && object->getComponent<Material>()
+                                      ? object->getComponent<Material>()->source
+                                      : o->material;
+            materials.field(ui_, x, row, w, material, edit);
+            componentTop = row + 32;
+        } else {
+            componentTop = o->spatial() ? 600 : 592;
         }
-        if (ui_.button({x + w / 2, actions, w / 2, 25}, "Delete", false, edit && e.scene().canErase(e.index))) {
-            eraseObject();
-            return;
-        }
-        if (e.object() && edit)
-            originControls(x, actions + 62, w, *e.object(), edit);
+        components_.draw(ui_, document_, x, w, componentTop, object, field_, draft_,
+                         [&](int y, const auto& label, const auto& value, const auto& key) {
+                             field(y, label, value, key);
+                         }, [&](int y, const auto& label, double value, const auto& type, const ComponentNumber* info) {
+                             InspectorNumber number;
+                             if (info) number = {info->integral ? .25 : .01, info->minimum, info->maximum, info->integral};
+                             numberBox(fieldBox(y, label), value, InspectorField::component(type, label), number);
+                         });
+        if (std::exchange(components_.createRequested, false))
+            beginCreate();
+        else if (!components_.requested.empty())
+            openSource(Editor::project.root /
+                           std::exchange(components_.requested, {}),
+                       components_.line);
     }
 
     Box nativeView() const {

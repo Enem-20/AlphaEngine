@@ -12,8 +12,8 @@ namespace Editor {
 class ComponentInspector {
     using Component = Alpha::Engine::Levels::Component;
     using Property = Alpha::Engine::Levels::Property;
-    enum class Tab { Transform, Attached, Add };
-    Tab tab_{};
+    enum class Tab { Attached, Add };
+    Tab tab_{Tab::Attached};
     std::vector<Component> choices_;
     std::string filter_;
     int first_{};
@@ -61,8 +61,8 @@ class ComponentInspector {
                                                 return std::tolower(a) == std::tolower(b);
                                             }) != text.end();
     }
-    void page(Surface& ui, int x, int width, int count, int rows) {
-        first_ += ui.scroll({x - 12, 148, width + 24, ui.height - 171});
+    void page(Surface& ui, int x, int top, int width, int count, int rows) {
+        first_ += ui.scroll({x - 12, top, width + 24, std::max(0, ui.height - top - 75)});
         first_ = std::clamp(first_, 0, std::max(0, count - rows));
         if (count <= rows)
             return;
@@ -163,7 +163,7 @@ class ComponentInspector {
     void reset() {
         materials.close();
         closeChoices();
-        tab_ = Tab::Transform;
+        tab_ = Tab::Attached;
         first_ = 0;
     }
     void search(std::string_view value) {
@@ -172,14 +172,14 @@ class ComponentInspector {
             first_ = 0;
         }
     }
-    bool draw(Surface& ui, Document& doc, int x, int w, GameObject* live, std::string& focus,
+    bool draw(Surface& ui, Document& doc, int x, int w, int top, GameObject* live, std::string& focus,
               std::string& draft, auto&& input, auto&& numeric) {
         auto& entries = doc.edit.object()->components;
-        auto* renderer = live ? live->getComponent<MeshRenderer>() : nullptr;
-        const bool mesh = live ? renderer != nullptr : !doc.edit.object()->model.empty();
         const bool edit = !live;
         if (!edit) closeChoices();
-        if (ui.button({x + w - 134, 43, 134, 24}, tab_ == Tab::Add ? "Cancel" : "+ Add Component",
+        ui.fill({x, top, w, 26}, 0x303030);
+        ui.text({x + 6, top, w - 142, 26}, "Additional components", 0xeeeeee);
+        if (ui.button({x + w - 134, top + 1, 134, 24}, tab_ == Tab::Add ? "Cancel" : "+ Add Component",
                       tab_ == Tab::Add, edit)) {
             if (tab_ == Tab::Add) {
                 tab_ = Tab::Attached;
@@ -191,20 +191,11 @@ class ComponentInspector {
                 draft.clear();
             }
         }
-        if (ui.button({x, 148, w * 2 / 5, 26}, "Transform", tab_ == Tab::Transform))
-            reset();
-        if (ui.button({x + w * 2 / 5 + 1, 148, w - w * 2 / 5 - 1, 26},
-                      "Components (" + std::to_string(entries.size() + unsigned(mesh)) + ")", tab_ != Tab::Transform)) {
-            closeChoices();
-            tab_ = Tab::Attached;
-            first_ = 0;
-        }
-        if (tab_ == Tab::Transform)
-            return false;
+        const int listTop = top + 34;
         if (tab_ == Tab::Add) {
             if (focus == "Search")
                 search(draft);
-            input(186, "Search", filter_, "Search");
+            input(listTop, "Search", filter_, "Search");
             if (ui.button({x + w - 58, ui.height - 84, 58, 24}, "+ New", false, edit))
                 createRequested = true;
             auto available = [&](const auto& entry) {
@@ -217,10 +208,10 @@ class ComponentInspector {
                 return matches(entry.type, filter_);
             };
             const int count = int(std::ranges::count_if(choices_, available));
-            int rows = std::max(1, (ui.height - 308) / 30);
-            page(ui, x, w, count, rows);
+            int rows = std::max(1, (ui.height - listTop - 150) / 30);
+            page(ui, x, listTop + 34, w, count, rows);
             if (!count)
-                ui.text({x, 220, w, 24}, "No matching components", 0xaaaaaa);
+                ui.text({x, listTop + 34, w, 24}, "No matching components", 0xaaaaaa);
             int index = 0;
             for (const auto& entry : choices_) {
                 if (!available(entry))
@@ -229,7 +220,7 @@ class ComponentInspector {
                 if (row < 0 || row >= rows)
                     continue;
                 bool added = std::ranges::find(entries, entry.type, &Component::type) != entries.end();
-                Box item{x, 220 + row * 30, w, 27};
+                Box item{x, listTop + 34 + row * 30, w, 27};
                 if (ui.button(item, entry.type + (added ? "  (added)" : ""), false, edit && !added)) {
                     doc.store("Add " + entry.type);
                     entries.push_back(entry);
@@ -243,36 +234,19 @@ class ComponentInspector {
             }
             return true;
         }
-        if (entries.empty() && !mesh)
-            ui.text({x, 186, w, 24}, "No added components", 0xaaaaaa);
-        int count = int(entries.size()) * 2 + (mesh ? 3 : 0);
+        if (entries.empty())
+            ui.text({x, listTop, w, 24}, "No added components", 0xaaaaaa);
+        int count = int(entries.size()) * 2;
         for (const auto& c : entries)
             count += int(c.fields.size()) + int(c.type.starts_with("UI/"));
-        int rows = std::max(1, (ui.height - 245) / 30);
-        page(ui, x, w, count, rows);
+        int rows = std::max(1, (ui.height - listTop - 75) / 30);
+        page(ui, x, listTop, w, count, rows);
         int row = -first_;
-        if (mesh) {
-            if (row >= 0 && row < rows) {
-                ui.fill({x, 186 + row * 30, w, 26}, 0x2a2a2a);
-                ui.text({x + 6, 186 + row * 30, w - 12, 26}, "MeshRenderer", 0xeeeeee);
-            }
-            ++row;
-            if (row >= 0 && row < rows) {
-                const auto& path = renderer ? renderer->model.path : doc.edit.object()->model;
-                ui.text({x, 186 + row * 30, w, 24}, std::filesystem::path(path).filename().string(), 0xadc9e4);
-            }
-            ++row;
-            if (row >= 0 && row < rows) {
-                const auto* paint = live ? live->getComponent<Material>() : nullptr;
-                materials.field(ui, x, 186 + row * 30, w, paint ? paint->source : doc.edit.object()->material, edit);
-            }
-            ++row;
-        }
         for (auto it = entries.begin(); it != entries.end(); ++it) {
             if (row >= rows)
                 break;
             if (row >= 0) {
-                int y = 186 + row * 30;
+                int y = listTop + row * 30;
                 ui.fill({x, y, w, 26}, 0x2a2a2a);
                 ui.text({x + 6, y, w - 80, 26}, it->type, 0xeeeeee);
                 if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit)) {
@@ -285,7 +259,7 @@ class ComponentInspector {
             ++row;
             if (it->type.starts_with("UI/")) {
                 if (row >= 0 && row < rows)
-                    materials.field(ui, x, 186 + row * 30, w, it->material, edit, it->type);
+                    materials.field(ui, x, listTop + row * 30, w, it->material, edit, it->type);
                 ++row;
             }
             const auto* source = find(it->type);
@@ -293,7 +267,7 @@ class ComponentInspector {
                 const int fieldRow = row++;
                 if (fieldRow < 0 || fieldRow >= rows)
                     continue;
-                const int y = 186 + fieldRow * 30;
+                const int y = listTop + fieldRow * 30;
                 const auto options = source ? std::ranges::count(source->choices, field.name, &ComponentChoice::field) : 0;
                 const auto value = doc.catalog ? doc.catalog->current(live, *it, field) : field.value;
                 if (!options) {
@@ -348,7 +322,7 @@ class ComponentInspector {
                 auto label = path.generic_string();
                 if (src && src->line)
                     label += ":" + std::to_string(src->line);
-                if (ui.button({x, 186 + row * 30, w, 24}, label.empty() ? "Source unavailable" : label, false,
+                if (ui.button({x, listTop + row * 30, w, 24}, label.empty() ? "Source unavailable" : label, false,
                               edit && !path.empty())) {
                     requested = path;
                     line = src ? src->line : 1;
