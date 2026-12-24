@@ -35,7 +35,7 @@ class SceneMouse {
         auto& g = ui.gestures;
         auto& p = ui.mouse;
         Navigation nav;
-        if (!mode_ && p.pressed && !(g.pressed & LeftButton)) {
+        if (!mode_ && p.pressed && !g.pressed) {
             g.pressed |= LeftButton;
             g.pressX = p.hasEdgePositions ? p.pressX : p.x;
             g.pressY = p.hasEdgePositions ? p.pressY : p.y;

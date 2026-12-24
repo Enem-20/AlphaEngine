@@ -121,11 +121,17 @@ struct Scene {
         return links.branch(index);
     }
     void move(const std::vector<int>& branch, int dx, int dy) {
+        int minX = std::numeric_limits<int>::min(), maxX = std::numeric_limits<int>::max();
+        int minY = std::numeric_limits<int>::min(), maxY = std::numeric_limits<int>::max();
         for (int i : branch) {
-            auto& o = objects[i];
-            dx = std::clamp(dx, (o.spatial() ? -100000 : 0) - o.x, (o.spatial() ? 100000 : canvasWidth) - o.x);
-            dy = std::clamp(dy, (o.spatial() ? -100000 : 0) - o.y, (o.spatial() ? 100000 : canvasHeight) - o.y);
+            const auto& o = objects[i];
+            minX = std::max(minX, (o.spatial() ? -100000 : 0) - o.x);
+            maxX = std::min(maxX, (o.spatial() ? 100000 : canvasWidth) - o.x);
+            minY = std::max(minY, (o.spatial() ? -100000 : 0) - o.y);
+            maxY = std::min(maxY, (o.spatial() ? 100000 : canvasHeight) - o.y);
         }
+        dx = std::clamp(dx, minX, maxX);
+        dy = std::clamp(dy, minY, maxY);
         for (int i : branch) {
             objects[i].x += dx;
             objects[i].y += dy;

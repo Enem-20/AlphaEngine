@@ -16,7 +16,7 @@ struct MouseFrame {
     float wheel{}, wheelX{}, wheelY{}, pressX{}, pressY{}, relativeX{}, relativeY{};
     int rows{}, columns{};
     float horizontal{};
-    bool shift{};
+    bool shift{}, control{};
     std::uint8_t pressed{}, held{};
     bool twice{}, thrice{}, alt{};
     std::vector<std::string> files;
@@ -37,6 +37,10 @@ class EditorMouse {
                      window->isKeyDown(Alpha::Engine::Key::RightAlt);
         result.shift = window->isKeyDown(Alpha::Engine::Key::LeftShift) ||
                        window->isKeyDown(Alpha::Engine::Key::RightShift);
+        result.control = window->isKeyDown(Alpha::Engine::Key::LeftCtrl) ||
+                         window->isKeyDown(Alpha::Engine::Key::RightCtrl) ||
+                         window->isKeyDown(Alpha::Engine::Key::LeftSuper) ||
+                         window->isKeyDown(Alpha::Engine::Key::RightSuper);
         const float windowWidth = static_cast<float>(window->width().value_or(width));
         const float windowHeight = static_cast<float>(window->height().value_or(height));
         const float scaleX = windowWidth > 0 ? static_cast<float>(width) / windowWidth : 1.f;
@@ -49,9 +53,9 @@ class EditorMouse {
                 const auto button = static_cast<unsigned>(event.button);
                 if (!button || button > 3) break;
                 result.pressed |= static_cast<std::uint8_t>(1u << (button - 1));
+                result.pressX = event.x * scaleX;
+                result.pressY = event.y * scaleY;
                 if (event.button == Alpha::Engine::MouseButton::Left) {
-                    result.pressX = event.x * scaleX;
-                    result.pressY = event.y * scaleY;
                     result.twice = event.clicks >= 2;
                     result.thrice = event.clicks >= 3;
                 }

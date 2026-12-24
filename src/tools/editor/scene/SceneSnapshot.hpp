@@ -16,7 +16,8 @@ inline auto values(const Object& o) {
 struct SceneSnapshot {
     std::vector<decltype(scene_snapshot::values(std::declval<const Object&>()))> objects;
     std::array<float,6> camera{};
-    int width{}, height{}, selection{};
+    int width{}, height{}, activeSelection{-1};
+    std::vector<int> selection;
     std::uint64_t assets{};
     unsigned tiles{};
     static std::array<float,6> pose(const Transform& eye) {
@@ -24,8 +25,8 @@ struct SceneSnapshot {
         return {p.x,p.y,p.z,r.x,r.y,r.z};
     }
     bool matches(const Selection& edit, Box box, Transform eye, std::uint64_t revision, unsigned image) const {
-        if (!tiles || tiles != image || assets != revision || selection != edit.index ||
-            width != box.w || height != box.h || pose(eye) != camera) return false;
+        if (!tiles || tiles != image || assets != revision || selection != edit.selection() ||
+            width != box.w || height != box.h || activeSelection != edit.index || pose(eye) != camera) return false;
         const auto& current = edit.data.scenes[edit.page].objects;
         if (current.size()!=objects.size()) return false;
         for (std::size_t i=0; i<current.size(); ++i)
@@ -37,7 +38,8 @@ struct SceneSnapshot {
         assets = revision;
         width = box.w;
         height = box.h;
-        selection = edit.index;
+        activeSelection = edit.index;
+        selection = edit.selection();
         camera = pose(eye);
         objects.clear();
         for (const auto& obj : edit.scene().objects) objects.push_back(scene_snapshot::values(obj));
