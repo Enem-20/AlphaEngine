@@ -205,7 +205,7 @@ class FileTree {
                     if (!row.expanded && i - first_ >= count - 2)
                         first_ = i;
                     refresh();
-                } else if (!row.link)
+                } else if (!row.link && ui.gestures.twice)
                     open(row.path);
             }
         }
