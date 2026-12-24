@@ -92,6 +92,7 @@ class Document {
     Selection edit;
     bool dirty{};
     explicit Document(std::filesystem::path path) : path_(std::move(path)) {}
+    const std::filesystem::path& path() const { return path_; }
     std::filesystem::path originFile(const std::string& name) const {
         return path_.parent_path() / "origins" / name;
     }

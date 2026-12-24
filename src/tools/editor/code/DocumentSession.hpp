@@ -61,6 +61,10 @@ class DocumentSession {
         for (auto& entry : recent_) result.push_back(&entry);
         return result;
     }
+    static bool contains(const Path& parent, const Path& path) {
+        auto relative = path.lexically_relative(parent);
+        return !relative.empty() && *relative.begin() != "..";
+    }
 
   public:
     auto& current(this auto& self) { return self.current_.doc; }
@@ -69,6 +73,36 @@ class DocumentSession {
             recent_, [&](const auto& entry) { return entry.doc.path == path && changed(entry); });
     }
     bool pending() const { return std::ranges::any_of(recent_, changed); }
+    bool modifiedUnder(const Path& path) const {
+        if (path.empty())
+            return false;
+        auto modified = [&](const auto& file) { return contains(path, file.doc.path) && changed(file); };
+        return modified(current_) || std::ranges::any_of(recent_, modified);
+    }
+    Status relocate(const Path& source, const Path& target) {
+        auto opened = documents();
+        for (auto* file : opened)
+            if (contains(source, file->doc.path) && changed(*file))
+                return fail("Save or close modified files before moving this entry");
+        for (auto* file : opened)
+            if (contains(source, file->doc.path)) {
+                auto relative = file->doc.path.lexically_relative(source);
+                auto destination = relative == Path(".") ? target : target / relative;
+                if (auto status = file->load(destination, true); !status)
+                    return status;
+            }
+        return {};
+    }
+    Status forget(const Path& path) {
+        auto opened = documents();
+        for (auto* file : opened)
+            if (contains(path, file->doc.path) && changed(*file))
+                return fail("Save or close modified files before deleting this entry");
+        if (contains(path, current_.doc.path))
+            current_ = {};
+        std::erase_if(recent_, [&](const auto& file) { return contains(path, file.doc.path); });
+        return {};
+    }
     auto drafts() const {
         std::map<Path, std::string> result;
         auto add = [&](const OpenFile& entry) {

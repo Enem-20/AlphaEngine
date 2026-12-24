@@ -143,7 +143,7 @@ if(ALPHA_EDITOR)
         message(FATAL_ERROR "The scene editor needs the desktop UI module")
     endif()
     set(editor_sources "${AlphaEngine_DIR}/project/levels/tools/editor")
-    alpha_add_game(${PROJECT_NAME}Play PLAY_MODULE CUSTOM_ENTRY MAIN "${editor_sources}/Play.cpp"
+    alpha_add_game(${PROJECT_NAME}Play PLAY_MODULE CUSTOM_ENTRY MAIN "${editor_sources}/play/Play.cpp"
         SCRIPTS src/scripts/cpp LUA src/scripts/lua LOADERS src/loaders)
     set(font "${AlphaEngine_DIR}/ui-assets/ui/FiraSans.fnt")
     file(STRINGS "${font}" metrics REGEX "^(info|common|page|chars|char) ")
@@ -163,7 +163,8 @@ if(ALPHA_EDITOR)
     else()
         target_link_libraries(${PROJECT_NAME}Play PRIVATE SDL3::SDL3)
     endif()
-    target_include_directories(${PROJECT_NAME}Play PRIVATE src cmake)
+    target_include_directories(${PROJECT_NAME}Play PRIVATE src cmake
+        "${editor_sources}/play" "${editor_sources}/ui")
     target_compile_definitions(${PROJECT_NAME}Play PRIVATE ALPHA_EDITOR=1 ALPHA_GAME_SCENES=1)
     target_compile_definitions(${PROJECT_NAME}Play PRIVATE ALPHA_PLAY_MODULE=1 ALPHA_SCENE_SPRITES=1)
     game_screen(${PROJECT_NAME}Play)

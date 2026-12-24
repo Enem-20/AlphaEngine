@@ -812,9 +812,16 @@ class Workspace {
             int half = (width - 10) / 2;
             if (ui_.button({4, bottom + 31, half, 22}, "Find File")) dispatch(Cmd::FindFile);
             if (ui_.button({6 + half, bottom + 31, half, 22}, "Find Text")) dispatch(Cmd::FindText);
-            files_.draw(ui_, width, bottom + 56, [&](const auto& path) { return script_.modified(path); },
+            auto modifiedFile = [&](const auto& path) {
+                auto scene = document_.path().lexically_relative(path);
+                bool openScene = !document_.path().empty() && !scene.empty() && *scene.begin() != "..";
+                return openScene || script_.modified(path);
+            };
+            files_.draw(ui_, width, bottom + 56, modifiedFile,
                         [&](const auto& path) { browse(path); },
-                        [&](Status status) { report(std::move(status), "Created"); });
+                        [&](Status status) { report(std::move(status), "Created"); },
+                        [&](const auto& from, const auto& to) { return script_.fileMoved(from, to); },
+                        [&](const auto& path) { return script_.fileRemoved(path); });
             return;
         }
         files_.cancel();

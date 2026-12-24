@@ -821,6 +821,67 @@ struct WorkspaceChecks {
         return {};
     }
 
+    static Status checkFileTreeModel(const std::filesystem::path& root) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        if (ec) return fail(ec.message());
+        const auto sourceDir = root / "source", targetDir = root / "target";
+        fs::create_directories(sourceDir, ec);
+        if (ec) return fail(ec.message());
+        fs::create_directories(targetDir, ec);
+        if (ec) return fail(ec.message());
+        const auto source = sourceDir / "Move.txt";
+        if (auto status = writeDocumentFile(source, "move me"); !status) return status;
+        ProjectTreeModel tree(root);
+        std::filesystem::path moved;
+        if (auto status = tree.move(source, targetDir, moved); !status) return status;
+        if (moved != targetDir / source.filename() || readDocumentFile(moved) != "move me")
+            return fail("File tree move failed");
+        std::filesystem::path copied;
+        if (auto status = tree.copy(moved, targetDir, copied); !status) return status;
+        if (copied == moved || readDocumentFile(moved) != "move me" || readDocumentFile(copied) != "move me")
+            return fail("File tree copy failed");
+        const auto conflictSource = sourceDir / "Conflict.txt";
+        const auto conflictTarget = targetDir / "Conflict.txt";
+        if (auto status = writeDocumentFile(conflictSource, "source"); !status) return status;
+        if (auto status = writeDocumentFile(conflictTarget, "target"); !status) return status;
+        if (tree.move(conflictSource, targetDir, moved) || !fs::exists(conflictSource) ||
+            readDocumentFile(conflictTarget) != "target")
+            return fail("File tree move overwrote an existing file");
+        if (auto status = tree.remove(moved); !status) return status;
+        if (fs::exists(moved)) return fail("File tree delete failed");
+        if (auto status = tree.remove(copied); !status) return status;
+        const auto folder = sourceDir / "Nested";
+        fs::create_directories(folder, ec);
+        if (ec) return fail(ec.message());
+        if (auto status = writeDocumentFile(folder / "Child.txt", "nested"); !status) return status;
+        const auto childFolder = folder / "ChildFolder";
+        fs::create_directories(childFolder, ec);
+        if (ec) return fail(ec.message());
+        if (!tree.canMove(folder, targetDir) || tree.canMove(folder, childFolder))
+            return fail("File tree folder move validation failed");
+        std::filesystem::path copiedFolder;
+        if (auto status = tree.copy(folder, targetDir, copiedFolder); !status) return status;
+        if (readDocumentFile(copiedFolder / "Child.txt") != "nested" || !fs::exists(folder))
+            return fail("File tree folder copy failed");
+        if (auto status = tree.remove(copiedFolder); !status) return status;
+        DocumentSession session;
+        if (auto status = session.open(folder / "Child.txt", false); !status) return status;
+        if (auto status = tree.move(folder, targetDir, moved); !status) return status;
+        if (auto status = session.relocate(folder, moved); !status) return status;
+        if (session.current().path != moved / "Child.txt")
+            return fail("File tree move did not update an open document");
+        if (readDocumentFile(moved / "Child.txt") != "nested")
+            return fail("File tree folder move failed");
+        if (auto status = tree.remove(moved); !status) return status;
+        if (auto status = session.forget(moved); !status) return status;
+        if (!session.current().path.empty())
+            return fail("File tree delete retained an open document");
+        if (fs::exists(moved)) return fail("File tree folder delete failed");
+        return {};
+    }
+
     Status check(const std::filesystem::path& file) {
         w.testing_ = true;
         constexpr int playStop = -60, pause = 0, step = 60;
@@ -847,6 +908,8 @@ struct WorkspaceChecks {
             return {};
         };
         w.ui_.begin(nullptr);
+        if (auto status = checkFileTreeModel(file.parent_path() / "file-tree"); !status)
+            return status;
         if (auto status = checkInspectorEdits(); !status)
             return status;
         if (auto status = checkSceneFiles(file.parent_path() / "hierarchy" / "merge"); !status)
