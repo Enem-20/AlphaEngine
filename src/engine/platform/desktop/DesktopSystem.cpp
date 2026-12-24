@@ -9,7 +9,7 @@ ALPHA_API Result<std::filesystem::path> executableDirectory(const char* argv0);
 }
 
 namespace Alpha::Engine {
-Result<std::filesystem::path> executableDirectory(const char* argv0) {
+ALPHA_API Result<std::filesystem::path> executableDirectory(const char* argv0) {
     if (argv0) return detail::executableDirectory(argv0);
     auto* base = SDL_GetBasePath();
     if (!base) return fail(SDL_GetError());
