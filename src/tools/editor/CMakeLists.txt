@@ -10,11 +10,24 @@ alpha_editor_regex(AlphaEditor)
 set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
-    "${editor_sources}/TerminalPanel.cpp"
+    "${editor_sources}/panels/TerminalPanel.cpp"
     "${editor_sources}/terminal/TerminalProcess.cpp"
     "${editor_sources}/terminal/TerminalScreen.cpp"
     ${vterm_sources})
-target_include_directories(AlphaEditor PRIVATE "${vterm}/include")
+target_include_directories(AlphaEditor PRIVATE
+    "${editor_sources}"
+    "${editor_sources}/asset_editor"
+    "${editor_sources}/code"
+    "${editor_sources}/core"
+    "${editor_sources}/dialogue"
+    "${editor_sources}/inspector"
+    "${editor_sources}/panels"
+    "${editor_sources}/play"
+    "${editor_sources}/project"
+    "${editor_sources}/scene"
+    "${editor_sources}/tests"
+    "${editor_sources}/ui"
+    "${vterm}/include")
 if(UNIX AND NOT APPLE)
     find_library(alpha_terminal_util util)
     if(alpha_terminal_util)

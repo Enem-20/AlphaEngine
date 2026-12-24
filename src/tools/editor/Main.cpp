@@ -1,5 +1,5 @@
 #include "ProjectBuild.hpp"
-#include "WorkspaceChecks.hpp"
+#include "tests/WorkspaceChecks.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <iostream>
 

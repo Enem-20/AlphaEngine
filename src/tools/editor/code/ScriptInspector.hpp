@@ -15,6 +15,10 @@
 namespace Editor {
 class ScriptInspector {
     using Path = std::filesystem::path;
+    static bool containsPath(const Path& parent, const Path& path) {
+        auto relative = path.lexically_relative(parent);
+        return !relative.empty() && *relative.begin() != "..";
+    }
     DocumentSession session_;
     auto& doc(this auto& self) { return self.session_.current(); }
     CodeSearch search_;
@@ -202,8 +206,27 @@ class ScriptInspector {
     std::string info;
     bool dirty() const { return doc().dirty() || menu_.dirty(); }
     bool modified(const Path& path) const {
-        if (doc().path == path) return dirty();
-        return session_.modified(path);
+        if (!doc().path.empty() && containsPath(path, doc().path) && dirty()) return true;
+        return session_.modifiedUnder(path);
+    }
+    Status fileMoved(const Path& source, const Path& target) {
+        return session_.relocate(source, target);
+    }
+    Status fileRemoved(const Path& path) {
+        const bool current = !doc().path.empty() && containsPath(path, doc().path);
+        if (current)
+            hide();
+        if (auto status = session_.forget(path); !status)
+            return status;
+        if (current) {
+            active = false;
+            search_.close();
+            diagnostics_ = {};
+            menu_ = {};
+            menu_.reveal();
+            showMenu_ = discard_ = false;
+        }
+        return {};
     }
     bool pending() const { return dirty() || session_.pending(); }
     bool saveAll() {
