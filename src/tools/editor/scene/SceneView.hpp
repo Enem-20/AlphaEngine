@@ -2,6 +2,7 @@
 
 #include "Project.hpp"
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
+#include "TransformTool.hpp"
 #include "SceneNavigation.hpp"
 #include "SceneSnapshot.hpp"
 #include <cmath>
@@ -51,9 +52,11 @@ class SceneView {
         if (ui.button({x + 213, y, 26, 22}, "-")) nav = {.mode = Navigation::Dolly, .dx = -40};
         if (ui.button({x + 240, y, 26, 22}, "+")) nav = {.mode = Navigation::Dolly, .dx = 40};
     }
-    Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Selection& edit,
-                const Navigation& nav, PreviewTiles& tiles, auto&& select, auto&& selectGroup, auto&& surface) {
+    Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Document& document,
+                TransformTool& transform, const Navigation& nav, PreviewTiles& tiles, auto&& select,
+                auto&& selectGroup, auto&& surface) {
         using namespace Alpha::Engine::Levels;
+        auto& edit = document.edit;
         objectCanTransform_ = false;
         auto& scene = edit.scene();
         auto& camera = scene.objects[scene.camera()];
@@ -84,7 +87,19 @@ class SceneView {
                 },
                 target, edit.index, pick, &meshes_, pick ? nullptr : &selection);
         };
-        if (ui.click(frame) && !nav.moving()) {
+        bool gizmoHit = false;
+        if (transform.gizmoEnabled() && ui.click(frame) && !nav.moving() && edit.object() &&
+            edit.selected(edit.index) &&
+            edit.object()->role != "Camera") {
+            const int axis = TransformTool::hit3D(ui.mouse.x, ui.mouse.y, *edit.object(), eye, camera, frame,
+                                                  transform.mode());
+            if (axis >= 0) {
+                transform.selectAxis(axis);
+                transform.begin(document, ui.mouse.x, ui.mouse.y);
+                gizmoHit = true;
+            }
+        }
+        if (!gizmoHit && ui.click(frame) && !nav.moving()) {
             Authoring::TrianglePicker pick{int(ui.mouse.x) - view.x, int(ui.mouse.y) - view.y};
             if (auto status = draw(pick, true); !status) return status;
             if (pick.hit >= 0) {
@@ -153,12 +168,18 @@ class SceneView {
         for (int i : marqueePreview_)
             if (std::ranges::find(selection, i) == selection.end())
                 selection.push_back(i);
+        Status result;
         if (snapshot_.matches(edit,frame,eye,runtime.assetRevision(),tiles.revision()))
-            return tiles.present(runtime.draw(),frame);
-        snapshot_.tiles = 0;
-        auto result = draw(paintTarget, false);
-        if (result && paintTarget.tiled)
-            snapshot_.remember(edit,frame,eye,runtime.assetRevision(),tiles.revision());
+            result = tiles.present(runtime.draw(),frame);
+        else {
+            snapshot_.tiles = 0;
+            result = draw(paintTarget, false);
+            if (result && paintTarget.tiled)
+                snapshot_.remember(edit,frame,eye,runtime.assetRevision(),tiles.revision());
+        }
+        if (transform.gizmoEnabled() && edit.object() && edit.selected(edit.index) &&
+            edit.object()->role != "Camera")
+            TransformTool::draw3D(ui, frame, *edit.object(), eye, camera, transform.mode(), transform.activeAxis());
         return result;
     }
 };
