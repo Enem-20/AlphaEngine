@@ -1428,16 +1428,37 @@ class Workspace {
                                document_.edit.object() != nullptr))
                     navigation_.focus = true;
             }
-            if (w >= 190 && !spatial && !play_.playing() &&
-                !dialogue_.toolbar(script_, ui_, {right - 187, region.y + 4, 180, 22})) {
-                if (ui_.button({right - 187, region.y + 4, 50, 22}, "Fit",
-                               canvasView_.canvas.zoom == 1 && canvasView_.canvas.x == cw * .5f && canvasView_.canvas.y == ch * .5f))
+            if (!play_.playing() && !spatial && w >= 258 &&
+                !dialogue_.toolbar(script_, ui_,
+                                  {right - 254, region.y + 4, 246, 22})) {
+                                
+                const int y = region.y + 4;
+                                
+                if (ui_.button(
+                        {right - 254, y, 50, 22},
+                        "Fit",
+                        canvasView_.canvas.zoom == 1 &&
+                        canvasView_.canvas.x == cw * .5f &&
+                        canvasView_.canvas.y == ch * .5f))
                     navigation_.reset = true;
-                if (ui_.button({right - 135, region.y + 4, 60, 22}, "Grid", grid_))
+                
+                if (ui_.button(
+                        {right - 202, y, 60, 22},
+                        "Grid",
+                        grid_))
                     grid_ = !grid_;
-                if (ui_.button({right - 73, region.y + 4, 66, 22},
-                               "Snap " + transform_.snapLabel(false), snap_))
+
+                if (ui_.button({right - 140, y, 24, 22}, "-"))
+                    transform_.adjustSnap(false, -1);
+
+                if (ui_.button(
+                        {right - 114, y, 80, 22},
+                        "Snap " + transform_.snapLabel(false),
+                        snap_))
                     snap_ = !snap_;
+                
+                if (ui_.button({right - 32, y, 24, 22}, "+"))
+                    transform_.adjustSnap(false, 1);
             }
         }
         Alpha::Engine::Levels::View view{0, 0, unsigned(std::max(1, w - 24)), unsigned(std::max(1, bottom - top - 23))};
