@@ -41,7 +41,7 @@ struct AssetOpening {
             return {Kind::Origin};
         if (model) return {Kind::Info, drag, "Drag model onto a 3D scene"};
         if (!large && editable(path)) return {Kind::Text, drag};
-        if (!large && fromSearch) {
+        if (!large) {
             std::ifstream stream(path, std::ios::binary);
             char header[8192];
             stream.read(header, sizeof header);

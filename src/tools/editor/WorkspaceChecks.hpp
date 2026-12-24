@@ -242,7 +242,14 @@ struct WorkspaceChecks {
         auto source = root / "nested" / "Source.lua";
         if (auto result = writeDocumentFile(source, "\xef\xbb\xbfline\r\nтест тест"); !result) return result;
         if (auto result = writeDocumentFile(root / "build" / "Source.lua", "тест"); !result) return result;
-        if (auto result = writeDocumentFile(root / "binary", std::string("тест") + char(0)); !result) return result;
+        const auto license = root / "LICENSE";
+        const auto binary = root / "binary";
+        if (auto result = writeDocumentFile(license, "license text"); !result) return result;
+        if (auto result = writeDocumentFile(binary, std::string("тест") + char(0)); !result) return result;
+        if (AssetOpening::resolve(root, license, false, false, false).kind != AssetOpening::Kind::Text)
+            return fail("Extensionless text file did not open");
+        if (AssetOpening::resolve(root, binary, false, false, false).kind != AssetOpening::Kind::Info)
+            return fail("Binary file opened as text");
         ProjectSearch index;
         auto files = index.scan(root, "nested/source", false, {});
         if (files.hits.size()!=1 || files.hits.front().path != source) return fail("Project path search failed");
