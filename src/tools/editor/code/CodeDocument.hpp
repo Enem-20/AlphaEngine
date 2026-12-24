@@ -128,6 +128,27 @@ class CodeDocument {
         }
         return at;
     }
+    void selectWord(std::size_t at) {
+        auto isWord = [&](std::size_t i) {
+            unsigned char c = text[i];
+            return word(static_cast<char>(c)) || c >= 128;
+        };
+        if (at >= text.size() || !isWord(at)) {
+            move(at);
+            return;
+        }
+        auto start = at, stop = next(at);
+        while (start && isWord(prev(start))) start = prev(start);
+        while (stop < text.size() && isWord(stop)) stop = next(stop);
+        move(start);
+        move(stop, true);
+    }
+    void selectLine(std::size_t at) {
+        auto start = begin(at), stop = end(at);
+        if (stop < text.size()) ++stop;
+        move(start);
+        move(stop, true);
+    }
     void vertical(int dir, bool extend) {
         move(atColumn(lineStart(row(cursor) + dir), column(cursor)), extend);
     }
