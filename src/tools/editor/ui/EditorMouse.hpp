@@ -18,7 +18,7 @@ struct MouseFrame {
     float horizontal{};
     bool shift{};
     std::uint8_t pressed{}, held{};
-    bool twice{}, alt{};
+    bool twice{}, thrice{}, alt{};
     std::vector<std::string> files;
 };
 
@@ -53,6 +53,7 @@ class EditorMouse {
                     result.pressX = event.x * scaleX;
                     result.pressY = event.y * scaleY;
                     result.twice = event.clicks >= 2;
+                    result.thrice = event.clicks >= 3;
                 }
                 break;
             }

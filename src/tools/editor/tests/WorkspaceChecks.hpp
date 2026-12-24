@@ -170,6 +170,17 @@ struct WorkspaceChecks {
         auto type = [&](std::string text) { editor.input({{}, std::move(text)}); };
         auto& surface = w.ui_;
         surface.begin(nullptr);
+        surface.mouse = {.x = 1151, .y = 110, .pressed = true, .inside = true};
+        surface.gestures.twice = true;
+        editor.draw(surface, 1000);
+        if (d.selection() != "тест") return fail("Double-click word selection failed");
+        surface.begin(nullptr);
+        surface.mouse = {.x = 1070, .y = 130, .pressed = true, .inside = true};
+        surface.gestures.thrice = true;
+        editor.draw(surface, 1000);
+        if (d.selection() != "local b = 'тест'\n") return fail("Triple-click line selection failed");
+        editor.selectText(0, 0);
+        surface.begin(nullptr);
         surface.mouse = {.x = 1080, .y = 110, .inside = true};
         surface.gestures.pressed = Editor::RightButton;
         editor.draw(surface, 1000);

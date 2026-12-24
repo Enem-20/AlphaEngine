@@ -105,14 +105,11 @@ class CodeViewport {
             if (drag && ui.hover({x, top, page.w, 20})) {
                 auto at = d.atColumn(pos, left + int((ui.mouse.x - x + 4) / 9));
                 d.move(at, !ui.mouse.pressed);
-                if (ui.mouse.pressed && ui.gestures.twice && at < stop) {
-                    auto isWord = [&](std::size_t i) {
-                        return CodeDocument::word(d.text[i]) || static_cast<unsigned char>(d.text[i]) >= 128;
-                    };
-                    if (isWord(at)) {
-                        while (d.anchor > pos && isWord(d.prev(d.anchor))) d.anchor = d.prev(d.anchor);
-                        while (d.cursor < stop && isWord(d.cursor)) d.cursor = d.next(d.cursor);
-                    }
+                if (ui.mouse.pressed && ui.gestures.thrice) {
+                    d.selectLine(at);
+                    drag = false;
+                } else if (ui.mouse.pressed && ui.gestures.twice && at < stop) {
+                    d.selectWord(at);
                     drag = false;
                 }
                 popup = false;
