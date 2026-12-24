@@ -239,10 +239,10 @@ class Workspace {
     }
 
     void keyboard(auto& w) {
-        auto pressed = [&](int key) { return w.isKeyPressed(key); };
-        bool ctrl = w.isKeyDown(224) || w.isKeyDown(228);
+        auto pressed = [&](Alpha::Engine::Key key) { return w.isKeyPressed(key); };
+        bool ctrl = w.isKeyDown(Alpha::Engine::Key::LeftCtrl) || w.isKeyDown(Alpha::Engine::Key::RightCtrl);
         if (!field_.empty()) {
-            if (pressed(41)) {
+            if (pressed(Alpha::Engine::Key::Escape)) {
                 if (field_ == "Search")
                     components_.reset();
                 if (field_ == "LuaField")
@@ -251,64 +251,67 @@ class Workspace {
                 return;
             }
             if (FieldInput::edit(field_, draft_, canvasSelected_, w)) return;
-            if (pressed(40) || pressed(SDL_SCANCODE_KP_ENTER) || ui_.mouse.pressed || (ctrl && pressed(22)))
+            if (pressed(Alpha::Engine::Key::Enter) || pressed(Alpha::Engine::Key::NumpadEnter) ||
+                ui_.mouse.pressed || (ctrl && pressed(Alpha::Engine::Key::S)))
                 commit();
             if (!ctrl)
                 return;
         }
         if (asset_.active() && !play_.playing()) {
-            if (pressed(SDL_SCANCODE_ESCAPE) || (ctrl && pressed(SDL_SCANCODE_W))) asset_.close();
-            else if (ctrl && pressed(SDL_SCANCODE_P)) dispatch(Cmd::TogglePlay);
-            else if (ctrl && pressed(SDL_SCANCODE_S) && asset_.slicing()) saveSprite(false);
-            else if (ctrl && asset_.slicing() && (pressed(SDL_SCANCODE_Z) || pressed(SDL_SCANCODE_Y)))
-                asset_.sprites.undo(pressed(SDL_SCANCODE_Y) || w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT));
-            else if (!ctrl && pressed(SDL_SCANCODE_F)) asset_.reset();
+            if (pressed(Alpha::Engine::Key::Escape) || (ctrl && pressed(Alpha::Engine::Key::W))) asset_.close();
+            else if (ctrl && pressed(Alpha::Engine::Key::P)) dispatch(Cmd::TogglePlay);
+            else if (ctrl && pressed(Alpha::Engine::Key::S) && asset_.slicing()) saveSprite(false);
+            else if (ctrl && asset_.slicing() && (pressed(Alpha::Engine::Key::Z) || pressed(Alpha::Engine::Key::Y)))
+                asset_.sprites.undo(pressed(Alpha::Engine::Key::Y) || w.isKeyDown(Alpha::Engine::Key::LeftShift) || w.isKeyDown(Alpha::Engine::Key::RightShift));
+            else if (!ctrl && pressed(Alpha::Engine::Key::F)) asset_.reset();
             else if (!ctrl && asset_.slicing()) {
-                for (auto key : {SDL_SCANCODE_SPACE,SDL_SCANCODE_LEFT,SDL_SCANCODE_RIGHT,SDL_SCANCODE_DELETE})
+                for (auto key : {Alpha::Engine::Key::Space,Alpha::Engine::Key::Left,Alpha::Engine::Key::Right,Alpha::Engine::Key::Delete})
                     if (pressed(key)) asset_.sprites.shortcut(key);
             }
             return;
         }
-        if (ctrl && pressed(SDL_SCANCODE_P)) dispatch(Cmd::TogglePlay);
+        if (ctrl && pressed(Alpha::Engine::Key::P)) dispatch(Cmd::TogglePlay);
         else if (play_.playing()) {
-            if (ctrl && pressed(47))
+            if (ctrl && pressed(Alpha::Engine::Key::LeftBracket))
                 play_.paused = !play_.paused;
-            if (ctrl && pressed(48))
+            if (ctrl && pressed(Alpha::Engine::Key::RightBracket))
                 play_.paused = play_.step = true;
-        } else if (ctrl && pressed(SDL_SCANCODE_TAB)) {
+        } else if (ctrl && pressed(Alpha::Engine::Key::Tab)) {
             creator_.active = false;
-            script_.cycle(w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT));
-        } else if (ctrl && pressed(SDL_SCANCODE_S)) {
-            if (w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT)) dispatch(Cmd::SaveAll);
+            script_.cycle(w.isKeyDown(Alpha::Engine::Key::LeftShift) || w.isKeyDown(Alpha::Engine::Key::RightShift));
+        } else if (ctrl && pressed(Alpha::Engine::Key::S)) {
+            if (w.isKeyDown(Alpha::Engine::Key::LeftShift) || w.isKeyDown(Alpha::Engine::Key::RightShift)) dispatch(Cmd::SaveAll);
             else report(document_.save(), "Saved assets/scenes.json");
-        } else if (ctrl && pressed(SDL_SCANCODE_D)) duplicate();
-        else if (ctrl && pressed(SDL_SCANCODE_B)) {
-            const bool shift = w.isKeyDown(SDL_SCANCODE_LSHIFT) || w.isKeyDown(SDL_SCANCODE_RSHIFT);
-            dispatch(EditorKeys::workspace(SDL_SCANCODE_B, shift));
+        } else if (ctrl && pressed(Alpha::Engine::Key::D)) duplicate();
+        else if (ctrl && pressed(Alpha::Engine::Key::B)) {
+            const bool shift = w.isKeyDown(Alpha::Engine::Key::LeftShift) || w.isKeyDown(Alpha::Engine::Key::RightShift);
+            dispatch(EditorKeys::workspace(Alpha::Engine::Key::B, shift));
         }
-        else if (pressed(SDL_SCANCODE_F2) && document_.edit.object()) {
+        else if (pressed(Alpha::Engine::Key::F2) && document_.edit.object()) {
             focusField(InspectorField::name(), document_.edit.object()->name);
-        } else if (pressed(SDL_SCANCODE_ESCAPE)) {
+        } else if (pressed(Alpha::Engine::Key::Escape)) {
             creator_.active=false;
             select(-1);
-        } else if (!ctrl && (pressed(SDL_SCANCODE_UP) || pressed(SDL_SCANCODE_DOWN) ||
-                             pressed(SDL_SCANCODE_LEFT) || pressed(SDL_SCANCODE_RIGHT))) {
-            int key = pressed(SDL_SCANCODE_UP) ? SDL_SCANCODE_UP : pressed(SDL_SCANCODE_DOWN) ? SDL_SCANCODE_DOWN :
-                      pressed(SDL_SCANCODE_LEFT) ? SDL_SCANCODE_LEFT : SDL_SCANCODE_RIGHT;
-            select(tree_.navigate(document_.edit,key));
+        } else if (!ctrl && (pressed(Alpha::Engine::Key::Up) || pressed(Alpha::Engine::Key::Down) ||
+                             pressed(Alpha::Engine::Key::Left) || pressed(Alpha::Engine::Key::Right))) {
+            auto key = pressed(Alpha::Engine::Key::Up) ? Alpha::Engine::Key::Up :
+                       pressed(Alpha::Engine::Key::Down) ? Alpha::Engine::Key::Down :
+                       pressed(Alpha::Engine::Key::Left) ? Alpha::Engine::Key::Left : Alpha::Engine::Key::Right;
+            select(tree_.navigate(document_.edit, key));
         }
-        else if (ctrl && (pressed(29) || pressed(28)))
-            document_.undo(pressed(28) || w.isKeyDown(225) || w.isKeyDown(229));
-        else if (!ctrl && (pressed(SDL_SCANCODE_W) || pressed(SDL_SCANCODE_E)))
-            transform_.rotate(pressed(SDL_SCANCODE_E));
+        else if (ctrl && (pressed(Alpha::Engine::Key::Z) || pressed(Alpha::Engine::Key::Y)))
+            document_.undo(pressed(Alpha::Engine::Key::Y) || w.isKeyDown(Alpha::Engine::Key::LeftShift) ||
+                           w.isKeyDown(Alpha::Engine::Key::RightShift));
+        else if (!ctrl && (pressed(Alpha::Engine::Key::W) || pressed(Alpha::Engine::Key::E)))
+            transform_.rotate(pressed(Alpha::Engine::Key::E));
         else if (!ctrl && transform_.rotating() && document_.edit.scene().spatial() &&
-                 (pressed(SDL_SCANCODE_X) || pressed(SDL_SCANCODE_Y) || pressed(SDL_SCANCODE_Z)))
-            transform_.axis(pressed(SDL_SCANCODE_X) ? 1 : pressed(SDL_SCANCODE_Y) ? 2 : 3);
-        else if (!ctrl && pressed(SDL_SCANCODE_F))
+                 (pressed(Alpha::Engine::Key::X) || pressed(Alpha::Engine::Key::Y) || pressed(Alpha::Engine::Key::Z)))
+            transform_.axis(pressed(Alpha::Engine::Key::X) ? 1 : pressed(Alpha::Engine::Key::Y) ? 2 : 3);
+        else if (!ctrl && pressed(Alpha::Engine::Key::F))
             navigation_.focus = true;
-        else if (!ctrl && pressed(SDL_SCANCODE_HOME))
+        else if (!ctrl && pressed(Alpha::Engine::Key::Home))
             navigation_.reset = true;
-        else if (pressed(76))
+        else if (pressed(Alpha::Engine::Key::Delete))
             eraseObject();
     }
 
@@ -781,7 +784,7 @@ class Workspace {
         focusRequested_=true;
         report({}, "Added " + path->key + " (" + std::to_string(path->parts.size()) + " parts) " + path->warning);
     }
-    void project(int width, int bottom) {
+    void project(int width, int bottom, Window* window) {
         auto& edit = document_.edit;
         auto& scenes = edit.data.scenes;
         ui_.fill({0, bottom + 2, width, ui_.height - bottom - 25}, panel);
@@ -817,7 +820,7 @@ class Workspace {
                 bool openScene = !document_.path().empty() && !scene.empty() && *scene.begin() != "..";
                 return openScene || script_.modified(path);
             };
-            files_.draw(ui_, width, bottom + 56, modifiedFile,
+            files_.draw(ui_, width, bottom + 56, window, modifiedFile,
                         [&](const auto& path) { browse(path); },
                         [&](Status status) { report(std::move(status), "Created"); },
                         [&](const auto& from, const auto& to) { return script_.fileMoved(from, to); },
@@ -947,7 +950,7 @@ class Workspace {
             object.origin.clear();
         }
     }
-    void inspector() {
+    void inspector(Alpha::Engine::Window* window) {
         if (creator_.active) {
             if (creator_.draw(
                     ui_, panels_.right + 12, ui_.width - panels_.right - 24, field_,
@@ -960,7 +963,7 @@ class Workspace {
         }
         if (script_.active) {
             originAsset_.clear();
-            script_.draw(ui_, panels_.right);
+            script_.draw(ui_, panels_.right, window);
             return;
         }
         auto& e = document_.edit;
@@ -1273,12 +1276,12 @@ class Workspace {
             terminal_.activate();
         }
     }
-    void drawConsole(Box box, bool output) {
-        auto command = console_.draw(ui_, box, output);
+    void drawConsole(Box box, bool output, Window* window) {
+        auto command = console_.draw(ui_, box, output, window);
         if (!command.empty())
             pendingCommand_ = std::move(command);
     }
-    void showConsole(Box box, bool output, bool ownTabs = true) {
+    void showConsole(Box box, bool output, Window* window, bool ownTabs = true) {
         if (!output && box.w >= 135 && box.h >= 73 && ownTabs) {
             const auto width = terminalTab_ ? 110 : 84;
             if (ui_.button({box.x + 3, box.y + 2, width, 22}, terminalTab_ ? "Editor Console" : "Terminal"))
@@ -1292,9 +1295,9 @@ class Workspace {
             terminal_.draw(ui_, box, Editor::project.root);
             return;
         }
-        drawConsole(box, output);
+        drawConsole(box, output, window);
     }
-    void console(int x, int y, int w) {
+    void console(int x, int y, int w, Window* window) {
         const int h = ui_.height - y - 23;
         ui_.fill({x, y, w, h}, 0x303030);
         if (style_.tabs(ui_, {x, y, w, h}, !play_.playing(), [&](auto key) { action(key); }))
@@ -1317,7 +1320,7 @@ class Workspace {
                 ui_.button({x + w - 75, y + 2, 70, 22}, "Reload", false, !play_.playing() && !script_.active))
                 action("Reload");
         }
-        showConsole({x, y + 27, w, h - 27}, outputTab_, customTabs);
+        showConsole({x, y + 27, w, h - 27}, outputTab_, window, customTabs);
     }
     void statusBar(bool overScene) {
         ui_.fill({0, ui_.height - 22, ui_.width, 22}, 0x242424);
@@ -1472,35 +1475,35 @@ class Workspace {
         numberHover_ = false;
         auto* shortcuts = terminal_.focused() || choosing || scrubbing || finder_.writing() || files_.naming()
             ? nullptr : window;
-        if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
+        if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(Alpha::Engine::Key::Escape)) {
             tree_.cancel();
             components_.materials.close();
             files_.cancel();
         }
-        if (shortcuts && window->isKeyPressed(SDL_SCANCODE_F7))
+        if (shortcuts && window->isKeyPressed(Alpha::Engine::Key::F7))
             example();
-        if (shortcuts && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_F8))
+        if (shortcuts && !finder_.active() && window->isKeyPressed(Alpha::Engine::Key::F8))
             history_.toggle(script_.active);
         bool closingHistory = history_.open;
-        if (history_.open && window && window->isKeyPressed(SDL_SCANCODE_ESCAPE))
+        if (history_.open && window && window->isKeyPressed(Alpha::Engine::Key::Escape))
             history_.open = false;
         const auto pointer = ui_.mouse;
         const auto gestures = ui_.gestures;
-        if (shortcuts && !history_.open && !play_.playing() && (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL))) {
-            if (window->isKeyPressed(SDL_SCANCODE_O)) dispatch(Cmd::FindFile);
-            if (window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT)) {
-                if (window->isKeyPressed(SDL_SCANCODE_F)) dispatch(Cmd::FindText);
-                if (window->isKeyPressed(SDL_SCANCODE_H)) dispatch(Cmd::ReplaceText);
+        if (shortcuts && !history_.open && !play_.playing() && (window->isKeyDown(Alpha::Engine::Key::LeftCtrl) || window->isKeyDown(Alpha::Engine::Key::RightCtrl))) {
+            if (window->isKeyPressed(Alpha::Engine::Key::O)) dispatch(Cmd::FindFile);
+            if (window->isKeyDown(Alpha::Engine::Key::LeftShift) || window->isKeyDown(Alpha::Engine::Key::RightShift)) {
+                if (window->isKeyPressed(Alpha::Engine::Key::F)) dispatch(Cmd::FindText);
+                if (window->isKeyPressed(Alpha::Engine::Key::H)) dispatch(Cmd::ReplaceText);
             }
         }
         const bool finding = finder_.active();
         const bool modal = history_.open || finding;
         if (scrubbing) {
-            if (!window || modal || play_.playing() || window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
+            if (!window || modal || play_.playing() || window->isKeyPressed(Alpha::Engine::Key::Escape)) {
                 numberDrag_.cancel(document_);
             } else {
-                const bool shift = window->isKeyDown(SDL_SCANCODE_LSHIFT) || window->isKeyDown(SDL_SCANCODE_RSHIFT);
-                const bool alt = window->isKeyDown(SDL_SCANCODE_LALT) || window->isKeyDown(SDL_SCANCODE_RALT);
+                const bool shift = window->isKeyDown(Alpha::Engine::Key::LeftShift) || window->isKeyDown(Alpha::Engine::Key::RightShift);
+                const bool alt = window->isKeyDown(Alpha::Engine::Key::LeftAlt) || window->isKeyDown(Alpha::Engine::Key::RightAlt);
                 auto result = numberDrag_.update(document_, pointer, shift ? 10. : alt ? .1 : 1.,
                                                 [&](const auto& key, const auto& value) { focusField(key, value); });
                 if (!result) report(fail(result.error()), {});
@@ -1511,29 +1514,29 @@ class Workspace {
             ui_.mouse = {};
             ui_.gestures = {};
         }
-        if (shortcuts && window->isKeyPressed(SDL_SCANCODE_F10)) {
+        if (shortcuts && window->isKeyPressed(Alpha::Engine::Key::F10)) {
             style_.toggleSafe(ui_, panels_);
             sceneMouse_.cancel();
             field_.clear();
             report({}, style_.safe() ? "Default layout   /   F10 to resume Lua" : "Lua layout enabled");
         }
-        if (shortcuts && !play_.playing() && window->isKeyPressed(SDL_SCANCODE_F9)) {
+        if (shortcuts && !play_.playing() && window->isKeyPressed(Alpha::Engine::Key::F9)) {
             if (!style_.safe())
                 style_.toggleSafe(ui_, panels_);
             openStyle();
         }
-        auto events = input_.take();
-        const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(SDL_SCANCODE_GRAVE) &&
-            (window->isKeyDown(SDL_SCANCODE_LCTRL) || window->isKeyDown(SDL_SCANCODE_RCTRL));
+        auto events = input_.take(window);
+        const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(Alpha::Engine::Key::Grave) &&
+            (window->isKeyDown(Alpha::Engine::Key::LeftCtrl) || window->isKeyDown(Alpha::Engine::Key::RightCtrl));
         terminal_.begin(modal || ui_.mouse.pressed || terminalShortcut);
         console_.begin(modal || ui_.mouse.pressed);
         bool typing = choosing || scrubbing || terminalShortcut || terminal_.focused() || console_.focused() || closingHistory;
         if (files_.naming() && !modal) {
             typing = true;
-            files_.input(events, [&](Status status) { report(std::move(status), "Created"); });
-        } else if (terminal_.focused()) terminal_.events(events);
+            files_.input(events, window, [&](Status status) { report(std::move(status), "Created"); });
+        } else if (terminal_.focused()) terminal_.events(events, window);
         else if (!terminalShortcut && console_.focused()) {
-            auto command = console_.events(events);
+            auto command = console_.events(events, window);
             if (!command.empty())
                 pendingCommand_ = std::move(command);
         }
@@ -1577,10 +1580,11 @@ class Workspace {
             if (script_.active) {
                 for (const auto& event : events) {
                     const auto& key=event.key;
-                    if ((key.mod & SDL_KMOD_CTRL) && !key.repeat) {
-                        if (dispatch(EditorKeys::workspace(key.scancode,key.mod & SDL_KMOD_SHIFT))) break;
+                    if ((key.mod & Alpha::Engine::KeyModifier::Control) && !key.repeat) {
+                        if (dispatch(EditorKeys::workspace(key.scancode,
+                                                           key.mod & Alpha::Engine::KeyModifier::Shift))) break;
                     }
-                    if (!graphActive || !graph_.handle(script_, event)) script_.input(event);
+                    if (!graphActive || !graph_.handle(script_, event)) script_.input(event, window);
                 }
             } else if (window)
                 keyboard(*window);
@@ -1601,10 +1605,10 @@ class Workspace {
             auto h = frame.pane("Hierarchy");
             ui_.region(h, 0, 40, h.w, h.h + 63, [&] { hierarchy(h.w, h.h + 40); });
             auto p = frame.pane("Project");
-            ui_.region(p, 0, 2, p.w, p.h + 25, [&] { project(p.w, 0); });
+            ui_.region(p, 0, 2, p.w, p.h + 25, [&] { project(p.w, 0, window); });
         } else {
             hierarchy(panels_.left, panels_.bottom);
-            project(panels_.left, panels_.bottom);
+            project(panels_.left, panels_.bottom, window);
         }
         styled_ = false;
         if (materialVersion_ != document_.history().head()) {
@@ -1645,12 +1649,12 @@ class Workspace {
         if (custom) {
             controls(frame);
             auto i = frame.pane("Inspector");
-            ui_.region(i, panels_.right, 40, panels_.right + i.w, i.h + 63, [&] { inspector(); });
+            ui_.region(i, panels_.right, 40, panels_.right + i.w, i.h + 63, [&] { inspector(window); });
             if (terminalDock)
-                drawConsole(frame.pane("Console"), false);
+                drawConsole(frame.pane("Console"), false, window);
             else
-                showConsole(frame.pane("Console"), false);
-            drawConsole(frame.pane("Output"), true);
+                showConsole(frame.pane("Console"), false, window);
+            drawConsole(frame.pane("Output"), true, window);
             if (terminalVisible) {
                 if (!dockedTerminal_ && !modal)
                     terminal_.activate();
@@ -1662,8 +1666,8 @@ class Workspace {
             const bool overScene = ui_.hover(scene);
             ui_.region(s, 0, 0, s.w, 22, [&] { statusBar(overScene); });
         } else {
-            inspector();
-            console(panels_.left + 2, panels_.bottom + 2, panels_.right - panels_.left - 4);
+            inspector(window);
+            console(panels_.left + 2, panels_.bottom + 2, panels_.right - panels_.left - 4, window);
             statusBar(ui_.hover(scene));
             panels_.draw(ui_);
         }
@@ -1685,7 +1689,8 @@ class Workspace {
                 }
             }
         }
-        panels_.finishPointer(custom, !modal && (numberHover_ || numberDrag_.active()));
+        if (auto status = panels_.finishPointer(window, custom, !modal && (numberHover_ || numberDrag_.active()));
+            !status) report(std::move(status), {});
         if (!play_.playing() && !modal && !build_.running()) {
             for (const auto& path:ui_.gestures.files)
                 dropAsset(std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.data()),path.size())), visible && ui_.hover(view_));
@@ -1698,8 +1703,9 @@ class Workspace {
         console_.finish();
         terminal_.finish();
         diagnostic(console_.takeDiagnostic());
-        input_.listen(window && (terminal_.focused() || console_.focused() || script_.active || finder_.active() ||
-                                 files_.naming()));
+        if (auto status = input_.listen(window && (terminal_.focused() || console_.focused() || script_.active ||
+                                                   finder_.active() || files_.naming()), window);
+            !status) report(std::move(status), {});
         auto changed = [&](std::string& previous, const std::string& value, Output::Level level) {
             if (value == previous)
                 return;
@@ -1714,7 +1720,7 @@ class Workspace {
         if (finding) {
             ui_.mouse = pointer;
             ui_.gestures = gestures;
-            finder_.draw(ui_, events, [&](const auto& hit, const auto& query, SearchOptions options) {
+            finder_.draw(ui_, events, window, [&](const auto& hit, const auto& query, SearchOptions options) {
                 browse(hit.path, true, query, hit.offset, options);
             }, [&](auto changes, auto direction) { return prepareProjectChanges(changes, direction); },
                [&](auto changes, auto direction) { finishProjectChanges(changes, direction); },

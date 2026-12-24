@@ -250,24 +250,24 @@ class JsonMenu {
         }
         return apply(doc, focus_, draft_.text);
     }
-    void input(CodeDocument& doc, const TextInput::Input& event) {
+    void input(CodeDocument& doc, const TextInput::Input& event, Alpha::Engine::Window* window = nullptr) {
         auto code = event.key.scancode;
-        if (code == SDL_SCANCODE_ESCAPE) {
+        if (code == Alpha::Engine::Key::Escape) {
             cancel();
             return;
         }
         if (!editing()) return;
         editLines_.clear();
-        if (code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN) {
-            draft_.vertical(code == SDL_SCANCODE_UP ? -1 : 1, event.key.mod & SDL_KMOD_SHIFT);
+        if (code == Alpha::Engine::Key::Up || code == Alpha::Engine::Key::Down) {
+            draft_.vertical(code == Alpha::Engine::Key::Up ? -1 : 1, event.key.mod & Alpha::Engine::KeyModifier::Shift);
             return;
         }
-        if (code == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_SHIFT) &&
+        if (code == Alpha::Engine::Key::Enter && (event.key.mod & Alpha::Engine::KeyModifier::Shift) &&
             data_.items[focus_].kind == Kind::String) {
             draft_.replace("\n");
             return;
         }
-        if (code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER || code == SDL_SCANCODE_TAB) {
+        if (code == Alpha::Engine::Key::Enter || code == Alpha::Engine::Key::NumpadEnter || code == Alpha::Engine::Key::Tab) {
             finish(doc);
             return;
         }
@@ -276,7 +276,7 @@ class JsonMenu {
         if (!event.text.empty())
             TextInput::insert(draft_, event.text, single);
         else
-            TextInput::edit(draft_, event.key, single);
+            (void)TextInput::edit(draft_, event.key, window, single);
     }
     void draw(Surface& ui, CodeDocument& doc, Box area, std::string_view status) {
         refresh(doc, area.w);

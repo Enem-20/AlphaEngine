@@ -102,7 +102,7 @@ class Surface {
         mouse = window->pointer().value_or(PointerState{});
         width = mouse.drawableWidth > 0 ? mouse.drawableWidth : int(window->width().value_or(1280));
         height = mouse.drawableHeight > 0 ? mouse.drawableHeight : int(window->height().value_or(720));
-        gestures = input_.read(width, height);
+        gestures = input_.read(window, width, height);
     }
     void region(Box box, int x, int y, int logicalWidth, int logicalHeight, auto&& draw) {
         if (box.w < 1 || box.h < 1)

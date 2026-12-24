@@ -131,19 +131,23 @@ class FileTree {
         dragSource_.clear();
         dragging_ = false;
     }
-    void input(std::span<const TextInput::Input> events, auto&& report) {
+    void input(std::span<const TextInput::Input> events, Alpha::Engine::Window* window, auto&& report) {
         for (const auto& event : events) {
             if (!event.text.empty()) TextInput::insert(name_, event.text, true);
-            else if (event.key.scancode == SDL_SCANCODE_ESCAPE) {
+            else if (event.key.scancode == Alpha::Engine::Key::Escape) {
                 cancel();
                 return;
-            } else if (event.key.scancode == SDL_SCANCODE_RETURN || event.key.scancode == SDL_SCANCODE_KP_ENTER) {
+            } else if (event.key.scancode == Alpha::Engine::Key::Enter || event.key.scancode == Alpha::Engine::Key::NumpadEnter) {
                 report(create());
                 return;
-            } else TextInput::edit(name_, event.key, true);
+            } else if (auto status = TextInput::edit(name_, event.key, window, true); !status) {
+                report(std::move(status));
+                return;
+            }
         }
     }
-    void draw(Surface& ui, int width, int top, auto&& modified, auto&& open, auto&& report, auto&& moved,
+    void draw(Surface& ui, int width, int top, Alpha::Engine::Window* window,
+              auto&& modified, auto&& open, auto&& report, auto&& moved,
               auto&& removed) {
         if (naming()) {
             ui.text({5, top, width - 10, 22}, creating_ == Action::NewFile ? "New File" : "New Folder");
@@ -190,7 +194,7 @@ class FileTree {
         }
         const int bottom = ui.height - 51;
         Box area{0, top, width, bottom - top};
-        const bool context = (ui.gestures.pressed & SDL_BUTTON_RMASK) && ui.hover(area);
+        const bool context = (ui.gestures.pressed & Editor::RightButton) && ui.hover(area);
         if (context) {
             destination_ = model_.root();
             contextSelection_.clear();
@@ -219,7 +223,7 @@ class FileTree {
         if (!ui.gestures.shift) first_ += ui.scroll(area);
         horizontal_.horizontal(ui, {0, top, listWidth, area.h}, std::max(1, listWidth / 9), columns, left_);
         vertical_.vertical(ui, {0, top, width, count * 21}, count, total, first_);
-        if (!menu_.active() && dragSource_.empty() && (ui.gestures.pressed & SDL_BUTTON_LMASK)) {
+        if (!menu_.active() && dragSource_.empty() && (ui.gestures.pressed & Editor::LeftButton)) {
             for (int i = first_; i < std::min(int(rows.size()), first_ + count); ++i) {
                 const auto& row = rows[i];
                 Box box{3, top + 21 * (i - first_), listWidth - 6, 21};
@@ -353,8 +357,12 @@ class FileTree {
             model_.showAll(!model_.all());
             first_ = 0;
         }
-        if (ui.button({118, bottom, width - 122, 23}, "Copy path", false, !selection_.empty()))
-            SDL_SetClipboardText(selection_.lexically_relative(model_.root()).generic_string().c_str());
+        if (ui.button({118, bottom, width - 122, 23}, "Copy path", false, !selection_.empty())) {
+            if (!window) report(fail("Clipboard unavailable"));
+            else if (auto status = window->setClipboardText(
+                         selection_.lexically_relative(model_.root()).generic_string()); !status)
+                report(std::move(status));
+        }
     }
 };
 }

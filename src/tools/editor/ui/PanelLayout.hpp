@@ -2,7 +2,6 @@
 #include "EditorProject.hpp"
 
 #include "Surface.hpp"
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <fstream>
 
@@ -11,7 +10,9 @@ class PanelLayout {
     enum class Edge { None, Left, Right, Bottom };
     Edge drag_{}, hover_{};
     int grab_{}, side_{}, footer_{166}, inspector_[3]{};
-    SDL_Cursor *horizontal_{}, *vertical_{}, *cursor_{};
+    Alpha::Engine::WindowId cursorWindow_{};
+    Alpha::Engine::CursorShape cursor_ = Alpha::Engine::CursorShape::Arrow;
+    bool cursorSet_{};
     const std::filesystem::path path = Editor::project.build / "editor.layout";
 
     Edge hit(const Surface& ui) const {
@@ -23,24 +24,6 @@ class PanelLayout {
             return Edge::Left;
         return Edge::None;
     }
-    void cursor(Edge edge) {
-        if (!SDL_WasInit(SDL_INIT_VIDEO))
-            return;
-        SDL_Cursor* next{};
-        if (edge != Edge::None) {
-            bool vertical = edge == Edge::Bottom;
-            auto& handle = vertical ? vertical_ : horizontal_;
-            if (!handle)
-                handle = SDL_CreateSystemCursor(vertical ? SDL_SYSTEM_CURSOR_NS_RESIZE
-                                                         : SDL_SYSTEM_CURSOR_EW_RESIZE);
-            next = handle;
-        }
-        if (cursor_ != next) {
-            SDL_SetCursor(next ? next : SDL_GetDefaultCursor());
-            cursor_ = next;
-        }
-    }
-
   public:
     int left{}, right{}, bottom{};
     void configure(int side, int inspector, int footer) {
@@ -61,13 +44,6 @@ class PanelLayout {
             footer_ = 166;
             std::fill_n(inspector_, 3, 0);
         }
-    }
-    ~PanelLayout() {
-        cursor(Edge::None);
-        if (horizontal_)
-            SDL_DestroyCursor(horizontal_);
-        if (vertical_)
-            SDL_DestroyCursor(vertical_);
     }
     void update(Surface& ui, bool script, bool wide, bool save) {
         int& preferred = inspector_[script ? (wide ? 2 : 1) : 0];
@@ -109,7 +85,20 @@ class PanelLayout {
             m.down = m.pressed = m.released = m.inside = false;
         }
     }
-    void finishPointer(bool custom, bool numeric) { cursor(numeric ? Edge::Right : custom ? Edge::None : hover_); }
+    Status finishPointer(Alpha::Engine::Window* window, bool custom, bool numeric) {
+        if (!window) return {};
+        auto shape = Alpha::Engine::CursorShape::Arrow;
+        if (numeric || (!custom && (hover_ == Edge::Left || hover_ == Edge::Right)))
+            shape = Alpha::Engine::CursorShape::ResizeHorizontal;
+        else if (!custom && hover_ == Edge::Bottom)
+            shape = Alpha::Engine::CursorShape::ResizeVertical;
+        if (cursorSet_ && cursorWindow_ == window->id() && cursor_ == shape) return {};
+        if (auto status = window->setCursor(shape); !status) return status;
+        cursorSet_ = true;
+        cursorWindow_ = window->id();
+        cursor_ = shape;
+        return {};
+    }
     void draw(Surface& ui) const {
         auto line = [&](Edge edge, Box box) { ui.fill(box, edge == hover_ ? 0x538ac2 : 0x191919); };
         line(Edge::Left, {left - 1, 40, 3, ui.height - 63});

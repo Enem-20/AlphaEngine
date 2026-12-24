@@ -3,6 +3,8 @@
 #include "Output.hpp"
 #include "Surface.hpp"
 #include "TextInput.hpp"
+#include "../core/Ascii.hpp"
+#include "../core/Time.hpp"
 
 namespace Editor {
 class ConsolePanel {
@@ -70,7 +72,7 @@ class ConsolePanel {
             if ((!output && l.source == Output::Build) || (view.source && l.source + 1 != view.source) ||
                 l.level < view.severity)
                 continue;
-            if (!view.search.empty() && !SDL_strcasestr(l.text.c_str(), view.search.c_str()))
+            if (!view.search.empty() && !asciiCaseContains(l.text, view.search))
                 continue;
             for (unsigned pos = 0; pos < l.text.size();) {
                 unsigned end = nextBreak(l.text, pos, columns);
@@ -81,7 +83,7 @@ class ConsolePanel {
         if (previous && view.offset)
             view.offset += int(view.rows.size()) - previous;
     }
-    void copy(const View& view) {
+    void copy(const View& view, Alpha::Engine::Window* window) {
         std::string text;
         for (auto row : view.rows) {
             const auto& l = output_.lines[row.id - view.first];
@@ -91,8 +93,10 @@ class ConsolePanel {
                 text += '\n';
             text += l.text;
         }
-        if (!text.empty())
-            SDL_SetClipboardText(text.c_str());
+        if (!text.empty()) {
+            if (!window) diagnostic_ = "Clipboard unavailable";
+            else if (auto status = window->setClipboardText(text); !status) diagnostic_ = status.error();
+        }
     }
     void input(Surface& ui, Box b, Focus kind) {
         auto& d = kind == Command ? command_ : filter_;
@@ -163,7 +167,7 @@ class ConsolePanel {
         for (const auto& command : history_)
             output_.post(Output::Console, command);
     }
-    std::string events(const std::vector<TextInput::Input>& events) {
+    std::string events(const std::vector<TextInput::Input>& events, Alpha::Engine::Window* window) {
         for (const auto& event : events) {
             if (!focused())
                 break;
@@ -171,24 +175,24 @@ class ConsolePanel {
             auto code = event.key.scancode;
             if (!event.text.empty())
                 TextInput::insert(d, event.text, true);
-            else if (code == SDL_SCANCODE_ESCAPE)
+            else if (code == Alpha::Engine::Key::Escape)
                 focus_ = None;
-            else if ((event.key.mod & SDL_KMOD_CTRL) && code == SDL_SCANCODE_L)
+            else if ((event.key.mod & Alpha::Engine::KeyModifier::Control) && code == Alpha::Engine::Key::L)
                 output_.clear();
-            else if (code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER) {
+            else if (code == Alpha::Engine::Key::Enter || code == Alpha::Engine::Key::NumpadEnter) {
                 if (focus_ == Command)
                     return submit();
                 focus_ = None;
-            } else if (focus_ == Command && (code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN))
-                recall(code == SDL_SCANCODE_UP ? 1 : -1);
-            else if (focus_ == Command && code == SDL_SCANCODE_TAB)
+            } else if (focus_ == Command && (code == Alpha::Engine::Key::Up || code == Alpha::Engine::Key::Down))
+                recall(code == Alpha::Engine::Key::Up ? 1 : -1);
+            else if (focus_ == Command && code == Alpha::Engine::Key::Tab)
                 complete();
             else
-                TextInput::edit(d, event.key, true);
+                (void)TextInput::edit(d, event.key, window, true);
         }
         return {};
     }
-    std::string draw(Surface& ui, Box b, bool output) {
+    std::string draw(Surface& ui, Box b, bool output, Alpha::Engine::Window* window) {
         if (b.w < 140 || b.h < 46)
             return {};
         auto& v = output ? log_ : transcript_;
@@ -215,7 +219,7 @@ class ConsolePanel {
             }
             if (w >= 360 && ui.button({x + w - 119, y + 1, 56, 24}, "Copy", v.selection != 0)) {
                 update(v, output, std::max(5, (w - 133) / 9));
-                copy(v);
+                copy(v, window);
             }
             if (ui.button({x + w - 61, y + 1, 59, 24}, "Clear"))
                 output_.clear();
@@ -249,7 +253,7 @@ class ConsolePanel {
             Box area{x, top + i * 18, w - 5, 18};
             if (ui.click(area)) {
                 v.selection = v.selection == l.id ? 0 : l.id;
-                auto now = SDL_GetTicks();
+                auto now = ticks();
                 if (clicked_ == l.id && now - when_ < 500 && l.source == Output::Build) {
                     diagnostic_ = l.text;
                     clicked_ = 0;

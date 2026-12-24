@@ -1,5 +1,5 @@
 #pragma once
-#include <SDL3/SDL.h>
+#include <Alpha/Contracts/Window.hpp>
 #include <array>
 #include <string_view>
 
@@ -31,47 +31,50 @@ enum class EditorCommand {
 
 struct EditorKeys {
     using Cmd = EditorCommand;
+    using Key = Alpha::Engine::Key;
+    using Modifiers = Alpha::Engine::KeyModifier;
     struct Binding {
         Cmd command;
-        SDL_Scancode key;
+        Key key;
         std::string_view title, shortcut;
         bool selection;
     };
-    static constexpr Binding editing[]{{Cmd::Cut, SDL_SCANCODE_X, "Cut", "Ctrl+X", true},
-                                       {Cmd::Copy, SDL_SCANCODE_C, "Copy", "Ctrl+C", true},
-                                       {Cmd::Paste, SDL_SCANCODE_V, "Paste", "Ctrl+V"},
-                                       {Cmd::SelectAll, SDL_SCANCODE_A, "Select All", "Ctrl+A"},
-                                       {Cmd::Complete, SDL_SCANCODE_SPACE, "Complete", "Ctrl+Space"},
-                                       {Cmd::Find, SDL_SCANCODE_F, "Find", "Ctrl+F"},
-                                       {Cmd::Replace, SDL_SCANCODE_H, "Replace", "Ctrl+H"},
-                                       {Cmd::GoToLine, SDL_SCANCODE_G, "Go to Line", "Ctrl+G"},
-                                       {Cmd::Undo, SDL_SCANCODE_Z, "Undo", "Ctrl+Z"},
-                                       {Cmd::Redo, SDL_SCANCODE_Y, "Redo", "Ctrl+Y"}};
-    static Cmd edit(const SDL_KeyboardEvent& e) {
-        if (!(e.mod & SDL_KMOD_CTRL)) return {};
-        if (e.scancode == SDL_SCANCODE_S) return Cmd::Save;
-        if (e.scancode == SDL_SCANCODE_Z && (e.mod & SDL_KMOD_SHIFT)) return Cmd::Redo;
+    static constexpr Binding editing[]{{Cmd::Cut, Key::X, "Cut", "Ctrl+X", true},
+                                       {Cmd::Copy, Key::C, "Copy", "Ctrl+C", true},
+                                       {Cmd::Paste, Key::V, "Paste", "Ctrl+V"},
+                                       {Cmd::SelectAll, Key::A, "Select All", "Ctrl+A"},
+                                       {Cmd::Complete, Key::Space, "Complete", "Ctrl+Space"},
+                                       {Cmd::Find, Key::F, "Find", "Ctrl+F"},
+                                       {Cmd::Replace, Key::H, "Replace", "Ctrl+H"},
+                                       {Cmd::GoToLine, Key::G, "Go to Line", "Ctrl+G"},
+                                       {Cmd::Undo, Key::Z, "Undo", "Ctrl+Z"},
+                                       {Cmd::Redo, Key::Y, "Redo", "Ctrl+Y"}};
+    static Cmd edit(Key key, Modifiers modifiers) {
+        if (!Alpha::Engine::hasModifier(modifiers, Modifiers::Control)) return {};
+        if (key == Key::S) return Cmd::Save;
+        if (key == Key::Z && Alpha::Engine::hasModifier(modifiers, Modifiers::Shift))
+            return Cmd::Redo;
         for (auto& binding : editing)
-            if (e.scancode == binding.key) return binding.command;
+            if (key == binding.key) return binding.command;
         return {};
     }
-    static Cmd workspace(SDL_Scancode code, bool shift) {
-        switch (code) {
-        case SDL_SCANCODE_O:
+    static Cmd workspace(Key key, bool shift) {
+        switch (key) {
+        case Key::O:
             return Cmd::FindFile;
-        case SDL_SCANCODE_F:
+        case Key::F:
             return shift ? Cmd::FindText : Cmd::None;
-        case SDL_SCANCODE_H:
+        case Key::H:
             return shift ? Cmd::ReplaceText : Cmd::None;
-        case SDL_SCANCODE_P:
+        case Key::P:
             return Cmd::TogglePlay;
-        case SDL_SCANCODE_B:
+        case Key::B:
             return shift ? Cmd::BuildGame : Cmd::Build;
-        case SDL_SCANCODE_S:
+        case Key::S:
             return shift ? Cmd::SaveAll : Cmd::None;
-        case SDL_SCANCODE_W:
+        case Key::W:
             return Cmd::Close;
-        case SDL_SCANCODE_TAB:
+        case Key::Tab:
             return shift ? Cmd::CycleBack : Cmd::Cycle;
         default:
             return {};

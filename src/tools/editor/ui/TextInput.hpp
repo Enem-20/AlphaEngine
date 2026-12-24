@@ -3,51 +3,52 @@
 #include "CodeDocument.hpp"
 #include "EditorCommand.hpp"
 #include "Surface.hpp"
-#include <SDL3/SDL.h>
-#include <mutex>
+#include <chrono>
+#include <optional>
 
 namespace Editor {
 class TextInput {
-    bool tracking_{};
+    std::optional<Alpha::Engine::Window> listening_;
 
   public:
+    struct KeyEvent {
+        Alpha::Engine::Key scancode = Alpha::Engine::Key::Unknown;
+        Alpha::Engine::KeyModifier mod{};
+        bool repeat{};
+        char32_t character{};
+    };
     struct Input {
-        SDL_KeyboardEvent key{};
+        KeyEvent key;
         std::string text;
     };
 
-  private:
-    std::mutex mutex_;
-    std::vector<Input> queue_;
-
-  public:
-    static bool SDLCALL capture(void* context, SDL_Event* event) {
-        if (event->type != SDL_EVENT_TEXT_INPUT && event->type != SDL_EVENT_KEY_DOWN) return true;
-        auto& tool = *static_cast<TextInput*>(context);
-        std::lock_guard lock(tool.mutex_);
-        if (event->type == SDL_EVENT_TEXT_INPUT) tool.queue_.push_back({{}, event->text.text});
-        if (event->type == SDL_EVENT_KEY_DOWN) tool.queue_.push_back({event->key, {}});
-        return true;
-    }
-    void listen(bool on) {
-        if (on == tracking_) return;
-        tracking_ = on;
-        if (on) SDL_AddEventWatch(capture, this);
-        else SDL_RemoveEventWatch(capture, this);
-        if (auto* window = SDL_GetKeyboardFocus()) {
-            if (on) SDL_StartTextInput(window);
-            else SDL_StopTextInput(window);
+    Alpha::Engine::Status listen(bool on, Alpha::Engine::Window* window) {
+        if (listening_ && (!on || !window || listening_->id() != window->id())) {
+            if (auto status = listening_->setTextInput(false); !status) return status;
+            listening_.reset();
         }
-        std::lock_guard lock(mutex_);
-        queue_.clear();
+        if (on && window && !listening_) {
+            if (auto status = window->setTextInput(true); !status) return status;
+            listening_ = *window;
+        }
+        return {};
     }
-    ~TextInput() { listen(false); }
-    std::vector<Input> take() {
+
+    std::vector<Input> take(const Alpha::Engine::Window* window) const {
+        if (!window) return {};
+        auto state = window->input();
+        if (!state) return {};
         std::vector<Input> result;
-        std::lock_guard lock(mutex_);
-        result.swap(queue_);
+        for (const auto& event : state->events) {
+            using Alpha::Engine::InputEventType;
+            if (event.type == InputEventType::Text)
+                result.push_back({{}, event.text});
+            else if (event.type == InputEventType::KeyDown)
+                result.push_back({{event.key, event.modifiers, event.repeat, event.character}, {}});
+        }
         return result;
     }
+
     static bool field(Surface& ui, Box b, CodeDocument& d, int& left, bool active, std::string_view hint) {
         if (ui.click(b)) {
             active = true;
@@ -71,10 +72,13 @@ class TextInput {
                     std::string_view(d.text).substr(begin, d.atColumn(begin, columns) - begin), 0xe0e0e0,
                     false, true);
         }
-        if (active && SDL_GetTicks() % 1000 < 620)
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (active && elapsed % 1000 < 620)
             ui.fill({b.x + 6 + 9 * (caret - left), b.y + 4, 1, b.h - 8}, 0xf6f6f6);
         return active;
     }
+
     static void insert(CodeDocument& d, std::string value, bool single) {
         value = CodeDocument::normalize(std::move(value));
         if (single) {
@@ -84,61 +88,73 @@ class TextInput {
         }
         d.replace(std::move(value));
     }
-    static void execute(CodeDocument& d, EditorCommand command, bool single = false) {
+
+    static Alpha::Engine::Status execute(CodeDocument& d, EditorCommand command,
+                                         Alpha::Engine::Window* window, bool single = false) {
         auto p = d.cursor;
         if (command == EditorCommand::SelectAll) {
             d.move(0);
             d.move(d.text.size(), true);
         }
         if (command == EditorCommand::Copy || command == EditorCommand::Cut) {
-            if (d.anchor != p && SDL_SetClipboardText(d.selection().c_str()) && command == EditorCommand::Cut)
-                d.replace("");
+            if (d.anchor != p) {
+                if (!window) return Alpha::Engine::fail("Clipboard unavailable");
+                if (auto status = window->setClipboardText(d.selection()); !status) return status;
+                if (command == EditorCommand::Cut) d.replace("");
+            }
         }
         if (command == EditorCommand::Paste) {
-            auto* text = SDL_GetClipboardText();
-            if (text && *text) insert(d, text, single);
-            SDL_free(text);
+            if (!window) return Alpha::Engine::fail("Clipboard unavailable");
+            auto text = window->clipboardText();
+            if (!text) return Alpha::Engine::fail(text.error());
+            if (!text->empty()) insert(d, std::move(*text), single);
         }
         if (command == EditorCommand::Undo || command == EditorCommand::Redo)
             d.undo(command == EditorCommand::Redo);
+        return {};
     }
-    static void edit(CodeDocument& d, SDL_KeyboardEvent e, bool single = false) {
-        auto p = d.cursor;
-        auto code = e.scancode;
-        bool shift = e.mod & SDL_KMOD_SHIFT;
-        if (e.mod & SDL_KMOD_CTRL) {
-            if (code == SDL_SCANCODE_HOME || code == SDL_SCANCODE_END)
-                d.move(code == SDL_SCANCODE_HOME ? 0 : d.text.size(), shift);
-            if (code == SDL_SCANCODE_LEFT || code == SDL_SCANCODE_RIGHT)
-                d.move(d.wordEdge(code == SDL_SCANCODE_RIGHT), shift);
-            if (code == SDL_SCANCODE_BACKSPACE || code == SDL_SCANCODE_DELETE) {
-                if (d.cursor == d.anchor) d.anchor = d.wordEdge(code == SDL_SCANCODE_DELETE);
+
+    static Alpha::Engine::Status edit(CodeDocument& d, const KeyEvent& event,
+                                      Alpha::Engine::Window* window, bool single = false) {
+        const auto p = d.cursor;
+        const auto code = event.scancode;
+        const auto modifiers = event.mod;
+        using Alpha::Engine::Key;
+        using Alpha::Engine::KeyModifier;
+        const bool shift = Alpha::Engine::hasModifier(modifiers, KeyModifier::Shift);
+        if (Alpha::Engine::hasModifier(modifiers, KeyModifier::Control)) {
+            if (code == Key::Home || code == Key::End)
+                d.move(code == Key::Home ? 0 : d.text.size(), shift);
+            if (code == Key::Left || code == Key::Right)
+                d.move(d.wordEdge(code == Key::Right), shift);
+            if (code == Key::Backspace || code == Key::Delete) {
+                if (d.cursor == d.anchor) d.anchor = d.wordEdge(code == Key::Delete);
                 d.replace("");
             }
-            execute(d, EditorKeys::edit(e), single);
-            return;
+            return execute(d, EditorKeys::edit(code, modifiers), window, single);
         }
         switch (code) {
-        case SDL_SCANCODE_HOME:
+        case Key::Home:
             d.move(d.begin(p), shift);
             break;
-        case SDL_SCANCODE_END:
+        case Key::End:
             d.move(d.end(p), shift);
             break;
-        case SDL_SCANCODE_LEFT:
+        case Key::Left:
             d.move(d.prev(p), shift);
             break;
-        case SDL_SCANCODE_RIGHT:
+        case Key::Right:
             d.move(d.next(p), shift);
             break;
-        case SDL_SCANCODE_BACKSPACE:
-        case SDL_SCANCODE_DELETE:
-            if (d.anchor == p) d.anchor = code == SDL_SCANCODE_DELETE ? d.next(p) : d.prev(p);
+        case Key::Backspace:
+        case Key::Delete:
+            if (d.anchor == p) d.anchor = code == Key::Delete ? d.next(p) : d.prev(p);
             d.replace("");
             break;
         default:
             break;
         }
+        return {};
     }
 };
 }

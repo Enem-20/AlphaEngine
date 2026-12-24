@@ -4,11 +4,61 @@
 #include <Alpha/Contracts/Result.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace Alpha::Engine {
 
 using WindowId = std::uint32_t;
+
+enum class Key : std::uint16_t {
+    Unknown = 0,
+    A = 4, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Digit1 = 30, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0,
+    Enter = 40, Escape, Backspace, Tab, Space, Minus, Equals, LeftBracket, RightBracket, Backslash,
+    NonUSHash, Semicolon, Apostrophe, Grave, Comma, Period, Slash, CapsLock,
+    F1 = 58, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    PrintScreen = 70, ScrollLock, Pause, Insert, Home, PageUp, Delete, End, PageDown,
+    Right, Left, Down, Up, NumLock, NumpadDivide, NumpadMultiply, NumpadMinus, NumpadPlus,
+    NumpadEnter, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8,
+    Numpad9, Numpad0, NumpadPeriod,
+    LeftCtrl = 224, LeftShift, LeftAlt, LeftSuper, RightCtrl, RightShift, RightAlt, RightSuper
+};
+
+[[nodiscard]] Key keyFromName(std::string_view name) noexcept;
+
+enum class KeyModifier : std::uint8_t { None = 0, Shift = 1, Control = 2, Alt = 4, Super = 8, Mode = 16 };
+
+constexpr KeyModifier operator|(KeyModifier left, KeyModifier right) noexcept {
+    return static_cast<KeyModifier>(static_cast<std::uint8_t>(left) | static_cast<std::uint8_t>(right));
+}
+
+constexpr bool operator&(KeyModifier value, KeyModifier modifier) noexcept {
+    return (static_cast<std::uint8_t>(value) & static_cast<std::uint8_t>(modifier)) != 0;
+}
+
+constexpr bool hasModifier(KeyModifier value, KeyModifier modifier) noexcept {
+    return (static_cast<std::uint8_t>(value) & static_cast<std::uint8_t>(modifier)) != 0;
+}
+
+enum class MouseButton : std::uint8_t { None = 0, Left = 1, Middle = 2, Right = 3 };
+enum class CursorShape : std::uint8_t { Arrow, Text, ResizeHorizontal, ResizeVertical, Hand, Crosshair };
+enum class InputEventType : std::uint8_t {
+    KeyDown, KeyUp, Text, MouseDown, MouseUp, MouseMotion, MouseWheel, FileDrop, FocusLost
+};
+
+struct InputEvent {
+    InputEventType type{};
+    Key key{};
+    KeyModifier modifiers{};
+    MouseButton button{};
+    std::uint8_t clicks{};
+    bool repeat{};
+    char32_t character{};
+    float x{}, y{}, deltaX{}, deltaY{}, wheelX{}, wheelY{};
+    std::string text;
+};
 
 namespace detail {
 struct WindowInfo {
@@ -24,7 +74,10 @@ struct WindowPresentation {
     bool fullscreen{};
 };
 
-enum class WindowOp { Create, Title, Size, Camera, Close, Presentation, SetMode, SetFullscreen };
+enum class WindowOp {
+    Create, Title, Size, Camera, Close, Presentation, SetMode, SetFullscreen,
+    Clipboard, TextInput, RelativeMouse, Cursor
+};
 struct WindowEdit {
     WindowOp op;
     WindowId id{};
@@ -33,11 +86,17 @@ struct WindowEdit {
     Camera2D camera{};
     PresentMode presentMode = PresentMode::Fifo;
     bool fullscreen{};
+    bool enabled{};
+    CursorShape cursor = CursorShape::Arrow;
+    std::string_view text;
 };
 
 struct WindowInput {
     static constexpr std::size_t keyCount = 512;
     bool down[keyCount]{}, pressed[keyCount]{};
+    std::uint8_t buttons{};
+    std::string clipboard;
+    std::vector<InputEvent> events;
 };
 
 using CopyTitle = void (*)(void*, const char*) noexcept;
@@ -56,7 +115,9 @@ struct WindowService {
     const char* (*readPresentation)(void*, WindowId, bool active, WindowPresentation*) noexcept;
     bool (*readPointer)(void*, WindowId, PointerState*) noexcept = nullptr;
     void (*publishWithPointer)(void*, WindowId, const char*, std::uint32_t, std::uint32_t, bool,
-                               std::uint64_t, const WindowInput&, const PointerState&) noexcept = nullptr;
+                               std::uint64_t, const WindowInput&, const PointerState&,
+                               std::string_view) noexcept = nullptr;
+    bool (*readInput)(void*, WindowId, WindowInput*) noexcept = nullptr;
 };
 }
 
@@ -72,6 +133,17 @@ public:
     }
     bool isKeyDown(int key) const noexcept { return api_->key(api_->context, id_, key, false); }
     bool isKeyPressed(int key) const noexcept { return api_->key(api_->context, id_, key, true); }
+    bool isKeyDown(Key key) const noexcept { return isKeyDown(static_cast<int>(key)); }
+    bool isKeyPressed(Key key) const noexcept { return isKeyPressed(static_cast<int>(key)); }
+    [[nodiscard]] Result<detail::WindowInput> input() const {
+        detail::WindowInput result;
+        if (!api_->readInput) return fail("Window input unavailable");
+        if (!api_->readInput(api_->context, id_, &result)) return fail("Window is closed");
+        return result;
+    }
+    [[nodiscard]] Result<std::string> clipboardText() const {
+        return input().transform([](const auto& state) { return state.clipboard; });
+    }
     [[nodiscard]] Result<PointerState> pointer() const {
         PointerState result;
         if (!api_->readPointer) return fail("Pointer input unavailable");
@@ -120,6 +192,19 @@ public:
     [[nodiscard]] Status setVsync(bool enabled) const {
         return edit({.op = detail::WindowOp::SetMode, .id = id_,
                      .presentMode = enabled ? PresentMode::Fifo : PresentMode::Immediate});
+    }
+    [[nodiscard]] Status setTextInput(bool enabled) const {
+        return edit({.op = detail::WindowOp::TextInput, .id = id_, .enabled = enabled});
+    }
+    [[nodiscard]] Status setRelativeMouseMode(bool enabled) const {
+        return edit({.op = detail::WindowOp::RelativeMouse, .id = id_, .enabled = enabled});
+    }
+    [[nodiscard]] Status setCursor(CursorShape cursor) const {
+        return edit({.op = detail::WindowOp::Cursor, .id = id_, .cursor = cursor});
+    }
+    [[nodiscard]] Status setClipboardText(std::string_view text) const {
+        if (text.contains('\0')) return fail("Invalid clipboard text");
+        return edit({.op = detail::WindowOp::Clipboard, .id = id_, .text = text});
     }
     [[nodiscard]] Status setFullscreen(bool enabled) const {
         return edit({.op = detail::WindowOp::SetFullscreen, .id = id_, .fullscreen = enabled});

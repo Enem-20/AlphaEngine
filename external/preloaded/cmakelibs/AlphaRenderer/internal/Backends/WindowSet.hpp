@@ -1,7 +1,9 @@
 #pragma once
 
 #include "RenderTypes.hpp"
+#include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_video.h>
+#include <array>
 #include <map>
 
 namespace Alpha::Engine::Render {
@@ -9,6 +11,7 @@ namespace Alpha::Engine::Render {
 class WindowSet {
 public:
     explicit WindowSet(const Host& host) : host_(host) {}
+    ~WindowSet();
 
     void detach() noexcept {
         views_.clear();
@@ -45,12 +48,13 @@ private:
 
         void cancelInput() {
             std::ranges::fill(keys.down, false);
+            keys.buttons = 0;
             pointer = {};
         }
     };
     struct Pending {
         detail::WindowEdit edit;
-        std::string title;
+        std::string title, text;
     };
 
     const Host& host_;
@@ -58,6 +62,7 @@ private:
     std::map<SDL_WindowID, NativeState> states_;
     detail::WindowInput keyboard_;
     std::vector<Pending> pending_;
+    std::array<SDL_Cursor*, 6> cursors_{};
     SDL_WindowID focused_{};
     bool quit_{};
 

@@ -24,11 +24,15 @@ private:
         std::string title;
         WindowInput input;
         PointerState pointer;
+        std::string clipboardRequest;
         std::uint32_t windowedWidth{}, windowedHeight{};
         WindowPresentation requested;
         std::optional<WindowPresentation> active;
         bool publishedSize{};
         bool create = true, rename{}, resize{}, moveCamera{}, presentation{}, closed{};
+        bool clipboardPending{}, textInputPending{}, relativeMousePending{}, cursorPending{};
+        bool textInput{}, relativeMouse{};
+        CursorShape cursor = CursorShape::Arrow;
 
         void setSize(std::uint32_t width, std::uint32_t height) {
             info.width = windowedWidth = width;
@@ -47,7 +51,7 @@ private:
     const char* edit(WindowEdit&);
     void drain(CopyEdit, void*);
     void publish(WindowId, const char*, std::uint32_t, std::uint32_t, bool,
-                 std::uint64_t, const WindowInput&, const PointerState& = {});
+                 std::uint64_t, const WindowInput&, const PointerState& = {}, std::string_view = {});
     void publishPresentation(WindowId, PresentMode, bool fullscreen);
 };
 

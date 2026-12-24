@@ -159,43 +159,43 @@ class CodeSearch {
         select(find_);
         locate(d, origin_);
     }
-    bool handle(CodeDocument& d, const TextInput::Input& event) {
+    bool handle(CodeDocument& d, const TextInput::Input& event, Alpha::Engine::Window* window) {
         auto key = event.key.scancode;
-        bool ctrl = event.key.mod & SDL_KMOD_CTRL, shift = event.key.mod & SDL_KMOD_SHIFT;
-        auto command = EditorKeys::edit(event.key);
+        bool ctrl = event.key.mod & Alpha::Engine::KeyModifier::Control, shift = event.key.mod & Alpha::Engine::KeyModifier::Shift;
+        auto command = EditorKeys::edit(key, event.key.mod);
         if (command == EditorCommand::Find || command == EditorCommand::Replace || command == EditorCommand::GoToLine) {
             open(d, command);
             return true;
         }
-        if (key == SDL_SCANCODE_F3 && mode_ != Mode::Line && !find_.text.empty()) {
+        if (key == Alpha::Engine::Key::F3 && mode_ != Mode::Line && !find_.text.empty()) {
             if (!active()) mode_ = Mode::Find;
             step(d, shift);
             return true;
         }
-        if (!active() || (ctrl && key == SDL_SCANCODE_S)) return false;
-        if (ctrl && (key == SDL_SCANCODE_Z || key == SDL_SCANCODE_Y)) {
+        if (!active() || (ctrl && key == Alpha::Engine::Key::S)) return false;
+        if (ctrl && (key == Alpha::Engine::Key::Z || key == Alpha::Engine::Key::Y)) {
             close();
             return false;
         }
         bool line = mode_ == Mode::Line;
-        const bool alt = event.key.mod & SDL_KMOD_ALT;
-        if (key == SDL_SCANCODE_ESCAPE) close();
-        else if (!line && alt && (key == SDL_SCANCODE_R || key == SDL_SCANCODE_C || key == SDL_SCANCODE_W)) {
-            if (key == SDL_SCANCODE_R) options_.regex = !options_.regex;
-            else if (key == SDL_SCANCODE_C) options_.matchCase = !options_.matchCase;
+        const bool alt = event.key.mod & Alpha::Engine::KeyModifier::Alt;
+        if (key == Alpha::Engine::Key::Escape) close();
+        else if (!line && alt && (key == Alpha::Engine::Key::R || key == Alpha::Engine::Key::C || key == Alpha::Engine::Key::W)) {
+            if (key == Alpha::Engine::Key::R) options_.regex = !options_.regex;
+            else if (key == Alpha::Engine::Key::C) options_.matchCase = !options_.matchCase;
             else options_.wholeWord = !options_.wholeWord;
             findFromOrigin(d);
-        } else if (key == SDL_SCANCODE_TAB && mode_ == Mode::Replace) {
+        } else if (key == Alpha::Engine::Key::Tab && mode_ == Mode::Replace) {
             second_ = !second_;
             select(second_ ? replacement_ : find_);
-        } else if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) {
+        } else if (key == Alpha::Engine::Key::Enter || key == Alpha::Engine::Key::NumpadEnter) {
             if (line) go(d);
             else if (second_) replace(d, ctrl);
             else step(d, shift);
         } else {
             auto& input = line ? line_ : second_ ? replacement_ : find_;
             if (!event.text.empty()) TextInput::insert(input, event.text, true);
-            else TextInput::edit(input, event.key, true);
+            else (void)TextInput::edit(input, event.key, window, true);
             if (!line && !second_ && find_.text != query_) findFromOrigin(d);
             else if (second_) error_.clear();
         }

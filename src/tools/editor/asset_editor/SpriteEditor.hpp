@@ -107,15 +107,15 @@ class SpriteEditor {
         drag_ = 0;
         state().selected = std::min(n, count() - 1);
     }
-    void shortcut(int key) {
-        if (key == SDL_SCANCODE_SPACE && count() > 1) {
+    void shortcut(Alpha::Engine::Key key) {
+        if (key == Alpha::Engine::Key::Space && count() > 1) {
             tab = Animation;
             grid = false;
             play();
         }
-        if (key == SDL_SCANCODE_LEFT && selected()) select(selected() - 1);
-        if (key == SDL_SCANCODE_RIGHT && selected() + 1 < count()) select(selected() + 1);
-        if (key == SDL_SCANCODE_DELETE && tab == Animation) remove();
+        if (key == Alpha::Engine::Key::Left && selected()) select(selected() - 1);
+        if (key == Alpha::Engine::Key::Right && selected() + 1 < count()) select(selected() + 1);
+        if (key == Alpha::Engine::Key::Delete && tab == Animation) remove();
     }
     void play() {
         playing = !playing;

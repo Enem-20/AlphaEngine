@@ -2,7 +2,7 @@
 #include "EditorProject.hpp"
 
 #include <Alpha/Engine/Game.hpp>
-#include <SDL3/SDL.h>
+#include <Alpha/Engine/System.hpp>
 #include <future>
 #include "Output.hpp"
 
@@ -13,39 +13,17 @@ class Build {
     std::future<Status> pending_;
     bool game_{};
 
-    Status run(const char** args) {
-        auto props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-        auto* process = SDL_CreateProcessWithProperties(props);
-        SDL_DestroyProperties(props);
-        if (!process)
-            return Alpha::Engine::fail(SDL_GetError());
-        int result = -1;
+    static void collectOutput(void* context, std::string_view text) {
+        static_cast<Output::Stream*>(context)->append(text.data(), text.size());
+    }
+    Status run(const char* const* args) {
+        std::size_t count{};
+        while (args[count]) ++count;
         Output::Stream lines(output_, Output::Build);
-        auto* pipe = SDL_GetProcessOutput(process);
-        char buffer[4096];
-        bool done = false;
-        while (pipe) {
-            auto count = SDL_ReadIO(pipe, buffer, sizeof(buffer));
-            if (count) {
-                lines.append(buffer, count);
-                continue;
-            }
-            if (SDL_GetIOStatus(pipe) != SDL_IO_STATUS_NOT_READY || done)
-                break;
-            done = SDL_WaitProcess(process, false, &result);
-            if (!done)
-                SDL_Delay(12);
-        }
+        auto status = Alpha::Engine::runProcess(
+            std::span<const char* const>(args, count), collectOutput, &lines);
         lines.finish();
-        if (!done)
-            SDL_WaitProcess(process, true, &result);
-        SDL_DestroyProcess(process);
-        if (result)
-            return Alpha::Engine::fail("Build failed - see Output");
-        return {};
+        return status;
     }
 
   public:

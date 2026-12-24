@@ -2,6 +2,7 @@
 
 #include "Console.hpp"
 #include "EditorStyle.hpp"
+#include "Ascii.hpp"
 #include <charconv>
 #include <iomanip>
 
@@ -91,7 +92,7 @@ class Commands {
                                                  "Save",  "Undo", "Redo",  "Duplicate", "Delete",
                                                  "Focus", "Fit",  "Grid",  "Snap"};
             for (auto name : actions)
-                if (SDL_strcasecmp(name.data(), text.c_str()) == 0) {
+                if (asciiCaseEqual(name, text)) {
                     frame.requests.emplace_back("command", name);
                     return commit(frame);
                 }

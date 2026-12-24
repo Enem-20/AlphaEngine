@@ -94,13 +94,13 @@ class AssetPreview {
         if (ui.button({area.x+72,area.y+4,46,24},"Fit")) reset();
         ui.text({area.x+126,area.y+4,area.w-130,24},path.filename().string());
         const auto& mouse = ui.mouse;
-        bool pan = ui.gestures.pressed & (SDL_BUTTON_MMASK | SDL_BUTTON_RMASK);
+        bool pan = ui.gestures.pressed & (Editor::MiddleButton | Editor::RightButton);
         if (ui.hover(box) && ((mouse.pressed && !slicing()) || (image_ && pan))) {
             moving_ = true;
             lastX_ = mouse.x;
             lastY_ = mouse.y;
         }
-        if (!mouse.down && !(ui.gestures.held & (SDL_BUTTON_MMASK | SDL_BUTTON_RMASK))) moving_ = false;
+        if (!mouse.down && !(ui.gestures.held & (Editor::MiddleButton | Editor::RightButton))) moving_ = false;
         if (moving_) {
             float dx = mouse.x - lastX_, dy = mouse.y - lastY_;
             if (image_) { panX_ += dx; panY_ += dy; }

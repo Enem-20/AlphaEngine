@@ -1,120 +1,87 @@
 #pragma once
 
-#include <SDL3/SDL.h>
+#include <Alpha/Contracts/Window.hpp>
 #include <algorithm>
-#include <cmath>
-#include <mutex>
-#include <utility>
-#include <vector>
 #include <string>
+#include <vector>
 
 namespace Editor {
+enum MouseButtonMask : std::uint8_t {
+    LeftButton = 1u << 0,
+    MiddleButton = 1u << 1,
+    RightButton = 1u << 2
+};
+
 struct MouseFrame {
-    float wheel{}, wheelX{}, wheelY{}, pressX{}, pressY{};
+    float wheel{}, wheelX{}, wheelY{}, pressX{}, pressY{}, relativeX{}, relativeY{};
     int rows{}, columns{};
     float horizontal{};
     bool shift{};
-    SDL_MouseButtonFlags pressed{}, held{};
+    std::uint8_t pressed{}, held{};
     bool twice{}, alt{};
     std::vector<std::string> files;
 };
 
 class EditorMouse {
-    std::mutex mutex_;
-    MouseFrame pending_;
-    SDL_WindowID source_{};
     float fraction_{}, horizontalFraction_{};
-    bool watching_{};
-
-    static bool SDLCALL capture(void* context, SDL_Event* event) {
-        if (event->type != SDL_EVENT_MOUSE_WHEEL && event->type != SDL_EVENT_MOUSE_BUTTON_DOWN &&
-            event->type != SDL_EVENT_DROP_FILE && event->type != SDL_EVENT_WINDOW_FOCUS_LOST)
-            return true;
-        auto& self = *static_cast<EditorMouse*>(context);
-        std::lock_guard lock(self.mutex_);
-        auto& frame = self.pending_;
-        if (event->type == SDL_EVENT_DROP_FILE) {
-            if(event->drop.data) frame.files.emplace_back(event->drop.data);
-        } else if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-            frame = {};
-        } else if (event->type == SDL_EVENT_MOUSE_WHEEL) {
-            const auto& w = event->wheel;
-            self.source_ = w.windowID;
-            float step = w.y;
-#if SDL_VERSION_ATLEAST(3, 2, 12)
-            if (!step)
-                step = float(w.integer_y);
-#endif
-            frame.wheel += w.direction == SDL_MOUSEWHEEL_FLIPPED ? -step : step;
-            frame.horizontal += w.direction == SDL_MOUSEWHEEL_FLIPPED ? -w.x : w.x;
-            frame.shift = SDL_GetModState() & SDL_KMOD_SHIFT;
-            frame.wheelX = w.mouse_x;
-            frame.wheelY = w.mouse_y;
-        } else {
-            const auto& b = event->button;
-            self.source_ = b.windowID;
-            if (b.button >= SDL_BUTTON_LEFT && b.button <= SDL_BUTTON_RIGHT) {
-                frame.pressed |= SDL_BUTTON_MASK(b.button);
-                frame.pressX = b.x;
-                frame.pressY = b.y;
-                frame.twice = b.button == SDL_BUTTON_LEFT && b.clicks == 2;
-            }
-        }
-        return true;
-    }
 
   public:
-    EditorMouse() {
-        if (SDL_WasInit(SDL_INIT_VIDEO))
-            watching_ = SDL_AddEventWatch(capture, this);
-    }
-    ~EditorMouse() {
-        if (watching_)
-            SDL_RemoveEventWatch(capture, this);
-    }
-    MouseFrame read(int width, int height) {
-        if (!watching_ && SDL_WasInit(SDL_INIT_VIDEO))
-            watching_ = SDL_AddEventWatch(capture, this);
-        if (!watching_)
-            return {};
-        SDL_PumpEvents();
+    MouseFrame read(const Alpha::Engine::Window* window, int width, int height) {
+        if (!window) return {};
+        auto input = window->input();
+        if (!input) return {};
+
         MouseFrame result;
-        SDL_WindowID source;
-        {
-            std::lock_guard lock(mutex_);
-            result = std::exchange(pending_, {});
-            source = source_;
-        }
-        auto* window = SDL_GetMouseFocus();
-        if (!window && source)
-            window = SDL_GetWindowFromID(source);
-        if (!window)
-            window = SDL_GetKeyboardFocus();
-        if (!window)
-            return {};
-        float x{}, y{};
-        result.held = SDL_GetMouseState(&x, &y);
-        result.alt = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
-        if (result.wheel || result.horizontal || result.pressed) {
-            int w{}, h{};
-            if (SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0) {
-                if ((result.wheel || result.horizontal) && SDL_GetMouseFocus() == window) {
-                    result.wheelX = x;
-                    result.wheelY = y;
+        result.held = input->buttons;
+        result.alt = window->isKeyDown(Alpha::Engine::Key::LeftAlt) ||
+                     window->isKeyDown(Alpha::Engine::Key::RightAlt);
+        result.shift = window->isKeyDown(Alpha::Engine::Key::LeftShift) ||
+                       window->isKeyDown(Alpha::Engine::Key::RightShift);
+        const float windowWidth = static_cast<float>(window->width().value_or(width));
+        const float windowHeight = static_cast<float>(window->height().value_or(height));
+        const float scaleX = windowWidth > 0 ? static_cast<float>(width) / windowWidth : 1.f;
+        const float scaleY = windowHeight > 0 ? static_cast<float>(height) / windowHeight : 1.f;
+
+        for (const auto& event : input->events) {
+            using Alpha::Engine::InputEventType;
+            switch (event.type) {
+            case InputEventType::MouseDown: {
+                const auto button = static_cast<unsigned>(event.button);
+                if (!button || button > 3) break;
+                result.pressed |= static_cast<std::uint8_t>(1u << (button - 1));
+                if (event.button == Alpha::Engine::MouseButton::Left) {
+                    result.pressX = event.x * scaleX;
+                    result.pressY = event.y * scaleY;
+                    result.twice = event.clicks >= 2;
                 }
-                result.wheelX *= float(width) / w;
-                result.wheelY *= float(height) / h;
-                result.pressX *= float(width) / w;
-                result.pressY *= float(height) / h;
+                break;
+            }
+            case InputEventType::MouseWheel:
+                result.wheel += event.wheelY;
+                result.horizontal += event.wheelX;
+                result.wheelX = event.x * scaleX;
+                result.wheelY = event.y * scaleY;
+                result.shift = Alpha::Engine::hasModifier(event.modifiers, Alpha::Engine::KeyModifier::Shift);
+                break;
+            case InputEventType::MouseMotion:
+                result.relativeX += event.deltaX;
+                result.relativeY += event.deltaY;
+                break;
+            case InputEventType::FileDrop:
+                result.files.push_back(event.text);
+                break;
+            default:
+                break;
             }
         }
+
         result.wheel = std::clamp(result.wheel, -20.f, 20.f);
-        auto sideways = result.horizontal ? result.horizontal : result.shift ? -result.wheel : 0.f;
+        const auto sideways = result.horizontal ? result.horizontal : result.shift ? -result.wheel : 0.f;
         horizontalFraction_ += std::clamp(sideways, -20.f, 20.f) * 5;
-        result.columns = int(horizontalFraction_);
+        result.columns = static_cast<int>(horizontalFraction_);
         horizontalFraction_ -= result.columns;
         fraction_ -= result.wheel * 3;
-        result.rows = int(fraction_);
+        result.rows = static_cast<int>(fraction_);
         fraction_ -= result.rows;
         return result;
     }

@@ -1,44 +1,53 @@
 #pragma once
-#include <SDL3/SDL.h>
+#include <Alpha/Contracts/Window.hpp>
 #include <string>
+
 namespace Editor {
 struct FieldInput {
+    using Key = Alpha::Engine::Key;
     static bool edit(std::string_view field_, std::string& draft_, bool& canvasSelected_, auto& w) {
-        auto pressed = [&](int key) { return w.isKeyPressed(key); };
-        bool ctrl = w.isKeyDown(SDL_SCANCODE_LCTRL) || w.isKeyDown(SDL_SCANCODE_RCTRL);
+        auto pressed = [&](Key key) { return w.isKeyPressed(key); };
+        bool ctrl = w.isKeyDown(Key::LeftCtrl) || w.isKeyDown(Key::RightCtrl);
         bool canvas = field_ == "Canvas W" || field_ == "Canvas H";
-        if (canvas && ctrl && pressed(SDL_SCANCODE_A)) {
+        if (canvas && ctrl && pressed(Key::A)) {
             canvasSelected_ = true;
             return true;
         }
-        if (canvas && canvasSelected_ && (pressed(SDL_SCANCODE_BACKSPACE) || pressed(SDL_SCANCODE_DELETE))) {
+        if (canvas && canvasSelected_ && (pressed(Key::Backspace) || pressed(Key::Delete))) {
             draft_.clear();
             canvasSelected_ = false;
         }
-        if (pressed(42) && !draft_.empty()) {
+        if (pressed(Key::Backspace) && !draft_.empty()) {
             auto end = draft_.size() - 1;
             while (end && (static_cast<unsigned char>(draft_[end]) & 192) == 128) --end;
             draft_.resize(end);
         }
-        bool shift = w.isKeyDown(225) || w.isKeyDown(229);
-        if (ctrl && pressed(4)) draft_.clear();
+        bool shift = w.isKeyDown(Key::LeftShift) || w.isKeyDown(Key::RightShift);
+        if (ctrl && pressed(Key::A)) draft_.clear();
         if (canvas && !ctrl) {
             for (int i = 0; i < 10; ++i) {
-                if (pressed(i ? SDL_SCANCODE_1 + i - 1 : SDL_SCANCODE_0) ||
-                    pressed(i ? SDL_SCANCODE_KP_1 + i - 1 : SDL_SCANCODE_KP_0)) {
+                const auto digit = i == 0 ? Key::Digit0
+                    : static_cast<Key>(static_cast<unsigned>(Key::Digit1) + i - 1);
+                const auto numpad = i == 0 ? Key::Numpad0
+                    : static_cast<Key>(static_cast<unsigned>(Key::Numpad1) + i - 1);
+                if (pressed(digit) || pressed(numpad)) {
                     if (canvasSelected_) draft_.clear();
                     canvasSelected_ = false;
                     if (draft_.size() < 10) draft_ += char('0' + i);
                 }
             }
         } else if (!ctrl && draft_.size() < 31) {
-            for (int k = 4; k < 30; ++k)
-                if (pressed(k)) draft_ += char((shift ? 'A' : 'a') + k - 4);
-            for (int k = 30; k < 40; ++k)
-                if (pressed(k)) draft_ += shift && k == 32 ? '#' : char('0' + (k - 29) % 10);
-            if (pressed(44)) draft_ += ' ';
-            if (pressed(45)) draft_ += shift ? '_' : '-';
-            if (pressed(55) || pressed(99)) draft_ += '.';
+            for (int i = 0; i < 26; ++i)
+                if (pressed(static_cast<Key>(static_cast<unsigned>(Key::A) + i)))
+                    draft_ += char((shift ? 'A' : 'a') + i);
+            for (int i = 0; i < 10; ++i) {
+                const auto digit = i == 0 ? Key::Digit0
+                    : static_cast<Key>(static_cast<unsigned>(Key::Digit1) + i - 1);
+                if (pressed(digit)) draft_ += char('0' + i);
+            }
+            if (pressed(Key::Space)) draft_ += ' ';
+            if (pressed(Key::Minus)) draft_ += shift ? '_' : '-';
+            if (pressed(Key::Period) || pressed(Key::NumpadPeriod)) draft_ += '.';
         }
         return false;
     }

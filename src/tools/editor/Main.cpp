@@ -6,9 +6,6 @@
 int main(int argc, char** argv) {
     using namespace Alpha::Engine;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-#if defined(__linux__)
-    SDL_SetHintWithPriority("SDL_VIDEO_X11_XINPUT2", "0", SDL_HINT_DEFAULT);
-#endif
     if (!Editor::ProjectBuild{Editor::project}.open(argc,argv)) {
         std::cerr << "Usage: AlphaEditor <project directory> [options]\nCannot open or build game module\n";
         return 1;

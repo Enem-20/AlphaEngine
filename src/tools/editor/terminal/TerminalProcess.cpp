@@ -1,8 +1,8 @@
 #include "TerminalProcess.hpp"
 
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -202,16 +202,13 @@ struct TerminalProcess::State {
 Status TerminalProcess::open(const std::filesystem::path& directory, int rows, int columns) {
     close();
     std::string shell = "/bin/sh";
-    if (const char* configured = SDL_getenv("SHELL"); configured && configured[0] == '/' &&
+    if (const char* configured = std::getenv("SHELL"); configured && configured[0] == '/' &&
         access(configured, X_OK) == 0)
         shell = configured;
     std::vector<std::string> environment{"TERM=xterm-256color"};
-    if (auto* vars = SDL_GetEnvironmentVariables(SDL_GetEnvironment())) {
-        for (auto it = vars; *it; ++it)
-            if (!std::string_view(*it).starts_with("TERM="))
-                environment.emplace_back(*it);
-        SDL_free(vars);
-    }
+    for (char** variable = environ; variable && *variable; ++variable)
+        if (!std::string_view(*variable).starts_with("TERM="))
+            environment.emplace_back(*variable);
     std::vector<char*> env;
     for (auto& value : environment) env.push_back(value.data());
     env.push_back(nullptr);

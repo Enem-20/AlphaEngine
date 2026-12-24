@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Surface.hpp"
-#include <SDL3/SDL_scancode.h>
 #include <span>
 
 namespace Editor {
@@ -34,18 +33,18 @@ class InspectorDropdown {
         const int width = std::clamp(anchor_.w, std::min(145, ui.width - margin * 2), ui.width - margin * 2);
         const Box box{std::clamp(anchor_.x, margin, ui.width - width - margin),
                       down ? anchor_.y + anchor_.h : anchor_.y - rows * row - 2, width, rows * row + 2};
-        if (window && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
+        if (window && window->isKeyPressed(Alpha::Engine::Key::Escape)) {
             close();
             return -1;
         }
-        const int step = window ? int(window->isKeyPressed(SDL_SCANCODE_DOWN)) -
-                                      int(window->isKeyPressed(SDL_SCANCODE_UP)) : 0;
+        const int step = window ? int(window->isKeyPressed(Alpha::Engine::Key::Down)) -
+                                      int(window->isKeyPressed(Alpha::Engine::Key::Up)) : 0;
         if (step) {
             selected_ = (selected_ + count + step) % count;
             first_ = std::clamp(first_, selected_ - rows + 1, selected_);
         }
-        if (window && (window->isKeyPressed(SDL_SCANCODE_RETURN) ||
-                       window->isKeyPressed(SDL_SCANCODE_KP_ENTER))) {
+        if (window && (window->isKeyPressed(Alpha::Engine::Key::Enter) ||
+                       window->isKeyPressed(Alpha::Engine::Key::NumpadEnter))) {
             close();
             return selected_;
         }
