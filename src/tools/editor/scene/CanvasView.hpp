@@ -78,7 +78,21 @@ class CanvasView {
                          i % 64 ? 0x34373b : 0x414449);
         }
         auto mx = (ui.mouse.x - originX) / scale, my = (ui.mouse.y - originY) / scale;
-        if (!navigation.moving() && !dialogue && ui.click(area)) {
+        bool gizmoHit = false;
+        if (transform.gizmoEnabled() && !navigation.moving() && !dialogue && ui.click(area) &&
+            ui.hover(visible) && edit.object() &&
+            edit.selected(edit.index)) {
+            const auto& active = *edit.object();
+            const float cx = originX + active.x * scale, cy = originY + active.y * scale;
+            const float radius = std::clamp(std::max(active.width, active.height) * scale * .5f + 18.f, 30.f, 72.f);
+            const int axis = TransformTool::hit2D(ui.mouse.x, ui.mouse.y, cx, cy, radius, transform.mode());
+            if (axis >= 0) {
+                transform.selectAxis(axis);
+                transform.begin(document, ui.mouse.x, ui.mouse.y, cx, cy);
+                gizmoHit = true;
+            }
+        }
+        if (!gizmoHit && !navigation.moving() && !dialogue && ui.click(area)) {
             bool hitObject = false;
             for (int i = int(objects.size()) - 1; ui.hover(visible) && i >= 0; --i) {
                 auto& o = objects[i];
@@ -96,10 +110,14 @@ class CanvasView {
                 }
                 if (!wasSelected || ui.gestures.control || ui.gestures.shift || !edit.selected(i))
                     break;
-                if (transform.rotating()) {
+                if (transform.gizmoEnabled())
+                    break;
+                if (transform.mode() == TransformTool::Mode::Rotate) {
                     transform.begin(document,ui.mouse.x,ui.mouse.y,originX+o.x*scale,originY+o.y*scale);
                     break;
                 }
+                if (transform.mode() == TransformTool::Mode::Scale)
+                    break;
                 dx_ = mx - o.x;
                 dy_ = my - o.y;
                 dragPage_ = edit.page;
@@ -174,13 +192,13 @@ class CanvasView {
             marqueePreview_.clear();
             selecting_ = false;
         }
-        transform.update(document,ui.mouse,snap,view);
+        transform.update(document,ui.mouse,snap,view,{},scale);
         if (!ui.mouse.down ||
             (dragging_ && (dragPage_ != edit.page || dragRevision_ != document.history().head())))
             dragging_ = false;
         if (dragging_ && edit.object()) {
             auto* o = edit.object();
-            const int step = snap ? 8 : 1;
+            const int step = snap ? transform.snapMove2D() : 1;
             auto coordinate = [step](double value, int end) {
                 return int(std::clamp(std::round(value / step) * step, 0., double(end)));
             };
@@ -242,6 +260,12 @@ class CanvasView {
                         for (int py : {t, b})
                             fill(clip({px - 3, py - 3, 6, 6}, area), 0xffffff);
             }
+        }
+        if (transform.gizmoEnabled() && !dialogue && edit.object() && edit.selected(edit.index)) {
+            const auto& active = *edit.object();
+            const float cx = originX + active.x * scale, cy = originY + active.y * scale;
+            const float radius = std::clamp(std::max(active.width, active.height) * scale * .5f + 18.f, 30.f, 72.f);
+            TransformTool::draw2D(ui, visible, cx, cy, radius, transform.mode(), transform.activeAxis());
         }
         if (showMarquee) {
             const unsigned color = 0x62b8ff;

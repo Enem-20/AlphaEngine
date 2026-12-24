@@ -365,11 +365,22 @@ class Workspace {
         else if (ctrl && (pressed(Alpha::Engine::Key::Z) || pressed(Alpha::Engine::Key::Y)))
             document_.undo(pressed(Alpha::Engine::Key::Y) || w.isKeyDown(Alpha::Engine::Key::LeftShift) ||
                            w.isKeyDown(Alpha::Engine::Key::RightShift));
-        else if (!ctrl && (pressed(Alpha::Engine::Key::W) || pressed(Alpha::Engine::Key::E)))
-            transform_.rotate(pressed(Alpha::Engine::Key::E));
-        else if (!ctrl && transform_.rotating() && document_.edit.scene().spatial() &&
+        else if (!ctrl && (pressed(Alpha::Engine::Key::W) || pressed(Alpha::Engine::Key::E) ||
+                           pressed(Alpha::Engine::Key::R)))
+            transform_.setMode(pressed(Alpha::Engine::Key::W) ? TransformTool::Mode::Move
+                                  : pressed(Alpha::Engine::Key::E) ? TransformTool::Mode::Rotate
+                                                                   : TransformTool::Mode::Scale);
+        else if (!ctrl && document_.edit.scene().spatial() &&
                  (pressed(Alpha::Engine::Key::X) || pressed(Alpha::Engine::Key::Y) || pressed(Alpha::Engine::Key::Z)))
             transform_.axis(pressed(Alpha::Engine::Key::X) ? 1 : pressed(Alpha::Engine::Key::Y) ? 2 : 3);
+        else if (!ctrl && pressed(Alpha::Engine::Key::T))
+            transform_.toggleGizmo();
+        else if (!ctrl && navigation_.mode != Navigation::Look && pressed(Alpha::Engine::Key::S))
+            snap_ = !snap_;
+        else if (!ctrl && navigation_.mode != Navigation::Look &&
+                 (pressed(Alpha::Engine::Key::LeftBracket) || pressed(Alpha::Engine::Key::RightBracket)))
+            transform_.adjustSnap(document_.edit.scene().spatial(),
+                                  pressed(Alpha::Engine::Key::RightBracket) ? 1 : -1);
         else if (!ctrl && pressed(Alpha::Engine::Key::F))
             navigation_.focus = true;
         else if (!ctrl && pressed(Alpha::Engine::Key::Home))
@@ -1406,8 +1417,9 @@ class Workspace {
                 else
                     openSource(dialogue_.source());
             }
-            if (!play_.playing() && w >= (spatial ? 696 : 644))
-                transform_.controls(ui_,a+(spatial?185:285),region.y+4,spatial);
+            if (!play_.playing() && w >= (spatial ? 696 : 660))
+                transform_.controls(ui_, a + (spatial ? 185 : 285), region.y + 4, spatial, snap_,
+                                    w >= (spatial ? 762 : 710));
             if (w >= 280 && spatial && !play_.playing())
                 sceneView_.controls(ui_, right - 274, navigation_, region.y + 4);
             if (!play_.playing() && w >= (spatial ? 430 : 350)) {
@@ -1423,7 +1435,8 @@ class Workspace {
                     navigation_.reset = true;
                 if (ui_.button({right - 135, region.y + 4, 60, 22}, "Grid", grid_))
                     grid_ = !grid_;
-                if (ui_.button({right - 73, region.y + 4, 66, 22}, "Snap 8", snap_))
+                if (ui_.button({right - 73, region.y + 4, 66, 22},
+                               "Snap " + transform_.snapLabel(false), snap_))
                     snap_ = !snap_;
             }
         }
@@ -1449,14 +1462,15 @@ class Workspace {
             auto& camera=edit.scene().objects[edit.scene().camera()];
             transform_.update(document_,ui_.mouse,snap_,view_,sceneView_.camera().eye(camera));
             auto status = sceneView_.draw(
-                runtime_, ui_, view, document_.edit, navigation_, tiles_,
+                runtime_, ui_, view, document_, transform_, navigation_, tiles_,
                 [&](int index, bool toggle) { select(index, toggle); },
                 [&](std::vector<int> indices, int active, int anchor) {
                     selectGroup(std::move(indices), active, anchor);
                 },
                 [&](const auto& path) { return previewSurface(path); });
             if (ui_.click(view_) && !navigation_.moving()) {
-                if (sceneView_.objectCanTransform() && edit.object() && !ui_.gestures.twice)
+                if (sceneView_.objectCanTransform() && edit.object() && !ui_.gestures.twice &&
+                    !transform_.gizmoEnabled() && transform_.mode() != TransformTool::Mode::Scale)
                     transform_.begin(document_,ui_.mouse.x,ui_.mouse.y);
             }
             if (!status && !testing_) {
@@ -1556,15 +1570,18 @@ class Workspace {
         if (!play_.playing() && ui_.width >= 900 && (navigation_.moving() || overScene)) {
             const char* hint =
                 DialogueGraph::editing(script_) ? "MMB   Pan     Wheel   Zoom     F   Focus     Home   Fit     PgUp / PgDn   Dialogue"
-                : transform_.rotating() && !navigation_.moving() ?
-                    (document_.edit.scene().spatial() ? "Drag   Rotate     X / Y / Z   Axis     W   Move     Alt + LMB   Orbit" : "Drag   Rotate     W   Move     Snap   15 degrees")
+                : transform_.mode() == TransformTool::Mode::Rotate && !navigation_.moving() ?
+                    (document_.edit.scene().spatial() ? "Rotate gizmo   X / Y / Z   Axis   W / R   Move / Scale   T   Gizmo   S   Snap   [ ]   Step"
+                                                      : "Rotate gizmo   W / R   Move / Scale   T   Gizmo   S   Snap   [ ]   Step")
+                : transform_.mode() == TransformTool::Mode::Scale && !navigation_.moving() ?
+                    "Scale gizmo   W / E   Move / Rotate   T   Gizmo   S   Snap   [ ]   Step"
                 : navigation_.mode == Navigation::Look
                     ? "WASD   Move      Q / E   Down / Up      Shift   Fast      Release RMB   Exit"
                 : document_.edit.scene().spatial()
                     ? "Wheel   Zoom      MMB   Pan      Alt + LMB / Shift + MMB   Orbit      RMB   Fly      "
-                      "F   Focus      "
+                      "F   Focus      T   Gizmo      S   Snap      [ ]   Step      "
                       "Home   Reset"
-                    : "Wheel   Zoom      MMB / RMB   Pan      F   Focus      Home   Fit";
+                    : "Wheel   Zoom      MMB / RMB   Pan      F   Focus      T   Gizmo      S   Snap      [ ]   Step      Home   Fit";
             ui_.text({ui_.width - 710, ui_.height - 22, 705, 22}, hint, dim, true);
         }
     }
