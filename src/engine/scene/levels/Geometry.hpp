@@ -153,7 +153,8 @@ class ModelLight {
 #endif
 
 inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, unsigned count,
-                     auto&& entry, auto& target, int selected = -1, bool pick = false, GameMeshRenderer* renderer = nullptr) {
+                     auto&& entry, auto& target, int selected = -1, bool pick = false,
+                     GameMeshRenderer* renderer = nullptr, const std::vector<int>* selectedGroup = nullptr) {
     auto& meshes = renderer ? *renderer : runtime.meshes();
     if (auto result = meshes.begin(view.width, view.height, eye, lens); !result)
         return result;
@@ -165,6 +166,9 @@ inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, 
             color = i + 1;
         else if (int(i) == selected && !material)
             color = role == Role::Model ? Alpha::Engine::detail::modulate(color, 0xffdfb0) : 0xffb453;
+        else if (selectedGroup && std::ranges::find(*selectedGroup, int(i)) != selectedGroup->end() &&
+                 !material)
+            color = role == Role::Model ? Alpha::Engine::detail::modulate(color, 0x92d8ff) : 0x3784b8;
 #if !ALPHA_PS1
         if (material && !pick)
             meshes.setSurface({.material = material}, {}, 0xffffff);

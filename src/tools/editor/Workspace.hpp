@@ -121,16 +121,72 @@ class Workspace {
         message_ = status ? std::move(text) : std::move(status).error();
         output_.post(Output::Editor, message_, error_ ? Output::Error : Output::Info);
     }
-    void select(int index) {
+    void selectionChanged(std::vector<int> indices, int active, int anchor = -1) {
         asset_.close();
         transform_.cancel();
         originAsset_.clear();
         creator_.active = false;
         script_.hide();
         components_.reset();
-        document_.edit.index = index;
+        document_.edit.select(std::move(indices), active, anchor);
         field_.clear();
         canvasView_.cancel();
+    }
+    void select(int index) {
+        selectionChanged(index < 0 ? std::vector<int>{} : std::vector<int>{index}, index, index);
+    }
+    void select(int index, bool control, bool shift, const std::vector<int>& order) {
+        if (index < 0) {
+            if (!control && !shift)
+                select(-1);
+            return;
+        }
+        auto current = document_.edit.selection();
+        const int anchor = document_.edit.anchorId
+                               ? document_.edit.scene().indexOf(document_.edit.anchorId)
+                               : document_.edit.index;
+        if (shift) {
+            std::vector<int> range;
+            auto first = std::ranges::find(order, anchor < 0 ? index : anchor);
+            auto last = std::ranges::find(order, index);
+            if (first == order.end() || last == order.end()) {
+                range.push_back(index);
+            } else {
+                if (first > last)
+                    std::swap(first, last);
+                for (auto item = first; item <= last; ++item)
+                    range.push_back(*item);
+            }
+            if (control)
+                for (int item : current)
+                    if (std::ranges::find(range, item) == range.end())
+                        range.push_back(item);
+            selectionChanged(std::move(range), index, anchor < 0 ? index : anchor);
+            return;
+        }
+        if (control) {
+            auto found = std::ranges::find(current, index);
+            if (found == current.end())
+                current.push_back(index);
+            else
+                current.erase(found);
+            const int active = std::ranges::find(current, index) != current.end()
+                                   ? index
+                                   : current.empty() ? -1 : current.back();
+            selectionChanged(std::move(current), active, index);
+            return;
+        }
+        if (document_.edit.selected(index)) {
+            selectionChanged(std::move(current), index, anchor < 0 ? index : anchor);
+            return;
+        }
+        select(index);
+    }
+    void select(int index, bool toggle) {
+        select(index, toggle, false, {});
+    }
+    void selectGroup(std::vector<int> indices, int active, int anchor = -1) {
+        selectionChanged(std::move(indices), active, anchor);
     }
     void stop() {
         auto result = play_.stop(runtime_);
@@ -187,6 +243,13 @@ class Workspace {
         auto changed = edits_.reparent(child, parent);
         if (!changed) report(fail(changed.error()), {});
         else if (*changed) select(child);
+    }
+    void reparent(const std::vector<int>& objects, int parent) {
+        auto changed = edits_.reparent(objects, parent);
+        if (!changed)
+            report(fail(changed.error()), {});
+        else if (*changed)
+            report({}, "Reparented " + std::to_string(objects.size()) + " objects");
     }
     void eraseObject() { if (edits_.eraseObject()) select(-1); }
     void applyField(InspectorField field, auto&& value) {
@@ -439,7 +502,8 @@ class Workspace {
     void duplicate() {
         auto index = edits_.duplicate();
         if (!index) report(fail(index.error()), {});
-        else if (*index >= 0) select(*index);
+        else if (*index >= 0)
+            selectionChanged(document_.edit.selection(), *index);
     }
     bool save() {
         if (!script_.saveAll()) {
@@ -614,12 +678,12 @@ class Workspace {
     void hierarchy(int width, int bottom) {
         tree_.draw(
             ui_, width, bottom, document_, !play_.playing(),
-            [&](int i) {
-                select(i);
-                if (i >= 0 && ui_.gestures.twice && !play_.playing())
+            [&](int i, bool control, bool shift, const std::vector<int>& order) {
+                select(i, control, shift, order);
+                if (i >= 0 && !control && !shift && ui_.gestures.twice && !play_.playing())
                     navigation_.focus = true;
             },
-            [&](bool child) { addObject(child); }, [&](int i, int parent) { reparent(i, parent); });
+            [&](bool child) { addObject(child); }, [&](const std::vector<int>& items, int parent) { reparent(items, parent); });
     }
     SpriteLibrary spriteLibrary_;
     const SpriteClip* spriteFor(const Object& object) {
@@ -950,6 +1014,131 @@ class Workspace {
             object.origin.clear();
         }
     }
+    std::optional<InspectorField::Value> commonValue(const InspectorField& field) {
+        auto& selection = document_.edit;
+        const int active = selection.index;
+        std::optional<InspectorField::Value> common;
+        for (int index : selection.selection()) {
+            selection.index = index;
+            auto value = field.read(selection);
+            if (!value) {
+                selection.index = active;
+                report(fail(value.error()), {});
+                return {};
+            }
+            if (common && *common != *value) {
+                selection.index = active;
+                return {};
+            }
+            common = std::move(*value);
+        }
+        selection.index = active;
+        return common;
+    }
+    void groupTextField(int y, InspectorField field) {
+        auto value = commonValue(field);
+        const auto* text = value ? std::get_if<std::string>(&*value) : nullptr;
+        const auto input = fieldBox(y, field.label());
+        drawField(input, text ? *text : "<mixed>", field.label());
+        if (!play_.playing() && ui_.click(input))
+            focusField(field, text ? *text : "");
+    }
+    void groupNumberField(int y, InspectorField field, InspectorNumber number, bool sceneUnits = false) {
+        auto value = commonValue(field);
+        const auto input = fieldBox(y, field.label());
+        if (value) {
+            auto numeric = std::visit([](const auto& item) -> std::optional<double> {
+                using T = std::decay_t<decltype(item)>;
+                if constexpr (std::is_arithmetic_v<T>)
+                    return double(item);
+                else
+                    return {};
+            }, *value);
+            if (numeric) {
+                if (sceneUnits)
+                    *numeric = document_.edit.scene().display(int(std::lround(*numeric)));
+                numberBox(input, *numeric, std::move(field), number);
+                return;
+            }
+        }
+        drawField(input, "<mixed>", field.label());
+        if (!play_.playing() && ui_.click(input))
+            focusField(field, "");
+    }
+    void groupInspector(int x, int w, bool edit) {
+        auto& selection = document_.edit;
+        auto& scene = selection.scene();
+        const auto indices = selection.selection();
+        ui_.text({x, 158, w, 24}, std::to_string(indices.size()) + " objects selected", 0x9fcdfa);
+        groupTextField(188, InspectorField::name());
+        bool allCameras = std::ranges::all_of(indices, [&](int i) { return scene.objects[i].role == "Camera"; });
+        bool anyCamera = std::ranges::any_of(indices, [&](int i) { return scene.objects[i].role == "Camera"; });
+        int y = 218;
+        if (scene.spatial()) {
+            const auto unit = [&](int value) { return scene.display(value); };
+            const InspectorNumber position{unit(1), unit(-100000), unit(100000)};
+            const InspectorNumber size{unit(1), unit(1), unit(100000)};
+            groupNumberField(y, InspectorField::positionX(), position, true);
+            y += 30;
+            groupNumberField(y, InspectorField::positionY(), position, true);
+            y += 30;
+            groupNumberField(y, InspectorField::positionZ(), position, true);
+            y += 30;
+            groupNumberField(y, InspectorField::rotationX(), InspectorNumber::integer(-360, 360));
+            y += 30;
+            groupNumberField(y, InspectorField::rotationY(), InspectorNumber::integer(-360, 360));
+            y += 30;
+            groupNumberField(y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
+            y += 30;
+            if (allCameras) {
+                groupNumberField(y, InspectorField::fov(), InspectorNumber::integer(1, 179));
+                y += 30;
+            } else if (!anyCamera) {
+                groupNumberField(y, InspectorField::width(), size, true);
+                y += 30;
+                groupNumberField(y, InspectorField::height(), size, true);
+                y += 30;
+                groupNumberField(y, InspectorField::depth(), size, true);
+                y += 30;
+                groupNumberField(y, InspectorField::scaleX(), {.01, .0001, 10000});
+                y += 30;
+                groupNumberField(y, InspectorField::scaleY(), {.01, .0001, 10000});
+                y += 30;
+                groupNumberField(y, InspectorField::scaleZ(), {.01, .0001, 10000});
+                y += 30;
+                groupTextField(y, InspectorField::color());
+                y += 30;
+            }
+        } else {
+            groupNumberField(y, InspectorField::positionX(), InspectorNumber::integer(0, scene.canvasWidth));
+            y += 30;
+            groupNumberField(y, InspectorField::positionY(), InspectorNumber::integer(0, scene.canvasHeight));
+            y += 30;
+            groupNumberField(y, InspectorField::width(), InspectorNumber::integer(1, scene.canvasWidth));
+            y += 30;
+            groupNumberField(y, InspectorField::height(), InspectorNumber::integer(1, scene.canvasHeight));
+            y += 30;
+            groupNumberField(y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
+            y += 30;
+            groupTextField(y, InspectorField::color());
+            y += 30;
+        }
+        y += 12;
+        const int half = w / 2;
+        if (ui_.button({x, y, half - 2, 25}, "Duplicate", false, edit))
+            duplicate();
+        const int cameras = int(std::ranges::count(scene.objects, std::string_view("Camera"), &Object::role));
+        const int selectedCameras = int(std::ranges::count_if(indices, [&](int i) {
+            return scene.objects[i].role == "Camera";
+        }));
+        const bool canDelete = edit && (!selectedCameras || cameras > selectedCameras);
+        if (ui_.button({x + half, y, w - half, 25}, "Delete", false, canDelete)) {
+            eraseObject();
+            return;
+        }
+        if (!edit)
+            ui_.text({x, y + 34, w, 24}, "Group editing is unavailable in Play mode", dim);
+    }
     void inspector(Alpha::Engine::Window* window) {
         if (creator_.active) {
             if (creator_.draw(
@@ -999,6 +1188,10 @@ class Workspace {
                 numericField(160, InspectorField::canvasWidth(), e.scene().canvasWidth, InspectorNumber::integer(1));
                 numericField(190, InspectorField::canvasHeight(), e.scene().canvasHeight, InspectorNumber::integer(1));
             }
+            return;
+        }
+        if (e.selection().size() > 1) {
+            groupInspector(x, w, edit);
             return;
         }
         auto* object = edit ? nullptr : play_.object(runtime_, e.index);
@@ -1233,11 +1426,16 @@ class Workspace {
             auto& edit=document_.edit;
             auto& camera=edit.scene().objects[edit.scene().camera()];
             transform_.update(document_,ui_.mouse,snap_,view_,sceneView_.camera().eye(camera));
-            auto status = sceneView_.draw(runtime_, ui_, view, document_.edit, navigation_,tiles_,
-                                          [&](const auto& path) { return previewSurface(path); });
+            auto status = sceneView_.draw(
+                runtime_, ui_, view, document_.edit, navigation_, tiles_,
+                [&](int index, bool toggle) { select(index, toggle); },
+                [&](std::vector<int> indices, int active, int anchor) {
+                    selectGroup(std::move(indices), active, anchor);
+                },
+                [&](const auto& path) { return previewSurface(path); });
             if (ui_.click(view_) && !navigation_.moving()) {
-                select(edit.index);
-                if (!ui_.gestures.twice) transform_.begin(document_,ui_.mouse.x,ui_.mouse.y);
+                if (sceneView_.objectCanTransform() && edit.object() && !ui_.gestures.twice)
+                    transform_.begin(document_,ui_.mouse.x,ui_.mouse.y);
             }
             if (!status && !testing_) {
                 if (message_!=status.error()) report(std::move(status),{});
@@ -1247,7 +1445,11 @@ class Workspace {
         }
         auto status = canvasView_.draw(runtime_.draw(), navigation_,
             {view_, {a, top, w, bottom - top}, scale_, snap_, grid_, dialogue_.editing(script_)}, styled_,
-            [&](int index) { select(index); }, [&](const Object& o) { return spriteFor(o); },
+            [&](int index, bool toggle) { select(index, toggle); },
+            [&](std::vector<int> indices, int active, int anchor) {
+                selectGroup(std::move(indices), active, anchor);
+            },
+            [&](const Object& o) { return spriteFor(o); },
             [&](const auto& path) { return previewSurface(path); });
         if (dialogue_.editing(script_)) {
             dialogue_.draw(script_, ui_, runtime_, view_);

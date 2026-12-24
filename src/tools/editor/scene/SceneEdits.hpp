@@ -45,10 +45,71 @@ struct SceneEdits {
         scene.reparent(child, parent);
         return true;
     }
+    Result<bool> reparent(const std::vector<int>& objects, int parent) {
+        auto& edit = document_.edit;
+        auto& scene = edit.scene();
+        if (parent < -1 || parent >= int(scene.objects.size()))
+            return fail("Invalid parent");
+        Links links;
+        if (auto status = links.resolve(scene.objects); !status)
+            return fail(status.error());
+        std::vector<int> candidates;
+        for (int child : objects) {
+            if (child < 0 || child >= int(scene.objects.size()))
+                return fail("Invalid object");
+            if (std::ranges::find(candidates, child) == candidates.end())
+                candidates.push_back(child);
+        }
+        std::vector<int> roots;
+        for (int child : candidates) {
+            bool nested = false;
+            for (int ancestor = links.parents[child]; ancestor >= 0; ancestor = links.parents[ancestor])
+                nested |= std::ranges::find(candidates, ancestor) != candidates.end();
+            if (!nested)
+                roots.push_back(child);
+        }
+        std::erase_if(roots, [&](int child) {
+            return scene.objects[child].parent == (parent < 0 ? 0 : scene.objects[parent].id);
+        });
+        if (roots.empty())
+            return false;
+        auto next = edit.data;
+        for (int child : roots) {
+            if (!scene.canParent(child, parent))
+                return fail("Cannot parent an object to itself or its descendant");
+            next.scenes[edit.page].reparent(child, parent);
+        }
+        if (auto status = next.validate(validator(document_.catalog)); !status)
+            return fail(status.error());
+        const auto label = "Reparent " + std::to_string(roots.size()) + " objects";
+        document_.store(label);
+        for (int child : roots)
+            scene.reparent(child, parent);
+        return !roots.empty();
+    }
     bool eraseObject() {
-        if (!document_.edit.object() || !document_.edit.scene().canErase(document_.edit.index)) return false;
-        document_.store("Delete " + document_.edit.object()->name);
-        document_.edit.scene().erase(document_.edit.index);
+        auto& edit = document_.edit;
+        auto& scene = edit.scene();
+        auto selected = edit.selection();
+        if (selected.empty())
+            return false;
+        const int cameras = int(std::ranges::count(scene.objects, std::string_view("Camera"), &Object::role));
+        const int removedCameras = int(std::ranges::count_if(selected, [&](int i) {
+            return scene.objects[i].role == "Camera";
+        }));
+        if (removedCameras && removedCameras >= cameras)
+            return false;
+        document_.store("Delete " + std::to_string(selected.size()) + " objects");
+        std::vector<int> ids;
+        ids.reserve(selected.size());
+        for (int i : selected)
+            ids.push_back(scene.objects[i].id);
+        for (int id : ids) {
+            const int index = scene.indexOf(id);
+            if (index >= 0)
+                scene.erase(index);
+        }
+        edit.select({}, -1);
         return true;
     }
 
@@ -74,16 +135,34 @@ struct SceneEdits {
     }
     Result<int> duplicate() {
         auto& e = document_.edit;
-        auto* o = e.object();
-        if (!o) return -1;
         auto next = e.scene();
-        int index = next.duplicate(e.index);
-        if (index < 0) {
-            return fail("Cannot duplicate invalid hierarchy");
+        auto selected = e.selection();
+        if (selected.empty()) return -1;
+        Links links;
+        if (auto status = links.resolve(next.objects); !status)
+            return fail("Cannot duplicate invalid hierarchy: " + status.error());
+        std::vector<int> roots;
+        for (int item : selected) {
+            bool nested = false;
+            for (int parent = links.parents[item]; parent >= 0; parent = links.parents[parent])
+                nested |= std::ranges::find(selected, parent) != selected.end();
+            if (!nested)
+                roots.push_back(item);
         }
-        document_.store("Duplicate " + o->name);
+        std::vector<int> copies;
+        for (int root : roots) {
+            const int index = next.duplicate(root);
+            if (index < 0)
+                return fail("Cannot duplicate invalid hierarchy");
+            copies.push_back(index);
+        }
+        if (copies.empty())
+            return -1;
+        document_.store("Duplicate " + std::to_string(copies.size()) + " objects");
         e.scene() = std::move(next);
-        return index;
+        const int active = copies.back();
+        e.select(std::move(copies), active);
+        return active;
     }
 };
 }

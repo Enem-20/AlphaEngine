@@ -8,7 +8,9 @@ class CanvasView {
     Surface& ui;
     TransformTool& transform;
     std::vector<int> movingBranch_;
-    bool dragging_{}, moved_{};
+    std::vector<int> marqueeBase_, marqueePreview_;
+    bool dragging_{}, moved_{}, selecting_{}, additiveMarquee_{};
+    float marqueeX_{}, marqueeY_{};
     float dx_{}, dy_{};
     unsigned dragRevision_{};
     int dragPage_{};
@@ -22,10 +24,15 @@ class CanvasView {
     CanvasCamera canvas;
     CanvasView(Document& doc, Surface& surface, TransformTool& tool)
         : document(doc), ui(surface), transform(tool) {}
-    void cancel() { dragging_ = false; }
+    void cancel() {
+        dragging_ = selecting_ = false;
+        movingBranch_.clear();
+        marqueeBase_.clear();
+        marqueePreview_.clear();
+    }
     bool dragging() const { return dragging_; }
     Status draw(GameFrame& frame, const Navigation& navigation, Options options, bool& styled,
-                auto select, auto spriteFor, auto previewSurface) {
+                auto select, auto selectGroup, auto spriteFor, auto previewSurface) {
         const auto [view, area, fit, snap, grid, dialogue] = options;
         const int cw = document.edit.scene().canvasWidth, ch = document.edit.scene().canvasHeight;
         auto& edit = document.edit;
@@ -46,6 +53,19 @@ class CanvasView {
             if (box.w > 0 && box.h > 0)
                 drawn &= frame.fill(box.x, box.y, box.w, box.h, rgb, {.material = material});
         };
+        auto selectionOutline = [&](const Object& object, bool active) {
+            const float c = std::abs(std::cos(object.rz * .01745329252f));
+            const float s = std::abs(std::sin(object.rz * .01745329252f));
+            const int halfW = int((c * object.width + s * object.height) * scale * .5f) + 2;
+            const int halfH = int((s * object.width + c * object.height) * scale * .5f) + 2;
+            const int cx = originX + int(object.x * scale), cy = originY + int(object.y * scale);
+            const auto outline = clip({cx - halfW, cy - halfH, halfW * 2, halfH * 2}, area);
+            const unsigned color = active ? 0xffa547 : 0x56ddff;
+            fill({outline.x, outline.y, outline.w, 1}, color);
+            fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, color);
+            fill({outline.x, outline.y, 1, outline.h}, color);
+            fill({outline.x + outline.w - 1, outline.y, 1, outline.h}, color);
+        };
         fill(area, 0x222222);
         fill(visible, 0x292c30);
         if (grid) {
@@ -59,16 +79,23 @@ class CanvasView {
         }
         auto mx = (ui.mouse.x - originX) / scale, my = (ui.mouse.y - originY) / scale;
         if (!navigation.moving() && !dialogue && ui.click(area)) {
-            select(-1);
+            bool hitObject = false;
             for (int i = int(objects.size()) - 1; ui.hover(visible) && i >= 0; --i) {
                 auto& o = objects[i];
                 if (!TransformTool::hit(o,mx,my,spriteFor(o)))
                     continue;
-                select(i);
+                hitObject = true;
+                const bool wasSelected = edit.selected(i);
+                if (wasSelected && !ui.gestures.control && !ui.gestures.shift)
+                    selectGroup(edit.selection(), i, edit.index);
+                else
+                    select(i, ui.gestures.control || ui.gestures.shift);
                 if (ui.gestures.twice) {
                     canvas.update({.focus = true}, &o, view, fit, cw, ch);
                     break;
                 }
+                if (!wasSelected || ui.gestures.control || ui.gestures.shift || !edit.selected(i))
+                    break;
                 if (transform.rotating()) {
                     transform.begin(document,ui.mouse.x,ui.mouse.y,originX+o.x*scale,originY+o.y*scale);
                     break;
@@ -78,10 +105,74 @@ class CanvasView {
                 dragPage_ = edit.page;
                 dragRevision_ = document.history().head();
                 moved_ = false;
-                movingBranch_ = edit.scene().branch(i);
+                movingBranch_.clear();
+                auto selected = edit.selection();
+                Links links;
+                if (!links.resolve(objects))
+                    return fail("Cannot move an invalid hierarchy");
+                for (int root : selected) {
+                    bool nested = false;
+                    for (int parent = links.parents[root]; parent >= 0; parent = links.parents[parent])
+                        nested |= std::ranges::find(selected, parent) != selected.end();
+                    if (nested)
+                        continue;
+                    for (int branchIndex : edit.scene().branch(root))
+                        if (std::ranges::find(movingBranch_, branchIndex) == movingBranch_.end())
+                            movingBranch_.push_back(branchIndex);
+                }
                 dragging_ = true;
                 break;
             }
+            if (!hitObject) {
+                additiveMarquee_ = ui.gestures.control || ui.gestures.shift;
+                marqueeBase_ = additiveMarquee_ ? edit.selection() : std::vector<int>{};
+                if (!additiveMarquee_)
+                    select(-1, false);
+                selecting_ = ui.hover(visible);
+                marqueeX_ = ui.mouse.hasEdgePositions ? ui.mouse.pressX : ui.mouse.x;
+                marqueeY_ = ui.mouse.hasEdgePositions ? ui.mouse.pressY : ui.mouse.y;
+                marqueePreview_.clear();
+            }
+        }
+        auto updateMarquee = [&](float x, float y) {
+            x = std::clamp(x, float(area.x), float(area.x + area.w));
+            y = std::clamp(y, float(area.y), float(area.y + area.h));
+            const float left = std::min(marqueeX_, x), top = std::min(marqueeY_, y);
+            const float right = std::max(marqueeX_, x), bottom = std::max(marqueeY_, y);
+            marqueePreview_ = marqueeBase_;
+            int active = marqueeBase_.empty() ? -1 : marqueeBase_.back();
+            for (int i = 0; i < int(objects.size()); ++i) {
+                const auto& object = objects[i];
+                const float halfW = (std::abs(std::cos(object.rz * .01745329252f)) * object.width +
+                                     std::abs(std::sin(object.rz * .01745329252f)) * object.height) *
+                                    scale * .5f;
+                const float halfH = (std::abs(std::sin(object.rz * .01745329252f)) * object.width +
+                                     std::abs(std::cos(object.rz * .01745329252f)) * object.height) *
+                                    scale * .5f;
+                const float cx = originX + object.x * scale, cy = originY + object.y * scale;
+                if (cx + halfW < left || cx - halfW > right || cy + halfH < top || cy - halfH > bottom)
+                    continue;
+                if (std::ranges::find(marqueePreview_, i) == marqueePreview_.end())
+                    marqueePreview_.push_back(i);
+                active = i;
+            }
+            return std::pair{active, Box{int(left), int(top), int(right - left), int(bottom - top)}};
+        };
+        Box marqueeBox{};
+        bool showMarquee = false;
+        if (selecting_ && ui.mouse.down) {
+            auto [active, box] = updateMarquee(ui.mouse.x, ui.mouse.y);
+            static_cast<void>(active);
+            marqueeBox = box;
+            showMarquee = true;
+        } else if (selecting_ && ui.mouse.released) {
+            const float x = ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
+            const float y = ui.mouse.hasEdgePositions ? ui.mouse.releaseY : ui.mouse.y;
+            auto [active, box] = updateMarquee(x, y);
+            static_cast<void>(box);
+            selectGroup(std::move(marqueePreview_), active, active);
+            marqueePreview_.clear();
+            selecting_ = false;
         }
         transform.update(document,ui.mouse,snap,view);
         if (!ui.mouse.down ||
@@ -109,6 +200,8 @@ class CanvasView {
             if (auto* sprite = spriteFor(o)) {
                 styled = true;
                 drawn &= TransformTool::sprite(frame,o,originX+o.x*scale,originY+o.y*scale,scale,*sprite,i==edit.index,visible);
+                if (edit.selected(i) || std::ranges::find(marqueePreview_, i) != marqueePreview_.end())
+                    selectionOutline(o, i == edit.index);
                 continue;
             }
             if(o.rz) {
@@ -116,6 +209,8 @@ class CanvasView {
                 float radius=std::hypot(float(o.width),float(o.height))*scale*.5f;
                 if(px+radius>=visible.x && py+radius>=visible.y && px-radius<=visible.x+visible.w && py-radius<=visible.y+visible.h)
                     drawn &= TransformTool::draw(frame,o,px,py,scale,previewSurface(o.material),i==edit.index);
+                if (edit.selected(i) || std::ranges::find(marqueePreview_, i) != marqueePreview_.end())
+                    selectionOutline(o, i == edit.index);
                 continue;
             }
             int l = originX + int((o.x - o.width * .5f) * scale);
@@ -135,16 +230,25 @@ class CanvasView {
                 surface = frame.style(std::move(cropped));
             }
             fill(rect, o.rgb(), surface);
-            if (i == edit.index) {
+            if (edit.selected(i) || std::ranges::find(marqueePreview_, i) != marqueePreview_.end()) {
                 auto outline = clip({rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4}, area);
-                fill({outline.x, outline.y, outline.w, 1}, 0xffa547);
-                fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, 0xffa547);
-                fill({outline.x, outline.y, 1, outline.h}, 0xffa547);
-                fill({outline.x + outline.w - 1, outline.y, 1, outline.h}, 0xffa547);
-                for (int px : {l, r})
-                    for (int py : {t, b})
-                        fill(clip({px - 3, py - 3, 6, 6}, area), 0xffffff);
+                const unsigned outlineColor = i == edit.index ? 0xffa547 : 0x56ddff;
+                fill({outline.x, outline.y, outline.w, 1}, outlineColor);
+                fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, outlineColor);
+                fill({outline.x, outline.y, 1, outline.h}, outlineColor);
+                fill({outline.x + outline.w - 1, outline.y, 1, outline.h}, outlineColor);
+                if (i == edit.index)
+                    for (int px : {l, r})
+                        for (int py : {t, b})
+                            fill(clip({px - 3, py - 3, 6, 6}, area), 0xffffff);
             }
+        }
+        if (showMarquee) {
+            const unsigned color = 0x62b8ff;
+            fill(clip({marqueeBox.x, marqueeBox.y, marqueeBox.w, 1}, area), color);
+            fill(clip({marqueeBox.x, marqueeBox.y + marqueeBox.h, marqueeBox.w, 1}, area), color);
+            fill(clip({marqueeBox.x, marqueeBox.y, 1, marqueeBox.h}, area), color);
+            fill(clip({marqueeBox.x + marqueeBox.w, marqueeBox.y, 1, marqueeBox.h}, area), color);
         }
         if (!drawn) return fail("Scene preview exceeds the draw budget");
         return {};

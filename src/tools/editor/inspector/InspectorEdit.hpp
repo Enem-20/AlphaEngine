@@ -11,10 +11,16 @@ class InspectorEdit {
         Object::Pose original;
         Scene::Transform parentBefore;
     };
-    std::vector<Child> children_;
-    std::optional<Value> original_, current_;
+    struct Target {
+        int id;
+        Value original, current;
+        std::vector<Child> children;
+    };
+    std::vector<Target> targets_;
+    std::vector<int> selectionIds_;
 
-    Status captureChildren(const Scene& scene, int root) {
+    Status captureChildren(const Scene& scene, int root, const std::vector<int>& selected,
+                           std::vector<Child>& children) {
         const auto parentId = scene.objects[root].id;
         if (std::ranges::none_of(scene.objects, [&](const auto& object) { return object.parent == parentId; }))
             return {};
@@ -22,19 +28,40 @@ class InspectorEdit {
         if (auto status = links.resolve(scene.objects); !status) return status;
         for (const int index : links.branch(root)) {
             if (index == root) continue;
+            bool selectedAncestor = false;
+            for (int parent = links.parents[index]; parent != root && parent >= 0; parent = links.parents[parent])
+                selectedAncestor |= std::ranges::find(selected, parent) != selected.end();
+            if (selectedAncestor || std::ranges::find(selected, index) != selected.end())
+                continue;
             const auto parent = links.parents[index];
-            children_.push_back({index, parent, scene.objects[index].pose(),
-                                 scene.objects[parent].placement().transform()});
+            children.push_back({index, parent, scene.objects[index].pose(),
+                                scene.objects[parent].placement().transform()});
         }
         return {};
     }
-    void swapChildren(Scene& scene) {
-        for (auto& child : children_) {
+    static void swapChildren(Scene& scene, Target& target) {
+        for (auto& child : target.children) {
             auto& object = scene.objects[child.index];
             auto pose = object.pose();
             object.pose(child.original);
             child.original = pose;
         }
+    }
+    Status applyChildren(Scene& scene, Target& target) {
+        for (const auto& child : target.children) {
+            auto& object = scene.objects[child.index];
+            object.pose(child.original);
+            Scene::followChild(object, child.original, child.parentBefore,
+                               scene.objects[child.parent].placement().transform());
+        }
+        return {};
+    }
+    std::vector<int> selectionIds(const Selection& selection, const std::vector<int>& indices) const {
+        std::vector<int> ids;
+        ids.reserve(indices.size());
+        for (int index : indices)
+            ids.push_back(selection.data.scenes[selection.page].objects[index].id);
+        return ids;
     }
 
   public:
@@ -43,55 +70,121 @@ class InspectorEdit {
 
     template<class Input> Status preview(Document& doc, Input&& input) {
         auto& selection = doc.edit;
-        auto value = field_.read(selection);
-        if (!value) return fail(value.error());
-        auto next = [&] {
-            if constexpr (std::is_arithmetic_v<std::decay_t<Input>>)
-                return field_.number(selection, *value, input);
-            else
-                return field_.text(selection, *value, std::forward<Input>(input));
-        }();
-        if (!next) return fail(next.error());
-        const auto& before = original_ ? *original_ : *value;
-        if (InspectorField::isImplicitZero(before, *next)) *next = before;
-        if (*next == *value) return {};
-        auto& scene = selection.scene();
-        if (!original_) {
-            if (field_.placement()) {
-                if (auto status = captureChildren(scene, selection.index); !status)
-                    return status;
+        auto indices = selection.selection();
+        if (indices.empty())
+            return fail("Select an object first");
+        auto ids = selectionIds(selection, indices);
+        if (!selectionIds_.empty() && ids != selectionIds_)
+            return fail("Selection changed during inspector edit");
+        const int active = selection.index;
+        auto abort = [&](Status error) {
+            selection.index = active;
+            if (!targets_.empty()) {
+                auto restored = cancel(doc);
+                if (!restored)
+                    return restored;
             }
-            original_ = *value;
+            return error;
+        };
+        for (std::size_t position = 0; position < indices.size(); ++position) {
+            const int index = indices[position];
+            selection.index = index;
+            auto value = field_.read(selection);
+            if (!value)
+                return abort(fail(value.error()));
+            auto found = std::ranges::find(targets_, ids[position], &Target::id);
+            const Value& original = found == targets_.end() ? *value : found->original;
+            auto next = [&] {
+                if constexpr (std::is_arithmetic_v<std::decay_t<Input>>)
+                    return field_.number(selection, *value, input);
+                else
+                    return field_.text(selection, *value, input);
+            }();
+            if (!next)
+                return abort(fail(next.error()));
+            if (InspectorField::isImplicitZero(original, *next))
+                *next = original;
+            if (*next == *value)
+                continue;
+            if (found == targets_.end()) {
+                Target target{ids[position], *value, *next, {}};
+                if (field_.placement())
+                    if (auto status = captureChildren(selection.scene(), index, indices, target.children); !status) {
+                        return abort(std::move(status));
+                    }
+                targets_.push_back(std::move(target));
+                found = std::prev(targets_.end());
+                if (selectionIds_.empty())
+                    selectionIds_ = ids;
+            }
+            if (auto status = field_.write(selection, *next); !status)
+                return abort(std::move(status));
+            found->current = *next;
+            if (auto status = applyChildren(selection.scene(), *found); !status)
+                return abort(std::move(status));
+            if (found->current == found->original) {
+                targets_.erase(found);
+                if (targets_.empty())
+                    selectionIds_.clear();
+            }
         }
-        if (auto status = field_.write(selection, *next); !status) return status;
-        for (const auto& child : children_) {
-            auto& object = scene.objects[child.index];
-            object.pose(child.original);
-            Scene::followChild(object, child.original, child.parentBefore,
-                               scene.objects[child.parent].placement().transform());
-        }
-        current_ = std::move(*next);
+        selection.index = active;
         return {};
     }
     Status cancel(Document& doc) {
-        if (!original_) return {};
-        if (auto status = field_.write(doc.edit, *original_); !status) return status;
-        swapChildren(doc.edit.scene());
-        original_.reset();
+        if (targets_.empty()) return {};
+        auto& selection = doc.edit;
+        const int active = selection.index;
+        for (auto& target : targets_) {
+            selection.index = selection.scene().indexOf(target.id);
+            if (selection.index < 0) {
+                selection.index = active;
+                return fail("Inspector target no longer exists");
+            }
+            if (auto status = field_.write(selection, target.original); !status) {
+                selection.index = active;
+                return status;
+            }
+            swapChildren(selection.scene(), target);
+        }
+        selection.index = active;
+        targets_.clear();
+        selectionIds_.clear();
         return {};
     }
     Result<bool> finish(Document& doc) {
-        if (!original_ || current_ == original_) return false;
+        if (targets_.empty()) return false;
         if (auto valid = doc.edit.data.validate(validator(doc.catalog)); !valid) {
             if (auto restored = cancel(doc); !restored) return fail(restored.error());
             return fail(valid.error());
         }
-        if (auto status = field_.write(doc.edit, *original_); !status) return fail(status.error());
-        swapChildren(doc.edit.scene());
+        auto& selection = doc.edit;
+        const int active = selection.index;
+        for (auto& target : targets_) {
+            selection.index = selection.scene().indexOf(target.id);
+            if (selection.index < 0) {
+                selection.index = active;
+                return fail("Inspector target no longer exists");
+            }
+            if (auto status = field_.write(selection, target.original); !status) {
+                selection.index = active;
+                return fail(status.error());
+            }
+            swapChildren(selection.scene(), target);
+        }
+        selection.index = active;
         doc.store("Edit " + field_.label());
-        if (auto status = field_.write(doc.edit, *current_); !status) return fail(status.error());
-        swapChildren(doc.edit.scene());
-        original_.reset();
+        for (auto& target : targets_) {
+            selection.index = selection.scene().indexOf(target.id);
+            if (auto status = field_.write(selection, target.current); !status) {
+                selection.index = active;
+                return fail(status.error());
+            }
+            swapChildren(selection.scene(), target);
+        }
+        selection.index = active;
+        targets_.clear();
+        selectionIds_.clear();
         return true;
     }
     template<class Input> static Result<bool> apply(Document& doc, InspectorField field, Input&& input) {

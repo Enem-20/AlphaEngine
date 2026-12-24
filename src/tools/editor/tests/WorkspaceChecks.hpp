@@ -787,6 +787,59 @@ struct WorkspaceChecks {
         return {};
     }
 
+    Status checkGroupSelection() {
+        Document doc({});
+        auto& scene = doc.edit.scene();
+        scene.objects = {
+            {.name = "Parent", .role = "Rectangle", .x = 10, .width = 10, .height = 10, .color = "#ffffff",
+             .id = 10},
+            {.name = "Child", .role = "Rectangle", .x = 20, .width = 10, .height = 10, .color = "#ffffff",
+             .id = 11, .parent = 10},
+            {.name = "Other", .role = "Rectangle", .x = 60, .width = 10, .height = 10, .color = "#ffffff",
+             .id = 12},
+        };
+        doc.edit.select({0, 2}, 2, 0);
+        doc.store("Initial group test");
+        auto changed = InspectorEdit::apply(doc, InspectorField::positionX(), 42.);
+        if (!changed || !*changed || scene.objects[0].x != 42 || scene.objects[1].x != 52 ||
+            scene.objects[2].x != 42)
+            return fail("Group inspector edit did not update selected objects and hierarchy");
+        doc.undo();
+        auto& current = doc.edit.scene();
+        if (current.objects[0].x != 10 || current.objects[1].x != 20 || current.objects[2].x != 60)
+            return fail("Group inspector edit was not atomic in Undo");
+        SceneEdits edits{doc};
+        auto copy = edits.duplicate();
+        if (!copy || *copy != 5 || doc.edit.selection() != std::vector<int>{3, 5} ||
+            current.objects[4].parent != current.objects[3].id)
+            return fail("Group duplicate lost selection or hierarchy");
+        auto moved = edits.reparent(doc.edit.selection(), 0);
+        if (!moved || !*moved || current.objects[3].parent != current.objects[0].id ||
+            current.objects[5].parent != current.objects[0].id || current.objects[4].parent != current.objects[3].id)
+            return fail("Group reparent changed internal hierarchy");
+        auto unchanged = edits.reparent(doc.edit.selection(), 0);
+        if (!unchanged || *unchanged)
+            return fail("No-op group reparent created an edit");
+        if (!edits.eraseObject() || doc.edit.index != -1 || current.objects.size() != 4 ||
+            current.objects[3].parent != current.objects[0].id)
+            return fail("Group delete damaged unselected descendants");
+
+        Document cameras({});
+        auto& spatial = cameras.edit.scene();
+        spatial.objects = {
+            {.name = "Camera A", .role = "Camera", .width = 60, .height = 100, .id = 20},
+            {.name = "Camera B", .role = "Camera", .width = 60, .height = 100, .id = 21},
+        };
+        cameras.edit.select({0, 1}, 1);
+        SceneEdits cameraEdits{cameras};
+        if (cameraEdits.eraseObject())
+            return fail("Group delete removed every scene camera");
+        cameras.edit.select({0}, 0);
+        if (!cameraEdits.eraseObject() || spatial.objects.size() != 1)
+            return fail("Group delete did not preserve the last camera rule");
+        return {};
+    }
+
     Status checkSceneFiles(const std::filesystem::path& dir) {
         auto index = dir / "scenes.json";
         Document doc(index);
@@ -923,6 +976,8 @@ struct WorkspaceChecks {
         if (auto status = checkFileTreeModel(file.parent_path() / "file-tree"); !status)
             return status;
         if (auto status = checkInspectorEdits(); !status)
+            return status;
+        if (auto status = checkGroupSelection(); !status)
             return status;
         if (auto status = checkSceneFiles(file.parent_path() / "hierarchy" / "merge"); !status)
             return status;

@@ -39,10 +39,46 @@ inline auto validator(const PlayApi* api) { return api ? api->validate : nullptr
 struct Selection {
     Project data{{{"Untitled", {}}}};
     int page{}, index{-1};
+    std::vector<int> selectedIds;
+    int anchorId{};
     std::map<std::string, std::string> origins{};
     Scene& scene() { return data.scenes[page]; }
     Object* object() {
         return index >= 0 && unsigned(index) < scene().objects.size() ? &scene().objects[index] : nullptr;
+    }
+    std::vector<int> selection() const {
+        std::vector<int> result;
+        const auto& objects = data.scenes[page].objects;
+        for (int id : selectedIds) {
+            const int found = data.scenes[page].indexOf(id);
+            if (found >= 0 && std::ranges::find(result, found) == result.end())
+                result.push_back(found);
+        }
+        if (result.empty() && index >= 0 && unsigned(index) < objects.size())
+            result.push_back(index);
+        return result;
+    }
+    bool selected(int objectIndex) const {
+        const auto indices = selection();
+        return std::ranges::find(indices, objectIndex) != indices.end();
+    }
+    void select(std::vector<int> indices, int active, int anchor = -1) {
+        const auto& objects = scene().objects;
+        std::vector<int> normalized;
+        selectedIds.clear();
+        for (int i : indices) {
+            if (i < 0 || unsigned(i) >= objects.size() ||
+                std::ranges::find(normalized, i) != normalized.end())
+                continue;
+            normalized.push_back(i);
+            selectedIds.push_back(objects[i].id);
+        }
+        if (std::ranges::find(normalized, active) == normalized.end())
+            active = normalized.empty() ? -1 : normalized.back();
+        index = active;
+        if (anchor < 0 || unsigned(anchor) >= objects.size())
+            anchor = active;
+        anchorId = anchor < 0 ? 0 : objects[anchor].id;
     }
 };
 

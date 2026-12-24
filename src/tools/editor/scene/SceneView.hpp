@@ -12,11 +12,25 @@ class SceneView {
     SceneSnapshot snapshot_;
     GameMeshRenderer meshes_;
     SceneCamera camera_;
+    bool selecting_{}, additive_{};
+    bool objectCanTransform_{};
+    float marqueeX_{}, marqueeY_{};
+    std::vector<int> marqueeBase_, marqueePreview_;
 
   public:
     SceneCamera& camera() { return camera_; }
-    void reset() { camera_.reset(); snapshot_.tiles=0; }
+    bool objectCanTransform() const { return objectCanTransform_; }
+    void reset() {
+        camera_.reset();
+        snapshot_.tiles = 0;
+        selecting_ = false;
+        marqueeBase_.clear();
+        marqueePreview_.clear();
+    }
     void release() {
+        selecting_ = false;
+        marqueeBase_.clear();
+        marqueePreview_.clear();
         if (snapshot_.objects.empty()) return;
         snapshot_ = {};
         meshes_ = {};
@@ -38,8 +52,9 @@ class SceneView {
         if (ui.button({x + 240, y, 26, 22}, "+")) nav = {.mode = Navigation::Dolly, .dx = 40};
     }
     Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Selection& edit,
-                const Navigation& nav, PreviewTiles& tiles, auto&& surface) {
+                const Navigation& nav, PreviewTiles& tiles, auto&& select, auto&& selectGroup, auto&& surface) {
         using namespace Alpha::Engine::Levels;
+        objectCanTransform_ = false;
         auto& scene = edit.scene();
         auto& camera = scene.objects[scene.camera()];
         Box frame{view.x, view.y, int(view.width), int(view.height)};
@@ -57,6 +72,7 @@ class SceneView {
         };
         auto eye = update(nav);
         Authoring::MeshTarget<Alpha::Engine::Levels::Target, Box> paintTarget{runtime,meshes_,{runtime.draw(),view},frame,tiles};
+        auto selection = edit.selection();
         auto draw = [&](auto& target, bool pick) {
             return render(
                 runtime, view, eye, Camera3D{float(camera.width)}, unsigned(scene.objects.size()),
@@ -66,14 +82,77 @@ class SceneView {
                     if (paint) paintTarget.paints.push_back(paint);
                     return {p.role, p.transform(), scene.objects[i].rgb(), paint, p.model};
                 },
-                target, edit.index, pick, &meshes_);
+                target, edit.index, pick, &meshes_, pick ? nullptr : &selection);
         };
         if (ui.click(frame) && !nav.moving()) {
             Authoring::TrianglePicker pick{int(ui.mouse.x) - view.x, int(ui.mouse.y) - view.y};
             if (auto status = draw(pick, true); !status) return status;
-            edit.index = pick.hit;
+            if (pick.hit >= 0) {
+                const bool wasSelected = edit.selected(pick.hit);
+                const bool modified = ui.gestures.control || ui.gestures.shift;
+                select(pick.hit, modified);
+                objectCanTransform_ = wasSelected && !modified && edit.selected(pick.hit);
+            } else {
+                additive_ = ui.gestures.control || ui.gestures.shift;
+                marqueeBase_ = additive_ ? edit.selection() : std::vector<int>{};
+                if (!additive_)
+                    select(-1, false);
+                selecting_ = true;
+                marqueeX_ = ui.mouse.hasEdgePositions ? ui.mouse.pressX : ui.mouse.x;
+                marqueeY_ = ui.mouse.hasEdgePositions ? ui.mouse.pressY : ui.mouse.y;
+            }
             if (ui.gestures.twice && edit.object()) eye = update({.focus = true});
         }
+        if (nav.moving()) {
+            selecting_ = false;
+            marqueePreview_.clear();
+        }
+        auto updateMarquee = [&](float x, float y) {
+            x = std::clamp(x, float(frame.x), float(frame.x + frame.w));
+            y = std::clamp(y, float(frame.y), float(frame.y + frame.h));
+            const float left = std::min(marqueeX_, x), top = std::min(marqueeY_, y);
+            const float right = std::max(marqueeX_, x), bottom = std::max(marqueeY_, y);
+            marqueePreview_ = marqueeBase_;
+            const Basis basis(eye.rotation);
+            const float focal = frame.h / (2 * std::tan(camera.width * .01745329252f * .5f));
+            int active = marqueeBase_.empty() ? -1 : marqueeBase_.back();
+            for (int i = 0; i < int(scene.objects.size()); ++i) {
+                const auto& object = scene.objects[i];
+                if (object.role == "Camera")
+                    continue;
+                const auto position = object.placement().transform().position;
+                const auto point = basis.local({position.x - eye.position.x, position.y - eye.position.y,
+                                                position.z - eye.position.z});
+                const float depth = -point.z;
+                if (depth <= .01f)
+                    continue;
+                const float px = frame.x + frame.w * .5f + point.x * focal / depth;
+                const float py = frame.y + frame.h * .5f - point.y * focal / depth;
+                if (px < left || px > right || py < top || py > bottom)
+                    continue;
+                if (std::ranges::find(marqueePreview_, i) == marqueePreview_.end())
+                    marqueePreview_.push_back(i);
+                active = i;
+            }
+            return std::pair{active, Box{int(left), int(top), int(right - left), int(bottom - top)}};
+        };
+        if (selecting_ && ui.mouse.down) {
+            auto [active, box] = updateMarquee(ui.mouse.x, ui.mouse.y);
+            static_cast<void>(active);
+            ui.outline(box, 0x62b8ff);
+        } else if (selecting_ && ui.mouse.released) {
+            const float x = ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
+            const float y = ui.mouse.hasEdgePositions ? ui.mouse.releaseY : ui.mouse.y;
+            auto [active, box] = updateMarquee(x, y);
+            static_cast<void>(box);
+            selectGroup(std::move(marqueePreview_), active, active);
+            marqueePreview_.clear();
+            selecting_ = false;
+        }
+        selection = edit.selection();
+        for (int i : marqueePreview_)
+            if (std::ranges::find(selection, i) == selection.end())
+                selection.push_back(i);
         if (snapshot_.matches(edit,frame,eye,runtime.assetRevision(),tiles.revision()))
             return tiles.present(runtime.draw(),frame);
         snapshot_.tiles = 0;

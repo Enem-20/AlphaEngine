@@ -10,11 +10,11 @@ class TransformTool {
     unsigned revision_{};
     float x_{}, y_{}, cx_{}, cy_{};
     struct Member {
-        int index;
+        int index, root;
         Transform original, changed;
     };
     Transform original_;
-    std::vector<Member> branch_;
+    std::vector<Member> roots_, branch_;
     bool captured_{};
 
     static int angle(float delta, int start, bool snap) {
@@ -84,10 +84,30 @@ class TransformTool {
         const bool spatial = edit.object()->spatial();
         if (!captured_) {
             original_ = edit.object()->placement().transform();
+            roots_.clear();
             branch_.clear();
-            for (int index : scene.branch(index_))
-                if (index != index_)
-                    branch_.push_back({index, scene.objects[index].placement().transform(), {}});
+            auto selected = edit.selection();
+            Links links;
+            if (!links.resolve(scene.objects)) {
+                cancel();
+                return;
+            }
+            if (std::ranges::find(selected, index_) == selected.end())
+                selected.push_back(index_);
+            std::vector<int> selectedRoots;
+            for (int root : selected) {
+                bool nested = false;
+                for (int parent = links.parents[root]; parent >= 0; parent = links.parents[parent])
+                    nested |= std::ranges::find(selected, parent) != selected.end();
+                if (!nested)
+                    selectedRoots.push_back(root);
+            }
+            for (int root : selectedRoots) {
+                roots_.push_back({root, root, scene.objects[root].placement().transform(), {}});
+                for (int index : scene.branch(root))
+                    if (index != root)
+                        branch_.push_back({index, root, scene.objects[index].placement().transform(), {}});
+            }
             captured_ = true;
         }
         auto next = original_;
@@ -119,9 +139,27 @@ class TransformTool {
             return p.x >= -.49f && p.x <= scene.canvasWidth + .49f && p.y >= -.49f && p.y <= scene.canvasHeight + .49f;
         };
         if (!allowed(next.position)) return;
+        auto rotationDelta = [&](float original, float changed) {
+            return std::remainder(changed - original, 360.f);
+        };
+        for (auto& root : roots_) {
+            root.changed = root.original;
+            if (root.index == index_) {
+                root.changed = next;
+                continue;
+            }
+            Alpha::Engine::Levels::follow(root.changed, original_, next);
+            root.changed.rotation.x += rotationDelta(original_.rotation.x, next.rotation.x);
+            root.changed.rotation.y += rotationDelta(original_.rotation.y, next.rotation.y);
+            root.changed.rotation.z += rotationDelta(original_.rotation.z, next.rotation.z);
+            if (!allowed(root.changed.position)) return;
+        }
         for (auto& child : branch_) {
+            auto root = std::ranges::find(roots_, child.root, &Member::index);
+            if (root == roots_.end())
+                continue;
             child.changed = child.original;
-            Alpha::Engine::Levels::follow(child.changed, original_, next);
+            Alpha::Engine::Levels::follow(child.changed, root->original, root->changed);
             if (!allowed(child.changed.position)) return;
         }
         if (!moved_) {
@@ -138,7 +176,8 @@ class TransformTool {
             obj.ry = std::lround(t.rotation.y);
             obj.rz = std::lround(t.rotation.z);
         };
-        pose(*edit.object(), next);
+        for (const auto& root : roots_)
+            pose(scene.objects[root.index], root.changed);
         for (const auto& child : branch_)
             pose(scene.objects[child.index], child.changed);
     }
@@ -175,6 +214,19 @@ class TransformTool {
         if (loaded[0].objects[0].rz != 90 || loaded[1].objects[1].ry != 60 ||
             loaded[1].objects[1].model != "models/mesh.obj")
             return fail("Scene transform or model not restored");
+        Document grouped(file);
+        auto& groupScene = grouped.edit.scene();
+        groupScene.append({"Eye", "Camera", 0, 0, 60, 100, "#ffffff", 500});
+        const int first = groupScene.append({"First", "Cube", 0, 0, 100, 100, "#ffffff"});
+        const int second = groupScene.append({"Second", "Cube", 200, 0, 100, 100, "#ffffff"});
+        grouped.edit.select({first, second}, first);
+        TransformTool groupTool;
+        groupTool.rotate(true);
+        groupTool.axis(1);
+        groupTool.begin(grouped, 10, 10);
+        groupTool.update(grouped, {.x = 20, .y = 10, .released = true}, false, {});
+        if (groupScene.objects[first].rx != 5 || groupScene.objects[second].rx != 5)
+            return fail("Group rotation did not update every selected object");
         return {};
     }
     static bool hit(const Object& o, float x, float y, const SpriteClip* sprite=nullptr) {
