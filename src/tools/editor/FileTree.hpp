@@ -1,7 +1,10 @@
 #pragma once
 #include "EditorProject.hpp"
 
+#include "ContextMenu.hpp"
 #include "ScrollBar.hpp"
+#include "TextInput.hpp"
+#include <Alpha/Engine/SaveFile.hpp>
 #include <filesystem>
 #include <set>
 
@@ -19,10 +22,45 @@ class FileTree {
     std::vector<Row> rows_;
     std::vector<std::pair<Path, std::filesystem::file_time_type>> watched_;
     Path selection_;
+    enum class Create { None, File, Folder };
+    ContextMenu<Create> menu_;
+    static constexpr ContextMenu<Create>::Item actions_[]{
+        {"New File", {}, Create::File},
+        {"New Folder", {}, Create::Folder}
+    };
+    Path destination_;
+    Create creating_{};
+    CodeDocument name_;
+    int nameLeft_{};
     int first_{}, left_{}, longest_{};
     ScrollBar horizontal_, vertical_;
     Uint64 next_{};
     bool all_{}, refresh_{true};
+    bool reveal_{};
+
+    Status create() {
+        namespace fs = std::filesystem;
+        const auto& name = name_.text;
+        if (name.empty() || name.back() == '.' || name.back() == ' ' ||
+            name.find_first_of("/\\:<>|\"?*") != std::string::npos ||
+            std::ranges::any_of(name, [](unsigned char c) { return c < 32; }))
+            return fail("Enter a valid file or folder name");
+        std::error_code ec;
+        if (fs::canonical(destination_, ec) != destination_ || ec)
+            return fail("The destination folder moved or is a symbolic link");
+        const auto path = destination_ / Path(std::u8string_view(
+            reinterpret_cast<const char8_t*>(name.data()), name.size()));
+        if (creating_ == Create::Folder) {
+            if (!fs::create_directory(path, ec))
+                return fail(ec ? ec.message() : "File or folder already exists");
+        } else if (auto status = createDocumentFile(path, {}); !status)
+            return status;
+        selection_ = path;
+        reveal_ = true;
+        cancel();
+        refresh();
+        return {};
+    }
     bool visible(const Path& path) const {
         if (all_)
             return true;
@@ -85,10 +123,39 @@ class FileTree {
   public:
     bool active{};
     void refresh() { refresh_ = true; }
-    void draw(Surface& ui, int width, int top, auto&& modified, auto&& open) {
+    bool naming() const { return creating_ != Create::None; }
+    void cancel() {
+        menu_.close();
+        creating_ = Create::None;
+    }
+    void input(std::span<const TextInput::Input> events, auto&& report) {
+        for (const auto& event : events) {
+            if (!event.text.empty()) TextInput::insert(name_, event.text, true);
+            else if (event.key.scancode == SDL_SCANCODE_ESCAPE) {
+                cancel();
+                return;
+            } else if (event.key.scancode == SDL_SCANCODE_RETURN || event.key.scancode == SDL_SCANCODE_KP_ENTER) {
+                report(create());
+                return;
+            } else TextInput::edit(name_, event.key, true);
+        }
+    }
+    void draw(Surface& ui, int width, int top, auto&& modified, auto&& open, auto&& report) {
+        if (naming()) {
+            ui.text({5, top, width - 10, 22}, creating_ == Create::File ? "New File" : "New Folder");
+            TextInput::field(ui, {5, top + 23, width - 10, 24}, name_, nameLeft_, true, "Name");
+            if (ui.button({5, top + 51, 66, 23}, "Create")) report(create());
+            else if (ui.button({75, top + 51, 66, 23}, "Cancel")) cancel();
+            return;
+        }
         update();
         const int bottom = ui.height - 51;
         Box area{0, top, width, bottom - top};
+        const bool context = (ui.gestures.pressed & SDL_BUTTON_RMASK) && ui.hover(area);
+        if (context) {
+            destination_ = root_;
+            menu_.open(int(ui.mouse.x), int(ui.mouse.y));
+        }
         const int total = int(rows_.size());
         const int columns = (longest_ + 8) / 9;
         auto visibleRows = [&](int available) {
@@ -97,6 +164,13 @@ class FileTree {
         };
         int listWidth = width - (total > visibleRows(width) ? ScrollBar::thickness : 0);
         const int count = visibleRows(listWidth);
+        if (std::exchange(reveal_, false)) {
+            auto row = std::ranges::find(rows_, selection_, &Row::path);
+            if (row != rows_.end()) {
+                int index = int(row - rows_.begin());
+                first_ = std::clamp(first_, std::max(0, index - count + 1), index);
+            }
+        }
         if (!ui.gestures.shift) first_ += ui.scroll(area);
         horizontal_.horizontal(ui, {0, top, listWidth, area.h}, std::max(1, listWidth / 9), columns, left_);
         vertical_.vertical(ui, {0, top, width, count * 21}, count, total, first_);
@@ -117,7 +191,11 @@ class FileTree {
             }
             ui.text({std::max(0,label), box.y, listWidth - std::max(0,label) - 7, 21}, modified(row.path) ? std::string(name) + " *" : name,
                     row.link ? 0x999999 : row.folder ? 0xe9c988 : 0xdddddd);
-            if (ui.click(box)) {
+            if (context && ui.hover(box)) {
+                selection_ = row.path;
+                destination_ = row.folder ? row.path : row.path.parent_path();
+            }
+            if (!menu_.active() && ui.click(box)) {
                 selection_ = row.path;
                 if (row.folder) {
                     if (row.expanded)
@@ -130,6 +208,15 @@ class FileTree {
                 } else if (!row.link)
                     open(row.path);
             }
+        }
+        if (menu_.active()) {
+            creating_ = menu_.draw(ui, area, actions_);
+            if (naming()) {
+                name_ = {};
+                nameLeft_ = 0;
+                if (destination_ != root_) expanded_.insert(destination_);
+            }
+            return;
         }
         if (ui.button({4, bottom, 62, 23}, "Refresh"))
             refresh();

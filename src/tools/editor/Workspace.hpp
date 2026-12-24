@@ -813,9 +813,11 @@ class Workspace {
             if (ui_.button({4, bottom + 31, half, 22}, "Find File")) dispatch(Cmd::FindFile);
             if (ui_.button({6 + half, bottom + 31, half, 22}, "Find Text")) dispatch(Cmd::FindText);
             files_.draw(ui_, width, bottom + 56, [&](const auto& path) { return script_.modified(path); },
-                        [&](const auto& path) { browse(path); });
+                        [&](const auto& path) { browse(path); },
+                        [&](Status status) { report(std::move(status), "Created"); });
             return;
         }
+        files_.cancel();
         if (idle && script_.scripts) {
             script_.project(ui_, width, bottom + 2);
             return;
@@ -1461,10 +1463,12 @@ class Workspace {
         const bool scrubbing = numberDrag_.active();
         components_.beginChoices();
         numberHover_ = false;
-        auto* shortcuts = terminal_.focused() || choosing || scrubbing || finder_.writing() ? nullptr : window;
+        auto* shortcuts = terminal_.focused() || choosing || scrubbing || finder_.writing() || files_.naming()
+            ? nullptr : window;
         if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(SDL_SCANCODE_ESCAPE)) {
             tree_.cancel();
             components_.materials.close();
+            files_.cancel();
         }
         if (shortcuts && window->isKeyPressed(SDL_SCANCODE_F7))
             example();
@@ -1517,7 +1521,10 @@ class Workspace {
         terminal_.begin(modal || ui_.mouse.pressed || terminalShortcut);
         console_.begin(modal || ui_.mouse.pressed);
         bool typing = choosing || scrubbing || terminalShortcut || terminal_.focused() || console_.focused() || closingHistory;
-        if (terminal_.focused()) terminal_.events(events);
+        if (files_.naming() && !modal) {
+            typing = true;
+            files_.input(events, [&](Status status) { report(std::move(status), "Created"); });
+        } else if (terminal_.focused()) terminal_.events(events);
         else if (!terminalShortcut && console_.focused()) {
             auto command = console_.events(events);
             if (!command.empty())
@@ -1684,7 +1691,8 @@ class Workspace {
         console_.finish();
         terminal_.finish();
         diagnostic(console_.takeDiagnostic());
-        input_.listen(window && (terminal_.focused() || console_.focused() || script_.active || finder_.active()));
+        input_.listen(window && (terminal_.focused() || console_.focused() || script_.active || finder_.active() ||
+                                 files_.naming()));
         auto changed = [&](std::string& previous, const std::string& value, Output::Level level) {
             if (value == previous)
                 return;
