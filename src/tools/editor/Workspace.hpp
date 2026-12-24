@@ -1739,6 +1739,7 @@ class Workspace {
             ui_.text({8, ui_.height - 22, ui_.width - 16, 22},
                      "F9  Editor UI   F10  Default    " + style_.error, 0xffd1c6);
         }
+        files_.drawDrag(ui_, pointer);
         if (auto result = ui_.finish(); !result)
             return result;
         Camera2D camera{-view_.x / scale_, -view_.y / scale_, scale_};

@@ -337,11 +337,6 @@ class FileTree {
                 dropDestination = model_.root();
                 dropTarget = true;
             }
-            if (ui.mouse.down) {
-                int x = int(ui.mouse.x) + 10, y = int(ui.mouse.y) + 8;
-                ui.fill({x, y, 184, 24}, 0x325c87);
-                ui.text({x + 5, y, 175, 24}, dragSource_.filename().string());
-            }
             if (ui.mouse.released) {
                 if (dropTarget && model_.canMove(dragSource_, dropDestination))
                     moveEntry(dragSource_, dropDestination, modified, report, moved);
@@ -363,6 +358,27 @@ class FileTree {
                          selection_.lexically_relative(model_.root()).generic_string()); !status)
                 report(std::move(status));
         }
+    }
+    void drawDrag(Surface& ui, const Alpha::Engine::PointerState& pointer) const {
+        if (!dragging_ || !pointer.down) return;
+        const auto label = dragSource_.filename().string();
+        int glyphs = 0;
+        for (unsigned char c : label)
+            if ((c & 0xc0) != 0x80) ++glyphs;
+        const int maxWidth = std::max(24, ui.width - 8);
+        const int textWidth = maxWidth - 10;
+        const float fontSize = glyphs
+            ? std::min(14.f, textWidth * 14.f / (glyphs * 12.f))
+            : 14.f;
+        const int boxWidth = std::min(maxWidth, int(std::ceil(glyphs * 12.f * fontSize / 14.f)) + 10);
+        int x = int(pointer.x) + 10;
+        if (x + boxWidth > ui.width - 4) x = int(pointer.x) - boxWidth - 10;
+        x = std::clamp(x, 4, std::max(4, ui.width - boxWidth - 4));
+        int y = int(pointer.y) + 8;
+        if (y + 24 > ui.height) y = int(pointer.y) - 32;
+        y = std::clamp(y, 0, std::max(0, ui.height - 24));
+        ui.fill({x, y, boxWidth, 24}, 0x325c87);
+        ui.textWithFont({x + 5, y, boxWidth - 10, 24}, label, 0xd0d0d0, "", fontSize);
     }
 };
 }
