@@ -195,17 +195,21 @@ class FileTree {
                 selection_ = row.path;
                 destination_ = row.folder ? row.path : row.path.parent_path();
             }
-            if (!menu_.active() && ui.click(box)) {
+            const bool clicked = ui.click(box);
+            const bool doubleClick = ui.gestures.twice && ui.hover(box);
+            if (!menu_.active() && (clicked || doubleClick)) {
                 selection_ = row.path;
                 if (row.folder) {
-                    if (row.expanded)
-                        expanded_.erase(row.path);
-                    else
-                        expanded_.insert(row.path);
-                    if (!row.expanded && i - first_ >= count - 2)
-                        first_ = i;
-                    refresh();
-                } else if (!row.link && ui.gestures.twice)
+                    if (!doubleClick) {
+                        if (row.expanded)
+                            expanded_.erase(row.path);
+                        else
+                            expanded_.insert(row.path);
+                        if (!row.expanded && i - first_ >= count - 2)
+                            first_ = i;
+                        refresh();
+                    }
+                } else if (!row.link && doubleClick)
                     open(row.path);
             }
         }
