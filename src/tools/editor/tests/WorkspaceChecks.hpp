@@ -1,5 +1,6 @@
 #pragma once
 #include "Workspace.hpp"
+#include <thread>
 
 namespace Editor {
 struct WorkspaceChecks {
@@ -160,7 +161,7 @@ struct WorkspaceChecks {
         ScriptInspector editor;
         editor.browse(path);
         const auto& d = editor.document();
-        auto key = [&](SDL_Scancode code, SDL_Keymod mod = 0) {
+        auto key = [&](Alpha::Engine::Key code, Alpha::Engine::KeyModifier mod = {}) {
             TextInput::Input event;
             event.key.scancode = code;
             event.key.mod = mod;
@@ -170,51 +171,51 @@ struct WorkspaceChecks {
         auto& surface = w.ui_;
         surface.begin(nullptr);
         surface.mouse = {.x = 1080, .y = 110, .inside = true};
-        surface.gestures.pressed = SDL_BUTTON_RMASK;
+        surface.gestures.pressed = Editor::RightButton;
         editor.draw(surface, 1000);
         surface.begin(nullptr);
         surface.mouse = {.x = 1090, .y = 190, .pressed = true, .inside = true};
         editor.draw(surface, 1000);
         surface.begin(nullptr);
         if (d.selection() != original) return fail("Context menu Select All failed");
-        key(SDL_SCANCODE_HOME, SDL_KMOD_CTRL);
-        key(SDL_SCANCODE_H, SDL_KMOD_CTRL);
+        key(Alpha::Engine::Key::Home, Alpha::Engine::KeyModifier::Control);
+        key(Alpha::Engine::Key::H, Alpha::Engine::KeyModifier::Control);
         type("тест");
         if (d.selection() != "тест" || d.row(d.cursor)) return fail("Unicode search failed");
-        key(SDL_SCANCODE_F3, SDL_KMOD_SHIFT);
+        key(Alpha::Engine::Key::F3, Alpha::Engine::KeyModifier::Shift);
         if (d.row(d.cursor) != 1) return fail("Reverse search failed");
-        key(SDL_SCANCODE_F3);
+        key(Alpha::Engine::Key::F3);
         if (d.row(d.cursor)) return fail("Search did not wrap");
-        key(SDL_SCANCODE_TAB);
+        key(Alpha::Engine::Key::Tab);
         type("ok");
-        key(SDL_SCANCODE_RETURN);
+        key(Alpha::Engine::Key::Enter);
         if (d.text != "local a = 'ok'\nlocal b = 'тест'\nreturn a") return fail("Single replace failed");
-        key(SDL_SCANCODE_Z, SDL_KMOD_CTRL);
-        key(SDL_SCANCODE_H, SDL_KMOD_CTRL);
-        key(SDL_SCANCODE_TAB);
+        key(Alpha::Engine::Key::Z, Alpha::Engine::KeyModifier::Control);
+        key(Alpha::Engine::Key::H, Alpha::Engine::KeyModifier::Control);
+        key(Alpha::Engine::Key::Tab);
         type("value");
-        key(SDL_SCANCODE_RETURN, SDL_KMOD_CTRL);
+        key(Alpha::Engine::Key::Enter, Alpha::Engine::KeyModifier::Control);
         if (d.text != "local a = 'value'\nlocal b = 'value'\nreturn a") return fail("Replace all failed");
-        key(SDL_SCANCODE_Z, SDL_KMOD_CTRL);
+        key(Alpha::Engine::Key::Z, Alpha::Engine::KeyModifier::Control);
         if (d.text != original || editor.dirty()) return fail("Replace all undo failed");
-        key(SDL_SCANCODE_G, SDL_KMOD_CTRL);
+        key(Alpha::Engine::Key::G, Alpha::Engine::KeyModifier::Control);
         type("3");
-        key(SDL_SCANCODE_RETURN);
+        key(Alpha::Engine::Key::Enter);
         if (d.cursor != original.find("return")) return fail("Line navigation failed");
-        key(SDL_SCANCODE_HOME, SDL_KMOD_CTRL | SDL_KMOD_SHIFT);
-        key(SDL_SCANCODE_TAB);
+        key(Alpha::Engine::Key::Home, Alpha::Engine::KeyModifier::Control | Alpha::Engine::KeyModifier::Shift);
+        key(Alpha::Engine::Key::Tab);
         if (d.text != "    local a = 'тест'\n    local b = 'тест'\nreturn a") return fail("Block indent failed");
-        key(SDL_SCANCODE_TAB, SDL_KMOD_SHIFT);
+        key(Alpha::Engine::Key::Tab, Alpha::Engine::KeyModifier::Shift);
         if (d.text != original) return fail("Block outdent failed");
-        key(SDL_SCANCODE_A, SDL_KMOD_CTRL);
+        key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
         type("ui:mo");
         if (d.hint() != "ui:mount(root)") return fail("Lua API hint failed");
-        key(SDL_SCANCODE_TAB);
+        key(Alpha::Engine::Key::Tab);
         if (d.text != "ui:mount") return fail("Lua API completion failed");
         type("({})");
-        key(SDL_SCANCODE_LEFT);
-        key(SDL_SCANCODE_LEFT);
-        key(SDL_SCANCODE_RETURN);
+        key(Alpha::Engine::Key::Left);
+        key(Alpha::Engine::Key::Left);
+        key(Alpha::Engine::Key::Enter);
         if (d.text != "ui:mount({\n    \n})" || d.column(d.cursor) != 4) return fail("Smart newline failed");
         CodeDiagnostics diagnostics;
         editor.replaceAll("local a = 1\nlocal b = )");
@@ -293,33 +294,33 @@ struct WorkspaceChecks {
         auto accept = [](std::span<const ProjectChange>, ProjectChangeDirection) {};
         auto drafts = [&] { return unsaved.drafts(); };
         std::vector<TextInput::Input> escape(1);
-        escape.front().key.scancode = SDL_SCANCODE_ESCAPE;
+        escape.front().key.scancode = Alpha::Engine::Key::Escape;
         const std::vector<TextInput::Input> noEvents;
         for (int attempt = 0; attempt < 3; ++attempt) {
             finder.open(true, unsaved.drafts(), "текст");
             surface.begin(nullptr);
-            finder.draw(surface, noEvents, [](const auto&...) {}, prepare, accept, drafts);
+            finder.draw(surface, noEvents, nullptr, [](const auto&...) {}, prepare, accept, drafts);
             surface.begin(nullptr);
-            finder.draw(surface, escape, [](const auto&...) {}, prepare, accept, drafts);
+            finder.draw(surface, escape, nullptr, [](const auto&...) {}, prepare, accept, drafts);
             if (finder.active()) return fail("Project search did not close");
             bool collected = false;
             for (int frame = 0; frame < 1000 && !collected; ++frame) {
                 collected = finder.collectCompleted();
-                if (!collected) SDL_Delay(1);
+                if (!collected) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             if (!collected) return fail("Closed project search retained its task");
         }
         finder.open(true, unsaved.drafts(), "текст");
         std::vector<TextInput::Input> events(1);
-        events.front().key.scancode = SDL_SCANCODE_RETURN;
+        events.front().key.scancode = Alpha::Engine::Key::Enter;
         bool opened = false;
         for (int frame = 0; frame < 1000 && finder.active(); ++frame) {
             surface.begin(nullptr);
-            finder.draw(surface, events, [&](const auto& hit, auto query, SearchOptions) {
+            finder.draw(surface, events, nullptr, [&](const auto& hit, auto query, SearchOptions) {
                 opened = hit.path == source && hit.offset == 6 && query == "текст";
             }, prepare, accept, drafts);
             events.clear();
-            if (finder.active()) SDL_Delay(1);
+            if (finder.active()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (!opened) return fail("Asynchronous project search failed");
         if (auto status = checkProjectReplace(root / "replace"); !status) return status;
@@ -563,7 +564,7 @@ struct WorkspaceChecks {
         if (spatial) {
             if (auto status =
                     gesture(cx - 60, cy + 32,
-                            {.pressX = cx, .pressY = cy, .pressed = SDL_BUTTON_LMASK, .alt = true}, true);
+                            {.pressX = cx, .pressY = cy, .pressed = Editor::LeftButton, .alt = true}, true);
                 !status)
                 return status;
             if (w.document_.edit.index != -1)
@@ -571,7 +572,7 @@ struct WorkspaceChecks {
         } else if (w.canvasView_.canvas.zoom <= 1)
             return fail("Canvas did not zoom");
         const float shift = std::min(80.f, w.view_.w * .18f);
-        if (auto status = gesture(cx + shift, cy, {.pressX = cx, .pressY = cy, .pressed = SDL_BUTTON_MMASK});
+        if (auto status = gesture(cx + shift, cy, {.pressX = cx, .pressY = cy, .pressed = Editor::MiddleButton});
             !status)
             return status;
         if (auto status = gesture(cx + shift, cy, {}, true); !status)
@@ -637,7 +638,7 @@ struct WorkspaceChecks {
                     if (result->status) files.acceptProjectChanges(changes, direction);
                     return std::move(result->status);
                 }
-                SDL_Delay(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             return fail("Background replacement did not finish");
         };
@@ -1004,11 +1005,11 @@ struct WorkspaceChecks {
         if (auto result = clickToolbar(playStop, true); !result)
             return result;
         struct Keys {
-            int key;
+            Alpha::Engine::Key key;
             bool ctrl;
-            bool isKeyPressed(int code) const { return key == code; }
-            bool isKeyDown(int code) const { return ctrl && code == SDL_SCANCODE_LCTRL; }
-        } keys{SDL_SCANCODE_ESCAPE, false};
+            bool isKeyPressed(Alpha::Engine::Key code) const { return key == code; }
+            bool isKeyDown(Alpha::Engine::Key code) const { return ctrl && code == Alpha::Engine::Key::LeftCtrl; }
+        } keys{Alpha::Engine::Key::Escape, false};
         w.keyboard(keys);
         if (!w.play_.playing()) return fail("Escape stopped Play");
         auto* block = w.play_.object(w.runtime_, 0);
@@ -1026,7 +1027,7 @@ struct WorkspaceChecks {
             return result;
         if (w.play_.frames != 2)
             return fail("Step failed");
-        keys = {SDL_SCANCODE_P, true};
+        keys = {Alpha::Engine::Key::P, true};
         w.keyboard(keys);
         if (w.play_.playing()) return fail("Ctrl+P did not stop Play");
         if (auto result = clickToolbar(playStop, true); !result)

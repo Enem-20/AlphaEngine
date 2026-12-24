@@ -30,6 +30,9 @@ foreach(header IN ITEMS
     cmake_path(GET header FILENAME name)
     configure_file("${header}" "${sdk}/Authoring/${name}" COPYONLY)
 endforeach()
+if(ALPHA_BUILD_RENDERER)
+    configure_file("core/System.hpp" "${sdk}/System.hpp" COPYONLY)
+endif()
 set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/Camera3D.hpp
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS

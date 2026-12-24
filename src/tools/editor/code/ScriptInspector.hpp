@@ -3,7 +3,6 @@
 
 #include "DocumentSession.hpp"
 #include "Surface.hpp"
-#include <SDL3/SDL.h>
 #include "TextInput.hpp"
 #include "JsonMenu.hpp"
 #include "CodeSearch.hpp"
@@ -36,7 +35,7 @@ class ScriptInspector {
         }
         return items;
     }
-    void runAction(Cmd command) {
+    void runAction(Cmd command, Alpha::Engine::Window* window) {
         if (command == Cmd::None) return;
         viewport_.reveal = true;
         auto& d = doc();
@@ -53,7 +52,7 @@ class ScriptInspector {
             d.suggest(true);
             break;
         default:
-            TextInput::execute(d, command);
+            if (auto status = TextInput::execute(d, command, window); !status) info = status.error();
             break;
         }
     }
@@ -72,69 +71,69 @@ class ScriptInspector {
         viewport_.drag = false;
         doc().choices.clear();
     }
-    void key(SDL_KeyboardEvent e) {
-        bool ctrl = e.mod & SDL_KMOD_CTRL, shift = e.mod & SDL_KMOD_SHIFT;
+    void key(TextInput::KeyEvent e, Alpha::Engine::Window* window) {
+        bool ctrl = e.mod & Alpha::Engine::KeyModifier::Control, shift = e.mod & Alpha::Engine::KeyModifier::Shift;
         auto& d = doc();
         auto code = e.scancode;
         viewport_.reveal = true;
         if (ctrl) {
-            if (auto command = EditorKeys::edit(e); command != Cmd::None) runAction(command);
-            else TextInput::edit(d, e);
+            if (auto command = EditorKeys::edit(code, e.mod); command != Cmd::None) runAction(command, window);
+            else if (auto status = TextInput::edit(d, e, window); !status) info = status.error();
             return;
         }
         if (!d.choices.empty()) {
             int count = int(d.choices.size());
-            if (code == SDL_SCANCODE_UP) {
+            if (code == Alpha::Engine::Key::Up) {
                 d.choice = (d.choice + count - 1) % count;
                 return;
             }
-            if (code == SDL_SCANCODE_DOWN) {
+            if (code == Alpha::Engine::Key::Down) {
                 d.choice = (d.choice + 1) % count;
                 return;
             }
-            if (code == SDL_SCANCODE_ESCAPE) {
+            if (code == Alpha::Engine::Key::Escape) {
                 d.choices.clear();
                 return;
             }
-            if ((code == SDL_SCANCODE_TAB && !shift) || code == SDL_SCANCODE_RETURN) {
+            if ((code == Alpha::Engine::Key::Tab && !shift) || code == Alpha::Engine::Key::Enter) {
                 d.accept();
                 return;
             }
         }
         switch (code) {
-        case SDL_SCANCODE_UP:
+        case Alpha::Engine::Key::Up:
             d.vertical(-1, shift);
             break;
-        case SDL_SCANCODE_DOWN:
+        case Alpha::Engine::Key::Down:
             d.vertical(1, shift);
             break;
-        case SDL_SCANCODE_PAGEUP:
-        case SDL_SCANCODE_PAGEDOWN:
-            d.vertical(code == SDL_SCANCODE_PAGEUP ? -viewport_.pageRows : viewport_.pageRows, shift);
+        case Alpha::Engine::Key::PageUp:
+        case Alpha::Engine::Key::PageDown:
+            d.vertical(code == Alpha::Engine::Key::PageUp ? -viewport_.pageRows : viewport_.pageRows, shift);
             break;
-        case SDL_SCANCODE_TAB:
+        case Alpha::Engine::Key::Tab:
             d.indent(shift);
             break;
-        case SDL_SCANCODE_RETURN:
-        case SDL_SCANCODE_KP_ENTER:
+        case Alpha::Engine::Key::Enter:
+        case Alpha::Engine::Key::NumpadEnter:
             d.newline();
             break;
         default:
-            TextInput::edit(d, e);
+            if (auto status = TextInput::edit(d, e, window); !status) info = status.error();
         }
     }
 
   public:
-    void input(const TextInput::Input& event) {
+    void input(const TextInput::Input& event, Alpha::Engine::Window* window = nullptr) {
         if (context_.active()) {
             auto code = event.key.scancode;
-            if (code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_ESCAPE ||
-                code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER) {
-                auto move = code == SDL_SCANCODE_UP       ? MenuKey::Up
-                            : code == SDL_SCANCODE_DOWN   ? MenuKey::Down
-                            : code == SDL_SCANCODE_ESCAPE ? MenuKey::Cancel
+            if (code == Alpha::Engine::Key::Up || code == Alpha::Engine::Key::Down || code == Alpha::Engine::Key::Escape ||
+                code == Alpha::Engine::Key::Enter || code == Alpha::Engine::Key::NumpadEnter) {
+                auto move = code == Alpha::Engine::Key::Up       ? MenuKey::Up
+                            : code == Alpha::Engine::Key::Down   ? MenuKey::Down
+                            : code == Alpha::Engine::Key::Escape ? MenuKey::Cancel
                                                           : MenuKey::Accept;
-                runAction(context_.key(move, actions()));
+                runAction(context_.key(move, actions()), window);
                 return;
             }
             context_.close();
@@ -142,18 +141,18 @@ class ScriptInspector {
         if (discard_) {
             discard_ = false;
             info.clear();
-            if (event.key.scancode == SDL_SCANCODE_ESCAPE) return;
+            if (event.key.scancode == Alpha::Engine::Key::Escape) return;
         }
         if (menu()) {
             auto code = event.key.scancode;
-            bool ctrl = event.key.mod & SDL_KMOD_CTRL;
-            if (ctrl && code == SDL_SCANCODE_S) save();
-            else if (ctrl && (code == SDL_SCANCODE_Z || code == SDL_SCANCODE_Y) && !menu_.dirty())
-                undo(code == SDL_SCANCODE_Y || (event.key.mod & SDL_KMOD_SHIFT));
-            else menu_.input(doc(), event);
-        } else if (search_.handle(doc(), event)) {
+            bool ctrl = event.key.mod & Alpha::Engine::KeyModifier::Control;
+            if (ctrl && code == Alpha::Engine::Key::S) save();
+            else if (ctrl && (code == Alpha::Engine::Key::Z || code == Alpha::Engine::Key::Y) && !menu_.dirty())
+                undo(code == Alpha::Engine::Key::Y || (event.key.mod & Alpha::Engine::KeyModifier::Shift));
+            else menu_.input(doc(), event, window);
+        } else if (search_.handle(doc(), event, window)) {
             viewport_.reveal = true;
-        } else if (event.text.empty()) key(event.key);
+        } else if (event.text.empty()) key(event.key, window);
         else {
             doc().replace(CodeDocument::normalize(event.text));
             doc().suggest();
@@ -352,16 +351,8 @@ class ScriptInspector {
         open(path);
         if (!active) return fail(info);
         doc().move(doc().text.size());
-        TextInput input;
-        SDL_Event event{};
-        event.type = SDL_EVENT_TEXT_INPUT;
-        event.text.text = "But";
-        TextInput::capture(&input, &event);
-        event.key = {};
-        event.type = SDL_EVENT_KEY_DOWN;
-        event.key.scancode = SDL_SCANCODE_TAB;
-        TextInput::capture(&input, &event);
-        for (const auto& item : input.take()) this->input(item);
+        this->input({{}, "But"}, nullptr);
+        this->input({{Alpha::Engine::Key::Tab}, {}}, nullptr);
         if (doc().text != "local x = Button") return fail("Completion failed");
         hide();
         open(path);
@@ -411,15 +402,15 @@ class ScriptInspector {
         hide();
         return JsonMenu::check();
     }
-    void draw(Surface& ui, int right) {
+    void draw(Surface& ui, int right, Alpha::Engine::Window* window = nullptr) {
         auto& d = doc();
         int w = ui.width - right;
         ui.fill({right, 40, w, ui.height - 63}, 0x282828);
         ui.text({right + 10, 40, w - 125, 27},
                 "Inspector    /    " + d.path.filename().string() + (dirty() ? " *" : ""));
         if (!menu()) {
-            if (ui.button({ui.width - 116, 43, 44, 22}, "Find")) runAction(Cmd::Find);
-            if (ui.button({ui.width - 70, 43, 64, 22}, "Replace")) runAction(Cmd::Replace);
+            if (ui.button({ui.width - 116, 43, 44, 22}, "Find")) runAction(Cmd::Find, window);
+            if (ui.button({ui.width - 70, 43, 64, 22}, "Replace")) runAction(Cmd::Replace, window);
             if (ui.mouse.pressed && ui.mouse.y < 67) viewport_.reveal = true;
         }
         if (ui.button({right + 6, 71, 56, 23}, "Save", false, dirty())) save();
@@ -444,7 +435,8 @@ class ScriptInspector {
             }
         }
         viewport_.draw(ui, d, right, top, info, search_, diagnostics_, context_);
-        if (context_.active()) runAction(context_.draw(ui, {right, top, w, ui.height - top - 48}, actions()));
+        if (context_.active())
+            runAction(context_.draw(ui, {right, top, w, ui.height - top - 48}, actions()), window);
     }
 };
 }

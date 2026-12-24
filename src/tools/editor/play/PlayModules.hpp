@@ -1,8 +1,7 @@
 #pragma once
 
 #include "PlayApi.hpp"
-#include <SDL3/SDL_loadso.h>
-#include <SDL3/SDL_error.h>
+#include <Alpha/Engine/System.hpp>
 #include <filesystem>
 #include <atomic>
 #include <memory>
@@ -15,11 +14,10 @@ class PlayModules {
     struct Build {
         Path copy;
         std::filesystem::file_time_type stamp{};
-        SDL_SharedObject* handle{};
+        Alpha::Engine::DynamicLibrary library;
         const PlayApi* api{};
         ~Build() {
-            if (handle)
-                SDL_UnloadObject(handle);
+            library = {};
             std::error_code ec;
             if (!copy.empty())
                 std::filesystem::remove(copy, ec);
@@ -56,13 +54,12 @@ class PlayModules {
         build->stamp = stamp;
         if (fs::last_write_time(source_, ec) != stamp || ec)
             return fail("Game build still in progress");
-        const auto text = copy.u8string();
-        build->handle = SDL_LoadObject(reinterpret_cast<const char*>(text.c_str()));
-        if (!build->handle)
-            return fail(SDL_GetError());
-        auto entry = reinterpret_cast<Entry>(SDL_LoadFunction(build->handle, "alphaPlay"));
-        if (!entry)
-            return fail(SDL_GetError());
+        auto library = Alpha::Engine::DynamicLibrary::open(copy);
+        if (!library) return fail(library.error());
+        build->library = std::move(*library);
+        auto symbol = build->library.symbol("alphaPlay");
+        if (!symbol) return fail(symbol.error());
+        auto entry = reinterpret_cast<Entry>(*symbol);
         auto* api = entry();
         if (!api || !api->compatible()) return fail("Incompatible game module");
         build->api = api;

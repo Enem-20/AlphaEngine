@@ -71,8 +71,17 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
             return true;
         },
         [](void* data, WindowId id, const char* title, std::uint32_t width, std::uint32_t height,
-           bool focused, std::uint64_t frames, const WindowInput& input, const PointerState& pointer) noexcept {
-            registry(data).publish(id, title, width, height, focused, frames, input, pointer);
+           bool focused, std::uint64_t frames, const WindowInput& input, const PointerState& pointer,
+           std::string_view clipboard) noexcept {
+            registry(data).publish(id, title, width, height, focused, frames, input, pointer, clipboard);
+        },
+        [](void* data, WindowId id, WindowInput* out) noexcept {
+            auto& self = registry(data);
+            std::shared_lock lock(self.mutex_);
+            const auto it = self.entries_.find(id);
+            if (it == self.entries_.end() || it->second.closed) return false;
+            *out = it->second.input;
+            return true;
         }}, quit_(quit) {}
 
 WindowId WindowRegistry::add(const char* title, std::uint32_t width, std::uint32_t height,
@@ -98,6 +107,8 @@ void WindowRegistry::connect(const char* title, std::uint32_t width, std::uint32
         entry.create = true;
         entry.input = {};
         entry.pointer = {};
+        entry.textInput = entry.relativeMouse = false;
+        entry.cursor = CursorShape::Arrow;
         entry.active.reset();
         entry.publishedSize = false;
         entry.info.width = entry.windowedWidth;
@@ -187,6 +198,23 @@ const char* WindowRegistry::edit(WindowEdit& change) {
         entry.requested.fullscreen = change.fullscreen;
         entry.presentation = true;
         break;
+    case Clipboard:
+        entry.clipboardRequest.assign(change.text);
+        entry.clipboardPending = true;
+        break;
+    case TextInput:
+        entry.textInput = change.enabled;
+        entry.textInputPending = true;
+        break;
+    case RelativeMouse:
+        entry.relativeMouse = change.enabled;
+        entry.relativeMousePending = true;
+        break;
+    case Cursor:
+        if (change.cursor > CursorShape::Crosshair) return "Invalid cursor shape";
+        entry.cursor = change.cursor;
+        entry.cursorPending = true;
+        break;
     case Close:
         if (primary_ == change.id) {
             quit_ = true;
@@ -224,7 +252,16 @@ void WindowRegistry::drain(CopyEdit copy, void* target) {
             if (entry.moveCamera) send(WindowOp::Camera);
             if (entry.presentation) send(WindowOp::Presentation);
         }
+        if (entry.clipboardPending)
+            copy(target, {.op = WindowOp::Clipboard, .id = id, .text = entry.clipboardRequest});
+        if (entry.textInputPending)
+            copy(target, {.op = WindowOp::TextInput, .id = id, .enabled = entry.textInput});
+        if (entry.relativeMousePending)
+            copy(target, {.op = WindowOp::RelativeMouse, .id = id, .enabled = entry.relativeMouse});
+        if (entry.cursorPending)
+            copy(target, {.op = WindowOp::Cursor, .id = id, .cursor = entry.cursor});
         entry.create = entry.rename = entry.resize = entry.moveCamera = entry.presentation = false;
+        entry.clipboardPending = entry.textInputPending = entry.relativeMousePending = entry.cursorPending = false;
         ++it;
     }
     dirty_ = false;
@@ -232,7 +269,7 @@ void WindowRegistry::drain(CopyEdit copy, void* target) {
 
 void WindowRegistry::publish(WindowId id, const char* title, std::uint32_t width, std::uint32_t height,
                              bool focused, std::uint64_t frames, const WindowInput& input,
-                             const PointerState& pointer) {
+                             const PointerState& pointer, std::string_view clipboard) {
     std::unique_lock lock(mutex_);
     auto it = entries_.find(id);
     if (it == entries_.end() || it->second.closed) return;
@@ -244,6 +281,7 @@ void WindowRegistry::publish(WindowId id, const char* title, std::uint32_t width
     }
     if (!entry.rename && title && entry.title != title) entry.title = title;
     entry.input = input;
+    entry.input.clipboard.assign(clipboard);
     entry.pointer = pointer;
     entry.info.presented = frames;
     entry.info.focused = focused;

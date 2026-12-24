@@ -72,7 +72,7 @@ class CodeViewport {
         int lines = d.lineCount();
         Box page{x, y, cols * 9, rows * 20};
         if (ui.scroll({right, 40, w, h})) context_.close();
-        if ((ui.gestures.pressed & SDL_BUTTON_RMASK) && ui.hover(page)) {
+        if ((ui.gestures.pressed & Editor::RightButton) && ui.hover(page)) {
             auto line = first + int(ui.mouse.y - y) / 20;
             auto at = line >= lines ? d.text.size()
                                     : d.atColumn(d.lineStart(line), left + int((ui.mouse.x - x + 4) / 9));

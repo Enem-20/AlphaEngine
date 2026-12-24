@@ -1,7 +1,7 @@
 #pragma once
 #include "EditorProject.hpp"
 
-#include <SDL3/SDL.h>
+#include "../core/Time.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -59,7 +59,7 @@ class Output {
                         severity = Warning;
                 }
                 auto& line =
-                    incoming_.emplace_back(++serial_, SDL_GetTicks(), source, severity, std::string(part));
+                    incoming_.emplace_back(++serial_, ticks(), source, severity, std::string(part));
                 std::ranges::replace(line.text, '\0', ' ');
                 if (log_.is_open())
                     log_ << line.time << " [" << names[source] << "] " << line.text << '\n';

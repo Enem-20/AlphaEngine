@@ -2,6 +2,7 @@
 
 #include "Project.hpp"
 #include "Surface.hpp"
+#include "../core/Time.hpp"
 #include <set>
 
 namespace Editor {
@@ -17,7 +18,7 @@ class ObjectTree {
     unsigned revision_{};
     float grabX_{}, grabY_{};
     bool moving_{}, refresh_{true};
-    Uint64 nextScroll_{};
+    std::uint64_t nextScroll_{};
     void rebuild(const Scene& scene) {
         refresh_ = false;
         rows_.clear();
@@ -47,14 +48,14 @@ class ObjectTree {
     }
 
   public:
-    int navigate(const Selection& edit, int key) {
+    int navigate(const Selection& edit, Alpha::Engine::Key key) {
         auto i = std::ranges::find(rows_, edit.index, &Row::index);
         if (rows_.empty()) return -1;
         if (i == rows_.end()) return rows_.front().index;
-        if (key == SDL_SCANCODE_UP) return i == rows_.begin() ? i->index : std::prev(i)->index;
-        if (key == SDL_SCANCODE_DOWN) return std::next(i) == rows_.end() ? i->index : std::next(i)->index;
+        if (key == Alpha::Engine::Key::Up) return i == rows_.begin() ? i->index : std::prev(i)->index;
+        if (key == Alpha::Engine::Key::Down) return std::next(i) == rows_.end() ? i->index : std::next(i)->index;
         const auto id = edit.data.scenes[edit.page].objects[i->index].id;
-        if (key == SDL_SCANCODE_LEFT) {
+        if (key == Alpha::Engine::Key::Left) {
             if (i->branch && !folded_.contains(id)) {
                 folded_.insert(id);
                 refresh_ = true;
@@ -122,12 +123,12 @@ class ObjectTree {
         if (drag_ >= 0 && (mouse.down || mouse.released) &&
             (std::abs(mouse.x - grabX_) > 4 || std::abs(mouse.y - grabY_) > 4))
             moving_ = true;
-        if (moving_ && ui.hover({0, 96, width, bottom - 96}) && SDL_GetTicks() >= nextScroll_) {
+        if (moving_ && ui.hover({0, 96, width, bottom - 96}) && ticks() >= nextScroll_) {
             if (mouse.y < 108)
                 --scroll_;
             else if (mouse.y > bottom - 49)
                 ++scroll_;
-            nextScroll_ = SDL_GetTicks() + 120;
+            nextScroll_ = ticks() + 120;
         }
         scroll_ = std::clamp(scroll_, 0, std::max(0, int(rows_.size()) - n));
         int target = -2;

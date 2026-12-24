@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/SaveFile.hpp>
-#include <SDL3/SDL_stdinc.h>
+#include "../core/Utf8.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -35,19 +35,11 @@ class ProjectFileIndex {
     std::size_t count_{}, cachedBytes_{}, revision_{};
 
     static bool isText(std::string_view input) {
-        const auto* cursor = input.data();
-        auto size = input.size();
-        while (size) {
-            const auto byte = static_cast<unsigned char>(*cursor);
-            if (byte < 128) {
-                if (byte < 32 && byte != '\n' && byte != '\r' && byte != '\t' && byte != '\f') return false;
-                ++cursor;
-                --size;
-            } else {
-                const auto before = size;
-                if (SDL_StepUTF8(&cursor, &size) == SDL_INVALID_UNICODE_CODEPOINT && before - size != 3)
-                    return false;
-            }
+        char32_t codepoint{};
+        while (!input.empty()) {
+            if (!Utf8::next(input, codepoint)) return false;
+            if (codepoint < 32 && codepoint != '\n' && codepoint != '\r' &&
+                codepoint != '\t' && codepoint != '\f') return false;
         }
         return true;
     }

@@ -1,29 +1,31 @@
 #include "TerminalPanel.hpp"
+#include "../core/Utf8.hpp"
 
 namespace Editor {
 namespace {
 constexpr int cellWidth = 9, cellHeight = 18, fontSize = 15;
 constexpr unsigned background = 0x1b1b1b, foreground = 0xebebeb;
 
-VTermKey terminalKey(SDL_Scancode code) {
+VTermKey terminalKey(Alpha::Engine::Key code) {
     switch (code) {
-    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return VTERM_KEY_ENTER;
-    case SDL_SCANCODE_TAB: return VTERM_KEY_TAB;
-    case SDL_SCANCODE_BACKSPACE: return VTERM_KEY_BACKSPACE;
-    case SDL_SCANCODE_ESCAPE: return VTERM_KEY_ESCAPE;
-    case SDL_SCANCODE_UP: return VTERM_KEY_UP;
-    case SDL_SCANCODE_DOWN: return VTERM_KEY_DOWN;
-    case SDL_SCANCODE_LEFT: return VTERM_KEY_LEFT;
-    case SDL_SCANCODE_RIGHT: return VTERM_KEY_RIGHT;
-    case SDL_SCANCODE_INSERT: return VTERM_KEY_INS;
-    case SDL_SCANCODE_DELETE: return VTERM_KEY_DEL;
-    case SDL_SCANCODE_HOME: return VTERM_KEY_HOME;
-    case SDL_SCANCODE_END: return VTERM_KEY_END;
-    case SDL_SCANCODE_PAGEUP: return VTERM_KEY_PAGEUP;
-    case SDL_SCANCODE_PAGEDOWN: return VTERM_KEY_PAGEDOWN;
+    case Alpha::Engine::Key::Enter: case Alpha::Engine::Key::NumpadEnter: return VTERM_KEY_ENTER;
+    case Alpha::Engine::Key::Tab: return VTERM_KEY_TAB;
+    case Alpha::Engine::Key::Backspace: return VTERM_KEY_BACKSPACE;
+    case Alpha::Engine::Key::Escape: return VTERM_KEY_ESCAPE;
+    case Alpha::Engine::Key::Up: return VTERM_KEY_UP;
+    case Alpha::Engine::Key::Down: return VTERM_KEY_DOWN;
+    case Alpha::Engine::Key::Left: return VTERM_KEY_LEFT;
+    case Alpha::Engine::Key::Right: return VTERM_KEY_RIGHT;
+    case Alpha::Engine::Key::Insert: return VTERM_KEY_INS;
+    case Alpha::Engine::Key::Delete: return VTERM_KEY_DEL;
+    case Alpha::Engine::Key::Home: return VTERM_KEY_HOME;
+    case Alpha::Engine::Key::End: return VTERM_KEY_END;
+    case Alpha::Engine::Key::PageUp: return VTERM_KEY_PAGEUP;
+    case Alpha::Engine::Key::PageDown: return VTERM_KEY_PAGEDOWN;
     default:
-        if (code >= SDL_SCANCODE_F1 && code <= SDL_SCANCODE_F12)
-            return VTermKey(VTERM_KEY_FUNCTION(code - SDL_SCANCODE_F1 + 1));
+        if (code >= Alpha::Engine::Key::F1 && code <= Alpha::Engine::Key::F12)
+            return VTermKey(VTERM_KEY_FUNCTION(static_cast<unsigned>(code) -
+                                                static_cast<unsigned>(Alpha::Engine::Key::F1) + 1));
         return VTERM_KEY_NONE;
     }
 }
@@ -38,8 +40,7 @@ void appendCell(std::string& text, const VTermScreenCell& cell) {
     else if (cell.chars[0] != 0xffffffffu) {
         for (auto value : cell.chars) {
             if (!value) break;
-            char bytes[8];
-            text.append(bytes, SDL_UCS4ToUTF8(value, bytes));
+            Utf8::append(text, value);
         }
     }
 }
@@ -64,8 +65,9 @@ void TerminalPanel::finish() {
     }
 }
 
-void TerminalPanel::copySelection() const {
-    if (anchor_ < 0 || anchor_ == selection_ || !screen_.columns()) return;
+Alpha::Engine::Status TerminalPanel::copySelection(Alpha::Engine::Window* window) const {
+    if (anchor_ < 0 || anchor_ == selection_ || !screen_.columns()) return {};
+    if (!window) return Alpha::Engine::fail("Clipboard unavailable");
     const int width = screen_.columns();
     const auto first = std::min(anchor_, selection_), last = std::max(anchor_, selection_);
     std::string text;
@@ -83,46 +85,53 @@ void TerminalPanel::copySelection() const {
         if (row != first / width) text += '\n';
         text += line;
     }
-    SDL_SetClipboardText(text.c_str());
+    return window->setClipboardText(text);
 }
 
-void TerminalPanel::events(const std::vector<TextInput::Input>& events) {
+void TerminalPanel::events(const std::vector<TextInput::Input>& events, Alpha::Engine::Window* window) {
     if (!focused_) return;
     for (const auto& input : events) {
         if (!input.text.empty()) {
             anchor_ = selection_ = -1;
-            const char* text = input.text.data();
-            std::size_t size = input.text.size();
-            while (size) screen_.character(SDL_StepUTF8(&text, &size), VTERM_MOD_NONE);
+            std::string_view text = input.text;
+            char32_t codepoint{};
+            while (!text.empty()) {
+                if (Utf8::next(text, codepoint)) screen_.character(codepoint, VTERM_MOD_NONE);
+                else screen_.character(0xfffd, VTERM_MOD_NONE);
+            }
             continue;
         }
         const auto& key = input.key;
         const auto mod = key.mod;
-        const bool shift = (mod & SDL_KMOD_SHIFT) != 0;
-        const bool ctrl = (mod & SDL_KMOD_CTRL) != 0;
-        const bool alt = (mod & SDL_KMOD_ALT) != 0 && (mod & SDL_KMOD_MODE) == 0;
-        const bool command = (mod & SDL_KMOD_GUI) != 0;
-        if (((ctrl && shift) || command) && key.scancode == SDL_SCANCODE_C) {
-            copySelection();
+        const bool shift = (mod & Alpha::Engine::KeyModifier::Shift) != 0;
+        const bool ctrl = (mod & Alpha::Engine::KeyModifier::Control) != 0;
+        const bool alt = (mod & Alpha::Engine::KeyModifier::Alt) != 0 && (mod & Alpha::Engine::KeyModifier::Mode) == 0;
+        const bool command = (mod & Alpha::Engine::KeyModifier::Super) != 0;
+        if (((ctrl && shift) || command) && key.scancode == Alpha::Engine::Key::C) {
+            if (auto status = copySelection(window); !status) diagnostic_ = status.error();
+            else diagnostic_.clear();
             continue;
         }
         if (!screen_.running()) continue;
-        if ((ctrl && shift && key.scancode == SDL_SCANCODE_V) ||
-            ((mod & SDL_KMOD_GUI) && key.scancode == SDL_SCANCODE_V) ||
-            (shift && key.scancode == SDL_SCANCODE_INSERT)) {
-            if (auto* text = SDL_GetClipboardText()) {
-                screen_.paste(text);
-                SDL_free(text);
+        if ((ctrl && shift && key.scancode == Alpha::Engine::Key::V) ||
+            ((mod & Alpha::Engine::KeyModifier::Super) && key.scancode == Alpha::Engine::Key::V) ||
+            (shift && key.scancode == Alpha::Engine::Key::Insert)) {
+            if (!window) diagnostic_ = "Clipboard unavailable";
+            else if (auto text = window->clipboardText(); !text) diagnostic_ = text.error();
+            else {
+                screen_.paste(*text);
+                diagnostic_.clear();
             }
-        } else if (shift && (key.scancode == SDL_SCANCODE_PAGEUP || key.scancode == SDL_SCANCODE_PAGEDOWN)) {
-            screen_.scroll(key.scancode == SDL_SCANCODE_PAGEUP ? screen_.rows() : -screen_.rows());
+        } else if (shift && (key.scancode == Alpha::Engine::Key::PageUp || key.scancode == Alpha::Engine::Key::PageDown)) {
+            screen_.scroll(key.scancode == Alpha::Engine::Key::PageUp ? screen_.rows() : -screen_.rows());
         } else {
             const auto modifiers = VTermModifier((ctrl ? VTERM_MOD_CTRL : 0) |
                                                  (alt ? VTERM_MOD_ALT : 0) | (shift ? VTERM_MOD_SHIFT : 0));
             if (const auto code = terminalKey(key.scancode); code != VTERM_KEY_NONE)
                 screen_.key(code, modifiers);
-            else if ((ctrl || alt) && (mod & SDL_KMOD_MODE) == 0 && key.key >= 32 && key.key <= 0x10ffff)
-                screen_.character(key.key, modifiers);
+            else if ((ctrl || alt) && (mod & Alpha::Engine::KeyModifier::Mode) == 0 &&
+                     key.character >= 32 && key.character <= 0x10ffff)
+                screen_.character(key.character, modifiers);
         }
     }
 }
@@ -131,6 +140,8 @@ void TerminalPanel::draw(Surface& ui, Box box, const std::filesystem::path& dire
     if (box.w < 120 || box.h < 48) return;
     visible_ = true;
     ui.fill(box, background);
+    if (!diagnostic_.empty())
+        ui.text({box.x + 4, box.y + 1, std::max(0, box.w - 124), 23}, diagnostic_, 0xff9288);
     const Box body{box.x + 4, box.y + 27, box.w - 8, box.h - 30};
     const int rows = std::clamp(body.h / cellHeight, 1, 96);
     const int columns = std::clamp(body.w / cellWidth, 1, 240);
@@ -175,6 +186,7 @@ void TerminalPanel::draw(Surface& ui, Box box, const std::filesystem::path& dire
         return;
     }
     if (!screen_.running())
+    if (!screen_.running() && diagnostic_.empty())
         ui.text({box.x + 4, box.y + 1, std::max(0, box.w - 124), 23}, "Shell closed", 0xaaaaaa);
 
     VTermPos cursor{};

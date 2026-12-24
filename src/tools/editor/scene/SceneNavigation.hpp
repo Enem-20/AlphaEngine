@@ -3,6 +3,7 @@
 #include "Surface.hpp"
 #include "Project.hpp"
 #include <cmath>
+#include <optional>
 
 namespace Editor {
 
@@ -17,47 +18,47 @@ struct Navigation {
 
 class SceneMouse {
     Navigation::Mode mode_{};
-    SDL_MouseButtonFlags button_{};
+    std::uint8_t button_{};
     float x_{}, y_{};
-    SDL_WindowID relative_{};
+    std::optional<Alpha::Engine::Window> relative_;
 
   public:
     ~SceneMouse() { cancel(); }
     void cancel() {
         mode_ = Navigation::Idle;
         if (relative_) {
-            if (auto* window = SDL_GetWindowFromID(relative_))
-                SDL_SetWindowRelativeMouseMode(window, false);
-            relative_ = 0;
+            (void)relative_->setRelativeMouseMode(false);
+            relative_.reset();
         }
     }
     Navigation read(Surface& ui, Box area, bool spatial, Window* window, float dt) {
         auto& g = ui.gestures;
         auto& p = ui.mouse;
         Navigation nav;
-        if (!mode_ && p.pressed && !(g.pressed & SDL_BUTTON_LMASK)) {
-            g.pressed |= SDL_BUTTON_LMASK;
+        if (!mode_ && p.pressed && !(g.pressed & LeftButton)) {
+            g.pressed |= LeftButton;
             g.pressX = p.hasEdgePositions ? p.pressX : p.x;
             g.pressY = p.hasEdgePositions ? p.pressY : p.y;
         }
         if (window)
-            g.alt |= window->isKeyDown(SDL_SCANCODE_LALT) || window->isKeyDown(SDL_SCANCODE_RALT);
+            g.alt |= window->isKeyDown(Alpha::Engine::Key::LeftAlt) ||
+                     window->isKeyDown(Alpha::Engine::Key::RightAlt);
         if (g.wheel && !g.wheelX && !g.wheelY && p.inside) {
             g.wheelX = p.x;
             g.wheelY = p.y;
         }
         if (!mode_ && area.contains(g.pressX, g.pressY)) {
-            if (g.pressed & SDL_BUTTON_MMASK) {
-                const bool shift = window && (window->isKeyDown(SDL_SCANCODE_LSHIFT) ||
-                                              window->isKeyDown(SDL_SCANCODE_RSHIFT));
+            if (g.pressed & MiddleButton) {
+                const bool shift = window && (window->isKeyDown(Alpha::Engine::Key::LeftShift) ||
+                                              window->isKeyDown(Alpha::Engine::Key::RightShift));
                 mode_ = spatial && shift ? Navigation::Orbit : Navigation::Pan;
-                button_ = SDL_BUTTON_MMASK;
-            } else if (g.pressed & SDL_BUTTON_RMASK) {
+                button_ = MiddleButton;
+            } else if (g.pressed & RightButton) {
                 mode_ = spatial ? (g.alt ? Navigation::Dolly : Navigation::Look) : Navigation::Pan;
-                button_ = SDL_BUTTON_RMASK;
-            } else if (g.alt && (g.pressed & SDL_BUTTON_LMASK)) {
+                button_ = RightButton;
+            } else if (g.alt && (g.pressed & LeftButton)) {
                 mode_ = spatial ? Navigation::Orbit : Navigation::Pan;
-                button_ = SDL_BUTTON_LMASK;
+                button_ = LeftButton;
             }
             x_ = g.pressX;
             y_ = g.pressY;
@@ -69,8 +70,8 @@ class SceneMouse {
         }
         if (!mode_)
             return nav;
-        if ((relative_ && SDL_GetKeyboardFocus() != SDL_GetWindowFromID(relative_)) ||
-            (window && window->isKeyPressed(SDL_SCANCODE_ESCAPE))) {
+        if ((relative_ && (!window || relative_->id() != window->id() || !window->isFocused())) ||
+            (window && window->isKeyPressed(Alpha::Engine::Key::Escape))) {
             cancel();
             return {};
         }
@@ -80,22 +81,21 @@ class SceneMouse {
         x_ = p.x;
         y_ = p.y;
         if ((mode_ == Navigation::Look || mode_ == Navigation::Orbit) && window) {
-            if (relative_)
-                SDL_GetRelativeMouseState(&nav.dx, &nav.dy);
-            else if (auto* focused = SDL_GetKeyboardFocus(); focused && (g.held & button_) &&
-                                                             !SDL_GetWindowRelativeMouseMode(focused) &&
-                                                             SDL_SetWindowRelativeMouseMode(focused, true)) {
-                relative_ = SDL_GetWindowID(focused);
-                SDL_GetRelativeMouseState(nullptr, nullptr);
+            if (relative_) {
+                nav.dx = g.relativeX;
+                nav.dy = g.relativeY;
+            } else if (window->isFocused() && (g.held & button_) &&
+                       window->setRelativeMouseMode(true)) {
+                relative_ = *window;
             }
         }
         if (mode_ == Navigation::Look && window) {
-            auto key = [&](int code) { return int(window->isKeyDown(code)); };
+            auto key = [&](Alpha::Engine::Key code) { return int(window->isKeyDown(code)); };
             float speed = std::clamp(dt, 0.f, .1f) *
-                          (key(SDL_SCANCODE_LSHIFT) || key(SDL_SCANCODE_RSHIFT) ? 16.f : 4.f);
-            nav.travel = {speed * (key(SDL_SCANCODE_D) - key(SDL_SCANCODE_A)),
-                          speed * (key(SDL_SCANCODE_E) - key(SDL_SCANCODE_Q)),
-                          speed * (key(SDL_SCANCODE_S) - key(SDL_SCANCODE_W))};
+                          (key(Alpha::Engine::Key::LeftShift) || key(Alpha::Engine::Key::RightShift) ? 16.f : 4.f);
+            nav.travel = {speed * (key(Alpha::Engine::Key::D) - key(Alpha::Engine::Key::A)),
+                          speed * (key(Alpha::Engine::Key::E) - key(Alpha::Engine::Key::Q)),
+                          speed * (key(Alpha::Engine::Key::S) - key(Alpha::Engine::Key::W))};
         }
         if (!(g.held & button_))
             cancel();

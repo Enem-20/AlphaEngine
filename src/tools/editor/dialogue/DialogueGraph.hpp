@@ -27,7 +27,7 @@ class DialogueGraph {
     Focus focus_{};
     bool afterDelete_{}, fitRequested_{}, focusRequested_{};
     int pageStep_{};
-    SDL_MouseButtonFlags panButton_{};
+    std::uint8_t panButton_{};
     Data graph_;
     std::filesystem::path path_;
     unsigned revision_{};
@@ -319,13 +319,13 @@ class DialogueGraph {
     void blur() { focus_ = Focus::Inspector; }
     bool handle(ScriptInspector& editor, const TextInput::Input& event) {
         const auto& key = event.key;
-        if (key.scancode == SDL_SCANCODE_ESCAPE && pin_.node >= 0) {
+        if (key.scancode == Alpha::Engine::Key::Escape && pin_.node >= 0) {
             pin_ = {};
             linking_ = false;
             return true;
         }
         if (focus_ == Focus::Inspector) return false;
-        if (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) {
+        if (key.mod & (Alpha::Engine::KeyModifier::Control | Alpha::Engine::KeyModifier::Alt | Alpha::Engine::KeyModifier::Super)) {
             blur();
             return false;
         }
@@ -334,40 +334,40 @@ class DialogueGraph {
             revision_ != editor.document().history().head())
             return true;
         switch (key.scancode) {
-        case SDL_SCANCODE_PAGEUP:
+        case Alpha::Engine::Key::PageUp:
             pageStep_ = -1;
             return true;
-        case SDL_SCANCODE_PAGEDOWN:
+        case Alpha::Engine::Key::PageDown:
             pageStep_ = 1;
             return true;
-        case SDL_SCANCODE_HOME:
+        case Alpha::Engine::Key::Home:
             fitRequested_ = true;
             return true;
-        case SDL_SCANCODE_F:
+        case Alpha::Engine::Key::F:
             focusRequested_ = true;
             return true;
-        case SDL_SCANCODE_ESCAPE:
+        case Alpha::Engine::Key::Escape:
             editor.hide();
             return true;
-        case SDL_SCANCODE_LEFT:
-        case SDL_SCANCODE_UP:
-        case SDL_SCANCODE_RIGHT:
-        case SDL_SCANCODE_DOWN: {
+        case Alpha::Engine::Key::Left:
+        case Alpha::Engine::Key::Up:
+        case Alpha::Engine::Key::Right:
+        case Alpha::Engine::Key::Down: {
             auto it = std::ranges::find(visible_, selected_);
             if (it == visible_.end()) return true;
-            int step = key.scancode == SDL_SCANCODE_LEFT || key.scancode == SDL_SCANCODE_UP ? -1 : 1;
+            int step = key.scancode == Alpha::Engine::Key::Left || key.scancode == Alpha::Engine::Key::Up ? -1 : 1;
             int next = std::clamp(int(it - visible_.begin()) + step, 0, int(visible_.size()) - 1);
             selectTitle(editor, visible_[next]);
             focusRequested_ = true;
             return true;
         }
-        case SDL_SCANCODE_DELETE:
+        case Alpha::Engine::Key::Delete:
             break;
         default:
             return true;
         }
         if (focus_ == Focus::Title && !key.repeat &&
-            !(key.mod & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI)) &&
+            !(key.mod & (Alpha::Engine::KeyModifier::Control | Alpha::Engine::KeyModifier::Shift | Alpha::Engine::KeyModifier::Alt | Alpha::Engine::KeyModifier::Super)) &&
             path_ == editor.document().path && revision_ == editor.document().history().head() &&
             graph_.error.empty())
             eraseSelected(editor);
@@ -496,7 +496,7 @@ class DialogueGraph {
             view.graph_.canReply(view.graph_.nodes.front()) || view.graph_.canRemoveChoice(view.graph_.nodes[1]))
             return fail("Cannot protect only entry");
         TextInput::Input del{};
-        del.key.scancode = SDL_SCANCODE_DELETE;
+        del.key.scancode = Alpha::Engine::Key::Delete;
         if (view.handle(linked, del)) return fail("Delete captured from inspector");
         view.selectTitle(linked, 1);
         if (!view.handle(linked, del) || !data.load(linked.document().text) || data.broken ||
@@ -633,7 +633,7 @@ class DialogueGraph {
                 pan_.x += (ui.gestures.wheelX - pan_.x) * (1 - zoom_ / old);
                 pan_.y += (ui.gestures.wheelY - pan_.y) * (1 - zoom_ / old);
             }
-            auto pan = ui.gestures.pressed & (SDL_BUTTON_MMASK | SDL_BUTTON_RMASK);
+            auto pan = ui.gestures.pressed & (Editor::MiddleButton | Editor::RightButton);
             if (pan && m.inside && !m.down) {
                 panButton_ = pan;
                 grab_ = {m.x - pan_.x, m.y - pan_.y};

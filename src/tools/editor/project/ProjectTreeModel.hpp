@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/SaveFile.hpp>
-#include <SDL3/SDL.h>
+#include "../core/Time.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <set>
@@ -26,7 +26,7 @@ class ProjectTreeModel {
     std::set<Path> expanded_;
     std::vector<Row> rows_;
     std::vector<std::pair<Path, std::filesystem::file_time_type>> watched_;
-    Uint64 next_{};
+    std::uint64_t next_{};
     bool all_{}, refresh_{true};
 
     bool visible(const Path& path) const {
@@ -316,9 +316,9 @@ class ProjectTreeModel {
 
     bool update() {
         namespace fs = std::filesystem;
-        if (!refresh_ && SDL_GetTicks() < next_)
+        if (!refresh_ && ticks() < next_)
             return false;
-        next_ = SDL_GetTicks() + 800;
+        next_ = ticks() + 800;
         if (!refresh_) {
             std::error_code ec;
             if (std::ranges::none_of(watched_, [&](const auto& item) {

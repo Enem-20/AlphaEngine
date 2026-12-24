@@ -1,27 +1,27 @@
 #pragma once
 #include "EditorProject.hpp"
+#include <Alpha/Engine/System.hpp>
+#include <cstdlib>
 #include <iostream>
-#include <SDL3/SDL.h>
 
 namespace Editor {
 class ProjectBuild {
     using Path = std::filesystem::path;
     EditorProject& project;
     static bool run(const char* const* args) {
-        auto* process = SDL_CreateProcess(args,false);
-        if (!process) return false;
-        int code = -1;
-        SDL_WaitProcess(process,true,&code);
-        SDL_DestroyProcess(process);
-        return code == 0;
+        std::size_t count{};
+        while (args[count]) ++count;
+        auto status = Alpha::Engine::runProcess(std::span<const char* const>(args, count));
+        if (!status) std::cerr << status.error() << '\n';
+        return bool(status);
     }
     static Path editorSdk() {
         namespace fs = std::filesystem;
         const fs::path init = "lib/cmake/AlphaEngine/EditorBuild.cmake";
-        if (auto sdk = SDL_getenv("ALPHA_ENGINE_ROOT"); sdk && *sdk)
+        if (auto sdk = std::getenv("ALPHA_ENGINE_ROOT"); sdk && *sdk)
             return fs::path(sdk);
-        if (auto base = SDL_GetBasePath()) {
-            auto prefix = (fs::path(base)/"..").lexically_normal();
+        if (auto base = Alpha::Engine::executableDirectory(nullptr); base) {
+            auto prefix = (*base / "..").lexically_normal();
             std::error_code ec;
             if (fs::is_regular_file(prefix/init,ec)) return prefix;
             return prefix/"install";
@@ -30,9 +30,9 @@ class ProjectBuild {
     }
     static bool restoreLocalSdk(const Path& sdk) {
         if (sdk.empty()) return true;
-        const auto* base = SDL_GetBasePath();
+        auto base = Alpha::Engine::executableDirectory(nullptr);
         if (!base) return true;
-        const auto build = (Path(base) / "..").lexically_normal();
+        const auto build = (*base / "..").lexically_normal();
         if (sdk.lexically_normal() != build / "install") return true;
         std::error_code ec;
         const auto package = sdk / "lib/cmake/AlphaEngine";
@@ -124,7 +124,7 @@ class ProjectBuild {
         if (fs::exists(root/"cmake/ManagedToolchain.cmake",ec)) {
             sdk = editorSdk();
             if (!restoreLocalSdk(sdk)) return false;
-            const auto* explicitSdk = SDL_getenv("ALPHA_ENGINE_ROOT");
+            const auto* explicitSdk = std::getenv("ALPHA_ENGINE_ROOT");
             if (!(explicitSdk && *explicitSdk) &&
                 !fs::is_regular_file(sdk / "lib/cmake/AlphaEngine/EditorBuild.cmake", ec) &&
                 fs::is_regular_file(root/"external/preloaded/toolchain-manager/toolchains/Acquire.cmake", ec))

@@ -24,8 +24,10 @@ ALPHA_API Result<fs::path> executableDirectory(const char* argv0) {
             path.resize(count);
             return fs::path(std::move(path)).parent_path();
         }
+
         path.resize(path.size() * 2);
     }
+
 #elif defined(__linux__)
     auto path = fs::read_symlink("/proc/self/exe", error);
     if (!error) return path.parent_path();

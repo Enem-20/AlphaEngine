@@ -371,9 +371,9 @@ class EditorFrame {
         if (key == "typeAt" && query_.slot > 0 && unsigned(query_.slot) <= components_.available().size())
             return q.string(components_.available()[query_.slot - 1].type);
         if (key == "keyPressed" || key == "keyDown") {
-            auto code = SDL_GetScancodeFromName(query_.type);
+            auto code = Alpha::Engine::keyFromName(query_.type);
             return q.number(
-                window_ && code != SDL_SCANCODE_UNKNOWN &&
+                window_ && code != Alpha::Engine::Key::Unknown &&
                     (key == "keyPressed" ? window_->isKeyPressed(code) : window_->isKeyDown(code)),
                 true);
         }

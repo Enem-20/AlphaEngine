@@ -3,6 +3,7 @@
 #include "ProjectReplaceJob.hpp"
 #include "TextInput.hpp"
 #include "ScrollBar.hpp"
+#include "../core/Time.hpp"
 #include <array>
 #include <future>
 
@@ -18,7 +19,7 @@ class ProjectFinder {
     ScrollBar vertical_;
     std::string previous_[2], message_;
     int index_{}, first_{};
-    Uint64 due_{}, nextIndexCheck_{};
+    std::uint64_t due_{}, nextIndexCheck_{};
     Results results_;
     std::vector<ProjectChange> last_;
     ProjectReplaceJob replacementJob_;
@@ -36,14 +37,14 @@ class ProjectFinder {
         cancel_.request_stop();
         pending_ = true;
         openFirst_ = false;
-        due_ = SDL_GetTicks() + 140;
+        due_ = ticks() + 140;
         results_ = {};
         message_.clear();
         index_ = first_ = 0;
     }
     void update(bool interacting) {
         if (!collectCompleted()) return;
-        const auto now = SDL_GetTicks();
+        const auto now = ticks();
         if (pending_ ? now < due_ : interacting || now < nextIndexCheck_ || (content_ && fields_[Query].text.empty()))
             return;
         probing_ = !pending_;
@@ -136,7 +137,7 @@ class ProjectFinder {
         ui.fill({bar.x, bar.y, int(std::size_t(bar.w) * progress.done / std::max(std::size_t{1}, progress.total)),
                  bar.h}, 0x467dae);
         const bool escape = std::ranges::any_of(events, [](const auto& event) {
-            return event.key.scancode == SDL_SCANCODE_ESCAPE;
+            return event.key.scancode == Alpha::Engine::Key::Escape;
         });
         const bool stopping = replacementJob_.stopping();
         if ((ui.button({box.x + width - 110, box.y + 62, 98, 25}, stopping ? "Cancelling..." : "Cancel",
@@ -155,7 +156,7 @@ class ProjectFinder {
         auto result = job_.get();
         if (active_ && !cancel_.stop_requested() && !result.unchanged) results_ = std::move(result);
         probing_ = false;
-        nextIndexCheck_ = SDL_GetTicks() + 750;
+        nextIndexCheck_ = ticks() + 750;
         return true;
     }
     void open(bool content, ProjectSearch::Drafts drafts, std::string selection, bool replace = false) {
@@ -177,7 +178,8 @@ class ProjectFinder {
         due_ = 0;
     }
 
-    void draw(Surface& ui, const auto& events, auto choose, auto prepare, auto acceptChanges, auto drafts) {
+    void draw(Surface& ui, const auto& events, Alpha::Engine::Window* window,
+              auto choose, auto prepare, auto acceptChanges, auto drafts) {
         collectReplacement(acceptChanges, drafts);
         if (writing()) return drawProgress(ui, events);
         const int width = std::clamp(ui.width - 24, 1, 820), step = content_ ? 42 : 23;
@@ -191,33 +193,33 @@ class ProjectFinder {
         bool accept = false, replaceAll = false;
         for (const auto& event : events) {
             auto key = event.key.scancode;
-            const bool alt = event.key.mod & SDL_KMOD_ALT;
-            if (key == SDL_SCANCODE_ESCAPE) return close();
-            if (key == SDL_SCANCODE_F5) {
+            const bool alt = event.key.mod & Alpha::Engine::KeyModifier::Alt;
+            if (key == Alpha::Engine::Key::Escape) return close();
+            if (key == Alpha::Engine::Key::F5) {
                 changed();
                 due_ = 0;
                 continue;
             }
-            if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) {
-                replaceAll = replacing_ && (event.key.mod & SDL_KMOD_CTRL);
+            if (key == Alpha::Engine::Key::Enter || key == Alpha::Engine::Key::NumpadEnter) {
+                replaceAll = replacing_ && (event.key.mod & Alpha::Engine::KeyModifier::Control);
                 accept = !replaceAll;
                 break;
             }
-            if (key == SDL_SCANCODE_TAB && content_) tab(event.key.mod & SDL_KMOD_SHIFT);
-            else if (alt && (key == SDL_SCANCODE_R || key == SDL_SCANCODE_C || (content_ && key == SDL_SCANCODE_W))) {
-                if (key == SDL_SCANCODE_R) options().regex = !options().regex;
-                else if (key == SDL_SCANCODE_C) options().matchCase = !options().matchCase;
+            if (key == Alpha::Engine::Key::Tab && content_) tab(event.key.mod & Alpha::Engine::KeyModifier::Shift);
+            else if (alt && (key == Alpha::Engine::Key::R || key == Alpha::Engine::Key::C || (content_ && key == Alpha::Engine::Key::W))) {
+                if (key == Alpha::Engine::Key::R) options().regex = !options().regex;
+                else if (key == Alpha::Engine::Key::C) options().matchCase = !options().matchCase;
                 else options().wholeWord = !options().wholeWord;
                 changed();
-            } else if (key == SDL_SCANCODE_DOWN) ++index_;
-            else if (key == SDL_SCANCODE_UP) --index_;
-            else if (key == SDL_SCANCODE_PAGEDOWN) index_ += rows;
-            else if (key == SDL_SCANCODE_PAGEUP) index_ -= rows;
+            } else if (key == Alpha::Engine::Key::Down) ++index_;
+            else if (key == Alpha::Engine::Key::Up) --index_;
+            else if (key == Alpha::Engine::Key::PageDown) index_ += rows;
+            else if (key == Alpha::Engine::Key::PageUp) index_ -= rows;
             else {
                 auto& input = fields_[focus_];
                 const auto revision = input.history().head();
                 if (!event.text.empty()) TextInput::insert(input, event.text, true);
-                else TextInput::edit(input, event.key, true);
+                else (void)TextInput::edit(input, event.key, window, true);
                 if (revision != input.history().head()) changed();
             }
         }
