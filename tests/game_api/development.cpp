@@ -375,6 +375,29 @@ void screen(Runtime& game) {
     CHECK(commands[1].surface.material && commands[1].surface.material->source == "materials/icon.mat");
     MUST(panel.close());
     MUST(panel.setMaterial(""));
+    MUST(panel.open(R"(
+        local wrap = ui:state(false)
+        ui:mount(Canvas{
+            Label{width=22,height=22,text="AA AA",wrapText=ui:bind(wrap,function() return wrap:get() end)}
+        })
+        function Update() wrap:set(true) end
+    )"));
+    int firstRow = 240;
+    auto capture = [&](int, int y, int, int, unsigned) {
+        firstRow = std::min(firstRow, y);
+        return true;
+    };
+    MUST(canvas.frame(320, 240, {}, capture));
+    CHECK(firstRow == 6);
+    MUST(panel.update(.01f));
+    firstRow = 240;
+    MUST(canvas.frame(320, 240, {}, capture));
+    CHECK(firstRow == 0);
+    MUST(panel.close());
+    const auto word = UI::fixed::captionLine("AA BBB", 0, 6, 4);
+    CHECK(word.end == 2 && word.next == 3 && word.columns == 2);
+    const auto utf = UI::fixed::captionLine("абв", 0, 6, 2);
+    CHECK(utf.end == 4 && utf.next == 4 && utf.columns == 2);
 
     MUST(panel.open(R"(
         local object = ui:createObject()
@@ -403,7 +426,7 @@ void screen(Runtime& game) {
         local calls, frames = 0, 0
         ui:mount(Canvas{
             referenceWidth=320, referenceHeight=240,
-            Button{x=12, y=15, text="Add", onClick=function() count:set(count:get()+1) end},
+            Button{x=12, y=15, text="Add", wrapText=true, onClick=function() count:set(count:get()+1) end},
             Label{x=12, y=60, text=ui:bind(count,function()
                 calls = calls + 1
                 return string.format("%d", count:get())

@@ -98,6 +98,30 @@ inline unsigned codePoint(const char* text, int& pos, int end) {
     return value;
 }
 
+struct CaptionLine {
+    int end, next, columns;
+};
+
+inline CaptionLine captionLine(const char* text, int start, int length, int limit) {
+    int end = start, columns = 0;
+    CaptionLine word{start, start, 0};
+    while (end < length && text[end] != '\n') {
+        if (limit && text[end] == ' ' && columns) {
+            if (text[end - 1] != ' ') word = {end, end, columns};
+            if (word.columns) word.next = end + 1;
+        }
+        if (columns == limit && limit) {
+            if (!word.columns) return {end, end, columns};
+            while (word.next < length && text[word.next] == ' ') ++word.next;
+            if (word.next < length && text[word.next] == '\n') ++word.next;
+            return word;
+        }
+        codePoint(text, end, length);
+        ++columns;
+    }
+    return {end, end + (end < length), columns};
+}
+
 template<class Caption, class Paint>
 bool caption(const Caption& label, Pixels area, int unit, Paint& paint) {
     const auto* text = [&] {
@@ -113,14 +137,20 @@ bool caption(const Caption& label, Pixels area, int unit, Paint& paint) {
         if (text[length] == '\n') ++lines;
         ++length;
     }
+    const int fit = (area.width / unit + 1) / 4;
+    const int limit = label.wrapText ? (fit > 0 ? fit : 1) : 0;
+    if (limit) {
+        lines = 1;
+        for (int start = 0; start < length;) {
+            const auto line = captionLine(text, start, length, limit);
+            if (line.next < length || text[line.next - 1] == '\n') ++lines;
+            start = line.next;
+        }
+    }
     int top = area.y + (area.height - (6 * lines - 1) * unit) / 2;
     const char alignment = label.align[0];
     for (int start = 0; start < length; top += 6 * unit) {
-        int end = start, columns = 0;
-        while (end < length && text[end] != '\n') {
-            codePoint(text, end, length);
-            ++columns;
-        }
+        const auto [end, next, columns] = captionLine(text, start, length, limit);
         const int spare = area.width - (4 * columns - 1) * unit;
         int left = area.x + (alignment == 'l' ? 0 : alignment == 'r' ? spare : spare / 2);
         for (int i = start; i < end; left += 4 * unit) {
@@ -139,7 +169,7 @@ bool caption(const Caption& label, Pixels area, int unit, Paint& paint) {
                 }
             }
         }
-        start = end + 1;
+        start = next;
     }
     return true;
 }

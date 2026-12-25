@@ -78,7 +78,7 @@ struct LuaLanguage {
         LanguageData::add(
             words_, "ui mount bind state set get onClick onChange createObject destroyObject findObject "
                     "addComponent getComponent self Awake Start Update OnEnable OnDisable OnDestroy string "
-                    "format math assert Label Icon");
+                    "format math assert Label Icon wrapText");
         if (!project.build.empty()) {
             hints.read(project.build / "lua/AlphaEngine.lua");
             hints.read(project.build / "lua/GameScripts.lua");

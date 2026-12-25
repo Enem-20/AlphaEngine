@@ -83,7 +83,7 @@ local function node(spec, parent, depth)
             if item[key] == nil then
                 if rect and rect[key] ~= nil then
                     component = rect
-                elseif kind == "Button" and (key == "text" or key == "color" or key == "size" or key == "align") then
+                elseif kind == "Button" and (key == "text" or key == "color" or key == "size" or key == "align" or key == "wrapText") then
                     label = label or object:addComponent("Label")
                     component = label
                 else

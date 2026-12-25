@@ -48,6 +48,7 @@ struct FixedText {
     float size{10};
     std::uint32_t color{0xffffffff};
     char align[7]{"center"};
+    bool wrapText{};
 };
 
 #if ALPHA_PS1 && !__has_include(<string>)
