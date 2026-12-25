@@ -8,12 +8,46 @@
 namespace Editor {
 class CodeViewport {
     ScrollBar horizontal_, vertical_;
-    void line(Surface& ui, Box area, std::size_t pos, CodeDocument& d) {
+    struct Row { std::size_t start, stop; int number, column; };
+    std::vector<Row> wrapped_;
+    int wrapWidth_{};
+    unsigned wrapRevision_{};
+    std::filesystem::path wrapPath_;
+    void layout(const CodeDocument& d, int cols) {
+        if (wrapWidth_ == cols && wrapRevision_ == d.history().head() && wrapPath_ == d.path) return;
+        wrapWidth_ = cols;
+        wrapRevision_ = d.history().head();
+        wrapPath_ = d.path;
+        wrapped_.clear();
+        for (int n = 0; n < d.lineCount(); ++n) {
+            auto start = d.lineStart(n), end = d.end(start);
+            int column = 0;
+            do {
+                auto stop = start, space = start;
+                int width = 0, spaceWidth = 0;
+                while (stop < end) {
+                    const int step = d.text[stop] == '\t' ? 4 : 1;
+                    if (width + step > cols) break;
+                    width += step;
+                    const bool separator = d.text[stop] == ' ' || d.text[stop] == '\t';
+                    stop = d.next(stop);
+                    if (separator) { space = stop; spaceWidth = width; }
+                }
+                if (stop < end && space > start) { stop = space; width = spaceWidth; }
+                wrapped_.push_back({start, stop, n, column});
+                column += width;
+                start = stop;
+            } while (start < end);
+        }
+    }
+    void line(Surface& ui, Box area, std::size_t startOfLine, std::size_t stop, int left, CodeDocument& d) {
+        auto pos = startOfLine;
         auto end = d.end(pos);
         int column = 0;
-        while (pos < end && (column - left) * 9 < area.w) {
+        while (pos < stop && (column - left) * 9 < area.w) {
             auto start = pos;
             auto color = d.token(pos, end);
+            pos = std::min(pos, stop);
             int x = area.x + (column - left) * 9;
             if (d.text[start] == '\t') {
                 column += 4;
@@ -34,7 +68,25 @@ class CodeViewport {
 
   public:
     int pageRows{10}, first{}, left{};
-    bool drag{}, reveal{};
+    bool drag{}, reveal{}, wrap{};
+    void resetWrap() { wrapWidth_ = 0; }
+    void toggleWrap() { wrap = !wrap; first = left = 0; reveal = true; }
+    void vertical(CodeDocument& document, int step, bool extend) {
+        if (!wrap || !wrapWidth_) {
+            document.vertical(step, extend);
+            return;
+        }
+        layout(document, wrapWidth_);
+        const auto current = std::prev(std::ranges::upper_bound(wrapped_, document.cursor, {}, &Row::start));
+        const int next = std::clamp(int(current - wrapped_.begin()) + step, 0, int(wrapped_.size()) - 1);
+        const auto& target = wrapped_[next];
+        const int column = document.column(document.cursor) - current->column;
+        auto position = document.atColumn(target.start, column);
+        if (next + 1 < int(wrapped_.size()) && wrapped_[next + 1].number == target.number &&
+            position >= target.stop)
+            position = document.prev(target.stop);
+        document.move(std::min(position, target.stop), extend);
+    }
     void draw(Surface& ui, CodeDocument& d, int right, int top, const std::string& info, CodeSearch& search_,
               CodeDiagnostics& diagnostics_, ContextMenu<EditorCommand>& context_) {
         int w = ui.width - right, h = ui.height - 63;
@@ -57,25 +109,39 @@ class CodeViewport {
         int helpWidth = std::max(12, (w - 16) / 9);
         int extra = help.empty() ? 0 : (helpWidth < 54 ? 60 : 40);
         int cols = std::max(4, (w - 58) / 9);
-        int bar = d.maxColumns() >= cols ? 11 : 0;
+        int bar = !wrap && d.maxColumns() >= cols ? 11 : 0;
+        if (wrap) layout(d, cols);
+        auto visual = [&](int n) -> Row {
+            if (wrap) return wrapped_[n];
+            auto start = d.lineStart(n);
+            return {start, d.end(start), n, 0};
+        };
+        int lines = wrap ? int(wrapped_.size()) : d.lineCount();
+        auto position = [&](int n, int column) {
+            if (n >= lines) return d.text.size();
+            auto segment = visual(std::max(0, n));
+            return std::min(segment.stop, d.atColumn(segment.start, column));
+        };
         int rows = std::max(1, (ui.height - 48 - extra - bar - top) / 20);
         int x = right + 48, y = top;
         pageRows = std::max(1, rows - 1);
         int row = d.row(d.cursor), col = d.column(d.cursor);
+        const int cursorRow = wrap ? int(std::ranges::upper_bound(wrapped_, d.cursor, {}, &Row::start) -
+                                          wrapped_.begin()) - 1 : row;
         if (reveal) {
-            first = std::clamp(first, row - rows + 1, row);
+            first = std::clamp(first, cursorRow - rows + 1, cursorRow);
             left = std::clamp(left, col - cols + 1, col);
             reveal = false;
         }
         if (!ui.gestures.shift) first += ui.scroll({right, 40, w, h});
-        horizontal_.horizontal(ui, {x, y, cols * 9, rows * 20 + bar}, cols, d.maxColumns() + 1, left);
-        int lines = d.lineCount();
+        if (wrap) left = 0;
+        else horizontal_.horizontal(ui, {x, y, cols * 9, rows * 20 + bar}, cols, d.maxColumns() + 1, left);
+        first = std::clamp(first, 0, std::max(0, lines - rows));
         Box page{x, y, cols * 9, rows * 20};
         if (ui.scroll({right, 40, w, h})) context_.close();
         if ((ui.gestures.pressed & Editor::RightButton) && ui.hover(page)) {
             auto line = first + int(ui.mouse.y - y) / 20;
-            auto at = line >= lines ? d.text.size()
-                                    : d.atColumn(d.lineStart(line), left + int((ui.mouse.x - x + 4) / 9));
+            auto at = position(line, left + int((ui.mouse.x - x + 4) / 9));
             if (d.cursor == d.anchor || at < std::min(d.anchor, d.cursor) ||
                 at >= std::max(d.anchor, d.cursor))
                 d.move(at);
@@ -87,23 +153,22 @@ class CodeViewport {
         ui.fill({right, y, w, page.h}, 0x202124);
         vertical_.vertical(ui, {right, y, w, page.h}, rows, lines, first);
         int contentWidth = w - (lines > rows ? ScrollBar::thickness : 0);
-        auto pos = d.lineStart(first);
-        int cx = x + (col - left) * 9, cy = y + (row - first) * 20;
+        int cx = x + (col - left - visual(cursorRow).column) * 9, cy = y + (cursorRow - first) * 20;
         int suggestions = std::min(6, int(d.choices.size()));
         int start = std::max(0, d.choice - suggestions + 1);
         Box menu{std::clamp(cx, x, std::max(x, ui.width - 181 - ScrollBar::thickness)), cy + 20, 179,
                  suggestions * 21};
         if (menu.y + menu.h > y + page.h) menu.y = cy - menu.h;
-        bool popup = suggestions && row >= first && row < first + rows;
+        bool popup = suggestions && cursorRow >= first && cursorRow < first + rows;
         if (ui.mouse.pressed && ui.hover(page)) search_.close();
         if (ui.mouse.pressed) drag = !context_.active() && ui.hover(page) && !(popup && ui.hover(menu));
         if (!ui.mouse.down && !ui.mouse.pressed) drag = false;
         for (int n = first; n < std::min(lines, first + rows); ++n) {
-            auto stop = d.end(pos);
+            auto [pos, stop, logical, column] = visual(n);
             int top = y + (n - first) * 20;
-            if (row == n) ui.fill({right, top, contentWidth, 20}, 0x292e33);
+            if (cursorRow == n) ui.fill({right, top, contentWidth, 20}, 0x292e33);
             if (drag && ui.hover({x, top, page.w, 20})) {
-                auto at = d.atColumn(pos, left + int((ui.mouse.x - x + 4) / 9));
+                auto at = position(n, left + int((ui.mouse.x - x + 4) / 9));
                 d.move(at, !ui.mouse.pressed);
                 if (ui.mouse.pressed && ui.gestures.thrice) {
                     d.selectLine(at);
@@ -116,26 +181,24 @@ class CodeViewport {
             }
             if (!context_.active() && ui.click({right, top, 46, 20})) {
                 search_.close();
-                d.move(pos);
-                d.move(std::min(d.text.size(), stop + 1), true);
+                d.selectLine(pos);
                 popup = false;
             }
-            search_.highlight(ui, d, {x, top, page.w, 20}, pos, stop, left);
+            search_.highlight(ui, d, {x, top, page.w, 20}, pos, stop, left + column);
             auto [a, b] = std::minmax(d.cursor, d.anchor);
             if (a != b && a <= stop && b >= pos) {
-                int l = std::clamp(d.column(std::max(a, pos)) - left, 0, cols);
-                int r = std::clamp(d.column(std::min(b, stop)) - left, 0, cols);
+                int l = std::clamp(d.column(std::max(a, pos)) - left - column, 0, cols);
+                int r = std::clamp(d.column(std::min(b, stop)) - left - column, 0, cols);
                 ui.fill({x + l * 9, top, (r - l) * 9, 20}, 0x34577a);
             }
-            ui.text({right + 4, top, 40, 20}, std::to_string(n + 1),
-                    diagnostics_.row() == n ? 0xff8276
-                    : row == n              ? 0xdadada
+            ui.text({right + 4, top, 40, 20}, column ? "" : std::to_string(logical + 1),
+                    diagnostics_.row() == logical ? 0xff8276
+                    : cursorRow == n              ? 0xdadada
                                             : 0x82898f,
                     true);
-            line(ui, {x, top, page.w, 20}, pos, d);
-            if (!search_.active() && row == n && cx >= x && cx < x + page.w)
+            line(ui, {x, top, page.w, 20}, d.lineStart(logical), stop, left + column, d);
+            if (!search_.active() && cursorRow == n && cx >= x && cx < x + page.w)
                 ui.fill({cx, top + 1, 1, 18}, 0xffffff);
-            pos = stop + 1;
         }
         int hovered = -1;
         if (popup) {

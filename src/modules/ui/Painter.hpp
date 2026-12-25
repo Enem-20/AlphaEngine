@@ -81,12 +81,12 @@ struct Painter {
         const auto& t = *n.text;
         const auto& old = caption.label;
         if (!epoch || epoch != caption.revision || old.size != t.size || old.color != t.color ||
-            old.text != t.text || old.align != t.align || old.font != t.font) {
+            old.text != t.text || old.align != t.align || old.font != t.font || old.wrapText != t.wrapText) {
             caption.revision = 0;
             caption.glyphs.clear();
             quad.color = t.color;
             if (auto status = fonts.draw(resources, caption.glyphs, quad, t.font, t.text,
-                                         t.size * n.box.scale, t.align); !status) return status;
+                                         t.size * n.box.scale, t.align, t.wrapText); !status) return status;
             clip(caption.glyphs, 0, n.box.clip);
             caption.label = t;
             caption.revision = epoch;

@@ -48,7 +48,7 @@ Result<const Fonts::Face*> Fonts::get(const ResourceAccess& host, Token path) {
 }
 
 Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output, const OverlayQuad& bounds,
-                   Token font, Token text, float size, Token align) {
+                   Token font, Token text, float size, Token align, bool wrapText) {
     if (text.empty()) return {};
     if (!(size > 0) || !std::isfinite(size) || size > 65535 ||
         !std::isfinite(bounds.x + bounds.width) || !std::isfinite(bounds.y + bounds.height))
@@ -60,11 +60,49 @@ Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
     const auto& face = (*loaded)->font;
     const float scale = size / face.em;
     const float advance = face.lineHeight * scale;
-    const float lines = 1.f + std::ranges::count(text, '\n');
+    auto split = [&](Token line) -> Status {
+        do {
+            Token remaining = line;
+            std::size_t count = 0, separator = 0;
+            float width = 0;
+            std::uint32_t previous = UINT32_MAX;
+            while (!remaining.empty()) {
+                std::uint32_t code;
+                if (!decode(remaining, code)) return fail("Invalid UTF-8 in UI text");
+                auto glyph = face.glyphs.find(code);
+                if (glyph == face.glyphs.end()) glyph = face.glyphs.find('?');
+                if (code != '\r' && glyph != face.glyphs.end()) {
+                    auto kerning = face.kerning.find(pair(previous, glyph->first));
+                    width += (glyph->second.advance + (kerning == face.kerning.end() ? 0 : kerning->second)) * scale;
+                    previous = glyph->first;
+                }
+                if (count && width > bounds.width) break;
+                count = line.size() - remaining.size();
+                if (code == ' ' || code == '\t') separator = count;
+            }
+            if (count < line.size() && separator) count = separator;
+            wrapped_.push_back(line.substr(0, count));
+            line.remove_prefix(count);
+        } while (!line.empty());
+        return {};
+    };
+    wrapped_.clear();
+    if (wrapText) {
+        auto remaining = text;
+        do {
+            if (auto status = split(pop(remaining, '\n')); !status) {
+                wrapped_.clear();
+                return status;
+            }
+        } while (!remaining.empty());
+        if (text.ends_with('\n')) wrapped_.emplace_back();
+    }
+    const float lines = wrapText ? float(wrapped_.size()) : 1.f + std::ranges::count(text, '\n');
     float y = bounds.y + (bounds.height - lines * advance) * .5f;
     const auto start = output.size();
-    while (!text.empty()) {
-        Token line = pop(text, '\n');
+    std::size_t index = 0;
+    while (wrapText ? index < wrapped_.size() : !text.empty()) {
+        Token line = wrapText ? wrapped_[index++] : pop(text, '\n');
         line_.clear();
         float pen = 0;
         std::uint32_t previous = UINT32_MAX;
@@ -106,6 +144,7 @@ Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
         }
         y += advance;
     }
+    wrapped_.clear();
     return {};
 }
 

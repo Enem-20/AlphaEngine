@@ -102,14 +102,14 @@ class ScriptInspector {
         }
         switch (code) {
         case Alpha::Engine::Key::Up:
-            d.vertical(-1, shift);
+            viewport_.vertical(d, -1, shift);
             break;
         case Alpha::Engine::Key::Down:
-            d.vertical(1, shift);
+            viewport_.vertical(d, 1, shift);
             break;
         case Alpha::Engine::Key::PageUp:
         case Alpha::Engine::Key::PageDown:
-            d.vertical(code == Alpha::Engine::Key::PageUp ? -viewport_.pageRows : viewport_.pageRows, shift);
+            viewport_.vertical(d, code == Alpha::Engine::Key::PageUp ? -viewport_.pageRows : viewport_.pageRows, shift);
             break;
         case Alpha::Engine::Key::Tab:
             d.indent(shift);
@@ -178,6 +178,7 @@ class ScriptInspector {
         diagnostics_ = {};
         active = true;
         viewport_.first = viewport_.left = 0;
+        viewport_.resetWrap();
         discard_ = viewport_.drag = false;
         menu_.reveal();
         viewport_.reveal = true;
@@ -406,9 +407,10 @@ class ScriptInspector {
         auto& d = doc();
         int w = ui.width - right;
         ui.fill({right, 40, w, ui.height - 63}, 0x282828);
-        ui.text({right + 10, 40, w - 125, 27},
+        ui.text({right + 10, 40, w - 183, 27},
                 "Inspector    /    " + d.path.filename().string() + (dirty() ? " *" : ""));
         if (!menu()) {
+            if (ui.button({ui.width - 174, 43, 54, 22}, "Wrap", viewport_.wrap)) viewport_.toggleWrap();
             if (ui.button({ui.width - 116, 43, 44, 22}, "Find")) runAction(Cmd::Find, window);
             if (ui.button({ui.width - 70, 43, 64, 22}, "Replace")) runAction(Cmd::Replace, window);
             if (ui.mouse.pressed && ui.mouse.y < 67) viewport_.reveal = true;
