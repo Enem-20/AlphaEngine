@@ -14,7 +14,7 @@ using DynamicSymbol = void (*)();
                                          ProcessOutput output = nullptr, void* context = nullptr);
 [[nodiscard]] ALPHA_API Result<std::filesystem::path> executableDirectory(const char* argv0);
 
-class DynamicLibrary {
+class ALPHA_API DynamicLibrary {
     void* handle_{};
     explicit DynamicLibrary(void* handle) noexcept : handle_(handle) {}
 

@@ -8,6 +8,20 @@
 #include <string_view>
 #include <vector>
 
+#if defined(ALPHA_STATIC_ENGINE)
+#  define ALPHA_CONTRACTS_API
+#elif defined(_WIN32)
+#  ifdef ALPHA_ENGINE_BUILD
+#    define ALPHA_CONTRACTS_API __declspec(dllexport)
+#  else
+#    define ALPHA_CONTRACTS_API __declspec(dllimport)
+#  endif
+#elif defined(__GNUC__) || defined(__clang__)
+#  define ALPHA_CONTRACTS_API __attribute__((visibility("default")))
+#else
+#  define ALPHA_CONTRACTS_API
+#endif
+
 namespace Alpha::Engine {
 
 using WindowId = std::uint32_t;
@@ -26,7 +40,7 @@ enum class Key : std::uint16_t {
     LeftCtrl = 224, LeftShift, LeftAlt, LeftSuper, RightCtrl, RightShift, RightAlt, RightSuper
 };
 
-[[nodiscard]] Key keyFromName(std::string_view name) noexcept;
+[[nodiscard]] ALPHA_CONTRACTS_API Key keyFromName(std::string_view name) noexcept;
 
 enum class KeyModifier : std::uint8_t { None = 0, Shift = 1, Control = 2, Alt = 4, Super = 8, Mode = 16 };
 
