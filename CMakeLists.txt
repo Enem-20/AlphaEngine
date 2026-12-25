@@ -216,6 +216,9 @@ if(ALPHA_BUILD_RENDERER)
     endif()
     add_subdirectory(src/modules/renderer)
     alpha_library(AlphaDevice Device LINKED)
+    target_compile_definitions(AlphaDevice PRIVATE
+        ALPHA_ENGINE_EXPORTS
+    )
     target_sources(AlphaDevice PRIVATE src/engine/platform/desktop/DesktopAudio.cpp
         src/engine/platform/desktop/DesktopSystem.cpp
         src/engine/platform/desktop/GameWindows.cpp
