@@ -67,6 +67,7 @@ struct Text {
     std::uint32_t color{0xffffffff};
     std::string align{"center"};
     std::string font;
+    bool wrapText{};
 };
 #endif
 

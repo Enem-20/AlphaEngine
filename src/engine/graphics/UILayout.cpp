@@ -138,6 +138,7 @@ Status append(Layout& layout, const Value& row, std::size_t index, std::set<std:
         fields.text("align", label.align);
         fields.path("font", label.font);
         fields.read("fontSize", label.size);
+        fields.read("wrapText", label.wrapText);
         fields.color("color", label.color);
         if (label.align != "left" && label.align != "center" && label.align != "right")
             return fail("align: expected left, center or right");

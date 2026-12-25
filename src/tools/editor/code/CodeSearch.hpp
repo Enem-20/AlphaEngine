@@ -267,7 +267,7 @@ class CodeSearch {
         if (!active() || mode_ == Mode::Line || hits_.empty()) return;
         auto it = std::ranges::lower_bound(hits_, pos, {}, &SearchSpan::begin);
         if (it != hits_.begin() && std::prev(it)->end > pos) --it;
-        const auto last = d.atColumn(pos, left + box.w / 9);
+        const auto last = d.atColumn(d.begin(pos), left + box.w / 9);
         for (; it != hits_.end() && it->begin <= std::min(last, stop); ++it) {
             if (it->end < pos) continue;
             const int a = std::max(0, d.column(std::max(pos, it->begin)) - left);

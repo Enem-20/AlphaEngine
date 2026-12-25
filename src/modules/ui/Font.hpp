@@ -13,7 +13,7 @@ class Fonts {
 public:
     [[nodiscard]] Status draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
                               const OverlayQuad& bounds, std::string_view font,
-                              std::string_view text, float size, std::string_view align);
+                              std::string_view text, float size, std::string_view align, bool wrapText = false);
 
 private:
     using Glyph = BitmapFont::Glyph;
@@ -33,6 +33,7 @@ private:
     std::map<std::string, Face, std::less<>> faces_;
     std::set<std::string> textures_;
     std::vector<Letter> line_;
+    std::vector<std::string_view> wrapped_;
 };
 
 }
