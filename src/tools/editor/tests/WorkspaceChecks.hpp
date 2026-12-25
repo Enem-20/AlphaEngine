@@ -271,6 +271,8 @@ struct WorkspaceChecks {
         if (index.cachedBytes() == 0 || index.cachedBytes() > ProjectSearch::cacheLimit)
             return fail("Search cache size failed");
         if (auto result = writeDocumentFile(source, "modified"); !result) return result;
+        if (index.scan(root, "modified", true, {}).hits.size() != 1)
+            return fail("Search cache missed a rapid edit");
         std::error_code stampError;
         std::filesystem::last_write_time(source, std::filesystem::file_time_type::clock::now() +
             std::chrono::seconds(2),stampError);
@@ -800,9 +802,16 @@ struct WorkspaceChecks {
         };
         doc.edit.select({0, 2}, 2, 0);
         doc.store("Initial group test");
+        const auto initialWidth = scene.canvasWidth;
+        auto resized = InspectorEdit::apply(doc, InspectorField::canvasWidth(), initialWidth + 1);
+        if (!resized || !*resized || scene.canvasWidth != initialWidth + 1 || doc.edit.index != 2)
+            return fail("Scene field edit changed the active object");
+        doc.undo();
+        if (doc.edit.scene().canvasWidth != initialWidth || doc.edit.selection() != std::vector<int>{0, 2})
+            return fail("Scene field Undo lost the selection or canvas");
         auto changed = InspectorEdit::apply(doc, InspectorField::positionX(), 42.);
-        if (!changed || !*changed || scene.objects[0].x != 42 || scene.objects[1].x != 52 ||
-            scene.objects[2].x != 42)
+        if (!changed || !*changed || doc.edit.scene().objects[0].x != 42 || doc.edit.scene().objects[1].x != 52 ||
+            doc.edit.scene().objects[2].x != 42)
             return fail("Group inspector edit did not update selected objects and hierarchy");
         doc.undo();
         auto& current = doc.edit.scene();
@@ -858,6 +867,8 @@ struct WorkspaceChecks {
         if (doc.edit.scene().canvasWidth != 1920 || doc.edit.scene().canvasHeight != 1080)
             return fail("Lost scene canvas");
         auto b = dir / "scenes/B.json";
+        if (!doc.usesFile(b) || !doc.usesFile(index) || !doc.usesFile(dir / "scenes") || doc.usesFile(dir / "other.txt"))
+            return fail("File tree did not protect scene references");
         auto first = readDocumentFile(index), second = readDocumentFile(b);
         if (!first || !second || !first->contains("scenes/A.json") || first->contains("objects"))
             return fail("Expected references in scene index");
@@ -873,6 +884,7 @@ struct WorkspaceChecks {
         if (doc.edit.data.scenes[0].unitScale != 2) return fail("Lost scene changes");
         doc.edit.data.scenes.pop_back();
         if (auto result = doc.save(); !result) return result;
+        if (doc.usesFile(b)) return fail("Detached scene is still locked");
         doc.edit.data.scenes.push_back({"B", {}});
         if (auto result = doc.save(); !result) return result;
         if (!std::filesystem::exists(dir / "scenes/B-2.json") || readDocumentFile(b).value_or("") != concurrent)
@@ -883,6 +895,66 @@ struct WorkspaceChecks {
         if (auto result = writeDocumentFile(index, R"({"scenes":["scenes/../A.json"]})"); !result)
             return result;
         if (doc.load()) return fail("Unsafe scene reference accepted");
+        return {};
+    }
+
+    Status checkFileGestures(const std::filesystem::path& root) {
+        namespace fs = std::filesystem;
+        const auto folder = root / "Target";
+        const auto external = root.parent_path() / "a.txt";
+        if (auto status = writeDocumentFile(folder / "existing.txt", "keep"); !status) return status;
+        if (auto status = writeDocumentFile(root / "a.txt", "first"); !status) return status;
+        if (auto status = writeDocumentFile(root / "b.txt", "second"); !status) return status;
+        if (auto status = writeDocumentFile(external, "external"); !status) return status;
+        FileTree tree(root);
+        Status result;
+        auto& ui = w.ui_;
+        auto frame = [&](int y, int button = 0, bool control = false) {
+            tree.beginFrame();
+            ui.begin(nullptr);
+            ui.mouse = {.x = button == RightButton ? 110.f : 120.f, .y = float(y), .down = button == LeftButton,
+                        .pressed = button == LeftButton, .released = button == 0, .inside = true};
+            ui.gestures.pressed = button;
+            ui.gestures.control = control;
+            ui.region({100, 100, 300, 400}, 0, 0, 300, 400, [&] {
+                tree.draw(ui, 300, 50, nullptr, [](const auto&) { return false; },
+                          [](const auto&) { return false; }, [](const auto&) {},
+                          [&](Status status) { result = std::move(status); },
+                          [](const auto&, const auto&) -> Status { return {}; },
+                          [](const auto&) -> Status { return {}; });
+            });
+        };
+        auto click = [&](int y, bool control = false) {
+            frame(y, LeftButton, control);
+            frame(y);
+        };
+        click(181);
+        click(202, true);
+        frame(181, LeftButton);
+        frame(160);
+        if (!result || fs::exists(root / "a.txt") || fs::exists(root / "b.txt") ||
+            readDocumentFile(folder / "a.txt") != "first" || readDocumentFile(folder / "b.txt") != "second")
+            return fail("Dragging a selection did not move both files");
+        click(181);
+        frame(181, RightButton);
+        click(181 + 3 + 2 * 22 + 10);
+        click(160);
+        frame(230, RightButton);
+        click(230 + 3 + 2 * 22 + 10);
+        if (!result || readDocumentFile(root / "a.txt") != "first" || fs::exists(folder / "a.txt"))
+            return fail("Cut and paste lost a file after collapsing its folder");
+        if (auto status = tree.importFile(external, 120, 160); !status) return status;
+        if (auto status = tree.importFile(external, 120, 160); !status) return status;
+        if (readDocumentFile(external) != "external" || readDocumentFile(folder / "a.txt") != "external" ||
+            readDocumentFile(folder / "a - Copy.txt") != "external" || readDocumentFile(root / "a.txt") != "first")
+            return fail("External drop used the wrong folder or overwrote a file");
+        frame(181, RightButton);
+        click(181 + 3 + 5 * 22 + 10);
+        if (!fs::exists(folder / "a - Copy.txt")) return fail("Deleted file before confirmation");
+        click(195);
+        if (!result || fs::exists(folder / "a - Copy.txt") || !fs::exists(folder / "a.txt"))
+            return fail("Delete confirmation targeted the wrong file");
+        ui.begin(nullptr);
         return {};
     }
 
@@ -914,9 +986,9 @@ struct WorkspaceChecks {
         if (tree.move(conflictSource, targetDir, moved) || !fs::exists(conflictSource) ||
             readDocumentFile(conflictTarget) != "target")
             return fail("File tree move overwrote an existing file");
-        if (auto status = tree.remove(moved); !status) return status;
+        if (auto status = tree.remove(moved, false); !status) return status;
         if (fs::exists(moved)) return fail("File tree delete failed");
-        if (auto status = tree.remove(copied); !status) return status;
+        if (auto status = tree.remove(copied, false); !status) return status;
         const auto folder = sourceDir / "Nested";
         fs::create_directories(folder, ec);
         if (ec) return fail(ec.message());
@@ -930,7 +1002,11 @@ struct WorkspaceChecks {
         if (auto status = tree.copy(folder, targetDir, copiedFolder); !status) return status;
         if (readDocumentFile(copiedFolder / "Child.txt") != "nested" || !fs::exists(folder))
             return fail("File tree folder copy failed");
-        if (auto status = tree.remove(copiedFolder); !status) return status;
+        if (tree.remove(copiedFolder, false) || !fs::exists(copiedFolder / "Child.txt"))
+            return fail("File deletion recursively removed a replacement folder");
+        if (tree.create(root.parent_path(), "outside.txt", false, copied))
+            return fail("File tree allowed creation outside the project");
+        if (auto status = tree.remove(copiedFolder, true); !status) return status;
         DocumentSession session;
         if (auto status = session.open(folder / "Child.txt", false); !status) return status;
         if (auto status = tree.move(folder, targetDir, moved); !status) return status;
@@ -939,7 +1015,7 @@ struct WorkspaceChecks {
             return fail("File tree move did not update an open document");
         if (readDocumentFile(moved / "Child.txt") != "nested")
             return fail("File tree folder move failed");
-        if (auto status = tree.remove(moved); !status) return status;
+        if (auto status = tree.remove(moved, true); !status) return status;
         if (auto status = session.forget(moved); !status) return status;
         if (!session.current().path.empty())
             return fail("File tree delete retained an open document");
@@ -973,7 +1049,9 @@ struct WorkspaceChecks {
             return {};
         };
         w.ui_.begin(nullptr);
-        if (auto status = checkFileTreeModel(file.parent_path() / "file-tree"); !status)
+        if (auto status = checkFileTreeModel(file.parent_path() / "hierarchy" / "file-tree"); !status)
+            return status;
+        if (auto status = checkFileGestures(file.parent_path() / "hierarchy" / "file-gestures"); !status)
             return status;
         if (auto status = checkInspectorEdits(); !status)
             return status;
@@ -1026,8 +1104,10 @@ struct WorkspaceChecks {
             return result;
         w.addObject();
         auto attach = [&](const char* name) -> Status {
-            if (auto result = click(w.ui_.width - 77, 53); !result)
-                return result;
+            if (!w.componentView_) {
+                if (auto result = click(w.ui_.width - 77, 53); !result) return result;
+            }
+            if (auto result = click(w.ui_.width - 77, 166); !result) return result;
             w.draft_ = name;
             return click(w.ui_.width - 95, 233);
         };

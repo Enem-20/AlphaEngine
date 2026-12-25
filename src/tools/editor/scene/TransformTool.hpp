@@ -174,24 +174,11 @@ class TransformTool {
             setMode(Mode::Rotate);
         if (ui.button({x + 84, y, 38, 22}, "Scale", mode_ == Mode::Scale))
             setMode(Mode::Scale);
-        if (spatial) {
-            if (includeSettings) {
-                if (ui.button({x + 124, y, 48, 22}, "Gizmo", gizmoEnabled_))
-                    toggleGizmo();
-                if (ui.button({x + 174, y, 68, 22}, "Snap " + snapLabel(spatial), snap))
-                    toggleSnap(snap);
-            } else {
-                for (int i = 1; i <= 3; ++i)
-                    if (ui.button({x + 124 + (i - 1) * 17, y, 16, 22},
-                                  i == 1   ? "X"
-                                  : i == 2 ? "Y"
-                                           : "Z",
-                                  axis_ == i))
-                        axis(i);
-            }
-        } else if (includeSettings && ui.button({x + 124, y, 48, 22}, "Gizmo", gizmoEnabled_)) {
+        if (ui.button({x + 124, y, 48, 22}, "Gizmo", gizmoEnabled_))
             toggleGizmo();
-        }
+        if (spatial && includeSettings &&
+            ui.button({x + 174, y, 68, 22}, "Snap " + snapLabel(spatial), snap))
+            toggleSnap(snap);
     }
     void begin(Document& doc, float x, float y, float cx = 0, float cy = 0) {
         auto& e = doc.edit;
@@ -243,6 +230,10 @@ class TransformTool {
                 selected.push_back(index_);
             std::vector<int> selectedRoots;
             for (int root : selected) {
+                if (scene.objects[root].spatial() != spatial) {
+                    cancel();
+                    return;
+                }
                 bool nested = false;
                 for (int parent = links.parents[root]; parent >= 0; parent = links.parents[parent])
                     nested |= std::ranges::find(selected, parent) != selected.end();
@@ -251,7 +242,7 @@ class TransformTool {
             }
             for (int root : selectedRoots) {
                 roots_.push_back({root, root, objectTransform(scene.objects[root]), {}});
-                for (int index : scene.branch(root))
+                for (int index : links.branch(root))
                     if (index != root)
                         branch_.push_back({index, root, objectTransform(scene.objects[index]), {}});
             }
@@ -385,9 +376,6 @@ class TransformTool {
                    transform.scale.y >= 1 && transform.scale.y <= 10000;
         };
         if (!allowed(index_, next)) return;
-        auto rotationDelta = [&](float original, float changed) {
-            return std::remainder(changed - original, 360.f);
-        };
         for (auto& root : roots_) {
             root.changed = root.original;
             if (root.index == index_) {
@@ -395,9 +383,6 @@ class TransformTool {
                 continue;
             }
             Alpha::Engine::Levels::follow(root.changed, original_, next);
-            root.changed.rotation.x += rotationDelta(original_.rotation.x, next.rotation.x);
-            root.changed.rotation.y += rotationDelta(original_.rotation.y, next.rotation.y);
-            root.changed.rotation.z += rotationDelta(original_.rotation.z, next.rotation.z);
             if (!allowed(root.index, root.changed)) return;
         }
         for (auto& child : branch_) {
@@ -664,6 +649,19 @@ class TransformTool {
             scaledScene.objects[scaledSecond].x != 300 || scaledScene.objects[scaledFirst].height != 40)
             return fail("2D group scaling failed");
         return {};
+    }
+    static Box canvasBounds(const Object& o, float x, float y, float scale, const SpriteClip* sprite) {
+        const float c = std::cos(o.rz * rad), s = std::sin(o.rz * rad);
+        if (sprite) {
+            const float u = (.5f - sprite->settings.pivotX * .001f) * o.width * scale;
+            const float v = (.5f - sprite->settings.pivotY * .001f) * o.height * scale;
+            x += c * u - s * v;
+            y += s * u + c * v;
+        }
+        const float w = (std::abs(c) * o.width + std::abs(s) * o.height) * scale;
+        const float h = (std::abs(s) * o.width + std::abs(c) * o.height) * scale;
+        return {int(std::floor(x - w * .5f)), int(std::floor(y - h * .5f)),
+                int(std::ceil(w)), int(std::ceil(h))};
     }
     static bool hit(const Object& o, float x, float y, const SpriteClip* sprite=nullptr) {
         const float c = std::cos(o.rz * rad), s = std::sin(o.rz * rad);

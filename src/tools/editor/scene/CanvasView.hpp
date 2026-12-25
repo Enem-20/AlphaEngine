@@ -14,6 +14,7 @@ class CanvasView {
     float dx_{}, dy_{};
     unsigned dragRevision_{};
     int dragPage_{};
+    int marqueeHit_{-1};
 
   public:
     struct Options {
@@ -53,13 +54,11 @@ class CanvasView {
             if (box.w > 0 && box.h > 0)
                 drawn &= frame.fill(box.x, box.y, box.w, box.h, rgb, {.material = material});
         };
-        auto selectionOutline = [&](const Object& object, bool active) {
-            const float c = std::abs(std::cos(object.rz * .01745329252f));
-            const float s = std::abs(std::sin(object.rz * .01745329252f));
-            const int halfW = int((c * object.width + s * object.height) * scale * .5f) + 2;
-            const int halfH = int((s * object.width + c * object.height) * scale * .5f) + 2;
-            const int cx = originX + int(object.x * scale), cy = originY + int(object.y * scale);
-            const auto outline = clip({cx - halfW, cy - halfH, halfW * 2, halfH * 2}, area);
+        auto selectionOutline = [&](const Object& object, const SpriteClip* sprite, bool active) {
+            auto bounds = TransformTool::canvasBounds(object, originX + object.x * scale,
+                                                       originY + object.y * scale, scale, sprite);
+            const auto outline = clip({bounds.x - 2, bounds.y - 2, bounds.w + 4, bounds.h + 4}, area);
+            if (!outline.w || !outline.h) return;
             const unsigned color = active ? 0xffa547 : 0x56ddff;
             fill({outline.x, outline.y, outline.w, 1}, color);
             fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, color);
@@ -78,27 +77,30 @@ class CanvasView {
                          i % 64 ? 0x34373b : 0x414449);
         }
         auto mx = (ui.mouse.x - originX) / scale, my = (ui.mouse.y - originY) / scale;
+        const bool pointing = !navigation.moving() && !dialogue && ui.hover(area) && !dragging_ &&
+                              !selecting_ && !transform.dragging() &&
+                              (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
-        if (transform.gizmoEnabled() && !navigation.moving() && !dialogue && ui.click(area) &&
-            ui.hover(visible) && edit.object() &&
+        if (transform.gizmoEnabled() && pointing && ui.hover(visible) && edit.object() &&
             edit.selected(edit.index)) {
             const auto& active = *edit.object();
             const float cx = originX + active.x * scale, cy = originY + active.y * scale;
             const float radius = std::clamp(std::max(active.width, active.height) * scale * .5f + 18.f, 30.f, 72.f);
             const int axis = TransformTool::hit2D(ui.mouse.x, ui.mouse.y, cx, cy, radius, transform.mode());
-            if (axis >= 0) {
+            gizmoHit = axis >= 0;
+            if (gizmoHit && ui.mouse.pressed) {
                 transform.selectAxis(axis);
                 transform.begin(document, ui.mouse.x, ui.mouse.y, cx, cy);
-                gizmoHit = true;
             }
         }
-        if (!gizmoHit && !navigation.moving() && !dialogue && ui.click(area)) {
-            bool hitObject = false;
+        if (!gizmoHit && pointing && ui.mouse.pressed) {
+            int hit = -1;
+            auto originalSelection = edit.selection();
             for (int i = int(objects.size()) - 1; ui.hover(visible) && i >= 0; --i) {
                 auto& o = objects[i];
                 if (!TransformTool::hit(o,mx,my,spriteFor(o)))
                     continue;
-                hitObject = true;
+                hit = i;
                 const bool wasSelected = edit.selected(i);
                 if (wasSelected && !ui.gestures.control && !ui.gestures.shift)
                     selectGroup(edit.selection(), i, edit.index);
@@ -108,16 +110,14 @@ class CanvasView {
                     canvas.update({.focus = true}, &o, view, fit, cw, ch);
                     break;
                 }
-                if (!wasSelected || ui.gestures.control || ui.gestures.shift || !edit.selected(i))
+                if (transform.gizmoEnabled() || !wasSelected || ui.gestures.control || ui.gestures.shift ||
+                    !edit.selected(i))
                     break;
-                if (transform.gizmoEnabled())
-                    break;
-                if (transform.mode() == TransformTool::Mode::Rotate) {
+                if (transform.mode() != TransformTool::Mode::Move) {
+                    transform.selectAxis(0);
                     transform.begin(document,ui.mouse.x,ui.mouse.y,originX+o.x*scale,originY+o.y*scale);
                     break;
                 }
-                if (transform.mode() == TransformTool::Mode::Scale)
-                    break;
                 dx_ = mx - o.x;
                 dy_ = my - o.y;
                 dragPage_ = edit.page;
@@ -141,12 +141,13 @@ class CanvasView {
                 dragging_ = true;
                 break;
             }
-            if (!hitObject) {
+            if (hit < 0 || !std::ranges::contains(originalSelection, hit)) {
                 additiveMarquee_ = ui.gestures.control || ui.gestures.shift;
-                marqueeBase_ = additiveMarquee_ ? edit.selection() : std::vector<int>{};
-                if (!additiveMarquee_)
+                marqueeBase_ = additiveMarquee_ ? std::move(originalSelection) : std::vector<int>{};
+                if (hit < 0 && !additiveMarquee_)
                     select(-1, false);
-                selecting_ = ui.hover(visible);
+                selecting_ = true;
+                marqueeHit_ = hit;
                 marqueeX_ = ui.mouse.hasEdgePositions ? ui.mouse.pressX : ui.mouse.x;
                 marqueeY_ = ui.mouse.hasEdgePositions ? ui.mouse.pressY : ui.mouse.y;
                 marqueePreview_.clear();
@@ -178,22 +179,32 @@ class CanvasView {
         };
         Box marqueeBox{};
         bool showMarquee = false;
-        if (selecting_ && ui.mouse.down) {
+        if (navigation.moving() || (!ui.mouse.down && !ui.mouse.released && !ui.mouse.pressed)) {
+            selecting_ = false;
+            marqueePreview_.clear();
+        }
+        const auto dragged = [&](float x, float y) {
+            return std::abs(x - marqueeX_) >= 4 || std::abs(y - marqueeY_) >= 4;
+        };
+        if (selecting_ && ui.mouse.down && dragged(ui.mouse.x, ui.mouse.y)) {
             auto [active, box] = updateMarquee(ui.mouse.x, ui.mouse.y);
             static_cast<void>(active);
             marqueeBox = box;
             showMarquee = true;
+        } else if (selecting_ && ui.mouse.down) {
+            marqueePreview_.clear();
         } else if (selecting_ && ui.mouse.released) {
             const float x = ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
             const float y = ui.mouse.hasEdgePositions ? ui.mouse.releaseY : ui.mouse.y;
             auto [active, box] = updateMarquee(x, y);
             static_cast<void>(box);
-            selectGroup(std::move(marqueePreview_), active, active);
+            if (dragged(x, y) || marqueeHit_ < 0)
+                selectGroup(std::move(marqueePreview_), active, active);
             marqueePreview_.clear();
             selecting_ = false;
         }
         transform.update(document,ui.mouse,snap,view,{},scale);
-        if (!ui.mouse.down ||
+        if (transform.gizmoEnabled() || !ui.mouse.down ||
             (dragging_ && (dragPage_ != edit.page || dragRevision_ != document.history().head())))
             dragging_ = false;
         if (dragging_ && edit.object()) {
@@ -213,13 +224,16 @@ class CanvasView {
             }
         } else
             moved_ = false;
+        const auto selected = edit.selection();
         for (int i = 0; i < int(objects.size()); ++i) {
             const auto& o = objects[i];
-            if (auto* sprite = spriteFor(o)) {
+            const auto* sprite = spriteFor(o);
+            const bool highlighted = std::ranges::contains(selected, i) || std::ranges::contains(marqueePreview_, i);
+            if (sprite) {
                 styled = true;
                 drawn &= TransformTool::sprite(frame,o,originX+o.x*scale,originY+o.y*scale,scale,*sprite,i==edit.index,visible);
-                if (edit.selected(i) || std::ranges::find(marqueePreview_, i) != marqueePreview_.end())
-                    selectionOutline(o, i == edit.index);
+                if (highlighted)
+                    selectionOutline(o, sprite, i == edit.index);
                 continue;
             }
             if(o.rz) {
@@ -227,8 +241,8 @@ class CanvasView {
                 float radius=std::hypot(float(o.width),float(o.height))*scale*.5f;
                 if(px+radius>=visible.x && py+radius>=visible.y && px-radius<=visible.x+visible.w && py-radius<=visible.y+visible.h)
                     drawn &= TransformTool::draw(frame,o,px,py,scale,previewSurface(o.material),i==edit.index);
-                if (edit.selected(i) || std::ranges::find(marqueePreview_, i) != marqueePreview_.end())
-                    selectionOutline(o, i == edit.index);
+                if (highlighted)
+                    selectionOutline(o, sprite, i == edit.index);
                 continue;
             }
             int l = originX + int((o.x - o.width * .5f) * scale);
@@ -248,7 +262,7 @@ class CanvasView {
                 surface = frame.style(std::move(cropped));
             }
             fill(rect, o.rgb(), surface);
-            if (edit.selected(i) || std::ranges::find(marqueePreview_, i) != marqueePreview_.end()) {
+            if (highlighted) {
                 auto outline = clip({rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4}, area);
                 const unsigned outlineColor = i == edit.index ? 0xffa547 : 0x56ddff;
                 fill({outline.x, outline.y, outline.w, 1}, outlineColor);

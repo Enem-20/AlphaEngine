@@ -24,11 +24,13 @@ class InspectorField {
     explicit InspectorField(Target target, std::string label, Effect effect = Effect::Value)
         : target_(std::move(target)), label_(std::move(label)), effect_(effect) {}
 
+    template<class Address>
+    static constexpr bool sceneMember = std::is_member_object_pointer_v<Address> && std::is_invocable_v<Address, Scene&>;
+
     Result<Slot> slot(Selection& selection) const {
         return std::visit([&](const auto& address) -> Result<Slot> {
             using Address = std::decay_t<decltype(address)>;
-            if constexpr (std::is_same_v<Address, std::string Scene::*> ||
-                          std::is_same_v<Address, int Scene::*> || std::is_same_v<Address, double Scene::*>) {
+            if constexpr (sceneMember<Address>) {
                 return Slot{&(selection.scene().*address)};
             } else {
                 auto* object = selection.object();
@@ -79,6 +81,9 @@ class InspectorField {
     }
 
     const std::string& label() const { return label_; }
+    bool sceneField() const {
+        return std::visit([]<class Address>(const Address&) { return sceneMember<Address>; }, target_);
+    }
     bool placement() const { return effect_ != Effect::Value; }
     Result<Value> read(Selection& selection) const {
         auto found = slot(selection);

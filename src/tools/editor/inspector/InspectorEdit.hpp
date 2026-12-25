@@ -57,11 +57,31 @@ class InspectorEdit {
         return {};
     }
     std::vector<int> selectionIds(const Selection& selection, const std::vector<int>& indices) const {
+        if (field_.sceneField()) return {selection.page};
         std::vector<int> ids;
         ids.reserve(indices.size());
         for (int index : indices)
             ids.push_back(selection.data.scenes[selection.page].objects[index].id);
         return ids;
+    }
+
+    Status restore(Document& doc, Value Target::*value) {
+        auto& selection = doc.edit;
+        const int active = selection.index;
+        for (auto& target : targets_) {
+            if (!field_.sceneField()) selection.index = selection.scene().indexOf(target.id);
+            if (field_.sceneField() ? selection.page != target.id : selection.index < 0) {
+                selection.index = active;
+                return fail("Inspector target no longer exists");
+            }
+            if (auto status = field_.write(selection, target.*value); !status) {
+                selection.index = active;
+                return status;
+            }
+            swapChildren(selection.scene(), target);
+        }
+        selection.index = active;
+        return {};
     }
 
   public:
@@ -70,7 +90,7 @@ class InspectorEdit {
 
     template<class Input> Status preview(Document& doc, Input&& input) {
         auto& selection = doc.edit;
-        auto indices = selection.selection();
+        auto indices = field_.sceneField() ? std::vector<int>{selection.index} : selection.selection();
         if (indices.empty())
             return fail("Select an object first");
         auto ids = selectionIds(selection, indices);
@@ -133,21 +153,7 @@ class InspectorEdit {
     }
     Status cancel(Document& doc) {
         if (targets_.empty()) return {};
-        auto& selection = doc.edit;
-        const int active = selection.index;
-        for (auto& target : targets_) {
-            selection.index = selection.scene().indexOf(target.id);
-            if (selection.index < 0) {
-                selection.index = active;
-                return fail("Inspector target no longer exists");
-            }
-            if (auto status = field_.write(selection, target.original); !status) {
-                selection.index = active;
-                return status;
-            }
-            swapChildren(selection.scene(), target);
-        }
-        selection.index = active;
+        if (auto status = restore(doc, &Target::original); !status) return status;
         targets_.clear();
         selectionIds_.clear();
         return {};
@@ -158,31 +164,9 @@ class InspectorEdit {
             if (auto restored = cancel(doc); !restored) return fail(restored.error());
             return fail(valid.error());
         }
-        auto& selection = doc.edit;
-        const int active = selection.index;
-        for (auto& target : targets_) {
-            selection.index = selection.scene().indexOf(target.id);
-            if (selection.index < 0) {
-                selection.index = active;
-                return fail("Inspector target no longer exists");
-            }
-            if (auto status = field_.write(selection, target.original); !status) {
-                selection.index = active;
-                return fail(status.error());
-            }
-            swapChildren(selection.scene(), target);
-        }
-        selection.index = active;
+        if (auto status = restore(doc, &Target::original); !status) return fail(status.error());
         doc.store("Edit " + field_.label());
-        for (auto& target : targets_) {
-            selection.index = selection.scene().indexOf(target.id);
-            if (auto status = field_.write(selection, target.current); !status) {
-                selection.index = active;
-                return fail(status.error());
-            }
-            swapChildren(selection.scene(), target);
-        }
-        selection.index = active;
+        if (auto status = restore(doc, &Target::current); !status) return fail(status.error());
         targets_.clear();
         selectionIds_.clear();
         return true;
