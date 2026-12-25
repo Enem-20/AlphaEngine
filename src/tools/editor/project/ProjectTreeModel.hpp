@@ -72,14 +72,14 @@ class ProjectTreeModel {
         std::error_code ec;
         return fs::canonical(path, ec) == path && !ec && fs::is_directory(fs::symlink_status(path, ec)) && !ec;
     }
-    static bool available(const Path& path) {
+    static bool occupied(const Path& path) {
         std::error_code ec;
         auto status = std::filesystem::symlink_status(path, ec);
-        return ec || status.type() == std::filesystem::file_type::not_found;
+        return !ec && status.type() != std::filesystem::file_type::not_found;
     }
     static Path copyTarget(const Path& source, const Path& destination) {
         auto target = destination / source.filename();
-        if (available(target))
+        if (!occupied(target))
             return target;
         const auto stem = source.stem().u8string();
         const auto extension = source.extension().u8string();
@@ -87,7 +87,7 @@ class ProjectTreeModel {
             std::string suffix = n == 1 ? " - Copy" : " - Copy (" + std::to_string(n) + ")";
             auto encoded = std::u8string(reinterpret_cast<const char8_t*>(suffix.data()), suffix.size());
             target = destination / Path(stem + encoded + extension);
-            if (available(target))
+            if (!occupied(target))
                 return target;
         }
     }
@@ -186,7 +186,7 @@ class ProjectTreeModel {
             std::ranges::any_of(name, [](unsigned char c) { return c < 32; }))
             return fail("Enter a valid file or folder name");
         std::error_code ec;
-        if (fs::canonical(destination, ec) != destination || ec)
+        if (!projectDirectory(destination))
             return fail("The destination folder moved or is a symbolic link");
         auto path = destination / Path(std::u8string_view(
             reinterpret_cast<const char8_t*>(name.data()), name.size()));
@@ -240,7 +240,20 @@ class ProjectTreeModel {
             if (!relative.empty() && *relative.begin() != "..")
                 return false;
         }
-        return available(copyTarget(source, destination));
+        return true;
+    }
+
+    Status importFile(const Path& source, const Path& destination, Path& copied) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        if (!projectDirectory(destination) || !fs::is_regular_file(fs::symlink_status(source, ec)) || ec)
+            return fail("Drop a regular file into a project folder");
+        auto target = copyTarget(source, destination);
+        if (!fs::copy_file(source, target, fs::copy_options::none, ec))
+            return fail(ec ? "Cannot copy file: " + ec.message() : "Cannot create file copy");
+        copied = std::move(target);
+        refresh();
+        return {};
     }
 
     Status copy(const Path& source, const Path& destination, Path& copied) {
@@ -258,12 +271,10 @@ class ProjectTreeModel {
             if (!relative.empty() && *relative.begin() != "..")
                 return fail("A folder cannot be copied into itself");
         }
+        if (!folder) return importFile(source, destination, copied);
         auto target = copyTarget(source, destination);
-        if (folder) {
-            if (auto status = copyDirectory(source, target); !status)
-                return status;
-        } else if (!fs::copy_file(source, target, fs::copy_options::none, ec))
-            return fail(ec ? "Cannot copy file: " + ec.message() : "Cannot create file copy");
+        if (auto status = copyDirectory(source, target); !status)
+            return status;
         copied = std::move(target);
         refresh();
         return {};
@@ -302,12 +313,14 @@ class ProjectTreeModel {
         return {};
     }
 
-    Status remove(const Path& path) {
+    Status remove(const Path& path, bool folder) {
         namespace fs = std::filesystem;
         if (!projectEntry(path))
             return fail("Only project files and folders can be deleted");
         std::error_code ec;
-        if (!fs::remove_all(path, ec) || ec)
+        if (folder != fs::is_directory(path, ec) || ec)
+            return fail("Entry type changed. Refresh and try again");
+        if (!(folder ? fs::remove_all(path, ec) : fs::remove(path, ec)) || ec)
             return fail(ec ? ec.message() : "The entry no longer exists");
         forgetExpanded(path);
         refresh();

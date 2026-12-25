@@ -49,9 +49,7 @@ class SceneMouse {
         }
         if (!mode_ && area.contains(g.pressX, g.pressY)) {
             if (g.pressed & MiddleButton) {
-                const bool shift = window && (window->isKeyDown(Alpha::Engine::Key::LeftShift) ||
-                                              window->isKeyDown(Alpha::Engine::Key::RightShift));
-                mode_ = spatial && shift ? Navigation::Orbit : Navigation::Pan;
+                mode_ = Navigation::Pan;
                 button_ = MiddleButton;
             } else if (g.pressed & RightButton) {
                 mode_ = spatial ? (g.alt ? Navigation::Dolly : Navigation::Look) : Navigation::Pan;

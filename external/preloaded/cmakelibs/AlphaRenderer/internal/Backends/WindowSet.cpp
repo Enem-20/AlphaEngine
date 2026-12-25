@@ -225,7 +225,8 @@ bool WindowSet::pump() {
         } else if (event.type == SDL_EVENT_DROP_FILE) {
             auto it = states_.find(event.drop.windowID);
             if (it != states_.end() && event.drop.data)
-                it->second.keys.events.push_back({.type = InputEventType::FileDrop, .text = event.drop.data});
+                it->second.keys.events.push_back({.type = InputEventType::FileDrop,
+                                                  .x = event.drop.x, .y = event.drop.y, .text = event.drop.data});
         }
     }
     if (quit_) host_.requestQuit(host_.context);

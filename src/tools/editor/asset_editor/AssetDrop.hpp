@@ -11,8 +11,6 @@ using Alpha::Engine::Authoring::ModelImport;
 using Alpha::Engine::Authoring::AssetImport;
 class AssetDrop {
     using Path = std::filesystem::path;
-    Path held_;
-    float x_{}, y_{};
 
   public:
     static int add(Document& doc, const ModelImport& imported, Vec3 position) {
@@ -38,24 +36,6 @@ class AssetDrop {
         doc.undo();
         if (!doc.edit.scene().objects.empty()) return fail("Model import should undo in one step");
         return {};
-    }
-    void begin(const Path& path, float x, float y) {
-        held_ = path;
-        x_ = x;
-        y_ = y;
-    }
-    void update(Surface& ui, Box scene, auto&& drop) {
-        if (held_.empty()) return;
-        bool moved = std::abs(ui.mouse.x - x_) > 4 || std::abs(ui.mouse.y - y_) > 4;
-        if (moved && ui.mouse.down) {
-            int x = int(ui.mouse.x) + 10, y = int(ui.mouse.y) + 8;
-            ui.fill({x, y, 184, 24}, 0x325c87);
-            ui.text({x + 5, y, 175, 24}, held_.filename().string());
-        }
-        if (!ui.mouse.down) {
-            auto path = std::exchange(held_, {});
-            if (moved && ui.mouse.released && ui.hover(scene)) drop(path);
-        }
     }
 };
 }

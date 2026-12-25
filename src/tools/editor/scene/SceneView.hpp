@@ -4,17 +4,19 @@
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
 #include "TransformTool.hpp"
 #include "SceneNavigation.hpp"
-#include "SceneSnapshot.hpp"
+#include "ScenePicker.hpp"
 #include <cmath>
 
 namespace Editor {
 using Alpha::Engine::Authoring::PreviewTiles;
 class SceneView {
     SceneSnapshot snapshot_;
+    ScenePicker picker_;
+    int marqueeHit_{-1};
     GameMeshRenderer meshes_;
     SceneCamera camera_;
-    bool selecting_{}, additive_{};
-    bool objectCanTransform_{};
+    bool selecting_{};
+    bool objectCanTransform_{}, active_{};
     float marqueeX_{}, marqueeY_{};
     std::vector<int> marqueeBase_, marqueePreview_;
 
@@ -24,6 +26,7 @@ class SceneView {
     void reset() {
         camera_.reset();
         snapshot_.tiles = 0;
+        picker_ = {};
         selecting_ = false;
         marqueeBase_.clear();
         marqueePreview_.clear();
@@ -32,7 +35,9 @@ class SceneView {
         selecting_ = false;
         marqueeBase_.clear();
         marqueePreview_.clear();
-        if (snapshot_.objects.empty()) return;
+        if (!active_) return;
+        active_ = false;
+        picker_ = {};
         snapshot_ = {};
         meshes_ = {};
     }
@@ -57,6 +62,7 @@ class SceneView {
                 auto&& selectGroup, auto&& surface) {
         using namespace Alpha::Engine::Levels;
         auto& edit = document.edit;
+        active_ = true;
         objectCanTransform_ = false;
         auto& scene = edit.scene();
         auto& camera = scene.objects[scene.camera()];
@@ -87,38 +93,40 @@ class SceneView {
                 },
                 target, edit.index, pick, &meshes_, pick ? nullptr : &selection);
         };
+        const bool pointing = ui.hover(frame) && !nav.moving() && !selecting_ && !transform.dragging() &&
+                              (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
-        if (transform.gizmoEnabled() && ui.click(frame) && !nav.moving() && edit.object() &&
+        if (transform.gizmoEnabled() && pointing && edit.object() &&
             edit.selected(edit.index) &&
             edit.object()->role != "Camera") {
             const int axis = TransformTool::hit3D(ui.mouse.x, ui.mouse.y, *edit.object(), eye, camera, frame,
                                                   transform.mode());
-            if (axis >= 0) {
+            gizmoHit = axis >= 0;
+            if (gizmoHit && ui.mouse.pressed) {
                 transform.selectAxis(axis);
                 transform.begin(document, ui.mouse.x, ui.mouse.y);
-                gizmoHit = true;
             }
         }
-        if (!gizmoHit && ui.click(frame) && !nav.moving()) {
-            Authoring::TrianglePicker pick{int(ui.mouse.x) - view.x, int(ui.mouse.y) - view.y};
-            if (auto status = draw(pick, true); !status) return status;
-            if (pick.hit >= 0) {
-                const bool wasSelected = edit.selected(pick.hit);
-                const bool modified = ui.gestures.control || ui.gestures.shift;
-                select(pick.hit, modified);
-                objectCanTransform_ = wasSelected && !modified && edit.selected(pick.hit);
-            } else {
-                additive_ = ui.gestures.control || ui.gestures.shift;
-                marqueeBase_ = additive_ ? edit.selection() : std::vector<int>{};
-                if (!additive_)
-                    select(-1, false);
+        if (!gizmoHit && pointing && ui.mouse.pressed) {
+            auto hit = picker_.pick(edit, frame, eye, runtime.assetRevision(), int(ui.mouse.x), int(ui.mouse.y),
+                                    [&](auto& target) { return draw(target, true); });
+            if (!hit) return fail(hit.error());
+            const bool wasSelected = *hit >= 0 && edit.selected(*hit);
+            const bool modified = ui.gestures.control || ui.gestures.shift;
+            auto originalSelection = modified ? edit.selection() : std::vector<int>{};
+            if (*hit >= 0 || !modified)
+                select(*hit, modified);
+            objectCanTransform_ = wasSelected && !modified && edit.selected(*hit);
+            if (!wasSelected) {
+                marqueeBase_ = std::move(originalSelection);
                 selecting_ = true;
+                marqueeHit_ = *hit;
                 marqueeX_ = ui.mouse.hasEdgePositions ? ui.mouse.pressX : ui.mouse.x;
                 marqueeY_ = ui.mouse.hasEdgePositions ? ui.mouse.pressY : ui.mouse.y;
             }
-            if (ui.gestures.twice && edit.object()) eye = update({.focus = true});
+            if (ui.mouse.pressed && ui.gestures.twice && edit.object()) eye = update({.focus = true});
         }
-        if (nav.moving()) {
+        if (nav.moving() || (!ui.mouse.down && !ui.mouse.released && !ui.mouse.pressed)) {
             selecting_ = false;
             marqueePreview_.clear();
         }
@@ -151,16 +159,22 @@ class SceneView {
             }
             return std::pair{active, Box{int(left), int(top), int(right - left), int(bottom - top)}};
         };
-        if (selecting_ && ui.mouse.down) {
+        const auto dragged = [&](float x, float y) {
+            return std::abs(x - marqueeX_) >= 4 || std::abs(y - marqueeY_) >= 4;
+        };
+        if (selecting_ && ui.mouse.down && dragged(ui.mouse.x, ui.mouse.y)) {
             auto [active, box] = updateMarquee(ui.mouse.x, ui.mouse.y);
             static_cast<void>(active);
             ui.outline(box, 0x62b8ff);
+        } else if (selecting_ && ui.mouse.down) {
+            marqueePreview_.clear();
         } else if (selecting_ && ui.mouse.released) {
             const float x = ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
             const float y = ui.mouse.hasEdgePositions ? ui.mouse.releaseY : ui.mouse.y;
             auto [active, box] = updateMarquee(x, y);
             static_cast<void>(box);
-            selectGroup(std::move(marqueePreview_), active, active);
+            if (dragged(x, y) || marqueeHit_ < 0)
+                selectGroup(std::move(marqueePreview_), active, active);
             marqueePreview_.clear();
             selecting_ = false;
         }

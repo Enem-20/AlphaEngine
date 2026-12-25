@@ -19,7 +19,8 @@ struct MouseFrame {
     bool shift{}, control{};
     std::uint8_t pressed{}, held{};
     bool twice{}, thrice{}, alt{};
-    std::vector<std::string> files;
+    struct Drop { std::string path; float x, y; };
+    std::vector<Drop> files;
 };
 
 class EditorMouse {
@@ -73,7 +74,7 @@ class EditorMouse {
                 result.relativeY += event.deltaY;
                 break;
             case InputEventType::FileDrop:
-                result.files.push_back(event.text);
+                result.files.push_back({event.text, event.x * scaleX, event.y * scaleY});
                 break;
             default:
                 break;

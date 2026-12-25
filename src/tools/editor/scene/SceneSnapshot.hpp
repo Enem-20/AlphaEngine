@@ -25,8 +25,11 @@ struct SceneSnapshot {
         return {p.x,p.y,p.z,r.x,r.y,r.z};
     }
     bool matches(const Selection& edit, Box box, Transform eye, std::uint64_t revision, unsigned image) const {
-        if (!tiles || tiles != image || assets != revision || selection != edit.selection() ||
-            width != box.w || height != box.h || activeSelection != edit.index || pose(eye) != camera) return false;
+        return tiles && tiles == image && activeSelection == edit.index && selection == edit.selection() &&
+               matchesGeometry(edit, box, eye, revision);
+    }
+    bool matchesGeometry(const Selection& edit, Box box, Transform eye, std::uint64_t revision) const {
+        if (assets != revision || width != box.w || height != box.h || pose(eye) != camera) return false;
         const auto& current = edit.data.scenes[edit.page].objects;
         if (current.size()!=objects.size()) return false;
         for (std::size_t i=0; i<current.size(); ++i)
@@ -35,11 +38,14 @@ struct SceneSnapshot {
     }
     void remember(Selection& edit, Box box, Transform eye, std::uint64_t revision, unsigned image) {
         tiles = image;
+        activeSelection = edit.index;
+        selection = edit.selection();
+        rememberGeometry(edit, box, eye, revision);
+    }
+    void rememberGeometry(Selection& edit, Box box, Transform eye, std::uint64_t revision) {
         assets = revision;
         width = box.w;
         height = box.h;
-        activeSelection = edit.index;
-        selection = edit.selection();
         camera = pose(eye);
         objects.clear();
         for (const auto& obj : edit.scene().objects) objects.push_back(scene_snapshot::values(obj));

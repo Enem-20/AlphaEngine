@@ -129,6 +129,16 @@ class Document {
     bool dirty{};
     explicit Document(std::filesystem::path path) : path_(std::move(path)) {}
     const std::filesystem::path& path() const { return path_; }
+    bool usesFile(const std::filesystem::path& entry) const {
+        if (path_.empty()) return false;
+        const auto index = path_.lexically_relative(entry);
+        if (!index.empty() && *index.begin() != "..") return true;
+        const auto relative = entry.lexically_relative(path_.parent_path());
+        if (relative.empty()) return false;
+        if (*relative.begin() == "scenes") return files_.references(relative.generic_string());
+        if (relative == "origins") return !versions_.empty();
+        return relative.parent_path() == "origins" && versions_.contains(relative.filename().generic_string());
+    }
     std::filesystem::path originFile(const std::string& name) const {
         return path_.parent_path() / "origins" / name;
     }

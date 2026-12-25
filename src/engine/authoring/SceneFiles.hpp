@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/SaveFile.hpp>
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -65,6 +66,10 @@ class SceneFiles {
     }
 
   public:
+    bool references(std::string_view path) const {
+        return path == "scenes" ? !order_.empty() : std::ranges::find(order_, path) != order_.end();
+    }
+
     template<class Project>
     Result<Project> load(const std::filesystem::path& path, auto check) {
         auto bytes = readDocumentFile(path);

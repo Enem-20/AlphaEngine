@@ -3,6 +3,7 @@
 #include <Alpha/Engine/SaveFile.hpp>
 #include "../core/Utf8.hpp"
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -20,7 +21,7 @@ class ProjectFileIndex {
         Path path;
         std::string label, cached;
         Stamp stamp{};
-        bool binary{}, loaded{};
+        bool binary{}, loaded{}, recheck{};
     };
 
   private:
@@ -30,10 +31,15 @@ class ProjectFileIndex {
         std::optional<Stamp> stamp;
         std::vector<Entry> files;
         std::vector<Directory> children;
+        bool recheck{};
     };
     Directory root_;
     std::size_t count_{}, cachedBytes_{}, revision_{};
 
+    static bool coarseAndRecent(Stamp stamp) {
+        using namespace std::chrono;
+        return floor<seconds>(stamp) == stamp && stamp > Stamp::clock::now() - seconds(2);
+    }
     static bool isText(std::string_view input) {
         char32_t codepoint{};
         while (!input.empty()) {
@@ -62,7 +68,7 @@ class ProjectFileIndex {
             return Alpha::Engine::fail("Search directory changed: " + directory.path.filename().string());
         const auto stamp = fs::last_write_time(directory.path, error);
         if (error) return Alpha::Engine::fail("Cannot check search directory: " + error.message());
-        if (directory.stamp != stamp) {
+        if (directory.stamp != stamp || directory.recheck) {
             std::vector<std::pair<Path, bool>> entries;
             for (fs::directory_iterator it(directory.path, fs::directory_options::skip_permission_denied, error),
                  end; !error && it != end && !stop.stop_requested(); it.increment(error)) {
@@ -77,8 +83,11 @@ class ProjectFileIndex {
             if (stop.stop_requested()) return {};
             if (error) return Alpha::Engine::fail("Cannot list search directory: " + error.message());
             std::ranges::sort(entries, {}, &std::pair<Path, bool>::first);
+            bool changed = directory.stamp != stamp ||
+                           entries.size() != directory.files.size() + directory.children.size();
             std::vector<Entry> files;
             std::vector<Directory> children;
+        bool recheck{};
             const auto folders = std::ranges::count(entries, true, &std::pair<Path, bool>::second);
             children.reserve(folders);
             files.reserve(entries.size() - folders);
@@ -94,14 +103,17 @@ class ProjectFileIndex {
                 } else {
                     while (oldFile != directory.files.end() && oldFile->path < path) discard(*oldFile++);
                     if (oldFile != directory.files.end() && oldFile->path == path) {
-                        cachedBytes_ -= oldFile->cached.size();
-                        std::string{}.swap(oldFile->cached);
-                        oldFile->loaded = oldFile->binary = false;
+                        if (directory.stamp != stamp) {
+                            cachedBytes_ -= oldFile->cached.size();
+                            std::string{}.swap(oldFile->cached);
+                            oldFile->loaded = oldFile->binary = false;
+                        }
                         files.push_back(std::move(*oldFile++));
                         continue;
                     }
                     ++count_;
                 }
+                changed = true;
                 auto utf8 = path.filename().generic_u8string();
                 auto label = directory.prefix + std::string(utf8.begin(), utf8.end());
                 if (folder) {
@@ -116,7 +128,8 @@ class ProjectFileIndex {
             directory.files = std::move(files);
             directory.children = std::move(children);
             directory.stamp = stamp;
-            ++revision_;
+            directory.recheck = coarseAndRecent(stamp);
+            if (changed) ++revision_;
         }
         for (auto& child : directory.children) {
             if (stop.stop_requested()) break;
@@ -181,7 +194,7 @@ class ProjectFileIndex {
         std::error_code error;
         const auto stamp = std::filesystem::last_write_time(entry.path, error);
         if (error) return false;
-        if (entry.stamp == stamp) {
+        if (entry.stamp == stamp && !entry.recheck) {
             if (entry.binary) return false;
             if (entry.loaded) {
                 text = entry.cached;
@@ -189,6 +202,7 @@ class ProjectFileIndex {
             }
         }
         entry.stamp = stamp;
+        entry.recheck = coarseAndRecent(stamp);
         entry.binary = entry.loaded = false;
         cachedBytes_ -= entry.cached.size();
         std::string{}.swap(entry.cached);
