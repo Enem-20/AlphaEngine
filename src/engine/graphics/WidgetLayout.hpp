@@ -186,6 +186,17 @@ class WidgetLayout {
         };
         walk(walk, roots_, area);
     }
+    void each(auto&& visit) const {
+        std::vector<std::string_view> names(nodes_.size());
+        for (const auto& [name, index] : names_) names[index] = name;
+        auto walk = [&](auto&& self, const auto& group) -> void {
+            for (auto i : group) {
+                visit(names[i], nodes_[i].spec);
+                self(self, nodes_[i].children);
+            }
+        };
+        walk(walk, roots_);
+    }
     bool contains(std::string_view key) const { return names_.contains(key); }
     const WidgetSpec& operator[](std::string_view key) const {
         static const WidgetSpec empty{};

@@ -115,6 +115,42 @@ struct WorkspaceChecks {
         if (auto result = Origin::create(doc); !result)
             return result;
         const auto name = doc.edit.object()->origin;
+        {
+            OriginStage isolated(w.ui_);
+            auto head = doc.history().head();
+            if (auto status = isolated.open(doc, name); !status) return status;
+            if (isolated.scene().objects.size() != doc.edit.scene().branch(doc.edit.index).size())
+                return fail("Origin preview contains unrelated objects");
+            auto render = [&](OriginStage& stage) -> Status {
+                w.runtime_.draw().begin();
+                w.ui_.begin(nullptr);
+                bool styled = false, close = false;
+                auto result = stage.draw(
+                    w.runtime_, w.ui_, {200, 40, 360, 302}, {220, 80, 320, 240}, {}, w.tiles_, styled,
+                    [](const Object&) -> const SpriteClip* { return nullptr; },
+                    [](const auto&) -> const Material* { return nullptr; }, w.script_.sources(), true, close);
+                if (!result) return result;
+                if (close || !w.runtime_.draw().frame().count) return fail("Empty Origin stage");
+                return {};
+            };
+            if (auto status = render(isolated); !status) return status;
+            {
+                auto model = serialize(spatial, "json");
+                if (!model) return fail(model.error());
+                const auto file = doc.originFile("check3d.origin.json");
+                if (auto result = Creator::create(file, *model); !result) return result;
+                OriginStage stage(w.ui_);
+                auto result = stage.open(doc, "check3d.origin.json");
+                std::error_code ec;
+                std::filesystem::remove(file, ec);
+                if (!result) return result;
+                if (!stage.scene().spatial()) return fail("Missing preview camera");
+                if (auto status = render(stage); !status) return status;
+            }
+            isolated.scene().objects.front().x++;
+            if (doc.history().head() != head || doc.edit.object()->x == isolated.scene().objects.front().x)
+                return fail("Origin preview changed source");
+        }
         auto check = [&]() -> Status {
             doc.edit.data.scenes.push_back({"Second", {}});
             doc.edit.page = 1;
@@ -1041,6 +1077,125 @@ struct WorkspaceChecks {
         return {};
     }
 
+    Status checkWidgetPreviews() {
+        using Page = Authoring::CanvasPreview;
+        Box view{0, 0, 320, 240};
+        Page page;
+        std::string code = R"(
+            local n=ui:state(0)
+            ui:mount(Canvas{
+                Button{x=5,y=4,width=80,height=30,text="Test",onClick=function() n:set(n:get()+1) end},
+                Label{x=5,y=55,width=80,height=30,text=ui:bind(n,function() return string.format("%d",n:get()) end)}
+            })
+        )";
+        if (auto status = page.open(code, {}); !status) return status;
+        if (auto status = page.prepare(view); !status) return status;
+        auto* control = page.hit(8, 7);
+        if (!control || !control->interactive || page.hit(130, 80)) return fail("UI widget picking");
+        auto id = control->id;
+        GameFrame frame;
+        if (auto status = page.draw(frame, view, [](auto) { return false; }, id); !status) return status;
+        const auto isolated = frame.frame().count;
+        frame.begin();
+        if (auto status = page.draw(frame, view, [](auto) { return false; }); !status) return status;
+        if (!isolated || isolated >= frame.frame().count || page.hit(10, 60, id))
+            return fail("UI widget isolation");
+        if (auto status = page.test(view, {8, 7, true, true, false}, .016f); !status) return status;
+        if (auto status = page.test(view, {120, 70, false, false, true}, .016f); !status) return status;
+        if (page.clicked()) return fail("UI release outside button");
+        if (auto status = page.test(view, {8, 7, true, true, false}, .016f); !status) return status;
+        if (auto status = page.test(view, {8, 7, false, false, true}, .016f); !status) return status;
+        if (page.clicked() != id || !page.hit(10, 60) || !page.hit(10, 60)->text.starts_with("1"))
+            return fail("Lua click did not update the UI binding");
+        Page json;
+        if (auto result = json.openJson(R"({"type":"Canvas","children":[{"type":"Button","x":3,"text":"Go"}]})");
+            !result)
+            return result;
+        if (!json.prepare(view) || !json.hit(8, 7)) return fail("JSON widget picking");
+        Scene scene{"Preview", {}};
+        auto index = scene.append({"Menu", "Block", 50, 50, 10, 10, "#ffffff"});
+        auto& owner = scene.objects[index];
+        owner.components.emplace_back().type = "UI/Menu.lua";
+        CodeDocument draft;
+        draft.path = Editor::project.root / "src/ui/Menu.lua";
+        draft.text = code;
+        ScenePreview overlay;
+        overlay.refresh(scene, draft, view, 0, -1);
+        int selected = 0;
+        if (!overlay.pick(view, 8, 7, [&](const auto& source) { selected = source.owner; }) ||
+            selected != owner.id || !overlay.selected() || overlay.selected()->text != "Test")
+            return fail("UI selection lost its scene component " + overlay.error);
+        {
+            auto saved = std::move(w.document_.edit);
+            auto previous = std::move(w.preview_);
+            const bool components = w.componentView_;
+            const bool preview = w.previewEnabled_;
+            w.document_.edit = {};
+            w.document_.edit.scene() = scene;
+            w.document_.edit.scene().append({"Under button", "Block", 8, 7, 14, 14, "#ffffff"});
+            w.preview_ = std::move(overlay);
+            w.componentView_ = false;
+            w.previewEnabled_ = true;
+            w.runtime_.draw().begin();
+            w.ui_.begin(nullptr);
+            w.ui_.mouse.x = 220;
+            w.ui_.mouse.y = 90;
+            w.ui_.mouse.pressed = w.ui_.mouse.inside = true;
+            if (auto status = w.viewport({200, 40, 344, 294}, true); !status) return status;
+            if (!w.componentView_ || w.document_.edit.index != index || !w.preview_.selected() ||
+                w.preview_.selected()->text != "Test")
+                return fail("UI click reached the object underneath");
+            w.inspector(nullptr);
+            w.document_.edit = std::move(saved);
+            w.preview_ = std::move(previous);
+            w.componentView_ = components;
+            w.previewEnabled_ = preview;
+            w.resetView();
+            w.ui_.begin(nullptr);
+        }
+        Creator creator;
+        creator.choose(Creator::Screen);
+        for (unsigned i = 0; i < std::size(Creator::widgets); ++i) {
+            creator.widget = i;
+            Page sample;
+            if (auto result = sample.open(creator.source(), {}); !result) return result;
+            if (!sample.prepare(view) || !sample.hit(15, 15) ||
+                !sample.hit(15, 15)->components.contains(Creator::widgets[i]))
+                return fail("UI template not selectable");
+        }
+        auto checkStage = [&](const CodeDocument& doc) -> Status {
+            WidgetStage stage;
+            if (auto result = stage.open({0, {}, doc.path, {}}, doc, view); !result) return result;
+            auto render = [&](int x, int y) -> Status {
+                frame.begin();
+                w.ui_.begin(nullptr);
+                w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+                w.ui_.mouse.x = x;
+                w.ui_.mouse.y = y;
+                bool close = false;
+                stage.hierarchy(w.ui_, 200, 450);
+                if (auto result = stage.draw(
+                        w.ui_, frame, {200, 40, 360, 302}, {220, 80, 320, 240}, .016f,
+                        [](const char*) { return false; }, close);
+                    !result)
+                    return result;
+                if (close || frame.frame().count < 3) return fail("Empty widget stage");
+                stage.inspector(w.ui_, 580, 220);
+                return w.ui_.finish();
+            };
+            if (auto result = render(230, 89); !result) return result;
+            if (auto result = render(300, 54); !result) return result;
+            if (auto result = render(230, 89); !result) return result;
+            return render(300, 54);
+        };
+        if (auto result = checkStage(draft); !result) return result;
+        draft.path = Editor::project.root / "assets/ui/Example.ui.json";
+        draft.text = R"({"Box":{"color":"#121212ff"},"Item":{"parent":"Box","text":"Stage"}})";
+        if (auto result = checkStage(draft); !result) return result;
+        w.ui_.begin(nullptr);
+        return {};
+    }
+
     Status check(const std::filesystem::path& file) {
         w.testing_ = true;
         constexpr int playStop = -60, pause = 0, step = 60;
@@ -1083,6 +1238,7 @@ struct WorkspaceChecks {
             return result;
         if (auto result = EditorStyle::check(); !result)
             return result;
+        if (auto result = checkWidgetPreviews(); !result) return result;
         if (auto result = ScenePreview::check(); !result)
             return result;
         if (auto* src = w.components_.find("Health"); !src || src->path != "src/components/SceneComponents.hpp")

@@ -113,7 +113,7 @@ class ComponentInspector {
             choices_.clear();
     }
     MaterialPicker materials;
-    bool createRequested{};
+    bool createRequested{}, createUIRequested{};
     std::filesystem::path requested;
     unsigned line{};
     const ComponentSource* find(std::string_view type) const {
@@ -166,6 +166,14 @@ class ComponentInspector {
         tab_ = Tab::Attached;
         first_ = 0;
     }
+    void reveal(const Object& object, std::string_view type) {
+        reset();
+        for (const auto& c : object.components) {
+            if (c.type == type) break;
+            first_ += 2 + int(c.fields.size()) + int(c.type.starts_with("UI/"));
+        }
+    }
+    std::string previewRequested;
     void search(std::string_view value) {
         if (filter_ != value) {
             filter_ = value;
@@ -198,6 +206,8 @@ class ComponentInspector {
             input(listTop, "Search", filter_, "Search");
             if (ui.button({x + w - 58, ui.height - 84, 58, 24}, "+ New", false, edit))
                 createRequested = true;
+            if (Editor::project.lua && ui.button({x + w - 124, ui.height - 84, 62, 24}, "+ UI", false, edit))
+                createUIRequested = true;
             auto available = [&](const auto& entry) {
                 if (doc.catalog && !doc.catalog->allow(entry, entries)) return false;
                 const auto& object = *doc.edit.object();
@@ -248,7 +258,10 @@ class ComponentInspector {
             if (row >= 0) {
                 int y = listTop + row * 30;
                 ui.fill({x, y, w, 26}, 0x2a2a2a);
-                ui.text({x + 6, y, w - 80, 26}, it->type, 0xeeeeee);
+                if (edit && it->type.starts_with("UI/")) {
+                    if (ui.button({x, y, w - 72, 25}, "View " + it->type)) previewRequested = it->type;
+                } else
+                    ui.text({x + 6, y, w - 80, 26}, it->type, 0xeeeeee);
                 if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit)) {
                     closeChoices();
                     doc.store("Remove " + it->type);
