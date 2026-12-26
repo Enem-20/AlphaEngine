@@ -33,6 +33,11 @@ struct PreviewRegion {
 };
 struct PreviewContext {
     std::vector<PreviewRegion> regions;
+    struct Span { unsigned region, first, end; };
+    std::vector<Span> spans;
+    void paint(unsigned id, unsigned first, unsigned end) {
+        if (id && id <= regions.size() && !focus.empty()) spans.push_back({id - 1, first, end});
+    }
     struct Description {
         std::string name, type, state;
     };
@@ -42,14 +47,15 @@ struct PreviewContext {
     bool autoSelect{};
     bool interactive{};
     float dt{};
-    void operator()(std::string_view name, const auto& box, float scale) {
+    unsigned operator()(std::string_view name, const auto& box, float scale) {
         regions.push_back({std::string(name), box.x, box.y, box.w, box.h, scale});
+        return unsigned(regions.size());
     }
 };
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 13;
+    static constexpr unsigned revision = 14;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);

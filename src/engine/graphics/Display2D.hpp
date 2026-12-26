@@ -12,6 +12,9 @@ constexpr DisplaySize displaySize(unsigned width, unsigned height) {
 namespace UI {
 struct WidgetArea {
     int x{}, y{}, w{}, h{};
+#if ALPHA_PLAY_MODULE
+    unsigned trace{};
+#endif
     bool hit(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
 };
 

@@ -24,6 +24,7 @@ struct Origin {
                 copy.parent = 0;
             copy.origin.clear();
             copy.originNode = 0;
+            copy.originOverrides.clear();
             result.objects.push_back(std::move(copy));
         }
         if (result.objects.empty())
@@ -41,8 +42,10 @@ struct Origin {
             auto* objects = &root->at("objects");
             if (!objects->getIf<Alpha::Json::Array>()) return fail(source.error());
             for (auto& item : *objects->getIf<Alpha::Json::Array>())
-                if (auto* fields = item.getIf<Alpha::Json::Object>())
+                if (auto* fields = item.getIf<Alpha::Json::Object>()) {
                     fields->try_emplace("originNode", 0);
+                    fields->try_emplace("originOverrides", Alpha::Json::Array{});
+                }
             source = fromValue<Scene>(*json);
             if (!source) return fail(source.error());
         }

@@ -83,8 +83,9 @@ class WidgetIsolation {
     float scale() const { return root_ ? camera_.scale() : 1; }
     void draw(GameFrame& frame, unsigned start, PanelStage* panel, Box view) {
         if (panel) panel->collect(root_);
+        unsigned index = start;
         frame.filterFrom(start, [&](auto& command) {
-            return (!panel || panel->contains(command, view)) && camera_.project(frame, command);
+            return (!panel || panel->contains(command, view, index++)) && camera_.project(frame, command);
         });
     }
     Box viewport() const { return viewport_; }

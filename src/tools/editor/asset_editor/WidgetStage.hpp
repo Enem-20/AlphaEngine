@@ -263,6 +263,7 @@ class WidgetStage {
             if constexpr (!std::is_same_v<Render, std::nullptr_t>) {
                 if (panel_ && !layoutOnly_) {
                     context_.regions.clear();
+                    context_.spans.clear();
                     auto pointer = isolation_.pointer(ui);
                     context_.interactive =
                         testing_ && (!root_ || (pointer.inside && panel_->hit(int(pointer.x) - view.x,
@@ -277,6 +278,10 @@ class WidgetStage {
                 }
             }
             bool inactive = false;
+            if (projected && root_ && context_.regions.empty()) {
+                frame.filterFrom(start, [](auto&) { return false; });
+                projected = false;
+            }
             if (projected && !context_.regions.empty()) {
                 panel_->projectBounds(view, context_, int(ui.mouse.x) - view.x, int(ui.mouse.y) - view.y,
                                       root_);

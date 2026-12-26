@@ -2,6 +2,9 @@
 
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/WidgetLayout.hpp>
+#if ALPHA_PLAY_MODULE
+#include <Alpha/Engine/PanelLayout.hpp>
+#endif
 #include <Alpha/Engine/BitmapFont.hpp>
 #include <array>
 #include <algorithm>
@@ -16,6 +19,13 @@ class WidgetCanvas {
     Alpha::Engine::GameFrame& frame_;
     const BitmapFont& font_;
     Material ink_;
+#if ALPHA_PLAY_MODULE
+    struct Trace {
+        GameFrame& frame;
+        unsigned id, first{frame.frame().count};
+        ~Trace() { PanelTrace::paint(id, first, frame.frame().count); }
+    };
+#endif
     std::vector<std::string_view> lines_;
 
     const BitmapFont::Glyph& next(std::string_view& str, unsigned& previous, float& pen, unsigned& c) const {
@@ -66,6 +76,9 @@ class WidgetCanvas {
   private:
     void submit(Region r, unsigned rgb, const Material* source, float u, float v, float du, float dv,
                 bool persistent) {
+#if ALPHA_PLAY_MODULE
+        Trace trace{frame_, r.trace};
+#endif
         int x = std::max(r.x, area.x), y = std::max(r.y, area.y);
         int w = std::min(r.x + r.w, area.x + area.w) - x;
         int h = std::min(r.y + r.h, area.y + area.h) - y;
@@ -176,6 +189,9 @@ class WidgetCanvas {
     }
 
     void background(Region b, const WidgetSpec& spec, float scale, unsigned state = 0xffffffff) {
+#if ALPHA_PLAY_MODULE
+        Trace trace{frame_, b.trace};
+#endif
         if (!spec.visible || b.w <= 0 || b.h <= 0)
             return;
         unsigned rgba = 0;
@@ -203,6 +219,9 @@ class WidgetCanvas {
     }
 
     void label(Region b, const WidgetSpec& spec, std::string_view value, float scale) {
+#if ALPHA_PLAY_MODULE
+        Trace trace{frame_, b.trace};
+#endif
         if (!spec.visible || !(spec.color & 255) || b.w < 1 || b.h < 1)
             return;
         int size = std::max(1, int(std::round(spec.fontSize * scale)));

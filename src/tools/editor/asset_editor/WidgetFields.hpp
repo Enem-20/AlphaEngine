@@ -73,7 +73,7 @@ class WidgetFields {
         if (source.named()) {
             for (auto key : {"position", "sizeDelta", "pivot", "anchorMin", "anchorMax", "text", "fontSize",
                              "align", "color", "sprite", "spacing", "wrapText", "visible", "padding"})
-                prop(key);
+                prop(key, std::string_view(key) == "color" ? "#ffffffff" : "");
             return;
         }
         auto kind = source.kind(id);

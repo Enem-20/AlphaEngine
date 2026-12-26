@@ -1,0 +1,5 @@
+set(editor "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/lib/cmake/AlphaEngine/project/levels/tools/editor")
+foreach(file IN ITEMS PlayApi.hpp PlayModules.hpp Play.cpp GamePreview.hpp)
+    file(REMOVE "${editor}/${file}")
+endforeach()
+unset(editor)

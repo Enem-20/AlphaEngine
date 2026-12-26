@@ -21,6 +21,14 @@ class StageField {
     std::function<Status(std::string)> apply_;
 
   public:
+    static Options palette(std::string_view value) {
+        auto alpha = value.size() == 9 ? std::string(value.substr(7)) : std::string{};
+        return {{"White", "#ffffff" + alpha},  {"Black", "#000000" + alpha},
+                {"Gray", "#808080" + alpha},   {"Red", "#ff0000" + alpha},
+                {"Green", "#00ff00" + alpha},  {"Blue", "#0000ff" + alpha},
+                {"Yellow", "#ffff00" + alpha}, {"Cyan", "#00ffff" + alpha},
+                {"Magenta", "#ff00ff" + alpha}};
+    }
     std::string error;
     bool choosing() const { return menu_.active(); }
     void choices(Surface& ui, Window* window) {
@@ -114,12 +122,7 @@ class StageField {
             ui.fill(swatch, rgb);
             ui.outline(swatch, 0x777777);
             if (ui.click(swatch)) {
-                auto alpha = value.size() == 9 ? value.substr(7) : std::string{};
-                options = {{"White", "#ffffff" + alpha},  {"Black", "#000000" + alpha},
-                           {"Gray", "#808080" + alpha},   {"Red", "#ff0000" + alpha},
-                           {"Green", "#00ff00" + alpha},  {"Blue", "#0000ff" + alpha},
-                           {"Yellow", "#ffff00" + alpha}, {"Cyan", "#00ffff" + alpha},
-                           {"Magenta", "#ff00ff" + alpha}};
+                options = palette(value);
                 open(swatch);
             }
         }
