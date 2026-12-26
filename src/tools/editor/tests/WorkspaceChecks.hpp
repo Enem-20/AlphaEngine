@@ -1,5 +1,6 @@
 #pragma once
 #include "Workspace.hpp"
+#include "AssetRegressionChecks.hpp"
 #include <thread>
 
 namespace Editor {
@@ -1539,6 +1540,8 @@ struct WorkspaceChecks {
             return status;
         if (auto result = AssetDrop::check(file.parent_path() / "hierarchy" / "models"); !result)
             return result;
+        if (auto s = checkOriginLinks(); !s) return s;
+        if (auto s = checkPanelOwnership(); !s) return s;
         if (auto result = checkTiles(); !result) return result;
         if (auto result = SpriteEditor::check(file.parent_path() / "hierarchy" / "sprites"); !result)
             return result;

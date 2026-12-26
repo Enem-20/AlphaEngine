@@ -1,86 +1,27 @@
 #pragma once
-#include "Project.hpp"
+#include "OriginOverrides.hpp"
 #include <unordered_set>
 #include <unordered_map>
 
 namespace Editor {
 class OriginMerge {
-    using Component = Object::Component;
     const Scene& previous_;
     const Scene& source_;
     Links before_, after_;
     std::unordered_map<int, int> oldIndex_, newIndex_;
+    bool reordered_{};
 
-    static void components(Object& next, const Object& old, const Object& local) {
-        for (auto& base : old.components) {
-            auto found = std::ranges::find(local.components, base.type, &Component::type);
-            auto incoming = std::ranges::find(next.components, base.type, &Component::type);
-            if (found == local.components.end()) {
-                if (incoming != next.components.end()) next.components.erase(incoming);
-                continue;
-            }
-            if (incoming == next.components.end()) {
-                if (found->material != base.material ||
-                    !std::ranges::equal(found->fields, base.fields, [](auto& a, auto& b) {
-                        return a.name == b.name && a.value == b.value;
-                    }))
-                    next.components.push_back(*found);
-                continue;
-            }
-            if (found->material != base.material) incoming->material = found->material;
-            std::erase_if(incoming->fields, [&](const auto& value) {
-                auto matches = [&](const auto& item) { return item.name == value.name; };
-                return std::ranges::any_of(base.fields, matches) &&
-                       std::ranges::none_of(found->fields, matches);
-            });
-            for (auto& value : found->fields) {
-                auto match = [&](auto& f) { return f.name == value.name; };
-                auto prior = std::ranges::find_if(base.fields, match);
-                if (prior != base.fields.end() && prior->value == value.value) continue;
-                auto field = std::ranges::find_if(incoming->fields, match);
-                if (field == incoming->fields.end())
-                    incoming->fields.push_back(value);
-                else
-                    field->value = value.value;
-            }
-        }
-        for (auto& c : local.components)
-            if (std::ranges::find(old.components, c.type, &Component::type) == old.components.end()) {
-                auto field = std::ranges::find(next.components, c.type, &Component::type);
-                if (field == next.components.end())
-                    next.components.push_back(c);
-                else
-                    *field = c;
-            }
-    }
-    static void merge(Object& next, const Object& old, const Object& local, bool root) {
-        auto keep = [&](auto member) {
-            if (old.*member != local.*member) next.*member = local.*member;
-        };
-        keep(&Object::role);
-        keep(&Object::name);
-        keep(&Object::material);
-        keep(&Object::color);
-        keep(&Object::model);
-        keep(&Object::width);
-        keep(&Object::height);
-        keep(&Object::depth);
-        auto transform = [&](auto member) {
-            if (root)
-                next.*member = local.*member;
-            else
-                keep(member);
-        };
-        transform(&Object::x);
-        transform(&Object::y);
-        transform(&Object::z);
-        transform(&Object::rx);
-        transform(&Object::ry);
-        transform(&Object::rz);
-        transform(&Object::scaleX);
-        transform(&Object::scaleY);
-        transform(&Object::scaleZ);
-        components(next, old, local);
+    static void reorder(Scene& target, const std::vector<int>& slots) {
+        std::vector<int> positions;
+        for (int slot : slots)
+            if (slot >= 0) positions.push_back(slot);
+        if (std::ranges::is_sorted(positions)) return;
+        std::vector<Object> ordered;
+        ordered.reserve(positions.size());
+        for (int pos : positions) ordered.push_back(std::move(target.objects[pos]));
+        std::ranges::sort(positions);
+        for (size_t i = 0; i < positions.size(); ++i)
+            target.objects[positions[i]] = std::move(ordered[i]);
     }
 
   public:
@@ -92,13 +33,25 @@ class OriginMerge {
             oldIndex_[previous_.objects[i].id] = i;
         for (int i : after_.order)
             newIndex_[source_.objects[i].id] = i;
+        int last = -1;
+        for (const auto& obj : source_.objects) {
+            auto it = oldIndex_.find(obj.id);
+            if (it == oldIndex_.end() || it->second < last) {
+                reordered_ = true;
+                break;
+            }
+            last = it->second;
+        }
         return {};
     }
     static Status identify(Scene& scene, int root, const Scene& base) {
         auto branch = scene.branch(root);
         if (branch.size() != base.objects.size()) return fail("Invalid Origin branch");
-        for (size_t i = 0; i < branch.size(); ++i)
-            scene.objects[branch[i]].originNode = base.objects[i].id;
+        for (size_t i = 0; i < branch.size(); ++i) {
+            auto& obj = scene.objects[branch[i]];
+            obj.originNode = base.objects[i].id;
+            obj.originOverrides.clear();
+        }
         return {};
     }
     Status apply(Scene& target, const Scene& baseline, const std::string& name, int skip) const {
@@ -193,7 +146,7 @@ class OriginMerge {
                                        host.placement().transform());
                     if (local.parent != host.id) next.parent = local.parent;
                 }
-                merge(next, old, local, i == 0);
+                OriginOverrides(next).merge(old, local, i == 0);
                 next.id = local.id;
                 next.originNode = spec.id;
                 if (i == 0) {
@@ -202,6 +155,7 @@ class OriginMerge {
                 }
                 local = std::move(next);
             }
+            if (reordered_) reorder(target, slots);
         }
         if (!removed.empty())
             std::erase_if(target.objects, [&](auto& obj) { return removed.contains(obj.id); });

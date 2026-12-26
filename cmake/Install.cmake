@@ -115,6 +115,7 @@ install(DIRECTORY src/examples/AlphaDemo
 install(FILES .luarc.json DESTINATION examples/AlphaDemo)
 install(DIRECTORY cmake/project cmake/physics DESTINATION ${package_dir})
 install(FILES src/tools/LuaTokens.hpp src/tools/EditorLayoutSource.hpp DESTINATION ${package_dir}/project/levels/tools)
+install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RemoveLegacyEditor.cmake")
 install(DIRECTORY src/tools/editor DESTINATION ${package_dir}/project/levels/tools)
 install(FILES .vscode/AlphaEngine.code-snippets DESTINATION ${package_dir}/project/.vscode)
 

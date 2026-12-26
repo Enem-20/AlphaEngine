@@ -153,6 +153,10 @@ struct Scene {
         for (int i : group) {
             auto copy = objects[i];
             const int parent = i == index ? links.parents[i] : mapping[links.parents[i]];
+            if (copy.origin.empty() && (i == index || !objects[parent].originNode)) {
+                copy.originNode = 0;
+                copy.originOverrides.clear();
+            }
             copy.id = sequential ? fresh++ : nextId();
             copy.parent = parent < 0 ? 0 : objects[parent].id;
             mapping[i] = int(objects.size());

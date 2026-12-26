@@ -21,6 +21,7 @@ template <class State, class Item> class SceneHistory {
         std::vector<Change<float>> scales;
         std::vector<Change<std::string>> strings;
         std::vector<Change<decltype(Item::components)>> components;
+        std::vector<Change<decltype(Item::originOverrides)>> overrides;
         void swap(State& state) {
             std::swap(page, state.page);
             std::swap(index, state.index);
@@ -32,6 +33,8 @@ template <class State, class Item> class SceneHistory {
             for (auto& item : scales)
                 item.swap(state);
             for (auto& item : strings)
+                item.swap(state);
+            for (auto& item : overrides)
                 item.swap(state);
             for (auto& item : components)
                 item.swap(state);
@@ -58,6 +61,7 @@ template <class State, class Item> class SceneHistory {
                     };
                     add(integers, &Item::x, &Item::y, &Item::z, &Item::width, &Item::height, &Item::depth,
                         &Item::rx, &Item::ry, &Item::rz, &Item::parent, &Item::originNode);
+                    add(overrides, &Item::originOverrides);
                     add(scales, &Item::scaleX, &Item::scaleY, &Item::scaleZ);
                     add(strings, &Item::material, &Item::color, &Item::name, &Item::origin, &Item::role,
                         &Item::model);

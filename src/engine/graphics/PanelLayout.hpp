@@ -13,19 +13,26 @@ class PanelTrace {
     static inline thread_local PanelTrace* current_{};
     PanelTrace* previous_{};
     void* context_;
-    void (*emit_)(void*, std::string_view, WidgetArea, float);
+    void (*paint_)(void*, unsigned, unsigned, unsigned);
+    unsigned (*emit_)(void*, std::string_view, WidgetArea, float);
 
   public:
     template<class Sink>
     explicit PanelTrace(Sink& sink)
         : previous_(current_), context_(&sink),
+          paint_([](void* context, unsigned id, unsigned first, unsigned end) {
+              static_cast<Sink*>(context)->paint(id, first, end);
+          }),
           emit_([](void* context, std::string_view name, WidgetArea area, float scale) {
-              (*static_cast<Sink*>(context))(name, area, scale);
+              return (*static_cast<Sink*>(context))(name, area, scale);
           }) { current_ = this; }
     PanelTrace(const PanelTrace&) = delete;
     ~PanelTrace() { current_ = previous_; }
-    static void record(std::string_view name, WidgetArea area, float scale) {
-        if (current_) current_->emit_(current_->context_, name, area, scale);
+    static void record(std::string_view name, WidgetArea& area, float scale) {
+        if (current_) area.trace = current_->emit_(current_->context_, name, area, scale);
+    }
+    static void paint(unsigned id, unsigned first, unsigned end) {
+        if (current_ && id && first < end) current_->paint_(current_->context_, id, first, end);
     }
 };
 #endif

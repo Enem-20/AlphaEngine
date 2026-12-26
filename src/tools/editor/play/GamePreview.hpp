@@ -139,26 +139,16 @@ class GamePreview {
                 input.release = controls.mouse.released;
                 preview_.update(sample_, input, true, canvas.area, context->dt);
             }
+            std::optional<UI::PanelTrace> trace;
+            if (context) trace.emplace(*context);
             preview_.draw(canvas, sample_);
             if (context && sample_.active()) {
                 const auto& roles = preview_.roles;
-                auto record = [&](const auto& key, auto rect) { (*context)(key, rect, preview_.scale); };
                 if (context->descriptions.empty()) {
                     for (auto& key : {roles.name, roles.words, roles.caption})
                         context->descriptions.push_back({std::string(key), "Label", {}});
                     for (auto& key : {roles.item, roles.next})
                         context->descriptions.push_back({std::string(key), "Button", {}});
-                }
-                record(roles.panel, preview_.panel);
-                record(roles.name, preview_.name);
-                record(roles.words, preview_.words);
-                if (preview_.options.empty())
-                    record(roles.next, preview_.next);
-                else
-                    record(roles.replies, preview_.replies);
-                for (auto option : preview_.options) {
-                    record(roles.item, option);
-                    record(roles.caption, preview_.layout[roles.caption].resolve(option, preview_.scale));
                 }
             }
         } else

@@ -109,6 +109,7 @@ class SceneFiles {
                 fields->try_emplace("material", "");
                 fields->try_emplace("origin", "");
                 fields->try_emplace("originNode", 0);
+                fields->try_emplace("originOverrides", Alpha::Json::Array{});
                 fields->try_emplace("model", "");
                 for (auto key : {"scaleX", "scaleY", "scaleZ"})
                     fields->try_emplace(key, 1.0);

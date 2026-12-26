@@ -120,6 +120,13 @@ struct DialogueView {
         if (!story.active())
             return;
         fit(ui.area, story);
+#if ALPHA_PLAY_MODULE
+        PanelTrace::record(roles.panel, panel, scale);
+        PanelTrace::record(roles.name, name, scale);
+        PanelTrace::record(roles.words, words, scale);
+        if (options.empty()) PanelTrace::record(roles.next, next, scale);
+        else PanelTrace::record(roles.replies, replies, scale);
+#endif
         ui.background(panel, layout[roles.panel], scale);
         if (options.empty())
             ui.background(next, layout[roles.next], scale);
@@ -130,8 +137,13 @@ struct DialogueView {
         for (int i = 0; i < int(options.size()); ++i) {
             auto color = WidgetCanvas::blend(item.normal, (hover == i ? item.highlighted : item.selected),
                                              highlights[i]);
+            auto label = caption.resolve(options[i], scale);
+#if ALPHA_PLAY_MODULE
+            PanelTrace::record(roles.item, options[i], scale);
+            PanelTrace::record(roles.caption, label, scale);
+#endif
             ui.background(options[i], item, scale, pressed == i ? item.pressed : color);
-            ui.label(caption.resolve(options[i], scale), caption, story.line().replies[i].text, scale);
+            ui.label(label, caption, story.line().replies[i].text, scale);
         }
     }
 };

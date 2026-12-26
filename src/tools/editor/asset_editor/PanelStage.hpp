@@ -15,7 +15,14 @@ class PanelStage {
     int width_{}, height_{};
     float scale_{1};
     bool live_{}, described_{};
-    std::vector<UI::Pixels> occurrences_, bounds_;
+    std::vector<UI::Pixels> occurrences_;
+    struct Region {
+        UI::Pixels box;
+        unsigned id;
+        bool selected{};
+    };
+    std::vector<Region> regions_;
+    std::vector<unsigned> owners_;
     unsigned occurrence_{}, picked_{};
     int pickedX_{}, pickedY_{};
     void describe(const PreviewContext& context) {
@@ -99,11 +106,20 @@ class PanelStage {
         for (auto& item : items_)
             item.visible = {};
         occurrences_.clear();
+        regions_.clear();
+        owners_.clear();
+        for (auto& span : context.spans) {
+            if (span.region >= context.regions.size() || span.first >= span.end) continue;
+            if (owners_.size() < span.end) owners_.resize(span.end);
+            std::fill(owners_.begin() + span.first, owners_.begin() + span.end, span.region + 1);
+        }
         for (auto& region : context.regions) {
+            if (root) regions_.push_back({});
             auto it = ids_.find(region.name);
             if (it == ids_.end() || !it->second) continue;
             auto& item = items_[it->second - 1];
             UI::Pixels box{region.x - view.x, region.y - view.y, region.width, region.height};
+            if (root) regions_.back() = {box, item.id};
             if (item.id == root) {
                 if (std::ranges::none_of(occurrences_, [&](auto r) {
                         return r.x == box.x && r.y == box.y && r.width == box.width && r.height == box.height;
@@ -143,25 +159,29 @@ class PanelStage {
         }
     }
     void collect(unsigned root) {
-        bounds_.clear();
         auto box = items_[root - 1].area;
-        bounds_.push_back(box);
-        for (auto& item : items_) {
-            auto r = item.area;
-            if (item.visible.empty() || (r.x >= box.x && r.y >= box.y && r.x + r.width <= box.x + box.width &&
-                                         r.y + r.height <= box.y + box.height))
-                continue;
-            if (within(item.id, root)) bounds_.push_back(r);
+        for (auto& region : regions_) {
+            auto r = region.box;
+            region.selected = region.id && within(region.id, root) &&
+                (region.id != root || (r.x == box.x && r.y == box.y && r.width == box.width &&
+                                        r.height == box.height));
+            if (region.selected && count() > 1 && region.id != root)
+                region.selected = !r.intersect(box).empty();
         }
     }
-    bool contains(const auto& command, Box view) const {
+    bool contains(const auto& command, Box view, unsigned index) const {
+        if (index < owners_.size() && owners_[index]) return regions_[owners_[index] - 1].selected;
         auto a = command.points[0], b = command.points[2];
         int x = (a.x + b.x) / 2 - view.x, y = (a.y + b.y) / 2 - view.y;
-        for (auto r : bounds_)
+        const Region* owner = nullptr;
+        for (auto& region : regions_) {
+            auto r = region.box;
             if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height &&
-                std::abs(b.x - a.x) <= r.width + 1 && std::abs(b.y - a.y) <= r.height + 1)
-                return true;
-        return false;
+                std::abs(b.x - a.x) <= r.width + 1 && std::abs(b.y - a.y) <= r.height + 1 &&
+                (!owner || int64_t(r.width) * r.height <= int64_t(owner->box.width) * owner->box.height))
+                owner = &region;
+        }
+        return owner && owner->selected;
     }
     float scale() const { return scale_; }
     const auto& items() const { return items_; }
