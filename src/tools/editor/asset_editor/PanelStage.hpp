@@ -14,7 +14,21 @@ class PanelStage {
     unsigned over_{}, held_{}, clicked_{};
     int width_{}, height_{};
     float scale_{1};
-    bool live_{};
+    bool live_{}, described_{};
+    std::vector<UI::Pixels> occurrences_, bounds_;
+    unsigned occurrence_{}, picked_{};
+    int pickedX_{}, pickedY_{};
+    void describe(const PreviewContext& context) {
+        if (described_ || context.descriptions.empty()) return;
+        for (auto& role : context.descriptions) {
+            auto found = ids_.find(role.name);
+            if (found == ids_.end() || !found->second) continue;
+            auto& item = items_[found->second - 1];
+            item.components = role.type;
+            item.interactive = role.type == "Button";
+        }
+        described_ = true;
+    }
     std::map<std::string, unsigned, std::less<>> ids_;
 
     bool within(unsigned id, unsigned root) const {
@@ -68,24 +82,92 @@ class PanelStage {
         }
         return {};
     }
-    void projectBounds(Box view, const PreviewContext& context, int x, int y) {
+    void select(unsigned id) {
+        occurrence_ = 0;
+        if (id != picked_) picked_ = 0;
+        occurrences_.clear();
+    }
+    unsigned count() const { return unsigned(occurrences_.size()); }
+    unsigned current() const { return occurrence_; }
+    void step(int delta) {
+        if (count()) occurrence_ = (int(occurrence_) + int(count()) + delta) % int(count());
+    }
+    void projectBounds(Box view, const PreviewContext& context, int x, int y, unsigned root) {
+        describe(context);
         live_ = true;
         UI::Pixels clip{0, 0, view.w, view.h};
-        for (auto& item : items_) item.visible = {};
+        for (auto& item : items_)
+            item.visible = {};
+        occurrences_.clear();
         for (auto& region : context.regions) {
             auto it = ids_.find(region.name);
             if (it == ids_.end() || !it->second) continue;
             auto& item = items_[it->second - 1];
+            UI::Pixels box{region.x - view.x, region.y - view.y, region.width, region.height};
+            if (item.id == root) {
+                if (std::ranges::none_of(occurrences_, [&](auto r) {
+                        return r.x == box.x && r.y == box.y && r.width == box.width && r.height == box.height;
+                    }))
+                    occurrences_.push_back(box);
+                scale_ = region.scale;
+                continue;
+            }
             auto r = item.visible;
             if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height) continue;
-            item.area = {region.x - view.x, region.y - view.y, region.width, region.height};
-            item.visible = item.area.intersect(clip);
-            scale_ = region.scale;
+            item.area = box;
+            item.visible = box.intersect(clip);
+            if (!root) scale_ = region.scale;
         }
+        if (root && count()) {
+            resolvePick(root, view);
+            occurrence_ = std::min(occurrence_, count() - 1);
+            auto& item = items_[root - 1];
+            item.area = occurrences_[occurrence_];
+            item.visible = item.area.intersect(clip);
+        }
+    }
+    void remember(unsigned id, Box view) {
+        picked_ = id;
+        auto* item = find(id);
+        if (item && live_) {
+            pickedY_ = item->area.y + view.y;
+            pickedX_ = item->area.x + view.x;
+        }
+    }
+    void resolvePick(unsigned root, Box view) {
+        if (root && picked_ == root) {
+            for (unsigned i = 0; i < count(); ++i)
+                if (occurrences_[i].y + view.y == pickedY_ && occurrences_[i].x + view.x == pickedX_)
+                    occurrence_ = i;
+            picked_ = 0;
+        }
+    }
+    void collect(unsigned root) {
+        bounds_.clear();
+        auto box = items_[root - 1].area;
+        bounds_.push_back(box);
+        for (auto& item : items_) {
+            auto r = item.area;
+            if (item.visible.empty() || (r.x >= box.x && r.y >= box.y && r.x + r.width <= box.x + box.width &&
+                                         r.y + r.height <= box.y + box.height))
+                continue;
+            if (within(item.id, root)) bounds_.push_back(r);
+        }
+    }
+    bool contains(const auto& command, Box view) const {
+        auto a = command.points[0], b = command.points[2];
+        int x = (a.x + b.x) / 2 - view.x, y = (a.y + b.y) / 2 - view.y;
+        for (auto r : bounds_)
+            if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height &&
+                std::abs(b.x - a.x) <= r.width + 1 && std::abs(b.y - a.y) <= r.height + 1)
+                return true;
+        return false;
     }
     float scale() const { return scale_; }
     const auto& items() const { return items_; }
-    const Page::Widget* find(unsigned id) const { return id && id <= items_.size() ? &items_[id - 1] : nullptr; }
+    const Page::Widget* find(unsigned id) const {
+        return id && id <= items_.size() ? &items_[id - 1] : nullptr;
+    }
     const Page::Widget* hit(int x, int y, unsigned root, bool controls = false) const {
         for (auto i = items_.rbegin(); i != items_.rend(); ++i) {
             auto r = i->visible;

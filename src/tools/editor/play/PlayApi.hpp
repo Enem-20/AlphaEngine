@@ -33,6 +33,13 @@ struct PreviewRegion {
 };
 struct PreviewContext {
     std::vector<PreviewRegion> regions;
+    struct Description {
+        std::string name, type, state;
+    };
+    std::vector<Description> descriptions;
+    std::vector<std::string> states;
+    std::string requested, active, focus;
+    bool autoSelect{};
     bool interactive{};
     float dt{};
     void operator()(std::string_view name, const auto& box, float scale) {
@@ -42,7 +49,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 12;
+    static constexpr unsigned revision = 13;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);

@@ -64,6 +64,17 @@ public:
             *material, object.template getComponent<VertexAttributes>()}});
         return {};
     }
+    void filterFrom(unsigned start, auto&& keep) {
+        if (start >= encoder_.size_) return;
+        unsigned out = start;
+        for (unsigned i = start; i < encoder_.size_; ++i) {
+            auto& command = encoder_.commands_[i];
+            if (!keep(command)) continue;
+            if (out != i) encoder_.commands_[out] = command;
+            ++out;
+        }
+        encoder_.size_ = out;
+    }
     const Material* style(Material&& material) {
         return &styles_.emplace_back(static_cast<Material&&>(material));
     }

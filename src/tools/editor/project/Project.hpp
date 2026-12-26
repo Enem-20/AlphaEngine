@@ -1,7 +1,7 @@
 #pragma once
 
 #include "PlayModules.hpp"
-#include "UndoTree.hpp"
+#include "SceneHistory.hpp"
 #include <Alpha/Engine/Authoring/SceneFiles.hpp>
 #include <Alpha/Engine/Authoring/PlaySession.hpp>
 #include <Alpha/Engine/Authoring/SpriteSlicer.hpp>
@@ -85,7 +85,8 @@ struct Selection {
 class Document {
     std::filesystem::path path_;
     std::optional<std::filesystem::file_time_type> stamp_;
-    UndoTree<Selection, 64> history_;
+    bool draft_{};
+    SceneHistory<Selection, Object> history_;
     std::uint64_t revision_{};
     SceneFiles files_;
     struct Version {
@@ -128,7 +129,7 @@ class Document {
     const PlayApi* catalog{};
     Selection edit;
     bool dirty{};
-    explicit Document(std::filesystem::path path) : path_(std::move(path)) {}
+    explicit Document(std::filesystem::path path, bool draft = false) : path_(std::move(path)), draft_(draft) {}
     const std::filesystem::path& path() const { return path_; }
     bool usesFile(const std::filesystem::path& entry) const {
         if (path_.empty()) return false;
@@ -160,24 +161,25 @@ class Document {
             return it->second;
         return version.initial;
     }
-    const auto& history() const { return history_; }
+    const auto& history() const { return history_.tree(); }
     std::uint64_t revision() const { return revision_; }
     void store(std::string label = "Edit scene") {
         ++revision_;
-        history_.current() = edit;
-        history_.append(std::move(label));
+        if (draft_) history_.reset();
+        else history_.store(edit, std::move(label));
+        dirty = true;
+    }
+    void applyOrigin(Selection next) {
+        ++revision_;
+        history_.origin(edit, std::move(next));
         dirty = true;
     }
     void checkout(unsigned id) {
-        if (!history_.contains(id) || id == history_.head())
-            return;
-        history_.current() = std::move(edit);
-        history_.visit(id, [](auto&, bool) {});
-        edit = std::move(history_.current());
+        if (!history_.checkout(edit, id)) return;
         ++revision_;
-        dirty = history_.saved() != history_.head();
+        dirty = history().saved() != history().head();
     }
-    void undo(bool redo = false) { checkout(history_.target(redo)); }
+    void undo(bool redo = false) { checkout(history().target(redo)); }
     Status load() {
         std::error_code ec;
         if (!std::filesystem::exists(path_, ec) && !ec && !stamp_)

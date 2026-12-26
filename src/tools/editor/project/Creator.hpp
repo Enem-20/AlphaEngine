@@ -2,6 +2,7 @@
 #include "EditorProject.hpp"
 
 #include "Surface.hpp"
+#include "WidgetFields.hpp"
 #include <filesystem>
 #include <Alpha/Engine/SaveFile.hpp>
 
@@ -25,7 +26,7 @@ class Creator {
 
   public:
     enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph } kind{};
-    static constexpr std::string_view widgets[]{"Label","Button","Slider","ProgressBar","Icon"};
+    static inline const auto& widgets = WidgetFields::controls();
     unsigned widget{};
     bool active{};
     std::string name;
@@ -66,14 +67,14 @@ class Creator {
             const auto type = widgets[widget];
             std::string fields = "x=" + std::to_string(12 + (slot / 7) % 6 * 24) +
                                  ", y=" + std::to_string(12 + slot % 7 * 32) + ", ";
-            if (type == "Icon")
+            if (WidgetFields::supports(type, "color") && !WidgetFields::supports(type, "text"))
                 fields += "width=32, height=32, color=\"#77aaff\"";
             else {
-                fields += "width=160, height=24, ";
-                if (type == "Slider" || type == "ProgressBar")
-                    fields += "value=0.5";
-                else
-                    fields += "text=\"" + name + "\"";
+                fields += "width=160, height=24";
+                if (WidgetFields::supports(type, "value"))
+                    fields += ", value=0.5";
+                else if (WidgetFields::supports(type, "text"))
+                    fields += ", text=\"" + name + "\"";
             }
             return "ui:mount(Canvas{\n    referenceWidth=320,\n    referenceHeight=240,\n    " +
                    std::string(type) + "{" + fields + "}\n})\n";

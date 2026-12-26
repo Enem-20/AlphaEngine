@@ -174,6 +174,8 @@ struct WorkspaceChecks {
             doc.undo(true);
             if (!matches())
                 return fail("Origin redo");
+            doc.edit.scene().objects[1].color = "#aabbcc";
+            const auto originalHead = doc.history().head();
             OriginStage editor(w.ui_);
             if (auto status = editor.open(doc, name); !status) return status;
             w.ui_.begin(nullptr);
@@ -189,15 +191,61 @@ struct WorkspaceChecks {
                 doc.edit.data.scenes.front().objects[1].color != "#123456" ||
                 doc.edit.object()->color != "#123456")
                 return fail("Origin instance sync " + editor.field.error);
+            if (doc.edit.scene().objects[1].color != "#aabbcc") return fail("Lost Origin child override");
+            const auto editedHead = doc.history().head();
             editor.undo(false);
+            if (doc.history().head() != originalHead || doc.edit.scene().objects[1].color != "#aabbcc")
+                return fail("Origin undo created an edit");
             if (!editor.sync(doc) || doc.edit.object()->color != previous) return fail("Origin edit undo");
             editor.undo(true);
+            if (doc.history().head() != editedHead || doc.edit.scene().objects[1].color != "#aabbcc")
+                return fail("Origin redo lost override");
             if (!editor.sync(doc) || doc.edit.object()->color != "#123456") return fail("Origin edit redo");
+            {
+                auto base = editor.scene();
+                auto& obj = base.objects[1];
+                obj.components.push_back({"Preview", {{"left", 1}, {"right", 2}}});
+                auto local = base, incoming = base;
+                local.objects.front().origin = name;
+                for (auto& node : local.objects)
+                    node.originNode = node.id;
+                local.objects[1].components.back().fields[0].value = 8;
+                local.objects[1].material = "materials/local.mat";
+                incoming.objects[1].components.back().fields[1].value = 9;
+                incoming.objects[1].material = "materials/base.mat";
+                auto merged = local;
+                OriginMerge merge(base, incoming);
+                if (!merge.prepare() || !merge.apply(merged, local, name, 0)) return fail("Component merge");
+                auto& child = merged.objects[1];
+                auto& fields = child.components.back().fields;
+                if (fields[0].value != 8 || fields[1].value != 9 || child.material != "materials/local.mat")
+                    return fail("Lost Origin component or material override");
+            }
+            auto reduced = editor.scene();
+            reduced.erase(1);
+            if (Origin::update(doc, name, reduced) || doc.history().head() != editedHead ||
+                doc.edit.scene().objects[1].color != "#aabbcc")
+                return fail("Origin deletion discarded local overrides");
+            editor.undo(false);
+            auto expanded = editor.scene();
+            expanded.append({"Extra", "Rectangle", 10, 10, 10, 10, "#ffffff"}, 0);
+            if (auto status = Origin::update(doc, name, expanded); !status) return status;
+            auto fork = doc.history().head();
+            if (doc.edit.scene().objects.size() != 4) return fail("Origin append");
+            doc.checkout(editedHead);
+            if (doc.edit.scene().objects.size() != 3 || doc.edit.object()->color != "#123456" ||
+                doc.edit.scene().objects[1].color != "#aabbcc")
+                return fail("Origin branch undo");
+            doc.checkout(fork);
+            if (doc.edit.scene().objects.size() != 4 || doc.edit.object()->color != previous)
+                return fail("Origin branch redo");
+            doc.checkout(editedHead);
             w.ui_.begin(nullptr);
-            if (auto result = doc.save(); !result)
-                return result;
-            if (auto result = doc.load(); !result)
-                return result;
+            if (auto result = doc.save(); !result) return result;
+            if (auto result = doc.load(); !result) return result;
+            if (doc.edit.data.scenes[1].objects[1].color != "#aabbcc" ||
+                !doc.edit.data.scenes[1].objects[1].originNode)
+                return fail("Lost saved Origin override");
             doc.edit.index = 1;
             if (auto result = Origin::insert(doc, name, true); !result)
                 return result;
@@ -1130,7 +1178,55 @@ struct WorkspaceChecks {
         std::filesystem::remove(path, ec);
         return test;
     }
+    Status checkIsolation() {
+        IsolateView camera;
+        auto& ui = w.ui_;
+        ui.begin(nullptr);
+        const Box view{100, 50, 500, 300}, subject{115, 62, 100, 40}, bar{100, 355, 480, 23};
+        camera.update(ui, view, subject, bar, false);
+        auto fitted = camera.map(subject);
+        if (fitted.w != 452 || fitted.x != 124 || fitted.y * 2 + fitted.h != 400) return fail("Isolate fit");
+        ui.gestures.wheel = 2;
+        ui.gestures.wheelX = 350;
+        ui.gestures.wheelY = 200;
+        camera.update(ui, view, subject, bar, false);
+        if (camera.map(subject).w <= fitted.w) return fail("Isolate zoom");
+        ui.gestures = {};
+        ui.gestures.held = MiddleButton;
+        ui.gestures.relativeX = 12;
+        ui.mouse.inside = true;
+        ui.mouse.x = 362;
+        ui.mouse.y = 200;
+        camera.update(ui, view, subject, bar, false);
+        auto pointer = ui.mouse;
+        camera.inverse(pointer);
+        if (std::abs(pointer.x - 165) > .01f || std::abs(pointer.y - 82) > .01f) return fail("Isolate pointer");
+        GameFrame frame;
+        if (!frame.fill(subject.x, subject.y, subject.w, subject.h, 0xffffff)) return fail("Isolate command");
+        frame.filterFrom(0, [&](auto& command) { return camera.project(frame, command); });
+        auto result = frame.frame();
+        if (result.count != 1 || result.commands[0].points[0].x != 100 || result.commands[0].points[2].x != 600)
+            return fail("Isolate clipping");
+        PanelStage panel;
+        if (auto status = panel.open(R"({"row":{"sizeDelta":[0,24],"position":[0,0]}})"); !status)
+            return status;
+        PreviewContext context;
+        context.descriptions.push_back({"row", "Label", ""});
+        context("row", Box{110, 100, 100, 20}, 1);
+        context("row", Box{110, 100, 100, 20}, 1);
+        context("row", Box{110, 140, 100, 20}, 1);
+        panel.select(1);
+        panel.projectBounds(view, context, 0, 0, 1);
+        if (panel.count() != 2 || panel.find(1)->components != "Label" || panel.find(1)->area.y != 50)
+            return fail("Repeated UI regions");
+        panel.step(1);
+        panel.projectBounds(view, context, 0, 0, 1);
+        if (panel.find(1)->area.y != 90) return fail("Repeated UI selection");
+        ui.begin(nullptr);
+        return {};
+    }
     Status checkProjectPanel() {
+        if (auto status = checkIsolation(); !status) return status;
         const auto path = w.dialogue_.source();
         if (path.empty()) return {};
         CodeDocument doc;
@@ -1159,6 +1255,24 @@ struct WorkspaceChecks {
         };
         if (auto result = render(600, 240); !result) return result;
         if (!rendered || interactive || close) return fail("Missing project UI in edit mode");
+        auto full = w.runtime_.draw().frame().count;
+        auto it = std::ranges::find_if(stage.items(), [](const auto& item) { return !item.visible.empty(); });
+        if (it != stage.items().end()) {
+            int ordinal = int(it - stage.items().begin());
+            WidgetStage isolated;
+            if (auto result = isolated.open({0, {}, path, {}}, doc, view, ordinal); !result) return result;
+            w.ui_.begin(nullptr);
+            w.runtime_.draw().begin();
+            bool invoked = false;
+            auto status = isolated.draw(
+                w.ui_, w.runtime_.draw(), {200, 40, 976, 704}, view, .016f, [](auto) { return true; }, close,
+                [&](const auto& file, const auto& source, Box area, Box bar, PreviewContext& context) {
+                    return invoked = w.dialogue_.stage(file, source, w.ui_, w.runtime_, area, bar, context);
+                });
+            auto count = w.runtime_.draw().frame().count;
+            if (!status || !invoked || count <= 2 || count > full)
+                return fail("Isolated UI lost project drawing");
+        }
         if (auto result = render(300, 54); !result) return result;
         if (!rendered || !interactive || close) return fail("Missing project UI in test mode");
         if (auto result = render(468, 54); !result) return result;
@@ -1198,6 +1312,21 @@ struct WorkspaceChecks {
         if (auto status = page.test(view, {8, 7, false, false, true}, .016f); !status) return status;
         if (page.clicked() != id || !page.hit(10, 60) || !page.hit(10, 60)->text.starts_with("1"))
             return fail("Lua click did not update the UI binding");
+        {
+            Page large;
+            std::string source = R"({"type":"Canvas","children":[)";
+            for (int i = 0; i < 1000; ++i) {
+                if (i) source += ',';
+                source += R"({"type":"Button","width":100,"height":24,"text":"Test"})";
+            }
+            source += "]}";
+            if (auto result = large.openJson(source); !result) return result;
+            if (auto result = large.prepare(view); !result) return result;
+            frame.begin();
+            if (auto result = large.draw(frame, view, [](auto) { return false; }); !result) return result;
+            if (frame.frame().count <= 8192) return fail("Large UI preview truncated");
+            frame.begin();
+        }
         Page json;
         if (auto result = json.openJson(R"({"type":"Canvas","children":[{"type":"Button","x":3,"text":"Go"}]})");
             !result)
