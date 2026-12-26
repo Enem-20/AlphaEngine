@@ -15,7 +15,7 @@ class PanelTrace {
     bool isolated_;
     void* context_;
     void (*paint_)(void*, unsigned, unsigned, unsigned);
-    unsigned (*emit_)(void*, std::string_view, WidgetArea, float);
+    unsigned (*emit_)(void*, std::string_view, WidgetArea, float, unsigned);
 
   public:
     template<class Sink>
@@ -24,14 +24,14 @@ class PanelTrace {
           paint_([](void* context, unsigned id, unsigned first, unsigned end) {
               static_cast<Sink*>(context)->paint(id, first, end);
           }),
-          emit_([](void* context, std::string_view name, WidgetArea area, float scale) {
-              return (*static_cast<Sink*>(context))(name, area, scale);
+          emit_([](void* context, std::string_view name, WidgetArea area, float scale, unsigned parent) {
+              return (*static_cast<Sink*>(context))(name, area, scale, parent);
           }) { current_ = this; }
     PanelTrace(const PanelTrace&) = delete;
     ~PanelTrace() { current_ = previous_; }
     static bool isolated() { return current_ && current_->isolated_; }
-    static void record(std::string_view name, WidgetArea& area, float scale) {
-        if (current_) area.trace = current_->emit_(current_->context_, name, area, scale);
+    static void record(std::string_view name, WidgetArea& area, float scale, unsigned parent = 0) {
+        if (current_) area.trace = current_->emit_(current_->context_, name, area, scale, parent);
     }
     static void paint(unsigned id, unsigned first, unsigned end) {
         if (current_ && id && first < end) current_->paint_(current_->context_, id, first, end);
@@ -105,7 +105,7 @@ template <class Definition> class PanelLayout {
 #else
         auto result = layout_[group.name].row(host, i, count, layout_[child.name].sizeDelta[1], scale_);
 #if ALPHA_PLAY_MODULE
-        PanelTrace::record(child.name, result, scale_);
+        PanelTrace::record(child.name, result, scale_, host.trace);
 #endif
         return result;
 #endif

@@ -1,5 +1,6 @@
 #pragma once
 #include "OriginOverrides.hpp"
+#include "OriginInstances.hpp"
 #include <unordered_set>
 #include <unordered_map>
 
@@ -9,20 +10,7 @@ class OriginMerge {
     const Scene& source_;
     Links before_, after_;
     std::unordered_map<int, int> oldIndex_, newIndex_;
-    bool reordered_{};
-
-    static void reorder(Scene& target, const std::vector<int>& slots) {
-        std::vector<int> positions;
-        for (int slot : slots)
-            if (slot >= 0) positions.push_back(slot);
-        if (std::ranges::is_sorted(positions)) return;
-        std::vector<Object> ordered;
-        ordered.reserve(positions.size());
-        for (int pos : positions) ordered.push_back(std::move(target.objects[pos]));
-        std::ranges::sort(positions);
-        for (size_t i = 0; i < positions.size(); ++i)
-            target.objects[positions[i]] = std::move(ordered[i]);
-    }
+    OriginOrder order_;
 
   public:
     OriginMerge(const Scene& previous, const Scene& source) : previous_(previous), source_(source) {}
@@ -33,15 +21,7 @@ class OriginMerge {
             oldIndex_[previous_.objects[i].id] = i;
         for (int i : after_.order)
             newIndex_[source_.objects[i].id] = i;
-        int last = -1;
-        for (const auto& obj : source_.objects) {
-            auto it = oldIndex_.find(obj.id);
-            if (it == oldIndex_.end() || it->second < last) {
-                reordered_ = true;
-                break;
-            }
-            last = it->second;
-        }
+        order_.compare(source_, oldIndex_);
         return {};
     }
     static Status identify(Scene& scene, int root, const Scene& base) {
@@ -60,23 +40,10 @@ class OriginMerge {
         if (target.spatial() != source_.objects.front().spatial()) return fail("Origin space mismatch");
         Links links;
         if (auto status = links.resolve(target.objects); !status) return status;
-        std::vector<int> owner(target.objects.size(), -1);
-        std::vector<std::vector<int>> groups;
-        std::unordered_set<int> used;
-        int fresh = 1;
-        for (int i : links.order) {
-            auto& obj = target.objects[i];
-            used.insert(obj.id);
-            if (obj.origin == name && obj.id != skip) {
-                owner[i] = int(groups.size());
-                groups.emplace_back();
-            } else if (links.parents[i] >= 0)
-                owner[i] = owner[links.parents[i]];
-            if (owner[i] >= 0) groups[owner[i]].push_back(i);
-        }
+        OriginInstances instances(target, links, name, skip);
         std::vector<int> original(previous_.objects.size()), slots(source_.objects.size());
         std::unordered_set<int> removed;
-        for (auto& group : groups) {
+        for (auto& group : instances.groups) {
             std::ranges::fill(original, -1);
             std::ranges::fill(slots, -1);
             const bool legacy = !target.objects[group.front()].originNode;
@@ -125,12 +92,9 @@ class OriginMerge {
                 }
                 if (slot < 0) {
                     if (oldIndex_.contains(spec.id)) continue;
-                    while (used.contains(fresh)) {
-                        if (fresh == std::numeric_limits<int>::max()) return fail("Object IDs exhausted");
-                        ++fresh;
-                    }
-                    next.id = fresh;
-                    used.insert(fresh);
+                    auto id = instances.allocate(target);
+                    if (!id) return fail(id.error());
+                    next.id = *id;
                     slots[i] = int(target.objects.size());
                     next.originNode = spec.id;
                     target.objects.push_back(std::move(next));
@@ -144,7 +108,7 @@ class OriginMerge {
                     auto& host = baseline.objects[original[p]];
                     Scene::followChild(old, old.pose(), previous_.objects[p].placement().transform(),
                                        host.placement().transform());
-                    if (local.parent != host.id) next.parent = local.parent;
+                    old.parent = host.id;
                 }
                 OriginOverrides(next).merge(old, local, i == 0);
                 next.id = local.id;
@@ -155,7 +119,7 @@ class OriginMerge {
                 }
                 local = std::move(next);
             }
-            if (reordered_) reorder(target, slots);
+            order_.apply(target, slots, original);
         }
         if (!removed.empty())
             std::erase_if(target.objects, [&](auto& obj) { return removed.contains(obj.id); });

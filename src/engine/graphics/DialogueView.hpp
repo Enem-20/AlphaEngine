@@ -139,8 +139,8 @@ struct DialogueView {
                                              highlights[i]);
             auto label = caption.resolve(options[i], scale);
 #if ALPHA_PLAY_MODULE
-            PanelTrace::record(roles.item, options[i], scale);
-            PanelTrace::record(roles.caption, label, scale);
+            PanelTrace::record(roles.item, options[i], scale, replies.trace);
+            PanelTrace::record(roles.caption, label, scale, options[i].trace);
 #endif
             ui.background(options[i], item, scale, pressed == i ? item.pressed : color);
             ui.label(label, caption, story.line().replies[i].text, scale);

@@ -20,6 +20,38 @@ inline Status checkOriginLinks() {
         local = std::move(next);
         return {};
     };
+    auto original = local;
+    {
+        auto removed = base;
+        removed.objects[1].components.clear();
+        local.objects[1].components.clear();
+        if (auto s = apply(base, removed); !s) return s;
+        if (auto s = apply(removed, base); !s) return s;
+        if (!local.objects[1].components.empty()) return fail("Deleted component reappeared");
+        local = original;
+        auto parent = base;
+        parent.objects[1].parent = parent.objects[2].id;
+        local.objects[1].parent = local.objects[2].id;
+        if (auto s = apply(base, parent); !s) return s;
+        if (auto s = apply(parent, base); !s) return s;
+        if (local.objects[1].parent != local.objects[2].id) return fail("Lost local parent");
+        local = original;
+        std::swap(local.objects[1], local.objects[2]);
+        auto expanded = base;
+        expanded.append({"New", "Rectangle", 0, 0, 1, 1, "#ffffff"}, 0);
+        if (auto s = apply(base, expanded); !s) return s;
+        if (local.objects[1].name != "Other" || local.objects.back().name != "New")
+            return fail("Local sibling order changed");
+        local = original;
+        auto updated = base;
+        updated.objects[1].color = "#334455";
+        local.objects[1].color = "#123456";
+        if (auto s = apply(base, updated); !s) return s;
+        local.objects[1].color = updated.objects[1].color;
+        if (auto s = apply(updated, base); !s) return s;
+        if (local.objects[1].color != base.objects[1].color) return fail("Manual revert did not resume inheritance");
+        local = original;
+    }
     int clone = local.duplicate(1);
     if (clone < 0 || local.objects[clone].originNode) return fail("Duplicated Origin child still linked");
     auto changed = base;
@@ -46,6 +78,62 @@ inline Status checkOriginLinks() {
     auto root = local.duplicate(0);
     if (root < 0 || !local.objects[root + 1].originNode) return fail("Origin clone lost child links");
     return apply(reordered, reordered);
+}
+
+inline Status checkOriginSession(Document& source, const std::string& name) {
+    OriginSession session;
+    if (auto s = session.open(source, name); !s) return s;
+    auto start = source.history().head();
+    session.document.store();
+    session.document.edit.scene().objects.front().name = "Pending rename";
+    source.store("Unrelated scene edit");
+    source.edit.scene().name = "Edited independently";
+    if (auto s = session.sync(); !s) return s;
+    if (session.document.edit.scene().objects.front().name != "Pending rename" ||
+        source.edit.scene().name != "Edited independently" || source.edit.object()->name != "Pending rename")
+        return fail("Origin or independent edit lost");
+    OriginSession parallel;
+    if (auto s = parallel.open(source, name); !s) return s;
+    parallel.document.store();
+    parallel.document.edit.scene().objects.front().name = "Incoming";
+    session.document.store();
+    session.document.edit.scene().objects.front().name = "Local";
+    if (auto s = parallel.sync(); !s) return s;
+    if (session.sync() || !session.pending() || session.document.edit.scene().objects.front().name != "Local" ||
+        source.edit.object()->name != "Incoming")
+        return fail("Conflicting Origin edit was silently replaced");
+    if (auto s = session.sync(true); !s) return s;
+    if (source.edit.object()->name != "Local") return fail("Cannot apply retained draft");
+    source.checkout(start);
+    return {};
+}
+
+inline Status checkOriginHistory() {
+    Document doc({});
+    auto& scene = doc.edit.scene();
+    for (auto name : {"One","Two","Three"})
+        scene.append({name, "Rectangle", 0, 0, 1, 1, "#ffffff"});
+    doc.edit.select({1}, 1);
+    auto first = doc.history().head();
+    auto next = doc.edit;
+    auto& objects = next.scene().objects;
+    std::rotate(objects.begin(), objects.begin() + 1, objects.end());
+    objects[0].color = "#123456";
+    objects[0].originOverrides = {"color"};
+    next.select({0}, 0);
+    doc.applyOrigin(std::move(next));
+    auto second = doc.history().head();
+    for (int i = 0; i < 3; ++i) {
+        doc.checkout(first);
+        if (doc.edit.index != 1 || doc.edit.object()->name != "Two" ||
+            doc.edit.object()->color != "#ffffff" || !doc.edit.object()->originOverrides.empty())
+            return fail("Undo permutation or value");
+        doc.checkout(second);
+        if (doc.edit.index != 0 || doc.edit.object()->name != "Two" ||
+            doc.edit.object()->color != "#123456" || doc.edit.object()->originOverrides.empty())
+            return fail("Redo permutation or value");
+    }
+    return {};
 }
 
 inline Status checkPanelOwnership() {
@@ -77,6 +165,27 @@ inline Status checkPanelOwnership() {
     panel.projectBounds(view, context, 0, 0, id);
     panel.collect(id);
     if (panel.contains(command, view, 0)) return fail("Untagged sibling leaked into Isolate");
+    context.regions.clear();
+    auto rootRegion = context("base", Box{0, 0, 100, 100}, 1);
+    auto row = context("other", Box{5, 5, 20, 20}, 1, rootRegion);
+    context.paint(row, 0, 1);
+    panel.projectBounds(view, context, 0, 0, id);
+    panel.collect(id);
+    if (!panel.contains(command, view, 0)) return fail("Isolate lost a dynamic row");
+    context.regions.clear();
+    context.spans.clear();
+    context.paint(context("child", Box{5, 5, 20, 20}, 1), 0, 1);
+    panel.projectBounds(view, context, 0, 0, id);
+    panel.collect(id);
+    if (!panel.count() || !panel.contains(command, view, 0)) return fail("Unpainted container lost live content");
+    PanelStage offscreen;
+    if (auto s = offscreen.open(R"({"label":{"position":[-1100,0]}})"); !s) return s;
+    if (auto s = offscreen.prepare(view); !s) return s;
+    if (!offscreen.hit(-850, 250, 1) || offscreen.hit(-850, 250, 0)) return fail("Offscreen layout hit");
+    context.regions.clear();
+    context("label", Box{-1100, 0, 500, 500}, 1);
+    offscreen.projectBounds(view, context, 0, 0, 1);
+    if (!offscreen.hit(-850, 250, 1)) return fail("Offscreen preview hit");
     PanelStage shifted;
     if (auto s = shifted.open(R"({"label":{"position":[-60,0],"color":"#ff0000ff"}})"); !s) return s;
     if (auto s = shifted.prepare(view); !s) return s;

@@ -120,6 +120,7 @@ class Workspace {
     }
     bool inspecting() const { return widgets_ || origin_; }
     void closeStages() {
+        if (origin_ && origin_->blocked()) return;
         widgets_.reset();
         origin_.reset();
         preview_.clearSelection();
@@ -142,6 +143,7 @@ class Workspace {
         widgets_ = std::move(next);
     }
     void inspectOrigin(const std::string& name) {
+        if (origin_ && origin_->blocked()) return;
         script_.hide();
         if (script_.active) return;
         auto next = std::make_unique<OriginStage>(ui_);
@@ -571,6 +573,10 @@ class Workspace {
             selectionChanged(document_.edit.selection(), *index);
     }
     bool save() {
+        if (origin_) {
+            syncOrigin();
+            if (origin_->blocked() || origin_->dragging()) return false;
+        }
         if (!script_.saveAll()) {
             report(fail(script_.info), {});
             return false;
@@ -1274,7 +1280,9 @@ class Workspace {
         if (origin_ && edit) {
             ui_.text({x, 44, w, 24}, "Origin / edits apply to all", 0x93c5f5);
             ui_.text({x, 72, w, 24}, origin_->name);
-            if (ui_.button({x, 103, w, 25}, "Add to scene", true))
+            if (origin_->blocked())
+                origin_->resolve(ui_, document_, x, w);
+            else if (ui_.button({x, 103, w, 25}, "Add to scene", true))
                 originResult(Origin::insert(document_, origin_->name), "Added Origin");
             else if (ui_.button({x, 134, w, 24}, "Back to scene"))
                 closeStages();

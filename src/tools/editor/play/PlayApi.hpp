@@ -30,6 +30,7 @@ struct PreviewRegion {
     std::string name;
     int x, y, width, height;
     float scale;
+    unsigned parent{};
 };
 struct PreviewContext {
     std::vector<PreviewRegion> regions;
@@ -47,15 +48,15 @@ struct PreviewContext {
     bool autoSelect{};
     bool interactive{};
     float dt{};
-    unsigned operator()(std::string_view name, const auto& box, float scale) {
-        regions.push_back({std::string(name), box.x, box.y, box.w, box.h, scale});
+    unsigned operator()(std::string_view name, const auto& box, float scale, unsigned parent = 0) {
+        regions.push_back({std::string(name), box.x, box.y, box.w, box.h, scale, parent});
         return unsigned(regions.size());
     }
 };
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 14;
+    static constexpr unsigned revision = 15;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);

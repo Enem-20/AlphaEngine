@@ -2,6 +2,7 @@
 
 #include "UndoTree.hpp"
 #include <variant>
+#include <unordered_map>
 #include <algorithm>
 #include <vector>
 
@@ -13,7 +14,63 @@ template <class State, class Item> class SceneHistory {
         T value;
         void swap(State& state) { std::swap(state.data.scenes[scene].objects[object].*member, value); }
     };
+    struct Permutation {
+        struct Exchange { unsigned scene, a, b; };
+        std::vector<Exchange> moves;
+        bool reversed{};
+        bool capture(unsigned scene, const auto& before, const auto& after, std::vector<unsigned>& positions) {
+            const auto initial = moves.size();
+            positions.resize(before.size());
+            unsigned first = 0;
+            while (first < before.size()) {
+                if (before[first].id == after[first].id) {
+                    positions[first] = first;
+                    ++first;
+                } else if (first + 1 < before.size() && before[first].id == after[first + 1].id &&
+                           before[first + 1].id == after[first].id) {
+                    moves.push_back({scene, first, first + 1});
+                    positions[first] = first + 1;
+                    positions[first + 1] = first;
+                    first += 2;
+                } else
+                    break;
+            }
+            if (first == before.size()) return true;
+            moves.resize(initial);
+            std::unordered_map<int, unsigned> indices;
+            indices.reserve(after.size());
+            for (unsigned i = 0; i < after.size(); ++i)
+                indices.emplace(after[i].id, i);
+            if (indices.size() != after.size()) return false;
+            for (unsigned i = 0; i < before.size(); ++i) {
+                auto found = indices.find(before[i].id);
+                if (found == indices.end()) return false;
+                positions[i] = found->second;
+                indices.erase(found);
+            }
+            auto order = positions;
+            for (unsigned i = 0; i < order.size(); ++i)
+                while (order[i] != i) {
+                    unsigned j = order[i];
+                    moves.push_back({scene, i, j});
+                    std::swap(order[i], order[j]);
+                }
+            return true;
+        }
+        void apply(State& state) {
+            auto exchange = [&](Exchange move) {
+                auto& objects = state.data.scenes[move.scene].objects;
+                std::swap(objects[move.a], objects[move.b]);
+            };
+            if (reversed)
+                for (auto move : moves) exchange(move);
+            else
+                for (auto it = moves.rbegin(); it != moves.rend(); ++it) exchange(*it);
+            reversed = !reversed;
+        }
+    };
     struct Patch {
+        Permutation order;
         int page, index, anchor;
         std::vector<int> selected;
         decltype(State::origins) origins;
@@ -28,6 +85,8 @@ template <class State, class Item> class SceneHistory {
             std::swap(anchor, state.anchorId);
             selected.swap(state.selectedIds);
             origins.swap(state.origins);
+            const bool redo = order.reversed;
+            if (!redo) order.apply(state);
             for (auto& item : integers)
                 item.swap(state);
             for (auto& item : scales)
@@ -38,6 +97,7 @@ template <class State, class Item> class SceneHistory {
                 item.swap(state);
             for (auto& item : components)
                 item.swap(state);
+            if (redo) order.apply(state);
         }
         bool capture(const State& before, const State& after) {
             page = before.page;
@@ -49,10 +109,12 @@ template <class State, class Item> class SceneHistory {
                 auto& a = before.data.scenes[i].objects;
                 auto& b = after.data.scenes[i].objects;
                 if (a.size() != b.size()) return false;
+                std::vector<unsigned> positions;
                 for (unsigned j = 0; j < a.size(); ++j) {
                     auto& old = a[j];
-                    auto& next = b[j];
-                    if (old.id != next.id) return false;
+                    if (positions.empty() && old.id != b[j].id && !order.capture(i, a, b, positions))
+                        return false;
+                    auto& next = b[positions.empty() ? j : positions[j]];
                     auto add = [&](auto& list, auto... member) {
                         auto one = [&](auto key) {
                             if (old.*key != next.*key) list.push_back({i, j, key, old.*key});

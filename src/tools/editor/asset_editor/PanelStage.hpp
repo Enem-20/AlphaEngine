@@ -38,10 +38,13 @@ class PanelStage {
     }
     std::map<std::string, unsigned, std::less<>> ids_;
 
+    std::vector<unsigned> runtimeParents_;
     bool within(unsigned id, unsigned root) const {
+        size_t depth = 0;
         while (id && id != root) {
+            if (++depth > items_.size()) return false;
             if (!layout_[names_[id - 1]].visible) return false;
-            id = items_[id - 1].parent;
+            id = live_ && runtimeParents_[id] ? runtimeParents_[id] : items_[id - 1].parent;
         }
         return id == root;
     }
@@ -106,6 +109,7 @@ class PanelStage {
         for (auto& item : items_)
             item.visible = {};
         occurrences_.clear();
+        runtimeParents_.assign(items_.size() + 1, 0);
         regions_.clear();
         owners_.clear();
         for (auto& span : context.spans) {
@@ -118,6 +122,10 @@ class PanelStage {
             auto it = ids_.find(region.name);
             if (it == ids_.end() || !it->second) continue;
             auto& item = items_[it->second - 1];
+            if (region.parent && region.parent <= context.regions.size()) {
+                auto parent = ids_.find(context.regions[region.parent - 1].name);
+                if (parent != ids_.end()) runtimeParents_[item.id] = parent->second;
+            }
             UI::Pixels box{region.x - view.x, region.y - view.y, region.width, region.height};
             if (root) regions_.back() = {box, item.id};
             if (item.id == root) {
@@ -131,15 +139,25 @@ class PanelStage {
             auto r = item.visible;
             if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height) continue;
             item.area = box;
-            item.visible = box.intersect(clip);
+            item.visible = root ? box : box.intersect(clip);
             if (!root) scale_ = region.scale;
+        }
+        if (root && !count()) {
+            for (const auto& region : context.regions) {
+                auto it = ids_.find(region.name);
+                if (it == ids_.end() || !within(it->second, root)) continue;
+                scale_ = region.scale;
+                auto area = layout_.place(names_[root - 1], {0, 0, view.w, view.h}, scale_);
+                occurrences_.push_back({area.x, area.y, area.w, area.h});
+                break;
+            }
         }
         if (root && count()) {
             resolvePick(root, view);
             occurrence_ = std::min(occurrence_, count() - 1);
             auto& item = items_[root - 1];
             item.area = occurrences_[occurrence_];
-            item.visible = item.area.intersect(clip);
+            item.visible = item.area;
         }
     }
     void remember(unsigned id, Box view) {
@@ -190,7 +208,7 @@ class PanelStage {
     }
     const Page::Widget* hit(int x, int y, unsigned root, bool controls = false) const {
         for (auto i = items_.rbegin(); i != items_.rend(); ++i) {
-            auto r = i->visible;
+            auto r = root && !live_ ? i->area : i->visible;
             if (controls && !i->interactive) continue;
             if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height && within(i->id, root))
                 return &*i;

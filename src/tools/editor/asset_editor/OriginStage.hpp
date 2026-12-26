@@ -21,6 +21,8 @@ class OriginStage {
     ScenePreview preview_;
     bool focus_{true}, snap_{};
     bool adding_{};
+    std::string pendingError_;
+    std::uint64_t failedDraft_{}, failedProject_{};
     int choiceScroll_{};
     int scroll_{};
     SceneEdits edits_{doc_};
@@ -45,13 +47,35 @@ class OriginStage {
         if (auto status = session_.undo(redo); !status) field.error = status.error();
         first_ = true;
     }
-    Status sync(Document&) {
+    bool blocked() const { return !pendingError_.empty(); }
+    Status sync(Document& project, bool replace = false) {
         if (dragging()) return {};
+        if (!replace && blocked() && failedDraft_ == doc_.revision() && failedProject_ == project.revision())
+            return {};
         auto revision = doc_.revision();
-        auto status = session_.sync();
+        auto status = session_.sync(replace);
+        if (!status) {
+            pendingError_ = status.error();
+            failedDraft_ = doc_.revision();
+            failedProject_ = project.revision();
+        } else
+            pendingError_.clear();
         first_ = first_ || revision != doc_.revision() || doc_.dirty;
         doc_.dirty = false;
         return status;
+    }
+    void resolve(Surface& ui, Document& project, int x, int w) {
+        if (ui.button({x, 103, w, 25}, "Apply my draft", true, session_.pending()))
+            (void)sync(project, true);
+        else if (ui.button({x, 134, w, 24}, "Discard draft and reload")) {
+            if (auto s = session_.discard(); s) {
+                pendingError_.clear();
+                first_ = true;
+                field.cancel();
+            } else
+                pendingError_ = s.error();
+        }
+        ui.text({x, 165, w, 23}, pendingError_, 0xff9070);
     }
     explicit OriginStage(Surface& ui) : canvas_(doc_, ui, tool_) {}
     Status open(Document& projectDoc, const std::string& asset) { return session_.open(projectDoc, asset); }

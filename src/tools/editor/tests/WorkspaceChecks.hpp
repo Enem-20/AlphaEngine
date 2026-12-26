@@ -116,6 +116,7 @@ struct WorkspaceChecks {
         if (auto result = Origin::create(doc); !result)
             return result;
         const auto name = doc.edit.object()->origin;
+        if (auto s = checkOriginSession(doc, name); !s) return s;
         {
             OriginStage isolated(w.ui_);
             auto head = doc.history().head();
@@ -1541,6 +1542,7 @@ struct WorkspaceChecks {
         if (auto result = AssetDrop::check(file.parent_path() / "hierarchy" / "models"); !result)
             return result;
         if (auto s = checkOriginLinks(); !s) return s;
+        if (auto s = checkOriginHistory(); !s) return s;
         if (auto s = checkPanelOwnership(); !s) return s;
         if (auto result = checkTiles(); !result) return result;
         if (auto result = SpriteEditor::check(file.parent_path() / "hierarchy" / "sprites"); !result)

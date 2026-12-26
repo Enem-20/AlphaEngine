@@ -6,11 +6,13 @@ class OriginSession {
     Document* project_{};
     std::uint64_t revision_{}, projectRevision_{};
     using Asset = Authoring::Origin<LevelFormat>;
+    std::string baseline_;
     Status reload() {
         auto file = project_->origin(name);
         if (!file) return fail(file.error());
         auto decoded = Asset::decode(*file, validator(project_->catalog));
         if (!decoded) return fail(decoded.error());
+        baseline_ = std::move(*file);
         auto& edit = document.edit;
         auto id = edit.object() ? edit.object()->id : 0;
         document.catalog = project_->catalog;
@@ -39,16 +41,25 @@ class OriginSession {
         name = asset;
         return reload();
     }
+    bool pending() const { return revision_ != document.revision(); }
+    Status discard() { return reload(); }
     Status undo(bool redo) {
+        if (pending()) return fail("Resolve the pending Origin edit before Undo");
         project_->undo(redo);
         return reload();
     }
-    Status sync() {
-        if (projectRevision_ != project_->revision()) return reload();
-        if (revision_ == document.revision()) return {};
+    Status sync(bool replace = false) {
+        if (revision_ == document.revision())
+            return projectRevision_ == project_->revision() ? Status{} : reload();
+        if (projectRevision_ != project_->revision()) {
+            auto current = project_->origin(name);
+            if (!current) return fail(current.error());
+            if (!replace && *current != baseline_) return fail("Origin changed during editing. Local draft retained.");
+        }
         auto capture = Asset::capture(document.edit.scene(), 0);
         auto result = capture ? Origin::update(*project_, name, *capture) : Status(fail(capture.error()));
-        if (!result) return reload() ? result : Status(fail("Cannot restore Origin"));
+        if (!result) return result;
+        baseline_ = project_->edit.origins.at(name);
         revision_ = document.revision();
         projectRevision_ = project_->revision();
         return {};
