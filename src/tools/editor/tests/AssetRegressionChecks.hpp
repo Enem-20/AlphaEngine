@@ -77,6 +77,16 @@ inline Status checkPanelOwnership() {
     panel.projectBounds(view, context, 0, 0, id);
     panel.collect(id);
     if (panel.contains(command, view, 0)) return fail("Untagged sibling leaked into Isolate");
+    PanelStage shifted;
+    if (auto s = shifted.open(R"({"label":{"position":[-60,0],"color":"#ff0000ff"}})"); !s) return s;
+    if (auto s = shifted.prepare(view); !s) return s;
+    for (unsigned root : {0u, 1u}) {
+        frame.begin();
+        if (auto s = shifted.draw(frame, view, [](auto) { return true; }, root); !s) return s;
+        auto result = frame.frame();
+        if (result.count != 1 || result.commands[0].points[0].x != (root ? -60 : 0))
+            return fail("Widget clipped before Isolate projection");
+    }
     WidgetSource source;
     source.load(R"({"Box":{}})", false, true);
     std::string value;

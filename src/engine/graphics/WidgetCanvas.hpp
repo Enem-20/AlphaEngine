@@ -59,6 +59,9 @@ class WidgetCanvas {
 
   public:
     Region area;
+#if ALPHA_EDITOR || ALPHA_PLAY_MODULE
+    static constexpr Region commandBounds{-32767, -32767, 65534, 65534};
+#endif
     bool ok{true};
     WidgetCanvas(GameFrame& frame, Region bounds, const BitmapFont& font)
         : frame_(frame), font_(font), area(bounds) {}
@@ -79,9 +82,13 @@ class WidgetCanvas {
 #if ALPHA_PLAY_MODULE
         Trace trace{frame_, r.trace};
 #endif
-        int x = std::max(r.x, area.x), y = std::max(r.y, area.y);
-        int w = std::min(r.x + r.w, area.x + area.w) - x;
-        int h = std::min(r.y + r.h, area.y + area.h) - y;
+        auto clip = area;
+#if ALPHA_PLAY_MODULE
+        if (PanelTrace::isolated()) clip = commandBounds;
+#endif
+        int x = std::max(r.x, clip.x), y = std::max(r.y, clip.y);
+        int w = std::min(r.x + r.w, clip.x + clip.w) - x;
+        int h = std::min(r.y + r.h, clip.y + clip.h) - y;
         if (w <= 0 || h <= 0)
             return;
         if (source && (!persistent || u || v || du != 1 || dv != 1 || w != r.w || h != r.h)) {

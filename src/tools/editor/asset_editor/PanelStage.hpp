@@ -207,7 +207,8 @@ class PanelStage {
         return {};
     }
     Status draw(GameFrame& frame, Box view, auto&&, unsigned root) {
-        UI::WidgetCanvas canvas(frame, {view.x, view.y, view.w, view.h}, font_);
+        auto clip = root ? UI::WidgetCanvas::commandBounds : UI::WidgetArea{view.x, view.y, view.w, view.h};
+        UI::WidgetCanvas canvas(frame, clip, font_);
         for (const auto& item : items_) {
             if (!within(item.id, root)) continue;
             auto& spec = layout_[names_[item.id - 1]];

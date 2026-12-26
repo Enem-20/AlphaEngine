@@ -119,7 +119,7 @@ class GamePreview {
             std::optional<UI::PanelTrace> trace;
             if (context) {
                 configure(panel_, *context);
-                trace.emplace(*context);
+                trace.emplace(*context, !context->focus.empty());
             }
             if (!panel_.draw(controls, runtime, view))
                 controls.text({view.x + 8, view.y + 8, view.w, 23}, "Panel draw failed", 0xff9988);
@@ -140,7 +140,7 @@ class GamePreview {
                 preview_.update(sample_, input, true, canvas.area, context->dt);
             }
             std::optional<UI::PanelTrace> trace;
-            if (context) trace.emplace(*context);
+            if (context) trace.emplace(*context, !context->focus.empty());
             preview_.draw(canvas, sample_);
             if (context && sample_.active()) {
                 const auto& roles = preview_.roles;
