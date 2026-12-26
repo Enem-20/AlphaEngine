@@ -12,14 +12,15 @@ namespace Alpha::Engine::UI {
 class PanelTrace {
     static inline thread_local PanelTrace* current_{};
     PanelTrace* previous_{};
+    bool isolated_;
     void* context_;
     void (*paint_)(void*, unsigned, unsigned, unsigned);
     unsigned (*emit_)(void*, std::string_view, WidgetArea, float);
 
   public:
     template<class Sink>
-    explicit PanelTrace(Sink& sink)
-        : previous_(current_), context_(&sink),
+    explicit PanelTrace(Sink& sink, bool isolated = false)
+        : previous_(current_), isolated_(isolated), context_(&sink),
           paint_([](void* context, unsigned id, unsigned first, unsigned end) {
               static_cast<Sink*>(context)->paint(id, first, end);
           }),
@@ -28,6 +29,7 @@ class PanelTrace {
           }) { current_ = this; }
     PanelTrace(const PanelTrace&) = delete;
     ~PanelTrace() { current_ = previous_; }
+    static bool isolated() { return current_ && current_->isolated_; }
     static void record(std::string_view name, WidgetArea& area, float scale) {
         if (current_) area.trace = current_->emit_(current_->context_, name, area, scale);
     }
