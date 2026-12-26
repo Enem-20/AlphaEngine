@@ -432,19 +432,26 @@ Result<std::uint64_t> detail::DesktopScene::revision() const {
     return world_->host.sceneRevision;
 }
 
+Status detail::DesktopScene::withObjectRollback(void* context, Status (*run)(void*), CreationScope scope) {
+    if (auto status = world_->requireOwner(); !status) return status;
+    detail::RuntimeAccess::Activation activation(world_->access);
+    return world_->creations.run(*this, [&] { return run(context); }, scope);
+}
+
 Result<GameObject*> detail::DesktopScene::createObject(std::string name) {
     if (auto status = world_->requireOwner(); !status)
         return std::unexpected(std::move(status).error());
-    return world_->scene.create(*world_, std::move(name));
+    return world_->creations.create(*this, [&] { return world_->scene.create(*world_, std::move(name)); });
 }
 
 GameObject* detail::DesktopScene::findObject(std::uint64_t id) const noexcept {
     if (!world_->requireOwner()) return nullptr;
-    return world_->scene.find(id);
+    return world_->creations.hidden(id) ? nullptr : world_->scene.find(id);
 }
 
 Status detail::DesktopScene::destroyObject(std::uint64_t id) {
     if (auto status = world_->requireOwner(); !status) return status;
+    if (world_->creations.hidden(id)) return fail("Unknown object");
     return world_->scene.destroy(id);
 }
 

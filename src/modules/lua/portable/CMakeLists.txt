@@ -1,7 +1,4 @@
 alpha_library(AlphaPortableLua PortableLua PORTABLE PortableLua.cpp)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Widgets.lua")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Widgets.lua" widgets)
-file(CONFIGURE OUTPUT Widgets.inc CONTENT "R\"ALPHA(${widgets})ALPHA\"" @ONLY)
 target_include_directories(AlphaPortableLua PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(AlphaPortableLua PUBLIC AlphaSDK)
 target_compile_definitions(AlphaPortableLua PUBLIC ALPHA_PORTABLE_LUA=1)

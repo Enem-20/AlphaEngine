@@ -1,7 +1,11 @@
 #pragma once
 
+#include <Alpha/Contracts/Rectangle.hpp>
 #include <Alpha/Engine/GameObject.hpp>
 #include <cmath>
+#include <type_traits>
+#include <Alpha/Engine/GameLimits.hpp>
+#include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
 #if ALPHA_PORTABLE_2D || ALPHA_PORTABLE_3D
 #include <Alpha/Engine/PortableScene.hpp>
@@ -11,8 +15,77 @@
 #endif
 
 namespace Alpha::Engine::Physics {
+enum class BodySpace { None, Flat, Solid, Automatic };
+
+struct BodyRevision {
+    enum class Source { None, Automatic, Layout };
+    unsigned long long membership{};
+    unsigned count{}, layout{};
+    Source source{};
+    bool operator==(const BodyRevision&) const = default;
+
+    void include(unsigned size) {
+        source = Source::None;
+        if (size > count) count = size;
+    }
+    bool mayContain(unsigned index) const { return index < count; }
+};
+
+struct BodyRegistration {
+    template<class Component>
+    static Component* bodyFor(GameObject& item, BodySpace space, auto&& solid) {
+        constexpr auto expected = std::is_same_v<Component, RigidBody2D> ? BodySpace::Flat : BodySpace::Solid;
+        if (space != BodySpace::Automatic && space != expected) return nullptr;
+        auto* body = item.getComponent<Component>();
+#if ALPHA_PHYSICS_2D && ALPHA_PHYSICS_3D
+        if (body && space == BodySpace::Automatic) {
+            using Other = std::conditional_t<std::is_same_v<Component, RigidBody2D>, RigidBody3D, RigidBody2D>;
+            if (item.getComponent<Other>() && (solid() != (expected == BodySpace::Solid))) return nullptr;
+        }
+#endif
+        return body;
+    }
+
+    template<class Component>
+    static bool reconcileLayer(auto& layer, unsigned count, auto& find, auto& space, auto& solid) {
+        auto bodyAt = [&](auto& item, unsigned i) {
+            return bodyFor<Component>(item, space(i), [&] { return solid(i); });
+        };
+        constexpr unsigned limit = GameLimits::dynamic ? 0 : (GameLimits::objects + 31) / 32;
+        detail::GameBuffer<unsigned, limit> registered;
+        const unsigned words = count / 32 + (count % 32 != 0);
+        if (!registered.ensure(words)) return false;
+        for (unsigned i = 0; i < words; ++i) registered[i] = 0;
+        layer.retain([&](unsigned i) {
+            auto* item = i < count ? find(i) : nullptr;
+            if (!item || !bodyAt(*item, i)) return false;
+            registered[i / 32] |= 1u << (i % 32);
+            return true;
+        });
+        for (unsigned i = 0; i < count; ++i) {
+            if (registered[i / 32] & (1u << (i % 32))) continue;
+            auto* item = find(i);
+            auto* body = item ? bodyAt(*item, i) : nullptr;
+            if (!body) continue;
+            const auto* rect = item->template getComponent<Rectangle>();
+            if (!layer.add(i, item->transform(), *body, rect ? rect->width : 1, rect ? rect->height : 1))
+                return false;
+        }
+        return true;
+    }
+};
+
 class ScenePhysics {
     float elapsed_{};
+    BodyRevision registration_;
+
+    bool hasSolid([[maybe_unused]] unsigned index) const {
+#if ALPHA_PHYSICS_3D
+        return solid.contains(index);
+#else
+        return false;
+#endif
+    }
 
   public:
 #if ALPHA_PORTABLE_2D
@@ -33,6 +106,7 @@ class ScenePhysics {
 #endif
     void reset() {
         elapsed_ = 0;
+        registration_ = {};
 #if ALPHA_PHYSICS_2D
         flat.reset();
 #endif
@@ -60,15 +134,60 @@ class ScenePhysics {
     }
 #endif
     bool add(unsigned index, GameObject& item, bool spatial, float width = 0, float height = 0) {
+        return append(index, item, spatial, width, height);
+    }
+
+    bool append(unsigned index, GameObject& item, bool spatial, float width, float height) {
+        return append(index, item, spatial ? BodySpace::Solid : BodySpace::Flat, width, height);
+    }
+
+    bool append(unsigned index, GameObject& item, BodySpace space, float width, float height) {
 #if ALPHA_PHYSICS_2D
-        if (!spatial)
-            if (auto* rb = item.getComponent<RigidBody2D>())
-                return flat.add(index, item.transform(), *rb, width, height);
+        if (registration_.mayContain(index) && flat.contains(index))
+            return space == BodySpace::Flat || space == BodySpace::Automatic;
 #endif
 #if ALPHA_PHYSICS_3D
-        if (spatial)
-            if (auto* rb = item.getComponent<RigidBody3D>())
-                return solid.add(index, item.transform(), *rb, width, height);
+        if (registration_.mayContain(index) && solid.contains(index))
+            return space == BodySpace::Solid || space == BodySpace::Automatic;
+#endif
+        if (index == ~0u) return false;
+        registration_.include(index + 1);
+        auto absent = [] { return false; };
+#if ALPHA_PHYSICS_2D
+        if (auto* rb = BodyRegistration::bodyFor<RigidBody2D>(item, space, absent))
+            return flat.add(index, item.transform(), *rb, width, height);
+#endif
+#if ALPHA_PHYSICS_3D
+        if (auto* rb = BodyRegistration::bodyFor<RigidBody3D>(item, space, absent))
+            return solid.add(index, item.transform(), *rb, width, height);
+#endif
+        return true;
+    }
+
+    bool reconcile(unsigned long long membership, unsigned count, auto&& find) {
+        const BodyRevision key{membership, count, 0, BodyRevision::Source::Automatic};
+        if (registration_ == key) return true;
+        if (!reconcile(membership, count, find, [](unsigned) { return BodySpace::Automatic; })) return false;
+        registration_ = key;
+        return true;
+    }
+
+    bool reconcile(unsigned long long membership, unsigned count, auto&& find, auto&& space, unsigned layout) {
+        const BodyRevision key{membership, count, layout, BodyRevision::Source::Layout};
+        if (registration_ == key) return true;
+        if (!reconcile(membership, count, find, space)) return false;
+        registration_ = key;
+        return true;
+    }
+
+    bool reconcile(unsigned long long, unsigned count, auto&& find, auto&& space) {
+        registration_.include(count);
+        auto isSolid = [&](unsigned i) { return hasSolid(i); };
+#if ALPHA_PHYSICS_2D
+        if (!BodyRegistration::reconcileLayer<RigidBody2D>(flat, count, find, space, isSolid)) return false;
+#endif
+#if ALPHA_PHYSICS_3D
+        if (!BodyRegistration::reconcileLayer<RigidBody3D>(solid, count, find, space, isSolid)) return false;
 #endif
         return true;
     }

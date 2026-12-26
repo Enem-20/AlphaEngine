@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeHints.hpp"
+#include <Alpha/Engine/WidgetTree.hpp>
 #include <concepts>
 
 namespace Editor {
@@ -8,6 +9,20 @@ struct LanguageData {
     const std::filesystem::path& path;
     CodeWords& words;
     CodeHints& hints;
+    static void widgets(CodeWords& target) {
+#if ALPHA_HAS_STATIC_REFLECTION
+        using namespace Alpha::Engine::UI;
+        WidgetSchema::eachWidget([&]<class T>(std::string_view name) {
+            target.emplace(name);
+            WidgetSchema::fields<T>([&]<std::meta::info field> {
+                target.emplace(std::define_static_string(std::meta::identifier_of(field)));
+            });
+        });
+#else
+        add(target, "Column Label Icon wrapText padding gap background anchor");
+#endif
+        add(target, "fontSize widget id");
+    }
     static void add(CodeWords& target, const char* source) {
         std::istringstream stream(source);
         for (std::string word; stream >> word;) target.insert(word);
@@ -17,6 +32,10 @@ struct JsonLanguage {
     static bool accepts(const std::filesystem::path& ext) { return ext == ".json" || ext == ".mat"; }
     static void populate(LanguageData& data) {
         auto& [path, words_, hints] = data;
+        if (path.parent_path().filename() == "ui" || path.filename().string().ends_with(".ui.json")) {
+            LanguageData::widgets(words_);
+            LanguageData::add(words_, "type children id");
+        }
         if (path.filename().string().ends_with(".ui.json"))
             LanguageData::add(
                 words_,
@@ -53,6 +72,7 @@ struct LuaLanguage {
     static bool accepts(const std::filesystem::path& ext) { return ext == ".lua"; }
     static void populate(LanguageData& data) {
         auto& [path, words_, hints] = data;
+        LanguageData::widgets(words_);
         if (path.parent_path().filename() == "editor")
             LanguageData::add(
                 words_,
@@ -78,7 +98,7 @@ struct LuaLanguage {
         LanguageData::add(
             words_, "ui mount bind state set get onClick onChange createObject destroyObject findObject "
                     "addComponent getComponent self Awake Start Update OnEnable OnDisable OnDestroy string "
-                    "format math assert Label Icon wrapText");
+                    "format math assert");
         if (!project.build.empty()) {
             hints.read(project.build / "lua/AlphaEngine.lua");
             hints.read(project.build / "lua/GameScripts.lua");
@@ -87,6 +107,7 @@ struct LuaLanguage {
             hints.read(std::filesystem::path(project.sdk) / "lib/cmake/AlphaEngine/scripts/LuaEngine.lua.in");
         if (path.parent_path().filename() == "editor") hints.read(project.root / "tools/editor/Editor.lua");
         for (auto api : {"ui:mount(root)", "ui:state(initial)", "ui:bind(deps, compute)", "ui:findObject(id)",
+                         "ui:widget(id)", "ui:createObject()", "ui:destroyObject(object)",
                          "self:getComponent(name)", "Update(dt)", "Start()", "Awake()"})
             hints.add(api);
     }
@@ -152,7 +173,7 @@ template<CodeLanguage... Services> struct LanguageRegistry {
         [&]<class Canvas> {
             if constexpr (requires { Canvas::eachType(reflect); }) Canvas::eachType(reflect);
             else LanguageData::add(words_, "Canvas RectTransform Button ProgressBar Slider");
-        }.template operator()<UI::GameCanvas>();
+        }.template operator()<Alpha::Engine::UI::GameCanvas>();
 #endif
     }
 };

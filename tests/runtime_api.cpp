@@ -17,6 +17,13 @@ struct StaticHost {
 };
 
 static_assert(detail::ModuleCatalog<StaticHost>);
+static_assert(!detail::SceneTransactions<StaticHost>);
+struct PartialScene {
+    struct CreationScope {};
+    PartialScene& scene();
+};
+static_assert(!detail::SceneTransactions<PartialScene>);
+static_assert(detail::SceneTransactions<detail::RuntimeServices>);
 static_assert(!detail::LoadsModules<StaticHost> && !detail::LoadsBuiltins<StaticHost> && !detail::UnloadsModules<StaticHost>);
 static_assert(detail::ModuleCatalog<detail::RuntimeServices> && detail::LoadsModules<detail::RuntimeServices>);
 

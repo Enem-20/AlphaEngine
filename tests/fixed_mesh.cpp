@@ -31,6 +31,19 @@ int main() {
     const Mesh mesh{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}, 0x224488, true};
     DrawCommand commands[16];
     FrameEncoder encoder(commands, 16);
+    {
+        FixedMeshRenderer<4, 16, true> deferred;
+        static_assert(sizeof(deferred) < sizeof(FixedMeshRenderer<4, 16>));
+        CHECK_ERROR(deferred.draw({}, mesh));
+        CHECK_ERROR(deferred.begin(0, 240));
+        for (unsigned i = 0; i < 2; ++i) {
+            MUST(deferred.begin(320, 240));
+            MUST(deferred.draw({}, mesh));
+            MUST(deferred.submit(encoder));
+            CHECK(encoder.frame().count == 1 && commands[0].color == mesh.tint);
+            encoder.begin();
+        }
+    }
     FixedMeshRenderer<4,16> renderer;
     CHECK_ERROR(renderer.draw({}, mesh));
     CHECK_ERROR(renderer.begin(0, 240));

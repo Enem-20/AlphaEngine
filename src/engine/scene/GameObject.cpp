@@ -295,7 +295,7 @@ void DesktopScene::eachObject(void* context, void (*visit)(void*, GameObject&)) 
         for (std::size_t i = 0; i < ids.size(); ++i) {
             auto* object = i < objects.size() && objects[i]->id() == ids[i]
                 ? objects[i].get() : findObject(ids[i]);
-            if (object) visit(context, *object);
+            if (object && !world_->creations.hidden(ids[i])) visit(context, *object);
             if (revision != scene) return;
         }
         return;
@@ -306,7 +306,7 @@ void DesktopScene::eachObject(void* context, void (*visit)(void*, GameObject&)) 
         auto& object = *objects[i];
         const auto id = object.state_->id;
         if (id >= end) break;
-        visit(context, object);
+        if (!world_->creations.hidden(id)) visit(context, object);
         if (revision != scene) return;
         if (i < objects.size() && objects[i]->state_->id == id) ++i;
         else i = std::ranges::upper_bound(objects, id, {}, &GameObject::id) - objects.begin();

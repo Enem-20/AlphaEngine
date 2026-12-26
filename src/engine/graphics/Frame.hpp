@@ -80,18 +80,17 @@ class FrameEncoder {
             if (px < -extent || py < -extent || px > clipWidth_ + extent || py > clipHeight_ + extent)
                 return true;
         }
-        int u = dx >> 1, b = dy >> 1, v = 0, a = 0;
-        if (magnitude(angle)) {
-            const unsigned phase = phaseFromDegrees(angle);
-            const int s = sin12(phase), c = cos12(phase);
-            u = (c * dx) >> 13;
-            v = (s * dx) >> 13;
-            a = (-s * dy) >> 13;
-            b = (c * dy) >> 13;
-        }
         const auto point = [](int x, int y) {
             return DrawCommand::Point{short((x + 128 - (x < 0)) >> 8), short((y + 128 - (y < 0)) >> 8)};
         };
+        if (!magnitude(angle)) {
+            const int hx = dx >> 1, hy = dy >> 1;
+            return submitScreenQuad(point(px - hx, py - hy), point(px + hx, py + hy), rgb, area, surface);
+        }
+        const unsigned phase = phaseFromDegrees(angle);
+        const int s = sin12(phase), c = cos12(phase);
+        const int u = (c * dx) >> 13, v = (s * dx) >> 13;
+        const int a = (-s * dy) >> 13, b = (c * dy) >> 13;
         return submit({{point(px-u-a,py-v-b), point(px+u-a,py+v-b), point(px+u+a,py+v+b), point(px-u+a,py-v+b)},
                        rgb, area.u, area.v, area.w, area.h, surface});
 #else
@@ -124,7 +123,13 @@ public:
                 if (!status || !object.active()) return;
                 const auto* transform = object.template getComponent<Transform>();
                 if (!transform) return;
-                if constexpr (!std::is_same_v<Cached, std::nullptr_t>) {
+                if constexpr (requires(const Rectangle*& r) { cached(object, r); }) {
+                    const Rectangle* hit = nullptr;
+                    if (cached(object, hit)) {
+                        if (hit) status = paint(output, *transform, hit, nullptr);
+                        return;
+                    }
+                } else if constexpr (!std::is_same_v<Cached, std::nullptr_t>) {
                     if (const auto* rectangle = cached(object)) {
                         status = paint(output, *transform, rectangle, nullptr);
                         return;

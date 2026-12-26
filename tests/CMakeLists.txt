@@ -18,6 +18,12 @@ if(TARGET Alpha::Injection)
     target_link_libraries(test_injection PRIVATE Alpha::Injection)
 endif()
 
+add_test(NAME windows_host_cache COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/windows.cmake")
+if(CMAKE_GENERATOR MATCHES "^Ninja")
+    get_filename_component(ninja_bin "${CMAKE_MAKE_PROGRAM}" DIRECTORY)
+    add_test(NAME clean_cache COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/clean_cache.cmake")
+    set_tests_properties(clean_cache PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${ninja_bin}")
+endif()
 add_test(NAME platform_assets COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/platform_assets" -B "${CMAKE_CURRENT_BINARY_DIR}/platform-assets-check")
 add_test(NAME toolchain_package_v2 COMMAND "${CMAKE_COMMAND}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_package_v2/Test.cmake")

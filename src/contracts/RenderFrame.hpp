@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Contracts/Rectangle.hpp>
+#include <cstring>
 #include <Alpha/Contracts/ComponentView.hpp>
 #include <Alpha/Contracts/Transform.hpp>
 #if !ALPHA_PS1
@@ -24,6 +25,15 @@ struct TexturePage {
     const std::uint16_t* pixels{};
     unsigned width{}, height{}, revision{};
     const std::uint8_t* rgba{};
+#if ALPHA_PS1
+    const std::uint8_t* mask{};
+    constexpr void expandMaskRow(unsigned y, std::uint16_t* out) const {
+        const auto* row = mask + y * ((width + 7) / 8);
+        for (unsigned x = 0; x < width; ++x)
+            out[x] = row[x >> 3] & (1u << (x & 7)) ? 0xffff : 0;
+    }
+#endif
+    constexpr bool operator==(const TexturePage&) const = default;
     static constexpr std::uint16_t pack(const std::uint8_t* p) noexcept {
         return p[3] < 128 ? 0 : pixel((unsigned(p[0]) << 16) | (unsigned(p[1]) << 8) | p[2]);
     }
@@ -34,8 +44,33 @@ struct TexturePage {
         }
         out[3] = p ? 255 : 0;
     }
+    void copyRow(unsigned y, std::uint16_t* out) const noexcept {
+#if ALPHA_PS1
+        if (mask) return expandMaskRow(y, out);
+#endif
+        if (pixels) std::memcpy(out, pixels + y * width, width * sizeof(*out));
+        else for (unsigned x = 0; x < width; ++x)
+            out[x] = pack(rgba + 4 * (y * width + x));
+    }
+    void copyRgba(std::uint8_t* out) const noexcept {
+        if (rgba) std::memcpy(out, rgba, width * height * 4);
+#if ALPHA_PS1
+        else if (mask) {
+            for (unsigned y = 0; y < height; ++y) {
+                const auto* row = mask + y * ((width + 7) / 8);
+                for (unsigned x = 0; x < width; ++x)
+                    std::memset(out + 4 * (y * width + x), row[x >> 3] & (1u << (x & 7)) ? 255 : 0, 4);
+            }
+        }
+#endif
+        else for (unsigned i = 0; i < width * height; ++i) expand(pixels[i], out + 4 * i);
+    }
     constexpr bool valid() const {
-        if (bool(pixels) == bool(rgba)) return false;
+        unsigned sources = unsigned(bool(pixels)) + unsigned(bool(rgba));
+#if ALPHA_PS1
+        sources += unsigned(bool(mask));
+#endif
+        if (sources != 1) return false;
         return width && height && width <= 256 && height <= 256 && revision;
     }
 };

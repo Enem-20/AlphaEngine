@@ -60,10 +60,25 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
         for (unsigned pass = 0; pass < iterations; ++pass) {
             orderByStart(bodies, order, count);
             bool changed = false;
+            unsigned candidate = 0;
+            auto passive = [](const Body& body) { return !body.sensor && !(body.inverseMass > S{}); };
             for (unsigned i = 0; i < count; ++i) {
                 auto& a = bodies[order[i]];
+                unsigned first = i + 1;
+                if (passive(a)) {
+                    if (candidate <= i) {
+                        candidate = first;
+                        while (candidate < count && passive(bodies[order[candidate]])) ++candidate;
+                    }
+                    if (candidate == count) break;
+                    first = candidate;
+                }
                 auto right = a.position[sweepAxis] + a.extent(sweepAxis);
-                for (unsigned j = i + 1; j < count; ++j) {
+                if (first > i + 1) {
+                    const auto& skipped = bodies[order[first - 1]];
+                    if (skipped.position[sweepAxis] - skipped.extent(sweepAxis) > right) continue;
+                }
+                for (unsigned j = first; j < count; ++j) {
                     auto& b = bodies[order[j]];
                     if (b.position[sweepAxis] - b.extent(sweepAxis) > right)
                         break;
@@ -76,8 +91,10 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
                     if (!contact::detect(a, b, hit))
                         continue;
                     changed = true;
-                    if (!pass)
+                    if (!pass) {
                         notify(static_cast<const Body&>(a), static_cast<const Body&>(b), hit);
+                        candidate = 0;
+                    }
                     if (!sensor)
                         contact::resolve(a, b, hit);
                     right = a.position[sweepAxis] + a.extent(sweepAxis);

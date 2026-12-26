@@ -4,6 +4,9 @@
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <new>
 #include <type_traits>
+#if !ALPHA_PS1
+#include <bit>
+#endif
 
 namespace Alpha::Engine {
 
@@ -11,10 +14,11 @@ namespace detail {
 
 template<class Policy, class... Components> class TypedScene;
 struct FixedPersistence;
-template<unsigned N, class... T> struct FixedColumns { using Type = void; };
+template<class Policy, class... T> struct FixedColumns { using Type = void; };
 
-template<unsigned N, class T, class... Rest>
-struct FixedColumns<N, T, Rest...> {
+template<class Policy, class T, class... Rest>
+struct FixedColumns<Policy, T, Rest...> {
+    static constexpr unsigned N = Policy::page;
     static_assert(std::is_trivially_copyable_v<T> && std::is_nothrow_copy_constructible_v<T>);
     static_assert((!std::is_same_v<T, Rest> && ...), "Duplicate component type");
 
@@ -24,13 +28,20 @@ struct FixedColumns<N, T, Rest...> {
         T value;
         constexpr Cell() noexcept : empty{} {}
     };
-    Cell cells[N];
+    static constexpr bool deferred = Policy::template deferred<T>;
+    std::conditional_t<deferred, GameBuffer<Cell, 0>, Cell[N]> cells;
+    bool prepare() noexcept {
+        if constexpr (deferred) return cells.ensure(N);
+        else return true;
+    }
     unsigned char active[N]{};
-    FixedColumns<N, Rest...> rest;
+    FixedColumns<Policy, Rest...> rest;
 };
 
-template<unsigned Limit, bool Grow, unsigned Stride>
+template<unsigned Limit, bool Grow, unsigned Stride, class... Deferred>
 struct ScenePolicy {
+    template<class T>
+    static constexpr bool deferred = Grow && !std::is_same_v<T, Transform> && (std::is_same_v<T, Deferred> || ...);
     static_assert(Limit && Limit <= Stride);
     static constexpr unsigned stride = Stride;
     static constexpr bool dynamic = Grow;
@@ -86,7 +97,10 @@ class BasicScene {
 public:
     template<class T> static constexpr bool hasComponentType = (std::is_same_v<T, Components> || ...);
     static constexpr unsigned capacity = Policy::capacity;
-    template<class F> static void eachType(F&& visit) { (visit.template operator()<Components>(), ...); }
+    template<class T> static constexpr bool deferred = Policy::template deferred<T>;
+    static constexpr unsigned slot(unsigned id) noexcept { return (id - 1) % Policy::stride; }
+    template<class F> static constexpr bool anyType(F&& match) { return (match.template operator()<Components>() || ...); }
+    template<class F> static constexpr void eachType(F&& visit) { (visit.template operator()<Components>(), ...); }
 
     class Object {
         friend class BasicScene;
@@ -120,7 +134,7 @@ public:
         template<class T> [[nodiscard]] T* addComponent(const T& initial = {}) noexcept {
             if (!scene_) return nullptr;
             auto& data = column<T>(scene_->page(index_).columns);
-            if (data.active[Policy::offset(index_)]) return nullptr;
+            if (data.active[Policy::offset(index_)] || !data.prepare()) return nullptr;
             auto* value = ::new (&data.cells[Policy::offset(index_)].value) T(initial);
             data.active[Policy::offset(index_)] = true;
             return value;
@@ -161,6 +175,7 @@ public:
         Object& object = at(index);
         if (free_) free_ = object.index_;
         object.scene_ = this;
+        occupy(index);
         object.enabled_ = true;
         object.index_ = index;
         if (!object.id_ || object.id_ > ~0u - Policy::stride) object.id_ = index + 1;
@@ -177,7 +192,7 @@ public:
 
     Object* findObject(unsigned id) noexcept {
         if (!id) return nullptr;
-        const unsigned index = (id - 1) % Policy::stride;
+        const unsigned index = slot(id);
         if (index >= end_) return nullptr;
         auto& object = at(index);
         return object.id() == id ? &object : nullptr;
@@ -188,13 +203,11 @@ public:
     }
 
     template<class F> void eachObject(F&& visit) {
-        for (unsigned i = 0, end = end_; i < end; ++i)
-            if (at(i).scene_) visit(at(i));
+        traverse(*this, visit);
     }
 
     template<class F> void eachObject(F&& visit) const {
-        for (unsigned i = 0, end = end_; i < end; ++i)
-            if (at(i).scene_) visit(at(i));
+        traverse(*this, visit);
     }
 
     [[nodiscard]] bool destroyObject(Object& object) noexcept {
@@ -202,6 +215,7 @@ public:
         (static_cast<void>(object.template erase<Components>()), ...);
         object.scene_ = nullptr;
         const auto index = object.index_;
+        if constexpr (Policy::dynamic) page(index).live &= ~(1ull << Policy::offset(index));
         object.index_ = free_;
         free_ = index + 1;
         --size_;
@@ -209,16 +223,46 @@ public:
     }
 
     template<class... T, class F> void each(F&& visit) {
-        for (unsigned first = 0, end = end_; first < end; first += pageSize)
+        for (unsigned first = 0, end = end_; first < end; first += pageSize) {
+            if constexpr (Policy::dynamic) if (!page(first).live) continue;
             eachImpl(visit, end - first, column<T>(page(first).columns)...);
+        }
     }
 
     template<class... T, class F> void each(F&& visit) const {
-        for (unsigned first = 0, end = end_; first < end; first += pageSize)
+        for (unsigned first = 0, end = end_; first < end; first += pageSize) {
+            if constexpr (Policy::dynamic) if (!page(first).live) continue;
             eachImpl(visit, end - first, column<T>(page(first).columns)...);
+        }
     }
 
 private:
+    void occupy(unsigned index) noexcept {
+        if constexpr (Policy::dynamic) page(index).live |= 1ull << Policy::offset(index);
+    }
+
+    static void traverse(auto& self, auto& visit) {
+        const unsigned end = self.end_;
+#if !ALPHA_PS1
+        if constexpr (Policy::dynamic) {
+            static_assert(pageSize == 64);
+            for (unsigned base = 0; base < end; base += pageSize) {
+                auto& block = self.page(base);
+                auto bits = block.live;
+                while (bits) {
+                    const unsigned offset = std::countr_zero(bits);
+                    if (base + offset >= end) return;
+                    visit(block.objects[offset]);
+                    bits = block.live & (~1ull << offset);
+                }
+            }
+            return;
+        }
+#endif
+        for (unsigned i = 0; i < end; ++i)
+            if (self.at(i).scene_) visit(self.at(i));
+    }
+
     template<class F, class... Columns> static void eachImpl(F& visit, unsigned count, Columns&... data) {
         static_assert(sizeof...(Columns) > 0);
         if (count > pageSize) count = pageSize;
@@ -226,10 +270,12 @@ private:
             if ((data.active[i] && ...)) visit(data.cells[i].value...);
     }
 
+    struct Empty {};
     struct Page {
         Page() = default;
+        [[no_unique_address]] std::conditional_t<Policy::dynamic, unsigned long long, Empty> live{};
         Object objects[pageSize];
-        detail::FixedColumns<pageSize, Components...> columns;
+        detail::FixedColumns<Policy, Components...> columns;
     };
 
     Page& page(unsigned index) noexcept { return pages_[Policy::pageIndex(index)]; }
@@ -237,7 +283,44 @@ private:
     Object& at(unsigned index) noexcept { return page(index).objects[Policy::offset(index)]; }
     const Object& at(unsigned index) const noexcept { return page(index).objects[Policy::offset(index)]; }
 
+    template<class T>
+    bool prepareComponent(unsigned index) noexcept {
+        if constexpr (deferred<T>)
+            return reserve(index + 1) && column<T>(page(index).columns).prepare();
+        return true;
+    }
+
+    template<class T>
+    T& restoreComponent(unsigned index) {
+        auto& data = column<T>(page(index).columns);
+        const auto local = Policy::offset(index);
+        auto* value = ::new (&data.cells[local].value) T{};
+        data.active[local] = true;
+        return *value;
+    }
+
+    bool anyStorage(auto&& matches) const {
+        if (matches(*this, sizeof(*this))) return true;
+        if constexpr (Policy::dynamic) {
+            for (unsigned i = 0; i < pages_.count; ++i) {
+                const auto& block = pages_[i];
+                if (matches(block, sizeof(block))) return true;
+                auto allocated = [&]<class T>() {
+                    if constexpr (deferred<T>) {
+                        const auto& cells = column<T>(block.columns).cells;
+                        return cells.capacity() && matches(cells[0], cells.capacity() * sizeof(cells[0]));
+                    }
+                    return false;
+                };
+                if ((allocated.template operator()<Components>() || ...)) return true;
+            }
+        }
+        return false;
+    }
+
     void reset(unsigned end, unsigned size) noexcept {
+        if constexpr (Policy::dynamic)
+            for (unsigned first = 0; first < end_; first += pageSize) page(first).live = 0;
         for (unsigned i = 0; i < end_; ++i) {
             auto& object = at(i);
             if (object.scene_) (static_cast<void>(object.template erase<Components>()), ...);

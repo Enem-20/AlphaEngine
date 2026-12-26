@@ -1,7 +1,10 @@
 #include "Check.hpp"
 #include <Alpha/Engine/detail/SceneObjects.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
+#include <Alpha/Engine/detail/RectangleCache.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/FixedFont.hpp>
+#include <Alpha/Engine/FixedAtlas.hpp>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -23,6 +26,50 @@ struct Move {
 struct Spin {
     void Update(FixedScriptContext& ctx, float) { ctx.transform().rotation.z += 90; }
 };
+
+void checkFontMask() {
+    UI::FixedFont font;
+    std::array<unsigned char, 210 * 28> glyphs{};
+    for (unsigned i = 0; i < 210; ++i) {
+        glyphs[i * 28] = i + 1;
+        for (unsigned y = 0; y < 12; ++y) {
+            const unsigned bits = 1u << ((i + y) % 12);
+            glyphs[i * 28 + 4 + y * 2] = bits & 255;
+            glyphs[i * 28 + 5 + y * 2] = (bits >> 8) | 0xf0;
+        }
+    }
+    CHECK(font.load(glyphs));
+    auto texture = font.texture();
+    CHECK(texture.valid() && texture.mask);
+    glyphs[4] = 0;
+    glyphs[209 * 28] = 209;
+    CHECK(!font.load(glyphs));
+    CHECK(font.texture().revision == texture.revision);
+    CHECK(font.texture().mask[0] == 1);
+    FixedAtlas<1> atlas;
+    CHECK(atlas.insert(texture));
+    auto page = atlas.page(0);
+    FixedAtlas<1> next;
+    CHECK(next.insert(texture));
+    CHECK(next.page(0).valid() && next.page(0).pixels == page.pixels);
+    const std::uint16_t pixel = 0xffff;
+    auto patch = next.insert({&pixel, 1, 1, 1});
+    CHECK(patch && next.page(0).pixels != page.pixels);
+    const unsigned offset = patch->area.v * page.width + patch->area.u;
+    CHECK(!page.pixels[offset] && next.page(0).pixels[offset] == pixel);
+    for (unsigned y = 0; y < texture.height; ++y)
+        for (unsigned x = 0; x < texture.width; ++x) {
+            const unsigned glyph = y / 12 * 21 + x / 12;
+            CHECK(page.pixels[y * page.width + x] == (x % 12 == (glyph + y) % 12 ? 0xffff : 0));
+        }
+    texture.pixels = page.pixels;
+    CHECK(!texture.valid());
+    glyphs.fill(0);
+    CHECK(font.load({glyphs.data(), 28}));
+    std::uint16_t row[252];
+    font.texture().expandMaskRow(119, row);
+    for (auto pixel : row) CHECK(!pixel);
+}
 
 void checkReplay() {
     GameFrame frame;
@@ -127,8 +174,17 @@ void checkAnimation() {
     detail::SceneObjects scene;
     GameJobs jobs;
     auto* object = MUST(scene.createObject("Animated"));
+    detail::RectangleCache cache;
+    cache.sync(scene.membershipRevision());
+    cache.markEmpty(object->slot());
+    const Rectangle* hit{};
+    CHECK(cache.lookup(*object, hit) && !hit);
     MUST(object->addComponent<Move>());
     auto* rectangle = MUST(object->addComponent(Rectangle{12, 4}));
+    cache.sync(scene.membershipRevision());
+    CHECK(!cache.lookup(*object, hit));
+    cache.markPlain(object->slot());
+    CHECK(cache.lookup(*object, hit) && hit == rectangle);
     MUST(object->addComponent<Spin>());
     MUST(scene.tick(.01f, {}, jobs));
     auto& t = object->transform();
@@ -207,6 +263,7 @@ void checkScene(detail::SceneObjects& scene) {
 
 int main() {
     checkReplay();
+    checkFontMask();
     checkAnimation();
     checkDepthOrder();
     checkProjectedMesh();
@@ -247,6 +304,11 @@ int main() {
     MUST(verify.finish());
     MUST(restored.read(reader));
     MUST(reader.finish());
+    checkScene(restored);
+    const auto before = restored.membershipRevision();
+    GameReader again(bytes, size, 1);
+    MUST(restored.read(again));
+    CHECK(restored.membershipRevision() != before);
     checkScene(restored);
     GameReader shortRead(bytes, size - 1, 1);
     CHECK_ERROR(restored.read(shortRead));

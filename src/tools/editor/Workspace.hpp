@@ -2,6 +2,7 @@
 #include "EditorProject.hpp"
 
 #include "SceneView.hpp"
+#include "ScenePreview.hpp"
 #include "CanvasView.hpp"
 #include "InspectorEdit.hpp"
 #include "InspectorNumberDrag.hpp"
@@ -11,6 +12,7 @@
 #include "DialoguePreview.hpp"
 #include "DialogueGraph.hpp"
 #include "Build.hpp"
+#include "CanvasConversion.hpp"
 #include "PanelLayout.hpp"
 #include "ComponentInspector.hpp"
 #include "Creator.hpp"
@@ -58,6 +60,7 @@ class Workspace {
     Output output_;
     StreamCapture standard_, errors_;
     Build build_{output_};
+    CanvasConversion conversion_;
     TextInput input_;
     ConsolePanel console_{output_};
     TerminalPanel terminal_;
@@ -407,19 +410,19 @@ class Workspace {
     }
     void openStyle() {
         std::error_code ec;
-        if (!std::filesystem::exists(EditorStyle::path(), ec) && !ec) {
-            auto layout = readDocumentFile(EditorStyle::initial());
+        if (!std::filesystem::exists(EditorStyleSource::path(), ec) && !ec) {
+            auto layout = readDocumentFile(EditorStyleSource::initial());
             if (!layout) {
                 report(fail(layout.error()), {});
                 return;
             }
-            if (auto status = Creator::create(EditorStyle::path(), *layout); !status) {
+            if (auto status = Creator::create(EditorStyleSource::path(), *layout); !status) {
                 report(std::move(status), {});
                 return;
             }
         }
         style_.example = false;
-        openSource(EditorStyle::path());
+        openSource(EditorStyleSource::path());
         refreshAt_ = {};
     }
     void attach(const Alpha::Engine::Levels::Component& component) {
@@ -670,7 +673,7 @@ class Workspace {
         if (ui_.button({295, 7, 105, 24}, "Build Module", false, canBuild)) dispatch(Cmd::Build);
         if (ui_.button({405, 7, 90, 24}, "Build Game", false, canBuild)) dispatch(Cmd::BuildGame);
         if (ui_.button({500, 7, 83, 24}, "Editor UI",
-                       script_.active && script_.document().path == EditorStyle::path(), edit))
+                       script_.active && style_.editing(script_.document().path), edit))
             openStyle();
         style_.toolbar(ui_, mid + 105, ui_.width - 226, edit, [&](auto key) { action(key); });
         if (ui_.width >= 1150 && ui_.button({ui_.width - 216, 7, 78, 24}, "History", history_.open, edit))
@@ -906,7 +909,10 @@ class Workspace {
                         [&](const auto& path) { browse(path); },
                         [&](Status status) { report(std::move(status), "Created"); },
                         [&](const auto& from, const auto& to) { closePreview(from); return script_.fileMoved(from, to); },
-                        [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); });
+                        [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); },
+                        [&](const auto& paths, auto format) {
+                            report(conversion_.start(output_, paths, format), "Converting UI");
+                        });
             return;
         }
         files_.cancel();
@@ -1760,6 +1766,10 @@ class Workspace {
         const bool wasPlaying = play_.playing();
         if (asset_.slicing()) asset_.sprites.advance(dt);
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
+        if (conversion_.ready()) {
+            files_.refresh();
+            report(conversion_.finish(), "UI converted");
+        }
         if (!finder_.writing() && build_.ready()) {
             numberDrag_.cancel(document_);
             finishBuild();
@@ -1850,7 +1860,7 @@ class Workspace {
         if (refresh) {
             refreshAt_ = now + std::chrono::milliseconds(180);
             if (!style_.safe())
-                style_.refresh(script_.document(), frame);
+                style_.refresh(script_.sources(), frame, modules_);
         }
         bool custom = style_.enabled() && layout(frame, dt);
         const bool terminalDock = custom && frame.drawing.terminalDock;
@@ -1926,7 +1936,7 @@ class Workspace {
                 return status;
             if (!play_.playing() && !asset_.active() && !DialogueGraph::editing(script_) && previewEnabled_) {
                 if (refresh)
-                    preview_.refresh(document_.edit.scene(), script_.document(), view_);
+                    preview_.refresh(document_.edit.scene(), script_.sources(), view_, document_.revision(), document_.edit.page);
                 preview_.draw(runtime_.draw(), view_, [&](const char*) {
                     if (!previewFailed_ && !build_.running()) {
                         styled_ = true;
@@ -2081,6 +2091,7 @@ class Workspace {
         auto api = modules_.acquire();
         if (!api)
             return fail(api.error());
+        if (catalog_.get() != api->get()) style_.reloadCompiled();
         catalog_ = *api;
         document_.catalog = catalog_.get();
         dialogue_.bind(catalog_.get());

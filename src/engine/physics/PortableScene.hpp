@@ -83,9 +83,36 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
         return id;
     }
     Body& at(unsigned id) { return bodies_[id]; }
+    bool release(unsigned id) {
+        for (unsigned i = 0; i < count_; ++i) {
+            if (order_[i] != id) continue;
+            order_[i] = order_[--count_];
+            order_[count_] = id;
+            return true;
+        }
+        return false;
+    }
     void step(float dt) {
         solver.advance(bodies_.data(), order_.data(), count_, S(dt), [](const auto&, const auto&, const auto&) {});
     }
+    bool contains(unsigned index) const {
+        for (unsigned i = 0; i < count_; ++i)
+            if (bodies_[order_[i]].user == index) return true;
+        return false;
+    }
+
+    void retain(auto&& keep) {
+        for (unsigned i = 0; i < count_;) {
+            const auto id = order_[i];
+            const auto index = bodies_[id].user;
+            if (index == invalid || keep(index)) ++i;
+            else {
+                order_[i] = order_[--count_];
+                order_[count_] = id;
+            }
+        }
+    }
+
     bool add(unsigned index, const auto& transform, const Component& rb, float width, float height) {
         if (index == invalid)
             return false;

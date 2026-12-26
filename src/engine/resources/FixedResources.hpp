@@ -212,9 +212,7 @@ public:
         if (auto* object = store_.template address<T>(index)) return object;
         if constexpr (Mount && requires(T& value, GameAssets& archive) { value.load(archive, name); }) {
             if (index != ~0u || !name || !*name) return fail("Invalid resource name or type");
-            GameAssets archive;
-            if (auto status = archive.open(); !status) return fail(status.error());
-            return load<T>(archive, name);
+            return mountMissing<T>(name);
         }
         return fail("Unknown resource name or type");
     }
@@ -244,6 +242,25 @@ public:
             if (auto* existing = store_.template address<T>(index)) return existing;
             return fail("Resource type mismatch");
         }
+        return loadMissing<T>(assets, path, static_cast<Args&&>(args)...);
+    }
+
+private:
+    template<class T>
+#if !ALPHA_PS1
+    [[gnu::cold]]
+#endif
+    Result<T*> mountMissing(const char* name) {
+        GameAssets archive;
+        if (auto status = archive.open(); !status) return fail(status.error());
+        return loadMissing<T>(archive, name);
+    }
+
+    template<class T, class... Args>
+#if !ALPHA_PS1
+    [[gnu::cold]]
+#endif
+    Result<T*> loadMissing(GameAssets& assets, const char* path, Args&&... args) {
         auto created = emplace<T>(path, static_cast<Args&&>(args)...);
         if (!created) return fail(created.error());
         auto* object = get(*created);
@@ -254,6 +271,7 @@ public:
         return object;
     }
 
+public:
     template<class T, class Path, class... Args>
         requires requires(const Path& p) { p.lexically_normal().relative_path().generic_u8string(); }
     [[nodiscard]] Result<T*> load(GameAssets& assets, const Path& path, Args&&... args) {

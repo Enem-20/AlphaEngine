@@ -294,6 +294,7 @@ class ScriptInspector {
     const auto& files() { return browser_.files(); }
     const CodeDocument& document() const { return doc(); }
     void browse(const Path& file) { open(file); }
+    const auto& sources() const { return session_; }
     auto drafts() const { return session_.drafts(); }
     Status validateProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
         if (!finishField()) return fail("Finish editing the current field before replacing");
@@ -390,6 +391,8 @@ class ScriptInspector {
         auto draft = doc().text;
         open(path);
         if (doc().path != path || !modified(json)) return fail("Cannot leave modified asset");
+        auto* inactive = sources().draft(json);
+        if (!inactive || inactive->text != draft) return fail("Preview cannot access inactive draft");
         cycle(false);
         if (doc().path != json || doc().text != draft) return fail("Lost unsaved asset");
         undo(false);

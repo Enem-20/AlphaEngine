@@ -149,6 +149,26 @@ template <class S> void checkLayers() {
     CHECK(std::abs(ball.t.position.y - .5f) < .001f && ball.t.position.z > .1f);
 }
 
+void checkStaticSensors() {
+    PortableWorld<2, 9> world;
+    for (unsigned i = 0; i < 9; ++i) {
+        auto* body = world.add();
+        body->user = i;
+        body->inverseMass = 0;
+        body->half[0] = body->half[1] = 1;
+        body->sensor = i == 3 || i == 6;
+    }
+    unsigned pairs[9]{};
+    world.step(1.f / 60, [&](const auto& a, const auto& b, const auto&) {
+        CHECK(a.user < b.user);
+        CHECK(!(pairs[a.user] & (1u << b.user)));
+        pairs[a.user] |= 1u << b.user;
+    });
+    for (unsigned i = 0; i < 9; ++i)
+        for (unsigned j = i + 1; j < 9; ++j)
+            CHECK(bool(pairs[i] & (1u << j)) == (i == 3 || i == 6 || j == 3 || j == 6));
+}
+
 void checkSweep() {
     using S = Fixed16;
     PortableBody<2, S> bodies[5]{};
@@ -168,6 +188,7 @@ void checkSweep() {
 
 int main() {
     checkSweep();
+    checkStaticSensors();
     checkLayers<float>();
     checkLayers<Fixed16>();
     static_assert((Fixed16(10000) * Fixed16(10000)).raw() == 2147483647);

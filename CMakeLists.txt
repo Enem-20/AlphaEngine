@@ -6,6 +6,18 @@ if(in_tree AND NOT in_build)
     message(FATAL_ERROR "Use cmake -S . -B build or a subdirectory of build/")
 endif()
 
+if(ALPHA_CLEAN_CACHE)
+    if(CMAKE_HOST_WIN32)
+        include(cmake/host-tools/Windows.cmake)
+        alpha_prepare_windows_host()
+    endif()
+    project(AlphaCache LANGUAGES NONE)
+    add_custom_target(AlphaCleanCache
+        COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CleanCache.cmake"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" USES_TERMINAL VERBATIM)
+    return()
+endif()
+
 if(ALPHA_PROJECT_ALL)
     include(cmake/platforms/ProjectSelection.cmake)
     alpha_project_selection()
@@ -169,6 +181,7 @@ add_subdirectory(src/contracts)
 target_link_libraries(AlphaSDK INTERFACE Alpha::Contracts)
 
 add_subdirectory(src/engine)
+include(cmake/WidgetSchema.cmake)
 option(ALPHA_GAME_PHYSICS_2D "Build the optional Box2D target" OFF)
 option(ALPHA_GAME_PHYSICS_3D "Build the optional ReactPhysics3D target" OFF)
 alpha_enable_physics()
@@ -216,6 +229,9 @@ if(ALPHA_BUILD_RENDERER)
     endif()
     add_subdirectory(src/modules/renderer)
     alpha_library(AlphaDevice Device LINKED)
+    if(MINGW AND ALPHA_DYNAMIC_MODULES)
+        target_link_options(AlphaDevice PRIVATE "LINKER:--export-all-symbols")
+    endif()
     target_compile_definitions(AlphaDevice PRIVATE
         ALPHA_ENGINE_BUILD
     )

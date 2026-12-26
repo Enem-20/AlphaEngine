@@ -1,0 +1,9 @@
+#pragma once
+#include <Alpha/Json/Json.hpp>
+struct @name@ {
+    static Alpha::Json::Value document() {
+        using namespace Alpha::Json;
+        return @initializer@;
+    }
+};
+using AlphaEditorLayout = @name@;

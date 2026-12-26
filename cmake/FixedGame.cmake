@@ -24,11 +24,11 @@ function(alpha_fixed_headers sdk)
             graphics/detail/LightComposite2D.hpp graphics/detail/StaticLightGrid2D.hpp
             graphics/detail/ShaftLighting2D.hpp graphics/detail/LightEffects2D.hpp
             core/detail/SessionStorage.hpp core/detail/RuntimeAccess.hpp
-            core/detail/RuntimeServices.hpp core/detail/PackedHost.hpp scene/detail/PackedArchive.hpp
+            core/detail/RuntimeServices.hpp core/detail/PackedHost.hpp scene/detail/PackedArchive.hpp scene/detail/ObjectCreations.hpp
             modules/detail/ModuleEntry.hpp modules/detail/StaticModules.hpp
             scene/detail/SceneCodec.hpp scene/detail/SceneTraversal.hpp graphics/detail/SceneGeometry.hpp
             scene/detail/SceneColumns.hpp scene/detail/SceneObjects.hpp scene/detail/TypedScene.hpp core/detail/GameSession.hpp
-            graphics/detail/Primitive.hpp graphics/detail/PackedModel.hpp resources/detail/PackedResources.hpp resources/detail/PackedSlots.hpp graphics/detail/SceneMaterials.hpp
+            graphics/detail/Primitive.hpp graphics/detail/PackedModel.hpp resources/detail/PackedResources.hpp resources/detail/PackedSlots.hpp graphics/detail/SceneMaterials.hpp graphics/detail/RectangleCache.hpp
             graphics/detail/SceneMaterialAssets.hpp graphics/detail/MaterialClass.hpp
             graphics/detail/SceneMaterialTypes.hpp graphics/detail/MaterialSampling.hpp scripting/detail/SceneScriptDiscovery.hpp)
         cmake_path(GET header FILENAME name)
@@ -39,12 +39,12 @@ function(alpha_fixed_headers sdk)
             graphics/PanelCanvas.hpp graphics/PanelLayout.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
-            physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
+            physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
             core/Game.hpp core/GameLoop.hpp core/Launch.hpp core/Runtime.hpp core/Shared.hpp core/Settings.hpp scene/GameObject.hpp
-            scripting/Script.hpp graphics/MeshRenderer.hpp graphics/Panel.hpp graphics/Screen.hpp graphics/Material.hpp graphics/Drawable.hpp
+            scripting/Script.hpp graphics/MeshRenderer.hpp graphics/Panel.hpp graphics/Column.hpp graphics/Screen.hpp graphics/Material.hpp graphics/Drawable.hpp
             core/GameInput.hpp core/GameDevice.hpp core/GameSettings.hpp
             core/GameLimits.hpp scene/GameScene.hpp resources/GameResources.hpp
-            graphics/GameUI.hpp graphics/LuaUI.hpp graphics/GameMesh.hpp graphics/GameFrame.hpp graphics/GameWindows.hpp
+            graphics/GameUI.hpp graphics/WidgetStorage.hpp graphics/WidgetLayoutPolicy.hpp graphics/WidgetSchema.hpp graphics/WidgetTree.hpp graphics/WidgetProperties.hpp graphics/GameHud.hpp graphics/JsonUI.hpp graphics/CanvasExport.hpp graphics/LuaUI.hpp graphics/GameMesh.hpp graphics/GameFrame.hpp graphics/GameWindows.hpp
             threading/GameJobs.hpp resources/GameFiles.hpp scripting/GameLua.hpp
             scene/FixedScene.hpp scene/FixedMath.hpp scene/GameMath.hpp scripting/FixedScript.hpp threading/InlineJobs.hpp
             graphics/Camera3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/FixedUI.hpp

@@ -63,6 +63,9 @@ void lifecycle() {
     CHECK_ERROR(object->addComponent<Transform>());
     CHECK_ERROR(object->removeComponent<Transform>());
     auto* life = MUST(object->addComponent<Health>());
+    CHECK_ERROR(scene.tick(-1, {}, jobs));
+    MUST(scene.tick(1, {}, jobs));
+    CHECK(life->current == 100 && object->transform().position.x == 0);
     auto* actor = MUST(object->addComponent(Actor{}));
     CHECK_ERROR(object->addComponent(Health{}));
     MUST(object->addComponent(GuardProbe{&scene}));
@@ -86,6 +89,8 @@ void lifecycle() {
     CHECK(replacement->id() != id && !replacement->getComponent<Health>() && !scene.findObject(id));
     CHECK_ERROR(scene.destroyObject(id));
     MUST(replacement->addComponent<Health>());
+    MUST(scene.tick(1, {}, jobs));
+    CHECK(replacement->transform().position.x == 0);
     MUST(replacement->addComponent<Actor>());
     MUST(scene.tick(1, {}, jobs));
     MUST(scene.shutdown());
@@ -236,6 +241,30 @@ void growth() {
 #endif
 }
 
+void sparsePages() {
+    if constexpr (!GameLimits::dynamic) return;
+    unsigned char data[16384]{};
+    GameWriter out{data, sizeof(data), 5};
+    {
+        SceneObjects scene;
+        for (unsigned i = 0; i < 132; ++i) MUST(scene.createObject("Object"));
+        auto* last = MUST(scene.findObject(132)->addComponent(Health{90}));
+        CHECK(!scene.findObject(65)->getComponent<Health>());
+        MUST(scene.findObject(1)->addComponent(Health{10}));
+        CHECK(scene.findObject(132)->getComponent<Health>() == last);
+        MUST(scene.write(out));
+    }
+    GameReader in{data, MUST(out.finish()), 5};
+    SceneObjects restored;
+    MUST(restored.read(in));
+    MUST(in.finish());
+    CHECK(restored.findObject(1)->getComponent<Health>()->current == 10);
+    CHECK(restored.findObject(132)->getComponent<Health>()->current == 90);
+    CHECK(!restored.findObject(65)->getComponent<Health>());
+    MUST(restored.findObject(65)->addComponent(Health{30}));
+    CHECK(restored.findObject(65)->getComponent<Health>()->current == 30);
+}
+
 void restore() {
     unsigned char data[1024]{};
     GameWriter out{data, sizeof(data), 5};
@@ -303,6 +332,7 @@ int main() {
     namedScripts();
     isolation();
     growth();
+    sparsePages();
     restore();
     mesh();
 }

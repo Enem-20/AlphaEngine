@@ -13,6 +13,13 @@
 #define ALPHA_PLAY_EXPORT __attribute__((visibility("default")))
 #endif
 
+#ifdef ALPHA_EDITOR_LAYOUT
+#include ALPHA_EDITOR_LAYOUT
+extern "C" ALPHA_PLAY_EXPORT void alphaEditorLayout(Alpha::Json::Value& document) {
+    document = AlphaEditorLayout::document();
+}
+#endif
+
 extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
     using Game = Gameplay::Game;
     static const Editor::PlayApi api{

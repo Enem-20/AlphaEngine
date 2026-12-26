@@ -55,6 +55,11 @@ public:
     [[nodiscard]] Status invalidateResource(const Name& path) { return resources().invalidateResource(path); }
 
     [[nodiscard]] auto sceneRevision() const { return services_.scene().revision(); }
+    using CreationScope = typename detail::RuntimeTransaction<Services>::Scope;
+    template<class F> requires detail::SceneTransactions<Services>
+    [[nodiscard]] Status withObjectRollback(F action, CreationScope scope = {}) {
+        return services_.scene().withObjectRollback(&action, [](void* data) { return (*static_cast<F*>(data))(); }, scope);
+    }
     [[nodiscard]] auto createObject(Name name) { return services_.scene().createObject(static_cast<Name&&>(name)); }
     auto* findObject(Id id) noexcept { return services_.scene().findObject(id); }
     [[nodiscard]] Status destroyObject(Id id) { return services_.scene().destroyObject(id); }

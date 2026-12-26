@@ -58,7 +58,39 @@ static void materialWidget() {
     CHECK(!frame.frame().commands[0].surface.material);
 }
 
+static void widgetRollback() {
+    UI::GameCanvas ui;
+    UI::GameCanvas::Journal old, pending;
+    unsigned id{}, temporary{};
+    MUST(ui.withRollback(old, [&]() -> Status {
+        auto* widget = ui.createObject();
+        CHECK(widget);
+        id = widget->id();
+        return {};
+    }));
+    auto* previous = ui.findObject(id);
+    CHECK(previous);
+    ui.setViewport({1, 2, 320, 240});
+    CHECK_ERROR(ui.withRollback(pending, [&]() -> Status {
+        ui.setViewport({0, 0, 640, 480});
+        CHECK_ERROR(ui.frame(640, 480, {}, [](int, int, int, int, unsigned) { return true; }));
+        CHECK(!ui.findObject(id) && !std::as_const(ui).findObject(id));
+        CHECK(!ui.destroyObject(*previous));
+        CHECK_ERROR(ui.destroyObject(id));
+        auto* widget = ui.createObject();
+        CHECK(widget);
+        temporary = widget->id();
+        CHECK(ui.findObject(temporary) == widget);
+        return fail("Rejected");
+    }));
+    CHECK(ui.findObject(id) == previous && !ui.findObject(temporary));
+    CHECK(ui.viewport().x == 1 && ui.viewport().width == 320);
+    MUST(old.clear(ui));
+    CHECK(!ui.size());
+}
+
 int main() {
+    widgetRollback();
     materialWidget();
     if constexpr (!GameLimits::dynamic) {
         boundedFrame();

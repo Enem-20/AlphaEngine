@@ -35,7 +35,7 @@ class GameFrame {
             if (encoder_.size_ < encoder_.capacity_) return true;
             if (encoder_.size_ == ~0u || !commands_.ensure(encoder_.size_ + 1)) return false;
             encoder_.commands_ = commands_.data();
-            encoder_.capacity_ = encoder_.size_ + 1;
+            encoder_.capacity_ = commands_.capacity();
         }
         return true;
     }
@@ -74,13 +74,9 @@ public:
             setAtlas(page);
             return 0;
         }
-        auto same = [&](const TexturePage& p) {
-            return p.pixels == page.pixels && p.rgba == page.rgba && p.revision == page.revision &&
-                   p.width == page.width && p.height == page.height;
-        };
-        if (same(encoder_.atlas_)) return 0;
+        if (encoder_.atlas_ == page) return 0;
         for (unsigned i = 0; i < pageCount_; ++i)
-            if (same(pages_[i])) return static_cast<unsigned short>(i + 1);
+            if (pages_[i] == page) return static_cast<unsigned short>(i + 1);
         if (pageCount_ == 65535 || !pages_.ensure(pageCount_ + 1))
             return fail("Texture page capacity exceeded");
         pages_[pageCount_++] = page;

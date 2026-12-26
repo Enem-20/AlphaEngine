@@ -17,6 +17,7 @@ class FixedVisibility2D {
 
   public:
     Point2D origin{};
+    void clear() { count_ = 0; }
     bool add(Point2D centre, Point2D half) {
         if (count_ >= Capacity || half.x < 0 || half.y < 0) return false;
         boxes_[count_++] = {coordinate(centre.x - half.x), coordinate(centre.x + half.x),

@@ -33,6 +33,11 @@
       "name" : "sdk-release"
     },
     {
+      "configurePreset" : "clean-cache",
+      "name" : "clean-cache",
+      "targets" : [ "AlphaCleanCache" ]
+    },
+    {
       "configurePreset" : "refresh-presets",
       "name" : "refresh-presets",
       "targets" : [ "AlphaRefreshPresets" ]
@@ -648,6 +653,16 @@
       "displayName" : "Release engine and demo",
       "inherits" : "dev",
       "name" : "release"
+    },
+    {
+      "binaryDir" : "${sourceDir}/build/${presetName}",
+      "cacheVariables" :
+      {
+        "ALPHA_CLEAN_CACHE" : true
+      },
+      "displayName" : "Clear build caches and Windows tool downloads",
+      "generator" : "Ninja",
+      "name" : "clean-cache"
     },
     {
       "binaryDir" : "${sourceDir}/build/${presetName}",
@@ -1849,6 +1864,21 @@
         },
         {
           "name" : "sdk",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "displayName" : "Clear build caches and Windows tool downloads",
+      "name" : "clean-cache",
+      "steps" :
+      [
+        {
+          "name" : "clean-cache",
+          "type" : "configure"
+        },
+        {
+          "name" : "clean-cache",
           "type" : "build"
         }
       ]

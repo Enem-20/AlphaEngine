@@ -80,6 +80,11 @@ class DesktopLighting2D {
     }
 
   public:
+    void clearObstacles() {
+        casters_.erase(casters_.begin(), casters_.begin() + fixedCasters_);
+        fixedCasters_ = 0;
+        geometryChanged_ = true;
+    }
     void obstacle(Point centre, Point half, bool casts) {
         if (casts) {
             casters_.insert(casters_.begin() + fixedCasters_, Occluder2D{centre, half});

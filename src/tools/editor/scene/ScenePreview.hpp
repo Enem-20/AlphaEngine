@@ -1,80 +1,52 @@
 #pragma once
 #include "EditorProject.hpp"
 
-#include "ScriptInspector.hpp"
+#include "SourceFiles.hpp"
 #include "Project.hpp"
 #include <Alpha/Engine/Authoring/CanvasPreview.hpp>
 
 namespace Editor {
 
-class LuaSources {
-    struct File {
+class PreviewSources {
+    struct Entry {
         std::filesystem::path path;
-        std::filesystem::file_time_type stamp;
-        std::string draft;
-        bool editing{};
         std::string material;
-        bool operator==(const File&) const = default;
     };
-    std::vector<File> current_, pending_;
-
-  public:
-    void add(const std::filesystem::path& path, const CodeDocument& doc, bool optional = false, const std::string& material = {}) {
-        std::error_code ec;
-        const bool editing = doc.path == path && doc.dirty();
-        auto stamp = std::filesystem::last_write_time(path, ec);
-        if (!editing && optional && ec == std::errc::no_such_file_or_directory)
-            return;
-        pending_.push_back({path, stamp, editing ? doc.text : std::string{}, editing, material});
-    }
-    bool changed() {
-        const bool different = pending_ != current_;
-        pending_.swap(current_);
-        pending_.clear();
-        return different;
-    }
-    bool empty() const { return current_.empty(); }
-    Status load(auto&& open) const {
-        for (const auto& file : current_) {
-            auto invoke = [&](const auto& source) {
-                if constexpr (requires { open(source, file.material); })
-                    return open(source, file.material);
-                else
-                    return open(source);
-            };
-            auto result = [&]() -> Status {
-                if (file.editing)
-                    return invoke(file.draft);
-                auto bytes = readDocumentFile(file.path);
-                if (!bytes)
-                    return fail(bytes.error());
-                return invoke(*bytes);
-            }();
-            if (!result)
-                return fail(file.path.filename().string() + " - " + result.error());
+    std::vector<Entry> entries_;
+    std::uint64_t revision_{};
+    int page_{-1};
+public:
+    void collect(SourceFiles& files, const Scene& scene, const DraftSource auto& doc,
+                 std::uint64_t revision, int page) {
+        const auto src = Editor::project.root / "src";
+        if (page < 0 || page != page_ || revision != revision_) {
+            entries_.clear();
+            for (const auto& obj : scene.objects)
+                for (const auto& component : obj.components)
+                    if (component.type.starts_with("UI/"))
+                        entries_.push_back({src / "ui" / component.type.substr(3), component.material});
+            revision_ = revision;
+            page_ = page;
         }
-        return {};
+        files.add(src / "ui.lua", doc, true);
+        for (const auto& item : entries_) files.add(item.path, doc, false, item.material);
     }
 };
 
 class ScenePreview {
     using Page = Authoring::CanvasPreview;
-    LuaSources files_;
+    SourceFiles files_;
+    PreviewSources sources_;
     std::unique_ptr<Page> page_;
     std::string scene_;
 
   public:
     std::string error;
-    void refresh(const Scene& scene, const CodeDocument& doc, Box view) {
+    void refresh(const Scene& scene, const DraftSource auto& doc, Box view, std::uint64_t revision, int pageIndex) {
 #if !ALPHA_NO_SCENE_LUA
         if (!Editor::project.lua) return;
-        const std::filesystem::path src = Editor::project.root / "src";
-        files_.add(src / "ui.lua", doc, true);
-        for (const auto& obj : scene.objects)
-            for (const auto& component : obj.components)
-                if (component.type.starts_with("UI/"))
-                    files_.add(src / "ui" / component.type.substr(3), doc, false, component.material);
-        if (!files_.changed())
+        sources_.collect(files_, scene, doc, revision, pageIndex);
+        if (!files_.changed() && scene_ == scene.name)
             return;
         if (scene_ != scene.name || files_.empty())
             page_.reset();
@@ -83,7 +55,7 @@ class ScenePreview {
         if (files_.empty())
             return;
         auto page = std::make_unique<Page>();
-        auto status = files_.load([&](const auto& code, const auto& material) -> Status {
+        auto status = files_.load(doc, [&](const auto& code, const auto& material) -> Status {
             return page->open(code, material);
         });
         if (status)
@@ -102,18 +74,31 @@ class ScenePreview {
         draft.path = Editor::project.root / "src/ui.lua";
         draft.text = "ui:mount(Canvas{Label{x=5,y=5,width=80,height=15,text='Test'}})";
         Box view{0, 0, 320, 240};
-        preview.refresh(scene, draft, view);
+        preview.refresh(scene, draft, view, 0, 0);
         if (!preview.page_ || preview.page_->empty())
             return fail("Missing HUD preview " + preview.error);
         auto* original = preview.page_.get();
-        draft.text = "ui:mount(";
-        preview.refresh(scene, draft, view);
+        draft.anchor = 0;
+        draft.cursor = draft.text.size();
+        draft.replace("ui:mount(");
+        preview.refresh(scene, draft, view, 0, 0);
         if (preview.error.empty() || original != preview.page_.get())
             return fail("Lost preview on Lua error");
-        draft.text = "ui:mount(Canvas{Button{text='Play'}})";
-        preview.refresh(scene, draft, view);
+        draft.undo();
+        preview.refresh(scene, draft, view, 0, 0);
+        if (!preview.error.empty() || !preview.page_) return fail("Cannot undo HUD changes");
+        draft.anchor = 0;
+        draft.cursor = draft.text.size();
+        draft.replace("ui:mount(Canvas{Button{text='Play'}})");
+        preview.refresh(scene, draft, view, 0, 0);
         if (!preview.error.empty() || !preview.page_)
             return fail("Cannot recover preview");
+        scene.objects.emplace_back().components.emplace_back().type = "UI/missing-preview-check.lua";
+        preview.refresh(scene, draft, view, 1, 0);
+        if (preview.error.empty()) return fail("Missing preview component change");
+        scene.objects.clear();
+        preview.refresh(scene, draft, view, 1, 1);
+        if (!preview.error.empty()) return fail("Stale preview on scene switch");
 #endif
         return {};
     }

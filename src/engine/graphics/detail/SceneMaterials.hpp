@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/detail/RectangleCache.hpp>
 #include <Alpha/Engine/GameMesh.hpp>
 #include <Alpha/Engine/GameMaterials.hpp>
 #include <Alpha/Engine/Material.hpp>
@@ -10,6 +11,9 @@
 namespace Alpha::Engine::detail {
 
 class SceneAtlas {
+#if ALPHA_PS1
+    RectangleCache* cache_;
+#endif
     GameFrame& frame_;
     const char* path_{};
     unsigned short page_{};
@@ -113,12 +117,19 @@ class SceneAtlas {
     }
 
 public:
-    static const Rectangle* cachedRectangle(const auto& object) noexcept {
-        if constexpr (requires { object.plainRectangle_; }) return object.plainRectangle_;
-        return nullptr;
+    bool cachedRectangle(const auto& object, const Rectangle*& out) const noexcept {
+#if ALPHA_PS1
+        if constexpr (requires { object.slot(); })
+            return cache_ && cache_->lookup(object, out);
+#endif
+        return false;
     }
 
-    explicit SceneAtlas(GameFrame& frame) noexcept : frame_(frame) {}
+    explicit SceneAtlas(GameFrame& frame, [[maybe_unused]] RectangleCache* cache = nullptr) noexcept :
+#if ALPHA_PS1
+        cache_(cache),
+#endif
+        frame_(frame) {}
 
     [[nodiscard]] Status select(Paint& paint, const auto& object, auto& storage, const Sprite* sprite) {
         if (sprite) {
@@ -172,8 +183,8 @@ public:
         if (auto status = select(paint, object, storage, sprite); !status) return status;
         if (!paint.visible) return {};
 #if ALPHA_PS1
-        if constexpr (requires { object.plainRectangle_; })
-            if (plain && !paint.styled) object.plainRectangle_ = rectangle;
+        if constexpr (requires { object.slot(); })
+            if (cache_ && plain && !paint.styled) cache_->markPlain(object.slot());
 #endif
         if (rectangle && rectangle->a) {
             const unsigned color = (rectangle->r << 16) | (rectangle->g << 8) | rectangle->b;
@@ -194,8 +205,16 @@ public:
 template<class Scene, class Storage>
 [[nodiscard]] Status renderScene(Scene& scene, GameFrame& frame, Storage& storage,
                                  GameMeshRenderer* meshes = nullptr, unsigned width = 0, unsigned height = 0,
-                                 [[maybe_unused]] bool nativeGeometry = false) {
-    SceneAtlas atlas(frame);
+                                 [[maybe_unused]] bool nativeGeometry = false, RectangleCache* cache = nullptr) {
+#if ALPHA_PS1
+    if constexpr (requires { scene.membershipRevision(); }) {
+        if (cache) cache->sync(scene.membershipRevision());
+    } else cache = nullptr;
+    const auto& objects = scene;
+#else
+    auto& objects = scene;
+#endif
+    SceneAtlas atlas(frame, cache);
     return frame.batch([&]() -> Status {
         if (meshes) {
             auto project = [&](auto paint) {
@@ -216,7 +235,7 @@ template<class Scene, class Storage>
 #endif
             if (!status) return status;
         }
-        return FrameEncoder::encode(scene, frame, [&](auto& object, const Transform& transform,
+        return FrameEncoder::encode(objects, frame, [&](auto& object, const Transform& transform,
                                                       const Rectangle* rectangle, const Sprite* sprite) -> Status {
             const auto* drawable = object.template getComponent<Drawable>();
 #if !ALPHA_PS1
@@ -231,9 +250,16 @@ template<class Scene, class Storage>
 #endif
             if (!meshes && !nativeGeometry && hasGeometry(object)) return fail("Scene geometry requires a mesh renderer");
             if (drawable && isGeometry(*drawable)) drawable = nullptr;
-            if (!drawable && !rectangle && !sprite) return {};
+            if (!drawable && !rectangle && !sprite) {
+#if ALPHA_PS1
+                if constexpr (requires { object.slot(); })
+                    if (cache && !object.template getComponent<Drawable>() && !object.template getComponent<MeshRenderer>())
+                        cache->markEmpty(object.slot());
+#endif
+                return {};
+            }
             return atlas.paint(storage, object, transform, rectangle, sprite, drawable);
-        }, [](auto& object) { return SceneAtlas::cachedRectangle(object); });
+        }, [&](auto& object, const Rectangle*& out) { return atlas.cachedRectangle(object, out); });
     });
 }
 

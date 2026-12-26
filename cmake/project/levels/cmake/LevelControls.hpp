@@ -117,7 +117,7 @@ struct LevelMovementSystem {
             position.y = move(position.y, dy, level.canvasHeight);
         }
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
-        scenes.simulate(runtime, dt, [](float) {});
+        if (auto result = scenes.simulate(runtime, dt, [](float) {}); !result) return result;
 #endif
         scenes.sync(runtime);
         return {};

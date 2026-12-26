@@ -78,7 +78,7 @@ constexpr unsigned phaseFromDegrees(float degrees) noexcept {
 }
 
 inline constexpr auto sineTable = [] {
-    std::array<short, 2048> values{};
+    std::array<short, 1025> values{};
     double s = 0, c = 1;
     for (auto& sample : values) {
         sample = short(s * 4096 + (s < 0 ? -.5 : .5));
@@ -90,7 +90,8 @@ inline constexpr auto sineTable = [] {
 }();
 
 constexpr int sin12(unsigned phase) noexcept {
-    const int value = sineTable[phase & 2047];
+    const unsigned half = phase & 2047;
+    const int value = sineTable[half > 1024 ? 2048 - half : half];
     return phase & 2048 ? -value : value;
 }
 constexpr int cos12(unsigned phase) noexcept { return sin12(phase + 1024); }

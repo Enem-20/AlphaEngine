@@ -1,3 +1,4 @@
+include("${CMAKE_CURRENT_LIST_DIR}/CompileCanvas.cmake")
 function(alpha_compile_panel name input output)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
     file(READ "${input}" data)

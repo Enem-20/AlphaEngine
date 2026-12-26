@@ -1,3 +1,4 @@
+#include <utility>
 #include "Check.hpp"
 #include <Alpha/Engine/FixedScene.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
@@ -11,6 +12,22 @@ using Scene = FixedScene<3, Velocity, Position, Rectangle>;
 }
 
 int main() {
+    {
+        BasicScene<detail::ScenePolicy<64, true, 1024>, Position> sparse;
+        for (unsigned i = 1; i <= 193; ++i) CHECK(sparse.createObject());
+        for (unsigned i = 2; i < 192; ++i) CHECK(sparse.destroyObject(*sparse.findObject(i)));
+        unsigned seen = 0;
+        sparse.eachObject([&](auto& o) {
+            ++seen;
+            if (o.id() == 1) CHECK(sparse.destroyObject(*sparse.findObject(192)));
+        });
+        CHECK(seen == 2);
+        auto* next = sparse.createObject();
+        CHECK(next && next->id() == 1216 && !sparse.findObject(192));
+        seen = 0;
+        std::as_const(sparse).eachObject([&](auto&) { ++seen; });
+        CHECK(seen == 3);
+    }
     Scene scene, other;
     CHECK(scene.size() == 0);
     auto* first = scene.createObject();

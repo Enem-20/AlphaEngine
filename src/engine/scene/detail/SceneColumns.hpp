@@ -114,9 +114,6 @@ struct SceneColumn {
         return {};
     }
     bool reserve(unsigned length) {
-#if !ALPHA_PS1
-        if (extent >= length) return true;
-#endif
         if (!type->reserve(*this, length)) return false;
         if (extent < length) extent = length;
         return true;
@@ -132,6 +129,29 @@ struct SceneColumn {
     }
 };
 
+#if !ALPHA_PS1
+template<class Page>
+class SparseComponentPages {
+    GameBuffer<Page*, 0> pages_;
+    unsigned extent_{};
+public:
+    ~SparseComponentPages() {
+        while (extent_) delete pages_[--extent_];
+    }
+    bool ensure(unsigned count) {
+        if (!count) return true;
+        if (count > extent_) {
+            if (!pages_.ensure(count)) return false;
+            while (extent_ < count) pages_[extent_++] = nullptr;
+        }
+        auto*& slot = pages_[count - 1];
+        if (!slot) slot = new (std::nothrow) Page{};
+        return slot != nullptr;
+    }
+    Page* operator[](unsigned index) const noexcept { return pages_[index]; }
+};
+#endif
+
 template<class T>
 struct ScenePool {
     static_assert(std::is_object_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T> &&
@@ -141,7 +161,7 @@ struct ScenePool {
 #if ALPHA_PS1
     static constexpr unsigned width = sizeof(T) > 128 ? 4 : 16;
 #else
-    static constexpr unsigned width = ObjectStorage::page;
+    static constexpr unsigned width = ObjectStorage::dynamic ? (sizeof(T) > 128 ? 4 : 16) : ObjectStorage::page;
 #endif
     struct Page {
         alignas(T) unsigned char cells[width][sizeof(T)];
@@ -152,7 +172,7 @@ struct ScenePool {
 #if ALPHA_PS1
     Page* pages[(GameLimits::objects + width - 1) / width]{};
 #else
-    ScenePages<Page, ObjectStorage::dynamic> pages;
+    std::conditional_t<ObjectStorage::dynamic, SparseComponentPages<Page>, ScenePages<Page, false>> pages;
 #endif
     SceneColumn column{};
 
@@ -214,14 +234,13 @@ struct ScenePool {
 #endif
     }
 
+    static Page* address(Page* slot) noexcept { return slot; }
+    static Page* address(Page& slot) noexcept { return &slot; }
+
     static SceneCell at(const SceneColumn& column, unsigned index) {
-        auto& slot = static_cast<ScenePool*>(column.storage)->pages[index / width];
-#if ALPHA_PS1
-        if (!slot) return {};
-        auto& page = *slot;
-#else
-        auto& page = slot;
-#endif
+        auto* selected = address(static_cast<ScenePool*>(column.storage)->pages[index / width]);
+        if (!selected) return {};
+        auto& page = *selected;
         const auto offset = index % width;
         SceneCell cell{page.cells[offset], &page.phases[offset]};
         if constexpr (FixedScript<T>) cell.script = &page.scripts[offset];
@@ -235,6 +254,9 @@ struct ScenePool {
     }
 #endif
 
+#if !ALPHA_PS1
+    [[gnu::cold]]
+#endif
     static Status save(GameWriter& writer, const void* pointer) {
         if constexpr (!requires { T{}; }) return fail("Component has no default constructor");
         else if constexpr (std::is_void_v<State>) return {};
@@ -242,6 +264,9 @@ struct ScenePool {
         else return writer.write(checkpoint(*static_cast<const T*>(pointer)));
     }
 
+#if !ALPHA_PS1
+    [[gnu::cold]]
+#endif
     static Status restore(GameReader& reader, void* pointer) {
         if constexpr (!requires { T{}; }) return fail("Component has no default constructor");
         else if constexpr (!std::is_void_v<State> && !schema) return fail("Unsupported component schema");

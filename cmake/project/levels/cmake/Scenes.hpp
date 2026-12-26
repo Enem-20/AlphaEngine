@@ -5,7 +5,7 @@
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/SceneSelection.hpp>
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
-#include <Alpha/Engine/ScenePhysics.hpp>
+#include <Alpha/Engine/PhysicsReplacement.hpp>
 #endif
 #include <cstring>
 #include <utility>
@@ -31,7 +31,60 @@ class Scenes {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
     using Id = decltype(std::declval<Alpha::Engine::GameObject&>().id());
+#if ALPHA_SCENE_UI
+    struct Screens {
+        struct Screen {
+            Id owner;
+            std::unique_ptr<Alpha::Engine::UI::LuaScreen> script;
+        };
+        std::vector<Screen> screens;
+        Status mount(Runtime& runtime, Id owner, const Layout::Component& component) {
+            auto name = component.name();
+            auto screen = std::make_unique<Alpha::Engine::UI::LuaScreen>(runtime.ui());
+            if (auto result = screen->setMaterial(component.surface()); !result)
+                return result;
+#if ALPHA_EDITOR
+            auto path = std::filesystem::path(ALPHA_SCREEN_PATH).parent_path() / "ui" / (name + 3);
+            auto source = Alpha::Engine::readDocumentFile(path);
+            if (!source)
+                return Alpha::Engine::fail(source.error());
+            auto result = screen->open(source->data(), unsigned(source->size()));
+#else
+            const char* source = nullptr;
+            for (const auto& item : Layout::screenSources)
+                if (!std::strcmp(item.name, name))
+                    source = item.source;
+            if (!source)
+                return Alpha::Engine::fail("Missing UI component");
+            auto result = screen->open(source, unsigned(std::strlen(source)));
+#endif
+            if (!result)
+                return result;
+            screens.push_back({owner, std::move(screen)});
+            return {};
+        }
+        Status updateScreens(Runtime& runtime, float dt) {
+            for (auto it = screens.begin(); it != screens.end();) {
+                if (!runtime.findObject(it->owner)) {
+                    it = screens.erase(it);
+                    continue;
+                }
+                if (auto status = it->script->update(dt); !status)
+                    return status;
+                ++it;
+            }
+            return {};
+        }
+    };
+#endif
     struct Instance {
+        Runtime::CreationScope::Storage created;
+        Alpha::Engine::UI::GameCanvas::Journal widgets;
+        bool contains(Id id) const {
+            for (unsigned i = 0; i < size; ++i)
+                if (ids[i] == id) return true;
+            return created.contains(id);
+        }
         unsigned index{}, size{};
 #if ALPHA_EDITOR
         std::vector<Id> ids;
@@ -88,48 +141,7 @@ class Scenes {
         }
 
 #if ALPHA_SCENE_UI
-        struct Screen {
-            Id owner;
-            std::unique_ptr<Alpha::Engine::UI::LuaScreen> script;
-        };
-        std::vector<Screen> screens;
-        Status mount(Runtime& runtime, Id owner, const Layout::Component& component) {
-            auto name = component.name();
-            auto screen = std::make_unique<Alpha::Engine::UI::LuaScreen>(runtime.ui());
-            if (auto result = screen->setMaterial(component.surface()); !result)
-                return result;
-#if ALPHA_EDITOR
-            auto path = std::filesystem::path(ALPHA_SCREEN_PATH).parent_path() / "ui" / (name + 3);
-            auto source = Alpha::Engine::readDocumentFile(path);
-            if (!source)
-                return Alpha::Engine::fail(source.error());
-            auto result = screen->open(source->data(), unsigned(source->size()));
-#else
-            const char* source = nullptr;
-            for (const auto& item : Layout::screenSources)
-                if (!std::strcmp(item.name, name))
-                    source = item.source;
-            if (!source)
-                return Alpha::Engine::fail("Missing UI component");
-            auto result = screen->open(source, unsigned(std::strlen(source)));
-#endif
-            if (!result)
-                return result;
-            screens.push_back({owner, std::move(screen)});
-            return {};
-        }
-        Status updateScreens(Runtime& runtime, float dt) {
-            for (auto it = screens.begin(); it != screens.end();) {
-                if (!runtime.findObject(it->owner)) {
-                    it = screens.erase(it);
-                    continue;
-                }
-                if (auto status = it->script->update(dt); !status)
-                    return status;
-                ++it;
-            }
-            return {};
-        }
+        Screens ui;
 #endif
         Status spawn(Runtime& runtime, const Layout::Placement& placement) {
             auto object = runtime.createObject(placement.name);
@@ -179,7 +191,7 @@ class Scenes {
                     return status;
 #if ALPHA_SCENE_UI
                 if (!std::strncmp(component.name(), "UI/", 3))
-                    if (auto status = mount(runtime, id, component); !status)
+                    if (auto status = ui.mount(runtime, id, component); !status)
                         return status;
 #endif
             }
@@ -187,6 +199,9 @@ class Scenes {
         }
 
         Status clear(Runtime& runtime) {
+            if (widgets.count)
+                if (auto status = widgets.clear(runtime.ui()); !status) return status;
+            if (auto status = created.clear(runtime); !status) return status;
             while (size) {
                 const auto id = ids[size - 1];
                 if (runtime.findObject(id)) {
@@ -200,12 +215,15 @@ class Scenes {
     } active_;
     unsigned revision_{};
     bool loaded_{};
-#if ALPHA_EDITOR
-    static constexpr unsigned selectionCapacity = 0;
-#else
-    static constexpr unsigned selectionCapacity = Layout::capacity;
-#endif
+    unsigned hierarchyRevision_{};
+    static constexpr unsigned selectionCapacity =
+        Alpha::Engine::GameLimits::dynamic ? 0 : Alpha::Engine::GameLimits::objects;
 public:
+    Runtime::CreationScope activationScope() {
+        return {&active_.created, retiring_, [](const void* source, Id id) {
+            return static_cast<const Instance*>(source)->contains(id);
+        }};
+    }
     struct BodyBudget {
         unsigned flat{}, solid{};
     };
@@ -227,7 +245,39 @@ public:
 
 private:
     Status (*prepare_)(const Pending&, BodyBudget&){};
-    Selection<Alpha::Engine::ComponentMatch::Any, Components::Spin, Components::Velocity> motion_;
+    void* systems_{};
+    Status (*activate_)(void*, Runtime&, Scenes&){};
+    const Instance* retiring_{};
+    class Motion {
+        Selection<Alpha::Engine::ComponentMatch::Any, Components::Spin, Components::Velocity> selection_;
+    public:
+        template<class HandlesVelocity>
+        Status update(Scenes& scene, Runtime& runtime, float dt, HandlesVelocity& handles) {
+            using namespace Alpha::Engine;
+            if (!runtime.mayHaveComponent<Components::Spin>() && !runtime.mayHaveComponent<Components::Velocity>())
+                return {};
+            auto advance = [dt](Vec3& v, const auto& speed) {
+                v.x += speed.x * dt;
+                v.y += speed.y * dt;
+                v.z += speed.z * dt;
+            };
+            return selection_.each(scene, runtime, [&](unsigned, GameObject& obj) {
+                if (auto* spin = obj.getComponent<Components::Spin>())
+                    advance(obj.transform().rotation, *spin);
+                auto* speed = obj.getComponent<Components::Velocity>();
+                if (!speed) return;
+                if constexpr (!std::is_same_v<HandlesVelocity, std::nullptr_t>)
+                    if (handles(obj)) return;
+#if ALPHA_PORTABLE_2D
+                if (obj.getComponent<Components::RigidBody2D>()) return;
+#endif
+#if ALPHA_PORTABLE_3D
+                if (obj.getComponent<Components::RigidBody3D>()) return;
+#endif
+                advance(obj.transform().position, *speed);
+            });
+        }
+    } motion_;
 
 
 #if ALPHA_EDITOR
@@ -240,6 +290,13 @@ private:
 
   public:
     void prepareWith(Status (*validate)(const Pending&, BodyBudget&)) { prepare_ = validate; }
+    template<class Pipeline>
+    void bindSystems(Pipeline& systems) {
+        systems_ = &systems;
+        activate_ = [](void* context, Runtime& runtime, Scenes& scenes) {
+            return static_cast<Pipeline*>(context)->activate(runtime, scenes);
+        };
+    }
     bool loaded() const { return loaded_; }
 
     void abortActivation(Runtime& runtime) {
@@ -273,18 +330,33 @@ private:
 #endif
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
     using ScenePhysics = Alpha::Engine::Physics::ScenePhysics;
+    using BodySpace = Alpha::Engine::Physics::BodySpace;
+    static constexpr BodySpace bodySpace(Layout::Role role) {
+        if (role == Layout::Role::Camera) return BodySpace::None;
+        return role == Layout::Role::Rectangle ? BodySpace::Flat : BodySpace::Solid;
+    }
     ScenePhysics physics;
     float pixelsPerUnit{16};
-    void simulate(Runtime& runtime, float dt, auto&& before, float step = 1.f / 60) {
-        physics.advance(dt, [&](unsigned i) { return object(runtime, i); }, before, step);
+    Status simulate(Runtime& runtime, float dt, auto&& before, float step = 1.f / 60) {
+        auto find = [&](unsigned i) { return object(runtime, i); };
+        const auto membership = runtime.membershipRevision();
+        if (!membership) return Alpha::Engine::fail(membership.error());
+        auto space = [&](unsigned i) {
+            return i < active_.size ? bodySpace(currentLevel().objects[i].role) : BodySpace::Automatic;
+        };
+        if (!physics.reconcile(*membership, objectCount(), find, space, revision_))
+            return Alpha::Engine::fail("Cannot register scene rigid bodies");
+        physics.advance(dt, find, before, step);
+        return {};
     }
 #endif
     unsigned revision() const { return revision_; }
-    unsigned objectCount() const { return active_.size; }
+    unsigned hierarchyRevision() const { return hierarchyRevision_; }
+    unsigned objectCount() const { return active_.size + active_.created.count; }
     template<class... Components, class F>
     Status each(Runtime& runtime, F&& visit) const {
         const auto revision = revision_;
-        for (unsigned i = 0; i < active_.size; ++i) {
+        for (unsigned i = 0; i < objectCount(); ++i) {
             auto* obj = object(runtime, i);
             if (!obj || !obj->active()) continue;
             auto match = [&](auto*... values) -> Status {
@@ -299,7 +371,9 @@ private:
     unsigned index() const { return active_.index; }
     unsigned count() const { return count_; }
     Alpha::Engine::GameObject* object(Runtime& runtime, unsigned index) const {
-        return index < active_.size ? runtime.findObject(active_.ids[index]) : nullptr;
+        if (index < active_.size) return runtime.findObject(active_.ids[index]);
+        index -= active_.size;
+        return index < active_.created.count ? runtime.findObject(active_.created.ids[index]) : nullptr;
     }
     int parent(unsigned child) const { return child < active_.size ? active_.parents[child] : -1; }
     bool setParent(Runtime& runtime, unsigned child, int parentIndex) {
@@ -312,6 +386,7 @@ private:
         if (parentIndex >= 0)
             if (auto* owner = object(runtime, parentIndex))
                 active_.previous[parentIndex] = owner->transform();
+        ++hierarchyRevision_;
         active_.parents[child] = parentIndex;
         return active_.sort();
     }
@@ -334,6 +409,7 @@ private:
                 continue;
             auto* owner = object(runtime, p);
             if (!owner) {
+                ++hierarchyRevision_;
                 active_.parents[i] = -1;
                 continue;
             }
@@ -427,62 +503,40 @@ private:
     Status start(Runtime& runtime) { return load(runtime, first_); }
     const char* name() const { return levels_[active_.index].name; }
 
-    Status load(Runtime& runtime, unsigned index) {
-        if (index >= count_)
-            return Alpha::Engine::fail("Unknown level");
-        Instance next{};
-        next.index = index;
-        const auto& level = levels_[index];
+private:
+    Status stage(Runtime& runtime, const Layout::Level& level, Instance& next, BodyBudget& budget) const {
         for (unsigned i = 0; i < level.count; ++i) {
             if (auto result = next.spawn(runtime, level.objects[i]); !result) {
-                (void)next.clear(runtime);
                 return result;
             }
         }
         if (!next.connect(level)) {
-            (void)next.clear(runtime);
             return Alpha::Engine::fail("Invalid scene hierarchy");
         }
-        BodyBudget budget;
-        Pending pending(runtime, next);
-        if (prepare_) {
-            if (auto result = prepare_(pending, budget); !result) {
-                (void)next.clear(runtime);
-                return result;
-            }
-        }
+        if (prepare_) return prepare_(Pending(runtime, next), budget);
+        return {};
+    }
+
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+    struct PhysicsActivation {
+        Runtime& runtime;
+        const Layout::Level& level;
+        const Instance& next;
+        float pixelsPerUnit;
 #if ALPHA_PHYSICS_2D
-        const bool hasFlat = runtime.mayHaveComponent<Alpha::Engine::Physics::RigidBody2D>();
+        bool hasFlat = runtime.mayHaveComponent<Alpha::Engine::Physics::RigidBody2D>();
 #else
-        constexpr bool hasFlat = false;
+        static constexpr bool hasFlat = false;
 #endif
 #if ALPHA_PHYSICS_3D
-        const bool hasSolid = runtime.mayHaveComponent<Alpha::Engine::Physics::RigidBody3D>();
+        bool hasSolid = runtime.mayHaveComponent<Alpha::Engine::Physics::RigidBody3D>();
 #else
-        constexpr bool hasSolid = false;
+        static constexpr bool hasSolid = false;
 #endif
-        auto needsPhysics = [&](Layout::Role role) {
-            return role < Layout::Role::Camera ? hasFlat : role > Layout::Role::Camera && hasSolid;
-        };
-        for (unsigned i = 0; (hasFlat || hasSolid) && i < next.size; ++i) {
-            const auto role = level.objects[i].role;
-            if (!needsPhysics(role)) continue;
-            const auto* item = pending.object(i);
-            if (!item) {
-                (void)next.clear(runtime);
-                return Alpha::Engine::fail("Missing scene object");
-            }
-#if ALPHA_PHYSICS_2D
-            if (role < Layout::Role::Camera && item->getComponent<Alpha::Engine::Physics::RigidBody2D>())
-                ++budget.flat;
-#endif
-#if ALPHA_PHYSICS_3D
-            if (role > Layout::Role::Camera && item->getComponent<Alpha::Engine::Physics::RigidBody3D>())
-                ++budget.solid;
-#endif
+        bool needsPhysics(Layout::Role role) const {
+            return bodySpace(role) == BodySpace::Flat ? hasFlat : bodySpace(role) == BodySpace::Solid && hasSolid;
         }
-        auto preparePhysics = [&](ScenePhysics& target) -> Status {
+        Status populate(ScenePhysics& target) const {
 #if ALPHA_PHYSICS_2D
             target.pixelsPerUnit(pixelsPerUnit);
 #endif
@@ -490,50 +544,85 @@ private:
                 const auto& placement = level.objects[i];
                 if (!needsPhysics(placement.role)) continue;
                 auto* item = runtime.findObject(next.ids[i]);
-                if (!item || !target.add(i, *item, placement.role > Layout::Role::Camera,
+                if (!item || !target.append(i, *item, bodySpace(placement.role),
                                          placement.rectangle.width, placement.rectangle.height))
                     return Alpha::Engine::fail("Cannot prepare scene physics");
             }
             return {};
-        };
-#if ALPHA_PS1
-        if (!physics.reserveReplacement(budget.flat, budget.solid)) {
-            (void)next.clear(runtime);
-            return Alpha::Engine::fail("Physics body storage exhausted");
         }
-#else
-        ScenePhysics preparedPhysics;
-        preparedPhysics.inheritSettings(physics);
-        if (!preparedPhysics.reserveReplacement(budget.flat, budget.solid)) {
-            (void)next.clear(runtime);
-            return Alpha::Engine::fail("Physics body storage exhausted");
-        }
-        if (auto result = preparePhysics(preparedPhysics); !result) {
-            (void)next.clear(runtime);
-            return result;
-        }
+        Status stage(Alpha::Engine::Physics::PhysicsReplacement& replacement, BodyBudget budget, bool retain) const {
+            for (unsigned i = 0; (hasFlat || hasSolid) && i < next.size; ++i) {
+                const auto role = level.objects[i].role;
+                if (!needsPhysics(role)) continue;
+                const auto* item = runtime.findObject(next.ids[i]);
+                if (!item) {
+                    return Alpha::Engine::fail("Missing scene object");
+                }
+#if ALPHA_PHYSICS_2D
+                if (bodySpace(role) == BodySpace::Flat && item->getComponent<Alpha::Engine::Physics::RigidBody2D>())
+                    ++budget.flat;
 #endif
+#if ALPHA_PHYSICS_3D
+                if (bodySpace(role) == BodySpace::Solid && item->getComponent<Alpha::Engine::Physics::RigidBody3D>())
+                    ++budget.solid;
 #endif
-        if (auto result = active_.clear(runtime); !result) {
+            }
+            return replacement.stage(budget.flat, budget.solid, retain, [&](ScenePhysics& target) {
+                return populate(target);
+            });
+        }
+    };
+#endif
+
+public:
+    Status load(Runtime& runtime, unsigned index) {
+        if (retiring_) return Alpha::Engine::fail("Scene changed during system startup");
+        if (index >= count_)
+            return Alpha::Engine::fail("Unknown level");
+        Instance next{};
+        next.index = index;
+        const auto& level = levels_[index];
+        BodyBudget budget;
+        if (auto result = stage(runtime, level, next, budget); !result) {
             (void)next.clear(runtime);
             return result;
         }
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
-#if ALPHA_PS1
-        physics.reset();
-        if (auto result = preparePhysics(physics); !result) {
+        PhysicsActivation plan{runtime, level, next, pixelsPerUnit};
+        Alpha::Engine::Physics::PhysicsReplacement replacement(physics);
+        if (auto result = plan.stage(replacement, budget, loaded_ && activate_); !result) {
             (void)next.clear(runtime);
-            abortActivation(runtime);
             return result;
         }
-#else
-        physics = std::move(preparedPhysics);
 #endif
-#endif
-        active_ = std::move(next);
-        loaded_ = true;
+        const bool previous = loaded_;
+        const auto oldView = view;
+        std::swap(active_, next);
         ++revision_;
-        return {};
+        loaded_ = true;
+        if (activate_) {
+            retiring_ = &next;
+            auto result = runtime.ui().withRollback(active_.widgets, [&] {
+                return activate_(systems_, runtime, *this);
+            });
+            retiring_ = nullptr;
+            if (!result) {
+                std::swap(active_, next);
+                loaded_ = previous;
+                view = oldView;
+                --revision_;
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+                pixelsPerUnit = plan.pixelsPerUnit;
+                replacement.rollback();
+#endif
+                (void)next.clear(runtime);
+                return result;
+            }
+        }
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+        replacement.commit();
+#endif
+        return next.clear(runtime);
     }
 
     Status load(Runtime& runtime, const char* name) {
@@ -551,37 +640,16 @@ private:
             return fail("No scenes loaded");
 #if ALPHA_SCENE_UI
 #if ALPHA_EDITOR
-        if (!active_.screens.empty())
+        if (!active_.ui.screens.empty())
             runtime.ui().setViewport({view.x, view.y, int(view.width), int(view.height)});
 #endif
-        if (auto result = active_.updateScreens(runtime, dt); !result)
+        if (auto result = active_.ui.updateScreens(runtime, dt); !result)
             return result;
 #endif
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
         if (active_.sprites && dt > 0) active_.seconds += dt;
 #endif
-        if (!runtime.mayHaveComponent<Components::Spin>() && !runtime.mayHaveComponent<Components::Velocity>())
-            return {};
-        auto advance = [dt](Vec3& v, const auto& speed) {
-            v.x += speed.x * dt;
-            v.y += speed.y * dt;
-            v.z += speed.z * dt;
-        };
-        return motion_.each(*this, runtime, [&](unsigned, GameObject& obj) {
-            if (auto* spin = obj.getComponent<Components::Spin>())
-                advance(obj.transform().rotation, *spin);
-            auto* speed = obj.getComponent<Components::Velocity>();
-            if (!speed) return;
-            if constexpr (!std::is_same_v<HandlesVelocity, std::nullptr_t>)
-                if (handles(obj)) return;
-#if ALPHA_PORTABLE_2D
-            if (obj.getComponent<Components::RigidBody2D>()) return;
-#endif
-#if ALPHA_PORTABLE_3D
-            if (obj.getComponent<Components::RigidBody3D>()) return;
-#endif
-            advance(obj.transform().position, *speed);
-        });
+        return motion_.update(*this, runtime, dt, handles);
     }
 
     Status update(Runtime& runtime, float dt) {

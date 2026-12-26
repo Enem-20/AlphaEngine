@@ -4,7 +4,135 @@
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::UI;
 
+static void checkCaption() {
+    FixedScene<1, RectTransform, FixedText> page;
+    FixedUI<1> ui;
+    auto* row = page.createObject();
+    auto* area = row->addComponent(RectTransform{.width=7, .height=5});
+    auto* text = row->addComponent(FixedText{"HH", 5});
+    auto check = [&](unsigned first, unsigned last, bool stacked) {
+        unsigned pixels[2]{};
+        auto plot = [&](int x, int y, int w, int h, unsigned) {
+            CHECK(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 7 && y + h <= 11);
+            for (int j = y; j < y + h; ++j)
+                for (int i = x; i < x + w; ++i) {
+                    const int local = i - int(area->x);
+                    const int column = local % 4, line = j % 6;
+                    CHECK(local >= 0 && column < 3 && line < 5);
+                    const int index = stacked ? j / 6 : local / 4;
+                    CHECK(index < 2);
+                    pixels[index] |= 0x4000u >> (3 * line + column);
+                }
+            return true;
+        };
+        MUST(ui.frame(page, 7, 11, {}, plot));
+        CHECK(pixels[0] == first && pixels[1] == last);
+    };
+    auto h = fixed::glyph('H');
+    check(h, h, false);
+    area->x = -1;
+    check(h & 0b011'011'011'011'011, h, false);
+    area->x = 0;
+    *text = FixedText{"HЯ", 5};
+    check(h, fixed::glyph(0x42f), false);
+    area->width = 3;
+    area->height = 11;
+    *text = FixedText{"H A", 5};
+    text->wrapText = true;
+    check(h, fixed::glyph('A'), true);
+    *text = FixedText{"H\nA", 5};
+    check(h, fixed::glyph('A'), true);
+}
+
+template<unsigned Capacity>
+static void checkContentOrder() {
+    FixedPage<2> page;
+    FixedUI<Capacity> ui;
+    auto* a = page.createObject();
+    auto* b = page.createObject();
+    CHECK(a && b);
+    CHECK(a->addComponent(RectTransform{.width=10, .height=10, .order=1}));
+    CHECK(b->addComponent(RectTransform{.width=10, .height=10}));
+    CHECK(a->addComponent(FixedImage{.color=0xff0000ff}));
+    CHECK(b->addComponent(FixedImage{.color=0x00ff00ff}));
+    auto check = [&](unsigned first, unsigned second) {
+        unsigned count = 0;
+        auto paint = [&](int, int, int, int, unsigned color) {
+            CHECK(color == (count++ ? second : first));
+            return true;
+        };
+        MUST(ui.frame(page, 20, 20, {}, paint));
+        CHECK(count == (second ? 2u : 1u));
+    };
+    check(0x00ff00, 0xff0000);
+    CHECK(b->removeComponent<FixedImage>());
+    check(0xff0000, 0);
+    CHECK(b->addComponent(FixedImage{.color=0x0000ffff}));
+    check(0x0000ff, 0xff0000);
+    a->getComponent<RectTransform>()->order = -1;
+    check(0xff0000, 0x0000ff);
+}
+
+static void checkIndexedFocus() {
+    FixedPage<3> page;
+    FixedUI<0> ui;
+    auto button = [&] {
+        auto* item = page.createObject();
+        CHECK(item && item->addComponent<RectTransform>() && item->addComponent<Button>());
+        return item;
+    };
+    auto* first = button();
+    auto* second = button();
+    auto* third = button();
+    auto frame = [&](Navigation keys = {}) {
+        return ui.frame(page, 320, 240, keys, [](auto...) { return true; });
+    };
+    MUST(frame());
+    MUST(frame({.down=true}));
+    MUST(frame({.activate=true, .held=true}));
+    auto* control = second->getComponent<Button>();
+    CHECK(control->focused && control->clicked && control->pressed);
+    MUST(frame());
+    CHECK(control->focused && !control->clicked && !control->pressed);
+    first->getComponent<RectTransform>()->visible = false;
+    MUST(frame());
+    CHECK(control->focused);
+    second->getComponent<RectTransform>()->visible = false;
+    MUST(frame());
+    MUST(frame({.activate=true}));
+    CHECK(!control->focused && !control->clicked && third->getComponent<Button>()->clicked);
+    second->getComponent<RectTransform>()->visible = true;
+    MUST(frame({.up=true}));
+    CHECK(control->focused);
+    control->interactable = false;
+    MUST(frame());
+    CHECK(ui.focus() == third->id() && !control->focused);
+    CHECK(second->addComponent<Slider>());
+    CHECK_ERROR(frame());
+    CHECK(second->removeComponent<Button>());
+    second->getComponent<Slider>()->step = -1;
+    CHECK_ERROR(frame());
+    second->getComponent<Slider>()->step = .25f;
+    MUST(frame({.up=true}));
+    MUST(frame({.right=true}));
+    CHECK(second->getComponent<Slider>()->value == .25f);
+    CHECK(page.destroyObject(*second));
+    MUST(frame());
+    CHECK(ui.focus() == third->id());
+    CHECK(page.destroyObject(*third));
+    auto* replacement = button();
+    MUST(frame({.activate=true}));
+    CHECK(ui.focus() == replacement->id() && replacement->getComponent<Button>()->clicked);
+    replacement->setActive(false);
+    MUST(frame());
+    CHECK(ui.focus() == 0);
+}
+
 int main() {
+    checkContentOrder<0>();
+    checkContentOrder<2>();
+    checkIndexedFocus();
+    checkCaption();
     FixedPage<5> page;
     FixedUI<5> ui;
     auto* first = page.createObject();

@@ -68,6 +68,12 @@ class DocumentSession {
 
   public:
     auto& current(this auto& self) { return self.current_.doc; }
+    const CodeDocument* draft(const Path& path) const {
+        if (auto* doc = current_.doc.draft(path)) return doc;
+        for (const auto& entry : recent_)
+            if (auto* doc = entry.doc.draft(path)) return doc;
+        return nullptr;
+    }
     bool modified(const Path& path) const {
         return std::ranges::any_of(
             recent_, [&](const auto& entry) { return entry.doc.path == path && changed(entry); });
