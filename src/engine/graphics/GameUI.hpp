@@ -134,6 +134,7 @@ public:
         if (!positions_.ensure(page_.size() + 1)) return nullptr;
         return creations_.create(*this, [&] { return page_.createObject(); });
     }
+    void requestFocus(std::uint32_t id) { layout_.requestFocus(id); }
     using Journal = Creations::Journal;
     Status withRollback(Journal& journal, auto&& action) {
         const auto previous = viewport_;

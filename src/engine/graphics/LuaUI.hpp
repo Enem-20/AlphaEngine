@@ -12,6 +12,7 @@ class LuaScreen {
     GameLua script_;
 public:
     explicit LuaScreen(GameCanvas& canvas) : tree_(canvas) {}
+    bool owns(unsigned id) { return tree_.find(id) != nullptr; }
     ~LuaScreen() { (void)close(); }
 
     [[nodiscard]] Status setMaterial(const char* source) {

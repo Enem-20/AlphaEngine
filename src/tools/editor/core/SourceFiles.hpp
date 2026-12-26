@@ -33,6 +33,7 @@ class SourceFiles {
         pending_.clear();
         return different;
     }
+    size_t size() const { return current_.size(); }
     bool empty() const { return current_.empty(); }
     Status load(const DraftSource auto& source, auto&& open) const {
         for (const auto& file : current_) {

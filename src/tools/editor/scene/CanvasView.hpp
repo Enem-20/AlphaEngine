@@ -20,7 +20,7 @@ class CanvasView {
     struct Options {
         Box view, area;
         float fit;
-        bool snap, grid, dialogue;
+        bool snap, grid, dialogue, readOnly{};
     };
     CanvasCamera canvas;
     CanvasView(Document& doc, Surface& surface, TransformTool& tool)
@@ -34,7 +34,7 @@ class CanvasView {
     bool dragging() const { return dragging_; }
     Status draw(GameFrame& frame, const Navigation& navigation, Options options, bool& styled,
                 auto select, auto selectGroup, auto spriteFor, auto previewSurface) {
-        const auto [view, area, fit, snap, grid, dialogue] = options;
+        const auto [view, area, fit, snap, grid, dialogue, readOnly] = options;
         const int cw = document.edit.scene().canvasWidth, ch = document.edit.scene().canvasHeight;
         auto& edit = document.edit;
         auto& objects = edit.scene().objects;
@@ -81,7 +81,7 @@ class CanvasView {
                               !selecting_ && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
-        if (transform.gizmoEnabled() && pointing && ui.hover(visible) && edit.object() &&
+        if (!readOnly && transform.gizmoEnabled() && pointing && ui.hover(visible) && edit.object() &&
             edit.selected(edit.index)) {
             const auto& active = *edit.object();
             const float cx = originX + active.x * scale, cy = originY + active.y * scale;
@@ -110,7 +110,7 @@ class CanvasView {
                     canvas.update({.focus = true}, &o, view, fit, cw, ch);
                     break;
                 }
-                if (transform.gizmoEnabled() || !wasSelected || ui.gestures.control || ui.gestures.shift ||
+                if (readOnly || transform.gizmoEnabled() || !wasSelected || ui.gestures.control || ui.gestures.shift ||
                     !edit.selected(i))
                     break;
                 if (transform.mode() != TransformTool::Mode::Move) {
@@ -275,7 +275,7 @@ class CanvasView {
                             fill(clip({px - 3, py - 3, 6, 6}, area), 0xffffff);
             }
         }
-        if (transform.gizmoEnabled() && !dialogue && edit.object() && edit.selected(edit.index)) {
+        if (!readOnly && transform.gizmoEnabled() && !dialogue && edit.object() && edit.selected(edit.index)) {
             const auto& active = *edit.object();
             const float cx = originX + active.x * scale, cy = originY + active.y * scale;
             const float radius = std::clamp(std::max(active.width, active.height) * scale * .5f + 18.f, 30.f, 72.f);

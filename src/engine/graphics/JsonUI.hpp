@@ -64,6 +64,7 @@ public:
         if (!status) close();
         return status;
     }
+    bool owns(unsigned id) { return tree_.find(id) != nullptr; }
     GameCanvas::Object* find(std::string_view key) {
         auto it = ids_.find(key);
         return it == ids_.end() ? nullptr : tree_.find(it->second);

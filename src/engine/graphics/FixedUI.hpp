@@ -512,6 +512,7 @@ class Layout {
 public:
     explicit Layout(WindowId window) : window_(window) {}
     std::uint32_t focus() const { return focus_; }
+    void requestFocus(std::uint32_t id) { focus_ = id; }
 
     template<class Scene>
     [[nodiscard]] Status arrange(Scene& scene, int width, int height, Navigation keys, auto&& bind) {
@@ -613,6 +614,7 @@ class FixedUI {
 public:
     explicit FixedUI(WindowId window = 1) : layout_(window) {}
     std::uint32_t focus() const { return layout_.focus(); }
+    void requestFocus(std::uint32_t id) { layout_.requestFocus(id); }
 
     template<class Scene, class Fill, class Texture = decltype(nullptr)>
     [[nodiscard]] Status frame(Scene& scene, int width, int height, Navigation keys,
@@ -625,6 +627,8 @@ public:
         };
         if (auto result = layout_.arrange(scene, width, height, keys, bind); !result) return result;
         return layout_.eachVisible([&](unsigned index, const auto& node) {
+            if constexpr (requires { fill.beginWidget(node.id, node.box.area, node.box.clip); })
+                fill.beginWidget(node.id, node.box.area, node.box.clip);
             return fixed::draw<Scene, Picture, Caption>(node, content_[index], focus(), fill, texture);
         });
     }

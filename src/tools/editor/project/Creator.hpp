@@ -25,6 +25,8 @@ class Creator {
 
   public:
     enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph } kind{};
+    static constexpr std::string_view widgets[]{"Label","Button","Slider","ProgressBar","Icon"};
+    unsigned widget{};
     bool active{};
     std::string name;
     static inline const auto& root = Editor::project.root;
@@ -60,10 +62,21 @@ class Creator {
                    " {\n    int value{};\n};\n}\n";
         case Script:
             return "function Update(dt)\nend\n";
-        case Screen:
-            return "ui:mount(Canvas{\n    referenceWidth=320,\n    referenceHeight=240,\n    Label{x=12, "
-                   "y=12, width=160, height=20, text=\"" +
-                   name + "\"}\n})\n";
+        case Screen: {
+            const auto type = widgets[widget];
+            std::string fields = "x=12, y=12, ";
+            if (type == "Icon")
+                fields += "width=32, height=32, color=\"#77aaff\"";
+            else {
+                fields += "width=160, height=24, ";
+                if (type == "Slider" || type == "ProgressBar")
+                    fields += "value=0.5";
+                else
+                    fields += "text=\"" + name + "\"";
+            }
+            return "ui:mount(Canvas{\n    referenceWidth=320,\n    referenceHeight=240,\n    " +
+                   std::string(type) + "{" + fields + "}\n})\n";
+        }
         case Shader:
             return "#include \"AlphaEngine.slangh\"\n\nfloat4 shade(float2 uv, float4 tint) {\n    return "
                    "albedo.Sample(uv) * tint;\n}\n";
@@ -117,7 +130,15 @@ class Creator {
         field(299, "File", name);
         ui.text({x, 330, w, 24}, path().lexically_relative(root).generic_string(), 0xaaaaaa);
         const bool attach = selected && kind <= Screen;
-        return ui.button({x, 363, w, 28}, attach ? "Create and attach" : "Create file", true, !building);
+        int y = 363;
+        if (kind == Screen) {
+            for (unsigned i = 0; i < std::size(widgets); ++i)
+                if (ui.button({x + int(i % 2) * (w / 2), y + int(i / 2) * 28, w / 2 - 2, 25}, widgets[i],
+                              widget == i))
+                    widget = i;
+            y += 88;
+        }
+        return ui.button({x, y, w, 28}, attach ? "Create and attach" : "Create file", true, !building);
     }
 };
 }
