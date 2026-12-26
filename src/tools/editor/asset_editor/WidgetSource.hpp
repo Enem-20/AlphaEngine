@@ -67,6 +67,10 @@ class WidgetSource {
         auto it = fields.find(key);
         if (it == fields.end()) return fallback;
         auto s = raw(it->second);
+        if (named_ && s.starts_with('[') && !s.contains('"')) {
+            std::erase_if(s, [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; });
+            return s;
+        }
         if (s.starts_with('"')) {
             auto v = Alpha::Json::Codec{}.parse(s);
             if (v && v->getIf<std::string>()) return *v->getIf<std::string>();

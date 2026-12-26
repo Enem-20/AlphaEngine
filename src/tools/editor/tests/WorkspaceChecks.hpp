@@ -1465,6 +1465,19 @@ struct WorkspaceChecks {
         if (!nested) return fail(nested.error());
         tree.load(*nested, false, false);
         if (tree.move(1, 2, false, "") || tree.value(2, "text") != "Two") return fail("UI reparent");
+        {
+            WidgetSource panel;
+            const std::string source =
+                "{\"Box\":{\"position\":[\r\n  -2,\r\n  0.5\r\n],\"padding\":[\n\t1, 2,\n 3, 4\n],\"text\":\"[A B]\"}}";
+            panel.load(source, false, true);
+            const int id = panel.index("Box");
+            if (panel.value(id, "position") != "[-2,0.5]" || panel.value(id, "padding") != "[1,2,3,4]" ||
+                panel.value(id, "text") != "[A B]")
+                return fail("Multiline UI arrays in inspector");
+            auto changed = panel.patch(id, {{"position", "[3,4]"}});
+            if (!changed || *changed != "{\"Box\":{\"position\":[3,4]" + source.substr(source.find(",\"padding\"")))
+                return fail("UI array edit changed adjacent fields");
+        }
         draft.path = Editor::project.root / "assets/ui/Example.ui.json";
         draft.text = R"({"Box":{"color":"#121212ff"},"Item":{"parent":"Box","text":"Stage"}})";
         if (auto result = checkStage(draft); !result) return result;
