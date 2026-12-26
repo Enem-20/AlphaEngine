@@ -139,8 +139,17 @@ class WidgetSource {
                                  float height) const {
         return patch(i, WidgetGeometry::calculate(*this, i, dx, dy, dw, dh, width, height));
     }
+    int size() const { return int(nodes_.size()); }
+    bool canRemove(int from) const {
+        if (!valid(from)) return false;
+        if (!named_) return from != 0;
+        return std::ranges::any_of(names_, [&](const auto& item) {
+            return item.second != from && nodes_[item.second].parent < 0;
+        }) || nodes_[from].parent >= 0;
+    }
     Result<std::string> add(int parent, std::string kind) const {
-        if (!valid(parent) || named_) return fail("Select a container");
+        if (named_) return addNamed(parent, kind);
+        if (!valid(parent)) return fail("Select a container");
         auto& dest = nodes_[parent];
         int y = 12 + int((nodes_.size() - 1) % 7) * 31;
         bool caption = WidgetFields::supports(kind, "text");
@@ -160,7 +169,8 @@ class WidgetSource {
         return result;
     }
     Result<std::string> remove(int from) const {
-        if (!valid(from) || !from || named_) return fail("Cannot delete root");
+        if (!canRemove(from)) return fail("Keep at least one root element");
+        if (named_) return removeNamed(from);
         auto r = removal(from);
         auto result = text_;
         result.erase(r.begin, r.end - r.begin);
@@ -168,6 +178,50 @@ class WidgetSource {
     }
 
   private:
+    Result<std::string> addNamed(int parent, const std::string& kind) const {
+        if (parent != -1 && !valid(parent)) return fail("Select a parent");
+        std::string key = kind;
+        for (int n = 2; names_.contains(key); ++n) key = kind + std::to_string(n);
+        std::string part = ",\n  " + quote(key) + ": {";
+        if (parent >= 0) {
+            auto host = std::ranges::find_if(names_, [&](const auto& entry) { return entry.second == parent; });
+            if (host == names_.end()) return fail("Unknown parent");
+            part += "\"parent\": " + quote(host->first) + ", ";
+        }
+        part += R"("anchorMin":[0.5,0.5], "anchorMax":[0.5,0.5], "sizeDelta":[160,40], )";
+        if (kind == "Label") part += "\"text\":" + quote(key);
+        else if (kind == "Panel") part += R"("color":"#34495eff")";
+        else if (kind == "Button")
+            part += R"("color":"#4274aaff", "highlighted":"#ddddddff", "pressed":"#aaaaaaff", "text":)" + quote(key);
+        else return fail("Unsupported layout element");
+        auto result = text_;
+        auto end = result.find_last_not_of(" \t\n\r");
+        result.insert(result.find_last_not_of(" \t\n\r", end - 1) + 1, part + "}");
+        return result;
+    }
+    Result<std::string> removeNamed(int from) const {
+        Alpha::Json::Value doc;
+        auto root = Authoring::JsonSource::parse(text_, doc);
+        if (!root) return fail("Invalid layout");
+        size_t begin = root->range.begin + 1;
+        std::string result = text_.substr(0, begin);
+        bool kept = false;
+        for (const auto& entry : root->children) {
+            int node = index(entry.key);
+            for (int depth = 0; valid(node) && node != from; ++depth) {
+                if (depth >= size()) return fail("Invalid layout hierarchy");
+                node = nodes_[node].parent;
+            }
+            if (node != from) {
+                if (kept) result += ',';
+                result.append(text_, begin, entry.range.end - begin);
+                kept = true;
+            }
+            begin = text_.find(',', entry.range.end) + 1;
+        }
+        result.append(text_, root->children.back().range.end);
+        return result;
+    }
     Range removal(int from) const {
         auto r = nodes_[from].range;
         size_t end = text_.find_first_not_of(" \t\n\r", r.end);

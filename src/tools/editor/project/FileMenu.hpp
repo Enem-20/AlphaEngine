@@ -8,7 +8,7 @@ class FileMenu {
     using Path = ProjectTreeModel::Path;
     using Row = ProjectTreeModel::Row;
 public:
-    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete, Convert, Cpp, Lua, Json };
+    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete, Rename, Convert, Cpp, Lua, Json };
 private:
     using Menu = ContextMenu<Action>;
     Menu menu_;
@@ -30,6 +30,7 @@ private:
         {"Copy", {}, Action::Copy},
         {"Paste", {}, Action::Paste},
         {"Delete", {}, Action::Delete},
+        {"Rename", {}, Action::Rename},
         {"Convert UI", ">", Action::Convert}
     };
 public:
@@ -51,6 +52,7 @@ public:
         items[2].enabled = items[5].enabled = movable;
         items[3].enabled = allowed;
         items[4].enabled = paste;
+        items[6].enabled = movable && entries.size() == 1;
         const bool convertible = std::ranges::all_of(entries, [&](const Path& path) {
             auto row = std::ranges::find(rows, path, &Row::path);
             auto ext = path.extension();

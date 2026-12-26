@@ -129,7 +129,7 @@ class WidgetStage {
     }
     const auto& source() const { return source_; }
     void hierarchy(Surface& ui, int width, int bottom) {
-        tree_.draw(ui, width, bottom, items(), model_, testing_, mapped_, selected_,
+        tree_.draw(ui, width, bottom, items(), model_, testing_, mapped_ || panel_, selected_,
                    [this](unsigned id) { return index(id); },
                    [this](unsigned id) { return find(id); },
                    [&](unsigned id) {
@@ -137,7 +137,19 @@ class WidgetStage {
                        selected_ = id;
                        if (root_ || ui.gestures.twice) root_ = selected_;
                    },
-                   [this](auto result) { commit(std::move(result), true); });
+                   [this, bottom](auto result, int added = -1) {
+                       commit(std::move(result), true);
+                       if (!field.error.empty()) return;
+                       inspector_.reset();
+                       if (panel_) layoutOnly_ = true;
+                       if (added >= 0)
+                           for (int row = 0; row < int(items().size()); ++row)
+                               if (index(items()[row].id) == added) {
+                                   selected_ = items()[row].id;
+                                   tree_.reveal(row, bottom);
+                                   break;
+                               }
+                   });
     }
     bool inspector(Surface& ui, int x, int w) {
         ui.text({x, 44, w, 24}, "UI Components", 0x93c5f5);

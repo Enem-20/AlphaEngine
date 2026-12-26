@@ -32,6 +32,8 @@ class FileTree {
     Path dragSource_;
     Transfer transferMode_{};
     Action creating_{};
+    Path renameSource_;
+    bool submit_{};
     CodeDocument name_;
     int nameLeft_{};
     int first_{}, left_{}, longest_{};
@@ -46,6 +48,24 @@ class FileTree {
         if (auto status = model_.create(destination_, name_.text, creating_ == Action::NewFolder, created); !status)
             return status;
         selection.select(created, model_.rows(), false, false);
+        reveal_ = true;
+        cancel();
+        return {};
+    }
+
+    Status rename(auto&& blocked, auto&& moved) {
+        if (blocked(renameSource_)) return fail("Save or release the entry before renaming");
+        Path target;
+        if (auto status = model_.rename(renameSource_, name_.text, target); !status) return status;
+        if (auto status = moved(renameSource_, target); !status) {
+            Path restored;
+            if (auto undo = model_.rename(target, renameSource_.filename().string(), restored); !undo)
+                return fail(status.error() + " / Rollback failed: " + undo.error());
+            return status;
+        }
+        transfer_.clear();
+        transferMode_ = Transfer::None;
+        selection.replace({target});
         reveal_ = true;
         cancel();
         return {};
@@ -98,10 +118,12 @@ class FileTree {
     }
     void refresh() { model_.refresh(); }
     bool capturing() const { return menu_.active() || !pendingDelete_.empty() || dragging_; }
-    bool naming() const { return creating_ == Action::NewFile || creating_ == Action::NewFolder; }
+    bool naming() const { return creating_ != Action::None; }
     void cancel() {
         menu_.close();
         creating_ = Action::None;
+        submit_ = false;
+        renameSource_.clear();
         pendingDelete_.clear();
         pendingDeleteFolder_ = false;
         dragSource_.clear();
@@ -115,7 +137,7 @@ class FileTree {
                 cancel();
                 return;
             } else if (event.key.scancode == Alpha::Engine::Key::Enter || event.key.scancode == Alpha::Engine::Key::NumpadEnter) {
-                report(create());
+                submit_ = true;
                 return;
             } else if (auto status = TextInput::edit(name_, event.key, window, true); !status) {
                 report(std::move(status));
@@ -128,9 +150,11 @@ class FileTree {
               auto&& removed, auto&& convert) {
         auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
         if (naming()) {
-            ui.text({5, top, width - 10, 22}, creating_ == Action::NewFile ? "New File" : "New Folder");
+            bool renaming = creating_ == Action::Rename;
+            ui.text({5, top, width - 10, 22}, renaming ? "Rename" : creating_ == Action::NewFile ? "New File" : "New Folder");
             TextInput::field(ui, {5, top + 23, width - 10, 24}, name_, nameLeft_, true, "Name");
-            if (ui.button({5, top + 51, 66, 23}, "Create")) report(create());
+            if (ui.button({5, top + 51, 66, 23}, renaming ? "Rename" : "Create") || std::exchange(submit_, false))
+                report(renaming ? rename(protectedEntry, moved) : create());
             else if (ui.button({75, top + 51, 66, 23}, "Cancel")) cancel();
             return;
         }
@@ -291,7 +315,7 @@ class FileTree {
                 ? operations().canMoveEntries(transfer_, destination_, protectedEntry)
                 : transferMode_ == Transfer::Copy && operations().canCopyEntries(transfer_, destination_, modified);
             auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, convert);
-            if (action == Action::NewFile || action == Action::NewFolder)
+            if (action == Action::NewFile || action == Action::NewFolder || action == Action::Rename)
                 creating_ = action;
             else if (action == Action::Cut) {
                 transfer_ = entries;
@@ -312,7 +336,14 @@ class FileTree {
             if (naming()) {
                 name_ = {};
                 nameLeft_ = 0;
-                model_.expand(destination_);
+                if (creating_ == Action::Rename) {
+                    renameSource_ = entries.front();
+                    auto filename = renameSource_.filename().u8string();
+                    name_.text.assign(reinterpret_cast<const char*>(filename.data()), filename.size());
+                    auto row = std::ranges::find(rows, renameSource_, &Row::path);
+                    name_.cursor = row != rows.end() && row->folder ? filename.size() : renameSource_.stem().u8string().size();
+                } else
+                    model_.expand(destination_);
             }
             return;
         }

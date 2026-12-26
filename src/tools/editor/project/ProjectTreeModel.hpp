@@ -179,17 +179,21 @@ class ProjectTreeModel {
             refresh();
     }
 
-    Status create(const Path& destination, std::string_view name, bool folder, Path& created) {
-        namespace fs = std::filesystem;
+    static Result<Path> entryName(std::string_view name) {
         if (name.empty() || name.back() == '.' || name.back() == ' ' ||
             name.find_first_of("/\\:<>|\"?*") != std::string_view::npos ||
             std::ranges::any_of(name, [](unsigned char c) { return c < 32; }))
             return fail("Enter a valid file or folder name");
+        return Path(std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size()));
+    }
+    Status create(const Path& destination, std::string_view name, bool folder, Path& created) {
+        namespace fs = std::filesystem;
+        auto leaf = entryName(name);
+        if (!leaf) return fail(leaf.error());
         std::error_code ec;
         if (!projectDirectory(destination))
             return fail("The destination folder moved or is a symbolic link");
-        auto path = destination / Path(std::u8string_view(
-            reinterpret_cast<const char8_t*>(name.data()), name.size()));
+        auto path = destination / *leaf;
         if (folder) {
             if (!fs::create_directory(path, ec))
                 return fail(ec ? ec.message() : "File or folder already exists");
@@ -281,12 +285,22 @@ class ProjectTreeModel {
     }
 
     Status move(const Path& source, const Path& destination, Path& moved) {
+        return relocate(source, destination, source.filename(), moved);
+    }
+    Status rename(const Path& source, std::string_view name, Path& moved) {
+        auto leaf = entryName(name);
+        if (!leaf) return fail(leaf.error());
+        return relocate(source, source.parent_path(), *leaf, moved);
+    }
+
+  private:
+    Status relocate(const Path& source, const Path& destination, const Path& leaf, Path& moved) {
         namespace fs = std::filesystem;
         if (!projectDirectory(destination))
             return fail("The destination folder moved or is a symbolic link");
         if (!projectEntry(source))
             return fail("Only regular project files and folders can be moved");
-        auto target = destination / source.filename();
+        auto target = destination / leaf;
         if (target == source)
             return fail("The entry is already in that folder");
         std::error_code ec;
@@ -313,6 +327,7 @@ class ProjectTreeModel {
         return {};
     }
 
+  public:
     Status remove(const Path& path, bool folder) {
         namespace fs = std::filesystem;
         if (!projectEntry(path))

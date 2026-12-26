@@ -1049,8 +1049,8 @@ struct WorkspaceChecks {
             frame(y);
         };
         frame(160, RightButton);
-        click(160 + 3 + 6 * 22 + 10);
-        click(305 + 3 + 22 + 10);
+        click(160 + 3 + 7 * 22 + 10);
+        click(327 + 3 + 22 + 10);
         if (conversion != "lua") return fail("Files UI conversion menu failed");
         click(181);
         click(202, true);
@@ -1078,6 +1078,15 @@ struct WorkspaceChecks {
         click(195);
         if (!result || fs::exists(folder / "a - Copy.txt") || !fs::exists(folder / "a.txt"))
             return fail("Delete confirmation targeted the wrong file");
+        frame(181, RightButton);
+        click(181 + 3 + 6 * 22 + 10);
+        if (!tree.naming()) return fail("Rename did not open");
+        TextInput::Input renameEvents[]{{{}, "Renamed"}, {{Alpha::Engine::Key::Enter}, {}}};
+        tree.input(renameEvents, nullptr, [&](Status status) { result = std::move(status); });
+        frame(180);
+        if (!result || tree.naming() || fs::exists(folder / "a.txt") ||
+            readDocumentFile(folder / "Renamed.txt") != "external")
+            return fail("Rename did not preserve the extension or contents");
         ui.begin(nullptr);
         return {};
     }
@@ -1095,6 +1104,9 @@ struct WorkspaceChecks {
         const auto source = sourceDir / "Move.txt";
         if (auto status = writeDocumentFile(source, "move me"); !status) return status;
         ProjectTreeModel tree(root);
+        std::filesystem::path renamed;
+        if (tree.rename(source, "../outside", renamed) || tree.rename(source, "Child/File.txt", renamed))
+            return fail("Invalid rename accepted");
         std::filesystem::path moved;
         if (auto status = tree.move(source, targetDir, moved); !status) return status;
         if (moved != targetDir / source.filename() || readDocumentFile(moved) != "move me")
@@ -1107,6 +1119,8 @@ struct WorkspaceChecks {
         const auto conflictTarget = targetDir / "Conflict.txt";
         if (auto status = writeDocumentFile(conflictSource, "source"); !status) return status;
         if (auto status = writeDocumentFile(conflictTarget, "target"); !status) return status;
+        if (tree.rename(sourceDir / "Conflict.txt", "../Conflict.txt", renamed) ||
+            tree.rename(moved, "Conflict.txt", renamed)) return fail("Rename overwrote another file");
         if (tree.move(conflictSource, targetDir, moved) || !fs::exists(conflictSource) ||
             readDocumentFile(conflictTarget) != "target")
             return fail("File tree move overwrote an existing file");
@@ -1405,6 +1419,18 @@ struct WorkspaceChecks {
                 stage.inspector(w.ui_, 580, 220);
                 return w.ui_.finish();
             };
+            std::vector<std::string> edits;
+            const auto initialCount = stage.items().size();
+            stage.bind([&](const auto& updated) { edits.push_back(updated); });
+            if (auto result = render(40, 430); !result) return result;
+            if (edits.size() != 1) return fail("UI root creation failed " + stage.field.error);
+            if (auto result = render(140, 405); !result) return result;
+            if (edits.size() != 2) return fail("UI child creation failed " + stage.field.error);
+            if (auto result = render(140, 430); !result) return result;
+            if (edits.size() != 3 || stage.items().size() != initialCount + 1) return fail("UI deletion lost sibling data");
+            if (!stage.change(doc.text, false) || !stage.change(edits[1], false) || edits.size() != 3)
+                return fail("UI history replay published an edit");
+            if (!stage.change(doc.text, false)) return fail("Failed to restore original layout");
             if (auto result = render(230, 89); !result) return result;
             if (auto result = render(300, 54); !result) return result;
             if (auto result = render(230, 89); !result) return result;
@@ -1479,6 +1505,18 @@ struct WorkspaceChecks {
             auto changed = panel.patch(id, {{"position", "[3,4]"}});
             if (!changed || *changed != "{\"Box\":{\"position\":[3,4]" + source.substr(source.find(",\"padding\"")))
                 return fail("UI array edit changed adjacent fields");
+            panel.load(R"({"child":{"parent":"Box"},"$pixelScale":1,"Label":{},"Box":{},"end":{"parent":"child"}})", false, true);
+            auto extra = panel.add(panel.index("Box"), "Label");
+            if (!extra) return fail(extra.error());
+            panel.load(*extra, false, true);
+            if (panel.value(panel.index("Label2"), "parent") != "Box") return fail("Missing UI child");
+            auto erased = panel.remove(panel.index("Box"));
+            if (!erased || *erased != R"({"$pixelScale":1,"Label":{}})") return fail("Subtree deletion changed siblings");
+            panel.load(*erased, false, true);
+            if (panel.remove(0)) return fail("Removed the only layout root");
+            auto added = panel.add(-1, "Button");
+            UI::WidgetLayout layout;
+            if (!added || !layout.load(*added) || !layout.contains("Button")) return fail("Invalid new UI root");
         }
         draft.path = Editor::project.root / "assets/ui/Example.ui.json";
         draft.text = R"({"Box":{"color":"#121212ff"},"Item":{"parent":"Box","text":"Stage"}})";

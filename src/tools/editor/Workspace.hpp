@@ -966,13 +966,14 @@ class Workspace {
                 return (asset_.slicing() && within(path, asset_.path)) || script_.modified(path);
             };
             auto closePreview = [&](const auto& path) {
+                if (widgets_ && within(path, widgets_->source().path)) widgets_.reset();
                 if (asset_.active() && within(path, asset_.path)) asset_.close();
                 if (within(path, pendingPreview_)) pendingPreview_.clear();
             };
             files_.draw(ui_, width, bottom + 56, window, modifiedFile,
                         [&](const auto& path) { return document_.usesFile(path); },
                         [&](const auto& path) { browse(path); },
-                        [&](Status status) { report(std::move(status), "Created"); },
+                        [&](Status status) { report(std::move(status), "File operation complete"); },
                         [&](const auto& from, const auto& to) { closePreview(from); return script_.fileMoved(from, to); },
                         [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); },
                         [&](const auto& paths, auto format) {
@@ -2011,7 +2012,7 @@ class Workspace {
         bool typing = fileMenu || choosing || scrubbing || terminalShortcut || terminal_.focused() || console_.focused() || closingHistory;
         if (files_.naming() && !modal) {
             typing = true;
-            files_.input(events, window, [&](Status status) { report(std::move(status), "Created"); });
+            files_.input(events, window, [&](Status status) { report(std::move(status), "File operation complete"); });
         } else if (terminal_.focused()) terminal_.events(events, window);
         else if (!terminalShortcut && console_.focused()) {
             auto command = console_.events(events, window);
