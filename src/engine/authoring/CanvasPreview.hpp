@@ -98,6 +98,13 @@ class CanvasPreview {
     }
 
   public:
+    int ordinal(unsigned id) const {
+        for (auto& screen : screens) {
+            int index = screen.lua ? screen.lua->ordinal(id) : screen.json->ordinal(id);
+            if (index >= 0) return index;
+        }
+        return -1;
+    }
     const auto& items() const { return items_; }
     const Widget* find(unsigned id) const {
         auto it = std::ranges::find(items_, id, &Widget::id);
@@ -156,10 +163,11 @@ class CanvasPreview {
         if (auto result = screen->setMaterial(material.c_str()); !result) return result;
         return screen->open(code.data(), unsigned(code.size()));
     }
-    Status openJson(std::string_view code) {
+    Status openJson(std::string_view code, const std::string& material = {}) {
         width = height = 0;
         auto& screen = screens.emplace_back().json;
         screen = std::make_unique<UI::JsonScreen>(canvas);
+        if (auto status = screen->setMaterial(material.c_str()); !status) return status;
         return screen->open(code);
     }
     Status prepare(const auto& view) { return layout(view); }

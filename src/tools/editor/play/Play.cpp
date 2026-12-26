@@ -116,7 +116,7 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
         },
         Editor::GamePreview::source,
         [](const std::filesystem::path& path, const std::string& text, Editor::Surface& ui,
-           Editor::Box area, Alpha::Engine::Runtime* runtime) {
+           Editor::Box area, Alpha::Engine::Runtime* runtime, Editor::PreviewContext* context) {
             static Editor::GamePreview view;
             struct Preview {
                 const std::filesystem::path& path;
@@ -125,7 +125,8 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
                 const Preview& document() const { return *this; }
             } doc{path,text};
             if (!runtime) return view.toolbar(doc,ui,area);
-            view.draw(doc,ui,*runtime,area);
+            if (context && path != view.source() && path != view.dialogueSource()) return false;
+            view.draw(doc, ui, *runtime, area, context);
             return true;
         }};
     return &api;

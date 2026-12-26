@@ -114,7 +114,7 @@ install(DIRECTORY src/examples/AlphaDemo
         DESTINATION examples PATTERN "build" EXCLUDE PATTERN "CMakeUserPresets.json" EXCLUDE)
 install(FILES .luarc.json DESTINATION examples/AlphaDemo)
 install(DIRECTORY cmake/project cmake/physics DESTINATION ${package_dir})
-install(FILES src/tools/EditorLayoutSource.hpp DESTINATION ${package_dir}/project/levels/tools)
+install(FILES src/tools/LuaTokens.hpp src/tools/EditorLayoutSource.hpp DESTINATION ${package_dir}/project/levels/tools)
 install(DIRECTORY src/tools/editor DESTINATION ${package_dir}/project/levels/tools)
 install(FILES .vscode/AlphaEngine.code-snippets DESTINATION ${package_dir}/project/.vscode)
 

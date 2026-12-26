@@ -113,6 +113,11 @@ class Workspace {
     ProjectFinder finder_;
     std::unique_ptr<OriginStage> origin_;
     std::unique_ptr<WidgetStage> widgets_;
+    StageField* stageField() { return widgets_ ? &widgets_->field : origin_ ? &origin_->field : nullptr; }
+    void syncOrigin() {
+        if (origin_)
+            if (auto result = origin_->sync(document_); !result) report(std::move(result), {});
+    }
     bool inspecting() const { return widgets_ || origin_; }
     void closeStages() {
         widgets_.reset();
@@ -120,14 +125,20 @@ class Workspace {
         preview_.clearSelection();
     }
     void inspectUI(PreviewSource source, int ordinal = -1) {
-        script_.hide();
-        if (script_.active) return;
+        if (!script_.finishField()) return;
+        if (!script_.active || script_.document().path != source.path) script_.browse(source.path);
+        if (!script_.active || script_.document().path != source.path) return;
         auto next = std::make_unique<WidgetStage>();
-        if (auto status = next->open(std::move(source), script_.sources(), view_, ordinal); !status) {
+        if (auto status = next->open(std::move(source), script_.document(), view_, ordinal); !status) {
             report(std::move(status), {});
             return;
         }
         sceneMouse_.cancel();
+        script_.hide();
+        next->bind([this](const auto& code) {
+            script_.replaceAll(code);
+            refreshAt_ = {};
+        });
         widgets_ = std::move(next);
     }
     void inspectOrigin(const std::string& name) {
@@ -475,7 +486,12 @@ class Workspace {
             report(fail("Component already exists"), {});
             return;
         }
-        if (auto result = creator_.save(); !result) {
+        unsigned slot = 0;
+        if (kind == Creator::Screen)
+            for (auto& object : document_.edit.scene().objects)
+                for (auto& c : object.components)
+                    slot += c.type.starts_with("UI/");
+        if (auto result = creator_.save(slot); !result) {
             report(std::move(result), {});
             return;
         }
@@ -590,7 +606,17 @@ class Workspace {
             break;
         case Cmd::TogglePlay: togglePlay(); break;
         case Cmd::Undo: case Cmd::Redo:
-            if (script_.active) script_.undo(command == Cmd::Redo);
+            if (widgets_) {
+                script_.undo(command == Cmd::Redo);
+                if (auto status = widgets_->change(script_.document().text, false); !status) {
+                    script_.undo(command != Cmd::Redo);
+                    report(std::move(status), {});
+                }
+            } else if (origin_) {
+                origin_->undo(command == Cmd::Redo);
+                syncOrigin();
+            } else if (script_.active)
+                script_.undo(command == Cmd::Redo);
             else document_.undo(command == Cmd::Redo);
             break;
         default: return false;
@@ -1246,14 +1272,14 @@ class Workspace {
             return;
         }
         if (origin_ && edit) {
-            ui_.text({x, 44, w, 24}, "Origin preview", 0x93c5f5);
+            ui_.text({x, 44, w, 24}, "Origin / edits apply to all", 0x93c5f5);
             ui_.text({x, 72, w, 24}, origin_->name);
             if (ui_.button({x, 103, w, 25}, "Add to scene", true))
                 originResult(Origin::insert(document_, origin_->name), "Added Origin");
             else if (ui_.button({x, 134, w, 24}, "Back to scene"))
                 closeStages();
             else
-                origin_->inspector(ui_, x, w, [&](auto source) { inspectUI(std::move(source)); });
+                origin_->inspector(ui_, x, w, [&](auto source) { inspectUI(std::move(source)); }, &components_);
             return;
         }
         ui_.text({x, 40, w, 26}, "Inspector");
@@ -1500,7 +1526,11 @@ class Workspace {
                 styled_ = true;
                 result = widgets_->draw(
                     ui_, runtime_.draw(), region, view_, dt,
-                    [&](const char*) { return !previewFailed_ && !build_.running(); }, close);
+                    [&](const char*) { return !previewFailed_ && !build_.running(); }, close,
+                    [&](const auto& path, const auto& code, Box view, Box bar, PreviewContext& context) {
+                        return !build_.running() && !previewFailed_ &&
+                               dialogue_.stage(path, code, ui_, runtime_, view, bar, context);
+                    });
                 if (close || !result) widgets_.reset();
             } else {
                 result = origin_->draw(
@@ -1902,13 +1932,17 @@ class Workspace {
         components_.beginChoices();
         numberHover_ = false;
         const bool fileMenu = files_.capturing();
+        if (auto* f = stageField(); f && f->active() && ui_.mouse.pressed && !f->inside(ui_.mouse)) {
+            if (!f->finish()) ui_.mouse.pressed = false;
+            syncOrigin();
+        }
         auto* shortcuts = terminal_.focused() || choosing || scrubbing || finder_.writing() || files_.naming()
             ? nullptr : window;
         if (shortcuts && !play_.playing() && !finder_.active() && window->isKeyPressed(Alpha::Engine::Key::Escape)) {
             if (inspecting() && !history_.open && !fileMenu) {
-                if (widgets_)
-                    widgets_.reset();
-                else
+                if (widgets_) {
+                    if (!widgets_->cancel()) widgets_.reset();
+                } else if (!origin_->field.cancel())
                     closeStages();
                 shortcuts = nullptr;
             }
@@ -1999,7 +2033,8 @@ class Workspace {
         if (!custom)
             panels_.update(ui_, script_.active, script_.wide, window != nullptr);
         auto scene = custom ? frame.pane("Scene") : nativeView();
-        bool header = !custom || frame.drawing.sceneHeader;
+        bool header = !custom || frame.drawing.sceneHeader ||
+                      (script_.active && WidgetStage::supports(script_.document().path));
         int head = header ? 31 : 0;
         bool visible = scene.w >= 40 && scene.h >= head + 30;
         if (modal || play_.playing() || widgets_ || asset_.active() || DialogueGraph::editing(script_) || !visible || (custom ? frame.flags.dragging : panels_.resizing()) ||
@@ -2022,6 +2057,31 @@ class Workspace {
                     }
                     if (!graphActive || !graph_.handle(script_, event)) script_.input(event, window);
                 }
+            } else if (window && inspecting() && shortcuts) {
+                using Alpha::Engine::Key;
+                auto* f = stageField();
+                if (f->active()) {
+                    bool saving = std::ranges::any_of(events, [](auto& e) {
+                        return e.key.scancode == Key::S && (e.key.mod & Alpha::Engine::KeyModifier::Control);
+                    });
+                    if (saving) {
+                        if (f->finish()) {
+                            syncOrigin();
+                            dispatch(Cmd::SaveAll);
+                        }
+                    } else
+                        f->handle(events, window);
+                } else
+                    for (auto& e : events) {
+                        auto key = e.key.scancode;
+                        if (!(e.key.mod & Alpha::Engine::KeyModifier::Control) || e.key.repeat) continue;
+                        if (key == Key::Z || key == Key::Y)
+                            dispatch(key == Key::Y || (e.key.mod & Alpha::Engine::KeyModifier::Shift)
+                                         ? Cmd::Redo
+                                         : Cmd::Undo);
+                        if (key == Key::S) dispatch(Cmd::SaveAll);
+                    }
+                syncOrigin();
             } else if (window && !inspecting() && shortcuts)
                 keyboard(*window);
         }
@@ -2149,11 +2209,15 @@ class Workspace {
             }
         }
         console_.finish();
+        syncOrigin();
         terminal_.finish();
         diagnostic(console_.takeDiagnostic());
-        if (auto status = input_.listen(window && (terminal_.focused() || console_.focused() || script_.active ||
-                                                   finder_.active() || files_.naming()), window);
-            !status) report(std::move(status), {});
+        if (auto status = input_.listen(window && ((stageField() && stageField()->active()) ||
+                                                   terminal_.focused() || console_.focused() ||
+                                                   script_.active || finder_.active() || files_.naming()),
+                                        window);
+            !status)
+            report(std::move(status), {});
         auto changed = [&](std::string& previous, const std::string& value, Output::Level level) {
             if (value == previous)
                 return;

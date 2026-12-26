@@ -162,8 +162,10 @@ inline Status configure(const Component& spec, GameObject* object) {
         const char* path = name + (screen ? 3 : 4);
         auto length = std::strlen(path);
         if (spec.size() || length <= 4 || *path == '/' || std::strstr(path, "..") ||
-            std::strpbrk(path, "\\:") || std::strcmp(path + length - 4, ".lua"))
-            return fail("Invalid Lua component path");
+            std::strpbrk(path, "\\:") ||
+            (std::strcmp(path + length - 4, ".lua") &&
+             (!screen || length <= 5 || std::strcmp(path + length - 5, ".json"))))
+            return fail("Invalid script or UI path");
         if (object && !screen) {
             auto script = object->addBehaviour("Lua", path);
             if (!script)

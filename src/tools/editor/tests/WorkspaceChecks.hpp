@@ -174,6 +174,26 @@ struct WorkspaceChecks {
             doc.undo(true);
             if (!matches())
                 return fail("Origin redo");
+            OriginStage editor(w.ui_);
+            if (auto status = editor.open(doc, name); !status) return status;
+            w.ui_.begin(nullptr);
+            w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+            w.ui_.mouse.x = 165;
+            w.ui_.mouse.y = 192 + 8 * 26 + 10;
+            editor.inspector(w.ui_, 0, 250, [](auto) {});
+            if (!editor.field.active()) return fail("Origin color not editable");
+            const auto previous = editor.scene().objects.front().color;
+            std::vector<TextInput::Input> input{{{}, "#123456"}};
+            editor.field.handle(input, static_cast<Alpha::Engine::Window*>(nullptr));
+            if (!editor.field.finish() || !editor.sync(doc) || !matches() ||
+                doc.edit.data.scenes.front().objects[1].color != "#123456" ||
+                doc.edit.object()->color != "#123456")
+                return fail("Origin instance sync " + editor.field.error);
+            editor.undo(false);
+            if (!editor.sync(doc) || doc.edit.object()->color != previous) return fail("Origin edit undo");
+            editor.undo(true);
+            if (!editor.sync(doc) || doc.edit.object()->color != "#123456") return fail("Origin edit redo");
+            w.ui_.begin(nullptr);
             if (auto result = doc.save(); !result)
                 return result;
             if (auto result = doc.load(); !result)
@@ -1077,6 +1097,77 @@ struct WorkspaceChecks {
         return {};
     }
 
+    static Status checkWidgetSave(const std::filesystem::path& path) {
+        const std::string initial = "ui:mount(Canvas{Button{x=2,text=\"Test\"}})\n";
+        if (auto result = Creator::create(path, initial); !result) return result;
+        auto test = [&]() -> Status {
+            ScriptInspector script;
+            script.browse(path);
+            if (!script.active) return fail(script.info);
+            WidgetStage stage;
+            Box view{0, 0, 320, 240};
+            if (auto status = stage.open({0, {}, path, {}}, script.document(), view); !status) return status;
+            script.hide();
+            stage.bind([&](const auto& text) { script.replaceAll(text); });
+            WidgetSource source;
+            source.load(initial, true, false);
+            if (auto result = stage.change(source.patch(1, {{"text", "Start"}, {"x", "15"}})); !result)
+                return result;
+            if (!script.pending()) return fail("Missing visual draft");
+            script.undo(false);
+            if (script.document().text != initial || !stage.change(script.document().text, false))
+                return fail("Visual undo");
+            script.undo(true);
+            if (!stage.change(script.document().text, false) || !script.saveAll())
+                return fail("Visual redo/save");
+            CodeDocument reloaded;
+            if (!reloaded.open(path) || !reloaded.text.contains("x=15") || !reloaded.text.contains("Start") ||
+                !stage.open({0, {}, path, {}}, reloaded, view))
+                return fail("Visual save did not persist");
+            return {};
+        }();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return test;
+    }
+    Status checkProjectPanel() {
+        const auto path = w.dialogue_.source();
+        if (path.empty()) return {};
+        CodeDocument doc;
+        if (auto status = doc.open(path); !status) return status;
+        const Box view{208, 84, 960, 640};
+        WidgetStage stage;
+        if (auto status = stage.open({0, {}, path, {}}, doc, view); !status) return status;
+        bool close = false, rendered = false, interactive = false;
+        auto render = [&](int x, int y) -> Status {
+            w.ui_.begin(nullptr);
+            w.runtime_.draw().begin();
+            w.ui_.mouse.x = x;
+            w.ui_.mouse.y = y;
+            w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+            rendered = false;
+            return stage.draw(w.ui_, w.runtime_.draw(), {200, 40, 976, 704}, view, .016f,
+                [](auto) { return true; }, close,
+                [&](const auto& file, const auto& source, Box area, Box bar, PreviewContext& context) {
+                    interactive = context.interactive;
+                    const auto before = w.runtime_.draw().frame().count;
+                    bool result = w.dialogue_.stage(file, source, w.ui_, w.runtime_, area, bar, context);
+                    rendered = result && w.runtime_.draw().frame().count > before &&
+                               w.ui_.mouse.pressed && w.ui_.mouse.inside;
+                    return result;
+                });
+        };
+        if (auto result = render(600, 240); !result) return result;
+        if (!rendered || interactive || close) return fail("Missing project UI in edit mode");
+        if (auto result = render(300, 54); !result) return result;
+        if (!rendered || !interactive || close) return fail("Missing project UI in test mode");
+        if (auto result = render(468, 54); !result) return result;
+        if (rendered || close) return fail("Layout mode still runs project UI");
+        w.ui_.begin(nullptr);
+        w.runtime_.draw().begin();
+        return {};
+    }
+
     Status checkWidgetPreviews() {
         using Page = Authoring::CanvasPreview;
         Box view{0, 0, 320, 240};
@@ -1189,6 +1280,62 @@ struct WorkspaceChecks {
             return render(300, 54);
         };
         if (auto result = checkStage(draft); !result) return result;
+        {
+            WidgetStage stage;
+            if (auto result = stage.open({0, {}, draft.path, {}}, draft, view); !result) return result;
+            int writes = 0;
+            std::string saved;
+            stage.bind([&](auto& updated) {
+                saved = updated;
+                ++writes;
+            });
+            auto pointer = [&](int x, int y, bool down, bool pressed) -> Status {
+                frame.begin();
+                w.ui_.begin(nullptr);
+                w.ui_.mouse.inside = true;
+                w.ui_.mouse.pressed = pressed;
+                w.ui_.mouse.down = down;
+                w.ui_.mouse.released = !down;
+                w.ui_.mouse.x = 220 + x;
+                w.ui_.mouse.y = 80 + y;
+                bool close = false;
+                return stage.draw(
+                    w.ui_, frame, {200, 40, 360, 302}, {220, 80, 320, 240}, .016f, [](auto) { return false; },
+                    close);
+            };
+            if (!pointer(20, 15, true, true) || !pointer(26, 18, true, false) || writes ||
+                !pointer(32, 20, false, false) || writes != 1 || !saved.contains("x=17,y=9") ||
+                !saved.contains("onClick=function()"))
+                return fail("UI move failed " + stage.field.error);
+            if (!pointer(97, 39, true, true) || !pointer(107, 59, false, false) || writes != 2 ||
+                !saved.contains("width=90,height=50"))
+                return fail("UI resize failed " + stage.field.error);
+            WidgetSource lua;
+            lua.load(saved, true, false);
+            if (!WidgetFields::text("normal", false) || !WidgetFields::flag("interactable", false))
+                return fail("Missing reflected UI fields");
+            if (lua.patch(2, {{"text", "bad"}})) return fail("Overwrote a Lua binding");
+            auto caption = lua.patch(1, {{"text", "Hello"}});
+            if (!caption || !stage.change(*caption) || !saved.contains("Hello")) return fail("UI label update");
+            auto newButton = lua.add(0, "Button");
+            if (!newButton || !stage.change(*newButton)) return fail("UI child insertion");
+            if (!stage.change(lua.move(2, 1, true))) return fail("UI reorder");
+            if (!stage.change(lua.remove(1))) return fail("UI removal");
+        }
+        draft.path = Editor::project.root / "src/ui/Menu.json";
+        draft.text =
+            R"({"type":"Canvas","children":[{"type":"Button","text":"OK","x":4},{"type":"Label","text":"Two","y":60}]})";
+        scene.objects[index].components.front().type = "UI/Menu.json";
+        ScenePreview attached;
+        attached.refresh(scene, draft, view, 1, -1);
+        if (!attached.pick(view, 8, 7, [](auto&) {}) || attached.selected()->text != "OK")
+            return fail("JSON component preview " + attached.error);
+        WidgetSource tree;
+        tree.load(draft.text, false, false);
+        auto nested = tree.move(2, 1, false, "");
+        if (!nested) return fail(nested.error());
+        tree.load(*nested, false, false);
+        if (tree.move(1, 2, false, "") || tree.value(2, "text") != "Two") return fail("UI reparent");
         draft.path = Editor::project.root / "assets/ui/Example.ui.json";
         draft.text = R"({"Box":{"color":"#121212ff"},"Item":{"parent":"Box","text":"Stage"}})";
         if (auto result = checkStage(draft); !result) return result;
@@ -1238,7 +1385,10 @@ struct WorkspaceChecks {
             return result;
         if (auto result = EditorStyle::check(); !result)
             return result;
+        if (auto result = checkWidgetSave(file.parent_path() / "hierarchy" / "stage-save.lua"); !result)
+            return result;
         if (auto result = checkWidgetPreviews(); !result) return result;
+        if (auto result = checkProjectPanel(); !result) return result;
         if (auto result = ScenePreview::check(); !result)
             return result;
         if (auto* src = w.components_.find("Health"); !src || src->path != "src/components/SceneComponents.hpp")

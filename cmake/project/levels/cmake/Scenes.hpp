@@ -17,6 +17,9 @@
 
 #if ALPHA_SCENE_SCREENS || (defined(ALPHA_SCREEN_PATH) && ALPHA_PLAY_MODULE)
 #include <Alpha/Engine/LuaUI.hpp>
+#if !ALPHA_PS1
+#include <Alpha/Engine/JsonUI.hpp>
+#endif
 #include <memory>
 #include <vector>
 #if ALPHA_EDITOR
@@ -36,19 +39,19 @@ class Scenes {
         struct Screen {
             Id owner;
             std::unique_ptr<Alpha::Engine::UI::LuaScreen> script;
+#if !ALPHA_PS1
+            std::unique_ptr<Alpha::Engine::UI::JsonScreen> layout;
+#endif
         };
         std::vector<Screen> screens;
         Status mount(Runtime& runtime, Id owner, const Layout::Component& component) {
             auto name = component.name();
-            auto screen = std::make_unique<Alpha::Engine::UI::LuaScreen>(runtime.ui());
-            if (auto result = screen->setMaterial(component.surface()); !result)
-                return result;
 #if ALPHA_EDITOR
             auto path = std::filesystem::path(ALPHA_SCREEN_PATH).parent_path() / "ui" / (name + 3);
             auto source = Alpha::Engine::readDocumentFile(path);
             if (!source)
                 return Alpha::Engine::fail(source.error());
-            auto result = screen->open(source->data(), unsigned(source->size()));
+            const std::string_view code(*source);
 #else
             const char* source = nullptr;
             for (const auto& item : Layout::screenSources)
@@ -56,11 +59,22 @@ class Scenes {
                     source = item.source;
             if (!source)
                 return Alpha::Engine::fail("Missing UI component");
-            auto result = screen->open(source, unsigned(std::strlen(source)));
+            const std::string_view code(source);
 #endif
-            if (!result)
-                return result;
-            screens.push_back({owner, std::move(screen)});
+            Screen screen{owner, {}};
+#if !ALPHA_PS1
+            if (std::string_view(name).ends_with(".json")) {
+                screen.layout = std::make_unique<Alpha::Engine::UI::JsonScreen>(runtime.ui());
+                if (auto result = screen.layout->setMaterial(component.surface()); !result) return result;
+                if (auto result = screen.layout->open(code); !result) return result;
+            } else
+#endif
+            {
+                screen.script = std::make_unique<Alpha::Engine::UI::LuaScreen>(runtime.ui());
+                if (auto result = screen.script->setMaterial(component.surface()); !result) return result;
+                if (auto result = screen.script->open(code.data(), unsigned(code.size())); !result) return result;
+            }
+            screens.push_back(std::move(screen));
             return {};
         }
         Status updateScreens(Runtime& runtime, float dt) {
@@ -69,8 +83,9 @@ class Scenes {
                     it = screens.erase(it);
                     continue;
                 }
-                if (auto status = it->script->update(dt); !status)
-                    return status;
+                if (it->script) {
+                    if (auto status = it->script->update(dt); !status) return status;
+                }
                 ++it;
             }
             return {};

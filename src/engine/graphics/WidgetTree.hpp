@@ -37,6 +37,7 @@ public:
         if (storage_.clear()) layout_.saved = {};
     }
 #if !ALPHA_PS1
+    int ordinal(unsigned id) { return storage_.ordinal(id); }
     const auto& layout() const { return layout_.saved; }
 #endif
 

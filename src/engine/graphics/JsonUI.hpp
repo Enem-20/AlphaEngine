@@ -64,6 +64,9 @@ public:
         if (!status) close();
         return status;
     }
+    ~JsonScreen() { close(); }
+    [[nodiscard]] Status setMaterial(const char* source) { return tree_.setMaterial(source); }
+    int ordinal(unsigned id) { return tree_.ordinal(id); }
     bool owns(unsigned id) { return tree_.find(id) != nullptr; }
     GameCanvas::Object* find(std::string_view key) {
         auto it = ids_.find(key);
