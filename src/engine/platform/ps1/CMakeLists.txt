@@ -62,6 +62,7 @@ target_link_libraries(AlphaEngine PUBLIC AlphaRenderer AlphaAudio)
 target_link_libraries(AlphaEngine PUBLIC ${PSN00BSDK_LIBRARIES} gcc)
 
 set(package lib/cmake/AlphaEngine)
+include("${PROJECT_SOURCE_DIR}/cmake/WidgetSchema.cmake")
 set(cmake "${PROJECT_SOURCE_DIR}/cmake")
 include("${cmake}/PackTool.cmake")
 alpha_install_packer("${package}")
@@ -71,7 +72,7 @@ set_target_properties(AlphaSDK PROPERTIES EXPORT_NAME SDK)
 install(TARGETS AlphaSDK EXPORT AlphaEngineTargets)
 install(EXPORT AlphaEngineTargets NAMESPACE Alpha:: DESTINATION ${package})
 install(DIRECTORY "${headers}/" DESTINATION include)
-install(FILES "${cmake}/PlayStation.cmake" "${cmake}/PlayStation.xml" "${cmake}/PlatformAssets.cmake" "${cmake}/FixedGame.cmake" "${cmake}/PanelLayout.cmake" "${cmake}/SceneScripts.cmake" "${cmake}/GameLimits.cmake"
+install(FILES "${cmake}/PlayStation.cmake" "${cmake}/PlayStation.xml" "${cmake}/PlatformAssets.cmake" "${cmake}/FixedGame.cmake" "${cmake}/PanelLayout.cmake" "${cmake}/CompileCanvas.cmake" "${cmake}/Canvas.hpp.in" "${cmake}/CanvasSyntax.cmake" "${cmake}/EditorCanvas.hpp.in" "${cmake}/ui.cmake" "${cmake}/EditorCanvas.cmake" "${cmake}/EditorCanvas.lua" "${cmake}/Canvas.lua" "${cmake}/SceneScripts.cmake" "${cmake}/GameLimits.cmake"
     "${cmake}/PlayStationGCC.cmake" "${cmake}/PlayStationSDK.cmake" "${cmake}/PlayStationClang.cmake"
     "${cmake}/GNUStandard.cmake"
     DESTINATION ${package})
@@ -88,7 +89,7 @@ install(FILES "${cmake}/scripts/ScriptFile.cpp.in"
     "${cmake}/scripts/PlayStationMemory.cmake"
     DESTINATION ${package}/scripts)
 install(FILES "${cmake}/project/starter/BuildGame.cmake" "${cmake}/project/starter/SceneSystems.cmake"
-        "${cmake}/project/starter/StarterGame.hpp" DESTINATION ${package}/project/starter)
+        "${cmake}/project/starter/StarterGame.hpp" "${cmake}/project/starter/Hud.cpp" DESTINATION ${package}/project/starter)
 install(DIRECTORY "${cmake}/project/levels/cmake" DESTINATION ${package}/project/levels)
 install(FILES ../Entry.cpp DESTINATION ${package}/platform)
 install(DIRECTORY stdlib DESTINATION ${package}/platform)

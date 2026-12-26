@@ -57,12 +57,10 @@ struct FixedPersistence {
         bool present{};
         if (!in.read(present)) return false;
         if (!present) return !std::is_same_v<T, Transform>;
+        if constexpr (!Apply) if (!scene.template prepareComponent<T>(index)) return false;
         if constexpr (!requires { T{}; }) return false;
         else if constexpr (Apply) {
-            auto& column = Scene::template column<T>(scene.page(index).columns);
-            const auto local = index % Scene::pageSize;
-            auto* value = ::new (&column.cells[local].value) T{};
-            column.active[local] = true;
+            auto* value = &scene.template restoreComponent<T>(index);
             if constexpr (!std::is_void_v<State<T>>) return in.read(checkpoint(*value)).has_value();
             return true;
         } else if constexpr (!std::is_void_v<State<T>>) return in.verifyType<State<T>>().has_value();
@@ -106,6 +104,7 @@ struct FixedPersistence {
                 } else {
                     object.index_ = index;
                     object.scene_ = &scene;
+                    scene.occupy(index);
                 }
             }
             if (!free) {
@@ -120,12 +119,9 @@ struct FixedPersistence {
 
     template<class Policy, class... T>
     static bool overlaps(const void* buffer, unsigned size, const BasicScene<Policy, T...>& scene) {
-        if (intersects(buffer, size, scene)) return true;
-        if constexpr (Policy::dynamic) {
-            for (unsigned i = 0; i < scene.pages_.count; ++i)
-                if (intersects(buffer, size, scene.pages_[i])) return true;
-        }
-        return false;
+        return scene.anyStorage([&](const auto& block, std::size_t bytes) {
+            return intersects(buffer, size, block, bytes);
+        });
     }
 
     template<unsigned Legacy, class Policy, class... T>
@@ -136,10 +132,10 @@ struct FixedPersistence {
         return true;
     }
 
-    template<class T> static bool intersects(const void* buffer, unsigned size, T& target) {
+    template<class T> static bool intersects(const void* buffer, unsigned size, T& target, std::size_t bytes = sizeof(T)) {
         auto start = reinterpret_cast<std::size_t>(buffer);
         auto dest = reinterpret_cast<std::size_t>(&target);
-        return start <= dest ? dest - start < size : start - dest < sizeof(T);
+        return start <= dest ? dest - start < size : start - dest < bytes;
     }
 };
 

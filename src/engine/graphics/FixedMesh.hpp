@@ -7,6 +7,8 @@
 #include <Alpha/Engine/detail/Primitive.hpp>
 #include <Alpha/Renderer/detail/MeshBackend.hpp>
 #include <type_traits>
+#include <new>
+#include <stdlib.h>
 
 namespace Alpha::Engine {
 
@@ -19,7 +21,38 @@ struct FixedMesh {
     bool cullBack{};
 };
 
-template<unsigned MaxVertices, unsigned MaxTriangles>
+namespace detail {
+template<class T, bool Deferred>
+class MeshStorage {
+    T storage_{};
+public:
+    bool prepare() const noexcept { return true; }
+    T* operator->() noexcept { return &storage_; }
+};
+
+template<class T>
+class MeshStorage<T, true> {
+    T* storage_{};
+public:
+    MeshStorage() = default;
+    MeshStorage(const MeshStorage&) = delete;
+    MeshStorage& operator=(const MeshStorage&) = delete;
+    ~MeshStorage() {
+        if (storage_) storage_->~T();
+        ::free(storage_);
+    }
+    bool prepare() noexcept {
+        if (storage_) return true;
+        auto* memory = ::malloc(sizeof(T));
+        if (!memory) return false;
+        storage_ = ::new (memory) T{};
+        return true;
+    }
+    T* operator->() noexcept { return storage_; }
+};
+}
+
+template<unsigned MaxVertices, unsigned MaxTriangles, bool Deferred = false>
 class FixedMeshRenderer {
     static_assert(bool(MaxVertices) == bool(MaxTriangles));
     using Point = DrawCommand::Point;
@@ -37,10 +70,13 @@ class FixedMeshRenderer {
     }
     unsigned tint_ = 0xffffff;
 
-    Backend backend_;
+    struct Workspace {
+        Backend backend;
+        detail::GameBuffer<unsigned char, MaxVertices> outside;
+        detail::GameBuffer<detail::MeshTriangle, MaxTriangles> faces;
+    };
+    detail::MeshStorage<Workspace, Deferred> workspace_;
     unsigned accelerated_{};
-    detail::GameBuffer<unsigned char, MaxVertices> outside_;
-    detail::GameBuffer<detail::MeshTriangle, MaxTriangles> faces_;
     unsigned count_{};
     Vec3 eye_;
     Axes view_;
@@ -85,13 +121,13 @@ class FixedMeshRenderer {
               UV a, UV b, UV c) {
         const int area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
         if (area && (!cull || area < 0)) {
-            if (count == ~0u || !faces_.ensure(count + 1)) return false;
+            if (count == ~0u || !workspace_->faces.ensure(count + 1)) return false;
             DrawCommand::TriangleUV mapping;
             if (mapped()) {
                 const auto range = uv_.w ? uv_ : Sprite{0, 0, 255, 255};
                 mapping = {{detail::meshTexel(range, a), detail::meshTexel(range, b), detail::meshTexel(range, c)}, true};
             }
-            faces_[count++] = {{{p, q, r, r}, detail::modulate(tint, tint_), uv_.u, uv_.v,
+            workspace_->faces[count++] = {{{p, q, r, r}, detail::modulate(tint, tint_), uv_.u, uv_.v,
                                 uv_.w, uv_.h, surface_, mapping}, depth};
         }
         return true;
@@ -164,7 +200,6 @@ public:
     [[nodiscard]] Status begin(unsigned width, unsigned height, Transform view = {.position={0,0,5}, .rotation={}},
                                Camera3D lens = {}, float nearPlane = .1f, float farPlane = 4096) {
         count_ = 0;
-        if constexpr (requires { backend_.begin(); }) backend_.begin();
         accelerated_ = 0;
         focal_ = 0;
         if (!width || width > 16383 || !height || height > 16383 ||
@@ -177,6 +212,8 @@ public:
         if (!(s > 0)) return fail("Invalid field of view");
         const float focal = (height * .5f) * detail::fixedSine(90 - half) / s;
         if (!(focal > 0 && focal <= 1e30f)) return fail("Invalid focal length");
+        if (!workspace_.prepare()) return fail("Mesh workspace allocation failed");
+        if constexpr (requires { workspace_->backend.begin(); }) workspace_->backend.begin();
         eye_ = view.position;
         view_ = rotation(view.rotation);
         halfW_ = width * .5f;
@@ -237,25 +274,25 @@ public:
             p = screen ? Vec3{t.position.x - halfW_, t.position.y - halfH_, near_} :
                 camera({t.position.x - eye_.x, t.position.y - eye_.y, t.position.z - eye_.z});
         };
-        if constexpr (requires { backend_.transform(t, screen, basis, p, transform); })
-            backend_.transform(t, screen, basis, p, transform);
+        if constexpr (requires { workspace_->backend.transform(t, screen, basis, p, transform); })
+            workspace_->backend.transform(t, screen, basis, p, transform);
         else transform();
 
         const auto& [x, y, z] = basis;
         unsigned count = count_;
-        if constexpr (std::is_same_v<Shade, std::nullptr_t> && requires { backend_.project({}, vertices, vertexCount); }) {
-            if (!screen && backend_.project({x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2),
+        if constexpr (std::is_same_v<Shade, std::nullptr_t> && requires { workspace_->backend.project({}, vertices, vertexCount); }) {
+            if (!screen && workspace_->backend.project({x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2),
                                              near_, far_}, vertices, vertexCount)) {
-                auto status = backend_.emit(vertices, vertexCount, indices, indexCount, uv_, surface_,
-                                            detail::modulate(tint, tint_), cullBack, faces_.data(), count);
+                auto status = workspace_->backend.emit(vertices, vertexCount, indices, indexCount, uv_, surface_,
+                                            detail::modulate(tint, tint_), cullBack, workspace_->faces.data(), count);
                 if (!status) return status;
                 count_ = count;
                 accelerated_ += vertexCount;
                 return {};
             }
         }
-        auto* v = backend_.positions(vertexCount);
-        if (!v || !outside_.ensure(vertexCount)) return fail("Mesh vertex allocation failed");
+        auto* v = workspace_->backend.positions(vertexCount);
+        if (!v || !workspace_->outside.ensure(vertexCount)) return fail("Mesh vertex allocation failed");
         for (unsigned i = 0; i < vertexCount; ++i) {
             const auto& source = vertices[i];
             const float a = source.x * t.scale.x, b = source.y * t.scale.y, c = source.z * t.scale.z;
@@ -268,7 +305,7 @@ public:
             unsigned mask = 0;
             for (unsigned plane = 0; plane < 6; ++plane)
                 if (distance(vertex, plane) < 0) mask |= 1u << plane;
-            outside_[i] = static_cast<unsigned char>(mask);
+            workspace_->outside[i] = static_cast<unsigned char>(mask);
         }
         for (unsigned i = 0; i < indexCount; i += 3) {
             const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
@@ -281,8 +318,8 @@ public:
                     if (!valid({ta.u, tb.u, tc.u}) || !valid({ta.v, tb.v, tc.v})) return fail("Invalid mesh UV");
                 }
             }
-            if (outside_[a] & outside_[b] & outside_[c]) continue;
-            const auto planes = outside_[a] | outside_[b] | outside_[c];
+            if (workspace_->outside[a] & workspace_->outside[b] & workspace_->outside[c]) continue;
+            const auto planes = workspace_->outside[a] | workspace_->outside[b] | workspace_->outside[c];
             unsigned color = tint;
             if constexpr (!std::is_same_v<Shade, std::nullptr_t>)
                 color = shade(vertices[a], vertices[b], vertices[c], tint);
@@ -348,11 +385,11 @@ public:
     template<class Encoder>
     [[nodiscard]] Status submit(Encoder& encoder) {
         if (!count_) return {};
-        const auto* order = backend_.depthOrder(faces_.data(), count_);
+        const auto* order = workspace_->backend.depthOrder(workspace_->faces.data(), count_);
         if (!order) return fail("Mesh order allocation failed");
         auto status = encoder.batch([&]() -> Status {
             for (unsigned i = 0; i < count_; ++i) {
-                if (!encoder.submit(faces_[order[i]].command))
+                if (!encoder.submit(workspace_->faces[order[i]].command))
                     return fail("Full render queue");
             }
             return {};

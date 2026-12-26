@@ -55,7 +55,7 @@ if(TARGET AlphaDevice)
     # The installed project generator also prepares PS1 SDKs for portable games.
     install(FILES cmake/PlayStation.cmake cmake/PlayStationGCC.cmake
             cmake/PlayStationSDK.cmake cmake/PlayStationOptimization.cmake DESTINATION ${package_dir})
-    install(FILES cmake/FixedGame.cmake cmake/PanelLayout.cmake cmake/GameLimits.cmake cmake/PlatformAssets.cmake DESTINATION ${package_dir})
+    install(FILES cmake/FixedGame.cmake cmake/PanelLayout.cmake cmake/CompileCanvas.cmake cmake/Canvas.hpp.in cmake/CanvasSyntax.cmake cmake/EditorCanvas.hpp.in cmake/ui.cmake cmake/EditorCanvas.cmake cmake/EditorCanvas.lua cmake/Canvas.lua cmake/GameLimits.cmake cmake/PlatformAssets.cmake DESTINATION ${package_dir})
     install(FILES src/engine/platform/Entry.cpp DESTINATION ${package_dir}/platform)
     install(FILES src/engine/platform/desktop/Desktop.cpp src/engine/platform/desktop/DesktopRuntime.hpp DESTINATION ${package_dir}/platform/desktop)
 endif()
@@ -114,6 +114,7 @@ install(DIRECTORY src/examples/AlphaDemo
         DESTINATION examples PATTERN "build" EXCLUDE PATTERN "CMakeUserPresets.json" EXCLUDE)
 install(FILES .luarc.json DESTINATION examples/AlphaDemo)
 install(DIRECTORY cmake/project cmake/physics DESTINATION ${package_dir})
+install(FILES src/tools/EditorLayoutSource.hpp DESTINATION ${package_dir}/project/levels/tools)
 install(DIRECTORY src/tools/editor DESTINATION ${package_dir}/project/levels/tools)
 install(FILES .vscode/AlphaEngine.code-snippets DESTINATION ${package_dir}/project/.vscode)
 

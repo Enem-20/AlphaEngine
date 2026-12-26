@@ -7,6 +7,7 @@
 #include <Alpha/Engine/detail/SceneMaterials.hpp>
 #include <Alpha/Engine/GameUI.hpp>
 #include <Alpha/Engine/detail/SceneObjects.hpp>
+#include <Alpha/Engine/detail/ObjectCreations.hpp>
 #include <Alpha/Engine/detail/SceneBehaviours.hpp>
 #include <Alpha/Engine/detail/FrameLayers.hpp>
 #include <Alpha/Engine/detail/SessionStorage.hpp>
@@ -23,9 +24,11 @@ struct SessionScene {
     SessionStorage<SceneObjects> objects;
     SceneBehaviours behaviours;
     SessionStorage<UI::SceneUI> ui;
+    [[no_unique_address]] RectangleCache rectangles;
 };
 
 struct GameSession {
+    ObjectCreations<unsigned, GameLimits::dynamic ? 0 : GameLimits::objects> creations;
     GameDevice device;
 #if ALPHA_PS1
     SessionScene fixed;
@@ -59,7 +62,8 @@ struct GameSession {
                 if (!features) return fail(features.error());
                 auto* meshes = SceneGeometry::present(world, features->nativeGeometry) ? &s.layers.meshes() : nullptr;
                 return s.device.drawScene(s.layers.frame, s.width, s.height, [&] {
-                    return renderScene(world, s.layers.frame, assets, meshes, s.width, s.height, features->nativeGeometry);
+                    return renderScene(world, s.layers.frame, assets, meshes, s.width, s.height,
+                                       features->nativeGeometry, &s.active->rectangles);
                 });
             };
         }

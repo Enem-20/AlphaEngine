@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PlayApi.hpp"
+#include <Alpha/Json/Json.hpp>
 #include <Alpha/Engine/System.hpp>
 #include <filesystem>
 #include <atomic>
@@ -34,6 +35,14 @@ class PlayModules {
 #endif
 
     using Lease = std::shared_ptr<const PlayApi>;
+
+    Alpha::Engine::Result<Alpha::Json::Value> editorLayout() const {
+        auto symbol = current_->library.symbol("alphaEditorLayout");
+        if (!symbol) return Alpha::Engine::fail("Build Module to load editor/ui.hpp");
+        Alpha::Json::Value document;
+        reinterpret_cast<void (*)(Alpha::Json::Value&)>(*symbol)(document);
+        return document;
+    }
 
     Alpha::Engine::Result<Lease> acquire() {
         using Alpha::Engine::fail;

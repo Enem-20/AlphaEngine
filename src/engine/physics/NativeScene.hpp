@@ -43,6 +43,17 @@ template<class Adapter> class Layer {
     void pixelsPerUnit(float value) {
         if (!world_ && value >= .001f) adapter_.unit = value;
     }
+    bool contains(unsigned index) const {
+        return std::any_of(entries_.begin(), entries_.end(), [=](const Entry& e) { return e.index == index; });
+    }
+    void retain(auto&& keep) {
+        std::erase_if(entries_, [&](Entry& e) {
+            if (!adapter_.valid(e.body)) return true;
+            if (keep(e.index)) return false;
+            adapter_.destroy(*world_, e.body);
+            return true;
+        });
+    }
     bool add(unsigned index, const Transform& t, const Component& rb, float width, float height) {
         auto body = adapter_.create(world(), t, rb, width, height);
         if (!adapter_.valid(body)) return false;

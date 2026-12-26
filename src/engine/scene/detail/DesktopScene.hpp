@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/GameObject.hpp>
+#include <Alpha/Engine/detail/ObjectCreations.hpp>
 
 namespace Alpha::Engine::detail {
 
@@ -14,6 +15,8 @@ public:
     [[nodiscard]] Status endGameScope();
     [[nodiscard]] Result<std::uint64_t> revision() const;
     [[nodiscard]] Result<std::uint64_t> membershipRevision() const;
+    using CreationScope = ObjectCreations<std::uint64_t>::Scope;
+    [[nodiscard]] Status withObjectRollback(void*, Status (*)(void*), CreationScope);
     [[nodiscard]] Result<GameObject*> createObject(std::string name);
     GameObject* findObject(std::uint64_t id) const noexcept;
     [[nodiscard]] Status destroyObject(std::uint64_t id);

@@ -87,6 +87,9 @@ template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
         auto region = batch.atlas().insert({pixels, 64, 64, 1});
         if (!region) return false;
         glow_ = *region;
+        return configure(angle);
+    }
+    bool configure(float angle) {
         lastUnit_ = 0;
         for (int i = 0; i <= steps; ++i) {
             unsigned a = FixedMath::phaseFromDegrees(angle * (float(i) / steps - .5f));
@@ -137,7 +140,7 @@ template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
             short l = pixel(x-half), r = pixel(x+half), t = pixel(y-half), b = pixel(y+half);
             if (r <= area.x || b <= area.y || l >= area.x+area.w || t >= area.y+area.h) return true;
             const auto& uv = glow_.area;
-            return frame.submit({{{l,t},{r,t},{r,b},{l,b}}, rgb, uv.u, uv.v, uv.w, uv.h, surface});
+            return frame.submitScreenQuad({l,t}, {r,b}, rgb, uv, surface);
         };
         for (unsigned i = 0; i < scene.sources.size(); ++i) {
             const auto& light = pools_[i];

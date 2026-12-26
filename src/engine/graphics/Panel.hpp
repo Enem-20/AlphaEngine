@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Runtime.hpp>
-#include <Alpha/Engine/UI.hpp>
+#include <Alpha/Engine/Column.hpp>
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -10,17 +10,6 @@
 #include <vector>
 
 namespace Alpha::Engine::UI {
-
-enum class Anchor {
-    TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight
-};
-
-struct PanelStyle {
-    Anchor anchor = Anchor::Center;
-    float x{}, y{}, width{320}, padding{22}, gap{10};
-    std::uint32_t background{0x0b192cf0};
-    Canvas canvas;
-};
 
 class View {
     friend class Panel;
@@ -101,14 +90,10 @@ class Panel {
         return {};
     }
 
-    Status populate(View& view, GameObject& root, float height) const {
-        const auto anchor = static_cast<unsigned>(style.anchor);
-        const float x = float(anchor % 3) * .5f, y = float(anchor / 3) * .5f;
+    Status populate(View& view, GameObject& root) const {
+        ColumnLayout column(style);
         if (auto status = attach(root, style.canvas); !status) return status;
-        if (auto status = attach(root, RectTransform{.anchorX=x, .anchorY=y, .pivotX=x, .pivotY=y,
-                .x=style.x, .y=style.y, .width=style.width, .height=height}); !status) return status;
         if (auto status = attach(root, Image{.color=style.background}); !status) return status;
-        float offset = style.padding;
         for (const auto& row : rows) {
             if (!row.key.empty() && std::ranges::find(view.items, row.key, &View::Entry::key) != view.items.end())
                 return fail("Duplicate UI control: " + row.key);
@@ -116,17 +101,17 @@ class Panel {
             if (!object) return std::unexpected(std::move(object).error());
             auto& child = **object;
             view.items.push_back({row.key, child.id()});
-            RectTransform rect{.parent=root.id(), .x=style.padding, .y=offset,
-                               .width=-2 * style.padding, .height=row.height, .relativeWidth=1};
+            auto rect = column.row(root.id(), row.height);
             if (auto status = attach(child, rect); !status) return status;
             if (row.text) if (auto status = attach(child, *row.text); !status) return status;
             if (row.button) if (auto status = attach(child, *row.button); !status) return status;
             if (row.progress) if (auto status = attach(child, *row.progress); !status) return status;
             if (row.image) if (auto status = attach(child, *row.image); !status) return status;
             if (row.slider) if (auto status = attach(child, *row.slider); !status) return status;
-            offset += row.height + style.gap;
         }
-        return {};
+        auto rect = column.root();
+        if (!std::isfinite(rect.height)) return fail("Invalid UI panel height");
+        return attach(root, rect);
     }
 public:
     explicit Panel(PanelStyle settings = {}) : style(settings) {}
@@ -173,22 +158,15 @@ public:
             auto revision = game.sceneRevision();
             if (!revision || *revision != *scene) return fail("UI scene was replaced");
         }
-        if (!std::isfinite(style.x) || !std::isfinite(style.y) || !std::isfinite(style.width) ||
-            !std::isfinite(style.padding) || !std::isfinite(style.gap) ||
-            style.padding < 0 || style.gap < 0 || style.width <= 2 * style.padding)
-            return fail("Invalid UI panel dimensions");
-        float height = 2 * style.padding;
+        if (!style.valid()) return fail("Invalid UI panel dimensions");
         for (const auto& row : rows) {
             if (!(row.height > 0)) return fail("Invalid UI row height");
             if (row.button && row.key.empty()) return fail("UI button needs a caption or a key");
-            height += row.height + style.gap;
         }
-        if (!rows.empty()) height -= style.gap;
-        if (!std::isfinite(height)) return fail("Invalid UI panel height");
         auto root = game.createObject("Panel");
         if (!root) return std::unexpected(std::move(root).error());
         View view(game, (*root)->id(), scene);
-        if (auto status = populate(view, **root, height); !status) {
+        if (auto status = populate(view, **root); !status) {
             (void)view.destroy();
             return std::unexpected(std::move(status).error());
         }

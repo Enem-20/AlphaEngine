@@ -4,6 +4,12 @@
 #include <LevelControls.hpp>
 #include "features.hpp"
 #include <Alpha/Engine/LuaUI.hpp>
+#include <Alpha/Engine/JsonUI.hpp>
+#include <Alpha/Engine/CanvasExport.hpp>
+#include <TestCanvas.hpp>
+#if TEST_COLUMN_EXPORT
+#include <TestColumn.hpp>
+#endif
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -82,6 +88,18 @@ struct Overlay {
     }
 };
 
+struct Ambiguous {
+    Status start(Runtime&, Scenes&);
+    Status update(Runtime&, Scenes&, float, const Input::Command&);
+    Status update(int);
+};
+struct SampleInput {
+    static constexpr auto phase = Game::Phase::Input;
+    Status update(Runtime&, Scenes& scenes, float, const Input::Command&) {
+        scenes.calls += "input ";
+        return {};
+    }
+};
 struct Invalid {
     Status start(Runtime&, Scenes&);
     void update(Runtime&, Scenes&, float, const Input::Command&);
@@ -112,12 +130,18 @@ struct CustomPhase {
 };
 template<class... Systems>
 concept Registered = requires { typename Game::SceneApplication<Scenes, Input, Empty, Systems...>; };
+static_assert(!Registered<Ambiguous>);
 static_assert(Game::SceneSystem<Motion, Scenes, Input>);
 static_assert(std::same_as<Game::SystemRegistry<Copy, Motion>::Pipeline, Game::SystemPipeline<Copy, Motion>>);
 static_assert(Registered<Motion, Camera, Overlay>);
 static_assert(!Registered<Camera> && !Registered<Motion, Motion>);
 static_assert(!Registered<Motion, Camera, Duplicate> && !Registered<Motion, Copy>);
 static_assert(!Registered<Invalid> && !Registered<Empty>);
+struct InvalidPrepare {
+    static Status prepare(const Gameplay::Scenes::Pending&, int&);
+    Status start(Runtime&, Gameplay::Scenes&);
+};
+static_assert(!Game::SceneSystem<InvalidPrepare, Gameplay::Scenes, Input>);
 
 void lifecycle(Runtime& game) {
     using Registry = Game::SystemRegistry<Overlay, Camera, Motion>;
@@ -142,10 +166,10 @@ void defaults(Runtime& game) {
     MUST(app.start(game));
     MUST(app.frame(game, .01f));
     CHECK(app.scenes.calls == "default scene ");
-    Game::SceneApplication<Scenes, Input, CustomPhase, Motion> custom;
+    Game::SceneApplication<Scenes, Input, CustomPhase, Motion, SampleInput> custom;
     MUST(custom.start(game));
     MUST(custom.frame(game, .01f));
-    CHECK(custom.scenes.calls == "spawn systems move scene ");
+    CHECK(custom.scenes.calls == "spawn input systems move scene ");
 }
 }
 
@@ -209,7 +233,46 @@ void selectionContracts() {
 }
 
 void levels(Runtime& game) {
+    struct Value { unsigned index, value; };
+    Gameplay::Scenes::Storage::Indexed<Value, "Velocity"> values;
+    CHECK(values.append({4, 11}) && !values.append({4, 22}));
+    values.eraseIf([](const Value& v) { return v.value == 22; });
+    CHECK(values.size() == 1 && values.find(4) && values.find(4)->value == 11);
+    static bool rejectStartup{};
+    static std::string emptySave;
+    emptySave = MUST(game.serializeGame());
+    const auto widgets = game.ui().size();
+    static decltype(std::declval<GameObject&>().id()) extra{};
+    static unsigned prepared{};
+    static decltype(extra) previousId{}, owned{};
+    static Transform* oldTransform{};
     struct Overlay {
+        static Status prepare(const Gameplay::Scenes::Pending& pending, Gameplay::Scenes::BodyBudget&) {
+            ++prepared;
+            if (!pending.size()) return fail("Missing objects");
+            return {};
+        }
+        Status start(Runtime& runtime, Gameplay::Scenes& scenes) {
+            if (prepared == 1) CHECK_ERROR(scenes.load(runtime, "Beacon"));
+            auto object = runtime.createObject("Startup");
+            if (!object) return fail(object.error());
+            if (rejectStartup) {
+                CHECK_ERROR(runtime.deserializeGame(emptySave));
+                CHECK(runtime.ui().createObject());
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+                scenes.pixelsPerUnit = 92;
+#endif
+                if (previousId) {
+                    CHECK(!runtime.findObject(previousId) && !runtime.findObject(owned));
+                    CHECK_ERROR(runtime.destroyObject(previousId));
+                    runtime.each<Transform>([](Transform& t) { CHECK(&t != oldTransform); });
+                }
+                extra = (*object)->id();
+                return fail("Rejected scene");
+            }
+            owned = (*object)->id();
+            return {};
+        }
         Status draw(Runtime&, Gameplay::Scenes&) { return {}; }
     };
     Game::SceneApplication<Gameplay::Scenes, scene_systems::Input, scene_systems::Empty, Overlay> app;
@@ -219,6 +282,15 @@ void levels(Runtime& game) {
         game.each<Rectangle>([&](Rectangle&) { ++total; });
         return total;
     };
+    rejectStartup = true;
+    CHECK_ERROR(app.start(game));
+    CHECK(game.ui().size() == widgets);
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+    CHECK(scenes.pixelsPerUnit == 16);
+#endif
+    CHECK(!scenes.loaded() && count() == 0 && extra && !game.findObject(extra));
+    rejectStartup = false;
+    prepared = 0;
     MUST(app.start(game));
     Alpha::Engine::Levels::View viewport{0, 0, 320, 240};
     CHECK(viewport.fit(640, 360) == .5f);
@@ -229,6 +301,23 @@ void levels(Runtime& game) {
     CHECK_ERROR(scenes.load(game, "Unknown"));
     CHECK(scenes.revision() == revision && count() == 4 && !std::strcmp(scenes.name(), "Harbor"));
     const auto previous = scenes.object(game, 0)->id();
+    previousId = previous;
+    oldTransform = &scenes.object(game, 0)->transform();
+    const auto firstOwned = owned;
+    CHECK(scenes.object(game, scenes.objectCount() - 1) == game.findObject(owned));
+    bool visitedStartup = false;
+    Gameplay::Scenes::Selection<ComponentMatch::All, Transform> transforms;
+    MUST(transforms.each(scenes, game, [&](unsigned, auto& obj) { visitedStartup |= obj.id() == owned; }));
+    CHECK(visitedStartup);
+    CHECK(prepared == 1);
+    rejectStartup = true;
+    CHECK_ERROR(scenes.load(game, "Beacon"));
+    rejectStartup = false;
+    CHECK(game.ui().size() == widgets);
+    CHECK(prepared == 2 && game.findObject(firstOwned));
+    CHECK(extra && !game.findObject(extra));
+    CHECK(scenes.loaded() && scenes.revision() == revision && count() == 4);
+    CHECK(scenes.object(game, 0)->id() == previous && !std::strcmp(scenes.name(), "Harbor"));
     scenes.prepareWith([](const Gameplay::Scenes::Pending& pending, Gameplay::Scenes::BodyBudget&) -> Status {
         CHECK(pending.size() > 0 && pending.object(0));
         return fail("Preflight rejected scene");
@@ -238,6 +327,7 @@ void levels(Runtime& game) {
     CHECK(scenes.object(game, 0)->id() == previous);
     scenes.prepareWith(nullptr);
     MUST(scenes.load(game, "Harbor"));
+    CHECK(!game.findObject(firstOwned) && game.findObject(owned));
     CHECK(scenes.revision() != revision && count() == 4);
     auto* dock = scenes.object(game, 0);
     CHECK(dock);
@@ -375,6 +465,212 @@ void screen(Runtime& game) {
     CHECK(commands[1].surface.material && commands[1].surface.material->source == "materials/icon.mat");
     MUST(panel.close());
     MUST(panel.setMaterial(""));
+    UI::JsonScreen json(canvas);
+    MUST(json.open(R"({"type":"Canvas","children":[
+        {"type":"Button","id":"ok","width":22,"height":22,"text":"AA AA","wrapText":true,
+         "fontSize":10,"color":"#aabbcc","children":[{"type":"Icon","id":"icon","width":4}]}
+    ]})"));
+    CHECK(canvas.size() == 3);
+    auto* ok = json.find("ok");
+    CHECK(ok && ok->getComponent<UI::Button>() && ok->getComponent<UI::Label>()->wrapText);
+    CHECK(ok->getComponent<UI::Label>()->color == 0xaabbccff);
+    CHECK(json.find("icon")->getComponent<UI::RectTransform>()->parent == ok->id());
+    auto captureTree = [&] {
+        std::vector<std::array<unsigned,5>> pixels;
+        MUST(canvas.frame(320, 240, {}, [&](int x, int y, int w, int h, unsigned color) {
+            pixels.push_back({unsigned(x),unsigned(y),unsigned(w),unsigned(h),color});
+            return true;
+        }));
+        return pixels;
+    };
+    const auto expected = captureTree();
+    CHECK(!expected.empty());
+    json.close();
+    {
+        UI::WidgetTree a(canvas), b(canvas);
+        const auto root = a.node("Canvas", 0);
+        const auto foreign = b.node("Canvas", 0);
+        const auto first = a.node("Button", root);
+        const auto last = a.node("Button", root);
+        CHECK(root && foreign && first && last);
+        CHECK(!a.create(UI::RectTransform{.parent=foreign}, UI::Button{}));
+        CHECK(!a.set(first, "Button", "parent", foreign));
+        CHECK(!a.set(first, "Button", "parent", (1ull << 32) | root));
+        CHECK(!a.set(first, "RectTransform", "parent", first));
+        CHECK(a.set(first, "Button", "parent", last));
+        CHECK(!a.set(last, "Button", "parent", first));
+        CHECK(a.find(last)->getComponent<UI::RectTransform>()->parent == root);
+        CHECK(a.set(first, "RectTransform", "parent", root));
+        CHECK(!a.find(foreign) && !b.destroy(first));
+        CHECK(!a.set(first, "Invalid", "width", 81));
+        CHECK(!a.set(first, "Invalid", "material", "bad.mat"));
+        CHECK(!a.find(first)->getComponent<UI::Brush>());
+        CHECK(!a.set(first, "Slider", "width", 81));
+        CHECK(canvas.destroyObject(*a.find(first)));
+        CHECK(a.size() == 2 && a.at(1) == a.find(last) && b.size() == 1);
+        CHECK(!a.destroy(first) && a.find(last));
+        const auto reused = b.node("Button", foreign);
+        CHECK(reused && reused != first && !a.find(first) && !a.find(reused));
+        auto* rect = a.find(last)->getComponent<UI::RectTransform>();
+        auto initial = captureTree();
+        CHECK(!initial.empty() && captureTree() == initial);
+        rect->x = 12;
+        CHECK(captureTree() != initial);
+        rect->parent = last;
+        CHECK_ERROR(canvas.frame(320, 240, {}, [](int,int,int,int,unsigned) { return true; }));
+        rect->parent = root;
+        rect->x = 0;
+        CHECK(captureTree() == initial);
+        a.find(root)->getComponent<UI::Canvas>()->visible = false;
+        CHECK(captureTree().size() < initial.size());
+    }
+    {
+        UI::WidgetTree tree(canvas);
+        auto root = tree.node("Canvas", 0);
+        auto button = tree.node("Button", root);
+        CHECK(button && !tree.set(button, "Button", "material", std::string(1024, 'x').c_str()));
+        CHECK(!tree.find(button)->getComponent<UI::Brush>());
+        auto child = tree.node("Button", button);
+        auto nested = tree.node("Button", child);
+        CHECK(child && nested && tree.destroy(button));
+        CHECK(!tree.find(child) && !tree.find(nested) && tree.size() == 1);
+        CHECK(UI::CanvasExport::lua(tree));
+        unsigned ids[130]{};
+        for (auto& id : ids) {
+            id = tree.node("Button", root);
+            CHECK(id && tree.set(id, "Button", "width", 81));
+        }
+        for (unsigned i : {0u, 64u, 129u}) {
+            CHECK(tree.set(ids[i], "Button", "text", "Start"));
+            CHECK(tree.set(ids[i], "Button", "material", "menu.mat"));
+            CHECK(tree.find(ids[i])->getComponent<UI::RectTransform>()->width == 81);
+            CHECK(tree.destroy(ids[i]));
+            auto next = tree.node("Button", root);
+            CHECK(next && !tree.find(next)->getComponent<UI::Brush>() && !tree.find(next)->getComponent<UI::Label>());
+        }
+    }
+    TestCanvas compiled(canvas);
+    CHECK(compiled.open());
+    CHECK(compiled.find("ok") && compiled.find("icon"));
+    CHECK(captureTree() == expected);
+    compiled.close();
+    MUST(json.open(R"({"type":"Column","width":240,"padding":6,"gap":4,"background":"#0b192c","children":[
+        {"type":"Button","id":"ok","height":38,"text":"ALPHA UI","fontSize":8},
+        {"type":"Label","id":"icon","height":18,"text":"COLUMN","fontSize":8}]})"));
+    CHECK(json.find("icon")->getComponent<UI::RectTransform>()->y == 48);
+    {
+        UI::WidgetTree tree(canvas);
+        UI::WidgetTree::Mount mount(tree);
+        const auto root = tree.node("Column", 0);
+        const auto a = tree.node("Button", root);
+        const auto b = tree.node("Button", root);
+        const auto c = tree.node("Button", root);
+        CHECK(mount.finish());
+        auto rect = [&](unsigned id) { return tree.find(id)->getComponent<UI::RectTransform>(); };
+        const float y = rect(a)->y, step = rect(b)->y - y, height = rect(root)->height;
+        CHECK(canvas.destroyObject(*tree.find(a)));
+        CHECK(tree.at(1) == tree.find(b) && tree.at(2) == tree.find(c));
+        CHECK(rect(b)->y == y && rect(c)->y == y + step && rect(root)->height == height - step);
+    }
+    const auto column = captureTree();
+    json.close();
+    CHECK_ERROR(panel.open("ui:mount(Canvas{Label{size=12,fontSize=18}})"));
+    {
+        UI::WidgetTree tree(canvas);
+        {
+            UI::WidgetTree::Mount mount(tree);
+            auto candidate = tree.create();
+            CHECK(candidate && !tree.component(candidate + 1, "Column", true));
+            CHECK(tree.component(candidate, "Column", true));
+        }
+        tree.clear();
+        {
+            UI::WidgetTree::Mount mount(tree);
+            auto root = tree.node("Column", 0);
+            CHECK(root && tree.set(root, "Column", "width", 240));
+            CHECK(tree.set(root, "Column", "anchor", "bottomRight"));
+            CHECK(tree.set(root, "Column", "padding", 6));
+            CHECK(tree.set(root, "Column", "gap", 4));
+            CHECK(tree.set(root, "Column", "background", "#0b192c"));
+            auto button = tree.node("Button", root);
+            CHECK(button && tree.set(button, "Button", "text", "OK"));
+            auto label = tree.node("Label", root);
+            CHECK(label && tree.set(label, "Label", "text", "Test"));
+            CHECK(mount.finish());
+            auto* bounds = tree.find(root)->getComponent<UI::RectTransform>();
+            CHECK(bounds && bounds->width == 240);
+            bounds->width = 300;
+            bounds->x = -4;
+            bounds->y = -8;
+        }
+        auto pixels = captureTree();
+        CHECK(!pixels.empty());
+        auto lua = MUST(UI::CanvasExport::lua(tree));
+        CHECK(lua.starts_with("ui:mount(Column{"));
+        CHECK(lua.contains("width=300,"));
+        CHECK(lua.contains("x=-4,") && lua.contains("y=-8,"));
+        tree.clear();
+        MUST(panel.open(lua.data(), unsigned(lua.size())));
+        CHECK(captureTree() == pixels);
+        MUST(panel.close());
+    }
+    MUST(panel.open(R"(
+        ui:mount(Column{width=240,padding=6,gap=4,background="#0b192c",
+            Button{id="ok",height=38,text="ALPHA UI",fontSize=8},
+            Label{id="icon",height=18,text="COLUMN",fontSize=8}})
+        assert(ui:widget("ok"):getComponent("Label").text == "ALPHA UI")
+    )"));
+    CHECK(captureTree() == column);
+    MUST(panel.close());
+#if TEST_COLUMN_EXPORT
+    TestColumn generated(canvas);
+    CHECK(generated.open());
+    CHECK(captureTree() == column);
+    generated.close();
+#endif
+    MUST(json.open(R"({"type":"Column","children":[{"type":"Button","id":"go","text":"Go"},{"type":"Label","id":"label","text":"Hello"}]})"));
+    CHECK(json.find("go")->getComponent<UI::RectTransform>()->height == 44);
+    CHECK(json.find("label")->getComponent<UI::Label>()->size == 18);
+    json.close();
+    CHECK_ERROR(json.open(R"({"type":"Column","width":10,"padding":6,"children":[]})"));
+    CHECK_ERROR(panel.open("ui:mount(Column{anchor='bad'})"));
+    CHECK(canvas.size() == 0);
+    CHECK_ERROR(json.open(R"({"type":"Canvas","children":[{"type":"Label","id":"x","wrapText":1}]})"));
+    CHECK(!json.find("x") && canvas.size() == 0);
+    MUST(panel.open(R"(ui:mount(Canvas{
+        Button{width=22,height=22,text="AA AA",wrapText=true,fontSize=10,color="#aabbcc",Icon{width=4}}
+    }))"));
+    CHECK(captureTree() == expected);
+    MUST(panel.close());
+    {
+        UI::WidgetTree tree(canvas);
+        const auto root = tree.create(UI::Canvas{});
+        CHECK(root);
+        const auto button = tree.create(UI::RectTransform{.parent=root,.width=22,.height=22}, UI::Button{},
+                                        UI::Label{.text="AA AA",.color=0xaabbccff,.wrapText=true});
+        CHECK(button);
+        CHECK(tree.create(UI::RectTransform{.parent=button,.width=4}, UI::Icon{}));
+        CHECK(captureTree() == expected);
+        auto lua = MUST(UI::CanvasExport::lua(tree));
+        UI::GameCanvas::Journal pending;
+        CHECK_ERROR(canvas.withRollback(pending, [&]() -> Status {
+            CHECK(!tree.create());
+            tree.clear();
+            CHECK(tree.size() == 3);
+            UI::WidgetTree next(canvas);
+            CHECK(next.create(UI::Canvas{}));
+            return fail("Rejected");
+        }));
+        CHECK(tree.find(root) && canvas.size() == 3 && captureTree() == expected);
+        tree.clear();
+        MUST(panel.open(lua.data(), unsigned(lua.size())));
+        CHECK(captureTree() == expected);
+        MUST(panel.close());
+    }
+    CHECK(canvas.size() == 0);
+    CHECK_ERROR(json.open(R"({"type":"Canvas","children":[{"type":"Button","id":"ok","children":[
+        {"type":"Label","id":"ok"}]}]})"));
+    CHECK(canvas.size() == 0 && !json.find("ok"));
     MUST(panel.open(R"(
         local wrap = ui:state(false)
         ui:mount(Canvas{

@@ -86,6 +86,7 @@ class Document {
     std::filesystem::path path_;
     std::optional<std::filesystem::file_time_type> stamp_;
     UndoTree<Selection, 64> history_;
+    std::uint64_t revision_{};
     SceneFiles files_;
     struct Version {
         std::string initial, saved;
@@ -160,7 +161,9 @@ class Document {
         return version.initial;
     }
     const auto& history() const { return history_; }
+    std::uint64_t revision() const { return revision_; }
     void store(std::string label = "Edit scene") {
+        ++revision_;
         history_.current() = edit;
         history_.append(std::move(label));
         dirty = true;
@@ -171,6 +174,7 @@ class Document {
         history_.current() = std::move(edit);
         history_.visit(id, [](auto&, bool) {});
         edit = std::move(history_.current());
+        ++revision_;
         dirty = history_.saved() != history_.head();
     }
     void undo(bool redo = false) { checkout(history_.target(redo)); }
@@ -190,6 +194,7 @@ class Document {
             history_.reset();
         files_ = std::move(files);
         edit = {std::move(*file)};
+        ++revision_;
         for (const auto& [name, version] : versions_)
             if (version.initial != version.saved)
                 edit.origins.emplace(name, version.saved);

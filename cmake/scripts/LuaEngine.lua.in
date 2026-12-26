@@ -140,3 +140,22 @@ OnDisable = nil
 
 ---@type nil|fun()
 OnDestroy = nil
+
+ui = {}
+function ui:mount(root) end
+function ui:state(initial) end
+function ui:bind(deps, compute) end
+function ui:widget(id) end
+function ui:createObject() end
+function ui:findObject(id) end
+function ui:destroyObject(object) end
+
+function Canvas(properties) return properties end
+function Column(properties) return properties end
+function RectTransform(properties) return properties end
+function Icon(properties) return properties end
+function Label(properties) return properties end
+function Button(properties) return properties end
+function ProgressBar(properties) return properties end
+function Slider(properties) return properties end
+function Brush(properties) return properties end

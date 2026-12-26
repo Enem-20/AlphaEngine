@@ -71,6 +71,9 @@ class CodeDocument {
         std::erase(s, '\r');
         return s;
     }
+    const CodeDocument* draft(const std::filesystem::path& file) const {
+        return file == path && dirty() ? this : nullptr;
+    }
     bool dirty() const { return text != original_; }
     std::size_t next(std::size_t i) const {
         if (i >= text.size()) return text.size();

@@ -1,0 +1,9 @@
+#pragma once
+#include <string_view>
+namespace CanvasTemplates {
+inline constexpr std::string_view widgets = R"ALPHA(@CanvasTemplate@)ALPHA";
+inline constexpr std::string_view editor = R"ALPHA(@EditorCanvasTemplate@)ALPHA";
+inline constexpr std::string_view WidgetNode = R"ALPHA(@WidgetNode@)ALPHA";
+inline constexpr std::string_view WidgetId = R"ALPHA(@WidgetId@)ALPHA";
+inline constexpr std::string_view WidgetField = R"ALPHA(@WidgetField@)ALPHA";
+}

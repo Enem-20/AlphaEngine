@@ -58,6 +58,11 @@ class SceneLights2D {
         scene_.shafts.clear();
         clearSources();
     }
+    void clearObstacles() {
+        scene_.sight.clear();
+        if constexpr (requires { renderer_.clearObstacles(); }) renderer_.clearObstacles();
+        scene_.aimChanged = scene_.dirty = true;
+    }
     void clearSources() {
         scene_.sources.clear();
         scene_.dirty = true;
@@ -88,11 +93,23 @@ class SceneLights2D {
         renderer_.spriteShadows(shapes);
     }
 #endif
-    bool load(SpriteBatch2D& batch, float angle, float radius, float nearRadius, float peripheral) {
+  private:
+    void setView(float angle, float radius, float nearRadius) {
         scene_.range = std::max(1.f, radius);
         scene_.nearRadius = nearRadius;
         scene_.cutoff = FixedMath::cos12(FixedMath::phaseFromDegrees(angle * -.5f)) / 4096.f;
         scene_.aimChanged = true;
+    }
+  public:
+    bool configure(float angle, float radius, float nearRadius, float peripheral) {
+        setView(angle, radius, nearRadius);
+        if constexpr (requires { renderer_.configure(angle); })
+            return renderer_.configure(angle);
+        else
+            return renderer_.load(scene_, peripheral);
+    }
+    bool load(SpriteBatch2D& batch, float angle, float radius, float nearRadius, float peripheral) {
+        setView(angle, radius, nearRadius);
         if constexpr (requires { renderer_.loadBatch(batch, angle); })
             return renderer_.loadBatch(batch, angle);
         else

@@ -1,8 +1,9 @@
 #pragma once
 #include "EditorProject.hpp"
-#include "ProjectTreeModel.hpp"
+#include "FileOperations.hpp"
+#include "FileSelection.hpp"
 
-#include "ContextMenu.hpp"
+#include "FileMenu.hpp"
 #include "ScrollBar.hpp"
 #include "TextInput.hpp"
 #include <algorithm>
@@ -22,26 +23,10 @@ class FileTree {
     int dropRows_{};
     Path released_;
     bool deferClick_{};
-    Path selection_;
-    Path anchor_;
-    std::vector<Path> selected_;
-    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete };
+    FileSelection selection;
     enum class Transfer { None, Cut, Copy };
-    using Menu = ContextMenu<Action>;
-    Menu menu_;
-    static constexpr Menu::Item folderActions_[]{
-        {"New File", {}, Action::NewFile},
-        {"New Folder", {}, Action::NewFolder},
-        {"Paste", {}, Action::Paste}
-    };
-    static constexpr Menu::Item fileActions_[]{
-        {"New File", {}, Action::NewFile},
-        {"New Folder", {}, Action::NewFolder},
-        {"Cut", {}, Action::Cut},
-        {"Copy", {}, Action::Copy},
-        {"Paste", {}, Action::Paste},
-        {"Delete", {}, Action::Delete}
-    };
+    using Action = FileMenu::Action;
+    FileMenu menu_;
     Path destination_;
     std::vector<Path> transfer_, pendingDelete_, dragSources_;
     Path dragSource_;
@@ -56,184 +41,34 @@ class FileTree {
     bool contextEntry_{}, pendingDeleteFolder_{};
     float dragX_{}, dragY_{};
 
-    static bool contains(const Path& parent, const Path& path) {
-        auto relative = path.lexically_relative(parent);
-        return !relative.empty() && *relative.begin() != "..";
-    }
-
-    bool selected(const Path& path) const {
-        return std::ranges::find(selected_, path) != selected_.end();
-    }
-
-    std::vector<Path> operationSelection() const {
-        std::vector<Path> result;
-        const auto& rows = model_.rows();
-        for (const auto& path : selected_) {
-            const bool nested = std::ranges::any_of(selected_, [&](const Path& parent) {
-                if (parent == path || !contains(parent, path))
-                    return false;
-                auto row = std::ranges::find(rows, parent, &Row::path);
-                return row != rows.end() && row->folder;
-            });
-            if (!nested && std::ranges::find(result, path) == result.end())
-                result.push_back(path);
-        }
-        return result;
-    }
-
-    void select(const Path& path, const std::vector<Row>& rows, bool control, bool shift) {
-        auto add = [&](const Path& item) {
-            if (!selected(item))
-                selected_.push_back(item);
-        };
-        auto anchor = std::ranges::find(rows, anchor_, &Row::path);
-        auto target = std::ranges::find(rows, path, &Row::path);
-        if (shift && anchor != rows.end() && target != rows.end()) {
-            if (!control)
-                selected_.clear();
-            const int a = int(anchor - rows.begin()), b = int(target - rows.begin());
-            for (int i = std::min(a, b); i <= std::max(a, b); ++i)
-                add(rows[i].path);
-            selection_ = path;
-            return;
-        }
-        if (control) {
-            auto found = std::ranges::find(selected_, path);
-            if (found == selected_.end()) {
-                selected_.push_back(path);
-                anchor_ = path;
-                selection_ = path;
-            } else {
-                selected_.erase(found);
-                if (selection_ == path)
-                    selection_ = selected_.empty() ? Path{} : selected_.back();
-                if (selected_.empty())
-                    anchor_.clear();
-            }
-            return;
-        }
-        selected_ = {path};
-        selection_ = anchor_ = path;
-    }
-
-    bool actionable(const std::vector<Path>& paths, auto&& modified) const {
-        if (paths.empty())
-            return false;
-        return std::ranges::none_of(paths, modified);
-    }
-
-    bool canMoveEntries(const std::vector<Path>& paths, const Path& destination, auto&& modified) const {
-        if (!actionable(paths, modified) ||
-            !std::ranges::all_of(paths, [&](const Path& path) { return model_.canMove(path, destination); }))
-            return false;
-        for (std::size_t i = 0; i < paths.size(); ++i)
-            for (std::size_t j = i + 1; j < paths.size(); ++j)
-                if (paths[i].filename() == paths[j].filename())
-                    return false;
-        return true;
-    }
-
-    bool canCopyEntries(const std::vector<Path>& paths, const Path& destination, auto&& modified) const {
-        return actionable(paths, modified) &&
-               std::ranges::all_of(paths, [&](const Path& path) { return model_.canCopy(path, destination); });
-    }
-
     Status create() {
         Path created;
         if (auto status = model_.create(destination_, name_.text, creating_ == Action::NewFolder, created); !status)
             return status;
-        select(created, model_.rows(), false, false);
+        selection.select(created, model_.rows(), false, false);
         reveal_ = true;
         cancel();
         return {};
     }
 
-    bool moveEntries(const std::vector<Path>& sources, const Path& destination, auto&& modified,
-                     auto&& report, auto&& moved) {
-        if (!canMoveEntries(sources, destination, modified)) {
-            report(fail("One or more selected entries cannot be moved there"));
-            return false;
-        }
-        struct Moved { Path source, target; };
-        std::vector<Moved> completed;
-        auto rollback = [&]() {
-            std::string errors;
-            for (auto it = completed.rbegin(); it != completed.rend(); ++it) {
-                Path restored;
-                if (auto status = model_.move(it->target, it->source.parent_path(), restored); !status) {
-                    if (!errors.empty()) errors += " / ";
-                    errors += status.error();
-                } else if (auto status = moved(it->target, restored); !status) {
-                    if (!errors.empty()) errors += " / ";
-                    errors += status.error();
-                }
-            }
-            return errors;
+    FileOperations operations() { return FileOperations(model_); }
+    auto transferred(const Path& destination) {
+        return [this, destination](std::vector<Path> paths) {
+            selection.replace(std::move(paths));
+            model_.expand(destination);
+            reveal_ = true;
         };
-        for (const auto& source : sources) {
-            Path target;
-            if (auto status = model_.move(source, destination, target); !status) {
-                const auto errors = rollback();
-                report(fail(errors.empty() ? status.error() : status.error() + " / Rollback failed: " + errors));
-                return false;
-            }
-            if (auto status = moved(source, target); !status) {
-                completed.push_back({source, target});
-                const auto errors = rollback();
-                report(fail(errors.empty() ? status.error() : status.error() + " / Rollback failed: " + errors));
-                return false;
-            }
-            completed.push_back({source, target});
-        }
-        selected_.clear();
-        for (auto& entry : completed) selected_.push_back(entry.target);
-        selection_ = completed.empty() ? Path{} : completed.back().target;
-        anchor_ = selection_;
-        model_.expand(destination);
-        reveal_ = true;
-        return true;
-    }
-
-    void copyEntries(const std::vector<Path>& sources, const Path& destination, auto&& modified, auto&& report) {
-        if (!canCopyEntries(sources, destination, modified)) {
-            report(fail("One or more selected entries cannot be copied there"));
-            return;
-        }
-        std::vector<Path> copied;
-        std::set<Path> folders;
-        for (const auto& source : sources) {
-            Path target;
-            if (auto status = model_.copy(source, destination, target); !status) {
-                std::string rollbackError;
-                for (auto it = copied.rbegin(); it != copied.rend(); ++it)
-                    if (auto rollback = model_.remove(*it, folders.contains(*it)); !rollback) {
-                        if (!rollbackError.empty()) rollbackError += " / ";
-                        rollbackError += rollback.error();
-                    }
-                report(fail(rollbackError.empty() ? status.error()
-                                                  : status.error() + " / Rollback failed: " + rollbackError));
-                return;
-            }
-            std::error_code ec;
-            if (std::filesystem::is_directory(target, ec)) folders.insert(target);
-            copied.push_back(std::move(target));
-        }
-        selected_ = copied;
-        selection_ = copied.empty() ? Path{} : copied.back();
-        anchor_ = selection_;
-        model_.expand(destination);
-        reveal_ = true;
     }
 
     void paste(const Path& destination, auto&& modified, auto&& protectedEntry, auto&& report, auto&& moved) {
         if (transferMode_ == Transfer::Cut) {
-            if (moveEntries(transfer_, destination, protectedEntry, report, moved)) {
+            if (operations().moveEntries(transfer_, destination, protectedEntry, report, moved, transferred(destination))) {
                 transfer_.clear();
                 transferMode_ = Transfer::None;
             }
         }
         else if (transferMode_ == Transfer::Copy)
-            copyEntries(transfer_, destination, modified, report);
+            operations().copyEntries(transfer_, destination, modified, report, transferred(destination));
     }
 
   public:
@@ -257,7 +92,7 @@ class FileTree {
         Path target;
         if (auto status = model_.importFile(source, destination, target); !status) return status;
         model_.expand(destination);
-        select(target, rows, false, false);
+        selection.select(target, rows, false, false);
         reveal_ = true;
         return {};
     }
@@ -290,7 +125,7 @@ class FileTree {
     }
     void draw(Surface& ui, int width, int top, Alpha::Engine::Window* window,
               auto&& modified, auto&& locked, auto&& open, auto&& report, auto&& moved,
-              auto&& removed) {
+              auto&& removed, auto&& convert) {
         auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
         if (naming()) {
             ui.text({5, top, width - 10, 22}, creating_ == Action::NewFile ? "New File" : "New Folder");
@@ -312,35 +147,18 @@ class FileTree {
             if (ui.button({6, top + 36, buttonWidth, 24}, "Delete")) {
                 auto paths = std::exchange(pendingDelete_, {});
                 pendingDeleteFolder_ = false;
-                if (!actionable(paths, protectedEntry)) {
-                    report(fail("Save or close documents using selected entries before deleting them"));
-                } else {
-                    for (const auto& path : paths) {
-                        auto row = std::ranges::find(model_.rows(), path, &Row::path);
-                        if (row == model_.rows().end() || row->link) {
-                            report(fail("Selection changed. Refresh and try again"));
-                            break;
-                        }
-                        if (auto status = model_.remove(path, row->folder); !status) {
-                            report(std::move(status));
-                            break;
-                        }
-                        std::erase_if(selected_, [&](const Path& item) { return contains(path, item); });
-                        std::erase_if(transfer_, [&](const Path& item) { return contains(path, item); });
-                        if (auto status = removed(path); !status) {
-                            report(std::move(status));
-                            break;
-                        }
-                    }
-                    if (selected_.empty()) {
-                        selection_.clear();
-                        anchor_.clear();
-                    } else if (!selected(selection_)) {
-                        selection_ = selected_.back();
-                    }
-                    if (transfer_.empty())
-                        transferMode_ = Transfer::None;
+                operations().remove(paths, protectedEntry, report, removed, [&](const Path& path) {
+                    std::erase_if(selection.selected_, [&](const Path& item) { return FileSelection::contains(path, item); });
+                    std::erase_if(transfer_, [&](const Path& item) { return FileSelection::contains(path, item); });
+                });
+                if (selection.selected_.empty()) {
+                    selection.selection_.clear();
+                    selection.anchor_.clear();
+                } else if (!selection.selected(selection.selection_)) {
+                    selection.selection_ = selection.selected_.back();
                 }
+                if (transfer_.empty())
+                    transferMode_ = Transfer::None;
             } else if (ui.button({12 + buttonWidth, top + 36, buttonWidth, 24}, "Cancel"))
                 pendingDelete_.clear();
             if (pendingDelete_.empty())
@@ -372,7 +190,7 @@ class FileTree {
         int listWidth = width - (total > visibleRows(width) ? ScrollBar::thickness : 0);
         const int count = visibleRows(listWidth);
         if (std::exchange(reveal_, false)) {
-            auto row = std::ranges::find(rows, selection_, &Row::path);
+            auto row = std::ranges::find(rows, selection.selection_, &Row::path);
             if (row != rows.end()) {
                 int index = int(row - rows.begin());
                 first_ = std::clamp(first_, std::max(0, index - count + 1), index);
@@ -397,7 +215,7 @@ class FileTree {
                 if (ui.hover(box) && !row.link) {
                     dragSource_ = row.path;
                     deferClick_ = !ui.gestures.control && !ui.gestures.shift && !ui.gestures.twice &&
-                                  (row.folder || (selected_.size() > 1 && selected(row.path)));
+                                  (row.folder || (selection.selected_.size() > 1 && selection.selected(row.path)));
                     dragX_ = ui.mouse.x;
                     dragY_ = ui.mouse.y;
                     break;
@@ -407,7 +225,7 @@ class FileTree {
         if (!dragSource_.empty() && !dragging_ && (ui.mouse.down || ui.mouse.released) &&
             (std::abs(ui.mouse.x - dragX_) > 4 || std::abs(ui.mouse.y - dragY_) > 4)) {
             dragging_ = true;
-            dragSources_ = selected(dragSource_) ? operationSelection() : std::vector<Path>{dragSource_};
+            dragSources_ = selection.selected(dragSource_) ? selection.operationSelection(model_.rows()) : std::vector<Path>{dragSource_};
         }
         Path dropDestination;
         bool dropTarget{};
@@ -415,8 +233,8 @@ class FileTree {
             const auto& row = rows[i];
             Box box{3, top + 21 * (i - first_), listWidth - 6, 21};
             bool hovered = ui.hover(box);
-            if (selected(row.path) || hovered)
-                ui.fill(box, selected(row.path) ? 0x325c87 : 0x444444);
+            if (selection.selected(row.path) || hovered)
+                ui.fill(box, selection.selected(row.path) ? 0x325c87 : 0x444444);
             int x = 7 + std::min(row.depth * 14, 90) - left_ * 9;
             if (row.folder && x >= 0)
                 ui.text({x, box.y, 15, 21}, row.expanded ? "-" : "+", 0xe9c988);
@@ -436,8 +254,8 @@ class FileTree {
             ui.text({std::max(0,label), box.y, listWidth - std::max(0,label) - 7, 21},
                     modified(row.path) ? std::string(name) + " *" : name, color);
             if (context && ui.hover(box)) {
-                if (!selected(row.path))
-                    select(row.path, rows, false, false);
+                if (!selection.selected(row.path))
+                    selection.select(row.path, rows, false, false);
                 destination_ = row.folder ? row.path : row.path.parent_path();
                 contextEntry_ = !row.link;
             }
@@ -445,7 +263,7 @@ class FileTree {
                                                : ui.click(box);
             const bool doubleClick = ui.gestures.twice && ui.hover(box);
             if (!menu_.active() && (clicked || doubleClick)) {
-                select(row.path, rows, ui.gestures.control, ui.gestures.shift);
+                selection.select(row.path, rows, ui.gestures.control, ui.gestures.shift);
                 if (row.folder) {
                     if (!doubleClick && !ui.gestures.control && !ui.gestures.shift) {
                         model_.toggle(row.path);
@@ -458,55 +276,38 @@ class FileTree {
             if (dragging_ && hovered) {
                 dropDestination = row.folder ? row.path : row.path.parent_path();
                 dropTarget = true;
-                const bool valid = canMoveEntries(dragSources_, dropDestination, protectedEntry);
+                const bool valid = operations().canMoveEntries(dragSources_, dropDestination, protectedEntry);
                 ui.outline(box, valid ? 0x7ac2fe : 0xdc7769);
             }
         }
         if (menu_.active()) {
-            if (contextEntry_) {
-                auto items = std::to_array(fileActions_);
-                const auto entries = operationSelection();
-                const bool allowed = actionable(entries, modified) && std::ranges::all_of(entries, [&](const Path& path) {
+            const auto entries = selection.operationSelection(rows);
+            const bool allowed = operations().actionable(entries, modified) && std::ranges::all_of(entries, [&](const Path& path) {
+                auto row = std::ranges::find(rows, path, &Row::path);
+                return row != rows.end() && !row->link;
+            });
+            const bool movable = allowed && std::ranges::none_of(entries, locked);
+            const bool canPaste = transferMode_ == Transfer::Cut
+                ? operations().canMoveEntries(transfer_, destination_, protectedEntry)
+                : transferMode_ == Transfer::Copy && operations().canCopyEntries(transfer_, destination_, modified);
+            auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, convert);
+            if (action == Action::NewFile || action == Action::NewFolder)
+                creating_ = action;
+            else if (action == Action::Cut) {
+                transfer_ = entries;
+                transferMode_ = Transfer::Cut;
+            } else if (action == Action::Copy) {
+                transfer_ = entries;
+                transferMode_ = Transfer::Copy;
+            }
+            else if (action == Action::Paste)
+                paste(destination_, modified, protectedEntry, report, moved);
+            else if (action == Action::Delete) {
+                pendingDelete_ = entries;
+                pendingDeleteFolder_ = std::ranges::any_of(entries, [&](const Path& path) {
                     auto row = std::ranges::find(rows, path, &Row::path);
-                    return row != rows.end() && !row->link;
+                    return row != rows.end() && row->folder;
                 });
-                items[2].enabled = allowed && std::ranges::none_of(entries, locked);
-                items[3].enabled = allowed;
-                items[4].enabled = transferMode_ == Transfer::Cut
-                                       ? canMoveEntries(transfer_, destination_, protectedEntry)
-                                       : transferMode_ == Transfer::Copy &&
-                                             canCopyEntries(transfer_, destination_, modified);
-                items[5].enabled = items[2].enabled;
-                auto action = menu_.draw(ui, area, items);
-                if (action == Action::NewFile || action == Action::NewFolder)
-                    creating_ = action;
-                else if (action == Action::Cut) {
-                    transfer_ = entries;
-                    transferMode_ = Transfer::Cut;
-                } else if (action == Action::Copy) {
-                    transfer_ = entries;
-                    transferMode_ = Transfer::Copy;
-                }
-                else if (action == Action::Paste)
-                    paste(destination_, modified, protectedEntry, report, moved);
-                else if (action == Action::Delete) {
-                    pendingDelete_ = entries;
-                    pendingDeleteFolder_ = std::ranges::any_of(entries, [&](const Path& path) {
-                        auto row = std::ranges::find(rows, path, &Row::path);
-                        return row != rows.end() && row->folder;
-                    });
-                }
-            } else {
-                auto items = std::to_array(folderActions_);
-                items[2].enabled = transferMode_ == Transfer::Cut
-                                       ? canMoveEntries(transfer_, destination_, protectedEntry)
-                                       : transferMode_ == Transfer::Copy &&
-                                             canCopyEntries(transfer_, destination_, modified);
-                auto action = menu_.draw(ui, area, items);
-                if (action == Action::NewFile || action == Action::NewFolder)
-                    creating_ = action;
-                else if (action == Action::Paste)
-                    paste(destination_, modified, protectedEntry, report, moved);
             }
             if (naming()) {
                 name_ = {};
@@ -523,12 +324,12 @@ class FileTree {
             if (ui.mouse.released) {
                 if (!dropTarget && dragSources_.size() == 1)
                     released_ = dragSources_.front();
-                if (dropTarget && canMoveEntries(dragSources_, dropDestination, protectedEntry) &&
-                    moveEntries(dragSources_, dropDestination, protectedEntry, report, moved) &&
+                if (dropTarget && operations().canMoveEntries(dragSources_, dropDestination, protectedEntry) &&
+                    operations().moveEntries(dragSources_, dropDestination, protectedEntry, report, moved, transferred(dropDestination)) &&
                     transferMode_ == Transfer::Cut &&
                     std::ranges::any_of(dragSources_, [&](const Path& source) {
                         return std::ranges::any_of(transfer_, [&](const Path& item) {
-                            return contains(source, item) || contains(item, source);
+                            return FileSelection::contains(source, item) || FileSelection::contains(item, source);
                         });
                     })) {
                     transfer_.clear();
@@ -549,11 +350,11 @@ class FileTree {
             model_.showAll(!model_.all());
             first_ = 0;
         }
-        if (ui.button({118, bottom, width - 122, 23}, "Copy path", false, !selected_.empty())) {
+        if (ui.button({118, bottom, width - 122, 23}, "Copy path", false, !selection.selected_.empty())) {
             if (!window) report(fail("Clipboard unavailable"));
             else {
                 std::string paths;
-                for (const auto& path : selected_) {
+                for (const auto& path : selection.selected_) {
                     if (!paths.empty()) paths += '\n';
                     paths += path.lexically_relative(model_.root()).generic_string();
                 }

@@ -44,6 +44,65 @@ struct Barrier2D {
     float distance(Point2D p) const { return difference(p).length() - radius; }
 };
 
+class ObstacleBody2D {
+#if ALPHA_PORTABLE_2D
+    using World = PortableLayer<2, RigidBody2D>;
+    unsigned id_ = World::invalid;
+#else
+    using World = World2D;
+    b2BodyId id_{};
+    Point2D size_{};
+    bool capsule_{};
+#endif
+
+public:
+    void release([[maybe_unused]] World& world) {
+#if ALPHA_PORTABLE_2D
+        if (id_ != World::invalid) world.release(id_);
+        id_ = World::invalid;
+#else
+        if (b2Body_IsValid(id_)) b2DestroyBody(id_);
+        id_ = b2_nullBodyId;
+#endif
+    }
+
+    bool set(World& world, Point2D centre, Point2D size, bool capsule) {
+        size = {std::abs(size.x), std::abs(size.y)};
+#if ALPHA_PORTABLE_2D
+        if (id_ == World::invalid) {
+            id_ = world.insert({});
+            if (id_ == World::invalid) return false;
+        }
+        auto& body = world.at(id_);
+        auto radius = capsule ? std::min(size.x, size.y) * .5f : 0.f;
+        body.inverseMass = SceneScalar{};
+        body.radius = SceneScalar(radius);
+        body.position[0] = SceneScalar(centre.x);
+        body.position[1] = SceneScalar(centre.y);
+        body.half[0] = SceneScalar(size.x * .5f - radius);
+        body.half[1] = SceneScalar(size.y * .5f - radius);
+#else
+        if (b2Body_IsValid(id_) && size_ == size && capsule_ == capsule) {
+            b2Body_SetTransform(id_, {centre.x, centre.y}, b2Rot_identity);
+            return true;
+        }
+        auto next = world.create({centre.x, centre.y});
+        if (!b2Body_IsValid(next)) return false;
+        auto shape = capsule ? World::capsule(next, {size.x, size.y}, World::surface())
+                             : World::rectangle(next, {size.x, size.y}, World::surface());
+        if (!b2Shape_IsValid(shape)) {
+            b2DestroyBody(next);
+            return false;
+        }
+        release(world);
+        id_ = next;
+        size_ = size;
+        capsule_ = capsule;
+#endif
+        return true;
+    }
+};
+
 struct Controller2D {
     Point2D origin{};
     float bodyRadius{.22f};
@@ -58,15 +117,17 @@ struct Controller2D {
 
     Point2D convert(Point2D p) const { return {origin.x + p.x, origin.y - p.y}; }
 
+    void shape(Body& body, Point2D box) const {
+        const bool rectangular = box.x > 0 && box.y > 0;
+        body.half[0] = rectangular ? S(box.x * .5f) : S{};
+        body.half[1] = rectangular ? S(box.y * .5f) : S{};
+        body.radius = rectangular ? S{} : S(bodyRadius);
+    }
+
     bool spawn(World& world, Point2D p, Point2D box = {}) {
         Body body;
         body.gravityScale = body.friction = S{};
-        if (box.x > 0 && box.y > 0) {
-            body.half[0] = S(box.x * .5f);
-            body.half[1] = S(box.y * .5f);
-        } else {
-            body.radius = S(bodyRadius);
-        }
+        shape(body, box);
         owner = &world;
         player = world.insert(body);
         if (player == World::invalid)
@@ -89,18 +150,6 @@ struct Controller2D {
         return true;
     }
 
-    bool obstacle(World& world, Point2D anchor, const Obstacle2D auto& shape) const {
-        auto barrier = Barrier2D::from(anchor, shape);
-        auto p = convert(barrier.centre);
-        Body body;
-        body.inverseMass = S{};
-        body.radius = S(barrier.radius);
-        body.position[0] = S(p.x);
-        body.position[1] = S(p.y);
-        body.half[0] = S(barrier.half.x);
-        body.half[1] = S(barrier.half.y);
-        return world.insert(body) != World::invalid;
-    }
 
     void teleport(Point2D p) {
         auto q = convert(p);
@@ -156,16 +205,6 @@ struct Controller2D {
         return true;
     }
 
-    bool obstacle(World& world, Point2D anchor, const Obstacle2D auto& shape) const {
-        auto id = world.create(convert(anchor + Point2D{float(shape.x), float(shape.y)}));
-        if (!b2Body_IsValid(id)) return false;
-        b2Vec2 size{std::abs(float(shape.width)), std::abs(float(shape.height))};
-        auto collider = shape.capsule ? World::capsule(id, size, World::surface())
-                                      : World::rectangle(id, size, World::surface());
-        if (b2Shape_IsValid(collider)) return true;
-        b2DestroyBody(id);
-        return false;
-    }
 
     void teleport(Point2D p) { b2Body_SetTransform(player, convert(p), b2Rot_identity); }
 
@@ -181,9 +220,45 @@ struct Controller2D {
     void apply() { b2Body_SetLinearVelocity(player, {velocity.x, -velocity.y}); }
 #endif
 
+    bool obstacle(World& world, Point2D anchor, const Obstacle2D auto& shape) const {
+        auto p = convert(anchor + Point2D{float(shape.x), float(shape.y)});
+        return ObstacleBody2D{}.set(world, {p.x, p.y}, {float(shape.width), float(shape.height)}, shape.capsule);
+    }
+
+    bool reshape(World& world, Point2D anchor, Point2D box, float radius) {
+#if ALPHA_PORTABLE_2D
+        if (owner != &world || player == World::invalid) return false;
+        bodyRadius = radius;
+        shape(owner->at(player), box);
+        teleport(anchor);
+#else
+        Controller2D next;
+        next.origin = origin;
+        next.bodyRadius = radius;
+        if (!next.spawn(world, anchor, box)) return false;
+        next.velocity = speed();
+        next.apply();
+        if (!b2Body_IsEnabled(player)) next.setEnabled(false);
+        release();
+        *this = next;
+#endif
+        return true;
+    }
+
     void stop() {
         velocity = {};
         apply();
+    }
+
+    void release() {
+#if ALPHA_PORTABLE_2D
+        if (owner) owner->release(player);
+        owner = nullptr;
+        player = World::invalid;
+#else
+        if (b2Body_IsValid(player)) b2DestroyBody(player);
+        player = b2_nullBodyId;
+#endif
     }
 
     void setEnabled(bool enabled) {

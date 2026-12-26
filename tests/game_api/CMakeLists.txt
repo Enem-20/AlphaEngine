@@ -41,6 +41,25 @@ block()
     set(live "${CMAKE_CURRENT_BINARY_DIR}/live")
     file(MAKE_DIRECTORY "${live}")
     alpha_add_game(test_game_development OWN_MAIN MAIN development.cpp LUA scene_lua ASSETS "${levels}/assets")
+    include("${PROJECT_SOURCE_DIR}/cmake/CompileCanvas.cmake")
+    function(test_canvas name file)
+        set(output "${CMAKE_CURRENT_BINARY_DIR}/${name}.hpp")
+        add_custom_command(OUTPUT "${output}"
+            COMMAND "${CMAKE_COMMAND}" "-DALPHA_WIDGET_SCHEMA=${ALPHA_WIDGET_SCHEMA}"
+                "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${file}" "-DOUTPUT=${output}" "-DNAME=${name}"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CompileCanvas.cmake"
+            DEPENDS "${file}" "${ALPHA_WIDGET_SCHEMA}" "${PROJECT_SOURCE_DIR}/cmake/CompileCanvas.cmake"
+                "${PROJECT_SOURCE_DIR}/cmake/Canvas.hpp.in" "${PROJECT_SOURCE_DIR}/cmake/CanvasSyntax.cmake" "${PROJECT_SOURCE_DIR}/cmake/Canvas.lua" VERBATIM)
+        target_sources(test_game_development PRIVATE "${output}")
+    endfunction()
+    test_canvas(TestCanvas canvas.json)
+    find_program(test_canvas_lua NAMES lua luajit)
+    if(test_canvas_lua)
+        add_test(NAME canvas_conversion COMMAND "${CMAKE_COMMAND}" "-DALPHA_WIDGET_SCHEMA=${ALPHA_WIDGET_SCHEMA}" "-DALPHA_CANVAS_TOOL=$<TARGET_FILE:AlphaTool>" "-Ddir=${CMAKE_CURRENT_BINARY_DIR}/conversion" -P "${CMAKE_CURRENT_SOURCE_DIR}/CanvasConversion.cmake")
+        test_canvas(TestColumn column.lua)
+        target_compile_definitions(test_game_development PRIVATE TEST_COLUMN_EXPORT=1)
+    endif()
+    target_include_directories(test_game_development PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(test_game_development PRIVATE ALPHA_LIVE_LUA_DIR="${live}")
     set(PROJECT_NAME test_game_development)
     set(ALPHA_SCENE_FILE "${levels}/assets/scenes.json")

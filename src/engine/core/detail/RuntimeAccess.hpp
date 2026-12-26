@@ -17,7 +17,7 @@ class RuntimeAccess {
 #else
     bool stopped_{};
 #endif
-    bool ticking_{}, changingModule_{};
+    bool ticking_{}, changingModule_{}, activating_{};
     const char* exclusive_{};
 
 public:
@@ -41,6 +41,7 @@ public:
     }
     [[nodiscard]] Status requireIdle() const {
         if (auto status = requireOwner(); !status) return status;
+        if (activating_) return fail("Scene activation in progress");
         if (ticking_) return fail("Operation requires a gap between ticks");
         return {};
     }
@@ -58,6 +59,14 @@ public:
 
     // Callbacks may re-enter the public API during a multi-step operation.
     // Worker-side settings validation is serialized by SettingsState.
+    struct Activation {
+        RuntimeAccess& access;
+        bool previous;
+        explicit Activation(RuntimeAccess& state) : access(state), previous(state.activating_) { access.activating_ = true; }
+        ~Activation() { access.activating_ = previous; }
+        Activation(const Activation&) = delete;
+    };
+
     struct Exclusive {
         RuntimeAccess* owner;
         const char* previous;

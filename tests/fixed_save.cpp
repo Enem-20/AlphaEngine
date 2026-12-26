@@ -119,6 +119,28 @@ void saveAndLoad() {
     CHECK_ERROR(saveFixedScene(scene, bytes, sizeof(bytes)));
 }
 
+#if !ALPHA_PS1
+void deferredColumns() {
+    using Sparse = BasicScene<detail::ScenePolicy<128, true, 128, Position>, Position, Ordinary>;
+    Sparse source, restored;
+    for (unsigned i = 0; i < 65; ++i) CHECK(source.createObject());
+    auto* last = source.findObject(65);
+    auto* position = last->addComponent(Position{3, 7});
+    CHECK(position);
+    unsigned char bytes[2048]{};
+    CHECK_ERROR(saveFixedScene(source, position, sizeof(bytes)));
+    auto size = MUST(saveFixedScene(source, bytes, sizeof(bytes)));
+    MUST(loadFixedScene(restored, bytes, size));
+    CHECK(!restored.findObject(1)->getComponent<Position>());
+    auto* item = restored.findObject(65);
+    CHECK(item->getComponent<Position>()->y == 7);
+    CHECK(item->removeComponent<Position>() && item->addComponent(Position{9, 0}));
+    unsigned seen{};
+    restored.each<Position>([&](Position& p) { CHECK(p.x == 9); ++seen; });
+    CHECK(seen == 1);
+}
+#endif
+
 void malformed() {
     using Small = FixedScene<3, int>;
     unsigned char bytes[256]{};
@@ -155,4 +177,7 @@ int main() {
     wireLayout();
     saveAndLoad();
     malformed();
+#if !ALPHA_PS1
+    deferredColumns();
+#endif
 }

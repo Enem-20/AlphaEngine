@@ -25,11 +25,18 @@ public:
     }
     template<class... T, class F> void each(F&& fn) {
         if (!session_->access().requireOwner()) return;
-        session_->scene().each<T...>(static_cast<F&&>(fn));
+        session_->scene().eachVisible<T...>([&](unsigned id) { return !session_->creations.hidden(id); },
+                                              static_cast<F&&>(fn));
+    }
+    using CreationScope = decltype(GameSession::creations)::Scope;
+    [[nodiscard]] Status withObjectRollback(void* context, Status (*run)(void*), CreationScope scope) {
+        if (auto status = session_->access().requireOwner(); !status) return status;
+        RuntimeAccess::Activation activation(session_->access());
+        return session_->creations.run(*this, [&] { return run(context); }, scope);
     }
     [[nodiscard]] Result<GameObject*> createObject(const char* name) {
         if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
-        return session_->scene().createObject(name);
+        return session_->creations.create(*this, [&] { return session_->scene().createObject(name); });
     }
 #if __has_include(<string>)
     [[nodiscard]] Result<GameObject*> createObject(const std::string& name) {
@@ -38,12 +45,12 @@ public:
     }
 #endif
     GameObject* findObject(unsigned long long id) noexcept {
-        if (!session_->access().requireOwner() || id > ~0u) return nullptr;
+        if (!session_->access().requireOwner() || id > ~0u || session_->creations.hidden(id)) return nullptr;
         return session_->scene().findObject(static_cast<unsigned>(id));
     }
     [[nodiscard]] Status destroyObject(unsigned long long id) {
         if (auto status = session_->access().requireOwner(); !status) return status;
-        if (id > ~0u) return fail("Unknown object");
+        if (id > ~0u || session_->creations.hidden(id)) return fail("Unknown object");
         return session_->scene().destroyObject(static_cast<unsigned>(id));
     }
     template<class... T> [[nodiscard]] Status registerComponents() {

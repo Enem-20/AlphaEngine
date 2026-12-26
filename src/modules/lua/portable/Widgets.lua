@@ -47,20 +47,29 @@ function ui:bind(deps, compute)
     return binding
 end
 
+local names
+function ui:widget(id)
+    return names and names[id]
+end
+
 local function node(spec, parent, depth)
     assert(depth < 32 and type(spec) == "table" and spec.kind, "Invalid UI tree")
     local kind = spec.kind
-    assert((kind == "Canvas") == (not parent), "Canvas must be the root")
+    assert(spec.size == nil or spec.fontSize == nil, "Duplicate UI text size")
+    assert((kind == "Canvas" or (kind == "Column" and not parent)) == (not parent), "Expected a Canvas or Column root")
     local object = ui:createObject()
     local item = object:addComponent(kind)
-    local rect, label
     if parent then
-        rect = kind == "RectTransform" and item or object:addComponent("RectTransform")
+        local rect = kind == "RectTransform" and item or object:addComponent("RectTransform")
         rect.parent = parent.id
     end
     for key, value in next, spec do
         if type(key) == "number" then
             assert(key >= 1 and key <= #spec and key % 1 == 0, "Invalid child index")
+        elseif key == "id" then
+            names = names or {}
+            assert(type(value) == "string" and value ~= "" and not names[value], "Invalid or duplicate UI id")
+            names[value] = object
         elseif key == "onClick" or key == "onChange" then
             assert(type(value) == "function", "Expected an event handler")
             if key == "onClick" then
@@ -79,19 +88,8 @@ local function node(spec, parent, depth)
             end
         elseif key ~= "kind" then
             assert(type(key) == "string" and key ~= "parent", "Invalid UI property")
-            local component = item
-            if item[key] == nil then
-                if rect and rect[key] ~= nil then
-                    component = rect
-                elseif kind == "Button" and (key == "text" or key == "color" or key == "size" or key == "align" or key == "wrapText") then
-                    label = label or object:addComponent("Label")
-                    component = label
-                else
-                    error("Unknown property " .. kind .. "." .. key)
-                end
-            end
             local bind = bindings[value]
-            if bind then bind(component, key) else component[key] = value end
+            if bind then bind(item, key) else item[key] = value end
         end
     end
     for i = 1, #spec do node(spec[i], object, depth + 1) end
@@ -101,7 +99,7 @@ end
 function ui:mount(root)
     assert(not mounted and not evaluating, "UI is already mounted")
     mounted = true
-    return node(root, nil, 1)
+    return node(root, nil, 0)
 end
 
 return function(update)

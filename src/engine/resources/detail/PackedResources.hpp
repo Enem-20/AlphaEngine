@@ -338,14 +338,7 @@ public:
                 if (!cached) return fail(cached.error());
                 return **cached;
             }
-            auto asset = [&]() -> Result<Asset<T>> {
-                if constexpr (std::is_same_v<T, Model>) return loadPackedModel<PackedResources>(*lease, key);
-                else {
-                    auto value = read<T>(lease, key);
-                    if (!value) return fail(value.error());
-                    return snapshot(*lease, static_cast<T&&>(*value));
-                }
-            }();
+            auto asset = loadAsset<T>(lease, key);
             if (!asset) return fail(asset.error());
             auto added = cache.add(key, *asset);
             if (!added) return fail(added.error());
@@ -353,6 +346,21 @@ public:
         });
     }
 
+private:
+    template<class T>
+#if !ALPHA_PS1
+    [[gnu::cold]]
+#endif
+    static Result<Asset<T>> loadAsset(const Lease& lease, const char* key) {
+        if constexpr (std::is_same_v<T, Model>) return loadPackedModel<PackedResources>(*lease, key);
+        else {
+            auto value = read<T>(lease, key);
+            if (!value) return fail(value.error());
+            return snapshot(*lease, static_cast<T&&>(*value));
+        }
+    }
+
+public:
     template<class T> static Result<T> read(const Lease&, const char* key) {
         T value{};
         auto decode = [&](const void* data, unsigned size) {

@@ -6,8 +6,8 @@
 namespace Alpha::Engine {
 
 namespace detail {
-template<unsigned Limit, bool Grow = GameLimits::dynamic>
-using GameScenePolicy = ScenePolicy<Limit, Grow, 1u << 20>;
+template<unsigned Limit, bool Grow = GameLimits::dynamic, class... Deferred>
+using GameScenePolicy = ScenePolicy<Limit, Grow, 1u << 20, Deferred...>;
 }
 
 template<unsigned Limit, class... Components>

@@ -10,8 +10,12 @@ namespace Alpha::Engine {
 template<unsigned Vertices, unsigned Indices>
 using GameMesh = FixedMesh<Vertices, Indices>;
 
+#if ALPHA_PS1
+using GameMeshRenderer = FixedMeshRenderer<GameLimits::vertices, GameLimits::triangles, true>;
+#else
 using GameMeshRenderer = FixedMeshRenderer<GameLimits::dynamic ? 0 : GameLimits::vertices,
                                            GameLimits::dynamic ? 0 : GameLimits::triangles>;
+#endif
 
 namespace detail {
 

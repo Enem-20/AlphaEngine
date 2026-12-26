@@ -29,16 +29,13 @@ class FrameOverlay {
         std::shared_ptr<const Asset<Texture>> texture;
 
         Status load(const OverlayServices& host, const TexturePage& page) {
-            if (source.pixels == page.pixels && source.rgba == page.rgba && source.revision == page.revision &&
-                source.width == page.width && source.height == page.height) return {};
+            if (source == page) return {};
             if (!host.nextResourceVersion) return fail("Missing frame texture version service");
             const auto version = host.nextResourceVersion(host.context) | (std::uint64_t{1} << 63);
             auto data = std::make_shared<Atlas>();
             const auto size = page.width * page.height;
             data->rgba.resize(size * 4);
-            if (page.rgba) std::memcpy(data->rgba.data(), page.rgba, size * 4);
-            else for (unsigned i = 0; i < size; ++i)
-                TexturePage::expand(page.pixels[i], data->rgba.data() + 4 * i);
+            page.copyRgba(data->rgba.data());
             data->texture = {page.width, page.height, data->rgba};
             auto asset = Asset<Texture>::take({Texture::assetType, sizeof(Texture), alignof(Texture),
                                                &data->texture, version});

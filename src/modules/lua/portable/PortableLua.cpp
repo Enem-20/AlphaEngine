@@ -409,10 +409,10 @@ const char* readSource(lua_State*, void* ptr, std::size_t* size) {
 }
 
 int loadWidgets(lua_State* vm) {
-    static constexpr char source[] =
-#include "Widgets.inc"
-    ;
-    Source input{source, sizeof(source)-1};
+    static constexpr unsigned char source[] = {
+#embed "Widgets.lua"
+    };
+    Source input{reinterpret_cast<const char*>(source), sizeof(source)};
     if (lua_load(vm, readSource, &input, "widgets")) return lua_error(vm);
     lua_pushcfunction(vm, [](lua_State* vm) {
         lua_settop(vm,2);

@@ -46,11 +46,9 @@ class SpriteBatch2D {
     struct Image {
 #if ALPHA_PS1
         Atlas::Region region{};
-        void refresh(const Material*) {}
         explicit operator bool() const { return region.area.w != 0; }
 #else
         const Material* source{};
-        void refresh(const Material* value) { source = value; }
         explicit operator bool() const { return source != nullptr; }
 #endif
     };
@@ -89,6 +87,32 @@ class SpriteBatch2D {
 #endif
         }
     };
+#if ALPHA_PS1
+  private:
+    [[gnu::noinline]] Result<Image> loadRegion(const Material* source) {
+        Loader loader;
+        if (auto result = loader.open(); !result) return fail(result.error());
+        return loader.load(*this, source);
+    }
+  public:
+#endif
+    Status refresh(Image& image, const Material* source) {
+#if ALPHA_PS1
+        image = {};
+        if (!source) return {};
+        const auto index = GameMaterials::index(source->source.c_str());
+        if (!index) return fail("Sprite material not packed");
+        if (regions_[index].area.w) image.region = regions_[index];
+        else {
+            auto loaded = loadRegion(source);
+            if (!loaded) return fail(loaded.error());
+            image = *loaded;
+        }
+#else
+        image.source = source;
+#endif
+        return {};
+    }
 #if ALPHA_PS1
     auto& atlas() { return atlas_; }
     unsigned short page(unsigned index) const { return pages_[index]; }

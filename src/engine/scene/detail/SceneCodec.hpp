@@ -97,7 +97,6 @@ class SceneCodec {
                 object.owner_ = &scene;
 #if ALPHA_PS1
                 object.firstScript_ = nullptr;
-                object.plainRectangle_ = nullptr;
 #endif
                 object.enabled_ = enabled;
                 object.transform_ = transform;
@@ -125,7 +124,7 @@ class SceneCodec {
             if (!type || type->schema != schema) return fail("Unknown component or incompatible schema");
             SceneColumn* column{};
             if constexpr (reserve) {
-                column = scene.bind(*type, GameLimits::dynamic ? end : 0);
+                column = scene.bind(*type, 0);
                 if (!column) return fail("Component storage unavailable");
             } else if constexpr (apply) column = scene.lookup(type->token);
             unsigned next{};
@@ -150,7 +149,7 @@ class SceneCodec {
                     }
                 }
 #endif
-                if constexpr (reserve && !GameLimits::dynamic) {
+                if constexpr (reserve) {
                     if (!column->reserve(next)) return fail("Component storage exhausted");
                 }
                 unsigned char phase = Storage::Fresh;

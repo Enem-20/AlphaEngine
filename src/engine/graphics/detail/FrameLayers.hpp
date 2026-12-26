@@ -65,20 +65,10 @@ public:
             keys.down(GameButton::Left), keys.down(GameButton::Right),
             keys.down(GameButton::Cross), keys.held(GameButton::Cross)};
         auto box = canvas_.value->viewport();
-#if !ALPHA_PS1
         if (box.empty()) box = {0, 0, int(width), int(height)};
         return frame.batch([&] {
             return canvas_.value->frame(box.width, box.height, nav, UI::PanelPainter{frame, box.x, box.y});
         });
-#else
-        if (box.empty()) return canvas_.value->frame(width, height, nav, frame);
-        return frame.batch([&] {
-            return canvas_.value->frame(box.width, box.height, nav,
-                [&](int x, int y, int w, int h, unsigned color) {
-                    return frame.fill(box.x + x, box.y + y, w, h, color);
-                });
-        });
-#endif
     }
 
     void reset() noexcept {

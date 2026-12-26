@@ -1,0 +1,1 @@
+{"type":"Canvas","children":[{"type":"Button","id":"ok","width":22,"height":22,"text":"AA AA","wrapText":true,"fontSize":10,"color":"#aabbcc","children":[{"type":"Icon","id":"icon","width":4}]}]}

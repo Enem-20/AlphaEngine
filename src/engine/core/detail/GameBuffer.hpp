@@ -16,6 +16,7 @@ class GameBuffer {
     T items_[Capacity];
 public:
     constexpr bool ensure(unsigned required) const noexcept { return required <= Capacity; }
+    constexpr unsigned capacity() const noexcept { return Capacity; }
     T* data() noexcept { return items_; }
     T& operator[](unsigned i) noexcept { return items_[i]; }
     const T& operator[](unsigned i) const noexcept { return items_[i]; }
@@ -28,18 +29,14 @@ class GameBuffer<T, 0> {
     std::unique_ptr<T[]> items_;
     unsigned capacity_{};
 public:
+    unsigned capacity() const noexcept { return capacity_; }
     bool ensure(unsigned required) noexcept {
         if (required <= capacity_) return true;
         constexpr auto limit = std::size_t(-1) / 2 / sizeof(T);
         if (required > limit) return false;
-        unsigned capacity = capacity_ ? capacity_ : 16;
-        while (capacity < required) {
-            if (capacity > ~0u / 2 || capacity > limit / 2) {
-                capacity = required;
-                break;
-            }
-            capacity *= 2;
-        }
+        const auto growth = capacity_ < 256 ? capacity_ : capacity_ / 2;
+        const auto target = capacity_ ? capacity_ + growth : 16u;
+        const unsigned capacity = target < required || target > limit ? required : target;
         auto* next = new (std::nothrow) T[capacity];
         if (!next) return false;
         if (capacity_) std::memcpy(next, items_.get(), capacity_ * sizeof(T));

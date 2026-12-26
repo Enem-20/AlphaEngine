@@ -1,8 +1,6 @@
 #include <Alpha/Engine/UILayout.hpp>
 
 #if ALPHA_DOCUMENT_FORMATS
-#include <array>
-#include <charconv>
 #include <set>
 
 namespace Alpha::Engine::UI {
@@ -56,15 +54,7 @@ public:
         auto* value = take(key);
         if (!value) return;
         auto* s = value->getIf<std::string>();
-        if (s && (s->size() == 7 || s->size() == 9) && s->front() == '#') {
-            std::uint32_t bits{};
-            const auto end = s->data() + s->size();
-            auto result = std::from_chars(s->data() + 1, end, bits, 16);
-            if (result.ec == std::errc{} && result.ptr == end) {
-                out = s->size() == 7 ? (bits << 8) | 255u : bits;
-                return;
-            }
-        }
+        if (s && parseColor(s->data(), s->size(), out)) return;
         invalid(key, "expected #RRGGBB or #RRGGBBAA");
     }
     Status finish() const {
@@ -192,12 +182,8 @@ Result<Layout> parseLayout(const Value& document) {
     const auto* rows = fields.take("children");
     if (auto status = fields.finish(); !status) return std::unexpected(std::move(status).error());
     if (type != "Column") return fail("UI root type must be Column");
-    constexpr std::array<std::string_view, 9> anchors{
-        "topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight"};
-    auto position = std::ranges::find(anchors, anchor);
-    if (position == anchors.end()) return fail("Unknown anchor: " + anchor);
-    style.anchor = static_cast<Anchor>(position - anchors.begin());
-    if (style.gap < 0 || style.padding < 0 || style.width <= 2 * style.padding)
+    if (!style.setAnchor(anchor)) return fail("Unknown anchor: " + anchor);
+    if (!style.valid())
         return fail("Expected non-negative gap and padding, and width > 2 * padding");
     if ((document.find("referenceWidth") || document.find("referenceHeight")) &&
         (style.canvas.referenceWidth <= 0 || style.canvas.referenceHeight <= 0))

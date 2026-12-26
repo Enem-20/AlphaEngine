@@ -79,12 +79,7 @@ static bool uploadTexture(unsigned page, const TexturePage& atlas) {
     alignas(4) std::uint16_t row[256]{};
     const unsigned stride = (w + dmaPixels - 1) / dmaPixels * dmaPixels;
     for (unsigned y = 0; y < h; ++y) {
-        if (atlas.rgba) {
-            const auto* source = atlas.rgba + y * w * 4;
-            for (unsigned x = 0; x < w; ++x) row[x] = TexturePage::pack(source + x * 4);
-        } else {
-            for (unsigned x = 0; x < w; ++x) row[x] = atlas.pixels[y * w + x];
-        }
+        atlas.copyRow(y, row);
         if (!transfer(page, row, y, stride, 1)) return false;
     }
     return true;
@@ -108,6 +103,29 @@ static bool fillTile(int x, int y, int w, int h, unsigned rgb, bool additive) {
 
 bool fill(int x, int y, int w, int h, unsigned rgb) {
     return fillTile(x, y, w, h, rgb, false);
+}
+
+static bool blitSprite(const DrawCommand& item) {
+    if (used == maxPrimitives) return false;
+    const auto* p = item.points;
+    const unsigned page = item.surface.page;
+    if (item.u + item.w > cached[page].width || item.v + item.h > cached[page].height) return false;
+    const bool additive = item.surface.blend == 1;
+    const unsigned color = ((item.color >> 1) & 0x7f7f7f) + (item.color & 0x010101);
+    const unsigned red = color >> 16, green = color >> 8, blue = color;
+    auto* blit = &frames[current].packets[used].blit;
+    setlen(blit, sizeof(Blit) / sizeof(std::uint32_t) - 1);
+    const auto& mode = frames[current].draw;
+    setDrawTPage_T(&blit->page, mode.dfe, mode.dtd, getTPage(2, 1, pageX(page), pageY(page)));
+    auto* q = &blit->sprite;
+    setSprt_T(q);
+    setSemiTrans_T(q, additive);
+    setUV0(q, item.u, item.v);
+    setXY0(q, p[0].x, p[0].y);
+    setWH(q, item.w, item.h);
+    setRGB0(q, red, green, blue);
+    append(blit);
+    return true;
 }
 
 static bool record(const DrawCommand& item) {
@@ -169,6 +187,10 @@ static bool record(const DrawCommand& item) {
     const auto w = p[2].x - p[0].x, h = p[2].y - p[0].y;
     if (!item.textured() && aligned && w > 0 && h > 0)
         return fillTile(p[0].x, p[0].y, w, h, color, additive);
+    if (aligned && item.textured() && w == item.w && h == item.h && h > 0) {
+        if ((biased(point(0)) | biased(point(2))) & 0xf800f800u) return false;
+        return blitSprite(item);
+    }
     if ((biased(point(0)) | biased(point(1)) | biased(point(2)) | biased(point(3))) & 0xf800f800u)
         return false;
     if (!item.textured() && ((p[0].x < 0 && p[1].x < 0 && p[2].x < 0 && p[3].x < 0) ||
@@ -188,21 +210,6 @@ static bool record(const DrawCommand& item) {
         const auto red = (((color >> 16) & 255) + 1) / 2;
         const auto green = (((color >> 8) & 255) + 1) / 2;
         const auto blue = ((color & 255) + 1) / 2;
-        if (aligned && w == item.w && h == item.h) {
-            auto* blit = &packet.blit;
-            setlen(blit, sizeof(Blit) / sizeof(std::uint32_t) - 1);
-            const auto& mode = frames[current].draw;
-            setDrawTPage_T(&blit->page, mode.dfe, mode.dtd, getTPage(2, 1, pageX(page), pageY(page)));
-            auto* q = &blit->sprite;
-            setSprt_T(q);
-            setSemiTrans_T(q, additive);
-            setUV0(q, item.u, item.v);
-            setXY0(q, p[0].x, p[0].y);
-            setWH(q, item.w, item.h);
-            setRGB0(q, red, green, blue);
-            append(blit);
-            return true;
-        }
         auto* q = &packet.sprite;
         setPolyFT4(q);
         setSemiTrans(q, additive);
@@ -250,8 +257,7 @@ Status present(const RenderFrame& frame, unsigned interval, Camera2D camera) {
                 const auto* texture = frame.texture(page);
                 if (!texture || !texture->valid()) return fail("Missing texture page");
                 auto& old = cached[page];
-                if (texture->pixels != old.pixels || texture->rgba != old.rgba || texture->revision != old.revision ||
-                    texture->width != old.width || texture->height != old.height) {
+                if (*texture != old) {
                     old = {};
                     if (!uploadTexture(page, *texture)) return fail("Cannot upload texture page");
                     old = *texture;

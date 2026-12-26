@@ -67,7 +67,7 @@ struct Fixture {
         pointer.drawableWidth = main ? 1280 : 320;
         pointer.drawableHeight = main ? 720 : 180;
         registry.service.publishWithPointer(&registry, id, nullptr, main ? 640 : 320, main ? 360 : 180,
-                                            focused, 1, keys, pointer);
+                                            focused, 1, keys, pointer, {});
     }
 
     void frame(std::vector<Widget> widgets, bool expectError = false) {
@@ -184,7 +184,7 @@ void retained() {
     CHECK(std::string_view(ui.quads.back().texture) == "other/font.png");
 
     ui.registry.service.publishWithPointer(&ui.registry, ui.primary, nullptr, 640, 360, true, 1, {},
-        {.drawableWidth=640, .drawableHeight=360});
+        {.drawableWidth=640, .drawableHeight=360}, {});
     draw();
     CHECK(ui.quads.back().x == 10 && ui.quads.back().width == 2);
     ui.descriptor.replace(ui.descriptor.find("font.png"), 8, "new.png");

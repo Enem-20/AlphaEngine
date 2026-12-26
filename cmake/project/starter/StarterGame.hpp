@@ -14,37 +14,12 @@
 #endif
 #endif
 
-#if ALPHA_SCREEN || (defined(ALPHA_SCREEN_PATH) && __has_include(<Alpha/Engine/LuaUI.hpp>))
-#include <Alpha/Engine/LuaUI.hpp>
-#include <optional>
-#if ALPHA_EDITOR
-#include <Alpha/Engine/SaveFile.hpp>
-#endif
-#define ALPHA_USE_SCREEN 1
-#endif
+#include <Alpha/Engine/GameHud.hpp>
 
 namespace Gameplay {
-#if ALPHA_SCREEN
-#include <Hud.inc>
-#endif
 
 struct StarterGame {
-#if ALPHA_USE_SCREEN
-    std::optional<Alpha::Engine::UI::LuaScreen> screen;
-    Alpha::Engine::Status startScreen(Alpha::Engine::Runtime& runtime) {
-#if ALPHA_EDITOR
-        std::error_code ec;
-        if (!std::filesystem::exists(ALPHA_SCREEN_PATH, ec) && !ec)
-            return {};
-        auto source = Alpha::Engine::readDocumentFile(ALPHA_SCREEN_PATH);
-        if (!source)
-            return Alpha::Engine::fail(source.error());
-        return screen.emplace(runtime.ui()).open(source->data(), unsigned(source->size()));
-#else
-        return screen.emplace(runtime.ui()).open(hud);
-#endif
-    }
-#endif
+    [[no_unique_address]] Alpha::Engine::UI::DefaultHud hud;
 #if ALPHA_GAME_SCENES
     Scenes scenes;
     [[no_unique_address]] LevelControls controls;
@@ -103,10 +78,7 @@ struct StarterGame {
     }
 
     Alpha::Engine::Status start([[maybe_unused]] Alpha::Engine::Runtime& runtime) {
-#if ALPHA_USE_SCREEN
-        if (auto result = startScreen(runtime); !result)
-            return result;
-#endif
+        if (auto result = hud.start(runtime); !result) return result;
 #if ALPHA_GAME_DIALOGUE
         auto face = DialogueAssets::font();
         if (!face || !DialogueAssets::load(dialogue) || !panel.load(DialogueAssets::layout))
@@ -151,16 +123,10 @@ struct StarterGame {
         if (auto result = systems.update(runtime, scenes, dt, Input{}.read(runtime)); !result) return result;
 #endif
 #endif
-#if ALPHA_USE_SCREEN
-#if ALPHA_EDITOR
-        if (screen)
-            runtime.ui().setViewport(
-                {scenes.view.x, scenes.view.y, int(scenes.view.width), int(scenes.view.height)});
-#endif
-        if (screen) {
-            if (auto result = screen->update(dt); !result)
-                return result;
-        }
+#if ALPHA_GAME_SCENES
+        if (auto result = hud.update(runtime, dt, scenes); !result) return result;
+#else
+        if (auto result = hud.update(runtime, dt, nullptr); !result) return result;
 #endif
 #if ALPHA_GAME_SCENES
         return runtime.tick(dt,true,[&]{

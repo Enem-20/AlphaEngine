@@ -1,0 +1,24 @@
+#pragma once
+#include <Alpha/Engine/WidgetTree.hpp>
+class @name@ {
+    Alpha::Engine::UI::WidgetTree tree;
+    bool mount() {
+@code@
+        return true;
+    }
+public:
+    explicit @name@(Alpha::Engine::UI::GameCanvas& canvas) : tree(canvas) {}
+    [[nodiscard]] bool open() {
+        static_assert(Alpha::Engine::GameLimits::dynamic || @count@ <= Alpha::Engine::GameLimits::widgets);
+        if (!tree.empty()) return false;
+        Alpha::Engine::UI::WidgetTree::Mount layout(tree);
+        if (mount() && layout.finish()) return true;
+        tree.clear();
+        return false;
+    }
+    void close() { tree.clear(); }
+    Alpha::Engine::UI::GameCanvas::Object* find(std::string_view id) {
+@names@
+        return nullptr;
+    }
+};

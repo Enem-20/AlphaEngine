@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/FixedUI.hpp>
+#include <Alpha/Engine/detail/ObjectCreations.hpp>
 #include <Alpha/Engine/GameScene.hpp>
 #include <Alpha/Engine/GameLimits.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
@@ -14,16 +15,17 @@ namespace Alpha::Engine::UI {
 using Label = FixedText;
 using Icon = FixedImage;
 
-#if !ALPHA_PS1
 struct PanelPainter {
     GameFrame& frame;
     int x{}, y{};
-    const Brush* last{};
-    const Material* style{};
 
     bool operator()(int left, int top, int w, int h, unsigned rgb) const {
         return frame.fill(x+left, y+top, w, h, rgb);
     }
+
+#if !ALPHA_PS1
+    const Brush* last{};
+    const Material* style{};
 
     bool paint(const Brush& brush, Pixels area, Pixels crop, unsigned rgba) {
         if (crop.empty()) return true;
@@ -44,23 +46,121 @@ struct PanelPainter {
         }
         return frame.fill(x+crop.x, y+crop.y, crop.width, crop.height, rgba >> 8, {.material=style});
     }
-};
 #endif
+};
 
 class GameCanvas {
-    using Page = SceneStorage<GameLimits::widgets, Canvas, RectTransform, Icon, Label, Button, ProgressBar, Slider, Brush>;
+    friend class WidgetStorage;
+    using Storage = detail::GameScenePolicy<GameLimits::widgets, GameLimits::dynamic, Icon, Label, Brush>;
+    using Page = BasicScene<Storage, Canvas, RectTransform, Icon, Label, Button, ProgressBar, Slider, Brush>;
+    using Position = std::conditional_t<Page::capacity <= 256, unsigned char, unsigned>;
+    struct Handles {
+        detail::GameBuffer<unsigned, GameLimits::dynamic ? 0 : GameLimits::widgets> ids;
+        unsigned count{};
+        Handles* next{};
+        void* context{};
+        void (*changed)(void*){};
+    };
+    using Creations = detail::ObjectCreations<unsigned, GameLimits::dynamic ? 0 : GameLimits::widgets>;
+    Creations creations_;
+    Handles* trees_{};
+    struct Entry { Position position; bool removed{}; Entry() noexcept : position{} {} };
+    detail::GameBuffer<Entry, GameLimits::dynamic ? 0 : GameLimits::widgets> positions_;
+    Position& position(unsigned id) { return positions_[Page::slot(id)].position; }
     Page page_;
+    void removeBranch(Handles& tree, unsigned first) noexcept {
+        auto entry = [&](unsigned i) -> Entry& { return positions_[Page::slot(tree.ids[i])]; };
+        entry(first).removed = true;
+        bool changed;
+        do {
+            changed = false;
+            for (unsigned i = 0; i < tree.count; ++i) {
+                if (entry(i).removed) continue;
+                auto* rect = page_.findObject(tree.ids[i])->getComponent<RectTransform>();
+                if (!rect || !rect->parent || rect->parent > ~0u) continue;
+                const auto parent = unsigned(rect->parent);
+                if (!page_.findObject(parent)) continue;
+                const unsigned index = position(parent);
+                if (index < tree.count && tree.ids[index] == parent && entry(index).removed)
+                    changed = entry(i).removed = true;
+            }
+        } while (changed);
+        unsigned keep{};
+        for (unsigned i = 0; i < tree.count; ++i) {
+            const auto id = tree.ids[i];
+            if (entry(i).removed) {
+                entry(i).removed = false;
+                (void)page_.destroyObject(*page_.findObject(id));
+            } else {
+                position(id) = keep;
+                tree.ids[keep++] = id;
+            }
+        }
+        tree.count = keep;
+        if (tree.changed) tree.changed(tree.context);
+    }
+    void attach(Handles& tree) {
+        tree.next = trees_;
+        trees_ = &tree;
+    }
+
+    void release(Handles& tree) {
+        while (tree.count) {
+            if (auto* object = page_.findObject(tree.ids[--tree.count]))
+                (void)page_.destroyObject(*object);
+        }
+    }
+
+    void detach(Handles& tree) {
+        release(tree);
+        auto** link = &trees_;
+        while (*link != &tree) link = &(*link)->next;
+        *link = tree.next;
+    }
+
+    bool writable(const Handles& tree) const {
+        return !tree.count || !creations_.hidden(tree.ids[0]);
+    }
+
     Pixels viewport_{};
     FixedUI<GameLimits::dynamic ? 0 : GameLimits::widgets> layout_;
 public:
     using Object = Page::Object;
-    static void eachType(auto&& visit) { Page::eachType(visit); }
+    static constexpr bool anyType(auto&& match) { return Page::anyType(match); }
+    static constexpr void eachType(auto&& visit) { Page::eachType(visit); }
 
     explicit GameCanvas(WindowId window = 1) : layout_(window) {}
-    [[nodiscard]] Object* createObject() noexcept { return page_.createObject(); }
-    [[nodiscard]] bool destroyObject(Object& object) noexcept { return page_.destroyObject(object); }
-    Object* findObject(unsigned id) noexcept { return page_.findObject(id); }
-    const Object* findObject(unsigned id) const noexcept { return page_.findObject(id); }
+    [[nodiscard]] Object* createObject() noexcept {
+        if (!positions_.ensure(page_.size() + 1)) return nullptr;
+        return creations_.create(*this, [&] { return page_.createObject(); });
+    }
+    using Journal = Creations::Journal;
+    Status withRollback(Journal& journal, auto&& action) {
+        const auto previous = viewport_;
+        auto result = creations_.run(*this, action, {&journal, &journal, [](const void* owner, unsigned id) {
+            return !static_cast<const Journal*>(owner)->contains(id);
+        }});
+        if (!result) viewport_ = previous;
+        return result;
+    }
+    Status destroyObject(unsigned id) {
+        auto* object = findObject(id);
+        if (!object || !destroyObject(*object)) return fail("Unknown widget");
+        return {};
+    }
+    [[nodiscard]] bool destroyObject(Object& object) noexcept {
+        const auto id = object.id();
+        if (findObject(id) != &object) return false;
+        const unsigned i = position(id);
+        for (auto* tree = trees_; tree; tree = tree->next) {
+            if (i >= tree->count || tree->ids[i] != id) continue;
+            removeBranch(*tree, i);
+            return true;
+        }
+        return page_.destroyObject(object);
+    }
+    Object* findObject(unsigned id) noexcept { return creations_.hidden(id) ? nullptr : page_.findObject(id); }
+    const Object* findObject(unsigned id) const noexcept { return creations_.hidden(id) ? nullptr : page_.findObject(id); }
     void setViewport(Pixels bounds) noexcept { viewport_ = bounds; }
     Pixels viewport() const noexcept { return viewport_; }
     unsigned size() const noexcept { return page_.size(); }
@@ -68,6 +168,7 @@ public:
 
     template<class Painter, class Texture = decltype(nullptr)>
     [[nodiscard]] Status frame(int width, int height, Navigation keys, Painter&& painter, Texture&& texture = nullptr) {
+        if (creations_.active()) return fail("Cannot draw during widget activation");
 #if !ALPHA_PS1
         if constexpr (std::is_same_v<std::remove_cvref_t<Painter>, GameFrame>) {
             return painter.batch([&] {

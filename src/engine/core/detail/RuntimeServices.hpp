@@ -1,6 +1,9 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
 #include <Alpha/Engine/GameObject.hpp>
 #include <Alpha/Engine/detail/ModuleEntry.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
@@ -29,6 +32,22 @@ using RuntimeName = std::string;
 #else
 using RuntimeName = const char*;
 #endif
+
+template<class T>
+concept SceneTransactions = requires(T& host, void* context, Status (*run)(void*)) {
+    { host.scene().withObjectRollback(context, run,
+        typename std::remove_cvref_t<decltype(host.scene())>::CreationScope{}) } -> std::same_as<Status>;
+};
+
+template<class T>
+struct RuntimeTransaction {
+    using Scope = std::nullptr_t;
+};
+
+template<SceneTransactions T>
+struct RuntimeTransaction<T> {
+    using Scope = typename std::remove_cvref_t<decltype(std::declval<T&>().scene())>::CreationScope;
+};
 
 template<class T>
 concept ModuleCatalog = requires(const T& host, SharedKey name) {

@@ -9,7 +9,7 @@
 #include <string>
 #endif
 
-namespace Alpha::Engine::detail { class SceneObjects; class SceneAtlas; }
+namespace Alpha::Engine::detail { class SceneObjects; }
 
 namespace Alpha::Engine::gameplay {
 
@@ -28,10 +28,6 @@ class GameObject final {
     unsigned next_{};
 #endif
     bool enabled_{};
-#if ALPHA_PS1
-    friend class detail::SceneAtlas;
-    mutable const Rectangle* plainRectangle_{};
-#endif
     Transform transform_{};
     detail::GameBuffer<char, GameLimits::dynamic ? 0 : GameLimits::objectNameBytes> name_;
 
@@ -49,6 +45,7 @@ public:
 #endif
     GameObject(const GameObject&) = delete;
     GameObject& operator=(const GameObject&) = delete;
+    unsigned slot() const noexcept { return index(); }
     unsigned id() const noexcept { return owner_ ? id_ : 0; }
     detail::ScriptText name() const noexcept { return rawName(); }
     bool active() const noexcept { return owner_ && enabled_; }
@@ -262,11 +259,16 @@ class SceneObjects {
             if (auto status = dispatch(*column->type, cell, object, {}, 0, true); !status) return status;
 #if ALPHA_PS1
         if (cell.script) scriptLink(object, *column) = cell.script->nextScript;
-        object.plainRectangle_ = nullptr;
 #endif
         column->erase(cell);
         ++membershipRevision_;
         return {};
+    }
+
+    bool hasScripts() const noexcept {
+        for (auto* column = columns_; column; column = column->next)
+            if (column->type->event && column->count) return true;
+        return false;
     }
 
     Status visit(SceneObject& object, GameInput input, float dt, bool destroy) {
@@ -296,6 +298,7 @@ class SceneObjects {
     }
 
     void clear() {
+        ++membershipRevision_;
         traversal_.cancel();
         for (auto* column = columns_; column; column = column->next)
             for (unsigned i = 0; i < column->extent && column->count; ++i)
@@ -354,7 +357,6 @@ public:
         object.owner_ = this;
 #if ALPHA_PS1
         object.firstScript_ = nullptr;
-        object.plainRectangle_ = nullptr;
 #endif
         object.enabled_ = true;
         object.transform_ = {};
@@ -406,11 +408,14 @@ public:
         for (unsigned i = 0, end = end_; i < end; ++i) if (at(i).owner_) visit(at(i));
     }
     template<class... T, class F> void each(F&& visit) {
+        eachVisible<T...>([](unsigned) { return true; }, static_cast<F&&>(visit));
+    }
+    template<class... T, class Predicate, class F> void eachVisible(Predicate visible, F&& visit) {
         auto match = [&](T*... components) {
             if ((components && ...)) visit(*components...);
         };
         eachObject([&](SceneObject& object) {
-            match(object.getComponent<T>()...);
+            if (visible(object.id())) match(object.getComponent<T>()...);
         });
     }
     template<class... T, class F> void each(F&& visit) const {
@@ -422,6 +427,7 @@ public:
     [[nodiscard]] Status tick(float dt, GameInput input, GameJobs& jobs) {
         if (running_) return fail("Scene is updating");
         if (!(dt >= 0 && dt <= 3.4e38f)) return fail("Invalid delta time");
+        if (!hasScripts()) return {};
         Guard guard(running_);
         return jobs.parallelFor(end_, [&](std::size_t index) -> Status {
             auto& object = at(static_cast<unsigned>(index));
@@ -432,9 +438,7 @@ public:
     [[nodiscard]] Status shutdown() {
         if (running_) return fail("Scene is updating");
         traversal_.cancel();
-        auto* script = columns_;
-        while (script && (!script->type->event || !script->count)) script = script->next;
-        if (!script) return {};
+        if (!hasScripts()) return {};
         Guard guard(running_);
         for (unsigned i = 0; i < end_; ++i) {
             auto& object = at(i);
@@ -543,7 +547,6 @@ template<class T> Result<T*> GameObject::addComponent(const T& value) {
     auto* result = ::new (cell.data) T(value);
     *cell.phase = detail::SceneObjects::Fresh;
 #if ALPHA_PS1
-    plainRectangle_ = nullptr;
     if (cell.script) owner_->linkScript(*this, *column, *cell.script);
 #endif
     ++column->count;
@@ -577,7 +580,6 @@ inline Result<GameObject::Handle> GameObject::addBehaviour(const char* type, con
     entry->construct(cell.data);
     *cell.phase = detail::SceneObjects::Fresh;
 #if ALPHA_PS1
-    plainRectangle_ = nullptr;
     if (cell.script) owner_->linkScript(*this, *column, *cell.script);
 #endif
     ++column->count;

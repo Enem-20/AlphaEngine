@@ -219,6 +219,9 @@ struct WorkspaceChecks {
         key(Alpha::Engine::Key::Tab, Alpha::Engine::KeyModifier::Shift);
         if (d.text != original) return fail("Block outdent failed");
         key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
+        type("ui:wi");
+        if (d.hint() != "ui:widget(id)") return fail("Lua widget hint failed");
+        key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
         type("ui:mo");
         if (d.hint() != "ui:mount(root)") return fail("Lua API hint failed");
         key(Alpha::Engine::Key::Tab);
@@ -453,13 +456,21 @@ struct WorkspaceChecks {
         if (logs.lines.size() != 401)
             return fail("Console object list");
         auto initial = frame();
-        auto layout = readDocumentFile(EditorStyle::initial());
+        auto layout = readDocumentFile(EditorStyleSource::initial());
         if (!layout)
             return fail(layout.error());
         if (auto status = EditorStyle::checkFrame(*layout, initial); !status)
             return status;
         if (auto status = EditorStyle::checkRedraws(*layout, frame); !status) return status;
-        auto sample = readDocumentFile(EditorStyle::examplePath());
+        if (EditorStyleSource::path().extension() != ".lua") {
+            EditorStyle custom;
+            auto preview = frame();
+            PanelLayout panels;
+            custom.refresh(w.script_.sources(), preview, w.modules_);
+            if (!custom.update(1.f / 60, w.ui_, panels, preview))
+                return fail("Cannot load project editor layout: " + custom.error);
+        }
+        auto sample = readDocumentFile(EditorStyleSource::examplePath());
         if (!sample)
             return fail(sample.error());
         auto test = frame();
@@ -908,6 +919,7 @@ struct WorkspaceChecks {
         if (auto status = writeDocumentFile(external, "external"); !status) return status;
         FileTree tree(root);
         Status result;
+        std::string conversion;
         auto& ui = w.ui_;
         auto frame = [&](int y, int button = 0, bool control = false) {
             tree.beginFrame();
@@ -921,13 +933,19 @@ struct WorkspaceChecks {
                           [](const auto&) { return false; }, [](const auto&) {},
                           [&](Status status) { result = std::move(status); },
                           [](const auto&, const auto&) -> Status { return {}; },
-                          [](const auto&) -> Status { return {}; });
+                          [](const auto&) -> Status { return {}; }, [&](const auto& paths, auto format) {
+                              if (paths.size() == 1 && paths.front() == folder) conversion = format;
+                          });
             });
         };
         auto click = [&](int y, bool control = false) {
             frame(y, LeftButton, control);
             frame(y);
         };
+        frame(160, RightButton);
+        click(160 + 3 + 6 * 22 + 10);
+        click(305 + 3 + 22 + 10);
+        if (conversion != "lua") return fail("Files UI conversion menu failed");
         click(181);
         click(202, true);
         frame(181, LeftButton);

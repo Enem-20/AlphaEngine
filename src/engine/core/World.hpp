@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/detail/ObjectCreations.hpp>
 #include "modules/ModuleReloader.hpp"
 #include "resources/ResourceRegistry.hpp"
 #include "scene/SceneStore.hpp"
@@ -58,6 +59,7 @@ struct World {
     std::unique_ptr<GameScope> gameScope;
     const ComponentFactory* gameComponents{};
     SceneStore scene;
+    ObjectCreations<std::uint64_t> creations;
     ModuleReloader reloader{host, settings, windows, resources, scene, bindings, errors,
                             modules, services, scheduler, watcher, access};
     static Status dispatch(void*, std::size_t, ParallelTask, void*, std::size_t) noexcept;
