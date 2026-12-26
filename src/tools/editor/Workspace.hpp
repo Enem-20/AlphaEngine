@@ -1927,12 +1927,12 @@ class Workspace {
             numberDrag_.cancel(document_);
             finishBuild();
         }
-        const bool choosing = components_.choicesOpen();
+        const bool choosing = components_.choicesOpen() || (stageField() && stageField()->choosing());
         const bool scrubbing = numberDrag_.active();
         components_.beginChoices();
         numberHover_ = false;
         const bool fileMenu = files_.capturing();
-        if (auto* f = stageField(); f && f->active() && ui_.mouse.pressed && !f->inside(ui_.mouse)) {
+        if (auto* f = stageField(); f && f->active() && !choosing && ui_.mouse.pressed && !f->inside(ui_.mouse)) {
             if (!f->finish()) ui_.mouse.pressed = false;
             syncOrigin();
         }
@@ -2172,6 +2172,21 @@ class Workspace {
             panels_.draw(ui_);
         }
         dockedTerminal_ = terminalVisible;
+        if (auto* field = stageField(); field && field->choosing()) {
+            if (modal || play_.playing())
+                field->cancel();
+            else {
+                ui_.mouse = pointer;
+                ui_.gestures = gestures;
+                if (!choosing) ui_.mouse.pressed = false;
+                field->choices(ui_, choosing ? window : nullptr);
+                if (choosing) {
+                    ui_.mouse = {};
+                    ui_.gestures = {};
+                }
+                syncOrigin();
+            }
+        }
         if (components_.choicesOpen()) {
             if (modal || play_.playing()) components_.closeChoices();
             else {

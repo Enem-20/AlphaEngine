@@ -4,7 +4,7 @@
 #include "InspectorEdit.hpp"
 #include "ComponentInspector.hpp"
 #include "ObjectTree.hpp"
-#include "Origin.hpp"
+#include "OriginSession.hpp"
 #include "SceneEdits.hpp"
 #include "ScenePreview.hpp"
 #include "SceneView.hpp"
@@ -12,7 +12,8 @@
 
 namespace Editor {
 class OriginStage {
-    Document doc_{{}};
+    OriginSession session_;
+    Document& doc_ = session_.document;
     TransformTool tool_;
     CanvasView canvas_;
     SceneView world_;
@@ -21,11 +22,11 @@ class OriginStage {
     bool focus_{true}, snap_{};
     bool adding_{};
     int choiceScroll_{};
-    int cameraId_{-1}, scroll_{};
+    int scroll_{};
     SceneEdits edits_{doc_};
-    std::uint64_t revision_{};
+
     bool editable(int i) {
-        return i >= 0 && i < int(scene().objects.size()) && scene().objects[i].id != cameraId_;
+        return i >= 0 && i < int(scene().objects.size()) && scene().objects[i].id != session_.cameraId;
     }
     void select(int index) {
         if (!editable(index)) return;
@@ -37,37 +38,23 @@ class OriginStage {
 
   public:
     StageField field;
-    std::string name;
+    const std::string& name = session_.name;
     bool dragging() const { return tool_.dragging() || canvas_.dragging(); }
     void undo(bool redo) {
-        if (!dragging()) doc_.undo(redo);
-    }
-    Status sync(Document& target) {
-        if (dragging() || revision_ == doc_.revision()) return {};
-        auto capture = Authoring::Origin<LevelFormat>::capture(scene(), 0);
-        auto result = capture ? Origin::update(target, name, *capture) : Status(fail(capture.error()));
-        if (!result) doc_.undo();
-        revision_ = doc_.revision();
+        if (dragging()) return;
+        if (auto status = session_.undo(redo); !status) field.error = status.error();
         first_ = true;
-        return result;
+    }
+    Status sync(Document&) {
+        if (dragging()) return {};
+        auto revision = doc_.revision();
+        auto status = session_.sync();
+        first_ = first_ || revision != doc_.revision() || doc_.dirty;
+        doc_.dirty = false;
+        return status;
     }
     explicit OriginStage(Surface& ui) : canvas_(doc_, ui, tool_) {}
-    Status open(Document& projectDoc, const std::string& asset) {
-        auto file = projectDoc.origin(asset);
-        if (!file) return fail(file.error());
-        auto decoded = Authoring::Origin<LevelFormat>::decode(*file, validator(projectDoc.catalog));
-        if (!decoded) return fail(decoded.error());
-        doc_.catalog = projectDoc.catalog;
-        name = asset;
-        auto& scene = doc_.edit.scene();
-        scene = std::move(*decoded);
-        if (scene.objects.front().spatial() && !scene.spatial()) {
-            scene.append({"Preview camera", "Camera", 0, 0, 60, 100, "#ffffff", 500});
-            cameraId_ = scene.objects.back().id;
-        }
-        select(0);
-        return {};
-    }
+    Status open(Document& projectDoc, const std::string& asset) { return session_.open(projectDoc, asset); }
     Scene& scene() { return doc_.edit.scene(); }
     void hierarchy(Surface& ui, int width, int bottom) {
         tree_.draw(
@@ -120,7 +107,7 @@ class OriginStage {
             if (!count) ui.text({x, 192, w, 23}, "No available components");
             return;
         }
-        auto show = [&](InspectorField prop) {
+        auto show = [&](InspectorField prop, StageField::Options options = {}) {
             auto val = prop.read(doc_.edit);
             if (!val) return;
             int row = count++ - scroll_;
@@ -137,12 +124,14 @@ class OriginStage {
                 *val);
             if (obj->spatial() && prop.sceneUnits())
                 if (auto number = std::get_if<int>(&*val)) text = std::to_string(scene().display(*number));
-            field.draw(ui, {x, 192 + row * 26, w, 23}, prop.label(), text,
-                       [this, prop](std::string input) -> Status {
-                           auto result = InspectorEdit::apply(doc_, prop, std::move(input));
-                           if (!result) return fail(result.error());
-                           return {};
-                       });
+            field.draw(
+                ui, {x, 192 + row * 26, w, 23}, prop.label(), text,
+                [this, prop](std::string input) -> Status {
+                    auto result = InspectorEdit::apply(doc_, prop, std::move(input));
+                    if (!result) return fail(result.error());
+                    return {};
+                },
+                prop.label() == "Color" ? StageField::Type::Color : StageField::Type::Text, std::move(options));
         };
         using F = InspectorField;
         for (auto prop : {F::name(), F::positionX(), F::positionY(), F::width(), F::height(), F::rotationZ(),
@@ -169,8 +158,15 @@ class OriginStage {
                 } else
                     ui.text(box, c.type, 0x93c5f5);
             }
-            for (auto& f : c.fields)
-                show(F::component(c.type, f.name));
+            const auto* description = catalog ? catalog->find(c.type) : nullptr;
+            for (auto& f : c.fields) {
+                StageField::Options options;
+                if (description)
+                    for (auto& choice : description->choices)
+                        if (choice.field == f.name)
+                            options.emplace_back(choice.label, std::to_string(choice.value));
+                show(F::component(c.type, f.name), std::move(options));
+            }
         }
         scroll_ = std::min(scroll_, std::max(0, count - rows));
         if (ui.button({x + w / 2 + 3, ui.height - 58, w - w / 2 - 3, 24}, "Delete object", false,

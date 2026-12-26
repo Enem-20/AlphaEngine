@@ -21,6 +21,7 @@ struct SceneObject {
     std::string origin{};
     float scaleX{1}, scaleY{1}, scaleZ{1};
     std::string model{};
+    int originNode{};
     struct Pose {
         int x, y, z, width, height, depth, rx, ry, rz;
         float scaleX, scaleY, scaleZ;

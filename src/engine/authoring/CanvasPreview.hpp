@@ -61,12 +61,11 @@ class CanvasPreview {
             preview.items_.push_back(std::move(item));
         }
         bool operator()(int x, int y, int w, int h, unsigned rgb) {
-            if (quads.size() >= 8192) return false;
             quads.push_back({{x, y, w, h}, rgb});
             return true;
         }
         bool paint(const UI::Brush& brush, UI::Pixels area, UI::Pixels crop, unsigned rgba) {
-            if (quads.size() >= 8192 || !materialPath(brush.material)) return false;
+            if (!materialPath(brush.material)) return false;
             quads.push_back({{crop.x, crop.y, crop.width, crop.height}, rgba >> 8, &brush, area, rgba & 255});
             return true;
         }
@@ -83,7 +82,7 @@ class CanvasPreview {
         quads.clear();
         auto image = [&](const char* path, UI::Pixels area, UI::Pixels crop, unsigned rgb) {
             std::string_view key(path);
-            if (quads.size() >= 8192 || key.empty() || key.starts_with('/') || key.contains("..") ||
+            if (key.empty() || key.starts_with('/') || key.contains("..") ||
                 key.contains('\\') || key.contains(':'))
                 return false;
             quads.push_back({crop, rgb, nullptr, area, 255, path});

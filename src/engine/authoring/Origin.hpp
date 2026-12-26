@@ -23,6 +23,7 @@ struct Origin {
             if (i == root)
                 copy.parent = 0;
             copy.origin.clear();
+            copy.originNode = 0;
             result.objects.push_back(std::move(copy));
         }
         if (result.objects.empty())
@@ -32,9 +33,25 @@ struct Origin {
 
     static Result<Scene> decode(const std::string& file, Status (*check)(const typename Layout::Component&)) {
         auto source = deserialize<Scene>(file, "json");
-        if (!source)
-            return fail(source.error());
-        auto& items = source->objects;
+        if (!source) {
+            auto json = Alpha::Json::Codec{}.parse(file);
+            if (!json) return fail(source.error());
+            auto* root = json->getIf<Alpha::Json::Object>();
+            if (!root || !root->contains("objects")) return fail(source.error());
+            auto* objects = &root->at("objects");
+            if (!objects->getIf<Alpha::Json::Array>()) return fail(source.error());
+            for (auto& item : *objects->getIf<Alpha::Json::Array>())
+                if (auto* fields = item.getIf<Alpha::Json::Object>())
+                    fields->try_emplace("originNode", 0);
+            source = fromValue<Scene>(*json);
+            if (!source) return fail(source.error());
+        }
+        if (auto valid = validate(*source, check); !valid) return fail(valid.error());
+        return source;
+    }
+
+    static Status validate(const Scene& source, Status (*check)(const typename Layout::Component&)) {
+        const auto& items = source.objects;
         Links links;
         if (items.empty() || !links.resolve(items) || links.order.front() != 0 ||
             links.branch(0).size() != items.size())
@@ -42,12 +59,10 @@ struct Origin {
         for (const auto& item : items)
             if (!item.origin.empty() || item.spatial() != items[0].spatial())
                 return fail("Invalid Origin contents");
-        auto test = *source;
+        auto test = source;
         if (items.front().spatial() && !test.spatial())
             test.append({"Camera", "Camera", 0, 0, 60, 100, "#ffffff", 500});
-        if (auto valid = Project{{std::move(test)}}.validate(check); !valid)
-            return fail(valid.error());
-        return source;
+        return Project{{std::move(test)}}.validate(check);
     }
 
     static Status place(Scene& target, const Scene& source, const std::string& name, int& index) {
@@ -56,6 +71,7 @@ struct Origin {
         if (target.spatial() != source.objects.front().spatial())
             return fail("Origin and scene must both be 2D or both 3D");
         auto copy = source;
+        for (auto& object : copy.objects) object.originNode = object.id;
         auto& root = copy.objects.front();
         root.origin = name;
         if (index >= 0) {

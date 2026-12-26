@@ -3,6 +3,7 @@
 #include <Alpha/Engine/DialogueView.hpp>
 #include <Alpha/Engine/PanelLayout.hpp>
 #include <optional>
+#include <utility>
 #if ALPHA_GAME_DIALOGUE
 #include <GameDialogue.hpp>
 #endif
@@ -16,6 +17,29 @@ class GamePreview {
 #if defined(ALPHA_EDITOR_PANEL_PREVIEW)
     PanelPreview panel_;
 #endif
+    static void configure(auto& panel, PreviewContext& context) {
+        if constexpr (requires {
+                          panel.describe(context);
+                          panel.activate(context.requested);
+                          panel.state();
+                      }) {
+            if (context.states.empty()) panel.describe(context);
+            if (std::exchange(context.autoSelect, false)) {
+                if constexpr (requires { panel.statesFor(context); }) panel.statesFor(context);
+                for (auto& description : context.descriptions)
+                    if (description.name == context.focus && description.state != panel.state() &&
+                        std::ranges::find(context.states, panel.state()) == context.states.end()) {
+                        context.requested = description.state;
+                        break;
+                    }
+            }
+            if (!context.requested.empty()) {
+                panel.activate(context.requested);
+                context.requested.clear();
+            }
+            context.active = panel.state();
+        }
+    }
     UI::DialogueView preview_;
     Dialogue sample_;
     UI::BitmapFont dialogFont_, defaultFont_;
@@ -63,7 +87,7 @@ class GamePreview {
             else
 #endif
 #if ALPHA_GAME_DIALOGUE
-            if (dialogue_) {
+                if (dialogue_) {
                 using namespace Gameplay::DialogueAssets;
                 if (!sample_.active() && load(sample_)) {
                     sample_.start();
@@ -71,8 +95,7 @@ class GamePreview {
                         sample_.advance();
                 }
                 if (dialogFont_.texture.empty())
-                    if (auto face = font())
-                        dialogFont_ = std::move(*face);
+                    if (auto face = font()) dialogFont_ = std::move(*face);
                 valid_ = sample_.active() && preview_.load(doc.text);
             } else
 #endif
@@ -94,7 +117,10 @@ class GamePreview {
 #if defined(ALPHA_EDITOR_PANEL_PREVIEW)
         if (path_ == source()) {
             std::optional<UI::PanelTrace> trace;
-            if (context) trace.emplace(*context);
+            if (context) {
+                configure(panel_, *context);
+                trace.emplace(*context);
+            }
             if (!panel_.draw(controls, runtime, view))
                 controls.text({view.x + 8, view.y + 8, view.w, 23}, "Panel draw failed", 0xff9988);
             return;
@@ -117,11 +143,19 @@ class GamePreview {
             if (context && sample_.active()) {
                 const auto& roles = preview_.roles;
                 auto record = [&](const auto& key, auto rect) { (*context)(key, rect, preview_.scale); };
+                if (context->descriptions.empty()) {
+                    for (auto& key : {roles.name, roles.words, roles.caption})
+                        context->descriptions.push_back({std::string(key), "Label", {}});
+                    for (auto& key : {roles.item, roles.next})
+                        context->descriptions.push_back({std::string(key), "Button", {}});
+                }
                 record(roles.panel, preview_.panel);
                 record(roles.name, preview_.name);
                 record(roles.words, preview_.words);
-                if (preview_.options.empty()) record(roles.next, preview_.next);
-                else record(roles.replies, preview_.replies);
+                if (preview_.options.empty())
+                    record(roles.next, preview_.next);
+                else
+                    record(roles.replies, preview_.replies);
                 for (auto option : preview_.options) {
                     record(roles.item, option);
                     record(roles.caption, preview_.layout[roles.caption].resolve(option, preview_.scale));
@@ -129,8 +163,7 @@ class GamePreview {
             }
         } else
             canvas.draw(preview_.layout);
-        if (!canvas.ok)
-            controls.text({view.x + 8, view.y + 8, view.w, 23}, "UI draw failed", 0xff9988);
+        if (!canvas.ok) controls.text({view.x + 8, view.y + 8, view.w, 23}, "UI draw failed", 0xff9988);
     }
 };
 }
