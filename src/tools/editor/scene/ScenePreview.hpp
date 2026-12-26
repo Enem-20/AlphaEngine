@@ -107,8 +107,11 @@ class ScenePreview {
         error.clear();
         if (files_.empty()) return;
         auto page = std::make_unique<Page>();
-        auto status = files_.load(
-            doc, [&](const auto& code, const auto& material) -> Status { return page->open(code, material); });
+        unsigned index = 0;
+        auto status = files_.load(doc, [&](const auto& code, const auto& material) -> Status {
+            const auto& file = sources_.at(index++, files_.size());
+            return file.path.extension() == ".json" ? page->openJson(code, material) : page->open(code, material);
+        });
         if (status) status = page->prepare(view);
         if (status)
             page_ = std::move(page);

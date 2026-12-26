@@ -26,10 +26,23 @@ struct ComponentSource {
 };
 struct Surface;
 struct Box;
+struct PreviewRegion {
+    std::string name;
+    int x, y, width, height;
+    float scale;
+};
+struct PreviewContext {
+    std::vector<PreviewRegion> regions;
+    bool interactive{};
+    float dt{};
+    void operator()(std::string_view name, const auto& box, float scale) {
+        regions.push_back({std::string(name), box.x, box.y, box.w, box.h, scale});
+    }
+};
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 11;
+    static constexpr unsigned revision = 12;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -47,7 +60,7 @@ struct PlayApi {
     Status (*paint)(void*, Runtime&);
     bool (*allow)(const Component&,const std::vector<Component>&);
     std::filesystem::path (*source)();
-    bool (*preview)(const std::filesystem::path&,const std::string&, Surface&, Box, Runtime*);
+    bool (*preview)(const std::filesystem::path&,const std::string&, Surface&, Box, Runtime*, PreviewContext*);
     bool compatible() const {
         return version == revision && describe && validate && current && assign && create && destroy && start &&
                frame && scene && index && object && view && paint && allow;

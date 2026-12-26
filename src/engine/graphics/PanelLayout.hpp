@@ -8,6 +8,28 @@
 #endif
 
 namespace Alpha::Engine::UI {
+#if ALPHA_PLAY_MODULE
+class PanelTrace {
+    static inline thread_local PanelTrace* current_{};
+    PanelTrace* previous_{};
+    void* context_;
+    void (*emit_)(void*, std::string_view, WidgetArea, float);
+
+  public:
+    template<class Sink>
+    explicit PanelTrace(Sink& sink)
+        : previous_(current_), context_(&sink),
+          emit_([](void* context, std::string_view name, WidgetArea area, float scale) {
+              (*static_cast<Sink*>(context))(name, area, scale);
+          }) { current_ = this; }
+    PanelTrace(const PanelTrace&) = delete;
+    ~PanelTrace() { current_ = previous_; }
+    static void record(std::string_view name, WidgetArea area, float scale) {
+        if (current_) current_->emit_(current_->context_, name, area, scale);
+    }
+};
+#endif
+
 struct PanelNode {
     const char* name;
     WidgetArea bounds;
@@ -58,7 +80,12 @@ template <class Definition> class PanelLayout {
         auto r = node.bounds;
         return {parent.x + r.x, parent.y + r.y, r.w, r.h};
 #else
-        return layout_.place(node.name, area, scale_, adjusted ? adjusted->name : "", bounds);
+        auto result = layout_.place(node.name, area, scale_, adjusted ? adjusted->name : "", bounds);
+#if ALPHA_PLAY_MODULE
+        if (adjusted) PanelTrace::record(adjusted->name, bounds, scale_);
+        PanelTrace::record(node.name, result, scale_);
+#endif
+        return result;
 #endif
     }
     WidgetArea row(const PanelNode& group, const PanelNode& child, WidgetArea host, int i, int count) const {
@@ -67,7 +94,11 @@ template <class Definition> class PanelLayout {
         int gap = r.y;
         return {host.x + r.x, host.y + host.h - r.h - (count - 1 - i) * (r.h + gap), host.w, r.h};
 #else
-        return layout_[group.name].row(host, i, count, layout_[child.name].sizeDelta[1], scale_);
+        auto result = layout_[group.name].row(host, i, count, layout_[child.name].sizeDelta[1], scale_);
+#if ALPHA_PLAY_MODULE
+        PanelTrace::record(child.name, result, scale_);
+#endif
+        return result;
 #endif
     }
     unsigned color(const PanelNode& node) const {

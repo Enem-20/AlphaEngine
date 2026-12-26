@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Alpha/Engine/DialogueView.hpp>
+#include <Alpha/Engine/PanelLayout.hpp>
+#include <optional>
 #if ALPHA_GAME_DIALOGUE
 #include <GameDialogue.hpp>
 #endif
@@ -48,7 +50,7 @@ class GamePreview {
     bool editing(const auto& inspector) const {
         return inspector.active && inspector.document().path.filename().string().ends_with(".ui.json");
     }
-    void draw(const auto& inspector, Surface& controls, Runtime& runtime, Box view) {
+    void draw(const auto& inspector, Surface& controls, Runtime& runtime, Box view, PreviewContext* context) {
         const auto& doc = inspector.document();
         if (path_ != doc.path || previous_ != doc.text) {
             path_ = doc.path;
@@ -91,6 +93,8 @@ class GamePreview {
         }
 #if defined(ALPHA_EDITOR_PANEL_PREVIEW)
         if (path_ == source()) {
+            std::optional<UI::PanelTrace> trace;
+            if (context) trace.emplace(*context);
             if (!panel_.draw(controls, runtime, view))
                 controls.text({view.x + 8, view.y + 8, view.w, 23}, "Panel draw failed", 0xff9988);
             return;
@@ -98,9 +102,32 @@ class GamePreview {
 #endif
         UI::WidgetCanvas canvas(runtime.draw(), {view.x, view.y, view.w, view.h},
                                 dialogue_ ? dialogFont_ : defaultFont_);
-        if (dialogue_)
+        if (dialogue_) {
+            if (context && context->interactive) {
+                UI::DialogueInput input;
+                input.x = controls.mouse.x;
+                input.y = controls.mouse.y;
+                input.hover = controls.hover(view);
+                input.click = controls.click(view);
+                input.downMouse = controls.mouse.down;
+                input.release = controls.mouse.released;
+                preview_.update(sample_, input, true, canvas.area, context->dt);
+            }
             preview_.draw(canvas, sample_);
-        else
+            if (context && sample_.active()) {
+                const auto& roles = preview_.roles;
+                auto record = [&](const auto& key, auto rect) { (*context)(key, rect, preview_.scale); };
+                record(roles.panel, preview_.panel);
+                record(roles.name, preview_.name);
+                record(roles.words, preview_.words);
+                if (preview_.options.empty()) record(roles.next, preview_.next);
+                else record(roles.replies, preview_.replies);
+                for (auto option : preview_.options) {
+                    record(roles.item, option);
+                    record(roles.caption, preview_.layout[roles.caption].resolve(option, preview_.scale));
+                }
+            }
+        } else
             canvas.draw(preview_.layout);
         if (!canvas.ok)
             controls.text({view.x + 8, view.y + 8, view.w, 23}, "UI draw failed", 0xff9988);

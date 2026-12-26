@@ -12,6 +12,9 @@ class LuaScreen {
     GameLua script_;
 public:
     explicit LuaScreen(GameCanvas& canvas) : tree_(canvas) {}
+#if !ALPHA_PS1
+    int ordinal(unsigned id) { return tree_.ordinal(id); }
+#endif
     bool owns(unsigned id) { return tree_.find(id) != nullptr; }
     ~LuaScreen() { (void)close(); }
 

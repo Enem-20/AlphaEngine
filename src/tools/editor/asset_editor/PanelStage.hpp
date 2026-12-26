@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ScenePreview.hpp"
+#include "PlayApi.hpp"
 #include <Alpha/Engine/WidgetCanvas.hpp>
 
 namespace Editor {
@@ -12,6 +13,9 @@ class PanelStage {
     std::vector<std::string> names_;
     unsigned over_{}, held_{}, clicked_{};
     int width_{}, height_{};
+    float scale_{1};
+    bool live_{};
+    std::map<std::string, unsigned, std::less<>> ids_;
 
     bool within(unsigned id, unsigned root) const {
         while (id && id != root) {
@@ -29,18 +33,17 @@ class PanelStage {
         auto font = UI::BitmapFont::parse("ui/FiraSans.fnt", *file);
         if (!font) return fail(font.error());
         font_ = std::move(*font);
-        std::map<std::string, unsigned> ids;
         layout_.each([&](std::string_view key, const UI::WidgetSpec& spec) {
             names_.emplace_back(key);
             auto id = unsigned(names_.size());
-            ids.emplace(names_.back(), id);
+            ids_.emplace(names_.back(), id);
             bool button = spec.normal != spec.pressed || spec.normal != spec.highlighted;
             auto kind = button                 ? "Button"
                         : !spec.text.empty()   ? "Label"
                         : !spec.sprite.empty() ? "Image"
                                                : "Panel";
             items_.push_back({id,
-                              ids[spec.parent],
+                              ids_[spec.parent],
                               0,
                               {},
                               {},
@@ -52,7 +55,9 @@ class PanelStage {
         return {};
     }
     Status prepare(Box view) {
-        if (width_ == view.w && height_ == view.h) return {};
+        if (!live_ && width_ == view.w && height_ == view.h) return {};
+        live_ = false;
+        scale_ = layout_.scale();
         width_ = view.w;
         height_ = view.h;
         UI::Pixels clip{0, 0, width_, height_};
@@ -63,6 +68,22 @@ class PanelStage {
         }
         return {};
     }
+    void projectBounds(Box view, const PreviewContext& context, int x, int y) {
+        live_ = true;
+        UI::Pixels clip{0, 0, view.w, view.h};
+        for (auto& item : items_) item.visible = {};
+        for (auto& region : context.regions) {
+            auto it = ids_.find(region.name);
+            if (it == ids_.end() || !it->second) continue;
+            auto& item = items_[it->second - 1];
+            auto r = item.visible;
+            if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height) continue;
+            item.area = {region.x - view.x, region.y - view.y, region.width, region.height};
+            item.visible = item.area.intersect(clip);
+            scale_ = region.scale;
+        }
+    }
+    float scale() const { return scale_; }
     const auto& items() const { return items_; }
     const Page::Widget* find(unsigned id) const { return id && id <= items_.size() ? &items_[id - 1] : nullptr; }
     const Page::Widget* hit(int x, int y, unsigned root, bool controls = false) const {

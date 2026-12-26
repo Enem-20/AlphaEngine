@@ -39,7 +39,7 @@ class Creator {
         for (int i = 2; i < 10000 && std::filesystem::exists(path(), ec); ++i)
             name = kinds[kind].base + std::to_string(i);
     }
-    std::string source() const {
+    std::string source(unsigned slot = 0) const {
         switch (kind) {
         case Graph:
             return R"({
@@ -64,7 +64,8 @@ class Creator {
             return "function Update(dt)\nend\n";
         case Screen: {
             const auto type = widgets[widget];
-            std::string fields = "x=12, y=12, ";
+            std::string fields = "x=" + std::to_string(12 + (slot / 7) % 6 * 24) +
+                                 ", y=" + std::to_string(12 + slot % 7 * 32) + ", ";
             if (type == "Icon")
                 fields += "width=32, height=32, color=\"#77aaff\"";
             else {
@@ -104,13 +105,13 @@ class Creator {
         }
         return Alpha::Engine::createDocumentFile(file, source);
     }
-    Status save() const {
+    Status save(unsigned slot = 0) const {
         auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
         if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char c) {
                 return letter(c) || c == '_' || (c >= '0' && c <= '9');
             }))
             return fail("Use letters, digits and underscores, starting with a letter");
-        return create(path(), source());
+        return create(path(), source(slot));
     }
     bool draw(Surface& ui, int x, int w, std::string& focus, auto&& field, bool selected, bool building) {
         ui.fill({x - 12, 40, w + 24, ui.height - 63}, 0x383838);

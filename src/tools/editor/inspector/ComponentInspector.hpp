@@ -38,7 +38,9 @@ class ComponentInspector {
             const auto root = Editor::project.root / folder(prefix);
             std::error_code ec;
             for (fs::recursive_directory_iterator i(root, ec), end; !ec && i != end; i.increment(ec)) {
-                if (i->path().extension() == ".lua" && !i->is_symlink(ec) && i->is_regular_file(ec))
+                if ((i->path().extension() == ".lua" ||
+                     (std::string_view(prefix) == "UI/" && i->path().extension() == ".json" &&
+                      !i->path().filename().string().ends_with(".ui.json"))) && !i->is_symlink(ec) && i->is_regular_file(ec))
                     choices_.emplace_back(prefix + i->path().lexically_relative(root).generic_string());
             }
         }
@@ -100,6 +102,16 @@ class ComponentInspector {
         if (index >= 0)
             apply(InspectorField::component(openComponent_, openField_), options_[index]->value);
         if (!choicesOpen()) closeChoices();
+    }
+    static bool allowed(Document& doc, const Component& entry) {
+        const auto& entries = doc.edit.object()->components;
+        if (doc.catalog && !doc.catalog->allow(entry, entries)) return false;
+        const auto& object = *doc.edit.object();
+        if ((entry.type == "Camera3D" && object.role != "Camera") ||
+            (entry.type == "RigidBody2D" && object.spatial()) ||
+            (entry.type == "RigidBody3D" && (!object.spatial() || object.role == "Camera")))
+            return false;
+        return true;
     }
     const auto& available() {
         if (choices_.empty())
@@ -209,12 +221,7 @@ class ComponentInspector {
             if (Editor::project.lua && ui.button({x + w - 124, ui.height - 84, 62, 24}, "+ UI", false, edit))
                 createUIRequested = true;
             auto available = [&](const auto& entry) {
-                if (doc.catalog && !doc.catalog->allow(entry, entries)) return false;
-                const auto& object = *doc.edit.object();
-                if ((entry.type == "Camera3D" && object.role != "Camera") ||
-                    (entry.type == "RigidBody2D" && object.spatial()) ||
-                    (entry.type == "RigidBody3D" && (!object.spatial() || object.role == "Camera")))
-                    return false;
+                if (!allowed(doc, entry)) return false;
                 return matches(entry.type, filter_);
             };
             const int count = int(std::ranges::count_if(choices_, available));

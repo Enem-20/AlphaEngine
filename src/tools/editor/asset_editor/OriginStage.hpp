@@ -1,10 +1,14 @@
 #pragma once
 
-#include "Origin.hpp"
 #include "CanvasView.hpp"
+#include "InspectorEdit.hpp"
+#include "ComponentInspector.hpp"
+#include "ObjectTree.hpp"
+#include "Origin.hpp"
+#include "SceneEdits.hpp"
 #include "ScenePreview.hpp"
 #include "SceneView.hpp"
-#include "ObjectTree.hpp"
+#include "StageField.hpp"
 
 namespace Editor {
 class OriginStage {
@@ -14,59 +18,165 @@ class OriginStage {
     SceneView world_;
     ObjectTree tree_;
     ScenePreview preview_;
-    bool focus_{true};
+    bool focus_{true}, snap_{};
+    bool adding_{};
+    int choiceScroll_{};
+    int cameraId_{-1}, scroll_{};
+    SceneEdits edits_{doc_};
+    std::uint64_t revision_{};
+    bool editable(int i) {
+        return i >= 0 && i < int(scene().objects.size()) && scene().objects[i].id != cameraId_;
+    }
     void select(int index) {
+        if (!editable(index)) return;
+        adding_ = false;
+        scroll_ = 0;
         doc_.edit.select({index}, index);
         preview_.clearSelection();
     }
 
   public:
+    StageField field;
     std::string name;
-    explicit OriginStage(Surface& ui) : canvas_(doc_, ui, tool_) { tool_.toggleGizmo(); }
+    bool dragging() const { return tool_.dragging() || canvas_.dragging(); }
+    void undo(bool redo) {
+        if (!dragging()) doc_.undo(redo);
+    }
+    Status sync(Document& target) {
+        if (dragging() || revision_ == doc_.revision()) return {};
+        auto capture = Authoring::Origin<LevelFormat>::capture(scene(), 0);
+        auto result = capture ? Origin::update(target, name, *capture) : Status(fail(capture.error()));
+        if (!result) doc_.undo();
+        revision_ = doc_.revision();
+        first_ = true;
+        return result;
+    }
+    explicit OriginStage(Surface& ui) : canvas_(doc_, ui, tool_) {}
     Status open(Document& projectDoc, const std::string& asset) {
         auto file = projectDoc.origin(asset);
         if (!file) return fail(file.error());
         auto decoded = Authoring::Origin<LevelFormat>::decode(*file, validator(projectDoc.catalog));
         if (!decoded) return fail(decoded.error());
+        doc_.catalog = projectDoc.catalog;
         name = asset;
         auto& scene = doc_.edit.scene();
         scene = std::move(*decoded);
-        if (scene.objects.front().spatial() && !scene.spatial())
+        if (scene.objects.front().spatial() && !scene.spatial()) {
             scene.append({"Preview camera", "Camera", 0, 0, 60, 100, "#ffffff", 500});
+            cameraId_ = scene.objects.back().id;
+        }
         select(0);
         return {};
     }
     Scene& scene() { return doc_.edit.scene(); }
     void hierarchy(Surface& ui, int width, int bottom) {
         tree_.draw(
-            ui, width, bottom, doc_, false,
+            ui, width, bottom, doc_, true,
             [&](int i, bool, bool, const std::vector<int>&) {
                 select(i);
                 focus_ = ui.gestures.twice;
             },
-            [](bool) {}, [](const auto&, int) {});
+            [&](bool child) {
+                if (!child) select(0);
+                select(edits_.addObject(true));
+            },
+            [&](const auto& items, int parent) {
+                if (!editable(parent) ||
+                    !std::ranges::all_of(items, [&](int i) { return i > 0 && editable(i); })) {
+                    field.error = "Keep objects under the Origin root";
+                    return;
+                }
+                if (auto result = edits_.reparent(items, parent); !result) field.error = result.error();
+            });
     }
-    void inspector(Surface& ui, int x, int w, auto&& inspect) {
+    void inspector(Surface& ui, int x, int w, auto&& inspect, ComponentInspector* catalog = nullptr) {
         auto* obj = doc_.edit.object();
         if (!obj) return;
-        ui.text({x, 176, w, 24}, obj->name, 0x93c5f5);
-        ui.text({x, 204, w, 24}, obj->role);
-        ui.text({x, 232, w, 24}, "Components", 0xaaaaaa);
-        int y = 260;
-        if (auto* item = preview_.selected()) {
-            ui.text({x, y, w, 25}, item->components, 0x93c5f5);
-            y += 27;
+        ui.text({x, 165, w, 23}, field.error.empty() ? obj->role : field.error,
+                field.error.empty() ? 0x93c5f5 : 0xff9070);
+        int rows = std::max(1, (ui.height - 254) / 26), count = 0;
+        scroll_ = std::max(0, scroll_ + ui.scroll({x, 192, w, rows * 26}));
+        if (catalog && ui.button({x, ui.height - 58, w / 2, 24}, adding_ ? "Cancel" : "+ Component")) {
+            adding_ = !adding_;
+            choiceScroll_ = 0;
+            if (adding_) catalog->invalidate();
         }
+        if (adding_ && catalog) {
+            choiceScroll_ = std::max(0, choiceScroll_ + ui.scroll({x, 192, w, rows * 26}));
+            for (auto& candidate : catalog->available()) {
+                if (!ComponentInspector::allowed(doc_, candidate) ||
+                    std::ranges::any_of(obj->components, [&](auto& c) { return c.type == candidate.type; }))
+                    continue;
+                int row = count++ - choiceScroll_;
+                if (row >= 0 && row < rows && ui.button({x, 192 + row * 26, w, 24}, candidate.type)) {
+                    doc_.store("Add " + candidate.type);
+                    obj->components.push_back(candidate);
+                    adding_ = false;
+                    scroll_ = 99999;
+                    return;
+                }
+            }
+            choiceScroll_ = std::min(choiceScroll_, std::max(0, count - rows));
+            if (!count) ui.text({x, 192, w, 23}, "No available components");
+            return;
+        }
+        auto show = [&](InspectorField prop) {
+            auto val = prop.read(doc_.edit);
+            if (!val) return;
+            int row = count++ - scroll_;
+            if (row < 0 || row >= rows) return;
+            auto text = std::visit(
+                [](const auto& v) -> std::string {
+                    if constexpr (std::is_arithmetic_v<std::decay_t<decltype(v)>>)
+                        return std::to_string(v);
+                    else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, std::string>)
+                        return v;
+                    else
+                        return {};
+                },
+                *val);
+            if (obj->spatial() && prop.sceneUnits())
+                if (auto number = std::get_if<int>(&*val)) text = std::to_string(scene().display(*number));
+            field.draw(ui, {x, 192 + row * 26, w, 23}, prop.label(), text,
+                       [this, prop](std::string input) -> Status {
+                           auto result = InspectorEdit::apply(doc_, prop, std::move(input));
+                           if (!result) return fail(result.error());
+                           return {};
+                       });
+        };
+        using F = InspectorField;
+        for (auto prop : {F::name(), F::positionX(), F::positionY(), F::width(), F::height(), F::rotationZ(),
+                          F::scaleX(), F::scaleY(), F::color()})
+            show(prop);
+        if (obj->spatial())
+            for (auto prop : {F::positionZ(), F::depth(), F::rotationX(), F::rotationY(), F::scaleZ()})
+                show(prop);
         for (const auto& c : obj->components) {
-            if (y > ui.height - 48) break;
-            if (c.type.starts_with("UI/")) {
-                if (ui.button({x, y, w, 24}, "View " + c.type))
-                    inspect(
-                        PreviewSource{obj->id, c.type, project.root / "src/ui" / c.type.substr(3), c.material});
-            } else
-                ui.text({x, y, w, 24}, c.type);
-            y += 27;
+            int row = count++ - scroll_;
+            if (row >= 0 && row < rows) {
+                Box box{x, 192 + row * 26, w - 65, 24};
+                if (ui.button({x + w - 63, box.y, 63, 24}, "Remove")) {
+                    doc_.store("Remove " + c.type);
+                    obj->components.erase(obj->components.begin() + (&c - obj->components.data()));
+                    return;
+                }
+                if (c.type.starts_with("UI/")) {
+                    if (ui.button(box, "View " + c.type)) {
+                        inspect(PreviewSource{obj->id, c.type, project.root / "src/ui" / c.type.substr(3),
+                                              c.material});
+                        return;
+                    }
+                } else
+                    ui.text(box, c.type, 0x93c5f5);
+            }
+            for (auto& f : c.fields)
+                show(F::component(c.type, f.name));
         }
+        scroll_ = std::min(scroll_, std::max(0, count - rows));
+        if (ui.button({x + w / 2 + 3, ui.height - 58, w - w / 2 - 3, 24}, "Delete object", false,
+                      doc_.edit.index > 0) &&
+            edits_.eraseObject())
+            select(0);
     }
     Status draw(Runtime& runtime, Surface& ui, Box region, Box view, Navigation nav, PreviewTiles& tiles,
                 bool& styled, auto&& spriteFor, auto&& material, const DraftSource auto& drafts, bool refresh,
@@ -79,7 +189,8 @@ class OriginStage {
         }
         if (ui.button({x + 70, y, 62, 23}, "Focus") || std::exchange(focus_, false)) nav.focus = true;
         if (ui.button({x + 138, y, 46, 23}, "Fit")) nav.reset = true;
-        if (region.w > 280) ui.text({x + 195, y, region.w - 204, 23}, "Origin / " + name, 0x93c5f5);
+        if (region.w > 372) tool_.controls(ui, x + 190, y, scene().spatial(), snap_, region.w > 600);
+        if (region.w > 665) ui.text({x + 530, y, region.w - 540, 23}, "Origin / " + name, 0x93c5f5);
         if (refresh || first_) {
             preview_.refresh(scene(), drafts, view, 0, -1);
             first_ = false;
@@ -93,6 +204,8 @@ class OriginStage {
             ui.mouse.pressed = false;
         Status status;
         if (scene().spatial()) {
+            auto& camera = scene().objects[scene().camera()];
+            tool_.update(doc_, ui.mouse, snap_, view, world_.camera().eye(camera));
             status = world_.draw(runtime, ui, {view.x, view.y, unsigned(view.w), unsigned(view.h)}, doc_, tool_,
                                  nav, tiles, pick, group, material);
         } else {
@@ -100,13 +213,14 @@ class OriginStage {
                 std::min(float(view.w) / scene().canvasWidth, float(view.h) / scene().canvasHeight);
             status = canvas_.draw(
                 runtime.draw(), nav,
-                {view, {region.x, region.y + 31, region.w, region.h - 31}, scale, false, true, false, true},
+                {view, {region.x, region.y + 31, region.w, region.h - 31}, scale, snap_, true, false, false},
                 styled, pick, group, spriteFor, material);
         }
         ui.mouse.pressed = pressed;
         preview_.draw(runtime.draw(), view, [&](const char* path) { return material(path) != nullptr; });
         preview_.outline(ui, view);
-        if (!preview_.error.empty()) ui.text({view.x + 5, view.y + 5, view.w - 10, 23}, preview_.error, 0xff9988);
+        if (!preview_.error.empty())
+            ui.text({view.x + 5, view.y + 5, view.w - 10, 23}, preview_.error, 0xff9988);
         return status;
     }
 

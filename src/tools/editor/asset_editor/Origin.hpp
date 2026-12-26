@@ -64,23 +64,26 @@ class Origin {
         auto source = Asset::capture(doc.edit.scene(), doc.edit.index);
         if (!source)
             return fail(source.error());
-        auto name = doc.edit.object()->origin;
+        return update(doc, doc.edit.object()->origin, *source, true);
+    }
+    static Status update(Document& doc, const std::string& name, const Scene& source,
+                         bool keepSelected = false) {
         if (auto previous = doc.origin(name); !previous)
             return fail(previous.error());
-        auto bytes = serialize(*source, "json");
-        if (!bytes)
-            return fail(bytes.error());
+        auto bytes = serialize(source, "json");
+        if (!bytes) return fail(bytes.error());
+        if (auto checked = Asset::decode(*bytes, validator(doc.catalog)); !checked)
+            return fail(checked.error());
         auto next = doc.edit;
-        int selected = next.object()->id;
+        int selected = next.object() ? next.object()->id : 0;
         for (auto& scene : next.data.scenes) {
             std::vector<int> ids;
             for (const auto& obj : scene.objects)
-                if (obj.origin == name && (&scene != &next.scene() || obj.id != selected))
+                if (obj.origin == name && (!keepSelected || &scene != &next.scene() || obj.id != selected))
                     ids.push_back(obj.id);
             for (int id : ids) {
                 auto index = scene.indexOf(id);
-                if (auto result = Asset::place(scene, *source, name, index); !result)
-                    return result;
+                if (auto result = Asset::place(scene, source, name, index); !result) return result;
             }
         }
         next.index = next.scene().indexOf(selected);

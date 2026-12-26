@@ -41,6 +41,7 @@ public:
         return i < tree_.count && tree_.ids[i] == id ? object : nullptr;
     }
 
+    int ordinal(unsigned id) { return find(id) ? int(canvas_.position(id)) : -1; }
     bool acceptsParent(unsigned child, decltype(RectTransform::parent) parent) {
         for (unsigned left = size(); parent; --left) {
             if (!left || child == parent || parent > ~0u) return false;

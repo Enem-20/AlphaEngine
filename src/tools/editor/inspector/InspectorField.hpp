@@ -84,6 +84,7 @@ class InspectorField {
     bool sceneField() const {
         return std::visit([]<class Address>(const Address&) { return sceneMember<Address>; }, target_);
     }
+    bool sceneUnits() const { return effect_ == Effect::SceneUnits; }
     bool placement() const { return effect_ != Effect::Value; }
     Result<Value> read(Selection& selection) const {
         auto found = slot(selection);
