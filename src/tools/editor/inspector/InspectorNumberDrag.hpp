@@ -30,11 +30,11 @@ class InspectorNumberDrag {
     double offset_{};
     int page_{}, index_{};
     std::vector<int> selection_;
-    unsigned revision_{};
+    std::uint64_t revision_{};
     bool moved_{};
 
     bool same(const Document& doc) const {
-        if (doc.edit.page != page_ || doc.edit.index != index_ || doc.history().head() != revision_)
+        if (doc.edit.page != page_ || doc.edit.index != index_ || doc.revision() != revision_)
             return false;
         std::vector<int> current;
         for (int index : doc.edit.selection())
@@ -63,11 +63,11 @@ class InspectorNumberDrag {
         selection_.clear();
         for (int index : doc.edit.selection())
             selection_.push_back(doc.edit.data.scenes[doc.edit.page].objects[index].id);
-        revision_ = doc.history().head();
+        revision_ = doc.revision();
         moved_ = false;
     }
     void cancel(Document& doc) {
-        if (edit_ && doc.edit.page == page_ && doc.history().head() == revision_)
+        if (edit_ && doc.edit.page == page_ && doc.revision() == revision_)
             static_cast<void>(edit_->cancel(doc));
         clear();
     }

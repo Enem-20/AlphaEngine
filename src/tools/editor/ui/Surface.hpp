@@ -1,7 +1,8 @@
 #pragma once
+#include "Palette.hpp"
 
 #include <Alpha/Engine/Runtime.hpp>
-#include <Alpha/Engine/UI.hpp>
+#include <Alpha/Engine/UIGroup.hpp>
 #include <vector>
 #include "EditorMouse.hpp"
 
@@ -69,8 +70,8 @@ class Surface {
 
   public:
     struct Theme {
-        unsigned panel{0x383838}, background{0x303030}, button{0x404040}, accent{0x325d89},
-            textColor{0xd0d0d0};
+        unsigned panel{Palette::panel}, background{Palette::background}, button{Palette::button},
+            accent{Palette::accent}, textColor{Palette::text};
     } theme;
     PointerState mouse{};
     MouseFrame gestures{};
@@ -112,24 +113,38 @@ class Surface {
         int w = width, h = height;
         width = logicalWidth;
         height = logicalHeight;
+        const auto parent = clip_;
+        const bool nested = local_;
+        const int dx = box.x - x, dy = box.y - y;
+        clip_ = absolute(box);
+        if (nested) {
+            const int right = std::min(clip_.x + clip_.w, parent.x + parent.w);
+            const int bottom = std::min(clip_.y + clip_.h, parent.y + parent.h);
+            clip_.x = std::max(clip_.x, parent.x);
+            clip_.y = std::max(clip_.y, parent.y);
+            clip_.w = right - clip_.x;
+            clip_.h = bottom - clip_.y;
+        }
         local_ = true;
-        clip_ = box;
-        dx_ = box.x - x;
-        dy_ = box.y - y;
+        dx_ += dx;
+        dy_ += dy;
         mouse.inside = hover(box);
         mouse.pressed &= mouse.inside;
-        mouse.x -= dx_;
-        mouse.y -= dy_;
-        mouse.pressX -= dx_;
-        mouse.pressY -= dy_;
-        mouse.releaseX -= dx_;
-        mouse.releaseY -= dy_;
+        mouse.x -= dx;
+        mouse.y -= dy;
+        mouse.pressX -= dx;
+        mouse.pressY -= dy;
+        mouse.releaseX -= dx;
+        mouse.releaseY -= dy;
         if (!box.contains(gestures.wheelX, gestures.wheelY))
             gestures.rows = gestures.columns = 0;
-        gestures.wheelX -= dx_;
-        gestures.wheelY -= dy_;
+        gestures.wheelX -= dx;
+        gestures.wheelY -= dy;
         draw();
-        local_ = false;
+        local_ = nested;
+        clip_ = parent;
+        dx_ -= dx;
+        dy_ -= dy;
         mouse = pointer;
         gestures = input;
         width = w;
@@ -155,15 +170,19 @@ class Surface {
     int scroll(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.rows : 0; }
     void fill(Box area, unsigned color) {
         switch (color) {
+        case Palette::panel:
         case 0x383838:
             color = theme.panel;
             break;
+        case Palette::background:
         case 0x303030:
             color = theme.background;
             break;
+        case Palette::button:
         case 0x404040:
             color = theme.button;
             break;
+        case Palette::accent:
         case 0x325c87:
         case 0x325d89:
             color = theme.accent;
@@ -176,6 +195,24 @@ class Surface {
             el->image->color = color << 8 | 255;
             el->label->text.clear();
         }
+    }
+    Box group(Box area, std::string_view title, int reserve = 0) {
+        const UI::Group style{.padding=6, .headerHeight=23, .titleSize=14, .background=0,
+                              .borderColor=(Palette::border << 8) | 255, .headerColor=(theme.background << 8) | 255,
+                              .titleColor=(Palette::heading << 8) | 255};
+        const auto frame = UI::decoration::Frame::layout({area.x, area.y, area.w, area.h}, style, !title.empty());
+        frame.draw(style, [&](UI::Pixels r, unsigned color) {
+            rawFill({r.x, r.y, r.width, r.height}, color >> 8);
+            return true;
+        });
+        const auto& c = frame.caption;
+        if (!c.empty()) textWithFont({c.x, c.y, c.width - reserve, c.height}, title, style.titleColor >> 8, "", style.titleSize);
+        const auto& body = frame.content;
+        return {body.x, body.y, body.width, body.height};
+    }
+    void separator(Box box, bool vertical = false, unsigned color = Palette::divider) {
+        const auto r = UI::decoration::line({box.x, box.y, box.w, box.h}, {.vertical=vertical});
+        rawFill({r.x, r.y, r.width, r.height}, color);
     }
     void outline(Box b, unsigned color) {
         fill({b.x, b.y, b.w, 1}, color);
@@ -191,19 +228,19 @@ class Surface {
             el->label->align = center ? "center" : "left";
             el->label->font = font;
             el->label->size = size;
-            if (color == 0xd0d0d0 || color == 0xe0e0e0)
+            if (color == Palette::text || color == 0xd0d0d0 || color == 0xe0e0e0)
                 color = theme.textColor;
             el->label->color = color << 8 | 255;
         }
     }
-    void text(Box area, std::string_view text, unsigned color = 0xd0d0d0, bool center = false,
+    void text(Box area, std::string_view text, unsigned color = Palette::text, bool center = false,
               bool mono = false) {
         textWithFont(area, text, color, mono ? "ui/Code.fnt" : "", mono ? 9.f * 36 / 22 : 14, center);
     }
     bool button(Box b, std::string_view title, bool active = false, bool enabled = true) {
-        fill(b, active ? 0x325d89 : hover(b) && enabled ? 0x565656 : 0x404040);
-        outline(b, 0x232323);
-        text(b, title, enabled ? 0xe0e0e0 : 0x808080, true);
+        rawFill(b, active ? theme.accent : hover(b) && enabled ? Palette::hover : theme.button);
+        outline(b, active ? Palette::focus : Palette::border);
+        text(b, title, enabled ? Palette::text : Palette::disabled, true);
         return enabled && click(b);
     }
 };

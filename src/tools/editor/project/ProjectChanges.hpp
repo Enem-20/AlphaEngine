@@ -17,6 +17,12 @@ struct ProjectChange {
     std::size_t count{};
     SearchSpan first{};
     std::string preview;
+    enum class Kind { Edit, Create, Remove };
+    Kind kind{Kind::Edit};
+
+    bool creating(ProjectChangeDirection direction) const {
+        return kind == (direction == ProjectChangeDirection::Replace ? Kind::Create : Kind::Remove);
+    }
 
     const std::string& source(ProjectChangeDirection direction) const {
         return direction == ProjectChangeDirection::Replace ? before : after;
@@ -77,18 +83,35 @@ struct ProjectChanges {
         auto update = [&](ProjectChangePhase phase, std::size_t count) {
             if (progress) progress(context, phase, count, changes.size());
         };
-        auto matches = [&](const ProjectChange& change, std::string_view expected) {
-            if (!inside(root, change.path)) return false;
+        auto matches = [&](const ProjectChange& change, ProjectChangeDirection way) {
             std::error_code error;
+            if (change.creating(way)) {
+                const auto parent = change.path.parent_path();
+                auto relative = change.path.lexically_relative(root);
+                return !relative.empty() && *relative.begin() != ".." && change.path.lexically_normal() == change.path &&
+                       std::filesystem::canonical(parent, error) == parent && !error &&
+                       std::filesystem::symlink_status(change.path, error).type() == std::filesystem::file_type::not_found;
+            }
+            const auto& expected = change.source(way);
+            if (!inside(root, change.path)) return false;
             if (std::filesystem::file_size(change.path, error) != expected.size() || error) return false;
             auto current = readDocumentFile(change.path);
             return current && *current == expected;
+        };
+        auto apply = [&](const ProjectChange& change, ProjectChangeDirection way) -> Status {
+            if (!matches(change, way)) return fail("File changed during operation");
+            if (change.kind == ProjectChange::Kind::Edit)
+                return writeDocumentFile(change.path, change.target(way));
+            if (change.creating(way)) return createDocumentFile(change.path, change.target(way));
+            std::error_code ec;
+            if (!std::filesystem::remove(change.path, ec)) return fail("Cannot remove file");
+            return {};
         };
         update(ProjectChangePhase::Verify, 0);
         for (std::size_t i = 0; i < changes.size(); ++i) {
             if (stop.stop_requested()) return fail("Replacement cancelled");
             const auto& change = changes[i];
-            if (!change.draft && !matches(change, change.source(direction)))
+            if (!change.draft && !matches(change, direction))
                 return fail("File changed since preview: " + change.path.filename().string());
             update(ProjectChangePhase::Verify, i + 1);
         }
@@ -102,11 +125,7 @@ struct ProjectChanges {
             }
             const auto& change = changes[i];
             if (!change.draft) {
-                if (!matches(change, change.source(direction))) {
-                    status = fail("File changed during replacement: " + change.path.filename().string());
-                    break;
-                }
-                status = writeDocumentFile(change.path, change.target(direction));
+                status = apply(change, direction);
                 if (!status) {
                     status.error() += " / " + change.path.filename().string();
                     break;
@@ -117,10 +136,11 @@ struct ProjectChanges {
         if (!status && i) {
             const auto written = i;
             if (progress) progress(context, ProjectChangePhase::Rollback, 0, written);
+            const auto reverse = direction == ProjectChangeDirection::Replace ?
+                ProjectChangeDirection::Undo : ProjectChangeDirection::Replace;
             while (i) {
                 const auto& change = changes[--i];
-                if (!change.draft &&
-                    (!matches(change, change.target(direction)) || !writeDocumentFile(change.path, change.source(direction))))
+                if (!change.draft && !apply(change, reverse))
                     status.error() += " / Cannot roll back " + change.path.filename().string();
                 if (progress) progress(context, ProjectChangePhase::Rollback, written - i, written);
             }

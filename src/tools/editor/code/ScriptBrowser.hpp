@@ -66,7 +66,7 @@ class ScriptBrowser {
         for (int i = page_; i < std::min(int(files_.size()), page_ + rows); ++i) {
             Box row{4, top + 30 + (i - page_) * 22, listWidth - 8, 22};
             bool selected = files_[i] == current;
-            if (selected || ui.hover(row)) ui.fill(row, selected ? 0x325c87 : 0x444444);
+            if (selected || ui.hover(row)) ui.fill(row, selected ? Palette::accent : Palette::hover);
             ui.text({10, row.y, listWidth - 16, 22},
                     files_[i].lexically_relative(root_).generic_string() + (modified(files_[i]) ? " *" : ""));
             if (ui.click(row)) open(files_[i]);

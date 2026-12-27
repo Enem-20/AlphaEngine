@@ -2,7 +2,7 @@
 
 #include <Alpha/Engine/FixedScene.hpp>
 #include <Alpha/Contracts/Result.hpp>
-#include <Alpha/Engine/UI.hpp>
+#include <Alpha/Engine/AdaptiveLayout.hpp>
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #if !ALPHA_PS1
 #include <algorithm>
@@ -15,7 +15,7 @@
 namespace Alpha::Engine::UI {
 
 template<unsigned Capacity>
-using FixedPage = FixedScene<Capacity, Canvas, RectTransform, FixedImage, FixedText, Button, ProgressBar, Slider>;
+using FixedPage = FixedScene<Capacity, Canvas, RectTransform, FixedImage, FixedText, Button, ProgressBar, Slider, Group, Separator, Row, Grid, Flow>;
 
 struct Brush {
     char material[160]{};
@@ -23,18 +23,6 @@ struct Brush {
 
 struct Navigation {
     bool up{}, down{}, left{}, right{}, activate{}, held{};
-};
-
-struct Pixels {
-    int x{}, y{}, width{}, height{};
-
-    Pixels intersect(Pixels b) const {
-        const int x0 = x > b.x ? x : b.x, y0 = y > b.y ? y : b.y;
-        const int x1 = x + width < b.x + b.width ? x + width : b.x + b.width;
-        const int y1 = y + height < b.y + b.height ? y + height : b.y + b.height;
-        return {x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0};
-    }
-    bool empty() const { return width <= 0 || height <= 0; }
 };
 
 namespace fixed {
@@ -49,10 +37,27 @@ inline float dimension(float value, float scale, int span, float fraction) {
     return value * scale + span * fraction;
 }
 
+inline bool validCoordinate(float value) {
+#if ALPHA_PS1
+    return (std::bit_cast<unsigned>(value) & 0x7fffffffu) <= std::bit_cast<unsigned>(16777216.f);
+#else
+    return value >= -16777216 && value <= 16777216;
+#endif
+}
+
+inline bool validLength(float value) {
+#if ALPHA_PS1
+    const unsigned bits = std::bit_cast<unsigned>(value);
+    return bits <= std::bit_cast<unsigned>(16777216.f) || bits == 0x80000000u;
+#else
+    return value >= 0 && value <= 16777216;
+#endif
+}
+
 inline float position(int origin, int span, float anchor, float offset, float scale, float size, float pivot) {
 #if ALPHA_PS1
     if ((std::bit_cast<unsigned>(anchor) | std::bit_cast<unsigned>(pivot)) == 0 &&
-        std::bit_cast<unsigned>(scale) == 0x3f800000u) return origin + offset;
+        std::bit_cast<unsigned>(scale) == 0x3f800000u) return origin ? origin + offset : offset;
 #endif
     return origin + anchor * span + offset * scale - size * pivot;
 }
@@ -210,7 +215,16 @@ bool caption(const Caption& label, Pixels area, int unit, Paint& paint) {
 
 #if !ALPHA_PS1
 class LayoutCache {
+    struct Insets {
+        float padding, header, border;
+        bool operator==(const Insets&) const = default;
+        static Insets of(const Group* group) {
+            if (!group) return {-1, -1, -1};
+            return {group->padding, group->title[0] ? group->headerHeight : 0, group->borderWidth};
+        }
+    };
     struct Input {
+        Insets insets;
         unsigned char rect[sizeof(RectTransform)];
         unsigned char canvas[sizeof(Canvas)];
     };
@@ -228,14 +242,16 @@ public:
         height_ = height;
         return reusable;
     }
-    bool matches(unsigned i, const auto& previous, unsigned id, const RectTransform* rect, const Canvas* canvas) const {
+    bool matches(unsigned i, const auto& previous, unsigned id, const RectTransform* rect, const Canvas* canvas, const Group* group) const {
         return i < count_ && previous.id == id && previous.rect == rect && previous.canvas == canvas &&
+            previous.group == group && (!group || inputs_[i].insets == Insets::of(group)) &&
             (!rect || !std::memcmp(inputs_[i].rect, rect, sizeof(RectTransform))) &&
             (!canvas || !std::memcmp(inputs_[i].canvas, canvas, sizeof(Canvas)));
     }
     void prepare(auto& nodes, unsigned count) {
         for (unsigned i = 0; i < count; ++i) {
             auto& n = nodes[i];
+            if (n.group) inputs_[i].insets = Insets::of(n.group);
             if (n.rect) std::memcpy(inputs_[i].rect, n.rect, sizeof(RectTransform));
             if (n.canvas) std::memcpy(inputs_[i].canvas, n.canvas, sizeof(Canvas));
             indices_[i] = i;
@@ -334,6 +350,32 @@ Status draw(const auto& n, const auto& content, std::uint32_t focus, Fill& fill,
     auto paint = [&](Pixels rect, unsigned rgba) {
         return emit(rect, rect.intersect(n.box.clip), rgba);
     };
+    if constexpr (Scene::template hasComponentType<Group>) {
+        if (n.group) {
+            const auto& g = *n.group;
+            const auto frame = decoration::Frame::layout(a, g, g.title[0], n.box.scale);
+            if (!frame.draw(g, paint)) return fail("UI: group draw failed");
+            if (!frame.caption.empty() && (g.titleColor & 255)) {
+                const float size = g.titleSize * n.box.scale;
+                if (!(size > 0 && size <= 65535)) return fail("UI: invalid title size");
+                struct Title {
+                    const char (&text)[sizeof(g.title)];
+                    unsigned color;
+                    const char* align{"left"};
+                    bool wrapText{};
+                };
+                caption = true;
+                if (!fixed::caption(Title{g.title, g.titleColor}, frame.caption, size < 5 ? 1 : int(size / 5), paint))
+                    return fail("UI: title draw failed");
+                caption = false;
+            }
+        }
+    }
+    if constexpr (Scene::template hasComponentType<Separator>) {
+        if (const auto* line = content.separator)
+            if (!paint(decoration::line(a, *line, n.box.scale), line->color))
+                return fail("UI: separator draw failed");
+    }
     if constexpr (Scene::template hasComponentType<Button> || Scene::template hasComponentType<Picture>) {
         if (n.button || content.image) {
             unsigned color = content.image ? content.image->color : 0;
@@ -417,6 +459,8 @@ class Layout {
         long long order;
         unsigned depth;
     };
+    using Index = std::conditional_t<Capacity && Capacity < 256, unsigned char, unsigned>;
+    static constexpr Index none = Index(-1);
     struct Node {
         std::uint32_t id;
         const Canvas* canvas;
@@ -424,10 +468,13 @@ class Layout {
         Button* button;
         const ProgressBar* bar;
         Slider* slider;
-        enum { New, Visiting, Done } state = New;
+        const Group* group;
+        Arrangement layout;
+        enum : unsigned char { New, Visiting, Done } state = New;
+        bool placed{};
+        Index first, next;
         Box box{};
     };
-    using Index = std::conditional_t<Capacity && Capacity <= 256, unsigned char, unsigned>;
     detail::GameBuffer<Node, Capacity> nodes_;
     detail::GameBuffer<Index, Capacity> order_, stack_;
     unsigned count_{}, visible_{};
@@ -441,59 +488,113 @@ class Layout {
         return a.id < b.id;
     }
 
+    static void constrainChildren(const Node& node, Box& box) {
+        if (const auto* g = node.group)
+            box.area = decoration::Frame::layout(box.area, *g, g->title[0], box.scale).content;
+        if (node.layout.kind) box.area = node.layout.content(box.area, box.scale);
+        if (node.group || node.layout.kind || (node.rect && node.rect->clipChildren))
+            box.clip = box.clip.intersect(box.area);
+    }
+
+    unsigned parentIndex(std::uint64_t id) {
+#if !ALPHA_PS1
+        if constexpr (!Capacity) return cache_.parent(nodes_, id);
+#endif
+        unsigned index = 0;
+        while (index < count_ && nodes_[index].id != id) ++index;
+        return index;
+    }
+
+    void linkChildren() {
+        unsigned last = count_;
+        for (unsigned i = count_; i-- > 0;) {
+            auto& child = nodes_[i];
+            if (!child.rect || !child.rect->visible || !child.rect->parent || child.canvas) continue;
+            const auto id = child.rect->parent;
+            if (last == count_ || nodes_[last].id != id) last = parentIndex(id);
+            if (last == count_ || !nodes_[last].layout.kind) continue;
+            child.next = nodes_[last].first;
+            nodes_[last].first = Index(i);
+        }
+    }
+
+    bool distribute(const Node& node, const Box& body) {
+        unsigned count = 0;
+        for (auto i = node.first; i != none; i = nodes_[i].next) ++count;
+        LayoutCursor cursor(node.layout, body.area, body.scale, count);
+        for (auto i = node.first; i != none; i = nodes_[i].next) {
+            auto& child = nodes_[i];
+            const auto& rect = *child.rect;
+            const float w = node.layout.kind == Arrangement::Wrap ?
+                fixed::dimension(rect.width, body.scale, body.area.width, rect.relativeWidth) : 0;
+            const float h = fixed::dimension(rect.height, body.scale, body.area.height, rect.relativeHeight);
+            if (!validLength(w) || !validLength(h)) return false;
+            child.box = body;
+            child.box.area = cursor.next(int(w), int(h));
+            child.placed = true;
+        }
+        return true;
+    }
+
+    Box viewport(const Canvas* canvas, Pixels screen) const {
+        if (!canvas) return {screen, screen, 1, 0, 0, 0};
+        if (!canvas->visible || (canvas->window && canvas->window != window_)) return {};
+        float scale = 1;
+        if (canvas->referenceWidth > 0 && canvas->referenceHeight > 0) {
+            const float sx = screen.width / canvas->referenceWidth;
+            const float sy = screen.height / canvas->referenceHeight;
+            scale = sx < sy ? sx : sy;
+        }
+        return {screen, screen, scale, canvas->order, 0, 0};
+    }
+
     Status layout(unsigned index, Pixels screen) {
         unsigned depth = 0;
-        Box parent{};
         while (index < count_) {
             auto& n = nodes_[index];
             if (n.state == Node::Visiting) return fail("UI: cyclic rectangle hierarchy");
-            if (n.state == Node::Done) {
-                parent = n.box;
-                if (n.rect && n.rect->clipChildren) parent.clip = parent.clip.intersect(parent.area);
-                break;
-            }
+            if (n.state == Node::Done) break;
             n.state = Node::Visiting;
             stack_[depth++] = index;
-            if (n.canvas || !n.rect->parent) {
-                const auto& c = n.canvas ? *n.canvas : Canvas{};
-                if (!c.visible || (c.window && c.window != window_)) break;
-                float scale = 1;
-                if (c.referenceWidth > 0 && c.referenceHeight > 0) {
-                    const float sx = screen.width / c.referenceWidth, sy = screen.height / c.referenceHeight;
-                    scale = sx < sy ? sx : sy;
-                }
-                parent = {screen, screen, scale, c.order, 0, 0};
-                break;
-            }
-#if !ALPHA_PS1
-            if constexpr (!Capacity) {
-                index = cache_.parent(nodes_, n.rect->parent);
-                continue;
-            }
-#endif
-            index = 0;
-            while (index < count_ && nodes_[index].id != n.rect->parent) ++index;
+            if (n.placed || n.canvas || !n.rect->parent) break;
+            index = parentIndex(n.rect->parent);
         }
         while (depth) {
             const auto i = stack_[--depth];
             auto& n = nodes_[i];
             n.state = Node::Done;
-            if (!parent.clip.empty() && n.rect) {
-                const auto& r = *n.rect;
-                const auto& a = parent.area;
-                const float w = fixed::dimension(r.width, parent.scale, a.width, r.relativeWidth);
-                const float h = fixed::dimension(r.height, parent.scale, a.height, r.relativeHeight);
-                const float x = fixed::position(a.x, a.width, r.anchorX, r.x, parent.scale, w, r.pivotX);
-                const float y = fixed::position(a.y, a.height, r.anchorY, r.y, parent.scale, h, r.pivotY);
-                auto valid = [](float v) { return v >= -16777216 && v <= 16777216; };
-                if (!valid(x) || !valid(y) || !valid(w) || !valid(h)) return fail("UI: invalid rectangle");
-                parent.area = {int(x), int(y), int(w), int(h)};
-                if (!r.visible) parent.clip = {};
-                parent.order += r.order;
-                ++parent.depth;
+            auto& box = n.box;
+            if (!n.placed) {
+                if (n.canvas || !n.rect->parent) box = viewport(n.canvas, screen);
+                else if (index == count_) box = {};
+                else {
+                    const auto& parent = nodes_[index];
+                    box = parent.box;
+                    constrainChildren(parent, box);
+                }
             }
-            n.box = parent;
-            const auto part = parent.clip.intersect(parent.area);
+            index = i;
+            if (!box.clip.empty() && n.rect) {
+                const auto& r = *n.rect;
+                if (!n.placed) {
+                    const auto& a = box.area;
+                    float w = fixed::dimension(r.width, box.scale, a.width, r.relativeWidth);
+                    float h = fixed::dimension(r.height, box.scale, a.height, r.relativeHeight);
+                    if (n.layout.kind) {
+                        if (w == 0) w = float(a.width);
+                        if (h == 0) h = float(a.height);
+                    }
+                    const float x = fixed::position(a.x, a.width, r.anchorX, r.x, box.scale, w, r.pivotX);
+                    const float y = fixed::position(a.y, a.height, r.anchorY, r.y, box.scale, h, r.pivotY);
+                    if (!validCoordinate(x) || !validCoordinate(y) || !validCoordinate(w) || !validCoordinate(h))
+                        return fail("UI: invalid rectangle");
+                    box.area = {int(x), int(y), int(w), int(h)};
+                }
+                if (!r.visible) box.clip = {};
+                box.order += r.order;
+                ++box.depth;
+            }
+            const auto part = box.clip.intersect(box.area);
             if (!part.empty()) {
                 if (n.bar && !fixed::finite(n.bar->value)) return fail("UI: invalid progress");
                 unsigned at = visible_++;
@@ -503,7 +604,11 @@ class Layout {
                 }
                 order_[at] = i;
             }
-            if (n.rect && n.rect->clipChildren) parent.clip = part;
+            if (n.first != none) {
+                auto body = box;
+                constrainChildren(n, body);
+                if (!body.clip.empty() && !distribute(n, body)) return fail("UI: invalid layout child");
+            }
         }
         return {};
     }
@@ -531,7 +636,7 @@ public:
                 return fail("UI: layout allocation failed");
         }
         fixed::ButtonFocus buttons;
-        bool overflow = false;
+        bool overflow = false, adaptive = false, invalid = false, controls = false;
         scene.eachObject([&](auto& object) {
             auto* button = component<Button, Scene>(object);
             if (button) button->clicked = button->focused = button->pressed = button->hovered = false;
@@ -541,24 +646,42 @@ public:
             if (!canvas && !rect) return;
             if (Capacity && count_ == Capacity) { overflow = true; return; }
             auto& node = nodes_[count_];
+            const auto* group = component<Group, Scene>(object);
+            const auto* row = component<Row, Scene>(object);
+            const auto* grid = component<Grid, Scene>(object);
+            const auto* flow = component<Flow, Scene>(object);
+            Arrangement style;
+            if (row || grid || flow) {
+                style = row ? Arrangement::from(*row) : grid ? Arrangement::from(*grid) : Arrangement::from(*flow);
+                if (!style.valid() || (row && grid) || (flow && (row || grid))) invalid = true;
+                adaptive = true;
+            }
 #if !ALPHA_PS1
             if constexpr (!Capacity)
-                reuse = reuse && cache_.matches(count_, node, object.id(), rect, canvas);
+                reuse = reuse && cache_.matches(count_, node, object.id(), rect, canvas, group) &&
+                        node.layout.kind == style.kind && (!style.kind || node.layout == style);
 #endif
             bind(count_++, object);
+            if (style.kind) node.layout = style;
+            else node.layout.kind = Arrangement::Manual;
+            node.first = none;
+            node.placed = false;
             node.state = Node::New;
             node.id = object.id();
             node.canvas = canvas;
             node.rect = rect;
+            node.group = group;
             node.button = button;
             node.bar = component<ProgressBar, Scene>(object);
             node.slider = component<Slider, Scene>(object);
-            if constexpr (!Capacity) {
+            if constexpr (Capacity) controls |= node.button || node.slider;
+            else {
                 buttons.observe(node, focus_);
                 if (node.bar && !fixed::finite(node.bar->value)) reuse = false;
             }
         });
         if (overflow) return fail("UI: node capacity exceeded");
+        if (invalid) return fail("UI: invalid or conflicting layout");
 #if !ALPHA_PS1
         if constexpr (!Capacity) {
             reuse = reuse && cache_.complete(count_);
@@ -566,6 +689,7 @@ public:
         }
 #endif
         if (!reuse) {
+            if (adaptive) linkChildren();
             visible_ = 0;
             for (unsigned i = 0; i < count_; ++i)
                 if (nodes_[i].state == Node::New)
@@ -582,7 +706,8 @@ public:
 #endif
         }
         if constexpr (Scene::template hasComponentType<Button> || Scene::template hasComponentType<Slider>) {
-            if (Capacity || !reuse || !buttons.resume(keys)) {
+            if (Capacity && !controls) focus_ = 0;
+            else if (Capacity || !reuse || !buttons.resume(keys)) {
                 if (auto status = fixed::interact(nodes_, order_, stack_, visible_, count_, focus_, keys); !status) return status;
             }
         } else focus_ = 0;
@@ -590,6 +715,16 @@ public:
         if constexpr (!Capacity) cache_.commit();
 #endif
         return {};
+    }
+
+    void reportClipped(auto& fill) const {
+        if constexpr (requires { fill.clippedWidget(0u, Pixels{}); }) {
+            if (visible_ == count_) return;
+            for (unsigned i = 0; i < count_; ++i) {
+                const auto& node = nodes_[i];
+                if (node.box.clip.intersect(node.box.area).empty()) fill.clippedWidget(node.id, node.box.area);
+            }
+        }
     }
 
     Status eachVisible(auto&& visit) const {
@@ -608,6 +743,7 @@ class FixedUI {
         const Picture* image;
         const Caption* text;
         const Brush* brush;
+        const Separator* separator;
     };
     fixed::Layout<Capacity> layout_;
     detail::GameBuffer<Content, Capacity> content_;
@@ -623,14 +759,16 @@ public:
             if (!content_.ensure(scene.size())) return fail("UI: content allocation failed");
         auto bind = [&](unsigned index, auto& object) {
             content_[index] = {fixed::component<Picture, Scene>(object), fixed::component<Caption, Scene>(object),
-                               fixed::component<Brush, Scene>(object)};
+                               fixed::component<Brush, Scene>(object), fixed::component<Separator, Scene>(object)};
         };
         if (auto result = layout_.arrange(scene, width, height, keys, bind); !result) return result;
-        return layout_.eachVisible([&](unsigned index, const auto& node) {
+        auto result = layout_.eachVisible([&](unsigned index, const auto& node) {
             if constexpr (requires { fill.beginWidget(node.id, node.box.area, node.box.clip); })
                 fill.beginWidget(node.id, node.box.area, node.box.clip);
             return fixed::draw<Scene, Picture, Caption>(node, content_[index], focus(), fill, texture);
         });
+        if (result) layout_.reportClipped(fill);
+        return result;
     }
 };
 

@@ -111,8 +111,8 @@ function editor:field(id,x,y,w,h,value)
     emit("Field",x,y,w,h,id)
     if api.clicked then api.focus=id api.draft=value.."" end
     local focused=api.focus==id
-    self:fill(x,y,w,h,0x242424)
-    self:outline(x,y,w,h,focused and 0x467dae or 0x1b1b1b)
+    self:fill(x,y,w,h,0x221f1d)
+    self:outline(x,y,w,h,focused and 0xc99c78 or 0x1c1a19)
     self:label(x+6,y,w-10,h,focused and (api.draft.."|") or value.."")
     if api.submitted==id then return api.answer end
 end

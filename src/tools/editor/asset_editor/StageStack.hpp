@@ -18,11 +18,16 @@ concept StageHierarchy = requires(T& editor, Surface& ui) {
 };
 
 template<class T>
-concept EditorStage = StageHierarchy<T> && requires(T& editor, ScriptInspector& script) {
+concept AssetPanel = StageHierarchy<T> && requires(T& editor) {
     typename T::Inspector;
     typename T::Viewport;
-    { editor.history(script, false) } -> std::same_as<Status>;
     { editor.stage.field } -> std::same_as<StageField&>;
+};
+
+template<class T>
+concept EditorStage = (AssetPanel<T> || requires(T& editor) { editor.stage.objects; }) &&
+requires(T& editor, ScriptInspector& script) {
+    { editor.history(script, false) } -> std::same_as<Status>;
     { editor.cancel() } -> std::same_as<bool>;
     { T::sceneNavigation } -> std::convertible_to<bool>;
     { T::usesTiles } -> std::convertible_to<bool>;
@@ -129,9 +134,20 @@ public:
         return ((get<Stages>() && (fn(*get<Stages>()), true)) || ...);
     }
 
+    template<class F> bool visitPanel(F&& fn) const {
+        bool handled{};
+        visit([&]<class T>(T& editor) {
+            if constexpr (AssetPanel<T>) {
+                handled = true;
+                fn(editor);
+            }
+        });
+        return handled;
+    }
+
     StageField* field() const {
         StageField* result{};
-        visit([&](auto& editor) { result = &editor.stage.field; });
+        visitPanel([&](auto& editor) { result = &editor.stage.field; });
         return result;
     }
 

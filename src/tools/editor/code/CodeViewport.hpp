@@ -150,7 +150,7 @@ class CodeViewport {
             search_.close();
             context_.open(int(ui.mouse.x), int(ui.mouse.y));
         }
-        ui.fill({right, y, w, page.h}, 0x202124);
+        ui.fill({right, y, w, page.h}, Palette::inset);
         vertical_.vertical(ui, {right, y, w, page.h}, rows, lines, first);
         int contentWidth = w - (lines > rows ? ScrollBar::thickness : 0);
         int cx = x + (col - left - visual(cursorRow).column) * 9, cy = y + (cursorRow - first) * 20;
@@ -166,7 +166,7 @@ class CodeViewport {
         for (int n = first; n < std::min(lines, first + rows); ++n) {
             auto [pos, stop, logical, column] = visual(n);
             int top = y + (n - first) * 20;
-            if (cursorRow == n) ui.fill({right, top, contentWidth, 20}, 0x292e33);
+            if (cursorRow == n) ui.fill({right, top, contentWidth, 20}, Palette::section);
             if (drag && ui.hover({x, top, page.w, 20})) {
                 auto at = position(n, left + int((ui.mouse.x - x + 4) / 9));
                 d.move(at, !ui.mouse.pressed);
@@ -189,10 +189,10 @@ class CodeViewport {
             if (a != b && a <= stop && b >= pos) {
                 int l = std::clamp(d.column(std::max(a, pos)) - left - column, 0, cols);
                 int r = std::clamp(d.column(std::min(b, stop)) - left - column, 0, cols);
-                ui.fill({x + l * 9, top, (r - l) * 9, 20}, 0x34577a);
+                ui.fill({x + l * 9, top, (r - l) * 9, 20}, Palette::selection);
             }
             ui.text({right + 4, top, 40, 20}, column ? "" : std::to_string(logical + 1),
-                    diagnostics_.row() == logical ? 0xff8276
+                    diagnostics_.row() == logical ? Palette::error
                     : cursorRow == n              ? 0xdadada
                                             : 0x82898f,
                     true);
@@ -202,11 +202,11 @@ class CodeViewport {
         }
         int hovered = -1;
         if (popup) {
-            ui.fill(menu, 0x353535);
+            ui.fill(menu, Palette::panel);
             for (int i = 0; i < suggestions; ++i) {
                 Box b{menu.x, menu.y + 21 * i, menu.w, 21};
                 if (ui.hover(b)) hovered = i + start;
-                if (d.choice == i + start || ui.hover(b)) ui.fill(b, 0x325c87);
+                if (d.choice == i + start || ui.hover(b)) ui.fill(b, Palette::accent);
                 ui.text({b.x + 6, b.y, b.w - 10, b.h}, d.choices[start + i]);
                 if (ui.click(b)) {
                     d.choice = start + i;
@@ -221,7 +221,7 @@ class CodeViewport {
         help = codeHelp(hint);
         if (extra && !help.empty() && !search_.active()) {
             auto topHelp = ui.height - 48 - extra;
-            ui.text({right + 8, topHelp, w - 16, 20}, hint, 0x90caff);
+            ui.text({right + 8, topHelp, w - 16, 20}, hint, Palette::heading);
             auto split = help.size() > std::size_t(helpWidth) ? help.rfind(' ', helpWidth) : help.npos;
             ui.text({right + 8, topHelp + 20, w - 16, 20}, help.substr(0, split));
             if (split != help.npos) ui.text({right + 8, topHelp + 40, w - 16, 20}, help.substr(split + 1));

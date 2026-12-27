@@ -1,12 +1,13 @@
 #pragma once
+#include "Palette.hpp"
 #include "EditorFrame.hpp"
 #include "EditorProject.hpp"
 
 namespace Editor {
 struct EditorLayoutVM {
     struct Settings {
-        unsigned panel{0x383838}, background{0x303030}, button{0x404040}, accent{0x325d89},
-            textColor{0xd0d0d0};
+        unsigned panel{Palette::panel}, background{Palette::background}, button{Palette::button},
+            accent{Palette::accent}, textColor{Palette::text};
         int hierarchyWidth{}, inspectorWidth{}, bottomHeight{};
     };
     struct Control {

@@ -1,0 +1,119 @@
+#pragma once
+
+#include "EditorProject.hpp"
+#include "PlatformProfiles.hpp"
+#include <cstdlib>
+
+namespace Editor {
+struct GameBuildPlan {
+    using Path = std::filesystem::path;
+    using Args = std::vector<std::string>;
+    struct Recipe {
+        Path init, engine;
+        std::string preset, bootstrap, error;
+    };
+    struct Job {
+        std::string id, label, error;
+        Path directory, output, memory;
+        Args prepare, configure, compile;
+    };
+
+    static bool file(const Path& path) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(path, ec);
+    }
+
+    static std::set<std::string> presets(const Path& root, const char* key) {
+        std::set<std::string> names;
+        auto bytes = Alpha::Engine::readDocumentFile(root / "CMakePresets.json");
+        if (!bytes)
+            return names;
+        auto json = Alpha::Json::Codec{}.parse(*bytes);
+        auto* list = json ? json->find(key) : nullptr;
+        auto* items = list ? list->getIf<Alpha::Json::Array>() : nullptr;
+        if (items)
+            for (auto& item : *items) {
+                auto* name = item.find("name");
+                if (auto* value = name ? name->getIf<std::string>() : nullptr)
+                    names.insert(*value);
+            }
+        return names;
+    }
+
+    std::map<std::string, Recipe> recipes;
+    GameBuildPlan(const EditorProject& project, const PlatformProfiles& model) {
+        const Path package = "lib/cmake/AlphaEngine";
+        const auto native = Path(project.sdk) / package;
+        std::string source;
+        if (!project.sdk.empty())
+            std::getline(std::ifstream(native / "EditorSource.txt"), source);
+        const Path engine(source);
+        const auto workflows = engine.is_absolute() ? presets(engine, "workflowPresets") : std::set<std::string>{};
+        const auto available = presets(project.root, "configurePresets");
+        for (const auto& [base, target] : model.targets) {
+            auto& recipe = recipes[base];
+            if (base == model.host && !project.sdk.empty() && file(native / "LocalSDK.cmake")) {
+                recipe.init = native / "LocalSDK.cmake";
+                continue;
+            }
+            std::string key = "ALPHA_ENGINE_ROOT_" + base;
+            for (char& c : key)
+                if (c >= 'a' && c <= 'z')
+                    c -= 'a' - 'A';
+            if (auto* prefix = std::getenv(key.c_str()); prefix && *prefix) {
+                recipe.init = Path(prefix) / package / "EditorTarget.cmake";
+                if (!file(recipe.init))
+                    recipe.error = "Missing EditorTarget.cmake in " + key;
+                continue;
+            }
+            const auto workflow = "sdk-" + base + "-release";
+            auto local = engine / "build" / workflow / "install" / package / "EditorTarget.cmake";
+            if (engine.is_absolute() && file(local)) {
+                recipe.init = local;
+                continue;
+            }
+            const auto bundled = project.root / "external/preloaded/implibs/AlphaEngine" /
+                                 (base + "-" + target.port.at("arch")) / "release" / package;
+            auto preset = available.contains(base + "-release") ? base + "-release" : base;
+            if (available.contains(preset) && file(bundled / "project/starter/PlatformProfiles.cmake")) {
+                recipe.preset = preset;
+            } else if (base != model.host && workflows.contains(workflow)) {
+                recipe.engine = engine;
+                recipe.init = local;
+                recipe.bootstrap = workflow;
+            } else {
+                recipe.error = "Install " + workflow + " or provide an updated project SDK";
+            }
+        }
+    }
+
+    Job job(const EditorProject& project, const PlatformProfiles& model, const std::string& id) const {
+        const auto& base = model.profiles.at(id).base;
+        const auto& target = model.targets.at(base);
+        const auto& recipe = recipes.at(base);
+        Job result;
+        result.id = id;
+        result.label = target.port.at("name") + " / " + id;
+        result.error = recipe.error;
+        const auto folder = id == model.host ? "editor-game-release" : "editor-game-" + id + "-release";
+        result.directory = project.root / "build" / folder;
+        result.output = target.output.empty() ? result.directory : result.directory / target.output;
+        if (target.limited)
+            result.memory = result.directory / (project.name + ".memory");
+        if (!recipe.bootstrap.empty() && !file(recipe.init))
+            result.prepare = {project.cmake, "-E",         "chdir",    recipe.engine.string(),
+                              project.cmake, "--workflow", "--preset", recipe.bootstrap};
+        auto& args = result.configure;
+        if (recipe.init.empty())
+            args = {project.cmake, "-E", "chdir", project.root.string(), project.cmake, "--preset", recipe.preset};
+        else
+            args = {project.cmake, "-S", project.root.string(), "-G", "Ninja", "-C", recipe.init.string()};
+        args.insert(args.end(), {"-B", result.directory.string(), "-DCMAKE_BUILD_TYPE=Release", "-DALPHA_EDITOR=OFF",
+                                 "-DALPHA_GAME_PROFILE=" + id, "-DALPHA_EDITOR_BUILD_BASE=" + base,
+                                 "-DALPHA_MANAGED_TARGET=" + base + "-" + target.port.at("arch")});
+        result.compile = {project.cmake, "--build", result.directory.string(), "--target",
+                          project.name + target.suffix};
+        return result;
+    }
+};
+}

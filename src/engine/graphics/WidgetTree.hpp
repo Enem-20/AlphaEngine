@@ -66,14 +66,16 @@ public:
     }
 
     unsigned node(const char* type, unsigned parent) {
-        if (!type || ((!std::strcmp(type, "Canvas") || !std::strcmp(type, "Column")) != !parent) || (parent && !find(parent))) return 0;
+        if (!type) return 0;
+        const bool rootOnly = !std::strcmp(type, "Canvas") || !std::strcmp(type, "Column");
+        if (parent ? rootOnly || !find(parent) : !rootOnly && !Arrangement::accepts(type)) return 0;
         const auto id = create();
         if (!id) return 0;
         if (component(id, type, true)) {
-            if (!parent) return id;
+            if (rootOnly) return id;
             auto* object = find(id);
             auto* rect = object->getComponent<RectTransform>();
-            if (!rect) rect = object->addComponent<RectTransform>();
+            if (!rect && component(id, "RectTransform", true)) rect = object->getComponent<RectTransform>();
             if (rect) {
                 rect->parent = parent;
                 WidgetDefaults::prepareRow(layout_.root, *object, *rect);

@@ -41,7 +41,7 @@ class DialogueGraph {
     bool recenter_{}, linking_{};
     std::string_view hoverText_;
     static constexpr int width = 248, row = 23;
-    static constexpr unsigned line = 0x65b5d6, alternate = 0xe6aa61, invalid = 0xf37c76;
+    static constexpr unsigned line = Palette::heading, alternate = Palette::warning, invalid = Palette::error;
 
     static int height(const Data::Node& n) { return 42 + row * int(n.lines.size() + n.outputs.size()); }
     static std::string shorten(std::string_view input, int max) {
@@ -237,12 +237,12 @@ class DialogueGraph {
         auto& n = graph_.nodes[i];
         bool hover = ui.hover(box);
         bool target = pin_.node >= 0 && hover;
-        ui.fill(box, 0x303338);
+        ui.fill(box, Palette::panel);
         Box title{box.x, box.y, box.w, int(28 * zoom_)};
-        ui.fill(title, n.entry ? 0x34574f : 0x394553);
-        ui.text({box.x + 11, box.y, box.w - 18, title.h}, shorten(n.name.text, (box.w - 22) / 8), 0xe6ebf0);
-        ui.outline(box, target ? 0x91ded1 : selected_ == i ? 0x70afd9 : 0x53565c);
-        ui.fill({box.x - 4, py(i, 14) - 4, 9, 9}, n.entry ? 0x8bc4aa : line);
+        ui.fill(title, n.entry ? 0x424b39 : Palette::section);
+        ui.text({box.x + 11, box.y, box.w - 18, title.h}, shorten(n.name.text, (box.w - 22) / 8), Palette::text);
+        ui.outline(box, target ? Palette::success : selected_ == i ? Palette::focus : Palette::divider);
+        ui.fill({box.x - 4, py(i, 14) - 4, 9, 9}, n.entry ? Palette::success : line);
         if (target && (ui.click(box) || (linking_ && ui.mouse.released && pin_.node != i))) {
             connect(editor, n.name.text);
             return;
@@ -267,7 +267,7 @@ class DialogueGraph {
         auto label = [&](const Data::Label& value, int reserve, unsigned color) {
             Box area{box.x + 4, py(i, offset), box.w - reserve, int(row * zoom_)};
             if (ui.hover(area)) {
-                ui.fill(area, 0x454b53);
+                ui.fill(area, Palette::hover);
                 hoverText_ = value.text;
             }
             ui.text({area.x + 7, area.y, area.w - 9, area.h}, shorten(value.text, (area.w - 15) / 8), color);
@@ -275,14 +275,14 @@ class DialogueGraph {
             offset += row;
         };
         for (auto& sentence : n.lines)
-            label(sentence, 8, 0xdae0e6);
-        ui.fill({box.x + 5, py(i, offset + 2), box.w - 10, 1}, 0x494d52);
+            label(sentence, 8, Palette::text);
+        ui.fill({box.x + 5, py(i, offset + 2), box.w - 10, 1}, Palette::divider);
         offset += 6;
         for (int k = 0; k < int(n.outputs.size()); ++k) {
             const auto& output = n.outputs[k];
             int y = outputY(i, k);
             auto caption = output.action.empty() ? std::string{} : output.action;
-            label(output.label, caption.empty() ? 43 : 76, 0xadc5d7);
+            label(output.label, caption.empty() ? 43 : 76, Palette::secondary);
             if (!caption.empty()) {
                 Box action{box.x + box.w - 71, y - 10, 66, 20};
                 if (ui.hover(action)) ui.fill(action, 0x5f5241);
@@ -299,7 +299,7 @@ class DialogueGraph {
                     Box hit{box.x + box.w - (alt ? 38 : 19), y - 9, 18, 18};
                     const auto& id = alt ? output.alternate : output.target;
                     auto color = !id.empty() && !graph_.ids.contains(id) ? invalid : alt ? alternate : line;
-                    if (ui.hover(hit) || pin_ == pin) ui.fill(hit, 0x596775);
+                    if (ui.hover(hit) || pin_ == pin) ui.fill(hit, Palette::hover);
                     Box port{hit.x + 4, hit.y + 4, 10, 10};
                     if (id.empty())
                         ui.outline(port, color);
@@ -540,7 +540,7 @@ class DialogueGraph {
     void draw(ScriptInspector& editor, Surface& ui, Box region) {
         int w = region.w, h = std::max(1, region.h - 56);
         refresh(editor, w, h);
-        ui.fill(region, 0x232529);
+        ui.fill(region, Palette::inset);
         int x = region.x + 4, y = region.y + 4;
         auto button = [&](int size, std::string_view caption, bool enabled = true) {
             x += size + 3;
@@ -556,7 +556,7 @@ class DialogueGraph {
         }
         int count = int(graph_.roots.size());
         int change = button(25, "<", count > 1) ? -1 : std::exchange(pageStep_, 0);
-        ui.text({x, y, 53, 23}, std::to_string(page_ + 1) + " / " + std::to_string(count), 0xc9d2da, true);
+        ui.text({x, y, 53, 23}, std::to_string(page_ + 1) + " / " + std::to_string(count), Palette::secondary, true);
         x += 53;
         if (button(25, ">", count > 1)) change = 1;
         bool fitAll = button(39, "Fit") || std::exchange(fitRequested_, false);
@@ -625,7 +625,7 @@ class DialogueGraph {
         hoverText_ = {};
         Box canvas{region.x, region.y + 30, w, h};
         ui.region(canvas, 0, 0, w, h, [&] {
-            ui.fill({0, 0, w, h}, 0x202225);
+            ui.fill({0, 0, w, h}, Palette::field);
             auto& m = ui.mouse;
             if (ui.gestures.wheel && ui.hover({0, 0, w, h})) {
                 float old = zoom_;
@@ -671,42 +671,42 @@ class DialogueGraph {
             }
             int grid = std::max(22, int(48 * zoom_));
             for (int a = int(pan_.x) % grid; a < w; a += grid)
-                ui.fill({a, 0, 1, h}, 0x292b2e);
+                ui.fill({a, 0, 1, h}, Palette::surface);
             for (int b = int(pan_.y) % grid; b < h; b += grid)
-                ui.fill({0, b, w, 1}, 0x292b2e);
+                ui.fill({0, b, w, 1}, Palette::surface);
             edges(ui);
             for (int i : visible_)
                 card(ui, editor, i);
             if (!m.down) linking_ = false;
         });
         int bottom = canvas.y + h;
-        ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+        ui.fill({region.x, bottom, w, 26}, Palette::surface);
         std::string hint = pin_.node >= 0  ? "Select a destination node"
                            : graph_.broken ? std::to_string(graph_.broken) + " missing links"
                                            : node.speaker + "   /   " + std::to_string(visible_.size()) +
                                                  (visible_.size() == 1 ? " node" : " nodes");
-        ui.text({region.x + 9, bottom, w - 16, 26}, hint, graph_.broken ? invalid : 0xb1bac5);
+        ui.text({region.x + 9, bottom, w - 16, 26}, hint, graph_.broken ? invalid : Palette::secondary);
         if (layoutIssue_) {
-            ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+            ui.fill({region.x, bottom, w, 26}, Palette::surface);
             ui.text({region.x + 9, bottom, w - 16, 26}, "Cannot load or save node positions", invalid);
         } else if (focus_ == Focus::Title) {
             auto reason = graph_.removalBlock(selected_);
-            ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
+            ui.fill({region.x, bottom, w, 26}, Palette::surface);
             ui.text({region.x + 9, bottom, w - 16, 26},
                     reason.empty() ? "Delete   Remove node and incoming links" : reason,
-                    reason.empty() ? 0xb1bac5 : 0xe6aa61);
+                    reason.empty() ? Palette::secondary : Palette::warning);
         } else if (editor.dirty() && pin_.node < 0 && hoverText_.empty() && w >= 440) {
-            ui.text({region.x + 165, bottom, w - 175, 26}, "Linked locales share transitions", 0xe6aa61);
+            ui.text({region.x + 165, bottom, w - 175, 26}, "Linked locales share transitions", Palette::warning);
         } else if (!hoverText_.empty() && pin_.node < 0) {
-            ui.fill({region.x, bottom, w, 26}, 0x2b2e31);
-            ui.text({region.x + 8, bottom, w - 16, 26}, shorten(hoverText_, (w - 14) / 8), 0xe2e6ec);
+            ui.fill({region.x, bottom, w, 26}, Palette::surface);
+            ui.text({region.x + 8, bottom, w - 16, 26}, shorten(hoverText_, (w - 14) / 8), Palette::text);
         } else if (w >= 440 && pin_.node < 0) {
             int right = region.x + w;
             ui.fill({right - 229, bottom + 9, 9, 9}, line);
             ui.text({right - 213, bottom, 69, 26}, "Next", line);
             ui.fill({right - 158, bottom + 9, 9, 9}, alternate);
             ui.text({right - 142, bottom, 80, 26}, "Alternate", alternate);
-            ui.text({right - 58, bottom, 54, 26}, std::to_string(int(zoom_ * 100)) + "%", 0xb1bac5);
+            ui.text({right - 58, bottom, 54, 26}, std::to_string(int(zoom_ * 100)) + "%", Palette::secondary);
         }
     }
 };

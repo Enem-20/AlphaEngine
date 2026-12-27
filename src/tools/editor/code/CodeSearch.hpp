@@ -238,7 +238,7 @@ class CodeSearch {
             const auto index = hit == hits_.end() ? 0 : hit - hits_.begin() + 1;
             ui.text({end - 129, top, 58, 22},
                     std::to_string(index) + "/" + std::to_string(hits_.size()) + (capped_ ? "+" : ""),
-                    hits_.empty() && !query_.empty() ? 0xff9688 : 0xbdbdbd, true);
+                    hits_.empty() && !query_.empty() ? Palette::error : 0xbdbdbd, true);
             for (int i : {0, 1})
                 if (ui.button({end - 70 + i * 24, top, 22, 22}, i ? ">" : "<", false, !hits_.empty())) {
                     step(d, !i);

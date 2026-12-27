@@ -3,6 +3,8 @@
 #include "AssetRegressionChecks.hpp"
 #include "MaterialChecks.hpp"
 #include "SelectionChecks.hpp"
+#include "ComponentFileChecks.hpp"
+#include "WidgetGroupChecks.hpp"
 #include <thread>
 
 namespace Editor {
@@ -23,10 +25,11 @@ struct WorkspaceChecks {
             if (!text.empty()) events.push_back({{}, std::move(text)});
             return panel.draw(w.ui_, events, nullptr);
         };
-        press(140, 130);
-        press(360, 132);
+        press(245, 188);
+        press(440, 132);
         press(140, 655);
         press(140, 690, "custom");
+        press(144, 130);
         press(1030, 66);
         press(1110, 24);
         if (!panel.saved()) return fail("Cannot apply profile from Platforms");
@@ -34,12 +37,16 @@ struct WorkspaceChecks {
         if (auto status = result.open(root, Editor::project.build); !status) return status;
         if (result.active.at("ps1") != "custom" || result.mode("custom","GAMEPAD") != "OFF")
             return fail("Platform settings did not lock desktop input");
+        GameBuildPlan available(Editor::project, result);
+        if (available.recipes.at("ps1").error.empty() &&
+            (!result.builds.contains("ps1") || !result.builds.contains("custom") || !result.builds.contains(result.host)))
+            return fail("Console checkbox did not queue both profiles");
         press(410, 24);
         press(1160, 66);
         auto csv = readDocumentFile(root / "build/platform-comparison.csv");
         if (!csv || *csv != PlatformComparison(result).csv()) return fail("Invalid exported platform comparison");
         press(290, 24);
-        press(360, 192);
+        press(440, 192);
         if (!press(1210, 24) || press(1210, 24)) return fail("Unsaved platform changes not confirmed");
         return {};
     }
@@ -56,12 +63,68 @@ struct WorkspaceChecks {
             !profiles.clone("portable","second") || !profiles.set("portable","GAMEPAD","OFF") ||
             profiles.mode("second","GAMEPAD")!="ON") return fail("Profile copy is not independent");
         profiles.active["linux"]="second";
+        profiles.builds = {"second", "ps1", "linux"};
         if (auto s = profiles.save(); !s) return s;
         PlatformProfiles loaded;
         if (auto s = loaded.open(root,Editor::project.build); !s) return s;
-        if (loaded.active.at("linux")!="second" || loaded.mode("second","GAMEPAD")!="ON" ||
+        if (loaded.builds != profiles.builds || loaded.active.at("linux")!="second" || loaded.mode("second","GAMEPAD")!="ON" ||
             loaded.profiles.at("second").overrides.size() != loaded.labels.size() ||
             !PlatformComparison(loaded).csv().contains("Unavailable")) return fail("Profile persistence failed");
+        GameBuildPlan plan(Editor::project, loaded);
+        plan.recipes["ps1"].error.clear();
+        plan.recipes["linux"].error.clear();
+        PlatformTree tree;
+        tree.rebuild(loaded, plan);
+        bool console = false;
+        tree.visit([&](const auto& row) {
+            if (row.path == "all/consoles/playstation" && row.group()) {
+                console = row.checked(loaded) == 1;
+                row.toggle(loaded);
+            }
+        });
+        if (!console || loaded.builds != std::set<std::string>{"linux", "second"})
+            return fail("Console group changed desktop selection");
+        auto ps = plan.job(Editor::project, loaded, "ps1");
+        auto custom = plan.job(Editor::project, loaded, "second");
+        if (ps.compile.back() != Editor::project.name + "Disc" || ps.memory.empty() ||
+            custom.directory == plan.job(Editor::project, loaded, "linux").directory ||
+            !std::ranges::contains(custom.configure, std::string("-DALPHA_GAME_PROFILE=second")))
+            return fail("Incorrect build job or shared cache");
+        auto file = root / "sample.memory";
+        if (auto s = writeDocumentFile(file, "RAM1 2097152 1048576 262144\n"); !s) return s;
+        auto ram = BuildMemory::read(file);
+        if (!ram || ram->free() != 1048576 || !ram->budget().contains("768.0 KiB"))
+            return fail("Invalid memory report");
+        if (auto s = writeDocumentFile(file, "RAM1 4096 6000 0\n"); !s) return s;
+        if (BuildMemory::read(file)) return fail("Invalid memory report accepted");
+        auto batch = Editor::project;
+        batch.root = root;
+        loaded.builds = {"ps1", "second"};
+        auto disc = plan.job(batch, loaded, "ps1");
+        std::filesystem::create_directories(disc.directory, ec);
+        if (auto s = writeDocumentFile(disc.memory, "RAM1 2097152 1048576 262144\n"); !s) return s;
+        Output output;
+        BuildReport report;
+        auto status = GameBuild(output, report).run(batch, loaded, plan, [&](const auto& args) -> Status {
+            if (args == disc.compile) return fail("Disc failure");
+            return {};
+        });
+        if (status || report.size() != 2 || report.front().error.empty() || report.front().memory ||
+            !report.back().error.empty()) return fail("Build queue stopped or reused stale RAM data");
+        output.flush();
+        const auto& lines = output.lines;
+        if (lines.size() < 4 || !lines.back().tableColumns || lines.back().source != Output::Build ||
+            !lines.back().text.ends_with("OK") || !lines[lines.size()-2].text.ends_with("FAILED") ||
+            !lines[lines.size()-3].heading || lines[lines.size()-3].text.contains("Used"))
+            return fail("Incomplete build table or stale memory columns");
+        report.front().memory = BuildMemory{2097152, 1966080, 262144};
+        output.clear();
+        output.table(Output::Build, BuildTable::format(report));
+        output.flush();
+        if (lines.size() != 4 || !lines[0].text.contains("KiB") || !lines[2].text.ends_with("-128.0") ||
+            lines[2].text.size() != lines[3].text.size() || lines[2].text.size() != lines[1].tableColumns ||
+            lines[2].text.find("FAILED") != lines[3].text.find("OK") || !lines[3].text.ends_with("-"))
+            return fail("Incorrect RAM margin or misaligned build table");
         if (auto s = PlatformPort::create(root,loaded,"second","testport"); !s) return s;
         if (PlatformPort::create(root,loaded,"second","testport") ||
             !std::filesystem::exists(root/"platforms/testport/Platform.cmake"))
@@ -139,6 +202,106 @@ struct WorkspaceChecks {
         auto* page = result.texture(result.commands[1].surface.page);
         if (!page || !page->rgba || page->rgba[0]!=0x24 || page->rgba[1]!=0x88 || page->rgba[2]!=0xcc ||
             page->rgba[3]!=255 || page->rgba[256*5*4+3]) return fail("Preview tile color");
+        return {};
+    }
+    Status checkOriginControls() {
+        using Key = Alpha::Engine::Key;
+        struct Keys {
+            Key key;
+            bool ctrl{};
+            bool isKeyPressed(Key code) const { return key == code; }
+            bool isKeyDown(Key code) const { return ctrl && code == Key::LeftCtrl; }
+        };
+        auto key = [&](Key k, bool ctrl = false) {
+            Keys keys{k, ctrl};
+            w.keyboard(keys);
+        };
+        auto& tools = w.objects();
+        auto& doc = tools.document;
+        auto& edit = doc.edit;
+        const auto projectHead = w.document_.revision();
+        const auto count = edit.scene().objects.size();
+        if (!w.origin() || edit.index != 0 || !tools.edits.protectedSelection())
+            return fail("Missing Origin root protection");
+        key(Key::Delete);
+        if (tools.edits.duplicate() || edit.scene().objects.size() != count || tools.edits.reparent(0, 1))
+            return fail("Origin root mutation");
+        w.ui_.begin(nullptr);
+        w.hierarchy(250, 580);
+        key(Key::Down);
+        if (edit.index != 1) return fail("Origin arrow navigation");
+        key(Key::F2);
+        if (w.inspector_.activeKey != "Name") return fail("Origin rename shortcut");
+        key(Key::Escape);
+        key(Key::E);
+        if (tools.view.transform.mode() != TransformTool::Mode::Rotate) return fail("Origin rotation shortcut");
+        auto moved = tools.edits.reparent(2, 0);
+        if (!moved || !*moved) return fail("Origin sibling setup");
+        w.select(2, true);
+        if (edit.selection().size() != 2) return fail("Origin multi-selection");
+        key(Key::D, true);
+        if (edit.selection().size() != 2 || edit.scene().objects.size() != count + 2)
+            return fail("Origin group duplication");
+        key(Key::Delete);
+        if (edit.scene().objects.size() != count) return fail("Origin group deletion");
+        w.addObject();
+        if (!edit.object() || edit.object()->parent != edit.scene().objects[0].id)
+            return fail("New Origin object escaped root");
+        w.reparent(edit.index, 1);
+        if (edit.object()->parent != edit.scene().objects[1].id) return fail("Origin reparent");
+        w.reparent(edit.index, -1);
+        if (edit.object()->parent != edit.scene().objects[0].id) return fail("Origin detach");
+        w.dropAsset(Editor::project.root / "assets/materials/example.mat", true, 0, 0);
+        if (edit.object()->material != "materials/example.mat") return fail("Origin material drop");
+        const bool old = std::exchange(w.componentView_, false);
+        auto click = [&](int y, bool drag = false) {
+            w.ui_.begin(nullptr);
+            w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+            w.ui_.mouse.down = drag;
+            w.ui_.mouse.x = w.panels_.right + 110;
+            w.ui_.mouse.y = y;
+            w.inspector(nullptr);
+        };
+        click(692);
+        if (!w.components_.materials.active()) return fail("Missing Origin material picker");
+        w.components_.materials.close();
+        for (int step : {60, 3, 0}) {
+            w.ui_.begin(nullptr);
+            w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+            w.ui_.mouse.x = 910;
+            w.ui_.mouse.y = 460;
+            w.ui_.gestures = {.wheelX = 910, .wheelY = 460, .rows = step};
+            const int right = w.panels_.right;
+            w.ui_.region({800, 50, 320, 437}, right, 40, right + 320, 500, [&] { w.inspector(nullptr); });
+            if (!w.components_.materials.active()) return fail("Compact Origin inspector scroll bounds");
+            w.components_.materials.close();
+        }
+        const auto x = edit.object()->x;
+        click(441, true);
+        auto& drag = w.inspector_.numberDrag;
+        if (!drag.active()) return fail("Origin number drag");
+        w.ui_.mouse.x += 20;
+        if (!drag.update(doc, w.ui_.mouse, 1., [](auto&, auto&) {}) || edit.object()->x == x)
+            return fail("Origin drag preview");
+        drag.cancel(doc);
+        if (edit.object()->x != x) return fail("Origin drag cancel");
+        click(380);
+        if (!w.components_.adding() || w.inspector_.activeKey != "Search")
+            return fail("Missing Origin component search");
+        key(Key::Escape);
+        auto& components = edit.object()->components;
+        components.push_back({"Example", {{"value", 3}}});
+        click(222);
+        if (w.inspector_.activeKey != "Example.value") return fail("Origin component numeric input");
+        key(Key::Escape);
+        w.ui_.begin(nullptr);
+        w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+        w.ui_.mouse.x = w.ui_.width - 40;
+        w.ui_.mouse.y = 198;
+        w.inspector(nullptr);
+        if (!components.empty()) return fail("Origin component removal");
+        w.componentView_ = old;
+        if (!w.origin() || w.document_.revision() != projectHead) return fail("Origin edits leaked into project");
         return {};
     }
     Status checkHierarchy(const std::filesystem::path& file) {
@@ -227,6 +390,10 @@ struct WorkspaceChecks {
             return fail("3D hierarchy transform");
         int units{};
         spatial.unitScale = 2.5;
+        spatial.unitAlias = "ft";
+        auto captured = Authoring::Origin<LevelFormat>::capture(spatial, 0);
+        if (!captured || captured->unitAlias != "ft" || captured->unitScale != 2.5)
+            return fail("Origin lost scene units");
         if (!spatial.stored(3.75, units) || units != 150 || spatial.display(units) != 3.75 ||
             spatial.objects.front().placement().transform().scale.z != 1.f)
             return fail("3D scene units");
@@ -256,37 +423,43 @@ struct WorkspaceChecks {
                     return fail("Nested UI lost focus to Origin");
                 bool closed{};
                 editors.escape([&] { closed = true; });
-                if (closed || editors.get<WidgetEditor>() || editors.field() != &isolated.field ||
+                if (closed || editors.get<WidgetEditor>() || editors.field() != nullptr ||
                     !editors.sceneNavigation() || head != doc.history().head())
                     return fail("Closing UI changed the parent Origin");
             }
             if (isolated.scene().objects.size() != doc.edit.scene().branch(doc.edit.index).size())
                 return fail("Origin preview contains unrelated objects");
-            auto render = [&](OriginStage& stage) -> Status {
+            auto render = [&](const std::string& asset) -> Status {
+                auto next = std::make_unique<OriginEditor>(w.ui_);
+                if (auto result = next->stage.open(doc, asset); !result) return result;
+                w.stages_.open(std::move(next));
                 w.runtime_.draw().begin();
                 w.ui_.begin(nullptr);
-                bool styled = false, close = false;
-                auto result = stage.draw(
-                    w.runtime_, w.ui_, {200, 40, 360, 302}, {220, 80, 320, 240}, {}, w.tiles_, styled,
-                    [](const Object&) -> const SpriteClip* { return nullptr; },
-                    [](const auto&) -> const Material* { return nullptr; }, w.script_.sources(), true, close);
+                auto result = w.viewport({200, 40, 360, 302}, true, true);
+                if (result && asset == name) result = checkOriginControls();
+                if (asset != name && result) {
+                    auto& tools = w.objects();
+                    auto& edit = tools.document.edit;
+                    if (!edit.scene().spatial() || tools.edits.hiddenId < 0) return fail("Missing preview camera");
+                    tools.select({0, 1, 2}, 2, 0);
+                    if (edit.index != 1 || edit.selection().size() != 2 || tools.edits.reparent(1, 2))
+                        return fail("Preview camera is editable");
+                }
+                w.closeStages();
                 if (!result) return result;
-                if (close || !w.runtime_.draw().frame().count) return fail("Empty Origin stage");
+                if (!w.runtime_.draw().frame().count) return fail("Empty Origin stage");
                 return {};
             };
-            if (auto status = render(isolated); !status) return status;
+            if (auto status = render(name); !status) return status;
             {
                 auto model = serialize(spatial, "json");
                 if (!model) return fail(model.error());
                 const auto file = doc.originFile("check3d.origin.json");
                 if (auto result = Creator::create(file, *model); !result) return result;
-                OriginStage stage(w.ui_);
-                auto result = stage.open(doc, "check3d.origin.json");
+                auto result = render("check3d.origin.json");
                 std::error_code ec;
                 std::filesystem::remove(file, ec);
                 if (!result) return result;
-                if (!stage.scene().spatial()) return fail("Missing preview camera");
-                if (auto status = render(stage); !status) return status;
             }
             isolated.scene().objects.front().x++;
             if (doc.history().head() != head || doc.edit.object()->x == isolated.scene().objects.front().x)
@@ -317,28 +490,33 @@ struct WorkspaceChecks {
                 return fail("Origin redo");
             doc.edit.scene().objects[1].color = "#aabbcc";
             const auto originalHead = doc.history().head();
-            OriginStage editor(w.ui_);
+            auto nextEditor = std::make_unique<OriginEditor>(w.ui_);
+            auto& editor = nextEditor->stage;
             if (auto status = editor.open(doc, name); !status) return status;
+            w.stages_.open(std::move(nextEditor));
+            const auto previous = editor.scene().objects.front().color;
+            const auto previousView = std::exchange(w.componentView_, false);
             w.ui_.begin(nullptr);
             w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
-            w.ui_.mouse.x = 165;
-            w.ui_.mouse.y = 192 + 8 * 26 + 10;
-            editor.inspector(w.ui_, 0, 250, [](auto) {});
-            if (!editor.field.active()) return fail("Origin color not editable");
-            const auto previous = editor.scene().objects.front().color;
-            std::vector<TextInput::Input> input{{{}, "#123456"}};
-            editor.field.handle(input, static_cast<Alpha::Engine::Window*>(nullptr));
-            if (!editor.field.finish() || !editor.sync(doc) || !matches() ||
+            w.ui_.mouse.x = w.panels_.right + 110;
+            w.ui_.mouse.y = 650;
+            w.ui_.gestures = {.wheelX = w.ui_.mouse.x, .wheelY = 650, .rows = 3};
+            w.inspector(nullptr);
+            if (w.inspector_.activeKey != "Color") return fail("Origin color moved or not editable");
+            w.inspector_.draft = "#123456";
+            w.commit();
+            w.componentView_ = previousView;
+            if (!editor.sync(doc) || !matches() ||
                 doc.edit.data.scenes.front().objects[1].color != "#123456" ||
                 doc.edit.object()->color != "#123456")
-                return fail("Origin instance sync " + editor.field.error);
+                return fail("Origin instance sync");
             if (doc.edit.scene().objects[1].color != "#aabbcc") return fail("Lost Origin child override");
             const auto editedHead = doc.history().head();
-            editor.undo(false);
+            if (auto result = editor.undo(false); !result) return result;
             if (doc.history().head() != originalHead || doc.edit.scene().objects[1].color != "#aabbcc")
                 return fail("Origin undo created an edit");
             if (!editor.sync(doc) || doc.edit.object()->color != previous) return fail("Origin edit undo");
-            editor.undo(true);
+            if (auto result = editor.undo(true); !result) return result;
             if (doc.history().head() != editedHead || doc.edit.scene().objects[1].color != "#aabbcc")
                 return fail("Origin redo lost override");
             if (!editor.sync(doc) || doc.edit.object()->color != "#123456") return fail("Origin edit redo");
@@ -367,8 +545,9 @@ struct WorkspaceChecks {
             if (Origin::update(doc, name, reduced) || doc.history().head() != editedHead ||
                 doc.edit.scene().objects[1].color != "#aabbcc")
                 return fail("Origin deletion discarded local overrides");
-            editor.undo(false);
+            if (auto result = editor.undo(false); !result) return result;
             auto expanded = editor.scene();
+            w.closeStages();
             expanded.append({"Extra", "Rectangle", 10, 10, 10, 10, "#ffffff"}, 0);
             if (auto status = Origin::update(doc, name, expanded); !status) return status;
             auto fork = doc.history().head();
@@ -832,7 +1011,7 @@ struct WorkspaceChecks {
         };
         if (auto status = gesture(0, 0, {}); !status)
             return status;
-        const float cx = w.viewport_.area.x + w.viewport_.area.w * .5f, cy = w.viewport_.area.y + w.viewport_.area.h * .5f;
+        const float cx = w.scene_.view.area.x + w.scene_.view.area.w * .5f, cy = w.scene_.view.area.y + w.scene_.view.area.h * .5f;
         if (auto status = gesture(cx, cy, {.wheel = 3, .wheelX = cx, .wheelY = cy}); !status)
             return status;
         if (spatial) {
@@ -843,9 +1022,9 @@ struct WorkspaceChecks {
                 return status;
             if (w.document_.edit.index != -1)
                 return fail("Orbit selected an object");
-        } else if (w.viewport_.canvasView.canvas.zoom <= 1)
+        } else if (w.scene_.view.canvasView.canvas.zoom <= 1)
             return fail("Canvas did not zoom");
-        const float shift = std::min(80.f, w.viewport_.area.w * .18f);
+        const float shift = std::min(80.f, w.scene_.view.area.w * .18f);
         if (auto status = gesture(cx + shift, cy, {.pressX = cx, .pressY = cy, .pressed = Editor::MiddleButton});
             !status)
             return status;
@@ -858,9 +1037,9 @@ struct WorkspaceChecks {
         if (spatial) {
             if (w.document_.edit.index != 0 || w.document_.edit.object()->z != 500)
                 return fail("Navigation modified Main Camera");
-        } else if (w.viewport_.canvasView.canvas.x != 160 || w.viewport_.canvasView.canvas.y != 120 || w.viewport_.canvasView.canvas.zoom <= 1)
+        } else if (w.scene_.view.canvasView.canvas.x != 160 || w.scene_.view.canvasView.canvas.y != 120 || w.scene_.view.canvasView.canvas.zoom <= 1)
             return fail("Hierarchy focus failed");
-        w.viewport_.reset();
+        w.scene_.view.reset();
         w.select(-1);
         return w.frame();
     }
@@ -1168,6 +1347,8 @@ struct WorkspaceChecks {
         if (auto status = writeDocumentFile(root / "b.txt", "second"); !status) return status;
         if (auto status = writeDocumentFile(external, "external"); !status) return status;
         FileTree tree(root);
+        const auto game = root / "Game";
+        ComponentHistory changes;
         Status result;
         std::string conversion;
         auto& ui = w.ui_;
@@ -1185,6 +1366,11 @@ struct WorkspaceChecks {
                           [](const auto&, const auto&) -> Status { return {}; },
                           [](const auto&) -> Status { return {}; }, [&](const auto& paths, auto format) {
                               if (paths.size() == 1 && paths.front() == folder) conversion = format;
+                          }, [&](const auto& file, const auto& target) -> Status {
+                              auto status = changes.begin(game, file, target, false,
+                                  [](const auto&, auto) -> Status { return {}; });
+                              if (status) changes.accept();
+                              return status;
                           });
             });
         };
@@ -1231,6 +1417,28 @@ struct WorkspaceChecks {
         if (!result || tree.naming() || fs::exists(folder / "a.txt") ||
             readDocumentFile(folder / "Renamed.txt") != "external")
             return fail("Rename did not preserve the extension or contents");
+        Creator creator(game);
+        creator.choose(Creator::Component);
+        if (auto status = creator.save(); !status) return status;
+        tree = FileTree(game);
+        click(160);
+        click(181);
+        frame(202, RightButton);
+        click(202 + 3 + 6 * 22 + 10);
+        if (!tree.naming()) return fail("Component rename did not open");
+        tree.input(renameEvents, nullptr, [&](Status status) { result = std::move(status); });
+        frame(180);
+        const auto pair = creator.path().parent_path();
+        if (!result || !fs::exists(pair / "Renamed.hpp") || !fs::exists(pair / "Renamed.cpp") ||
+            fs::exists(creator.path()) || fs::exists(creator.implementation()))
+            return fail("Files did not rename a component through its implementation");
+        tree.refresh();
+        frame(223, RightButton);
+        click(223 + 3 + 5 * 22 + 10);
+        if (!fs::exists(pair / "Renamed.cpp")) return fail("Component deleted before confirmation");
+        click(195);
+        if (!result || fs::exists(pair / "Renamed.hpp") || fs::exists(pair / "Renamed.cpp"))
+            return fail("Files did not delete the component pair through its header");
         ui.begin(nullptr);
         return {};
     }
@@ -1547,13 +1755,13 @@ struct WorkspaceChecks {
             return fail("UI selection lost its scene component " + overlay.error);
         {
             auto saved = std::move(w.document_.edit);
-            auto previous = std::move(w.preview_);
+            auto previous = std::move(w.scene_.preview);
             const bool components = w.componentView_;
             const bool preview = w.previewEnabled_;
             w.document_.edit = {};
             w.document_.edit.scene() = scene;
             w.document_.edit.scene().append({"Under button", "Block", 8, 7, 14, 14, "#ffffff"});
-            w.preview_ = std::move(overlay);
+            w.scene_.preview = std::move(overlay);
             w.componentView_ = false;
             w.previewEnabled_ = true;
             w.runtime_.draw().begin();
@@ -1562,15 +1770,15 @@ struct WorkspaceChecks {
             w.ui_.mouse.y = 90;
             w.ui_.mouse.pressed = w.ui_.mouse.inside = true;
             if (auto status = w.viewport({200, 40, 344, 294}, true); !status) return status;
-            if (!w.componentView_ || w.document_.edit.index != index || !w.preview_.selected() ||
-                w.preview_.selected()->text != "Test")
+            if (!w.componentView_ || w.document_.edit.index != index || !w.scene_.preview.selected() ||
+                w.scene_.preview.selected()->text != "Test")
                 return fail("UI click reached the object underneath");
             w.inspector(nullptr);
             w.document_.edit = std::move(saved);
-            w.preview_ = std::move(previous);
+            w.scene_.preview = std::move(previous);
             w.componentView_ = components;
             w.previewEnabled_ = preview;
-            w.viewport_.reset();
+            w.scene_.view.reset();
             w.ui_.begin(nullptr);
         }
         Creator creator;
@@ -1747,6 +1955,8 @@ struct WorkspaceChecks {
             return status;
         if (auto status = checkComponentCreation(file.parent_path() / "hierarchy/components"); !status)
             return status;
+        if (auto status = ComponentFileChecks::check(file.parent_path() / "hierarchy/component-files"); !status)
+            return status;
         if (auto status = checkFileGestures(file.parent_path() / "hierarchy" / "file-gestures"); !status)
             return status;
         if (auto status = checkInspectorEdits(); !status)
@@ -1763,6 +1973,7 @@ struct WorkspaceChecks {
             return result;
         if (auto result = checkWidgetSave(file.parent_path() / "hierarchy" / "stage-save.lua"); !result)
             return result;
+        if (auto result = checkWidgetGroups(); !result) return result;
         if (auto result = checkWidgetPreviews(); !result) return result;
         if (auto result = checkProjectPanel(); !result) return result;
         if (auto result = ScenePreview::check(); !result)
@@ -1777,7 +1988,7 @@ struct WorkspaceChecks {
             return result;
         if (auto s = checkOriginLinks(); !s) return s;
         if (auto s = checkOriginHistory(); !s) return s;
-        if (auto s = checkPanelOwnership(); !s) return s;
+        if (auto s = checkPanelOwnership(w.ui_); !s) return s;
         if (auto result = checkTiles(); !result) return result;
         if (auto result = checkSelection(w.ui_); !result) return result;
         if (auto result = checkMaterialEditor(w.runtime_,w.ui_); !result) return result;
@@ -1906,8 +2117,8 @@ struct WorkspaceChecks {
             return result;
         if (auto result = checkNavigation(true); !result)
             return result;
-        w.ui_.mouse.x = w.viewport_.area.x + w.viewport_.area.w / 2;
-        w.ui_.mouse.y = w.viewport_.area.y + w.viewport_.area.h / 2;
+        w.ui_.mouse.x = w.scene_.view.area.x + w.scene_.view.area.w / 2;
+        w.ui_.mouse.y = w.scene_.view.area.y + w.scene_.view.area.h / 2;
         w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
         if (auto result = w.viewport(); !result)
             return result;

@@ -49,15 +49,15 @@ class InspectorDropdown {
             return selected_;
         }
         first_ = std::clamp(first_ + ui.scroll(box), 0, count - rows);
-        ui.fill(box, 0x292b2f);
+        ui.fill(box, Palette::surface);
         ui.outline(box, 0x626469);
         const bool pointer = ui.hover(box);
         for (int i = first_; i < first_ + rows; ++i) {
             Box item{box.x + 1, box.y + 1 + (i - first_) * row, box.w - 2, row};
             if (ui.hover(item) || (!pointer && selected_ == i))
-                ui.fill(item, 0x325d89);
+                ui.fill(item, Palette::accent);
             if (current == i)
-                ui.text({item.x + 6, item.y, 18, row}, "•", 0x93c5f5);
+                ui.text({item.x + 6, item.y, 18, row}, "•", Palette::heading);
             ui.text({item.x + 24, item.y, item.w - 30, row}, choices[i]);
             if (ui.click(item)) {
                 close();

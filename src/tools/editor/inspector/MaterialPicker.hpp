@@ -42,6 +42,7 @@ class MaterialPicker {
 
   public:
     bool create{};
+    bool active() const { return open_; }
     std::filesystem::path requested;
     void close() {
         open_ = false;
@@ -64,7 +65,7 @@ class MaterialPicker {
     }
     void field(Surface& ui, int x, int y, int w, const std::string& key, bool edit,
                std::string_view component = {}) {
-        ui.text({x, y, 72, 24}, "Material", 0xcccccc);
+        ui.text({x, y, 72, 24}, "Material", Palette::secondary);
         auto name = key.empty() ? "None" : label(key);
         if (ui.button({x + 74, y, w - 121, 24}, name, false, edit)) {
             component_ = component;
@@ -98,7 +99,7 @@ class MaterialPicker {
             return true;
         }
         if (choices_.empty())
-            ui.text({x, 219, w, 24}, "No .mat files in assets/materials", 0xaaaaaa);
+            ui.text({x, 219, w, 24}, "No .mat files in assets/materials", Palette::muted);
         int rows = std::max(1, (ui.height - 278) / 28);
         int count = int(choices_.size());
         first_ += ui.scroll({x, 215, w, rows * 28});

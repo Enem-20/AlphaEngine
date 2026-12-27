@@ -51,7 +51,7 @@ function(alpha_fixed_headers sdk)
             graphics/GameUI.hpp graphics/WidgetStorage.hpp graphics/WidgetLayoutPolicy.hpp graphics/WidgetSchema.hpp graphics/WidgetTree.hpp graphics/WidgetProperties.hpp graphics/GameHud.hpp graphics/JsonUI.hpp graphics/CanvasExport.hpp graphics/LuaUI.hpp graphics/GameMesh.hpp graphics/GameFrame.hpp graphics/GameWindows.hpp
             threading/GameJobs.hpp resources/GameFiles.hpp scripting/GameLua.hpp
             scene/FixedScene.hpp scene/FixedMath.hpp scene/GameMath.hpp scripting/FixedScript.hpp threading/InlineJobs.hpp
-            graphics/Camera3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/FixedUI.hpp
+            graphics/Camera3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/UIGroup.hpp graphics/AdaptiveLayout.hpp graphics/FixedUI.hpp
             graphics/GameMaterial.hpp graphics/FixedAtlas.hpp resources/GameAudio.hpp resources/GameAssets.hpp resources/GameMemory.hpp
             resources/Asset.hpp resources/RuntimeResources.hpp resources/FixedResources.hpp serialization/FixedArchive.hpp serialization/FixedGraph.hpp
             serialization/FixedSceneSave.hpp serialization/GameSlot.hpp serialization/GameArchive.hpp)

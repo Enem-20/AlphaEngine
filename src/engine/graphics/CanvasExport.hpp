@@ -61,7 +61,8 @@ class CanvasExport {
         ++visited_;
         auto* rect = object.getComponent<RectTransform>();
         auto* canvas = object.getComponent<Canvas>();
-        if (bool(canvas) != !depth) return false;
+        const bool adaptiveRoot = !depth && !canvas && WidgetSchema::adaptive(object);
+        if (!adaptiveRoot && bool(canvas) != !depth) return false;
         if (object.id() == layout.id) {
             if (!layout.describe(object, [&](std::string_view type, const auto&... components) {
                 out_ += type;
@@ -69,7 +70,7 @@ class CanvasExport {
                 return (properties(components) && ...);
             })) return false;
             if (auto* brush = object.getComponent<Brush>(); brush && !properties(*brush)) return false;
-        } else if (bool(rect) != bool(depth) || !control(object, canvas != nullptr)) return false;
+        } else if (bool(rect) != (depth != 0 || adaptiveRoot) || !control(object, canvas != nullptr)) return false;
         if (auto it = children_.find(object.id()); it != children_.end()) {
             for (auto* child : it->second) {
                 if (!append(*child, depth + 1, layout)) return false;

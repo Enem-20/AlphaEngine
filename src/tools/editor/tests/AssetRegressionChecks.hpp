@@ -136,7 +136,7 @@ inline Status checkOriginHistory() {
     return {};
 }
 
-inline Status checkPanelOwnership() {
+inline Status checkPanelOwnership(Surface& ui) {
     PanelStage panel;
     if (auto s = panel.open(R"({"base":{},"other":{},"child":{"parent":"base"}})"); !s) return s;
     PreviewContext context;
@@ -198,6 +198,17 @@ inline Status checkPanelOwnership() {
     }
     WidgetSource source;
     source.load(R"({"Box":{}})", false, true);
+    WidgetInspector inspector;
+    StageField field;
+    ui.begin(nullptr);
+    ui.gestures = {.wheelX = 150, .wheelY = 200, .rows = 3};
+    ui.mouse.inside = ui.mouse.pressed = true;
+    ui.mouse.x = 240;
+    ui.mouse.y = 184 + 8 * 26 + 10;
+    inspector.draw(ui, 0, 250, field, source, 0, [](auto) -> Status { return {}; });
+    if (!field.choosing()) return fail("Widget fields moved while all rows fit");
+    field.cancel();
+    ui.begin(nullptr);
     std::string value;
     WidgetFields::each(source, 0, [&](std::string key, std::string fallback = {}) {
         if (key == "color") value = source.value(0, key, fallback);

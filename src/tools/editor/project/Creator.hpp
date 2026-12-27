@@ -137,7 +137,7 @@ class Creator {
         return status;
     }
     bool draw(Surface& ui, int x, int w, std::string& focus, auto&& field, bool selected, bool building) {
-        ui.fill({x - 12, 40, w + 24, ui.height - 63}, 0x383838);
+        ui.fill({x - 12, 40, w + 24, ui.height - 63}, Palette::panel);
         ui.text({x, 42, w - 80, 26}, "Create");
         if (ui.button({x + w - 70, 43, 70, 24}, "Cancel")) {
             active = false;
@@ -152,11 +152,11 @@ class Creator {
             }
         }
         field(299, "File", name);
-        ui.text({x, 330, w, 24}, path().lexically_relative(root_).generic_string(), 0xaaaaaa);
+        ui.text({x, 330, w, 24}, path().lexically_relative(root_).generic_string(), Palette::muted);
         const bool attach = selected && kind <= Screen;
         int y = 363;
         if (kind == Component) {
-            ui.text({x, 354, w, 24}, implementation().lexically_relative(root_).generic_string(), 0xaaaaaa);
+            ui.text({x, 354, w, 24}, implementation().lexically_relative(root_).generic_string(), Palette::muted);
             y += 24;
         }
         if (kind == Screen) {

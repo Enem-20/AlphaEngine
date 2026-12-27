@@ -455,19 +455,19 @@ inline Status SpriteEditor::draw(Surface &ui, Box frame, Box image) {
     if (tab == Slice && count() <= 128)
         for (auto a : state().frames)
             outline(a, 1, 0x718893);
-    outline(b, 2, 0x56ddff);
+    outline(b, 2, Palette::handle);
     auto s = settings();
     if (tab == Borders) {
         for (auto i : {px(b.x + s.left), px(b.x + b.w - s.right)})
-            line(i - 1, py(b.y), i + 1, py(b.y + b.h), 0x6ce595);
+            line(i - 1, py(b.y), i + 1, py(b.y + b.h), Palette::success);
         for (auto i : {py(b.y + s.top), py(b.y + b.h - s.bottom)})
-            line(px(b.x), i - 1, px(b.x + b.w), i + 1, 0x6ce595);
+            line(px(b.x), i - 1, px(b.x + b.w), i + 1, Palette::success);
     }
     if (tab == Pivot) {
         int cx = px(b.x) + int(std::lround((px(b.x + b.w) - px(b.x)) * s.pivotX * .001));
         int cy = py(b.y) + int(std::lround((py(b.y + b.h) - py(b.y)) * s.pivotY * .001));
-        line(cx - 9, cy - 1, cx + 10, cy + 2, 0xffb250);
-        line(cx - 1, cy - 9, cx + 2, cy + 10, 0xffb250);
+        line(cx - 9, cy - 1, cx + 10, cy + 2, Palette::activeHandle);
+        line(cx - 1, cy - 9, cx + 2, cy + 10, Palette::activeHandle);
     }
     return {};
 }

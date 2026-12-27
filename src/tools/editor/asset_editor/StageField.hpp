@@ -29,6 +29,18 @@ class StageField {
                 {"Yellow", "#ffff00" + alpha}, {"Cyan", "#00ffff" + alpha},
                 {"Magenta", "#ff00ff" + alpha}};
     }
+    void openMenu(Surface& ui, Box box, const std::string& value, Options items, auto apply) {
+        if (active()) return;
+        selected_ = -1;
+        for (int i = 0; i < int(items.size()); ++i)
+            if (items[i].second == value) selected_ = i;
+        menu_.open(ui.absolute(box), std::max(0, selected_));
+        options_ = std::move(items);
+        apply_ = std::move(apply);
+    }
+    void openPalette(Surface& ui, Box box, const std::string& value, auto apply) {
+        openMenu(ui, box, value, palette(value), std::move(apply));
+    }
     std::string error;
     bool choosing() const { return menu_.active(); }
     void choices(Surface& ui, Window* window) {
@@ -97,20 +109,11 @@ class StageField {
             }
             return;
         }
-        auto open = [&](Box box, Options items) {
-            if (active()) return;
-            selected_ = -1;
-            for (int i = 0; i < int(items.size()); ++i)
-                if (items[i].second == value) selected_ = i;
-            menu_.open(ui.absolute(box), std::max(0, selected_));
-            options_ = std::move(items);
-            apply_ = std::move(apply);
-        };
         if (!options.empty()) {
             auto current = value;
             for (auto& [name, key] : options)
                 if (key == value) current = name;
-            if (ui.button(b, current + "  v")) open(b, options);
+            if (ui.button(b, current + "  v")) openMenu(ui, b, value, options, std::move(apply));
             return;
         }
         if (type == Type::Color && b.w > 50) {
@@ -122,7 +125,7 @@ class StageField {
             ui.fill(swatch, rgb);
             ui.outline(swatch, 0x777777);
             if (ui.click(swatch)) {
-                open(swatch, palette(value));
+                openPalette(ui, swatch, value, std::move(apply));
             }
         }
         bool start = ui.click(b) && !active();

@@ -35,7 +35,7 @@ struct WorkspaceChrome {
 
     static void statusBar(Surface& ui, Status status, const Navigation& navigation, bool overScene, unsigned dim) {
         const int y = ui.height - 22;
-        ui.fill({0, y, ui.width, 22}, 0x242424);
+        ui.fill({0, y, ui.width, 22}, Palette::field);
         ui.text({10, y, ui.width - 20, 22}, status.message(), dim);
         if (!status.playing && ui.width >= 900 && (navigation.moving() || overScene))
             ui.text({ui.width - 710, y, 705, 22}, status.hint(navigation), dim, true);
@@ -50,17 +50,17 @@ struct WorkspaceChrome {
                     ui.button(b, item.text, item.active, item.enabled);
                 else {
                     ui.rawFill(b, item.color);
-                    ui.outline(b, hover ? 0xffffff : 0x232323);
-                    ui.text(b, item.text, item.enabled ? 0xe0e0e0 : 0x808080, true);
+                    ui.outline(b, hover ? 0xffffff : Palette::border);
+                    ui.text(b, item.text, item.enabled ? Palette::text : Palette::disabled, true);
                 }
             } else if (item.kind == "Label")
-                ui.text(b, item.text, item.color < 0 ? 0xd0d0d0 : unsigned(item.color), item.center);
+                ui.text(b, item.text, item.color < 0 ? Palette::text : unsigned(item.color), item.center);
             else if (item.kind == "Fill")
-                ui.fill(b, item.color < 0 ? 0x303030 : item.color);
+                ui.fill(b, item.color < 0 ? Palette::background : item.color);
             else if (item.kind == "Outline")
-                ui.outline(b, item.color < 0 ? 0x1b1b1b : item.color);
+                ui.outline(b, item.color < 0 ? Palette::border : item.color);
             else if (item.kind == "Divider")
-                ui.fill(b, hover ? 0x538ac2 : 0x191919);
+                ui.fill(b, hover ? Palette::focus : Palette::border);
         }
     }
 };

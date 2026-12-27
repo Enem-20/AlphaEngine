@@ -128,14 +128,14 @@ class ProjectFinder {
                             ? "Restoring files" : "Writing files";
         const int width = std::clamp(ui.width - 24, 1, 440);
         Box box{(ui.width - width) / 2, std::max(8, (ui.height - 100) / 3), width, 100};
-        ui.fill(box, 0x292b2f);
-        ui.outline(box, 0x66696b);
+        ui.fill(box, Palette::surface);
+        ui.outline(box, Palette::divider);
         const auto counter = std::to_string(progress.done) + " / " + std::to_string(progress.total);
         ui.text({box.x + 12, box.y + 7, width - 24, 24}, std::string(title) + "   " + counter);
         Box bar{box.x + 12, box.y + 41, std::max(0, width - 24), 8};
-        ui.fill(bar, 0x1f2022);
+        ui.fill(bar, Palette::field);
         ui.fill({bar.x, bar.y, int(std::size_t(bar.w) * progress.done / std::max(std::size_t{1}, progress.total)),
-                 bar.h}, 0x467dae);
+                 bar.h}, Palette::focus);
         const bool escape = std::ranges::any_of(events, [](const auto& event) {
             return event.key.scancode == Alpha::Engine::Key::Escape;
         });
@@ -223,8 +223,8 @@ class ProjectFinder {
                 if (revision != input.history().head()) changed();
             }
         }
-        ui.fill(box, 0x292b2f);
-        ui.outline(box, 0x66696b);
+        ui.fill(box, Palette::surface);
+        ui.outline(box, Palette::divider);
         ui.text({box.x + 12, box.y + 5, width - 156, 24},
                 replacing_ ? "Replace in Files" : content_ ? "Find in Files" : "Find File");
         const int right = box.x + box.w - 10, x = box.x + 10;
@@ -273,8 +273,8 @@ class ProjectFinder {
         for (int i = first_; i < std::min(count, first_ + rows); ++i) {
             Box b{list.x, list.y + (i - first_) * step, list.w, step};
             const auto& hit = results_.hits[i];
-            if (i == index_ || ui.hover(b)) ui.fill(b, i == index_ ? 0x325c87 : 0x404448);
-            ui.text({b.x + 6, b.y, b.w - 12, 22}, hit.label, 0xd5e6fa);
+            if (i == index_ || ui.hover(b)) ui.fill(b, i == index_ ? Palette::accent : Palette::hover);
+            ui.text({b.x + 6, b.y, b.w - 12, 22}, hit.label, Palette::heading);
             if (content_) ui.text({b.x + 6, b.y + 21, b.w - 12, 20}, hit.preview, 0xc4c4c4, false, true);
             if (ui.click(b)) {
                 index_ = i;
@@ -291,7 +291,7 @@ class ProjectFinder {
                              : std::to_string(count) + (results_.capped ? "+" : "") + " results";
             if (results_.skipped) status += "   Skipped " + std::to_string(results_.skipped) + " large or unreadable files";
             ui.text({x, box.y + box.h - footer + 2, right - x, 24}, status,
-                    results_.error.empty() ? 0xd0d0d0 : 0xff9688);
+                    results_.error.empty() ? Palette::text : Palette::error);
         }
         if (replacing_) {
             auto y = box.y + box.h - 31;

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Alpha/Engine/Display2D.hpp>
+#include <Alpha/Engine/AdaptiveLayout.hpp>
+#include <memory>
+#include <optional>
 #include <Alpha/Json/Json.hpp>
 #include <algorithm>
 #include <array>
@@ -20,6 +23,20 @@ struct WidgetSpec {
     bool visible{true}, wrapText{true}, expandHeight{}, controlHeight{};
     unsigned spriteFill{}, color{0xffffffff}, normal{0xffffffff}, highlighted{0xffffffff}, pressed{0xffffffff},
         selected{0xffffffff}, disabled{0xffffffff};
+
+    std::shared_ptr<const Group> group;
+    std::optional<Separator> separator;
+    Arrangement arrangement;
+
+    WidgetArea content(WidgetArea area, float scale) const {
+        if (arrangement.kind) {
+            auto box = arrangement.content({area.x, area.y, area.w, area.h}, scale);
+            return {box.x, box.y, box.width, box.height};
+        }
+        if (!group) return area;
+        const auto r = decoration::Frame::layout({area.x, area.y, area.w, area.h}, *group, group->title[0], scale).content;
+        return {r.x, r.y, r.width, r.height};
+    }
 
     WidgetArea resolve(WidgetArea host, float scale) const {
         auto axis = [&](int i, int size) {
@@ -85,15 +102,46 @@ struct WidgetSpec {
                 return true;
             }
         };
+        std::string type;
+        if (!field("type", type)) return false;
+        if (Arrangement::accepts(type)) {
+            arrangement = type == "Grid" ? Arrangement::from(Grid{}) :
+                          type == "Row" ? Arrangement::from(Row{}) : Arrangement::from(Flow{});
+            if (!field("padding", arrangement.padding) || !field("gap", arrangement.gap)) return false;
+            if (type == "Grid") {
+                float columns{};
+                if (!field("minCellWidth", arrangement.minCellWidth) || !field("columns", columns) ||
+                    columns < 0 || columns != std::floor(columns)) return false;
+                arrangement.columns = unsigned(columns);
+            }
+            if (!arrangement.valid()) return false;
+        } else if (type == "Group") {
+            auto style = std::make_shared<Group>();
+            std::string title;
+            if (!field("title", title) || title.size() >= sizeof(style->title) || title.contains('\0') ||
+                !field("padding", style->padding) || !field("headerHeight", style->headerHeight) ||
+                !field("borderWidth", style->borderWidth) || !field("titleSize", style->titleSize) ||
+                !field("background", style->background) || !field("borderColor", style->borderColor) ||
+                !field("headerColor", style->headerColor) || !field("titleColor", style->titleColor) ||
+                style->titleSize <= 0 || style->titleSize > 256 || style->padding < 0 ||
+                style->headerHeight < 0 || style->borderWidth < 0) return false;
+            std::copy(title.begin(), title.end(), style->title);
+            group = std::move(style);
+        } else if (type == "Separator") {
+            auto& line = separator.emplace();
+            if (!field("vertical", line.vertical) || !field("thickness", line.thickness) ||
+                !field("inset", line.inset) || !field("color", line.color) ||
+                line.thickness < 0 || line.inset < 0) return false;
+        }
         if (!v.getIf<Alpha::Json::Object>() || !field("text", text) || !field("spriteSize", spriteSize) ||
             !field("spriteFill", spriteFill) ||
             !field("parent", parent) || !field("sprite", sprite) || !field("anchorMin", anchorMin) ||
             !field("anchorMax", anchorMax) || !field("pivot", pivot) || !field("position", position) ||
-            !field("sizeDelta", sizeDelta) || !field("border", border) || !field("padding", padding) ||
+            !field("sizeDelta", sizeDelta) || !field("border", border) || (!group && !arrangement.kind && !field("padding", padding)) ||
             !field("spacing", spacing) || !field("visible", visible) || !field("expandHeight", expandHeight) ||
             !field("controlHeight", controlHeight) || !field("wrapText", wrapText) ||
             !field("minFontSize", minFontSize) || !field("color", color) || !field("fontSize", fontSize) ||
-            !field("align", align) || !field("vertical", vertical) || !field("alignment", alignment) ||
+            !field("align", align) || (!separator && !field("vertical", vertical)) || !field("alignment", alignment) ||
             !field("fade", fade) || !field("normal", normal) || !field("highlighted", highlighted) ||
             !field("pressed", pressed) || !field("selected", selected) || !field("disabled", disabled))
             return false;
@@ -123,6 +171,29 @@ class WidgetLayout {
     std::vector<Node> nodes_;
     std::vector<size_t> roots_;
     float pixelScale_{};
+
+    void siblings(const std::vector<size_t>& list, WidgetArea host, float scale,
+                  const Arrangement& style, auto visit) const {
+        if (!style.kind) {
+            for (auto i : list)
+                if (!visit(i, nodes_[i].spec.resolve(host, scale))) break;
+            return;
+        }
+        unsigned count = 0;
+        if (style.kind == Arrangement::Horizontal)
+            for (auto i : list) count += nodes_[i].spec.visible;
+        else count = unsigned(list.size());
+        LayoutCursor cursor(style, {host.x, host.y, host.w, host.h}, scale, count);
+        for (auto i : list) {
+            const auto& spec = nodes_[i].spec;
+            auto rect = spec.resolve(host, scale);
+            if (spec.visible) {
+                auto box = cursor.next(rect.w, rect.h);
+                rect = {box.x, box.y, box.width, box.height};
+            }
+            if (!visit(i, rect)) break;
+        }
+    }
 
   public:
     float scale(float fallback = 1) const { return pixelScale_ > 0 ? pixelScale_ : fallback; }
@@ -173,18 +244,22 @@ class WidgetLayout {
         *this = std::move(next);
         return true;
     }
-    void visit(WidgetArea area, float scale, auto&& draw) const {
-        auto walk = [&](auto&& self, const auto& group, WidgetArea parent) -> void {
-            for (auto i : group) {
+    void visit(WidgetArea area, float scale, auto&& draw, bool includeHidden = false) const {
+        auto walk = [&](auto&& self, const auto& group, WidgetArea parent, Pixels clip, const Arrangement& style) -> void {
+            siblings(group, parent, scale, style, [&](size_t i, WidgetArea bounds) {
                 const auto& node = nodes_[i];
-                if (!node.spec.visible)
-                    continue;
-                auto bounds = node.spec.resolve(parent, scale);
-                draw(node.spec, bounds);
-                self(self, node.children, bounds);
-            }
+                if (!includeHidden && !node.spec.visible) return true;
+                if constexpr (requires { draw(node.spec, bounds, clip); }) draw(node.spec, bounds, clip);
+                else draw(node.spec, bounds);
+                if (node.children.empty()) return true;
+                const auto body = node.spec.content(bounds, scale);
+                const auto inner = node.spec.group || node.spec.arrangement.kind ?
+                    clip.intersect({body.x, body.y, body.w, body.h}) : clip;
+                self(self, node.children, body, inner, node.spec.arrangement);
+                return true;
+            });
         };
-        walk(walk, roots_, area);
+        walk(walk, roots_, area, {area.x, area.y, area.w, area.h}, {});
     }
     void each(auto&& visit) const {
         std::vector<std::string_view> names(nodes_.size());
@@ -204,11 +279,24 @@ class WidgetLayout {
         return it == names_.end() ? empty : nodes_[it->second].spec;
     }
     WidgetArea place(std::string_view key, WidgetArea host, float scale,
-                     std::string_view adjusted = {}, WidgetArea bounds = {}) const {
+                     std::string_view adjusted = {}, WidgetArea bounds = {}, Pixels* clip = nullptr) const {
         if (!adjusted.empty() && key == adjusted) return bounds;
         auto& item = (*this)[key];
-        if (!item.parent.empty())
-            host = place(item.parent, host, scale, adjusted, bounds);
+        if (!item.parent.empty()) {
+            const auto& parent = (*this)[item.parent];
+            host = parent.content(place(item.parent, host, scale, adjusted, bounds, clip), scale);
+            if (clip && (parent.group || parent.arrangement.kind)) *clip = clip->intersect({host.x, host.y, host.w, host.h});
+            if (parent.arrangement.kind) {
+                WidgetArea result{};
+                const auto& children = nodes_[names_.find(item.parent)->second].children;
+                siblings(children, host, scale, parent.arrangement, [&](size_t i, WidgetArea rect) {
+                    if (&nodes_[i].spec != &item) return true;
+                    result = rect;
+                    return false;
+                });
+                return result;
+            }
+        }
         return item.resolve(host, scale);
     }
 };

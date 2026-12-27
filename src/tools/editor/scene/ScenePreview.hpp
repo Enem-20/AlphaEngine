@@ -88,7 +88,7 @@ class ScenePreview {
     void outline(Surface& ui, Box view) const {
         if (auto* item = selected()) {
             auto [x, y, w, h] = item->visible;
-            ui.outline({view.x + x, view.y + y, w, h}, 0x56ddff);
+            ui.outline({view.x + x, view.y + y, w, h}, Palette::handle);
         }
     }
     bool stale(std::uint64_t revision, int page) const { return pageIndex_ != page || revision_ != revision; }

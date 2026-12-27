@@ -47,11 +47,6 @@ class EditorStyle {
     static constexpr auto legacy = R"(local count = ui:state(0)
 
 ui:mount(Canvas{
-    panel = 0x383838,
-    background = 0x303030,
-    button = 0x404040,
-    accent = 0x325d89,
-    textColor = 0xd0d0d0,
     hierarchyWidth = 270,
     inspectorWidth = 300,
     bottomHeight = 166,

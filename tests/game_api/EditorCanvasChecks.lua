@@ -2,7 +2,7 @@ local function check(path)
     local state={playing=false,building=false,selection=0,width=1000,editing=false,grid=false}
     local widgets,health={},false
     local env={editor={state=state},ui={}}
-    function env.ui:mount(canvas) assert(canvas.panel==0x383838) end
+    function env.ui:mount(canvas) assert(canvas==widgets.Canvas and canvas.accent==nil) end
     function env.editor:layout(root) assert(root.retain) end
     function env.editor:addComponent(name) health=name=="Health" end
     function env.editor:object() return state.selection>0 and {name="Test"} end

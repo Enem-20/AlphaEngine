@@ -258,14 +258,51 @@ class WidgetCanvas {
         }
     }
 
+    bool decorate(Region rect, const WidgetSpec& spec, float scale) {
+        const Pixels bounds{rect.x, rect.y, rect.w, rect.h};
+        auto paint = [&](Pixels r, unsigned color) {
+            if (r.empty() || !(color & 255)) return true;
+            Region part{r.x, r.y, r.width, r.height};
+            if ((color & 255) == 255) box(part, color >> 8);
+            else alpha(part, color >> 8, (color & 255) / 255.f);
+            return ok;
+        };
+        if (auto* group = spec.group.get()) {
+            auto frame = decoration::Frame::layout(bounds, *group, group->title[0], scale);
+            if (!frame.draw(*group, paint) || frame.caption.empty()) return true;
+            const auto r = frame.caption;
+            WidgetSpec style;
+            style.fontSize = group->titleSize;
+            style.color = group->titleColor;
+            style.vertical = 512;
+            style.wrapText = false;
+            const auto saved = area;
+            const auto clip = r.intersect({area.x, area.y, area.w, area.h});
+            area = {clip.x, clip.y, clip.width, clip.height};
+            label({r.x, r.y, r.width, r.height}, style, group->title, scale);
+            area = saved;
+            return true;
+        }
+        if (!spec.separator) return false;
+        paint(decoration::line(bounds, *spec.separator, scale), spec.separator->color);
+        return true;
+    }
+
+    void widget(const WidgetSpec& spec, Region rect, float scale, unsigned tint = 0xffffffff) {
+        if (!spec.visible || decorate(rect, spec, scale)) return;
+        if (!spec.sprite.empty() || (spec.text.empty() && spec.color != 0xffffffff))
+            background(rect, spec, scale, tint);
+        if (!spec.text.empty()) label(rect, spec, spec.text, scale);
+    }
+
     void draw(const WidgetLayout& layout, float scale = 1) {
         scale = layout.scale(scale);
-        layout.visit(area, scale, [&](const WidgetSpec& spec, Region rect) {
-            if (!spec.sprite.empty() || (spec.text.empty() && spec.color != 0xffffffff))
-                background(rect, spec, scale);
-            if (!spec.text.empty())
-                label(rect, spec, spec.text, scale);
+        const auto saved = area;
+        layout.visit(area, scale, [&](const WidgetSpec& spec, Region rect, Pixels clip) {
+            area = {clip.x, clip.y, clip.width, clip.height};
+            widget(spec, rect, scale);
         });
+        area = saved;
     }
 };
 }

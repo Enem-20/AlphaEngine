@@ -54,6 +54,11 @@ class WidgetSource {
         }
         return true;
     }
+    int parent(int i) const { return valid(i) ? nodes_[i].parent : -1; }
+    bool managed(int i) const {
+        const auto owner = parent(i);
+        return valid(owner) && (nodes_[owner].kind == "Column" || UI::Arrangement::accepts(nodes_[owner].kind));
+    }
     bool named() const { return named_; }
     int index(std::string_view key) const {
         auto found = names_.find(key);
@@ -108,7 +113,7 @@ class WidgetSource {
                 if (v != "true" && v != "false") return fail("Use true or false");
             } else if (!string) {
                 double number;
-                if (named_ && (key == "padding" || key == "position" || key == "sizeDelta" || key == "pivot" ||
+                if (named_ && ((key == "padding" && n.kind != "Group" && !UI::Arrangement::accepts(n.kind)) || key == "position" || key == "sizeDelta" || key == "pivot" ||
                                key == "anchorMin" || key == "anchorMax")) {
                     if (!encoded.starts_with('[')) encoded = "[" + v + "]";
                     auto pair = Alpha::Json::Codec{}.parse(encoded);
@@ -151,15 +156,29 @@ class WidgetSource {
         if (named_) return addNamed(parent, kind);
         if (!valid(parent)) return fail("Select a container");
         auto& dest = nodes_[parent];
-        int y = 12 + int((nodes_.size() - 1) % 7) * 31;
-        bool caption = WidgetFields::supports(kind, "text");
-        std::string part;
-        if (lua_)
-            part = kind + "{x=12,y=" + std::to_string(y) + ",width=140,height=26" +
-                   (caption ? ",text=" + quote(kind) : "") + "}";
-        else {
-            part = "{\"type\":" + quote(kind) + ",\"x\":12,\"y\":" + std::to_string(y) +
-                   ",\"width\":140,\"height\":26" + (caption ? ",\"text\":" + quote(kind) : "") + "}";
+        const bool group = kind == "Group", line = kind == "Separator";
+        const bool nested = dest.kind == "Group";
+        const bool adaptive = UI::Arrangement::accepts(kind);
+        const auto siblings = std::ranges::count(nodes_, parent, &WidgetParser::Node::parent);
+        const int x = nested ? 0 : 12;
+        const int y = x + int(siblings % (nested ? 3 : 7)) * 31;
+        std::string part = lua_ ? kind + "{" : "{\"type\":" + quote(kind) + ",";
+        auto field = [&](std::string_view key, std::string value) {
+            part += (lua_ ? std::string(key) + "=" : quote(key) + ":") + value + ",";
+        };
+        if (!UI::Arrangement::accepts(dest.kind) && dest.kind != "Column" && !adaptive) {
+            field("x", std::to_string(x));
+            field("y", std::to_string(y));
+        }
+        if (!adaptive) field("width", group ? "240" : line ? "180" : "140");
+        field("height", adaptive ? (kind == "Row" ? "42" : "120") : group ? "140" : line ? "10" : "26");
+        if (group) {
+            field("title", quote(kind));
+            field("padding", "8");
+        }
+        if (WidgetFields::supports(kind, "text")) field("text", quote(kind));
+        part.back() = '}';
+        if (!lua_) {
             if (!dest.array) part = "\"children\":[" + part + "]";
         }
         auto next = text_.find_first_not_of(" \t\r\n", dest.insert);
@@ -188,12 +207,19 @@ class WidgetSource {
             if (host == names_.end()) return fail("Unknown parent");
             part += "\"parent\": " + quote(host->first) + ", ";
         }
-        part += R"("anchorMin":[0.5,0.5], "anchorMax":[0.5,0.5], "sizeDelta":[160,40], )";
-        if (kind == "Label") part += "\"text\":" + quote(key);
-        else if (kind == "Panel") part += R"("color":"#34495eff")";
-        else if (kind == "Button")
-            part += R"("color":"#4274aaff", "highlighted":"#ddddddff", "pressed":"#aaaaaaff", "text":)" + quote(key);
-        else return fail("Unsupported layout element");
+        if (UI::Arrangement::accepts(kind)) {
+            part += R"("anchorMin":[0,0.5], "anchorMax":[1,0.5], "sizeDelta":[0,120], "type":)" + quote(kind);
+        } else {
+            part += R"("anchorMin":[0.5,0.5], "anchorMax":[0.5,0.5], )";
+            if (kind == "Group") part += R"("sizeDelta":[240,140], "type":"Group", "padding":8, "title":)" + quote(key);
+            else if (kind == "Separator") part += R"("sizeDelta":[180,10], "type":"Separator", "thickness":1)";
+            else part += R"("sizeDelta":[160,40], )";
+            if (kind == "Label") part += "\"text\":" + quote(key);
+            else if (kind == "Panel") part += R"("color":"#34495eff")";
+            else if (kind == "Button")
+                part += R"("color":"#4274aaff", "highlighted":"#ddddddff", "pressed":"#aaaaaaff", "text":)" + quote(key);
+            else if (kind != "Group" && kind != "Separator") return fail("Unsupported layout element");
+        }
         auto result = text_;
         auto end = result.find_last_not_of(" \t\n\r");
         result.insert(result.find_last_not_of(" \t\n\r", end - 1) + 1, part + "}");

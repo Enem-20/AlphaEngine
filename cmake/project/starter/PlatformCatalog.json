@@ -66,6 +66,9 @@
     },
     "ps1": {
       "name": "PlayStation 1",
+      "buildSuffix": "Disc",
+      "output": ".",
+      "memoryReport": "RAM1",
       "arch": "mipsel",
       "abi": "o32",
       "triple": "mipsel-none-elf",

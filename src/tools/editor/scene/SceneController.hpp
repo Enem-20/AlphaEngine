@@ -16,11 +16,17 @@ public:
     CanvasView canvasView;
     Navigation navigation;
     Box area{};
-    float scale{};
+    float scale{1.f};
     bool grid{true}, snap{};
 
     SceneController(Document& document, Surface& ui)
         : document_(document), ui_(ui), canvasView(document, ui, transform) {}
+
+    void copySettings(const SceneController& from) {
+        grid = from.grid;
+        snap = from.snap;
+        transform.copySettings(from.transform);
+    }
 
     void reset() {
         transform.cancel();
@@ -35,17 +41,26 @@ public:
         return SceneShortcuts::handle(pressed, transform, navigation, spatial, snap);
     }
 
+    static int toolbarSpace(int width, bool spatial) {
+        const int left = width - (spatial ? 333 : 313);
+        if (left >= (spatial ? 185 : 285) + 172) return spatial ? 185 : 285;
+        if (left >= 185 + 172) return 185;
+        if (left >= 88 + 172) return 88;
+        return left;
+    }
     void controls(Box region, bool spatial, auto dialogueToolbar) {
         const int w = region.w, right = region.x + w + 2, y = region.y + 4;
-        if (w >= (spatial ? 696 : 710))
-            transform.controls(ui_, region.x + (spatial ? 185 : 285), y, spatial, snap, w >= (spatial ? 762 : 710));
-        if (spatial && w >= 280) world.controls(ui_, right - 274, navigation, y);
-        if (w >= (spatial ? 430 : 350)) {
-            const int x = right - (spatial ? 333 : 246);
+        const int start = toolbarSpace(w, spatial);
+        const int space = w - (spatial ? 333 : 313) - start;
+        if (space >= 172)
+            transform.controls(ui_, region.x + start, y, spatial, snap, space >= 242);
+        if (spatial && w >= 360) world.controls(ui_, right - 274, navigation, y);
+        if (w >= (spatial ? 430 : 400)) {
+            const int x = right - (spatial ? 333 : 313);
             if (ui_.button({x, y, 57, 22}, "Focus", false, document_.edit.object() != nullptr))
                 navigation.focus = true;
         }
-        if (spatial || w < 258 || dialogueToolbar(Box{right - 254, y, 246, 22})) return;
+        if (spatial || w < 342 || dialogueToolbar(Box{right - 254, y, 246, 22})) return;
         const auto& scene = document_.edit.scene();
         const auto& camera = canvasView.canvas;
         const bool centered = camera.zoom == 1 && camera.x == scene.canvasWidth * .5f && camera.y == scene.canvasHeight * .5f;
@@ -64,10 +79,10 @@ public:
         const int x = region.x + (region.w - w) / 2, y = region.y + (region.h - h) / 2;
         area = {x, y, w, h};
         if (letterbox) {
-            ui_.fill({region.x, region.y, region.w, y - region.y}, 0x222222);
-            ui_.fill({region.x, y, x - region.x, h}, 0x222222);
-            ui_.fill({x + w, y, region.x + region.w - x - w, h}, 0x222222);
-            ui_.fill({region.x, y + h, region.w, region.y + region.h - y - h}, 0x222222);
+            ui_.fill({region.x, region.y, region.w, y - region.y}, Palette::inset);
+            ui_.fill({region.x, y, x - region.x, h}, Palette::inset);
+            ui_.fill({x + w, y, region.x + region.w - x - w, h}, Palette::inset);
+            ui_.fill({region.x, y + h, region.w, region.y + region.h - y - h}, Palette::inset);
         }
         view.x = x;
         view.y = y;

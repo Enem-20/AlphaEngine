@@ -16,6 +16,8 @@ struct Origin {
         Scene result{"Origin", {}};
         result.canvasWidth = source.canvasWidth;
         result.canvasHeight = source.canvasHeight;
+        result.unitScale = source.unitScale;
+        result.unitAlias = source.unitAlias;
         for (int i : source.branch(root)) {
             auto copy = source.objects[i];
             if (i != root && !copy.origin.empty())

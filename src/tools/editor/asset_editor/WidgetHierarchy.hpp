@@ -16,10 +16,10 @@ class WidgetHierarchy {
     void cancel() { row_ = -1; choosing_ = false; }
     void draw(Surface& ui, int width, int bottom, const auto& items, const WidgetSource& model,
               bool testing, bool editable, unsigned selected, auto index, auto find, auto select, auto commit) {
-        ui.text({10, 40, width - 20, 27}, "UI hierarchy", 0x93c5f5);
+        ui.text({10, 40, width - 20, 27}, "UI hierarchy", Palette::heading);
         int rows = std::max(1, (bottom - 130) / 25);
         if (!testing && editable && model.valid(0)) {
-            static constexpr std::string_view layouts[]{"Label", "Panel", "Button"};
+            static constexpr std::string_view layouts[]{"Label", "Panel", "Button", "Group", "Separator", "Row", "Grid", "Flow"};
             auto types = model.named() ? std::span<const std::string_view>(layouts)
                                        : std::span<const std::string_view>(WidgetFields::controls());
             if (kind_ >= int(types.size())) kind_ = 0;
@@ -58,7 +58,7 @@ class WidgetHierarchy {
             }
             if (row_ >= 0 && ui.hover(box) && row_ != index(item.id)) {
                 bool before = !model.named() && ui.mouse.y < box.y + 8;
-                ui.outline({box.x, box.y, box.w, before ? 3 : box.h}, 0x56ddff);
+                ui.outline({box.x, box.y, box.w, before ? 3 : box.h}, Palette::handle);
                 if (ui.mouse.released) {
                     commit(model.move(std::exchange(row_, -1), index(item.id), before, item.text));
                     return;

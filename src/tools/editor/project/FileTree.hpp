@@ -2,6 +2,7 @@
 #include "EditorProject.hpp"
 #include "FileOperations.hpp"
 #include "FileSelection.hpp"
+#include "ComponentPatch.hpp"
 
 #include "FileMenu.hpp"
 #include "ScrollBar.hpp"
@@ -40,7 +41,7 @@ class FileTree {
     ScrollBar horizontal_, vertical_;
     bool reveal_{};
     bool dragging_{};
-    bool contextEntry_{}, pendingDeleteFolder_{};
+    bool contextEntry_{}, pendingDeleteFolder_{}, componentEntry_{};
     float dragX_{}, dragY_{};
 
     Status create() {
@@ -53,11 +54,17 @@ class FileTree {
         return {};
     }
 
-    Status rename(auto&& blocked, auto&& moved) {
+    Status rename(auto&& blocked, auto&& moved, auto&& component) {
         if (blocked(renameSource_)) return fail("Save or release the entry before renaming");
         Path target;
-        if (auto status = model_.rename(renameSource_, name_.text, target); !status) return status;
-        if (auto status = moved(renameSource_, target); !status) {
+        if (componentEntry_) {
+            auto leaf = ProjectTreeModel::entryName(name_.text);
+            if (!leaf) return fail(leaf.error());
+            if (!leaf->has_extension()) *leaf += renameSource_.extension();
+            target = renameSource_.parent_path() / *leaf;
+            if (auto status = component(renameSource_, target); !status) return status;
+        } else if (auto status = model_.rename(renameSource_, name_.text, target); !status) return status;
+        else if (auto status = moved(renameSource_, target); !status) {
             Path restored;
             if (auto undo = model_.rename(target, renameSource_.filename().string(), restored); !undo)
                 return fail(status.error() + " / Rollback failed: " + undo.error());
@@ -126,6 +133,7 @@ class FileTree {
         renameSource_.clear();
         pendingDelete_.clear();
         pendingDeleteFolder_ = false;
+        componentEntry_ = false;
         dragSource_.clear();
         dragSources_.clear();
         dragging_ = deferClick_ = false;
@@ -147,30 +155,42 @@ class FileTree {
     }
     void draw(Surface& ui, int width, int top, Alpha::Engine::Window* window,
               auto&& modified, auto&& locked, auto&& open, auto&& report, auto&& moved,
-              auto&& removed, auto&& convert) {
+              auto&& removed, auto&& convert, auto&& component) {
         auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
         if (naming()) {
             bool renaming = creating_ == Action::Rename;
-            ui.text({5, top, width - 10, 22}, renaming ? "Rename" : creating_ == Action::NewFile ? "New File" : "New Folder");
+            ui.text({5, top, width - 10, 22}, componentEntry_ ? "Rename component and references" :
+                    renaming ? "Rename" : creating_ == Action::NewFile ? "New File" : "New Folder");
             TextInput::field(ui, {5, top + 23, width - 10, 24}, name_, nameLeft_, true, "Name");
             if (ui.button({5, top + 51, 66, 23}, renaming ? "Rename" : "Create") || std::exchange(submit_, false))
-                report(renaming ? rename(protectedEntry, moved) : create());
+                report(renaming ? rename(protectedEntry, moved, component) : create());
             else if (ui.button({75, top + 51, 66, 23}, "Cancel")) cancel();
             return;
         }
         if (!pendingDelete_.empty()) {
-            ui.fill({4, top, width - 8, 70}, 0x292b2f);
-            const auto prompt = pendingDelete_.size() > 1
+            ui.fill({4, top, width - 8, 70}, Palette::surface);
+            const auto prompt = componentEntry_ ? "Delete " + pendingDelete_.front().stem().string() + " and all instances?" :
+                                pendingDelete_.size() > 1
                                     ? "Delete " + std::to_string(pendingDelete_.size()) + " selected entries" +
                                           (pendingDeleteFolder_ ? " and contents?" : "?")
                                     : pendingDeleteFolder_
                                           ? "Delete " + pendingDelete_.front().filename().string() + " and contents?"
                                           : "Delete " + pendingDelete_.front().filename().string() + "?";
-            ui.text({10, top + 2, width - 20, 25}, prompt, 0xe0e0e0);
+            ui.text({10, top + 2, width - 20, 25}, prompt, Palette::text);
             int buttonWidth = std::max(48, (width - 22) / 2);
             if (ui.button({6, top + 36, buttonWidth, 24}, "Delete")) {
                 auto paths = std::exchange(pendingDelete_, {});
                 pendingDeleteFolder_ = false;
+                if (std::exchange(componentEntry_, false)) {
+                    auto status = component(paths.front(), Path{});
+                    if (status) {
+                        transfer_.clear();
+                        transferMode_ = Transfer::None;
+                        selection.replace({});
+                    }
+                    report(std::move(status));
+                    return;
+                }
                 operations().remove(paths, protectedEntry, report, removed, [&](const Path& path) {
                     std::erase_if(selection.selected_, [&](const Path& item) { return FileSelection::contains(path, item); });
                     std::erase_if(transfer_, [&](const Path& item) { return FileSelection::contains(path, item); });
@@ -185,8 +205,10 @@ class FileTree {
                     transferMode_ = Transfer::None;
             } else if (ui.button({12 + buttonWidth, top + 36, buttonWidth, 24}, "Cancel"))
                 pendingDelete_.clear();
-            if (pendingDelete_.empty())
+            if (pendingDelete_.empty()) {
                 pendingDeleteFolder_ = false;
+                componentEntry_ = false;
+            }
             return;
         }
         if (model_.update()) {
@@ -258,10 +280,10 @@ class FileTree {
             Box box{3, top + 21 * (i - first_), listWidth - 6, 21};
             bool hovered = ui.hover(box);
             if (selection.selected(row.path) || hovered)
-                ui.fill(box, selection.selected(row.path) ? 0x325c87 : 0x444444);
+                ui.fill(box, selection.selected(row.path) ? Palette::accent : Palette::hover);
             int x = 7 + std::min(row.depth * 14, 90) - left_ * 9;
             if (row.folder && x >= 0)
-                ui.text({x, box.y, 15, 21}, row.expanded ? "-" : "+", 0xe9c988);
+                ui.text({x, box.y, 15, 21}, row.expanded ? "-" : "+", Palette::warning);
             auto name = std::string_view(row.name);
             int label = x + 15;
             while (label < 0 && !name.empty()) {
@@ -272,9 +294,9 @@ class FileTree {
             auto color = transferMode_ == Transfer::Cut &&
                                  std::ranges::find(transfer_, row.path) != transfer_.end()
                              ? 0x888888
-                         : row.link                                               ? 0x999999
-                         : row.folder                                             ? 0xe9c988
-                                                                                  : 0xdddddd;
+                         : row.link                                               ? Palette::muted
+                         : row.folder                                             ? Palette::warning
+                                                                                  : Palette::text;
             ui.text({std::max(0,label), box.y, listWidth - std::max(0,label) - 7, 21},
                     modified(row.path) ? std::string(name) + " *" : name, color);
             if (context && ui.hover(box)) {
@@ -301,7 +323,7 @@ class FileTree {
                 dropDestination = row.folder ? row.path : row.path.parent_path();
                 dropTarget = true;
                 const bool valid = operations().canMoveEntries(dragSources_, dropDestination, protectedEntry);
-                ui.outline(box, valid ? 0x7ac2fe : 0xdc7769);
+                ui.outline(box, valid ? Palette::handle : Palette::error);
             }
         }
         if (menu_.active()) {
@@ -315,6 +337,18 @@ class FileTree {
                 ? operations().canMoveEntries(transfer_, destination_, protectedEntry)
                 : transferMode_ == Transfer::Copy && operations().canCopyEntries(transfer_, destination_, modified);
             auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, convert);
+            if (action == Action::Rename || action == Action::Delete) {
+                auto found = std::ranges::find_if(entries, [&](const auto& file) {
+                    return ComponentPatch::standalone(model_.root(), file);
+                });
+                if (found != entries.end() && std::ranges::any_of(entries, [&](const auto& file) {
+                        return !ComponentPatch::candidate(model_.root(), file) || file.stem() != found->stem();
+                    })) {
+                    report(fail("Change one component at a time"));
+                    return;
+                }
+                componentEntry_ = found != entries.end();
+            }
             if (action == Action::NewFile || action == Action::NewFolder || action == Action::Rename)
                 creating_ = action;
             else if (action == Action::Cut) {
@@ -414,8 +448,8 @@ class FileTree {
         int y = int(pointer.y) + 8;
         if (y + 24 > ui.height) y = int(pointer.y) - 32;
         y = std::clamp(y, 0, std::max(0, ui.height - 24));
-        ui.fill({x, y, boxWidth, 24}, 0x325c87);
-        ui.textWithFont({x + 5, y, boxWidth - 10, 24}, label, 0xd0d0d0, "", fontSize);
+        ui.fill({x, y, boxWidth, 24}, Palette::accent);
+        ui.textWithFont({x + 5, y, boxWidth - 10, 24}, label, Palette::text, "", fontSize);
     }
 };
 }

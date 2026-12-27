@@ -55,7 +55,7 @@ class WidgetDrag {
             auto line = [&](Box b) {
                 int x = std::max(b.x, clip->x), y = std::max(b.y, clip->y);
                 int r = std::min(b.x + b.w, clip->x + clip->w), d = std::min(b.y + b.h, clip->y + clip->h);
-                if (r > x && d > y) ui.fill({x, y, r - x, d - y}, 0x56ddff);
+                if (r > x && d > y) ui.fill({x, y, r - x, d - y}, Palette::handle);
             };
             for (int i = 0; i < 4; ++i)
                 line(handle(current, i, true));
@@ -64,9 +64,9 @@ class WidgetDrag {
             line({current.x - 3, current.y - 3, 1, current.h + 6});
             line({current.x + current.w + 2, current.y - 3, 1, current.h + 6});
         } else {
-            ui.outline(current, 0x56ddff);
+            ui.outline(current, Palette::handle);
             for (int i = 0; i < 4; ++i)
-                ui.fill(handle(current, i), 0x56ddff);
+                ui.fill(handle(current, i), Palette::handle);
         }
     }
 };

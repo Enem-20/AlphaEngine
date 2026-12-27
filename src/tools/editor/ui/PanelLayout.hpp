@@ -100,7 +100,7 @@ class PanelLayout {
         return {};
     }
     void draw(Surface& ui) const {
-        auto line = [&](Edge edge, Box box) { ui.fill(box, edge == hover_ ? 0x538ac2 : 0x191919); };
+        auto line = [&](Edge edge, Box box) { ui.fill(box, edge == hover_ ? Palette::focus : Palette::border); };
         line(Edge::Left, {left - 1, 40, 3, ui.height - 63});
         line(Edge::Bottom, {0, bottom - 1, right, 3});
         line(Edge::Right, {right - 2, 40, 3, ui.height - 63});

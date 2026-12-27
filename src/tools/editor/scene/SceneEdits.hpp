@@ -3,6 +3,10 @@
 namespace Editor {
 struct SceneEdits {
     Document& document_;
+    int rootIndex{-1}, hiddenId{-1};
+    bool protectedSelection() const {
+        return rootIndex >= 0 && document_.edit.selected(rootIndex);
+    }
     static Object defaultObject(const Scene& scene, int i) {
         const bool spatial = scene.spatial();
         if (spatial) return {"Cube " + std::to_string(i), "Cube", 0, 0, 100, 100, "#61b2de"};
@@ -17,7 +21,7 @@ struct SceneEdits {
     int addObject(bool child) {
         auto& edit = document_.edit;
         auto& scene = edit.scene();
-        const int parent = child ? edit.index : -1;
+        const int parent = child && edit.object() ? edit.index : rootIndex;
         auto obj = defaultObject(scene, int(scene.objects.size()));
         if (parent >= 0) {
             auto& anchor = scene.objects[parent];
@@ -35,13 +39,17 @@ struct SceneEdits {
     Result<bool> reparent(const std::vector<int>& objects, int parent) {
         auto& edit = document_.edit;
         auto& scene = edit.scene();
+        if (parent == -1) parent = rootIndex;
         if (parent < -1 || parent >= int(scene.objects.size()))
             return fail("Invalid parent");
+        if ((parent >= 0 && scene.objects[parent].id == hiddenId) ||
+            (rootIndex >= 0 && std::ranges::contains(objects, rootIndex)))
+            return fail("Keep objects under the Origin root");
         Links links;
         if (auto status = links.resolve(scene.objects); !status)
             return fail(status.error());
         for (int child : objects)
-            if (child < 0 || child >= int(scene.objects.size()))
+            if (child < 0 || child >= int(scene.objects.size()) || scene.objects[child].id == hiddenId)
                 return fail("Invalid object");
         auto roots = links.roots(objects);
         std::erase_if(roots, [&](int child) {
@@ -64,6 +72,7 @@ struct SceneEdits {
         return true;
     }
     bool eraseObject() {
+        if (protectedSelection()) return false;
         auto& edit = document_.edit;
         auto& scene = edit.scene();
         auto selected = edit.selection();
@@ -110,6 +119,7 @@ struct SceneEdits {
         return true;
     }
     Result<int> duplicate() {
+        if (protectedSelection()) return fail("Cannot duplicate the Origin root");
         auto& e = document_.edit;
         auto next = e.scene();
         auto selected = e.selection();

@@ -29,7 +29,7 @@ class MeshPreview {
             auto source = mesh_.part().paint.source;
             if (ui.button({x,162,w,24},"Edit material",false,!source.empty())) { edit(source); return; }
         } else ui.text({x,128,w,24},std::to_string(mesh_.count())+" mesh parts");
-        ui.text({x,194,w,24},"Drag to rotate. Wheel to zoom.",0xaaaaaa);
+        ui.text({x,194,w,24},"Drag to rotate. Wheel to zoom.",Palette::muted);
         ui.text({x,222,w,24},mesh_.warning(),0xe7b361);
     }
 };

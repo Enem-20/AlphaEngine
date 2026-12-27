@@ -54,8 +54,8 @@ class TextInput {
             active = true;
             d.move(d.atColumn(0, left + std::max(0, int(ui.mouse.x) - b.x - 2) / 9));
         }
-        ui.fill(b, 0x212121);
-        ui.outline(b, active ? 0x467dae : 0x151515);
+        ui.fill(b, Palette::field);
+        ui.outline(b, active ? Palette::focus : Palette::border);
         const int columns = std::max(1, (b.w - 13) / 9);
         const int caret = d.column(d.cursor);
         left = std::clamp(left, std::max(0, caret - columns), caret);
@@ -63,13 +63,13 @@ class TextInput {
             int other = std::clamp(d.column(d.anchor) - left, 0, columns);
             ui.fill({b.x + 6 + std::min(caret - left, other) * 9, b.y + 3, std::abs(caret - left - other) * 9,
                      b.h - 6},
-                    0x325d89);
+                    Palette::accent);
         }
-        if (d.text.empty()) ui.text({b.x + 7, b.y, b.w - 12, b.h}, hint, 0xaaaaaa);
+        if (d.text.empty()) ui.text({b.x + 7, b.y, b.w - 12, b.h}, hint, Palette::muted);
         else {
             auto begin = d.atColumn(0, left);
             ui.text({b.x + 6, b.y, b.w - 10, b.h},
-                    std::string_view(d.text).substr(begin, d.atColumn(begin, columns) - begin), 0xe0e0e0,
+                    std::string_view(d.text).substr(begin, d.atColumn(begin, columns) - begin), Palette::text,
                     false, true);
         }
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(

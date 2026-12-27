@@ -22,7 +22,7 @@ class ComponentInspector {
     std::vector<const ComponentChoice*> options_;
     std::vector<std::string_view> labels_;
     int chosen_{-1}, page_{}, objectId_{};
-    unsigned revision_{};
+    std::uint64_t revision_{};
     bool anchored_{};
 
     std::vector<ComponentSource> sources_;
@@ -48,6 +48,7 @@ class ComponentInspector {
     }
 
   public:
+    bool adding() const { return tab_ == Tab::Add; }
     void open() {
         closeChoices();
         scan();
@@ -74,7 +75,7 @@ class ComponentInspector {
         if (ui.button({x + width - 50, y, 50, 23}, "Next", false, first_ + rows < count))
             first_ = std::min(count - rows, first_ + rows);
         ui.text({x + 50, y, width - 100, 23}, std::to_string(first_ + 1) + " / " + std::to_string(count),
-                0xaaaaaa, true);
+                Palette::muted, true);
     }
     static std::string number(double value) {
         char buffer[48];
@@ -94,7 +95,7 @@ class ComponentInspector {
         if (!choicesOpen()) return;
         auto* object = doc.edit.object();
         if (!anchored_ || !object || object->id != objectId_ || doc.edit.page != page_ ||
-            doc.history().head() != revision_) {
+            doc.revision() != revision_) {
             closeChoices();
             return;
         }
@@ -187,8 +188,8 @@ class ComponentInspector {
         auto& entries = doc.edit.object()->components;
         const bool edit = !live;
         if (!edit) closeChoices();
-        ui.fill({x, top, w, 26}, 0x303030);
-        ui.text({x + 6, top, w - 142, 26}, "Additional components", 0xeeeeee);
+        ui.separator({x - 7, top - 3, w + 14, 3});
+        ui.text({x, top, w - 140, 26}, "Components", Palette::heading);
         if (ui.button({x + w - 134, top + 1, 134, 24}, tab_ == Tab::Add ? "Cancel" : "+ Add Component",
                       tab_ == Tab::Add, edit)) {
             if (tab_ == Tab::Add) {
@@ -218,7 +219,7 @@ class ComponentInspector {
             int rows = std::max(1, (ui.height - listTop - 150) / 30);
             page(ui, x, listTop + 34, w, count, rows);
             if (!count)
-                ui.text({x, listTop + 34, w, 24}, "No matching components", 0xaaaaaa);
+                ui.text({x, listTop + 34, w, 24}, "No matching components", Palette::muted);
             int index = 0;
             for (const auto& entry : choices_) {
                 if (!available(entry))
@@ -244,7 +245,7 @@ class ComponentInspector {
             return true;
         }
         if (entries.empty())
-            ui.text({x, listTop, w, 24}, "No added components", 0xaaaaaa);
+            ui.text({x, listTop, w, 24}, "No added components", Palette::muted);
         int count = int(entries.size()) * 2;
         for (const auto& c : entries)
             count += int(c.fields.size()) + int(c.type.starts_with("UI/"));
@@ -254,13 +255,18 @@ class ComponentInspector {
         for (auto it = entries.begin(); it != entries.end(); ++it) {
             if (row >= rows)
                 break;
+            const int end = std::min(rows, row + 2 + int(it->fields.size()) + int(it->type.starts_with("UI/")));
+            if (end > 0) {
+                const int start = std::max(0, row);
+                const bool link = edit && it->type.starts_with("UI/");
+                ui.group({x - 7, listTop + start * 30, w + 14, (end - start) * 30 - 2},
+                         row < 0 || link ? std::string_view{} : std::string_view(it->type), 75);
+            }
             if (row >= 0) {
                 int y = listTop + row * 30;
-                ui.fill({x, y, w, 26}, 0x2a2a2a);
                 if (edit && it->type.starts_with("UI/")) {
                     if (ui.button({x, y, w - 72, 25}, "View " + it->type)) previewRequested = it->type;
-                } else
-                    ui.text({x + 6, y, w - 80, 26}, it->type, 0xeeeeee);
+                }
                 if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit)) {
                     closeChoices();
                     doc.store("Remove " + it->type);
@@ -297,12 +303,12 @@ class ComponentInspector {
                 });
                 auto label = selected == source->choices.end() ? number(value) : selected->label;
                 const Box box{x + 73, y, w - 73, 24};
-                ui.text({x, y, 69, 24}, field.name, 0xcccccc);
-                ui.fill(box, expanded ? 0x325d89 : ui.hover(box) && edit ? 0x404040 : 0x242424);
-                ui.outline(box, expanded ? 0x467dae : 0x1b1b1b);
-                ui.text({box.x + 6, y, box.w - 29, 24}, label, edit ? 0xe0e0e0 : 0x808080);
+                ui.text({x, y, 69, 24}, field.name, Palette::secondary);
+                ui.fill(box, expanded ? Palette::accent : ui.hover(box) && edit ? Palette::button : Palette::field);
+                ui.outline(box, expanded ? Palette::focus : Palette::border);
+                ui.text({box.x + 6, y, box.w - 29, 24}, label, edit ? Palette::text : Palette::disabled);
                 for (int i = 0; i < 4; ++i)
-                    ui.fill({x + w - 17 + i, y + 10 + i, 8 - i * 2, 1}, edit ? 0xd0d0d0 : 0x808080);
+                    ui.fill({x + w - 17 + i, y + 10 + i, 8 - i * 2, 1}, edit ? Palette::text : Palette::disabled);
                 if (expanded) {
                     anchored_ = true;
                     dropdown_.place(ui.absolute(box));
@@ -312,7 +318,7 @@ class ComponentInspector {
                     openField_ = field.name;
                     objectId_ = doc.edit.object()->id;
                     page_ = doc.edit.page;
-                    revision_ = doc.history().head();
+                    revision_ = doc.revision();
                     chosen_ = -1;
                     for (const auto& option : source->choices) {
                         if (option.field != field.name) continue;

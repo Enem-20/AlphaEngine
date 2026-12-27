@@ -38,6 +38,11 @@ template<> struct WidgetPolicy<Button> {
 template<> struct WidgetPolicy<ProgressBar> { static constexpr auto prepare = fixedRow<8>; };
 template<> struct WidgetPolicy<Slider> { static constexpr auto prepare = fixedRow<26>; };
 template<> struct WidgetPolicy<Icon> { static constexpr auto prepare = fixedRow<64>; };
+template<> struct WidgetPolicy<Row> { static constexpr auto prepare = fixedRow<32>; };
+template<> struct WidgetPolicy<Grid> { static constexpr auto prepare = fixedRow<120>; };
+template<> struct WidgetPolicy<Flow> { static constexpr auto prepare = fixedRow<120>; };
+template<> struct WidgetPolicy<Group> { static constexpr auto prepare = fixedRow<120>; };
+template<> struct WidgetPolicy<Separator> { static constexpr auto prepare = fixedRow<8>; };
 
 
 struct WidgetSchema {
@@ -61,6 +66,10 @@ struct WidgetSchema {
         return !std::strcmp(std::define_static_string(name<T>()), type);
     }
 
+    static bool adaptive(GameCanvas::Object& object) {
+        return object.getComponent<Row>() || object.getComponent<Grid>() || object.getComponent<Flow>();
+    }
+
     static bool visit(GameCanvas::Object* object, const char* type, bool add, auto&& invoke) {
         if (!type) return object != nullptr;
         if (!object) return false;
@@ -68,6 +77,9 @@ struct WidgetSchema {
         GameCanvas::anyType([&]<class T> {
             if (!matches<T>(type)) return false;
             auto* component = add ? object->addComponent<T>() : object->getComponent<T>();
+            if constexpr (std::is_same_v<T, RectTransform>) {
+                if (add && component && adaptive(*object)) component->width = component->height = 0;
+            }
             if (component) result = invoke(*component);
             return true;
         });

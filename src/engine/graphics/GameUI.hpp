@@ -51,8 +51,8 @@ struct PanelPainter {
 
 class GameCanvas {
     friend class WidgetStorage;
-    using Storage = detail::GameScenePolicy<GameLimits::widgets, GameLimits::dynamic, Icon, Label, Brush>;
-    using Page = BasicScene<Storage, Canvas, RectTransform, Icon, Label, Button, ProgressBar, Slider, Brush>;
+    using Storage = detail::GameScenePolicy<GameLimits::widgets, GameLimits::dynamic, Icon, Label, Brush, Group, Separator, Row, Grid, Flow>;
+    using Page = BasicScene<Storage, Canvas, RectTransform, Icon, Label, Button, ProgressBar, Slider, Brush, Group, Separator, Row, Grid, Flow>;
     using Position = std::conditional_t<Page::capacity <= 256, unsigned char, unsigned>;
     struct Handles {
         detail::GameBuffer<unsigned, GameLimits::dynamic ? 0 : GameLimits::widgets> ids;

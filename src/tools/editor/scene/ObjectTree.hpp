@@ -15,16 +15,17 @@ class ObjectTree {
     Links links_;
     std::set<int> folded_;
     int page_{-1}, selected_{-1}, drag_{-1}, scroll_{};
-    unsigned revision_{};
+    std::uint64_t revision_{};
     float grabX_{}, grabY_{};
     bool moving_{}, refresh_{true};
     std::uint64_t nextScroll_{};
-    void rebuild(const Scene& scene) {
+    void rebuild(const Scene& scene, int hiddenId) {
         refresh_ = false;
         rows_.clear();
         const int size = int(scene.objects.size());
         std::vector<int> first(size + 1, -1), next(size, -1);
         for (int i = size - 1; i >= 0; --i) {
+            if (scene.objects[i].id == hiddenId) continue;
             auto& head = first[links_.parents[i] + 1];
             next[i] = head;
             head = i;
@@ -76,10 +77,10 @@ class ObjectTree {
         page_ = -1;
     }
     void draw(Surface& ui, int width, int bottom, Document& doc, bool edit, auto&& select, auto&& create,
-              auto&& attach) {
+              auto&& attach, int rootIndex = -1, int hiddenId = -1) {
         auto& scene = doc.edit.scene();
         const int count = int(scene.objects.size());
-        bool changed = revision_ != doc.history().head() || page_ != doc.edit.page ||
+        bool changed = revision_ != doc.revision() || page_ != doc.edit.page ||
                        int(links_.parents.size()) != count;
         if (page_ != doc.edit.page) {
             folded_.clear();
@@ -92,7 +93,7 @@ class ObjectTree {
         if (changed) {
             if (!links_.resolve(scene.objects))
                 return;
-            revision_ = doc.history().head();
+            revision_ = doc.revision();
             refresh_ = true;
         }
         if (reveal && doc.edit.object()) {
@@ -101,7 +102,7 @@ class ObjectTree {
         }
         selected_ = doc.edit.index;
         if (refresh_)
-            rebuild(scene);
+            rebuild(scene, hiddenId);
         const int n = std::max(1, (bottom - 147) / 22);
         if (reveal && selected_ >= 0) {
             auto found = std::ranges::find(rows_, selected_, &Row::index);
@@ -110,7 +111,7 @@ class ObjectTree {
                 scroll_ = std::clamp(scroll_, pos - n + 1, pos);
             }
         }
-        ui.fill({0, 40, width, bottom - 40}, 0x383838);
+        ui.fill({0, 40, width, bottom - 40}, Palette::panel);
         ui.text({10, 40, width - 124, 26}, "Hierarchy");
         bool child = ui.button({width - 112, 42, 55, 22}, "+ Child", false, edit && doc.edit.object());
         if (child || ui.button({width - 56, 42, 51, 22}, "+ New", false, edit)) {
@@ -134,8 +135,8 @@ class ObjectTree {
         int target = -2;
         if (moving_ && (ui.hover(root) || ui.hover({0, 96, width, bottom - 145})))
             target = -1;
-        ui.fill(root, moving_ && ui.hover(root) ? 0x325d89 : 0x292929);
-        ui.text({11, 70, width - 18, 25}, moving_ ? "Drop here to unparent" : scene.name, 0xe8e8e8);
+        ui.fill(root, moving_ && ui.hover(root) ? Palette::accent : Palette::surface);
+        ui.text({11, 70, width - 18, 25}, moving_ ? "Move to root" : scene.name, Palette::text);
         if (ui.click(root))
             select(-1, false, false, {});
         const auto movingSelection = doc.edit.selection();
@@ -150,7 +151,7 @@ class ObjectTree {
                 target = i;
             const bool selected = std::ranges::contains(movingSelection, i);
             if (selected || hovered)
-                ui.fill(row, doc.edit.index == i ? 0x325c87 : selected ? 0x29435d : 0x444444);
+                ui.fill(row, doc.edit.index == i ? Palette::accent : selected ? Palette::selection : Palette::hover);
             if (depth)
                 ui.fill({indent - 4, row.y, 1, 22}, 0x646464);
             Box arrow{indent + 2, row.y, 19, 22};
@@ -158,7 +159,7 @@ class ObjectTree {
                 ui.text(arrow, folded_.contains(item.id) ? ">" : "v", 0xcfcfcf, true);
             ui.rawFill({indent + 24, row.y + 6, 10, 10}, item.rgb());
             ui.text({indent + 41, row.y, width - 45 - indent, 22}, item.name,
-                    item.origin.empty() ? 0xd0d0d0 : 0x91caff);
+                    item.origin.empty() ? Palette::text : Palette::heading);
             if (ui.click(row)) {
                 if (branch && ui.hover(arrow)) {
                     if (!folded_.erase(item.id))
@@ -171,7 +172,7 @@ class ObjectTree {
                 for (const auto& visibleRow : rows_)
                     order.push_back(visibleRow.index);
                 select(i, ui.gestures.control, ui.gestures.shift, order);
-                if (edit && doc.edit.selected(i)) {
+                if (edit && i != rootIndex && (rootIndex < 0 || !doc.edit.selected(rootIndex)) && doc.edit.selected(i)) {
                     drag_ = i;
                     grabX_ = mouse.x;
                     grabY_ = mouse.y;
@@ -181,7 +182,7 @@ class ObjectTree {
                 bool valid = true;
                 for (int rootIndex : roots)
                     valid &= links_.accepts(rootIndex, i);
-                ui.outline(row, valid ? 0x7ac2fe : 0xdc7769);
+                ui.outline(row, valid ? Palette::handle : Palette::error);
             }
         }
         if (moving_) {
@@ -190,7 +191,7 @@ class ObjectTree {
             ui.text({10, bottom - 28, width - 14, 24},
                     valid ? (target < 0 ? "Move to root" : "Parent: " + scene.objects[target].name)
                           : "Cannot drop here",
-                    valid ? 0x9fcdfa : 0xff9288);
+                    valid ? Palette::heading : Palette::error);
             if (mouse.released && target >= -1) {
                 if (valid && target >= 0)
                     folded_.erase(scene.objects[target].id);
@@ -204,7 +205,7 @@ class ObjectTree {
                 if (ui.button({74, bottom - 49, 65, 22}, "Down"))
                     scroll_ += n;
             }
-            ui.text({10, bottom - 25, width - 10, 23}, std::to_string(count) + " objects", 0xaaaaaa);
+            ui.text({10, bottom - 25, width - 10, 23}, std::to_string(count - int(hiddenId >= 0)) + " objects", Palette::muted);
         }
         if (mouse.released || (!mouse.down && !mouse.pressed))
             cancel();

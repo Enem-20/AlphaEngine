@@ -11,7 +11,7 @@ class CanvasView {
     std::vector<int> movingBranch_;
     bool dragging_{}, moved_{};
     float dx_{}, dy_{};
-    unsigned dragRevision_{};
+    std::uint64_t dragRevision_{};
     int dragPage_{};
     Marquee marquee_;
 
@@ -57,22 +57,22 @@ class CanvasView {
                                                        originY + object.y * scale, scale, sprite);
             const auto outline = clip({bounds.x - 2, bounds.y - 2, bounds.w + 4, bounds.h + 4}, area);
             if (!outline.w || !outline.h) return;
-            const unsigned color = active ? 0xffa547 : 0x56ddff;
+            const unsigned color = active ? Palette::activeHandle : Palette::handle;
             fill({outline.x, outline.y, outline.w, 1}, color);
             fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, color);
             fill({outline.x, outline.y, 1, outline.h}, color);
             fill({outline.x + outline.w - 1, outline.y, 1, outline.h}, color);
         };
-        fill(area, 0x222222);
-        fill(visible, 0x292c30);
+        fill(area, Palette::inset);
+        fill(visible, Palette::surface);
         if (grid) {
             const auto gridStep = std::max(16LL, 16LL * std::llround(.5 / scale));
             for (long long i = 0; i < cw; i += gridStep)
                 fill(clip({originX + int(i * scale), visible.y, 1, visible.h}, visible),
-                         i % 64 ? 0x34373b : 0x414449);
+                         i % 64 ? Palette::panel : Palette::button);
             for (long long i = 0; i < ch; i += gridStep)
                 fill(clip({visible.x, originY + int(i * scale), visible.w, 1}, visible),
-                         i % 64 ? 0x34373b : 0x414449);
+                         i % 64 ? Palette::panel : Palette::button);
         }
         auto mx = (ui.mouse.x - originX) / scale, my = (ui.mouse.y - originY) / scale;
         const bool pointing = !navigation.moving() && !dialogue && ui.hover(area) && !dragging_ &&
@@ -119,7 +119,7 @@ class CanvasView {
                 dx_ = mx - o.x;
                 dy_ = my - o.y;
                 dragPage_ = edit.page;
-                dragRevision_ = document.history().head();
+                dragRevision_ = document.revision();
                 moved_ = false;
                 movingBranch_.clear();
                 auto selected = edit.selection();
@@ -157,7 +157,7 @@ class CanvasView {
         auto marquee = marquee_.update(ui.mouse, navigation.moving(), area, int(objects.size()), collect, selectGroup);
         transform.update(document,ui.mouse,snap,view,{},scale);
         if (transform.gizmoEnabled() || !ui.mouse.down ||
-            (dragging_ && (dragPage_ != edit.page || dragRevision_ != document.history().head())))
+            (dragging_ && (dragPage_ != edit.page || dragRevision_ != document.revision())))
             dragging_ = false;
         if (dragging_ && edit.object()) {
             auto* o = edit.object();
@@ -171,7 +171,7 @@ class CanvasView {
                 if (!moved_)
                     document.store("Move " + o->name);
                 moved_ = true;
-                dragRevision_ = document.history().head();
+                dragRevision_ = document.revision();
                 edit.scene().move(movingBranch_, nx - o->x, ny - o->y);
             }
         } else
@@ -216,7 +216,7 @@ class CanvasView {
             fill(rect, o.rgb(), surface);
             if (highlighted) {
                 auto outline = clip({rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4}, area);
-                const unsigned outlineColor = i == edit.index ? 0xffa547 : 0x56ddff;
+                const unsigned outlineColor = i == edit.index ? Palette::activeHandle : Palette::handle;
                 fill({outline.x, outline.y, outline.w, 1}, outlineColor);
                 fill({outline.x, outline.y + outline.h - 1, outline.w, 1}, outlineColor);
                 fill({outline.x, outline.y, 1, outline.h}, outlineColor);
@@ -235,7 +235,7 @@ class CanvasView {
         }
         if (marquee) {
             const auto& marqueeBox = *marquee;
-            const unsigned color = 0x62b8ff;
+            const unsigned color = Palette::handle;
             fill(clip({marqueeBox.x, marqueeBox.y, marqueeBox.w, 1}, area), color);
             fill(clip({marqueeBox.x, marqueeBox.y + marqueeBox.h, marqueeBox.w, 1}, area), color);
             fill(clip({marqueeBox.x, marqueeBox.y, 1, marqueeBox.h}, area), color);

@@ -1,5 +1,7 @@
 #pragma once
 #include <Alpha/Engine/WidgetSchema.hpp>
+#include <charconv>
+#include <cstdio>
 
 namespace Editor {
 class WidgetFields {
@@ -8,6 +10,8 @@ class WidgetFields {
     struct Field {
         std::string_view key;
         Kind kind;
+        bool own;
+        std::string fallback;
     };
     struct Definition {
         std::string_view name;
@@ -25,7 +29,21 @@ class WidgetFields {
                                           : !std::is_arithmetic_v<Value> ? Kind::Text
                                           : std::is_same_v<Value, bool>  ? Kind::Flag
                                                                          : Kind::Number;
-                    if (key != "window" && key != "visible") entry.fields.push_back({key, type});
+                    constexpr bool own = std::meta::parent_of(member) == ^^T;
+                    if (key == "window" || key == "visible") return;
+                    auto& field = entry.fields.emplace_back(key, type, own, std::string{});
+                    if constexpr (own && (std::is_same_v<T, UI::Group> || std::is_same_v<T, UI::Separator> || UI::Arrangement::accepts(Schema::name<T>()))) {
+                        constexpr T defaults{};
+                        if constexpr (type == Kind::Color) {
+                            char color[10];
+                            std::snprintf(color, sizeof(color), "#%08x", unsigned(defaults.[:member:]));
+                            field.fallback = color;
+                        } else if constexpr (type == Kind::Number) {
+                            char number[32];
+                            auto end = std::to_chars(number, number + sizeof(number), defaults.[:member:]).ptr;
+                            field.fallback.assign(number, end);
+                        }
+                    }
                 });
             });
             return catalog;
@@ -34,10 +52,9 @@ class WidgetFields {
     }
     static Kind lookup(std::string_view key, bool named) {
         if (named) {
-            if (key == "color") return Kind::Color;
-            if (key == "wrapText" || key == "visible") return Kind::Flag;
-            if (key == "parent" || key == "text" || key == "sprite") return Kind::Text;
-            return Kind::Number;
+            if (key == "visible") return Kind::Flag;
+            if (key == "align") return Kind::Number;
+            if (key == "parent" || key == "sprite") return Kind::Text;
         }
         for (auto& entry : definitions())
             for (auto& field : entry.fields)
@@ -71,6 +88,15 @@ class WidgetFields {
     }
     static void each(const auto& source, int id, auto prop) {
         if (source.named()) {
+            const auto kind = source.kind(id);
+            if (kind == "Group" || kind == "Separator" || UI::Arrangement::accepts(kind)) {
+                for (auto key : {"position", "sizeDelta", "pivot", "anchorMin", "anchorMax", "visible"}) prop(key);
+                for (auto& type : definitions())
+                    if (type.name == kind)
+                        for (auto& field : type.fields)
+                            if (field.own) prop(std::string(field.key), field.fallback);
+                return;
+            }
             for (auto key : {"position", "sizeDelta", "pivot", "anchorMin", "anchorMax", "text", "fontSize",
                              "align", "color", "sprite", "spacing", "wrapText", "visible", "padding"})
                 prop(key, std::string_view(key) == "color" ? "#ffffffff" : "");
@@ -79,16 +105,17 @@ class WidgetFields {
         auto kind = source.kind(id);
         if (kind == "Text") kind = "Label";
         if (kind == "Image") kind = "Icon";
-        const bool flow = source.kind(0) == "Column" && id != 0;
+        const bool managed = source.managed(id);
+        const bool wrap = managed && source.kind(source.parent(id)) == "Flow";
         for (auto& type : definitions())
             if (type.name == kind) {
                 for (auto& field : type.fields) {
                     auto key = field.key;
-                    if (flow && (key == "x" || key == "y" || key == "width" || key.starts_with("anchor") ||
-                                 key.starts_with("relative") || key.starts_with("pivot")))
+                    if (managed && (key == "x" || key == "y" || (!wrap && (key == "width" || key == "relativeWidth")) ||
+                                    key.starts_with("anchor") || key.starts_with("pivot")))
                         continue;
                     if (key == "size" && !source.value(id, "fontSize").empty()) key = "fontSize";
-                    prop(std::string(key));
+                    prop(std::string(key), field.fallback);
                 }
                 return;
             }

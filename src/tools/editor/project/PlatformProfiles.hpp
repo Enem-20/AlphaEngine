@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -40,6 +41,8 @@ class PlatformProfiles {
     };
     struct Target {
         Strings facts, port;
+        std::string groups, suffix, output;
+        bool limited{};
         std::map<std::string, Option> options;
     };
     struct Profile {
@@ -48,6 +51,7 @@ class PlatformProfiles {
     };
     std::string host;
     Strings labels, active;
+    std::set<std::string> builds;
     std::map<std::string, Target> targets;
     std::map<std::string, Profile> profiles;
 
@@ -75,6 +79,10 @@ class PlatformProfiles {
             if (!identifier(id) || !facts || !options)
                 return fail("Invalid target " + id);
             auto &target = targets[id];
+            target.groups = get(entry, "groups");
+            target.suffix = get(entry, "buildSuffix");
+            target.output = get(entry, "output") == "." ? "" : "bin";
+            target.limited = get(entry, "memoryReport") == "RAM1";
             for (auto key : {"name", "entry", "runtime", "arch", "abi", "triple"})
                 target.port[key] = get(entry, key);
             for (auto &[key, value] : *facts)
@@ -97,7 +105,8 @@ class PlatformProfiles {
         }
         host = get(*schema, "host");
         if (!targets.contains(host))
-            host = targets.begin()->first;
+            return fail("Unknown editor host " + host);
+        builds.insert(host);
         file_ = root / "game.platforms.json";
         std::error_code error;
         if (!std::filesystem::exists(file_, error) && !error)
@@ -128,6 +137,17 @@ class PlatformProfiles {
             if (!profiles.contains(id) || profiles.at(id).base != base)
                 return fail("Invalid profile for " + base);
             active[base] = id;
+        }
+        builds = {active.at(host)};
+        if (auto *field = settings->find("build")) {
+            auto *chosen = field->getIf<Alpha::Json::Array>();
+            if (!chosen || chosen->empty()) return fail("Select at least one build profile");
+            builds.clear();
+            for (const auto &item : *chosen) {
+                auto id = text(item);
+                if (!profiles.contains(id) || !builds.insert(id).second)
+                    return fail("Invalid or duplicate build profile " + id);
+            }
         }
         return {};
     }
@@ -160,6 +180,12 @@ class PlatformProfiles {
     }
     Status save() {
         using namespace Alpha::Engine;
+        if (builds.empty()) return fail("Select at least one build profile");
+        Alpha::Json::Array queue;
+        for (const auto &id : builds) {
+            if (!profiles.contains(id)) return fail("Unknown build profile " + id);
+            queue.emplace_back(id);
+        }
         std::error_code ec;
         if (original_) {
             auto disk = readDocumentFile(file_);
@@ -180,7 +206,8 @@ class PlatformProfiles {
             list[id] = Object{{"base", p.base}, {"features", std::move(changes)}};
         }
         auto json =
-            Alpha::Json::Codec{}.serialize(Object{{"active", std::move(selection)}, {"profiles", std::move(list)}});
+            Alpha::Json::Codec{}.serialize(Object{{"active", std::move(selection)}, {"profiles", std::move(list)},
+                                                  {"build", std::move(queue)}});
         if (!json)
             return fail(json.error());
         json->push_back('\n');

@@ -128,7 +128,135 @@ static void checkIndexedFocus() {
     CHECK(ui.focus() == 0);
 }
 
+template<unsigned Capacity>
+static void checkAdaptiveLayout() {
+    FixedPage<4> page;
+    FixedUI<Capacity> ui;
+    auto* first = page.createObject();
+    auto* root = page.createObject();
+    auto* second = page.createObject();
+    auto* last = page.createObject();
+    CHECK(root->addComponent(RectTransform{.width=0, .height=0}));
+    auto* grid = root->addComponent(Grid{.padding=4, .gap=3, .minCellWidth=30, .columns=2});
+    CHECK(grid);
+    unsigned tag = 0;
+    for (auto* item : {first, second, last}) {
+        CHECK(item->addComponent(RectTransform{.parent=root->id(), .width=42, .height=12}));
+        CHECK(item->addComponent(FixedImage{.color=(++tag << 8) | 255}));
+    }
+    Pixels cells[4]{};
+    auto draw = [&](int width) {
+        return ui.frame(page, width, 160, {}, [&](int x, int y, int w, int h, unsigned color) {
+            CHECK(color && color <= 3);
+            cells[color] = {x, y, w, h};
+            return true;
+        });
+    };
+    MUST(draw(111));
+    CHECK(cells[1].width == 50 && cells[2].x == 57 && cells[3].y == 19);
+    grid->columns = 0;
+    MUST(draw(111));
+    CHECK(cells[1].width == 33 && cells[3].x == 75 && cells[3].y == 4);
+    grid->minCellWidth = 0;
+    CHECK_ERROR(draw(111));
+    grid->minCellWidth = 30;
+    CHECK(root->addComponent<Row>());
+    CHECK_ERROR(draw(111));
+    CHECK(root->removeComponent<Grid>());
+    second->getComponent<RectTransform>()->visible = false;
+    MUST(draw(111));
+    CHECK(cells[1].width == 53 && cells[3].width == 52 && cells[3].x == 59);
+    CHECK(root->removeComponent<Row>());
+    CHECK(root->addComponent(Flow{.gap=3}));
+    MUST(draw(87));
+    CHECK(cells[3].x == 45 && cells[3].y == 0);
+    MUST(draw(86));
+    CHECK(cells[3].x == 0 && cells[3].y == 15);
+    MUST(draw(20));
+    CHECK(cells[1].width == 20 && cells[3].width == 20);
+}
+
+template<unsigned Capacity>
+static void checkNestedLayout() {
+    FixedPage<4> page;
+    FixedUI<Capacity> ui;
+    auto* first = page.createObject();
+    auto* row = page.createObject();
+    auto* root = page.createObject();
+    auto* last = page.createObject();
+    CHECK(root->addComponent(Canvas{.referenceWidth=100, .referenceHeight=60}));
+    CHECK(root->addComponent(Grid{.padding=2, .columns=1}));
+    auto* bounds = row->addComponent(RectTransform{.parent=root->id(), .height=20});
+    CHECK(bounds && row->addComponent(Row{.padding=1, .gap=2}));
+    for (auto* child : {first, last}) {
+        CHECK(child->addComponent(RectTransform{.parent=row->id(), .height=30}));
+        CHECK(child->addComponent(FixedImage{}));
+    }
+    unsigned count{};
+    auto draw = [&](int scale) {
+        count = 0;
+        MUST(ui.frame(page, 100 * scale, 60 * scale, {}, [&](int x, int y, int w, int h, unsigned) {
+            CHECK(x == (count ? 51 : 3) * scale && y == 3 * scale);
+            CHECK(w == 46 * scale && h == 18 * scale);
+            ++count;
+            return true;
+        }));
+        return count;
+    };
+    CHECK(draw(2) == 2);
+    bounds->visible = false;
+    CHECK(draw(2) == 0);
+    bounds->visible = true;
+    bounds->parent = 1000;
+    CHECK(draw(1) == 0);
+    bounds->parent = root->id();
+    CHECK(draw(1) == 2);
+}
+
+template<unsigned Capacity>
+static void checkGroupLayout() {
+    FixedPage<3> page;
+    FixedUI<Capacity> ui;
+    auto* line = page.createObject();
+    auto* group = page.createObject();
+    auto* nested = page.createObject();
+    CHECK(line && group && nested);
+    CHECK(group->addComponent(RectTransform{.width=90, .height=60}));
+    auto* style = group->addComponent(Group{.title="Test", .padding=3, .headerHeight=12});
+    CHECK(style && nested->addComponent(RectTransform{.parent=group->id(), .width=0, .height=0, .relativeWidth=1, .relativeHeight=1}));
+    CHECK(nested->addComponent(Group{.padding=2, .borderWidth=0, .background=0}));
+    CHECK(line->addComponent(RectTransform{.parent=nested->id(), .x=-10, .width=150, .height=6}));
+    CHECK(line->addComponent(Separator{.color=0xff00ffff}));
+    Pixels drawn{};
+    auto frame = [&] {
+        drawn = {};
+        MUST(ui.frame(page, 320, 240, {}, [&](int x, int y, int w, int h, unsigned rgb) {
+            if (rgb == 0xff00ff) drawn = {x, y, w, h};
+            return true;
+        }));
+    };
+    frame();
+    CHECK(drawn.x == 6 && drawn.y == 20 && drawn.width == 78 && drawn.height == 1);
+    style->padding = 5;
+    frame();
+    CHECK(drawn.x == 8 && drawn.width == 74);
+    style->headerHeight = 1000;
+    frame();
+    CHECK(drawn.empty());
+    CHECK(group->removeComponent<Group>());
+    frame();
+    CHECK(drawn.x == 2 && drawn.y == 4 && drawn.width == 86);
+}
+
 int main() {
+    checkNestedLayout<4>();
+    checkAdaptiveLayout<4>();
+    checkGroupLayout<3>();
+#if !ALPHA_PS1
+    checkNestedLayout<0>();
+    checkAdaptiveLayout<0>();
+    checkGroupLayout<0>();
+#endif
     checkContentOrder<0>();
     checkContentOrder<2>();
     checkIndexedFocus();

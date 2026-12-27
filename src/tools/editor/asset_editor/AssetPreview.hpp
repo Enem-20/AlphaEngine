@@ -89,7 +89,7 @@ class AssetPreview {
         if (area.w < 100 || area.h < 68) return {};
         auto& frame = runtime.draw();
         Box box{area.x,area.y+32,area.w,area.h-32};
-        ui.fill({area.x,area.y,area.w,32},0x303030);
+        ui.fill({area.x,area.y,area.w,32},Palette::background);
         if (ui.button({area.x+6,area.y+4,62,24},"Scene")) { close(); return {}; }
         if (ui.button({area.x+72,area.y+4,46,24},"Fit")) reset();
         ui.text({area.x+126,area.y+4,area.w-130,24},path.filename().string());

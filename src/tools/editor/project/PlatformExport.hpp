@@ -17,7 +17,8 @@ struct PlatformComparison {
             rows.push_back(std::move(row));
         };
         add("Target", [&](const auto &id) { return model.target(id).port.at("name"); });
-        add("Used for build",
+        add("Build Game", [&](const auto &id) { return model.builds.contains(id) ? "Yes" : "No"; });
+        add("Default profile",
             [&](const auto &id) { return model.active.at(model.profiles.at(id).base) == id ? "Yes" : "No"; });
         std::map<std::string, bool> facts;
         for (auto &[base, target] : model.targets)

@@ -111,7 +111,7 @@ class GamePreview {
             }
         }
         if (!valid_) {
-            controls.text({view.x + 8, view.y + 8, view.w, 23}, "Invalid UI layout or dialogue", 0xff9988);
+            controls.text({view.x + 8, view.y + 8, view.w, 23}, "Invalid UI layout or dialogue", Palette::error);
             return;
         }
 #if defined(ALPHA_EDITOR_PANEL_PREVIEW)
@@ -122,7 +122,7 @@ class GamePreview {
                 trace.emplace(*context, !context->focus.empty());
             }
             if (!panel_.draw(controls, runtime, view))
-                controls.text({view.x + 8, view.y + 8, view.w, 23}, "Panel draw failed", 0xff9988);
+                controls.text({view.x + 8, view.y + 8, view.w, 23}, "Panel draw failed", Palette::error);
             return;
         }
 #endif
@@ -153,7 +153,7 @@ class GamePreview {
             }
         } else
             canvas.draw(preview_.layout);
-        if (!canvas.ok) controls.text({view.x + 8, view.y + 8, view.w, 23}, "UI draw failed", 0xff9988);
+        if (!canvas.ok) controls.text({view.x + 8, view.y + 8, view.w, 23}, "UI draw failed", Palette::error);
     }
 };
 }

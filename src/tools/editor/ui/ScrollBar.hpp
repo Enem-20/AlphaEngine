@@ -26,7 +26,7 @@ class ScrollBar {
             double ratio = std::clamp(double(pointer - grab_ - start) / travel, 0., 1.);
             offset = int(ratio * limit + .5);
         }
-        ui.fill(track, 0x1d1e20);
+        ui.fill(track, Palette::field);
         Box thumb = upright ? Box{track.x + 1, position(), thickness - 2, size}
                             : Box{position(), track.y + 1, size, thickness - 2};
         ui.fill(thumb, grab_ >= 0 || ui.hover(track) ? 0x898f96 : 0x595e64);

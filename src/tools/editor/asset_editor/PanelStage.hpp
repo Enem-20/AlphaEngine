@@ -15,7 +15,7 @@ class PanelStage {
     int width_{}, height_{};
     float scale_{1};
     bool live_{}, described_{};
-    std::vector<UI::Pixels> occurrences_;
+    std::vector<UI::Pixels> occurrences_, clips_;
     struct Region {
         UI::Pixels box;
         unsigned id;
@@ -62,7 +62,12 @@ class PanelStage {
             auto id = unsigned(names_.size());
             ids_.emplace(names_.back(), id);
             bool button = spec.normal != spec.pressed || spec.normal != spec.highlighted;
-            auto kind = button                 ? "Button"
+            auto kind = spec.arrangement.kind == UI::Arrangement::Horizontal ? "Row"
+                        : spec.arrangement.kind == UI::Arrangement::Cells ? "Grid"
+                        : spec.arrangement.kind == UI::Arrangement::Wrap ? "Flow"
+                        : spec.group             ? "Group"
+                        : spec.separator       ? "Separator"
+                        : button               ? "Button"
                         : !spec.text.empty()   ? "Label"
                         : !spec.sprite.empty() ? "Image"
                                                : "Panel";
@@ -84,12 +89,14 @@ class PanelStage {
         scale_ = layout_.scale();
         width_ = view.w;
         height_ = view.h;
-        UI::Pixels clip{0, 0, width_, height_};
-        for (auto& item : items_) {
-            auto rect = layout_.place(names_[item.id - 1], {0, 0, width_, height_}, layout_.scale());
+        clips_.resize(items_.size());
+        unsigned index = 0;
+        layout_.visit({0, 0, width_, height_}, scale_, [&](const auto&, auto rect, auto clip) {
+            auto& item = items_[index];
             item.area = {rect.x, rect.y, rect.w, rect.h};
+            clips_[index++] = clip;
             item.visible = item.area.intersect(clip);
-        }
+        }, true);
         return {};
     }
     void select(unsigned id) {
@@ -232,18 +239,13 @@ class PanelStage {
             auto& spec = layout_[names_[item.id - 1]];
             auto a = item.area;
             UI::WidgetArea rect{view.x + a.x, view.y + a.y, a.width, a.height};
-            if (!spec.sprite.empty() || (spec.text.empty() && spec.color != 0xffffffff)) {
-                const auto tint = item.id != over_ ? spec.normal
-                                  : held_ == over_ ? spec.pressed
-                                                   : spec.highlighted;
-                if (!spec.visible) {
-                    auto shown = spec;
-                    shown.visible = true;
-                    canvas.background(rect, shown, layout_.scale(), tint);
-                } else
-                    canvas.background(rect, spec, layout_.scale(), tint);
+            const auto tint = item.id != over_ ? spec.normal : held_ == over_ ? spec.pressed : spec.highlighted;
+            canvas.area = clip;
+            if (!root && item.id <= clips_.size()) {
+                const auto bounds = clips_[item.id - 1];
+                canvas.area = {view.x + bounds.x, view.y + bounds.y, bounds.width, bounds.height};
             }
-            if (!spec.text.empty()) canvas.label(rect, spec, spec.text, layout_.scale());
+            canvas.widget(spec, rect, layout_.scale(), tint);
         }
         return canvas.ok ? Status{} : fail("UI preview draw failed");
     }

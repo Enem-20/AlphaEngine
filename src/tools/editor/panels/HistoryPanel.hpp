@@ -54,9 +54,9 @@ class HistoryPanel {
             Box line{b.x, b.y + (i - first_) * 23, b.w, 22};
             bool head = row.id == history.head(), saved = row.id == history.saved();
             if (head || ui.hover(line))
-                ui.fill(line, head ? 0x325d89 : 0x424242);
+                ui.fill(line, head ? Palette::accent : Palette::hover);
             int x = line.x + 14 + std::min(row.lane, lanes) * 16;
-            unsigned color = saved ? 0x79c49e : head ? 0xffffff : 0x939393;
+            unsigned color = saved ? Palette::success : head ? 0xffffff : Palette::muted;
             if (row.parent) {
                 bool branch = i > 0 && rows_[i - 1].id != row.parent;
                 if (row.lane <= lanes && (branch || (i > 0 && rows_[i - 1].fork))) {
@@ -74,9 +74,9 @@ class HistoryPanel {
             name += "   ";
             name += row.label;
             ui.text({x + 10, line.y, b.x + b.w - x - (saved ? 75 : 13), 22}, name,
-                    head ? 0xffffff : 0xd0d0d0);
+                    head ? 0xffffff : Palette::text);
             if (saved)
-                ui.text({b.x + b.w - 58, line.y, 56, 22}, "Saved", 0x89d7ae);
+                ui.text({b.x + b.w - 58, line.y, 56, 22}, "Saved", Palette::success);
             if (enabled && ui.click(line))
                 chosen = row.id;
         }
@@ -96,7 +96,7 @@ class HistoryPanel {
               bool popup = false) {
         if (b.w < 150 || b.h < 50)
             return;
-        ui.fill(b, 0x303030);
+        ui.fill(b, Palette::background);
         if (popup)
             ui.outline(b, 0x171717);
         const int y = b.y + 4;
@@ -114,7 +114,7 @@ class HistoryPanel {
         auto drawHistory = [&](const auto& h) {
             if (right - b.x >= 230) {
                 ui.text({b.x + 132, y, right - b.x - 236, 23},
-                        code_ ? script.document().path.filename().string() : "History", 0xaaaaaa);
+                        code_ ? script.document().path.filename().string() : "History", Palette::muted);
                 if (ui.button({right - 102, y, 50, 23}, "Undo", false, enabled && h.target(false)))
                     return h.target(false);
                 if (ui.button({right - 51, y, 50, 23}, "Redo", false, enabled && h.target(true)))

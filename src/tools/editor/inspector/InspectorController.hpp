@@ -6,34 +6,43 @@
 
 namespace Editor {
 class InspectorController {
-    Document& document_;
     Surface& ui_;
     PlaySession& play_;
     ComponentInspector& components_;
     const PanelLayout& panels_;
     Status issue_;
+    int scroll_{};
     std::string originalKey, originalDraft;
     std::optional<InspectorField> focused;
-    static constexpr unsigned border = 0x1b1b1b, dim = 0xaaaaaa, blue = 0x467dae;
+    static constexpr unsigned border = Palette::border, dim = Palette::muted, focusBorder = Palette::focus;
 
 public:
-    InspectorController(Document& document, Surface& ui, PlaySession& play, ComponentInspector& components,
+    InspectorController(Surface& ui, PlaySession& play, ComponentInspector& components,
                         const PanelLayout& panels)
-        : document_(document), ui_(ui), play_(play), components_(components), panels_(panels) {}
+        : ui_(ui), play_(play), components_(components), panels_(panels) {}
 
     std::string activeKey, draft;
     bool canvasSelected{};
     InspectorNumberDrag numberDrag;
     bool numberHover{};
+    void resetScroll() { scroll_ = 0; }
+    void body(int x, int w, int bottom, auto draw) {
+        constexpr int top = 150;
+        const int available = ui_.height - 26;
+        Box area{x - 7, top, w + 14, available - top};
+        scroll_ = std::clamp(scroll_ + ui_.scroll(area) * 30, 0, std::max(0, bottom - available));
+        if (bottom <= available) draw();
+        else ui_.region(area, area.x, top + scroll_, ui_.width, ui_.height, draw);
+    }
 
-    void commit(auto apply, auto external) {
+    void commit(Document& doc, auto apply, auto external) {
         if (activeKey.empty()) return;
         auto key = std::exchange(activeKey, {});
         auto field = std::exchange(focused, {});
         canvasSelected = false;
         if (key == std::exchange(originalKey, {}) && draft == originalDraft) return;
         if (key == "Canvas W" || key == "Canvas H") {
-            const auto& scene = document_.edit.scene();
+            const auto& scene = doc.edit.scene();
             const auto size = key == "Canvas W" ? scene.canvasWidth : scene.canvasHeight;
             if (draft.empty() || draft == std::to_string(size)) return;
         }
@@ -70,15 +79,15 @@ public:
     }
     void drawField(Box input, const std::string& value, const std::string& key, bool hovered = false) {
         bool selected = canvasSelected && key == activeKey && (key == "Canvas W" || key == "Canvas H");
-        ui_.fill(input, selected ? 0x325d89 : hovered ? 0x303030 : 0x242424);
-        ui_.outline(input, key == activeKey || numberDrag.editing(key) ? blue : border);
+        ui_.fill(input, selected ? Palette::accent : hovered ? Palette::background : Palette::field);
+        ui_.outline(input, key == activeKey || numberDrag.editing(key) ? focusBorder : border);
         ui_.text({input.x + 6, input.y, input.w - 10, 24}, key == activeKey ? draft + "|" : value);
     }
     void editBox(Box input, const std::string& value, const std::string& key) {
         drawField(input, value, key);
         if (!play_.playing() && ui_.click(input)) focusField(key, value);
     }
-    void numberBox(Box input, double value, InspectorField field, InspectorNumber number) {
+    void numberBox(Document& doc, Box input, double value, InspectorField field, InspectorNumber number) {
         const auto& key = field.label();
         const bool hover = !play_.playing() && !components_.choicesOpen() && !numberDrag.active() && ui_.hover(input);
         const auto label = InspectorNumber::text(value);
@@ -95,35 +104,35 @@ public:
             mouse.pressX += box.x - input.x;
             mouse.pressY += box.y - input.y;
             activeKey.clear();
-            numberDrag.begin(document_, mouse, box, std::move(field), label, value, number);
+            numberDrag.begin(doc, mouse, box, std::move(field), label, value, number);
         }
     }
-    void numericField(int y, InspectorField field, double value, InspectorNumber number) {
+    void numericField(Document& doc, int y, InspectorField field, double value, InspectorNumber number) {
         const auto box = fieldBox(y, field.label());
-        numberBox(box, value, std::move(field), number);
+        numberBox(doc, box, value, std::move(field), number);
     }
 
-    void transform(int x, int w, const Object& objectData, GameObject* object, bool edit) {
-        auto& e = document_.edit;
+    void transform(Document& doc, int x, int w, const Object& objectData, GameObject* object, bool edit) {
+        auto& e = doc.edit;
         if (objectData.spatial()) {
             auto& scene = e.scene();
             ui_.text({x, 430, 69, 24}, "1 unit =", dim);
-            numberBox({x + 73, 430, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
+            numberBox(doc, {x + 73, 430, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
             if (ui_.button({x + w - 65, 430, 65, 24}, scene.unitAlias.empty() ? "Units" : scene.unitAlias,
                            false, edit)) {
-                document_.store("Change unit label");
+                doc.store("Change unit label");
                 scene.unitAlias = scene.unitAlias.empty() ? "m" : scene.unitAlias == "m" ? "ft" : "";
             }
             const int step = (w - 72) / 3;
             for (int i = 0; i < 3; ++i)
                 ui_.text({x + 73 + i * step, 457, step - 3, 18}, i == 0 ? "X" : i == 1 ? "Y" : "Z",
-                         i == 0 ? 0xe58d88 : i == 1 ? 0x97ca96 : 0x81b4e1, true);
+                         i == 0 ? Palette::axisX : i == 1 ? Palette::axisY : Palette::axisZ, true);
             auto row = [&](int y, const std::string& title, InspectorField kx, InspectorField ky, InspectorField kz,
                            double vx, double vy, double vz, InspectorNumber number) {
                 ui_.text({x, y, 71, 24}, title, dim);
-                numberBox({x + 73, y, step - 3, 24}, vx, std::move(kx), number);
-                numberBox({x + 73 + step, y, step - 3, 24}, vy, std::move(ky), number);
-                numberBox({x + 73 + step * 2, y, step - 3, 24}, vz, std::move(kz), number);
+                numberBox(doc, {x + 73, y, step - 3, 24}, vx, std::move(kx), number);
+                numberBox(doc, {x + 73 + step, y, step - 3, 24}, vy, std::move(ky), number);
+                numberBox(doc, {x + 73 + step * 2, y, step - 3, 24}, vz, std::move(kz), number);
             };
             const auto suffix = scene.unitAlias.empty() ? "" : " " + scene.unitAlias;
             row(477, "Pos" + suffix, InspectorField::positionX(), InspectorField::positionY(), InspectorField::positionZ(),
@@ -133,8 +142,8 @@ public:
                 objectData.rx, objectData.ry, objectData.rz, InspectorNumber::integer(-360, 360));
             if (objectData.role == "Camera") {
                 auto* lens = object ? object->getComponent<Camera3D>() : nullptr;
-                numericField(537, InspectorField::fov(), lens ? lens->verticalFov : objectData.width, InspectorNumber::integer(1, 179));
-                numericField(567, InspectorField::priority(), lens ? lens->priority : objectData.cameraPriority(), InspectorNumber::integer());
+                numericField(doc, 537, InspectorField::fov(), lens ? lens->verticalFov : objectData.width, InspectorNumber::integer(1, 179));
+                numericField(doc, 567, InspectorField::priority(), lens ? lens->priority : objectData.cameraPriority(), InspectorNumber::integer());
             } else {
                 row(537, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
                     scene.display(objectData.width), scene.display(objectData.height), scene.display(objectData.depth),
@@ -143,17 +152,21 @@ public:
                     objectData.scaleX, objectData.scaleY, objectData.scaleZ, {.01, .0001, 10000});
             }
         } else {
-            numericField(430, InspectorField::positionX(), objectData.x, InspectorNumber::integer(0, e.scene().canvasWidth));
-            numericField(460, InspectorField::positionY(), objectData.y, InspectorNumber::integer(0, e.scene().canvasHeight));
-            numericField(490, InspectorField::width(), objectData.width, InspectorNumber::integer(1, e.scene().canvasWidth));
-            numericField(520, InspectorField::height(), objectData.height, InspectorNumber::integer(1, e.scene().canvasHeight));
-            numericField(550, InspectorField::rotationZ(), objectData.rz, InspectorNumber::integer(-360, 360));
+            numericField(doc, 430, InspectorField::positionX(), objectData.x, InspectorNumber::integer(0, e.scene().canvasWidth));
+            numericField(doc, 460, InspectorField::positionY(), objectData.y, InspectorNumber::integer(0, e.scene().canvasHeight));
+            numericField(doc, 490, InspectorField::width(), objectData.width, InspectorNumber::integer(1, e.scene().canvasWidth));
+            numericField(doc, 520, InspectorField::height(), objectData.height, InspectorNumber::integer(1, e.scene().canvasHeight));
+            numericField(doc, 550, InspectorField::rotationZ(), objectData.rz, InspectorNumber::integer(-360, 360));
+            const int half = (w - 73) / 2;
+            ui_.text({x, 580, 71, 24}, "Scale XY", dim);
+            numberBox(doc, {x + 73, 580, half - 2, 24}, objectData.scaleX, InspectorField::scaleX(), {.01, .0001, 10000});
+            numberBox(doc, {x + 73 + half, 580, half, 24}, objectData.scaleY, InspectorField::scaleY(), {.01, .0001, 10000});
         }
     }
 
 private:
-    std::optional<InspectorField::Value> commonValue(const InspectorField& field) {
-        auto& selection = document_.edit;
+    std::optional<InspectorField::Value> commonValue(Document& doc, const InspectorField& field) {
+        auto& selection = doc.edit;
         const int active = selection.index;
         std::optional<InspectorField::Value> common;
         for (int index : selection.selection()) {
@@ -173,16 +186,16 @@ private:
         selection.index = active;
         return common;
     }
-    void groupTextField(int y, InspectorField field) {
-        auto value = commonValue(field);
+    void groupTextField(Document& doc, int y, InspectorField field) {
+        auto value = commonValue(doc, field);
         const auto* text = value ? std::get_if<std::string>(&*value) : nullptr;
         const auto input = fieldBox(y, field.label());
         drawField(input, text ? *text : "<mixed>", field.label());
         if (!play_.playing() && ui_.click(input))
             focusField(field, text ? *text : "");
     }
-    void groupNumberField(int y, InspectorField field, InspectorNumber number, bool sceneUnits = false) {
-        auto value = commonValue(field);
+    void groupNumberField(Document& doc, int y, InspectorField field, InspectorNumber number, bool sceneUnits = false) {
+        auto value = commonValue(doc, field);
         const auto input = fieldBox(y, field.label());
         if (value) {
             auto numeric = std::visit([](const auto& item) -> std::optional<double> {
@@ -194,8 +207,8 @@ private:
             }, *value);
             if (numeric) {
                 if (sceneUnits)
-                    *numeric = document_.edit.scene().display(int(std::lround(*numeric)));
-                numberBox(input, *numeric, std::move(field), number);
+                    *numeric = doc.edit.scene().display(int(std::lround(*numeric)));
+                numberBox(doc, input, *numeric, std::move(field), number);
                 return;
             }
         }
@@ -205,12 +218,12 @@ private:
     }
 
 public:
-    Status group(int x, int w, bool edit, auto duplicate, auto eraseObject) {
-        auto& selection = document_.edit;
+    Status group(Document& doc, int x, int w, bool edit, bool protectedSelection, auto duplicate, auto eraseObject) {
+        auto& selection = doc.edit;
         auto& scene = selection.scene();
         const auto indices = selection.selection();
-        ui_.text({x, 158, w, 24}, std::to_string(indices.size()) + " objects selected", 0x9fcdfa);
-        groupTextField(188, InspectorField::name());
+        ui_.text({x, 158, w, 24}, std::to_string(indices.size()) + " objects selected", Palette::heading);
+        groupTextField(doc, 188, InspectorField::name());
         bool allCameras = std::ranges::all_of(indices, [&](int i) { return scene.objects[i].role == "Camera"; });
         bool anyCamera = std::ranges::any_of(indices, [&](int i) { return scene.objects[i].role == "Camera"; });
         int y = 218;
@@ -218,54 +231,54 @@ public:
             const auto unit = [&](int value) { return scene.display(value); };
             const InspectorNumber position{unit(1), unit(-100000), unit(100000)};
             const InspectorNumber size{unit(1), unit(1), unit(100000)};
-            groupNumberField(y, InspectorField::positionX(), position, true);
+            groupNumberField(doc, y, InspectorField::positionX(), position, true);
             y += 30;
-            groupNumberField(y, InspectorField::positionY(), position, true);
+            groupNumberField(doc, y, InspectorField::positionY(), position, true);
             y += 30;
-            groupNumberField(y, InspectorField::positionZ(), position, true);
+            groupNumberField(doc, y, InspectorField::positionZ(), position, true);
             y += 30;
-            groupNumberField(y, InspectorField::rotationX(), InspectorNumber::integer(-360, 360));
+            groupNumberField(doc, y, InspectorField::rotationX(), InspectorNumber::integer(-360, 360));
             y += 30;
-            groupNumberField(y, InspectorField::rotationY(), InspectorNumber::integer(-360, 360));
+            groupNumberField(doc, y, InspectorField::rotationY(), InspectorNumber::integer(-360, 360));
             y += 30;
-            groupNumberField(y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
+            groupNumberField(doc, y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
             y += 30;
             if (allCameras) {
-                groupNumberField(y, InspectorField::fov(), InspectorNumber::integer(1, 179));
+                groupNumberField(doc, y, InspectorField::fov(), InspectorNumber::integer(1, 179));
                 y += 30;
             } else if (!anyCamera) {
-                groupNumberField(y, InspectorField::width(), size, true);
+                groupNumberField(doc, y, InspectorField::width(), size, true);
                 y += 30;
-                groupNumberField(y, InspectorField::height(), size, true);
+                groupNumberField(doc, y, InspectorField::height(), size, true);
                 y += 30;
-                groupNumberField(y, InspectorField::depth(), size, true);
+                groupNumberField(doc, y, InspectorField::depth(), size, true);
                 y += 30;
-                groupNumberField(y, InspectorField::scaleX(), {.01, .0001, 10000});
+                groupNumberField(doc, y, InspectorField::scaleX(), {.01, .0001, 10000});
                 y += 30;
-                groupNumberField(y, InspectorField::scaleY(), {.01, .0001, 10000});
+                groupNumberField(doc, y, InspectorField::scaleY(), {.01, .0001, 10000});
                 y += 30;
-                groupNumberField(y, InspectorField::scaleZ(), {.01, .0001, 10000});
+                groupNumberField(doc, y, InspectorField::scaleZ(), {.01, .0001, 10000});
                 y += 30;
-                groupTextField(y, InspectorField::color());
+                groupTextField(doc, y, InspectorField::color());
                 y += 30;
             }
         } else {
-            groupNumberField(y, InspectorField::positionX(), InspectorNumber::integer(0, scene.canvasWidth));
+            groupNumberField(doc, y, InspectorField::positionX(), InspectorNumber::integer(0, scene.canvasWidth));
             y += 30;
-            groupNumberField(y, InspectorField::positionY(), InspectorNumber::integer(0, scene.canvasHeight));
+            groupNumberField(doc, y, InspectorField::positionY(), InspectorNumber::integer(0, scene.canvasHeight));
             y += 30;
-            groupNumberField(y, InspectorField::width(), InspectorNumber::integer(1, scene.canvasWidth));
+            groupNumberField(doc, y, InspectorField::width(), InspectorNumber::integer(1, scene.canvasWidth));
             y += 30;
-            groupNumberField(y, InspectorField::height(), InspectorNumber::integer(1, scene.canvasHeight));
+            groupNumberField(doc, y, InspectorField::height(), InspectorNumber::integer(1, scene.canvasHeight));
             y += 30;
-            groupNumberField(y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
+            groupNumberField(doc, y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
             y += 30;
-            groupTextField(y, InspectorField::color());
+            groupTextField(doc, y, InspectorField::color());
             y += 30;
         }
         y += 12;
         const int half = w / 2;
-        if (ui_.button({x, y, half - 2, 25}, "Duplicate", false, edit)) {
+        if (ui_.button({x, y, half - 2, 25}, "Duplicate", false, edit && !protectedSelection)) {
             duplicate();
             return std::exchange(issue_, Status{});
         }
@@ -273,7 +286,7 @@ public:
         const int selectedCameras = int(std::ranges::count_if(indices, [&](int i) {
             return scene.objects[i].role == "Camera";
         }));
-        const bool canDelete = edit && (!selectedCameras || cameras > selectedCameras);
+        const bool canDelete = edit && !protectedSelection && (!selectedCameras || cameras > selectedCameras);
         if (ui_.button({x + half, y, w - half, 25}, "Delete", false, canDelete)) {
             eraseObject();
             return std::exchange(issue_, Status{});

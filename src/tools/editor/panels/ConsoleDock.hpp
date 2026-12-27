@@ -92,7 +92,7 @@ public:
     void draw(int x, int y, int w, Window* window, auto& style, bool playing, bool scriptActive, auto action) {
         dockedTerminal_ = false;
         const int h = ui_.height - y - 23;
-        ui_.fill({x, y, w, h}, 0x303030);
+        ui_.fill({x, y, w, h}, Palette::background);
         if (style.tabs(ui_, {x, y, w, h}, !playing, action))
             return;
         const bool customTabs = style.hasTabs();

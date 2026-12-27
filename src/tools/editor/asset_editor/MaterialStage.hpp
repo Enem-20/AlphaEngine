@@ -1,4 +1,5 @@
 #pragma once
+#include "InspectorRows.hpp"
 #include "MaterialDraft.hpp"
 #include <cctype>
 #include "StageField.hpp"
@@ -51,7 +52,7 @@ class MaterialStage {
     void hierarchy(Surface& ui, int width, int bottom, const auto& shaders) {
         preview_.hierarchy(ui,width,bottom);
         if (bottom < 270) return;
-        ui.text({10,214,width-20,24},"Project shaders",0x93c5f5);
+        ui.text({10,214,width-20,24},"Project shaders",Palette::heading);
         int rows = (bottom - 241) / 25;
         shaderScroll_ = std::clamp(shaderScroll_ + ui.scroll({0,241,width,bottom-241}), 0,
                                    std::max(0,int(shaders.size())-rows));
@@ -64,7 +65,7 @@ class MaterialStage {
         }
     }
     Path inspector(Surface& ui, int x, int w, bool modified) {
-        ui.text({x,44,w,24}, modified ? "Material *" : "Material", 0x93c5f5);
+        ui.text({x,44,w,24}, modified ? "Material *" : "Material", Palette::heading);
         ui.text({x,72,w,24}, path.filename().string());
         if (ui.button({x,100,w/2-2,24}, "Source")) return path;
         if (ui.button({x+w/2+2,100,w/2-2,24}, "Shader", false, !model_.base.shader.empty())) {
@@ -72,13 +73,16 @@ class MaterialStage {
             if (shader.extension().empty()) shader += ".slang";
             return shader;
         }
-        ui.text({x,128,w,24}, field.error.empty() ? model_.warning : field.error, 0xff9977);
-        int rows = std::max(1,(ui.height-182)/26);
-        int count = 0;
-        if (!field.active()) scroll_ = std::max(0, scroll_ + ui.scroll({x,154,w,rows*26}));
-        auto slot = [&]() { int i = count++ - scroll_; return i >= 0 && i < rows ? 154 + 26*i : -1; };
+        ui.text({x,128,w,24}, field.error.empty() ? model_.warning : field.error, Palette::error);
+        constexpr const char* tintScale[] = {"r","g","b","a","scaleU","scaleV"};
+        constexpr const char* offsets[] = {"offsetU","offsetV"};
+        InspectorRows rows(ui, {x,154,w,ui.height-182}, scroll_, [&] {
+            constexpr int baseProperties = 4, headings = 2;
+            return baseProperties + headings + model_.shader.fields.size() * 2 + model_.orphaned.size() +
+                   std::size(tintScale) + std::size(offsets);
+        }, !field.active());
         auto property = [&](std::string name, std::string fallback = {}, const StageField::Options& options = {}) {
-            int y = slot();
+            int y = rows.next();
             if (y < 0) return;
             field.draw(ui,{x,y,w,23},name,model_.value(name,false,fallback),
                 [this,name](std::string v) { return update(model_.edit(name,std::move(v))); },
@@ -90,11 +94,11 @@ class MaterialStage {
         static const auto filters = choices<MaterialFilter>();
         property("blend", std::string(MaterialRules::defaultBlend), blends);
         property("filter", std::string(MaterialRules::defaultFilter), filters);
-        if (int y = slot(); y >= 0) ui.text({x,y,w,23},"Shader parameters",0x93c5f5);
+        if (int y = rows.next(); y >= 0) ui.text({x,y,w,23},"Shader parameters",Palette::heading);
         std::string reset;
         for (const auto& f : model_.shader.fields) {
-            int header = slot();
-            int y = slot();
+            int header = rows.next();
+            int y = rows.next();
             if (header < 0 && y < 0) continue;
             auto label = f.name + " (" + f.type() + ")";
             if (header >= 0) ui.text({x,header,w,23},label);
@@ -108,13 +112,12 @@ class MaterialStage {
                        StageField::Type::Text,options,false);
         }
         for (const auto& key : model_.orphaned) {
-            int y = slot();
+            int y = rows.next();
             if (y >= 0 && ui.button({x,y,w,23},"Remove unmatched: " + key)) reset = key;
         }
-        if (int y = slot(); y >= 0) ui.text({x,y,w,23},"Tint and UV",0x93c5f5);
-        for (auto key : {"r","g","b","a","scaleU","scaleV"}) property(key,"1");
-        for (auto key : {"offsetU","offsetV"}) property(key,"0");
-        scroll_ = std::min(scroll_, std::max(0,count-rows));
+        if (int y = rows.next(); y >= 0) ui.text({x,y,w,23},"Tint and UV",Palette::heading);
+        for (auto key : tintScale) property(key,"1");
+        for (auto key : offsets) property(key,"0");
         if (!reset.empty())
             if (auto s = update(model_.edit(reset,{},nullptr,true)); !s) field.error = s.error();
         return {};

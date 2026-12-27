@@ -222,7 +222,7 @@ class Document {
         dirty = history().saved() != history().head();
     }
     void undo(bool redo = false) { checkout(history().target(redo)); }
-    Status load() {
+    Status load(bool schemaChanged = false) {
         std::error_code ec;
         if (!std::filesystem::exists(path_, ec) && !ec && !stamp_)
             return {};
@@ -232,12 +232,15 @@ class Document {
         const bool existing = stamp_.has_value() || dirty;
         if (auto result = syncStamp(); !result)
             return result;
-        if (existing)
+        if (schemaChanged) versions_.clear();
+        if (existing && !schemaChanged)
             store("Reload scenes");
         else
             history_.reset();
         files_ = std::move(files);
+        const auto page = edit.page;
         edit = {std::move(*file)};
+        if (schemaChanged && page >= 0 && std::size_t(page) < edit.data.scenes.size()) edit.page = page;
         ++revision_;
         for (const auto& [name, version] : versions_)
             if (version.initial != version.saved)

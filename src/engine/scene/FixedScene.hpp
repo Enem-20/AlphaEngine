@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Transform.hpp>
 #include <Alpha/Engine/detail/GameBuffer.hpp>
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <new>
 #include <type_traits>
 #if !ALPHA_PS1
@@ -16,6 +17,38 @@ template<class Policy, class... Components> class TypedScene;
 struct FixedPersistence;
 template<class Policy, class... T> struct FixedColumns { using Type = void; };
 
+template<class Cell, unsigned N>
+class ArenaColumn {
+    struct Block { Cell cells[N]; };
+    static_assert(std::is_trivially_destructible_v<Block> && std::is_nothrow_default_constructible_v<Block>);
+    static_assert(alignof(Block) <= alignof(std::max_align_t));
+    Block* block_{};
+
+public:
+    ArenaColumn() = default;
+    ArenaColumn(const ArenaColumn&) = delete;
+    ArenaColumn& operator=(const ArenaColumn&) = delete;
+    ~ArenaColumn() { reset(); }
+
+    void reset() noexcept {
+        if (block_) resourceArena().release(block_);
+        block_ = nullptr;
+    }
+
+    unsigned capacity() const noexcept { return block_ ? N : 0; }
+    bool ensure(unsigned required) noexcept {
+        if (required > N) return false;
+        if (block_) return true;
+        auto* memory = resourceArena().allocate(sizeof(Block));
+        if (!memory) return false;
+        block_ = ::new (memory) Block;
+        return true;
+    }
+
+    Cell& operator[](unsigned i) noexcept { return block_->cells[i]; }
+    const Cell& operator[](unsigned i) const noexcept { return block_->cells[i]; }
+};
+
 template<class Policy, class T, class... Rest>
 struct FixedColumns<Policy, T, Rest...> {
     static constexpr unsigned N = Policy::page;
@@ -29,7 +62,8 @@ struct FixedColumns<Policy, T, Rest...> {
         constexpr Cell() noexcept : empty{} {}
     };
     static constexpr bool deferred = Policy::template deferred<T>;
-    std::conditional_t<deferred, GameBuffer<Cell, 0>, Cell[N]> cells;
+    using Deferred = std::conditional_t<Policy::dynamic, GameBuffer<Cell, 0>, ArenaColumn<Cell, N>>;
+    std::conditional_t<deferred, Deferred, Cell[N]> cells;
     bool prepare() noexcept {
         if constexpr (deferred) return cells.ensure(N);
         else return true;
@@ -41,7 +75,7 @@ struct FixedColumns<Policy, T, Rest...> {
 template<unsigned Limit, bool Grow, unsigned Stride, class... Deferred>
 struct ScenePolicy {
     template<class T>
-    static constexpr bool deferred = Grow && !std::is_same_v<T, Transform> && (std::is_same_v<T, Deferred> || ...);
+    static constexpr bool deferred = !std::is_same_v<T, Transform> && (std::is_same_v<T, Deferred> || ...);
     static_assert(Limit && Limit <= Stride);
     static constexpr unsigned stride = Stride;
     static constexpr bool dynamic = Grow;
@@ -55,6 +89,7 @@ struct ScenePolicy {
 template<class Page, bool Grow>
 struct ScenePages {
     Page page{};
+    static constexpr unsigned count = 1;
     bool ensure(unsigned count) const noexcept { return count <= 1; }
     Page& operator[](unsigned) noexcept { return page; }
     const Page& operator[](unsigned) const noexcept { return page; }
@@ -219,6 +254,11 @@ public:
         object.index_ = free_;
         free_ = index + 1;
         --size_;
+        if constexpr (!Policy::dynamic && (deferred<Components> || ...)) {
+            if (!size_) eachType([&]<class T>() {
+                if constexpr (deferred<T>) column<T>(page(0).columns).cells.reset();
+            });
+        }
         return true;
     }
 
@@ -301,10 +341,12 @@ private:
 
     bool anyStorage(auto&& matches) const {
         if (matches(*this, sizeof(*this))) return true;
-        if constexpr (Policy::dynamic) {
+        if constexpr (Policy::dynamic || (deferred<Components> || ...)) {
             for (unsigned i = 0; i < pages_.count; ++i) {
                 const auto& block = pages_[i];
-                if (matches(block, sizeof(block))) return true;
+                if constexpr (Policy::dynamic) {
+                    if (matches(block, sizeof(block))) return true;
+                }
                 auto allocated = [&]<class T>() {
                     if constexpr (deferred<T>) {
                         const auto& cells = column<T>(block.columns).cells;

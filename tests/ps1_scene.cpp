@@ -3,6 +3,8 @@
 #include <Alpha/Engine/FixedMesh.hpp>
 #include <Alpha/Engine/detail/RectangleCache.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/GameUI.hpp>
+#include <Alpha/Engine/FixedSceneSave.hpp>
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/FixedFont.hpp>
 #include <Alpha/Engine/FixedAtlas.hpp>
@@ -39,6 +41,74 @@ struct Move {
 struct Spin {
     void Update(FixedScriptContext& ctx, float) { ctx.transform().rotation.z += 90; }
 };
+
+void checkDeferredStorage() {
+    using Scene = BasicScene<detail::ScenePolicy<32, false, 32, unsigned>, unsigned>;
+    Scene scene;
+    auto* object = scene.createObject();
+    CHECK(object);
+    auto* value = object->addComponent(42u);
+    CHECK(value);
+    CHECK_ERROR(saveFixedScene(scene, value, 128));
+    CHECK(*value == 42);
+    unsigned char bytes[128];
+    const auto size = MUST(saveFixedScene(scene, bytes, sizeof(bytes)));
+    Scene loaded;
+    MUST(loadFixedScene(loaded, bytes, size));
+    auto* copy = loaded.findObject(object->id());
+    CHECK(copy && copy->getComponent<unsigned>() && *copy->getComponent<unsigned>() == 42);
+}
+
+void checkCanvasStorage() {
+    using namespace UI;
+    auto& pool = detail::gameArenas().pool;
+    const auto initial = pool.used();
+    {
+        GameCanvas canvas;
+        auto* root = canvas.createObject();
+        CHECK(root && root->addComponent(RectTransform{.width=240, .height=120}));
+        CHECK(pool.used() == initial);
+        auto* grid = root->addComponent(Grid{.gap=2, .minCellWidth=44});
+        CHECK(grid && pool.used() > initial);
+        auto* reserve = detail::resourceArena().allocate(pool.available() - 128);
+        CHECK(reserve && !root->addComponent<Brush>() && !root->getComponent<Brush>());
+        CHECK(root->getComponent<Grid>() == grid && grid->gap == 2);
+        detail::resourceArena().release(reserve);
+        CHECK(root->addComponent<Brush>());
+        GameCanvas::Object* children[GameLimits::widgets - 1]{};
+        unsigned allocated{};
+        for (auto& child : children) {
+            child = canvas.createObject();
+            CHECK(child && child->addComponent(RectTransform{.parent=root->id(), .height=10}));
+            CHECK(child->addComponent<Icon>());
+            if (!allocated) allocated = pool.used();
+            CHECK(pool.used() == allocated);
+        }
+        CHECK(!canvas.createObject());
+        auto fill = [](int, int, int, int, unsigned) { return true; };
+        CHECK(children[0]->addComponent<Button>());
+        MUST(canvas.frame(320, 240, {}, fill));
+        CHECK(canvas.focus() == children[0]->id());
+        CHECK(children[0]->removeComponent<Button>());
+        for (unsigned i = 0; i < 32; ++i) {
+            MUST(canvas.frame(320, 240, {}, fill));
+            CHECK(!canvas.focus() && pool.used() == allocated);
+        }
+        for (auto* child : children) CHECK(canvas.destroyObject(*child));
+        CHECK(root->getComponent<Grid>() == grid);
+        CHECK(canvas.destroyObject(*root) && pool.used() == initial);
+        GameCanvas::Journal journal;
+        CHECK_ERROR(canvas.withRollback(journal, [&]() -> Status {
+            auto* widget = canvas.createObject();
+            CHECK(widget && widget->addComponent<Flow>());
+            return fail("Rollback");
+        }));
+        CHECK(!canvas.size() && pool.used() == initial);
+        auto* widget = canvas.createObject();
+        CHECK(widget && widget->addComponent<Row>());
+    }
+    CHECK(pool.used() == initial);
+}
 
 void checkArenas() {
     alignas(std::max_align_t) unsigned char storage[4096];
@@ -615,6 +685,8 @@ void checkScene(detail::SceneObjects& scene) {
 
 int main() {
     checkArenas();
+    checkDeferredStorage();
+    checkCanvasStorage();
     checkFrameLifetime();
     checkReplay();
     checkFontMask();

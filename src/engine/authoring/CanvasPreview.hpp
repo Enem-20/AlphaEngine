@@ -40,6 +40,7 @@ class CanvasPreview {
     struct Capture {
         std::vector<Quad>& quads;
         CanvasPreview& preview;
+        void clippedWidget(unsigned id, UI::Pixels area) { beginWidget(id, area, {}); }
         void beginWidget(unsigned id, UI::Pixels area, UI::Pixels clip) {
             auto* obj = preview.canvas.findObject(id);
             auto* rect = obj->getComponent<UI::RectTransform>();
@@ -56,6 +57,7 @@ class CanvasPreview {
                 }
             });
             if (auto* label = obj->getComponent<UI::Label>()) item.text = label->text;
+            if (auto* group = obj->getComponent<UI::Group>()) item.text = group->title;
             item.canvas = obj->getComponent<UI::Canvas>() != nullptr;
             item.interactive = (button && button->interactable) || (slider && slider->interactable);
             preview.items_.push_back(std::move(item));

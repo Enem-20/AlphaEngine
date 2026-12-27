@@ -55,6 +55,14 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
     if (auto s = stage.open(doc,[&](auto& text) { saved = text; }); !s) return s;
     doc.text = R"({"r":0.25})";
     if (auto result = editors.reloadFiles(doc, [](const auto&) { return true; }); !result) return result;
+    ui.begin(nullptr);
+    ui.gestures = {.wheelX = 1100, .wheelY = 170, .rows = 3};
+    ui.mouse.inside = ui.mouse.pressed = true;
+    ui.mouse.x = 1200;
+    ui.mouse.y = 154 + 2 * 26 + 10;
+    stage.inspector(ui,1050,300,false);
+    if (!stage.field.choosing()) return fail("Material fields moved while all rows fit");
+    stage.field.cancel();
     PreviewTiles tiles;
     std::vector<std::string> shaders{"shaders/test.slang"};
     for (int i = 0; i < 3; ++i) {

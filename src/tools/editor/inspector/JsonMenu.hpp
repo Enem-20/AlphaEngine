@@ -41,7 +41,7 @@ class JsonMenu {
     }
     static unsigned color(const Item& item) {
         if (item.kind == Kind::Number) return 0xb8d7ab;
-        return item.kind == Kind::Null ? 0x93bce5 : 0xe0e0e0;
+        return item.kind == Kind::Null ? 0x93bce5 : Palette::text;
     }
     void layout(int width) {
         rows_.clear();
@@ -128,7 +128,7 @@ class JsonMenu {
             auto x = [&](std::size_t pos) { return box.x + 6 + (d.column(pos) - start) * 9; };
             if (a < to && b > from) {
                 int left = x(std::max(a, from));
-                ui.fill({left, y + 2, x(std::min(b, to)) - left, 19}, 0x34577a);
+                ui.fill({left, y + 2, x(std::min(b, to)) - left, 19}, Palette::selection);
             }
             ui.text({box.x + 6, y, box.w - 10, 23}, std::string_view(d.text).substr(from, to - from),
                     0xeeeeee, false, true);
@@ -155,17 +155,17 @@ class JsonMenu {
             auto& value = clear ? empty_ : list[index - nullable];
             Box b{box.x, y + 24 * n, box.w, 24};
             bool current = clear ? field.kind == Kind::Null : field.text == value;
-            ui.fill(b, ui.hover(b) ? 0x456180 : current ? 0x325d89 : 0x3c4147);
+            ui.fill(b, ui.hover(b) ? Palette::hover : current ? Palette::accent : Palette::button);
             ui.text({b.x + 6, b.y, b.w - 18, 24}, clear ? "End" : line(value, (b.w - 23) / 8));
             if (ui.click(b)) {
                 apply(doc, popup_, value, clear);
                 return;
             }
         }
-        ui.outline(area, 0x131619);
+        ui.outline(area, Palette::border);
         if (count > rows)
             ui.fill({area.x + area.w - 5, y + optionOffset_ * area.h / count, 4, rows * area.h / count},
-                    0x9aafc5);
+                    Palette::secondary);
         if (ui.mouse.pressed) popup_ = -1;
     }
     static inline const std::string empty_;
@@ -280,7 +280,7 @@ class JsonMenu {
     }
     void draw(Surface& ui, CodeDocument& doc, Box area, std::string_view status) {
         refresh(doc, area.w);
-        ui.fill(area, 0x282828);
+        ui.fill(area, Palette::surface);
         if (!data_.error.empty()) {
             ui.text({area.x + 10, area.y + 6, area.w - 20, 24},
                     "Invalid JSON. Switch to JSON to fix the source.", 0xfaad91);
@@ -306,10 +306,10 @@ class JsonMenu {
             Box row{area.x, y, area.w - 6, it->height - 1};
             bool click = !modal && ui.click(row);
             if (field.kind == Kind::Group) {
-                ui.fill(row, ui.hover(row) ? 0x494e54 : field.depth == 0 ? 0x40444a : 0x363a3e);
-                ui.text({x + 7, y, 16, row.h}, field.open ? "-" : "+", 0xb3c8dc, true);
+                ui.fill(row, ui.hover(row) ? Palette::hover : field.depth == 0 ? Palette::button : Palette::panel);
+                ui.text({x + 7, y, 16, row.h}, field.open ? "-" : "+", Palette::secondary, true);
                 ui.text({x + 28, y, right - x - 62, row.h}, line(field.title, (right - x - 65) / 8),
-                        0xe5e9ee);
+                        Palette::text);
                 ui.text({right - 36, y, 33, row.h}, field.text, 0xa8b1bc, true);
                 if (click) {
                     field.open = !field.open;
@@ -318,7 +318,7 @@ class JsonMenu {
                 continue;
             }
             bool active = i == focus_;
-            ui.fill(row, i == selected_ ? 0x324459 : ui.hover(row) ? 0x383d42 : 0x303234);
+            ui.fill(row, i == selected_ ? Palette::selection : ui.hover(row) ? Palette::section : Palette::panel);
             int splitX = area.x + split(field, area.w);
             bool wide = it->height > 28;
             ui.text({x + 12, y, wide ? right - x - 14 : splitX - x - 14, 26},
@@ -329,7 +329,7 @@ class JsonMenu {
             if (field.kind == Kind::Boolean) {
                 bool on = field.text == "true";
                 Box toggle{left, y + 5, 17, 17};
-                ui.fill(toggle, on ? 0x447cac : 0x1f2123);
+                ui.fill(toggle, on ? Palette::focus : Palette::field);
                 ui.outline(toggle, 0x151619);
                 if (on) ui.text(toggle, "x", 0xffffff, true);
                 ui.text({left + 24, y, value.w - 27, 26}, on ? "True" : "False", 0xc8ced5);
@@ -340,7 +340,7 @@ class JsonMenu {
                 continue;
             }
             bool combo = !data_.choices(field).empty();
-            ui.fill(value, 0x1e2022);
+            ui.fill(value, Palette::field);
             ui.outline(value, active ? (issue_.empty() ? 0x6a9ccd : 0xe97863) : 0x161718);
             if (combo) {
                 ui.text({right - 23, value.y, 22, 23}, "v", 0xadc1d3, true);
@@ -389,7 +389,7 @@ class JsonMenu {
                                             ? std::string_view("Click a field to edit      Ctrl + S   Save")
                                             : status))
                         : std::string_view(issue_);
-        ui.text({area.x + 9, area.y + area.h, area.w - 14, 23}, help, issue_.empty() ? 0xb6bfca : 0xf79e89);
+        ui.text({area.x + 9, area.y + area.h, area.w - 14, 23}, help, issue_.empty() ? Palette::secondary : 0xf79e89);
     }
 };
 }

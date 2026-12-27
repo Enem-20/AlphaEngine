@@ -34,7 +34,7 @@ class WidgetIsolation {
         bar_ = {region.x + 6, y, region.w - 12, 23};
         viewport_ = view;
         viewport_.h = std::max(1, std::min(view.h, y - 5 - view.y));
-        ui.fill({region.x, y - 4, region.w, 32}, 0x282a2d);
+        ui.fill({region.x, y - 4, region.w, 32}, Palette::surface);
         int left = bar_.x + 182;
         if (panel && !layout && !context.states.empty() && bar_.w >= 332) {
             if (context.states.size() == 1 && context.active == context.states.front())
@@ -61,7 +61,7 @@ class WidgetIsolation {
             }
             left += 126;
         }
-        if (left + 204 <= bar_.x + bar_.w) ui.text({left, y, 204, 23}, "Wheel zoom   MMB pan", 0xaaaaaa);
+        if (left + 204 <= bar_.x + bar_.w) ui.text({left, y, 204, 23}, "Wheel zoom   MMB pan", Palette::muted);
     }
     int interaction() const { return interaction_; }
     void focus(Surface& ui, Box subject, bool drag) {

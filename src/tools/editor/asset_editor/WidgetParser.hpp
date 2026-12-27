@@ -26,11 +26,11 @@ struct WidgetParser {
         node.insert = node.body;
         for (auto& part : span.children)
             node.fields[part.key] = part.range;
+        node.kind = value(index, "type");
         if (named_) {
             names_[span.key] = index;
             return;
         }
-        node.kind = value(index, "type");
         auto& children = span.field("children");
         if (children.range.end) {
             node.array = true;
@@ -70,8 +70,14 @@ struct WidgetParser {
                 if (word(i + 1) == "{") {
                     if (!self(self, i, index, depth + 1)) return false;
                 } else {
-                    if (word(i + 1) != "=" || i + 2 >= tokens.size()) return false;
                     std::string key(word(i));
+                    if (key == "[" && word(i + 2) == "]") {
+                        const auto literal = word(i + 1);
+                        if (literal.size() < 3 || (literal.front() != '"' && literal.front() != '\'')) return false;
+                        key = literal.substr(1, literal.size() - 2);
+                        i += 2;
+                    }
+                    if (word(i + 1) != "=" || i + 2 >= tokens.size()) return false;
                     i += 2;
                     auto start = i;
                     int level = 0;

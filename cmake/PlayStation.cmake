@@ -179,9 +179,10 @@ function(alpha_add_game target)
     endif()
     set(check_ram "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/PlayStationMemory.cmake")
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${check_ram}")
-    add_custom_command(TARGET ${target} POST_BUILD
+    set(ram_report "${CMAKE_CURRENT_BINARY_DIR}/${target}.memory")
+    add_custom_command(TARGET ${target} POST_BUILD BYPRODUCTS "${ram_report}"
         COMMAND "${CMAKE_COMMAND}" "-DMAP=${CMAKE_CURRENT_BINARY_DIR}/${target}.map"
-            "-DRESERVE=${ALPHA_PS1_RAM_RESERVE}" -P "${check_ram}" VERBATIM)
+            "-DREPORT=${ram_report}" "-DRESERVE=${ALPHA_PS1_RAM_RESERVE}" -P "${check_ram}" VERBATIM)
     file(CONFIGURE OUTPUT "${boot}" CONTENT "BOOT=cdrom:\\PSX.EXE;1\nTCB=4\nEVENT=10\nSTACK=801FFFF0\n" NEWLINE_STYLE CRLF)
     set(layout "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/PlayStation.xml")
     set(plan "${CMAKE_CURRENT_BINARY_DIR}/${target}-plan.xml")

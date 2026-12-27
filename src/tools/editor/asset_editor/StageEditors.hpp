@@ -11,13 +11,10 @@
 
 namespace Editor {
 
-template<class Open, class Attach, class Insert, class Close, class Inspect>
+template<class Open, class Attach>
 struct StageActions {
     Open open;
     Attach attach;
-    Insert insert;
-    Close close;
-    Inspect inspect;
 };
 
 struct StageInspector {
@@ -113,39 +110,12 @@ struct WidgetEditor {
 };
 
 struct OriginEditor {
-    struct Inspector { Document& document; ComponentInspector& components; };
-    struct Viewport { PreviewTiles& tiles; Navigation& navigation; const DocumentSession& sources; bool refresh; };
     OriginStage stage;
     static constexpr bool sceneNavigation = true, usesTiles = false;
-
     explicit OriginEditor(Surface& ui) : stage(ui) {}
     bool blocked() const { return stage.blocked(); }
-    bool cancel() { return stage.field.cancel(); }
-    Status history(ScriptInspector&, bool redo) {
-        stage.undo(redo);
-        return {};
-    }
-    void hierarchy(Surface& ui, int width, int bottom) {
-        stage.hierarchy(ui, width, bottom);
-    }
-    void inspect(StageInspector panel, Inspector context, auto& actions) {
-        auto& ui = panel.ui;
-        const int x = panel.x, w = panel.width;
-        ui.text({x, 44, w, 24}, "Origin / edits apply to all", 0x93c5f5);
-        ui.text({x, 72, w, 24}, stage.name);
-        if (blocked()) stage.resolve(ui, context.document, x, w);
-        else if (ui.button({x, 103, w, 25}, "Add to scene", true))
-            actions.insert(Origin::insert(context.document, stage.name));
-        else if (ui.button({x, 134, w, 24}, "Back to scene"))
-            actions.close();
-        else stage.inspector(ui, x, w, actions.inspect, &context.components);
-    }
-    Status draw(StageViewport& frame, Viewport context, auto sprite, auto material) {
-        auto result = stage.draw(frame.runtime, frame.ui, frame.region, frame.view, context.navigation, context.tiles,
-                                 frame.styled, sprite, material, context.sources, context.refresh, frame.close);
-        if (!result) frame.close = true;
-        return result;
-    }
+    bool cancel() { return false; }
+    Status history(ScriptInspector&, bool redo) { return stage.undo(redo); }
 };
 
 using AssetStages = StageStack<MaterialEditor, WidgetEditor, OriginEditor>;

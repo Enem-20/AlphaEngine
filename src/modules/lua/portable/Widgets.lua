@@ -56,12 +56,14 @@ local function node(spec, parent, depth)
     assert(depth < 32 and type(spec) == "table" and spec.kind, "Invalid UI tree")
     local kind = spec.kind
     assert(spec.size == nil or spec.fontSize == nil, "Duplicate UI text size")
-    assert((kind == "Canvas" or (kind == "Column" and not parent)) == (not parent), "Expected a Canvas or Column root")
+    local rootOnly = kind == "Canvas" or kind == "Column"
+    local adaptive = kind == "Row" or kind == "Grid" or kind == "Flow"
+    assert(adaptive or rootOnly == (not parent), "Invalid UI root")
     local object = ui:createObject()
     local item = object:addComponent(kind)
-    if parent then
+    if not rootOnly then
         local rect = kind == "RectTransform" and item or object:addComponent("RectTransform")
-        rect.parent = parent.id
+        if parent then rect.parent = parent.id end
     end
     for key, value in next, spec do
         if type(key) == "number" then

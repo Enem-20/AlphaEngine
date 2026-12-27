@@ -1,15 +1,15 @@
 #pragma once
 #include "EditorProject.hpp"
 
-#include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/System.hpp>
 #include <future>
-#include "Output.hpp"
+#include "GameBuild.hpp"
 
 namespace Editor {
 class Build {
     using Status = Alpha::Engine::Status;
     Output& output_;
+    BuildReport completed_, working_;
     std::future<Status> pending_;
     enum class Target { Module, Game, Assets };
     Target target_{Target::Module};
@@ -17,12 +17,12 @@ class Build {
     static void collectOutput(void* context, std::string_view text) {
         static_cast<Output::Stream*>(context)->append(text.data(), text.size());
     }
-    Status run(const char* const* args) {
-        std::size_t count{};
-        while (args[count]) ++count;
+    Status run(const GameBuildPlan::Args& command) {
+        std::vector<const char*> args;
+        for (auto& arg : command) args.push_back(arg.c_str());
         Output::Stream lines(output_, Output::Build);
         auto status = Alpha::Engine::runProcess(
-            std::span<const char* const>(args, count), collectOutput, &lines);
+            std::span<const char* const>(args), collectOutput, &lines);
         lines.finish();
         return status;
     }
@@ -35,36 +35,14 @@ class Build {
         if (target == Target::Assets) name += "Assets";
         else output_.post(Output::Build, "Building " + name);
         pending_ = std::async(std::launch::async, [this, project, target, name = std::move(name)]() -> Status {
-            const bool game = target == Target::Game;
-            const auto root = project.root.string();
-            const auto directory = (game ? project.root / "build/editor-game-release" : project.build).string();
-            const auto* cmake = project.cmake.c_str();
-            if (game) {
-                const auto init = std::filesystem::path(project.sdk) / "lib/cmake/AlphaEngine/LocalSDK.cmake";
-                std::error_code error;
-                if (project.sdk.empty() || !std::filesystem::is_regular_file(init, error)) {
-#if defined(_WIN32)
-                    const char* preset = "windows";
-#elif defined(__APPLE__)
-                    const char* preset = "macos";
-#else
-                    const char* preset = "linux-release";
-#endif
-                    const char* workflow[]{cmake, "-E", "chdir", root.c_str(), cmake, "--workflow", "--preset", preset, nullptr};
-                    return run(workflow);
-                }
-                const auto cache = init.string();
-                const char* configure[]{cmake, "-S", root.c_str(), "-B", directory.c_str(), "-G", "Ninja",
-                    "-C", cache.c_str(), "-DCMAKE_BUILD_TYPE=Release", "-DALPHA_EDITOR=OFF", nullptr};
-                if (auto status = run(configure); !status)
-                    return status;
+            if (target == Target::Game) {
+                PlatformProfiles profiles;
+                working_.clear();
+                if (auto status = profiles.open(project.root, project.build); !status) return status;
+                GameBuildPlan plan(project, profiles);
+                return GameBuild(output_, working_).run(project, profiles, plan, [&](const auto& args) { return run(args); });
             }
-            const char* compile[]{cmake, "--build", directory.c_str(), "--target",
-                name.c_str(), nullptr};
-            auto status = run(compile);
-            if (game && status)
-                output_.post(Output::Build, "Game built in " + (std::filesystem::path(directory) / "bin").string());
-            return status;
+            return run({project.cmake, "--build", project.build.string(), "--target", name});
         });
         return {};
     }
@@ -79,6 +57,11 @@ class Build {
     bool ready() {
         return running() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }
-    Status finish() { return pending_.get(); }
+    const BuildReport& report() const { return completed_; }
+    Status finish() {
+        auto result = pending_.get();
+        if (standalone()) completed_ = std::move(working_);
+        return result;
+    }
 };
 }

@@ -16,7 +16,7 @@ class ConsolePanel {
         std::deque<Row> rows;
         unsigned revision{};
         unsigned long long first{}, last{}, selection{};
-        int columns{}, offset{}, source{}, severity{};
+        int columns{}, tableCapacity{}, offset{}, source{}, severity{};
         std::string search;
         void reset() {
             columns = 0;
@@ -48,12 +48,13 @@ class ConsolePanel {
         }
         return i;
     }
-    void update(View& view, bool output, int columns) {
+    void update(View& view, bool output, int columns, int tableCapacity) {
         const auto& lines = output_.lines;
-        if (view.columns == columns && view.revision == output_.revision)
+        const bool resized = view.columns != columns || view.tableCapacity != tableCapacity;
+        if (!resized && view.revision == output_.revision)
             return;
         const auto first = lines.empty() ? 0 : lines.front().id;
-        if (view.columns != columns || !first || first > view.last) {
+        if (resized || !first || first > view.last) {
             view.rows.clear();
             view.last = 0;
             view.offset = 0;
@@ -66,6 +67,7 @@ class ConsolePanel {
         view.first = first;
         view.revision = output_.revision;
         view.columns = columns;
+        view.tableCapacity = tableCapacity;
         for (auto index = view.last ? view.last - first + 1 : 0; index < lines.size(); ++index) {
             const auto& l = lines[index];
             view.last = l.id;
@@ -75,7 +77,7 @@ class ConsolePanel {
             if (!view.search.empty() && !asciiCaseContains(l.text, view.search))
                 continue;
             for (unsigned pos = 0; pos < l.text.size();) {
-                unsigned end = nextBreak(l.text, pos, columns);
+                unsigned end = nextBreak(l.text, pos, l.tableColumns ? tableCapacity : columns);
                 view.rows.push_back({l.id, pos, end});
                 pos = end;
             }
@@ -196,9 +198,12 @@ class ConsolePanel {
         if (b.w < 140 || b.h < 46)
             return {};
         auto& v = output ? log_ : transcript_;
-        ui.fill(b, 0x292929);
+        ui.fill(b, Palette::surface);
         auto [x, y, w, h] = b;
         int top = y, bottom = y + h;
+        const bool wide = w >= 460;
+        const int label = wide ? 124 : 66;
+        bool copying = false;
         std::string command;
         if (output) {
             constexpr const char* levels[]{"All levels", "Warn +", "Errors"};
@@ -217,16 +222,13 @@ class ConsolePanel {
                 v.search = filter_.text;
                 v.reset();
             }
-            if (w >= 360 && ui.button({x + w - 119, y + 1, 56, 24}, "Copy", v.selection != 0)) {
-                update(v, output, std::max(5, (w - 133) / 9));
-                copy(v, window);
-            }
+            copying = w >= 360 && ui.button({x + w - 119, y + 1, 56, 24}, "Copy", v.selection != 0);
             if (ui.button({x + w - 61, y + 1, 59, 24}, "Clear"))
                 output_.clear();
             top += 27;
         } else {
             bottom -= 28;
-            ui.text({x + 3, bottom, 20, 26}, ">", 0x9ec9f6, true, true);
+            ui.text({x + 3, bottom, 20, 26}, ">", Palette::heading, true, true);
             input(ui, {x + 24, bottom, w - 87, 26}, Command);
             if (ui.button({x + w - 60, bottom, 58, 26}, "Run")) {
                 command = submit();
@@ -234,16 +236,15 @@ class ConsolePanel {
                 visible_ = true;
             }
         }
-        const bool wide = w >= 460;
-        const int label = wide ? 124 : 66;
         const int rows = (bottom - top) / 18;
-        update(v, output, std::max(5, (w - label - 9) / 9));
+        update(v, output, std::max(5, (w - label - 9) / 9), std::max(5, (w - 24) / 7));
+        if (copying) copy(v, window);
         if (!rows)
             return command;
         auto maximum = std::max(0, int(v.rows.size()) - rows);
         v.offset = std::clamp(v.offset - ui.scroll({x, top, w, bottom - top}), 0, maximum);
         if (v.rows.empty())
-            ui.text({x + 8, top, w - 16, 20}, output ? "No matching messages" : "Ready", 0xaaaaaa);
+            ui.text({x + 8, top, w - 16, 20}, output ? "No matching messages" : "Ready", Palette::muted);
         for (int i = 0; i < rows; ++i) {
             auto index = maximum - v.offset + i;
             if (index >= int(v.rows.size()))
@@ -262,26 +263,34 @@ class ConsolePanel {
                 when_ = now;
             }
             if (v.selection == l.id || ui.hover(area))
-                ui.fill(area, v.selection == l.id ? 0x325d89 : 0x393939);
-            auto color = l.level == Output::Error      ? 0xff9288
-                         : l.level == Output::Warning  ? 0xf3c77d
-                         : l.source == Output::Console ? 0x9fcdfa
-                                                       : 0xd0d0d0;
+                ui.fill(area, v.selection == l.id ? Palette::accent : Palette::section);
+            else if (l.heading)
+                ui.fill(area, Palette::section);
+            auto text = std::string_view(l.text).substr(row.start, row.end - row.start);
+            if (l.tableColumns) {
+                const int cell = std::clamp((w - 24) / int(l.tableColumns), 7, 9);
+                ui.textWithFont({x + 10, area.y, w - 20, 18}, text, l.heading ? Palette::heading : Palette::text,
+                                "ui/Code.fnt", cell * 36.f / 22);
+                continue;
+            }
+            auto color = l.level == Output::Error      ? Palette::error
+                         : l.level == Output::Warning  ? Palette::warning
+                         : l.source == Output::Console ? Palette::heading
+                                                       : Palette::text;
             if (row.start == 0) {
                 if (wide) {
                     char stamp[24];
                     std::snprintf(stamp, sizeof(stamp), "%02llu:%02llu", l.time / 60000, l.time / 1000 % 60);
-                    ui.text({x + 7, area.y, 51, 18}, stamp, 0x999999);
+                    ui.text({x + 7, area.y, 51, 18}, stamp, Palette::muted);
                 }
                 ui.text({x + label - 60, area.y, 59, 18}, Output::names[l.source], color);
             }
-            ui.text({x + label, area.y, w - label - 6, 18},
-                    std::string_view(l.text).substr(row.start, row.end - row.start), color, false, true);
+            ui.text({x + label, area.y, w - label - 6, 18}, text, color, false, true);
         }
         if (maximum) {
             int size = std::max(6, rows * rows * 18 / int(v.rows.size()));
             ui.fill({x + w - 4, top + (rows * 18 - size) * (maximum - v.offset) / maximum, 3, size},
-                    0x808080);
+                    Palette::disabled);
         }
         return command;
     }

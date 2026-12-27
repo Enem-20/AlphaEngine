@@ -2,10 +2,7 @@ local s = editor.state
 local function edit() return not s.playing end
 local function selected() return edit() and s.selection > 0 end
 
-ui:mount(Canvas{
-    panel=0x383838, background=0x303030,
-    button=0x404040, accent=0x325d89, textColor=0xd0d0d0
-})
+ui:mount(Canvas{})
 
 editor:layout(Column{retain=true,
     Toolbar{height=38, padding=6, gap=4, background=0x303030,
@@ -37,11 +34,11 @@ editor:layout(Column{retain=true,
     Row{split=true,
         Column{width=270, min=205, split=true,
             Hierarchy{min=155},
-            Project{height=142, min=108}
+            Project{height=174, min=108}
         },
         Column{min=300, split=true,
             Scene{min=180, header=true},
-            Tabs{height=142, min=105, background=0x303030,
+            Tabs{height=174, min=105, background=0x303030,
                 Console{},
                 Output{},
                 Terminal{},

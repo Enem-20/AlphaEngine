@@ -12,7 +12,7 @@ class TransformTool {
     Mode mode_{Mode::Move};
     bool dragging_{}, moved_{}, gizmoEnabled_{true};
     int axis_{}, page_{}, index_{};
-    unsigned revision_{};
+    std::uint64_t revision_{};
     float snapMove2D_{8.f}, snapMove3D_{.25f}, snapScale_{.1f};
     int snapRotation_{15};
     float x_{}, y_{}, cx_{}, cy_{};
@@ -163,6 +163,16 @@ class TransformTool {
 
   public:
     Mode mode() const { return mode_; }
+    void copySettings(const TransformTool& from) {
+        cancel();
+        mode_ = from.mode_;
+        gizmoEnabled_ = from.gizmoEnabled_;
+        snapMove2D_ = from.snapMove2D_;
+        snapMove3D_ = from.snapMove3D_;
+        snapScale_ = from.snapScale_;
+        snapRotation_ = from.snapRotation_;
+        axis_ = 0;
+    }
     int activeAxis() const { return axis_; }
     bool gizmoEnabled() const { return gizmoEnabled_; }
     bool rotating() const { return mode_ == Mode::Rotate; }
@@ -238,7 +248,7 @@ class TransformTool {
         if (!e.object() || e.object()->role == "Camera") return;
         page_ = e.page;
         index_ = e.index;
-        revision_ = doc.history().head();
+        revision_ = doc.revision();
         x_ = x;
         y_ = y;
         cx_ = cx;
@@ -260,7 +270,7 @@ class TransformTool {
         auto& edit = doc.edit;
         if (!dragging_) return;
         if ((!mouse.down && !mouse.released) || edit.page != page_ || edit.index != index_ ||
-            revision_ != doc.history().head() || !edit.object()) {
+            revision_ != doc.revision() || !edit.object()) {
             cancel();
             return;
         }
@@ -434,7 +444,7 @@ class TransformTool {
         if (!moved_) {
             const char* action = mode_ == Mode::Move ? "Move " : mode_ == Mode::Rotate ? "Rotate " : "Scale ";
             doc.store(std::string(action) + edit.object()->name);
-            revision_ = doc.history().head();
+            revision_ = doc.revision();
             moved_ = true;
         }
         auto pose = [spatial](Object& obj, const Transform& t) {
@@ -481,13 +491,13 @@ class TransformTool {
     }
 
     static void draw2D(Surface& ui, Box view, float cx, float cy, float radius, Mode mode, int activeAxis) {
-        constexpr unsigned red = 0xff6666, green = 0x78df87, white = 0xffffff;
+        constexpr unsigned red = Palette::axisX, green = Palette::axisY, white = 0xffffff;
         if (mode == Mode::Rotate) {
             Point previous{cx + radius, cy};
             for (int i = 1; i <= 48; ++i) {
                 const float angle = 6.2831853f * i / 48.f;
                 Point next{cx + std::cos(angle) * radius, cy + std::sin(angle) * radius};
-                line(ui, view, previous, next, activeAxis == 3 ? white : 0x61bfff, 3);
+                line(ui, view, previous, next, activeAxis == 3 ? white : Palette::axisZ, 3);
                 previous = next;
             }
             pixel(ui, view, cx, cy, white, 8);
@@ -544,7 +554,7 @@ class TransformTool {
 
     static void draw3D(Surface& ui, Box view, const Object& object, const Transform& eye, const Object& camera,
                        Mode mode, int activeAxis) {
-        constexpr unsigned colors[] = {0xffffff, 0xff6666, 0x78df87, 0x68a9ff};
+        constexpr unsigned colors[] = {0xffffff, Palette::axisX, Palette::axisY, Palette::axisZ};
         const auto position = centerPosition(object);
         const auto center = project(eye, camera, view, position);
         if (!center.visible)
@@ -672,9 +682,9 @@ class TransformTool {
             for (int j : {0,1}) {
                 float u = (i-clip.settings.pivotX*.001f)*o.width*scale;
                 float v = (j-clip.settings.pivotY*.001f)*o.height*scale;
-                if (!frame.fill(int(x+c*u-s*v)-3,int(y+s*u+c*v)-3,6,6,0xffa547)) return false;
+                if (!frame.fill(int(x+c*u-s*v)-3,int(y+s*u+c*v)-3,6,6,Palette::activeHandle)) return false;
             }
-        return frame.fill(int(x)-3,int(y)-3,6,6,0x56ddff);
+        return frame.fill(int(x)-3,int(y)-3,6,6,Palette::handle);
     }
     static bool draw(GameFrame& frame, const Object& o, float x, float y, float scale,
                      const Material* material, bool selected) {
@@ -688,7 +698,7 @@ class TransformTool {
         if (!frame.submit(q)) return false;
         if (selected)
             for (auto pt : q.points)
-                if (!frame.fill(pt.x - 3, pt.y - 3, 6, 6, 0xffa547)) return false;
+                if (!frame.fill(pt.x - 3, pt.y - 3, 6, 6, Palette::activeHandle)) return false;
         return true;
     }
 };

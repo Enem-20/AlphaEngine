@@ -135,7 +135,7 @@ class SceneView {
             }
         };
         if (auto box = marquee_.update(ui.mouse, nav.moving(), frame, int(scene.objects.size()), collect, selectGroup))
-            ui.outline(*box, 0x62b8ff);
+            ui.outline(*box, Palette::handle);
         selection = edit.selection();
         marquee_.mergeInto(selection);
         Status result;

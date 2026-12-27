@@ -26,7 +26,7 @@ class JsonScreen {
         auto* fields = node.getIf<Json::Object>();
         auto* kind = node.find("type");
         auto* name = kind ? kind->getIf<std::string>() : nullptr;
-        if (!fields || !name || name->contains('\0') || depth >= 32 || (*name == "Canvas" || *name == "Column") != !parent)
+        if (!fields || !name || name->contains('\0') || depth >= 32)
             return fail("Invalid UI tree");
         const char* type = *name == "Text" ? "Label" : *name == "Image" ? "Icon" : name->c_str();
         if (node.find("size") && node.find("fontSize")) return fail("Duplicate UI text size");

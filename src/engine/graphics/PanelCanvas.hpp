@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/PanelLayout.hpp>
+#include <Alpha/Engine/UIGroup.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
 #include <span>
 #if ALPHA_PS1
@@ -66,6 +67,22 @@ class PanelCanvas {
         if (opacity == 255) canvas_->box(r, color);
         else canvas_->alpha(r, color, float(opacity) / 255);
 #endif
+    }
+    WidgetArea group(WidgetArea r, const Group& style, float scale = 1) {
+        auto layout = decoration::Frame::layout({r.x, r.y, r.w, r.h}, style, style.title[0], scale);
+        layout.draw(style, [&](Pixels part, unsigned color) {
+            box({part.x, part.y, part.width, part.height}, color >> 8, color & 255);
+            return ok();
+        });
+        auto c = layout.caption;
+        if (!c.empty() && (style.titleColor & 255))
+            label({c.x, c.y, c.width, c.height}, style.title, std::max(1, decoration::pixels(style.titleSize, scale, 256)), style.titleColor >> 8);
+        auto b = layout.content;
+        return {b.x, b.y, b.width, b.height};
+    }
+    void separator(WidgetArea r, const Separator& style = {}, float scale = 1) {
+        auto line = decoration::line({r.x, r.y, r.w, r.h}, style, scale);
+        box({line.x, line.y, line.width, line.height}, style.color >> 8, style.color & 255);
     }
     void label(WidgetArea r, std::string_view value, int size, unsigned color, int align = 1, bool strong = false) {
         if (r.w < 1 || r.h < 1 || value.empty()) return;

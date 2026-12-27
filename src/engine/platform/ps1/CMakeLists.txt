@@ -100,6 +100,10 @@ endif()
 install(FILES "${ALPHA_PS1_ROOT}/share/psn00bsdk/doc/LICENSE.md" DESTINATION licenses RENAME PSn00bSDK.md OPTIONAL)
 configure_file("${cmake}/PlayStationConfig.cmake.in" "${PROJECT_BINARY_DIR}/AlphaEngineConfig.cmake" @ONLY)
 install(FILES "${PROJECT_BINARY_DIR}/AlphaEngineConfig.cmake" DESTINATION ${package})
+if(ALPHA_PS1_GXX AND NOT ALPHA_SDK_TARGET_ID)
+    configure_file("${cmake}/PlayStationEditor.cmake.in" "${PROJECT_BINARY_DIR}/EditorTarget.cmake" @ONLY)
+    install(FILES "${PROJECT_BINARY_DIR}/EditorTarget.cmake" DESTINATION ${package})
+endif()
 if(ALPHA_PS1_GXX)
     file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/ps1-tools.txt" CONTENT
         "@ALPHA_PS1_ROOT@

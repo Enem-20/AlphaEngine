@@ -21,13 +21,15 @@
 namespace Editor {
 class Output {
   public:
-    enum Source { Editor, Build, Game, Console };
-    enum Level { Info, Warning, Error };
+    enum Source : unsigned char { Editor, Build, Game, Console };
+    enum Level : unsigned char { Info, Warning, Error };
     static constexpr const char* names[]{"Editor", "Build", "Game", "Console"};
     struct Line {
         unsigned long long id, time;
         Source source;
         Level level;
+        unsigned short tableColumns{};
+        bool heading{};
         std::string text;
     };
 
@@ -42,8 +44,23 @@ class Output {
     std::deque<Line> lines;
     unsigned revision{};
     void start() { log_.open(Editor::project.build / "editor-output.log", std::ios::binary | std::ios::trunc); }
+    void table(Source source, std::string_view message) {
+        std::size_t columns{};
+        for (auto rest = message; !rest.empty();) {
+            const auto part = rest.substr(0, rest.find('\n'));
+            columns = std::max(columns, part.size());
+            rest.remove_prefix(std::min(part.size() + 1, rest.size()));
+        }
+        enqueue(source, message, Info, static_cast<unsigned short>(std::min<std::size_t>(16384, columns)));
+    }
     void post(Source source, std::string_view message, Level level = Info) {
+        enqueue(source, message, level, 0);
+    }
+
+  private:
+    void enqueue(Source source, std::string_view message, Level level, unsigned short tableColumns) {
         std::lock_guard lock(mutex_);
+        unsigned row{};
         while (!message.empty()) {
             const auto n = std::min<std::size_t>(message.find('\n'), 16384);
             auto part = message.substr(0, n);
@@ -58,8 +75,10 @@ class Output {
                     else if (part.contains("warning:") || part.contains("CMake Warning"))
                         severity = Warning;
                 }
-                auto& line =
-                    incoming_.emplace_back(++serial_, ticks(), source, severity, std::string(part));
+                const bool heading = tableColumns && row < 2;
+                ++row;
+                auto& line = incoming_.emplace_back(++serial_, ticks(), source, severity, tableColumns,
+                                                    heading, std::string(part));
                 std::ranges::replace(line.text, '\0', ' ');
                 if (log_.is_open())
                     log_ << line.time << " [" << names[source] << "] " << line.text << '\n';
@@ -71,6 +90,7 @@ class Output {
             message.remove_prefix(n + unsigned(message[n] == '\n'));
         }
     }
+  public:
     void flush() {
         std::lock_guard lock(mutex_);
         if (incoming_.empty())
