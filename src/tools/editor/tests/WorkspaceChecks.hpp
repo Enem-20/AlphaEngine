@@ -1306,6 +1306,33 @@ struct WorkspaceChecks {
         return {};
     }
 
+    static Status checkComponentCreation(const std::filesystem::path& root) {
+        Creator creator(root);
+        creator.choose(Creator::Component);
+        const auto folder = root / "src/components";
+        const auto header = folder / "NewComponent.hpp";
+        const auto defaults = folder / "NewComponent.cpp";
+        if (auto status = Creator::create(defaults, "existing"); !status) return status;
+        if (creator.save() || std::filesystem::exists(header) || readDocumentFile(defaults) != "existing")
+            return fail("Component creation ignored an existing implementation");
+        creator.choose(Creator::Component);
+        if (creator.name != "NewComponent2") return fail("Component naming ignored the implementation");
+        if (auto status = creator.save(); !status) return status;
+        auto declaration = readDocumentFile(folder / "NewComponent2.hpp");
+        auto definition = readDocumentFile(folder / "NewComponent2.cpp");
+        if (!declaration || !declaration->contains("int value{defaults.value};") ||
+            !definition || !definition->starts_with("#include \"NewComponent2.hpp\"") ||
+            !definition->contains("constinit const NewComponent2 NewComponent2::defaults") ||
+            !definition->contains(".value = 0"))
+            return fail("Missing generated component defaults");
+        creator.choose(Creator::Component);
+        if (auto status = Creator::create(creator.path(), "existing"); !status) return status;
+        if (creator.save() || std::filesystem::exists(creator.implementation()) ||
+            readDocumentFile(creator.path()) != "existing")
+            return fail("Component creation ignored an existing header");
+        return {};
+    }
+
     static Status checkWidgetSave(const std::filesystem::path& path) {
         const std::string initial = "ui:mount(Canvas{Button{x=2,text=\"Test\"}})\n";
         if (auto result = Creator::create(path, initial); !result) return result;
@@ -1717,6 +1744,8 @@ struct WorkspaceChecks {
         if (w.platforms_) return fail("Platform menu did not close");
         w.ui_.begin(nullptr);
         if (auto status = checkFileTreeModel(file.parent_path() / "hierarchy" / "file-tree"); !status)
+            return status;
+        if (auto status = checkComponentCreation(file.parent_path() / "hierarchy/components"); !status)
             return status;
         if (auto status = checkFileGestures(file.parent_path() / "hierarchy" / "file-gestures"); !status)
             return status;

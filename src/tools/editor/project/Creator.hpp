@@ -4,12 +4,14 @@
 #include "Surface.hpp"
 #include "WidgetFields.hpp"
 #include <filesystem>
+#include <utility>
 #include <Alpha/Engine/SaveFile.hpp>
 
 namespace Editor {
 
 class Creator {
     using Path = std::filesystem::path;
+    Path root_;
     struct Template {
         const char* title;
         const char* folder;
@@ -30,14 +32,21 @@ class Creator {
     unsigned widget{};
     bool active{};
     std::string name;
-    static inline const auto& root = Editor::project.root;
-    Path path() const { return Path(root) / kinds[kind].folder / (name + kinds[kind].extension); }
+    explicit Creator(Path root = Editor::project.root) : root_(std::move(root)) {}
+    Path path() const { return root_ / kinds[kind].folder / (name + kinds[kind].extension); }
+    Path implementation() const { return path().replace_extension(".cpp"); }
+    bool occupied() const {
+        auto exists = [](const Path& file) {
+            std::error_code ec;
+            return std::filesystem::exists(std::filesystem::symlink_status(file, ec));
+        };
+        return exists(path()) || (kind == Component && exists(implementation()));
+    }
     void choose(Kind type) {
         active = true;
         kind = type;
         name = kinds[kind].base;
-        std::error_code ec;
-        for (int i = 2; i < 10000 && std::filesystem::exists(path(), ec); ++i)
+        for (int i = 2; i < 10000 && occupied(); ++i)
             name = kinds[kind].base + std::to_string(i);
     }
     std::string source(unsigned slot = 0) const {
@@ -60,7 +69,7 @@ class Creator {
 )";
         case Component:
             return "#pragma once\n\nnamespace Gameplay::Components {\nstruct " + name +
-                   " {\n    int value{};\n};\n}\n";
+                   " {\n    static const " + name + " defaults;\n    int value{defaults.value};\n};\n}\n";
         case Script:
             return "function Update(dt)\nend\n";
         case Screen: {
@@ -91,7 +100,7 @@ class Creator {
     }
     static Status create(const Path& file, const std::string& source) {
         namespace fs = std::filesystem;
-        auto dir = Path(root);
+        auto dir = Editor::project.root;
         std::error_code ec;
         auto rel = file.lexically_relative(dir);
         if (rel.empty() || rel != rel.lexically_normal() || *rel.begin() == "..")
@@ -112,7 +121,20 @@ class Creator {
                 return letter(c) || c == '_' || (c >= '0' && c <= '9');
             }))
             return fail("Use letters, digits and underscores, starting with a letter");
-        return create(path(), source(slot));
+        if (kind != Component) return create(path(), source(slot));
+        if (occupied()) return fail("Component header or implementation already exists");
+        const auto header = path();
+        const auto declaration = source();
+        const auto definition = "#include \"" + name + ".hpp\"\n\nnamespace Gameplay::Components {\n"
+                                "constinit const " + name + " " + name + "::defaults{\n    .value = 0\n};\n}\n";
+        if (auto status = create(header, declaration); !status) return status;
+        auto status = create(implementation(), definition);
+        if (!status) {
+            std::error_code ec;
+            if (Alpha::Engine::readDocumentFile(header) != declaration || !std::filesystem::remove(header, ec))
+                return fail("Cannot create component implementation or roll back its header");
+        }
+        return status;
     }
     bool draw(Surface& ui, int x, int w, std::string& focus, auto&& field, bool selected, bool building) {
         ui.fill({x - 12, 40, w + 24, ui.height - 63}, 0x383838);
@@ -130,9 +152,13 @@ class Creator {
             }
         }
         field(299, "File", name);
-        ui.text({x, 330, w, 24}, path().lexically_relative(root).generic_string(), 0xaaaaaa);
+        ui.text({x, 330, w, 24}, path().lexically_relative(root_).generic_string(), 0xaaaaaa);
         const bool attach = selected && kind <= Screen;
         int y = 363;
+        if (kind == Component) {
+            ui.text({x, 354, w, 24}, implementation().lexically_relative(root_).generic_string(), 0xaaaaaa);
+            y += 24;
+        }
         if (kind == Screen) {
             for (unsigned i = 0; i < std::size(widgets); ++i)
                 if (ui.button({x + int(i % 2) * (w / 2), y + int(i / 2) * 28, w / 2 - 2, 25}, widgets[i],
@@ -140,7 +166,8 @@ class Creator {
                     widget = i;
             y += 88;
         }
-        return ui.button({x, y, w, 28}, attach ? "Create and attach" : "Create file", true, !building);
+        return ui.button({x, y, w, 28}, attach ? "Create and attach" : kind == Component ? "Create files" : "Create file",
+                         true, !building);
     }
 };
 }
