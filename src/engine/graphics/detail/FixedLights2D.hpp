@@ -4,6 +4,7 @@
 #include <Alpha/Engine/FixedMath.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
 #include <Alpha/Engine/SpriteBatch2D.hpp>
+#include <Alpha/Engine/detail/GlowTexture.hpp>
 
 namespace Alpha::Engine::detail {
 template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
@@ -34,7 +35,7 @@ template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
     Shaft shafts_[ShaftCapacity]{};
     int glowRadius_{};
     Texel uv_[steps + 1]{};
-    FixedAtlas<3>::Region glow_;
+    AtlasRegion glow_;
     static unsigned scale(unsigned rgb, float strength) {
         unsigned value = unsigned(255 * std::clamp(strength, 0.f, 1.f));
         return modulate(rgb, value * 0x010101);
@@ -78,13 +79,7 @@ template<unsigned Capacity, unsigned ShaftCapacity> class FixedLights2D {
 
   public:
     bool loadBatch(SpriteBatch2D& batch, float angle) {
-        alignas(4) std::uint16_t pixels[64 * 64];
-        for (int y = -32; y < 32; ++y)
-            for (int x = -32; x < 32; ++x) {
-                int t = std::max(0, 1024 - x * x - y * y);
-                pixels[(y + 32) * 64 + x + 32] = pixel(0x010101 * ((t * t * 255) >> 20));
-            }
-        auto region = batch.atlas().insert({pixels, 64, 64, 1});
+        auto region = batch.atlas().insert(GlowTexture{});
         if (!region) return false;
         glow_ = *region;
         return configure(angle);

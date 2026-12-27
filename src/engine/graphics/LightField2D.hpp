@@ -1,16 +1,12 @@
 #pragma once
 
+#include <Alpha/Engine/LightSettings2D.hpp>
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/CameraProjection2D.hpp>
 #include <span>
 #include <vector>
 
 namespace Alpha::Engine {
-struct PointShadow2D {
-    float opacity{.95f}, emitterRadius{.14f};
-    bool operator==(const PointShadow2D&) const = default;
-};
-
 struct HeightField2D {
     int x{}, y{}, width{}, height{};
     std::span<const unsigned short> tiles;

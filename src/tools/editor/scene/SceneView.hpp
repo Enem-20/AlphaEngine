@@ -3,6 +3,7 @@
 #include "Project.hpp"
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
 #include "TransformTool.hpp"
+#include "Marquee.hpp"
 #include "SceneNavigation.hpp"
 #include "ScenePicker.hpp"
 #include <cmath>
@@ -12,13 +13,10 @@ using Alpha::Engine::Authoring::PreviewTiles;
 class SceneView {
     SceneSnapshot snapshot_;
     ScenePicker picker_;
-    int marqueeHit_{-1};
+    Marquee marquee_;
     GameMeshRenderer meshes_;
     SceneCamera camera_;
-    bool selecting_{};
     bool objectCanTransform_{}, active_{};
-    float marqueeX_{}, marqueeY_{};
-    std::vector<int> marqueeBase_, marqueePreview_;
 
   public:
     SceneCamera& camera() { return camera_; }
@@ -27,14 +25,10 @@ class SceneView {
         camera_.reset();
         snapshot_.tiles = 0;
         picker_ = {};
-        selecting_ = false;
-        marqueeBase_.clear();
-        marqueePreview_.clear();
+        marquee_.cancel();
     }
     void release() {
-        selecting_ = false;
-        marqueeBase_.clear();
-        marqueePreview_.clear();
+        marquee_.cancel();
         if (!active_) return;
         active_ = false;
         picker_ = {};
@@ -93,7 +87,7 @@ class SceneView {
                 },
                 target, edit.index, pick, &meshes_, pick ? nullptr : &selection);
         };
-        const bool pointing = ui.hover(frame) && !nav.moving() && !selecting_ && !transform.dragging() &&
+        const bool pointing = ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
         if (transform.gizmoEnabled() && pointing && edit.object() &&
@@ -117,28 +111,12 @@ class SceneView {
             if (*hit >= 0 || !modified)
                 select(*hit, modified);
             objectCanTransform_ = wasSelected && !modified && edit.selected(*hit);
-            if (!wasSelected) {
-                marqueeBase_ = std::move(originalSelection);
-                selecting_ = true;
-                marqueeHit_ = *hit;
-                marqueeX_ = ui.mouse.hasEdgePositions ? ui.mouse.pressX : ui.mouse.x;
-                marqueeY_ = ui.mouse.hasEdgePositions ? ui.mouse.pressY : ui.mouse.y;
-            }
+            if (!wasSelected) marquee_.begin(ui.mouse, *hit, std::move(originalSelection));
             if (ui.mouse.pressed && ui.gestures.twice && edit.object()) eye = update({.focus = true});
         }
-        if (nav.moving() || (!ui.mouse.down && !ui.mouse.released && !ui.mouse.pressed)) {
-            selecting_ = false;
-            marqueePreview_.clear();
-        }
-        auto updateMarquee = [&](float x, float y) {
-            x = std::clamp(x, float(frame.x), float(frame.x + frame.w));
-            y = std::clamp(y, float(frame.y), float(frame.y + frame.h));
-            const float left = std::min(marqueeX_, x), top = std::min(marqueeY_, y);
-            const float right = std::max(marqueeX_, x), bottom = std::max(marqueeY_, y);
-            marqueePreview_ = marqueeBase_;
+        auto collect = [&](float left, float top, float right, float bottom, auto include) {
             const Basis basis(eye.rotation);
             const float focal = frame.h / (2 * std::tan(camera.width * .01745329252f * .5f));
-            int active = marqueeBase_.empty() ? -1 : marqueeBase_.back();
             for (int i = 0; i < int(scene.objects.size()); ++i) {
                 const auto& object = scene.objects[i];
                 if (object.role == "Camera")
@@ -153,35 +131,13 @@ class SceneView {
                 const float py = frame.y + frame.h * .5f - point.y * focal / depth;
                 if (px < left || px > right || py < top || py > bottom)
                     continue;
-                if (std::ranges::find(marqueePreview_, i) == marqueePreview_.end())
-                    marqueePreview_.push_back(i);
-                active = i;
+                include(i);
             }
-            return std::pair{active, Box{int(left), int(top), int(right - left), int(bottom - top)}};
         };
-        const auto dragged = [&](float x, float y) {
-            return std::abs(x - marqueeX_) >= 4 || std::abs(y - marqueeY_) >= 4;
-        };
-        if (selecting_ && ui.mouse.down && dragged(ui.mouse.x, ui.mouse.y)) {
-            auto [active, box] = updateMarquee(ui.mouse.x, ui.mouse.y);
-            static_cast<void>(active);
-            ui.outline(box, 0x62b8ff);
-        } else if (selecting_ && ui.mouse.down) {
-            marqueePreview_.clear();
-        } else if (selecting_ && ui.mouse.released) {
-            const float x = ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
-            const float y = ui.mouse.hasEdgePositions ? ui.mouse.releaseY : ui.mouse.y;
-            auto [active, box] = updateMarquee(x, y);
-            static_cast<void>(box);
-            if (dragged(x, y) || marqueeHit_ < 0)
-                selectGroup(std::move(marqueePreview_), active, active);
-            marqueePreview_.clear();
-            selecting_ = false;
-        }
+        if (auto box = marquee_.update(ui.mouse, nav.moving(), frame, int(scene.objects.size()), collect, selectGroup))
+            ui.outline(*box, 0x62b8ff);
         selection = edit.selection();
-        for (int i : marqueePreview_)
-            if (std::ranges::find(selection, i) == selection.end())
-                selection.push_back(i);
+        marquee_.mergeInto(selection);
         Status result;
         if (snapshot_.matches(edit,frame,eye,runtime.assetRevision(),tiles.revision()))
             result = tiles.present(runtime.draw(),frame);

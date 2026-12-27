@@ -3,6 +3,29 @@ include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/Environment.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/Zstd.cmake")
 
+function(alpha_canadian_host_zstd D_HOST D_HOST_ROOT D_PREFIX D_JOBS D_ZSTD_SOURCE D_ZSTD_SOURCE_ID)
+    if(ALPHA_CANADIAN_LTO)
+
+        set(zstd_args)
+
+        if(D_ZSTD_SOURCE AND D_ZSTD_SOURCE_ID)
+            list(APPEND zstd_args
+                SOURCE "${D_ZSTD_SOURCE}"
+                SOURCE_ID "${D_ZSTD_SOURCE_ID}")
+        endif()
+
+        alpha_canadian_prepare_zstd(
+            HOST "${D_HOST}"
+            HOST_ROOT "${D_HOST_ROOT}"
+            PREFIX "${D_PREFIX}"
+            WORK "${D_PREFIX}.zstd-build"
+            JOBS "${D_JOBS}"
+            ${zstd_args}
+        )
+
+    endif()
+endfunction()
+
 function(alpha_canadian_validate_host_dependencies prefix host_root host out)
     set(${out} FALSE PARENT_SCOPE)
 
@@ -119,26 +142,7 @@ function(alpha_canadian_prepare_host_dependencies out)
 
     if(valid)
 
-        if(ALPHA_CANADIAN_LTO)
-
-            set(zstd_args)
-
-            if(D_ZSTD_SOURCE AND D_ZSTD_SOURCE_ID)
-                list(APPEND zstd_args
-                    SOURCE "${D_ZSTD_SOURCE}"
-                    SOURCE_ID "${D_ZSTD_SOURCE_ID}")
-            endif()
-
-            alpha_canadian_prepare_zstd(
-                HOST "${D_HOST}"
-                HOST_ROOT "${D_HOST_ROOT}"
-                PREFIX "${D_PREFIX}"
-                WORK "${D_PREFIX}.zstd-build"
-                JOBS "${D_JOBS}"
-                ${zstd_args}
-            )
-
-        endif()
+        alpha_canadian_host_zstd("${D_HOST}" "${D_HOST_ROOT}" "${D_PREFIX}" "${D_JOBS}" "${D_ZSTD_SOURCE}" "${D_ZSTD_SOURCE_ID}")
 
         message(STATUS
             "Reusing host dependencies: ${D_PREFIX}")
@@ -276,26 +280,7 @@ function(alpha_canadian_prepare_host_dependencies out)
             "Canadian host dependencies failed validation")
     endif()
 
-    if(ALPHA_CANADIAN_LTO)
-
-        set(zstd_args)
-
-        if(D_ZSTD_SOURCE AND D_ZSTD_SOURCE_ID)
-            list(APPEND zstd_args
-                SOURCE "${D_ZSTD_SOURCE}"
-                SOURCE_ID "${D_ZSTD_SOURCE_ID}")
-        endif()
-
-        alpha_canadian_prepare_zstd(
-            HOST "${D_HOST}"
-            HOST_ROOT "${D_HOST_ROOT}"
-            PREFIX "${D_PREFIX}"
-            WORK "${D_PREFIX}.zstd-build"
-            JOBS "${D_JOBS}"
-            ${zstd_args}
-        )
-
-    endif()
+    alpha_canadian_host_zstd("${D_HOST}" "${D_HOST_ROOT}" "${D_PREFIX}" "${D_JOBS}" "${D_ZSTD_SOURCE}" "${D_ZSTD_SOURCE_ID}")
 
     set(${out} "${D_PREFIX}" PARENT_SCOPE)
 endfunction()

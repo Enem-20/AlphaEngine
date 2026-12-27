@@ -1,5 +1,7 @@
 #include "VmPool.hpp"
 #include "Lifecycle.hpp"
+#include "NativeDispatch.hpp"
+#include "NativeValues.hpp"
 extern "C" {
 #include <lua.h>
 #include <lauxlib.h>
@@ -9,13 +11,13 @@ extern "C" {
 #include <cstring>
 #include <new>
 #include <string_view>
+#include <utility>
 
 namespace Alpha::Engine::LuaBindings {
 namespace {
 
 constexpr const char* metatable = "AlphaEngine.Native";
-constexpr std::int64_t exactInteger = 1LL << 53;
-char revisionKey, copyKey;
+char copyKey;
 
 struct Library {
     NativeLease lease;
@@ -169,15 +171,12 @@ struct Target {
     bool engine{};
     bool core{};
     bool asset{};
+
+    bool shared(NativeOp op) const {
+        return asset || op == NativeOp::Function || (!core && op == NativeOp::Static) ||
+               (receiver && receiver->service);
+    }
 };
-
-std::size_t moduleCount(const NativeView& view, bool engine) {
-    return engine ? view.serviceCount : view.moduleCount;
-}
-
-const NativeExports& exports(const NativeView& view, bool engine, std::size_t index) {
-    return engine ? view.services[index].api->exports : view.modules[index];
-}
 
 Target resolve(lua_State* vm, bool write) {
     auto* handle = checkHandle(vm);
@@ -196,102 +195,36 @@ Target resolve(lua_State* vm, bool write) {
     return target;
 }
 
-NativeValue argument(lua_State* vm, int index) {
-    NativeValue value;
-    switch (lua_type(vm, index)) {
-    case LUA_TBOOLEAN:
-        value.kind = NativeKind::Boolean;
-        value.boolean = lua_toboolean(vm, index) != 0;
-        break;
-    case LUA_TNUMBER: {
-        const double n = lua_tonumber(vm, index);
-        if (!std::isfinite(n)) return {};
-        if (std::abs(n) <= exactInteger && std::trunc(n) == n) {
-            value.kind = NativeKind::Integer;
-            value.integer = static_cast<std::int64_t>(n);
-        } else {
-            value.kind = NativeKind::Number;
-            value.number = n;
-        }
-        break;
-    }
-    case LUA_TSTRING:
-        value.kind = NativeKind::String;
-        value.text = lua_tolstring(vm, index, &value.length);
-        break;
-    default: return {};
-    }
-    return value;
-}
-
-}
-
-int pushValue(lua_State* vm, const NativeValue& value) {
-    switch (value.kind) {
-    case NativeKind::Void: return 0;
-    case NativeKind::Boolean: lua_pushboolean(vm, value.boolean); break;
-    case NativeKind::Integer:
-        if (value.integer < -exactInteger || value.integer > exactInteger)
-            return luaL_error(vm, "C++ integer outside Lua's exact range");
-        lua_pushnumber(vm, static_cast<lua_Number>(value.integer));
-        break;
-    case NativeKind::Number:
-        if (!std::isfinite(value.number)) return luaL_error(vm, "non-finite C++ number");
-        lua_pushnumber(vm, value.number);
-        break;
-    case NativeKind::String:
-    case NativeKind::Error:
-    case NativeKind::Failure:
-        if (!value.text && value.length) return luaL_error(vm, "invalid C++ string");
-        if (value.kind == NativeKind::Failure) lua_pushnil(vm);
-        lua_pushlstring(vm, value.text ? value.text : "", value.length);
-        if (value.kind == NativeKind::Error) return lua_error(vm);
-        if (value.kind == NativeKind::Failure) return 2;
-        break;
-    default: return luaL_error(vm, "unsupported C++ value");
-    }
-    return 1;
-}
-
-namespace {
-NativeOp operation(NativeOp op) {
-    switch (op) {
-    case NativeOp::CheckedFunction: return NativeOp::Function;
-    case NativeOp::CheckedMethod: return NativeOp::Method;
-    case NativeOp::CheckedStatic: return NativeOp::Static;
-    default: return op;
-    }
-}
-
-struct Overloads {
-    const NativeFunction* best{};
-    int cost{};
-    bool ambiguous{};
-    bool checked{};
-    bool invalid{};
-
-    void consider(const NativeFunction* functions, std::size_t size, NativeOp op,
-                  const char* name, const NativeValue* args, std::size_t count) {
-        for (std::size_t i = 0; i < size; ++i) {
-            const auto& f = functions[i];
-            if (operation(f.op) != op || std::strcmp(f.name, name)) continue;
-            checked |= f.op != op;
-            if (invalid || f.arity != count) continue;
-            const int score = f.score(args);
-            if (score < 0) continue;
-            if (!best || score < cost) {
-                best = &f;
-                cost = score;
-                ambiguous = false;
-            } else if (score == cost) ambiguous = true;
-        }
-    }
-};
-
 struct Delivery {
     Target target;
     const NativeFunction* function;
     NativeValue value{};
+
+    void prepare(lua_State* vm) {
+        lua_pushlightuserdata(vm, &copyKey);
+        lua_rawget(vm, LUA_REGISTRYINDEX);
+        lua_pushlightuserdata(vm, this);
+    }
+
+    void release() {
+        if (auto destroy = std::exchange(value.release, nullptr)) destroy(value.object);
+    }
+
+    int finish(lua_State* vm) {
+        if (function->op == NativeOp::Constructor && value.kind != NativeKind::Object && value.kind != NativeKind::Error) {
+            release();
+            return luaL_error(vm, "invalid C++ constructor result");
+        }
+        if (!value.release) {
+            lua_pop(vm, 2);
+            return pushValue(vm, value);
+        }
+        const int top = lua_gettop(vm) - 2;
+        const int status = lua_pcall(vm, 1, LUA_MULTRET, 0);
+        release();
+        if (status) return lua_error(vm);
+        return lua_gettop(vm) - top;
+    }
 };
 
 int deliver(lua_State* vm) {
@@ -349,67 +282,25 @@ int invoke(lua_State* vm, Target target, NativeOp op, const char* name, int firs
     auto* args = local;
     if (count > 8)
         args = new (lua_newuserdata(vm, sizeof(NativeValue) * count)) NativeValue[count];
-    Overloads overloads;
+    bool invalid = false;
     for (int i = 0; i < supplied; ++i) {
         args[i] = argument(vm, first + i);
-        overloads.invalid |= args[i].kind == NativeKind::Void;
+        invalid |= args[i].kind == NativeKind::Void;
     }
-
     const auto& view = target.context->view;
-    const NativeService* service = nullptr;
-    if (target.type) {
-        overloads.consider(target.type->functions, target.type->functionCount, op, name, args, count);
-    } else {
-        for (std::size_t i = 0; i < moduleCount(view, target.engine); ++i) {
-            const auto& module = exports(view, target.engine, i);
-            overloads.consider(module.functions, module.functionCount, op, name, args, count);
-            if (overloads.best) {
-                if (target.engine) {
-                    service = &view.services[i];
-                    target.core = i == 0;
-                }
-                break;
-            }
-        }
-    }
-    if (!overloads.best || overloads.ambiguous) {
-        const char* reason = overloads.ambiguous ? "ambiguous" : "no matching";
-        if (!overloads.checked) return luaL_error(vm, "%s C++ overload for '%s'", reason, name);
+    const auto call = NativeDispatch::resolve({view, target.engine}, target.type, op, name, {args, count}, invalid);
+    if (!call.match.best || call.match.ambiguous) {
+        const char* reason = call.match.ambiguous ? "ambiguous" : "no matching";
+        if (!call.match.checked) return luaL_error(vm, "%s C++ overload for '%s'", reason, name);
         lua_pushnil(vm);
         lua_pushfstring(vm, "%s C++ overload for '%s'", reason, name);
         return 2;
     }
-
-    const int top = lua_gettop(vm);
-    Delivery output{target, overloads.best};
-    auto& result = output.value;
-    lua_pushlightuserdata(vm, &copyKey);
-    lua_rawget(vm, LUA_REGISTRYINDEX);
-    lua_pushlightuserdata(vm, &output);
-    {
-        std::unique_lock lock(target.context->nativeCalls, std::defer_lock);
-        const bool shared = target.asset || op == NativeOp::Function || (!target.core && op == NativeOp::Static) ||
-                            (target.receiver && target.receiver->service);
-        const bool concurrent = overloads.best->concurrency == NativeConcurrency::Concurrent ||
-                                (service && service->concurrency == NativeConcurrency::Concurrent);
-        if (shared && !concurrent) lock.lock();
-        if (service) {
-            auto context = service->context;
-            result = overloads.best->invoke(&context, args);
-        } else result = overloads.best->invoke(target.object, args);
-    }
-    if (op == NativeOp::Constructor && result.kind != NativeKind::Object && result.kind != NativeKind::Error) {
-        if (result.release) result.release(result.object);
-        return luaL_error(vm, "invalid C++ constructor result");
-    }
-    if (result.release) {
-        const int status = lua_pcall(vm, 1, LUA_MULTRET, 0);
-        if (result.release) result.release(result.object);
-        if (status) return lua_error(vm);
-        return lua_gettop(vm) - top;
-    }
-    lua_pop(vm, 2);
-    return pushValue(vm, result);
+    if (call.service) target.core = call.service == view.services;
+    Delivery output{target, call.match.best};
+    output.prepare(vm);
+    output.value = call.run(target.context->nativeCalls, target.shared(op), target.object, args);
+    return output.finish(vm);
 }
 
 int method(lua_State* vm) {
@@ -515,8 +406,10 @@ int index(lua_State* vm) {
     return 1;
 }
 
+}
+
 void pushCall(lua_State* vm, Context& context, bool engine, NativeOp op, const char* type,
-              const char* name, int first = 1) {
+              const char* name, int first) {
     lua_pushlightuserdata(vm, &context);
     lua_pushinteger(vm, static_cast<int>(op));
     lua_pushstring(vm, type);
@@ -528,8 +421,9 @@ void pushCall(lua_State* vm, Context& context, bool engine, NativeOp op, const c
         target.engine = lua_toboolean(state, lua_upvalueindex(6));
         const auto& view = target.context->view;
         if (const auto* owner = lua_tostring(state, lua_upvalueindex(3))) {
-            for (std::size_t i = 0; i < moduleCount(view, target.engine); ++i) {
-                const auto& module = exports(view, target.engine, i);
+            const NativeCatalog modules{view, target.engine};
+            for (std::size_t i = 0; i < modules.size(); ++i) {
+                const auto& module = modules[i];
                 for (std::size_t j = 0; j < module.typeCount; ++j) {
                     if (std::strcmp(module.types[j].name, owner)) continue;
                     if (target.type) return luaL_error(state, "ambiguous C++ type '%s'", owner);
@@ -543,107 +437,6 @@ void pushCall(lua_State* vm, Context& context, bool engine, NativeOp op, const c
                       lua_tostring(state, lua_upvalueindex(4)),
                       static_cast<int>(lua_tointeger(state, lua_upvalueindex(5))));
     }, 6);
-}
-
-void openTable(lua_State* vm, int root, std::string_view path) {
-    lua_pushvalue(vm, root);
-    while (!path.empty()) {
-        const auto dot = path.find('.');
-        const auto part = path.substr(0, dot);
-        lua_pushlstring(vm, part.data(), part.size());
-        lua_rawget(vm, -2);
-        if (lua_isnil(vm, -1)) {
-            lua_pop(vm, 1);
-            lua_newtable(vm);
-            lua_pushlstring(vm, part.data(), part.size());
-            lua_pushvalue(vm, -2);
-            lua_rawset(vm, -4);
-        } else if (!lua_istable(vm, -1)) luaL_error(vm, "conflicting C++ namespace");
-        lua_remove(vm, -2);
-        if (dot == path.npos) break;
-        path.remove_prefix(dot + 1);
-    }
-}
-
-const char* openParent(lua_State* vm, int root, const char* name) {
-    const auto* dot = std::strrchr(name, '.');
-    openTable(vm, root, {name, dot ? static_cast<std::size_t>(dot - name) : 0});
-    return dot ? dot + 1 : name;
-}
-
-void addType(lua_State* vm, Context& context, bool engine, int root, const NativeType& type) {
-    openTable(vm, root, type.name);
-    bool constructor = false;
-    for (std::size_t i = 0; i < type.functionCount; ++i) {
-        const auto& f = type.functions[i];
-        if (f.op == NativeOp::Constructor) constructor = true;
-        if (operation(f.op) == NativeOp::Static) {
-            pushCall(vm, context, engine, NativeOp::Static, type.name, f.name);
-            lua_setfield(vm, -2, f.name);
-        }
-    }
-    if (constructor) {
-        pushCall(vm, context, engine, NativeOp::Constructor, type.name, "new");
-        lua_setfield(vm, -2, "new");
-        lua_newtable(vm);
-        pushCall(vm, context, engine, NativeOp::Constructor, type.name, "new", 2);
-        lua_setfield(vm, -2, "__call");
-        lua_setmetatable(vm, -2);
-    }
-    lua_pop(vm, 1);
-}
-
-void publish(lua_State* vm, Context& context, bool engine) {
-    const auto& view = context.view;
-    lua_newtable(vm);
-    const int root = lua_gettop(vm);
-    for (std::size_t i = 0; i < moduleCount(view, engine); ++i) {
-        const auto& module = exports(view, engine, i);
-        for (std::size_t j = 0; j < module.typeCount; ++j) addType(vm, context, engine, root, module.types[j]);
-        for (std::size_t j = 0; j < module.functionCount; ++j) {
-            const auto& f = module.functions[j];
-            const auto* field = openParent(vm, root, f.name);
-            pushCall(vm, context, engine, NativeOp::Function, nullptr, f.name);
-            lua_setfield(vm, -2, field);
-            lua_pop(vm, 1);
-        }
-        for (std::size_t j = 0; j < module.constantCount; ++j) {
-            const auto& constant = module.constants[j];
-            const auto* field = openParent(vm, root, constant.name);
-            if (!pushValue(vm, constant.value)) luaL_error(vm, "empty C++ constant '%s'", field);
-            lua_setfield(vm, -2, field);
-            lua_pop(vm, 1);
-        }
-    }
-    if (engine) {
-        lua_pushliteral(vm, "engine");
-        lua_pushvalue(vm, root);
-        lua_rawset(vm, LUA_GLOBALSINDEX);
-        lua_pushliteral(vm, "Key");
-        lua_getfield(vm, root, "Key");
-        lua_rawset(vm, LUA_GLOBALSINDEX);
-    }
-    lua_pushstring(vm, engine ? "Engine" : "cpp");
-    lua_insert(vm, -2);
-    lua_rawset(vm, LUA_GLOBALSINDEX);
-}
-
-}
-
-void refresh(lua_State* vm, Context& context) {
-    const auto& view = context.view;
-    lua_pushlightuserdata(vm, &revisionKey);
-    lua_rawget(vm, LUA_REGISTRYINDEX);
-    const bool current = lua_type(vm, -1) == LUA_TUSERDATA && lua_objlen(vm, -1) == sizeof(view.revision)
-        && *static_cast<const std::uint64_t*>(lua_touserdata(vm, -1)) == view.revision;
-    lua_pop(vm, 1);
-    if (current) return;
-
-    publish(vm, context, false);
-    publish(vm, context, true);
-    lua_pushlightuserdata(vm, &revisionKey);
-    new (lua_newuserdata(vm, sizeof(std::uint64_t))) std::uint64_t(view.revision);
-    lua_rawset(vm, LUA_REGISTRYINDEX);
 }
 
 static void ensureMetatable(lua_State* vm) {

@@ -6,6 +6,7 @@
 #if ALPHA_PS1
 #include <bit>
 #include <Alpha/Engine/FixedAtlas.hpp>
+#include <Alpha/Engine/detail/CompactAtlas.hpp>
 #include <Alpha/Engine/GameMaterial.hpp>
 #else
 #include <Alpha/Engine/WidgetCanvas.hpp>
@@ -17,7 +18,7 @@ class SpriteBatch2D {
     using Area = UI::WidgetArea;
     GameFrame* frame_{};
 #if ALPHA_PS1
-    using Atlas = FixedAtlas<3>;
+    using Atlas = FixedAtlas<3, detail::CompactAtlas>;
     Area viewport_{};
     Atlas atlas_;
     Atlas::Region regions_[GameMaterials::count + 1]{};
@@ -55,12 +56,33 @@ class SpriteBatch2D {
     class Loader {
 #if ALPHA_PS1
         GameAssets assets_;
-        GameMaterial<32768> image_;
+        Result<AtlasRegion> readMaterial(Atlas& atlas, const char* path, detail::CompactAtlas::Image** slot) {
+            if (!assets_.isOpen()) {
+                if (auto result = open(); !result) return fail(result.error());
+            }
+            auto stream = assets_.stream(path);
+            if (!stream) return fail(stream.error());
+            auto image = detail::MaterialSource::open(*stream);
+            if (!image) return fail(image.error());
+            return atlas.insert(*image, slot);
+        }
+        Status loadMaterial(Atlas& atlas, AtlasRegion& region, unsigned index, const char* path) {
+            static detail::CompactAtlas::Image* cache[GameMaterials::count + 1]{};
+            auto& slot = cache[index];
+            auto insert = [&] {
+                return slot ? atlas.insert(detail::CompactAtlas::Resident{*slot}) : readMaterial(atlas, path, &slot);
+            };
+            auto added = insert();
+            if (!added && assets_.discardReadBuffer()) added = insert();
+            if (!added) return fail(added.error());
+            region = *added;
+            return {};
+        }
 #endif
       public:
         Status open() {
 #if ALPHA_PS1
-            return assets_.open();
+            return assets_.openBuffered();
 #else
             return {};
 #endif
@@ -73,13 +95,10 @@ class SpriteBatch2D {
             if (!index) return fail("Sprite material not packed");
             auto& region = batch.regions_[index];
             if (!region.area.w) {
-                auto loaded = GameMaterials::resolve(name, [&]<class T>(const char* path) {
-                    return image_.load(assets_, path);
-                });
+                auto* path = GameMaterials::texturePath(index);
+                if (!path) return fail("Unknown material texture");
+                auto loaded = loadMaterial(batch.atlas_, region, index, path);
                 if (!loaded) return fail(loaded.error());
-                auto added = batch.atlas_.insert(image_.texture());
-                if (!added) return fail(added.error());
-                region = *added;
             }
             return Image{region};
 #else
@@ -91,7 +110,6 @@ class SpriteBatch2D {
   private:
     [[gnu::noinline]] Result<Image> loadRegion(const Material* source) {
         Loader loader;
-        if (auto result = loader.open(); !result) return fail(result.error());
         return loader.load(*this, source);
     }
   public:
@@ -137,12 +155,14 @@ class SpriteBatch2D {
 #endif
         return {};
     }
-#if !ALPHA_PS1
     Status begin(Runtime& runtime, Area viewport, unsigned background) {
         auto status = begin(runtime.draw(), viewport, background);
+#if !ALPHA_PS1
         if (status) runtime_ = &runtime;
+#endif
         return status;
     }
+#if !ALPHA_PS1
     const Runtime* shaderRuntime() const { return runtime_; }
 #endif
     bool draw(Image image, Area r, unsigned color, int frame = 0, unsigned columns = 1,

@@ -1,12 +1,12 @@
 #pragma once
 
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/SceneResources.hpp>
 #include <limits>
 #include <optional>
 #include <new>
 #include <cstddef>
-#include <stdlib.h>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -14,6 +14,9 @@
 #include <cstdlib>
 #endif
 #include <Alpha/Engine/GameHud.hpp>
+#if ALPHA_PS1 && ALPHA_PACKED_GAME
+#include <Alpha/Engine/detail/ArchiveStartup.hpp>
+#endif
 
 namespace Alpha::Engine::Game {
 
@@ -30,7 +33,7 @@ class SessionSlots {
         if (item == extra_) {
 #if ALPHA_PS1
             extra_->~T();
-            ::free(std::exchange(extra_, nullptr));
+            detail::sceneArena().release(std::exchange(extra_, nullptr));
 #else
             delete std::exchange(extra_, nullptr);
 #endif
@@ -52,7 +55,7 @@ public:
             if (extra_) return fail("Scene transition already in progress");
 #if ALPHA_PS1
             static_assert(alignof(T) <= alignof(std::max_align_t));
-            auto* memory = ::malloc(sizeof(T));
+            auto* memory = detail::sceneArena().allocate(sizeof(T));
             if (!memory) return fail("Insufficient memory for scene transition");
             next = extra_ = ::new (memory) T{};
 #else
@@ -242,6 +245,9 @@ class SceneApplication {
 
   public:
     Status start(Runtime& runtime) {
+#if ALPHA_PS1 && ALPHA_PACKED_GAME
+        detail::ArchiveStartup startup(GameMaterials::textureCount != 0);
+#endif
         if constexpr (!requires { scenes.bindSystems(systems_); }) systems_.reset();
         if constexpr (sizeof...(Systems) && requires { scenes.bindSystems(systems_); }) {
             scenes.bindSystems(systems_);

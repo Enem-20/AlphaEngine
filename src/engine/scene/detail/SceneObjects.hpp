@@ -250,6 +250,15 @@ class SceneObjects {
         return step(Event::Update, Running);
     }
 
+    void activate([[maybe_unused]] SceneObject& object, SceneColumn& column, SceneCell cell) {
+        *cell.phase = Fresh;
+#if ALPHA_PS1
+        if (cell.script) linkScript(object, column, *cell.script);
+#endif
+        ++column.count;
+        ++membershipRevision_;
+    }
+
     Status erase(SceneObject& object, SceneColumn* column) {
         if (!column) return fail("Unknown component");
         auto cell = column->cell(object.index());
@@ -545,12 +554,7 @@ template<class T> Result<T*> GameObject::addComponent(const T& value) {
     auto cell = column->cell(index());
     if (cell) return fail("Duplicate component");
     auto* result = ::new (cell.data) T(value);
-    *cell.phase = detail::SceneObjects::Fresh;
-#if ALPHA_PS1
-    if (cell.script) owner_->linkScript(*this, *column, *cell.script);
-#endif
-    ++column->count;
-    ++owner_->membershipRevision_;
+    owner_->activate(*this, *column, cell);
     return result;
 }
 template<class T> Status GameObject::removeComponent() {
@@ -578,12 +582,7 @@ inline Result<GameObject::Handle> GameObject::addBehaviour(const char* type, con
     if (!script->argument.ensure(unsigned(length) + 1)) return fail("Script argument allocation failed");
     std::memmove(script->argument.data(), argument, length + 1);
     entry->construct(cell.data);
-    *cell.phase = detail::SceneObjects::Fresh;
-#if ALPHA_PS1
-    if (cell.script) owner_->linkScript(*this, *column, *cell.script);
-#endif
-    ++column->count;
-    ++owner_->membershipRevision_;
+    owner_->activate(*this, *column, cell);
     script->handle = detail::nativeHandleBit | ++owner_->lastScript_;
     return script->handle;
 }

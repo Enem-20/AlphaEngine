@@ -1,0 +1,160 @@
+#pragma once
+
+#include "StageField.hpp"
+#include "Project.hpp"
+#include <concepts>
+#include <memory>
+#include <tuple>
+
+namespace Editor {
+
+class ShaderWatch;
+class ScriptInspector;
+
+template<class T>
+concept EditorStage = requires(T& editor, Surface& ui, const ShaderWatch& shaders, ScriptInspector& script) {
+    { editor.hierarchy(ui, 0, 0, shaders) } -> std::same_as<void>;
+    { editor.history(script, false) } -> std::same_as<Status>;
+    { editor.stage.field } -> std::same_as<StageField&>;
+    { editor.cancel() } -> std::same_as<bool>;
+    { T::sceneNavigation } -> std::convertible_to<bool>;
+    { T::usesTiles } -> std::convertible_to<bool>;
+};
+
+template<EditorStage... Stages>
+class StageStack {
+    std::tuple<std::unique_ptr<Stages>...> slots_;
+
+    template<class F> void each(F fn) {
+        auto apply = [&](auto* editor) {
+            if (editor) fn(*editor);
+        };
+        (apply(get<Stages>()), ...);
+    }
+
+    template<class T> auto& slot() { return std::get<std::unique_ptr<T>>(slots_); }
+
+public:
+    template<class T> T* get() const { return std::get<std::unique_ptr<T>>(slots_).get(); }
+
+    template<class T> void open(std::unique_ptr<T> editor) { slot<T>() = std::move(editor); }
+
+    static bool forFile(const std::filesystem::path& path, const std::filesystem::path& assets, auto openEditor) {
+        auto match = [&]<class T>() {
+            if constexpr (requires { T::accepts(path, assets); }) {
+                if (T::accepts(path, assets)) {
+                    openEditor.template operator()<T>();
+                    return true;
+                }
+            }
+            return false;
+        };
+        return (match.template operator()<Stages>() || ...);
+    }
+
+    static bool supports(const std::filesystem::path& path, const std::filesystem::path& assets) {
+        return forFile(path, assets, []<class T> {});
+    }
+
+    Scene* scene() const {
+        Scene* result{};
+        auto find = [&](auto* editor) {
+            if constexpr (requires { editor->stage.scene(); })
+                if (editor && !result) result = &editor->stage.scene();
+        };
+        (find(get<Stages>()), ...);
+        return result;
+    }
+
+    Status sync(Document& document) {
+        Status status;
+        each([&](auto& editor) {
+            if constexpr (requires { editor.stage.sync(document); })
+                if (status) status = editor.stage.sync(document);
+        });
+        return status;
+    }
+
+    bool readyToSave() const {
+        auto ready = [](auto* editor) {
+            if constexpr (requires { editor->stage.dragging(); })
+                return !editor || !editor->stage.dragging();
+            else return true;
+        };
+        return !blocked() && (ready(get<Stages>()) && ...);
+    }
+
+    void refreshAssets() {
+        each([](auto& editor) {
+            if constexpr (requires { editor.stage.refresh(); }) editor.stage.refresh();
+        });
+    }
+
+    void rejected(const std::string& error) {
+        visit([&](auto& editor) {
+            if constexpr (requires { editor.stage.rejected(error); }) editor.stage.rejected(error);
+        });
+    }
+
+    bool active() const { return (get<Stages>() || ...); }
+
+    template<class F> bool visit(F&& fn) const {
+        return ((get<Stages>() && (fn(*get<Stages>()), true)) || ...);
+    }
+
+    StageField* field() const {
+        StageField* result{};
+        visit([&](auto& editor) { result = &editor.stage.field; });
+        return result;
+    }
+
+    bool sceneNavigation() const {
+        bool allowed = true;
+        visit([&](auto& editor) { allowed = editor.sceneNavigation; });
+        return allowed;
+    }
+
+    bool usesTiles() const {
+        bool tiles{};
+        visit([&](auto& editor) { tiles = editor.usesTiles; });
+        return tiles;
+    }
+
+    bool blocked() const {
+        auto blocks = [](auto* editor) {
+            if constexpr (requires { editor->blocked(); }) return editor && editor->blocked();
+            else return false;
+        };
+        return (blocks(get<Stages>()) || ...);
+    }
+
+    bool clear() {
+        if (blocked()) return false;
+        (slot<Stages>().reset(), ...);
+        return true;
+    }
+
+    void closeFiles(auto matches) {
+        auto close = [&](auto& editor) {
+            if constexpr (requires { editor->path(); })
+                if (editor && matches(editor->path())) editor.reset();
+        };
+        (close(slot<Stages>()), ...);
+    }
+
+    void dismiss(auto onScene) {
+        visit([&]<class T>(T& editor) {
+            if constexpr (requires { editor.blocked(); })
+                if (editor.blocked()) return;
+            slot<T>().reset();
+            if (!active()) onScene();
+        });
+    }
+
+    void escape(auto onScene) {
+        bool cancelled{};
+        visit([&](auto& editor) { cancelled = editor.cancel(); });
+        if (!cancelled) dismiss(onScene);
+    }
+};
+}

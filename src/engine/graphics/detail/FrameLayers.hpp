@@ -72,6 +72,9 @@ public:
     }
 
     void reset() noexcept {
+#if ALPHA_PS1
+        if (geometry_.value) geometry_.value->endFrame();
+#endif
         frame.begin(atlas_ ? frame.frame().atlas : TexturePage{});
         if (overlay_.value) overlay_.value->begin();
     }

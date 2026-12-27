@@ -1,8 +1,8 @@
 #pragma once
 
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Contracts/Result.hpp>
 #include <cstring>
-#include <stdlib.h>
 
 namespace Alpha::Engine {
 
@@ -24,9 +24,9 @@ class GameSlot {
         Block(const Block&) = delete;
         Block& operator=(const Block&) = delete;
         ~Block() {
-            if (data != first) ::free(data);
+            if (data != first) detail::resourceArena().release(data);
 #if ALPHA_PS1
-            if (previous) ::free(previous);
+            if (previous) detail::resourceArena().release(previous);
 #endif
         }
 
@@ -34,11 +34,11 @@ class GameSlot {
             if (!blocks || blocks > maxBlocks) return fail("Invalid save block count");
             const unsigned required = blocks * blockSize;
             if (required == bytes) return {};
-            if (data != first) ::free(data);
+            if (data != first) detail::resourceArena().release(data);
             data = first;
             bytes = blockSize;
             if (blocks == 1) return {};
-            auto* buffer = static_cast<unsigned char*>(::malloc(required));
+            auto* buffer = static_cast<unsigned char*>(detail::resourceArena().allocate(required));
             if (!buffer) return fail("Insufficient memory for save blocks");
             if (retainFirst) std::memcpy(buffer, first, blockSize);
             data = buffer;
@@ -51,7 +51,7 @@ class GameSlot {
             if (existing) {
                 if (blocks > bytes / blockSize)
                     return fail("Save exceeds the allocated card blocks. Use a new slot name");
-                previous = static_cast<unsigned char*>(::malloc(bytes));
+                previous = static_cast<unsigned char*>(detail::resourceArena().allocate(bytes));
                 if (!previous) return fail("Insufficient memory to protect the previous save");
                 std::memcpy(previous, data, bytes);
                 return {};

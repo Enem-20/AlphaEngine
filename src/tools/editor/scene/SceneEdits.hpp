@@ -30,20 +30,7 @@ struct SceneEdits {
         return scene.append(std::move(obj), parent);
     }
     Result<bool> reparent(int child, int parent) {
-        auto& scene = document_.edit.scene();
-        if (!scene.canParent(child, parent)) {
-            return fail("Cannot parent an object to itself or its descendant");
-        }
-        auto& obj = scene.objects[child];
-        if (obj.parent == (parent < 0 ? 0 : scene.objects[parent].id)) return false;
-        auto next = document_.edit.data;
-        next.scenes[document_.edit.page].reparent(child, parent);
-        if (auto status = next.validate(validator(document_.catalog)); !status) {
-            return fail(status.error());
-        }
-        document_.store((parent < 0 ? "Unparent " : "Reparent ") + obj.name);
-        scene.reparent(child, parent);
-        return true;
+        return reparent(std::vector<int>{child}, parent);
     }
     Result<bool> reparent(const std::vector<int>& objects, int parent) {
         auto& edit = document_.edit;
@@ -53,39 +40,28 @@ struct SceneEdits {
         Links links;
         if (auto status = links.resolve(scene.objects); !status)
             return fail(status.error());
-        std::vector<int> candidates;
-        for (int child : objects) {
+        for (int child : objects)
             if (child < 0 || child >= int(scene.objects.size()))
                 return fail("Invalid object");
-            if (std::ranges::find(candidates, child) == candidates.end())
-                candidates.push_back(child);
-        }
-        std::vector<int> roots;
-        for (int child : candidates) {
-            bool nested = false;
-            for (int ancestor = links.parents[child]; ancestor >= 0; ancestor = links.parents[ancestor])
-                nested |= std::ranges::find(candidates, ancestor) != candidates.end();
-            if (!nested)
-                roots.push_back(child);
-        }
+        auto roots = links.roots(objects);
         std::erase_if(roots, [&](int child) {
             return scene.objects[child].parent == (parent < 0 ? 0 : scene.objects[parent].id);
         });
         if (roots.empty())
             return false;
-        auto next = edit.data;
-        for (int child : roots) {
-            if (!scene.canParent(child, parent))
+        for (int child : roots)
+            if (!links.accepts(child, parent))
                 return fail("Cannot parent an object to itself or its descendant");
-            next.scenes[edit.page].reparent(child, parent);
-        }
+        auto next = edit.data;
+        const int parentId = parent < 0 ? 0 : scene.objects[parent].id;
+        for (int child : roots) next.scenes[edit.page].objects[child].parent = parentId;
         if (auto status = next.validate(validator(document_.catalog)); !status)
             return fail(status.error());
-        const auto label = "Reparent " + std::to_string(roots.size()) + " objects";
+        const auto label = roots.size() == 1 ? (parent < 0 ? "Unparent " : "Reparent ") + scene.objects[roots.front()].name
+                                             : "Reparent " + std::to_string(roots.size()) + " objects";
         document_.store(label);
-        for (int child : roots)
-            scene.reparent(child, parent);
-        return !roots.empty();
+        for (int child : roots) scene.objects[child].parent = parentId;
+        return true;
     }
     bool eraseObject() {
         auto& edit = document_.edit;
@@ -141,16 +117,8 @@ struct SceneEdits {
         Links links;
         if (auto status = links.resolve(next.objects); !status)
             return fail("Cannot duplicate invalid hierarchy: " + status.error());
-        std::vector<int> roots;
-        for (int item : selected) {
-            bool nested = false;
-            for (int parent = links.parents[item]; parent >= 0; parent = links.parents[parent])
-                nested |= std::ranges::find(selected, parent) != selected.end();
-            if (!nested)
-                roots.push_back(item);
-        }
         std::vector<int> copies;
-        for (int root : roots) {
+        for (int root : links.roots(selected)) {
             const int index = next.duplicate(root);
             if (index < 0)
                 return fail("Cannot duplicate invalid hierarchy");

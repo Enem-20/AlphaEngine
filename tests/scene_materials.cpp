@@ -273,6 +273,15 @@ void checkFrame(auto&& resources) {
 }
 
 int main(int, char** argv) {
+    CHECK(!GameMaterials::index(nullptr));
+    CHECK(!GameMaterials::index("materials/missing.mat"));
+    CHECK(GameMaterials::index(ship::source) != 0);
+    CHECK(GameMaterials::index(ship::source) == GameMaterials::index(ship::path));
+    CHECK(GameMaterials::index(ship::source) != GameMaterials::index(GameMaterials::starMaterial::source));
+    CHECK(!GameMaterials::texturePath(0) && !GameMaterials::texturePath(GameMaterials::count + 1));
+    CHECK(!GameMaterials::texturePath(GameMaterials::index("materials/plain.mat")));
+    CHECK(GameMaterials::texturePath(GameMaterials::index(ship::source)) == ship::path);
+    CHECK(GameMaterials::texturePath(GameMaterials::index("materials/paint.mat")) == ship::path);
     auto config = MUST(Game::configuration(argv[0]));
     config.headless = true;
     config.silent = true;

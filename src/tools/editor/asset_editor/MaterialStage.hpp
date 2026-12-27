@@ -1,0 +1,127 @@
+#pragma once
+#include "MaterialDraft.hpp"
+#include <cctype>
+#include "StageField.hpp"
+#include "MaterialPreview.hpp"
+
+namespace Editor {
+class MaterialStage {
+    using Path = std::filesystem::path;
+    using Kind = ShaderReflection::Kind;
+    MaterialDraft model_;
+    MaterialPreview preview_;
+    int scroll_{}, shaderScroll_{};
+    std::function<void(const std::string&)> publish_;
+    template<class Enum>
+    static StageField::Options choices() {
+        StageField::Options options;
+        Alpha::Engine::detail::visitEnumerators<Enum>([&]<Enum>(std::string_view name) {
+            std::string key(name);
+            key.front() = char(std::tolower(static_cast<unsigned char>(key.front())));
+            options.emplace_back(name, std::move(key));
+        });
+        return options;
+    }
+    Status update(Result<std::string> next) {
+        if (!next) return fail(next.error());
+        if (auto s = change(*next); !s) return s;
+        publish_(*next);
+        return {};
+    }
+  public:
+    Path path;
+    StageField field;
+    void refresh() {
+        model_.reflect(project.bin / "assets");
+        preview_.invalidate();
+    }
+    Status change(const std::string& text) {
+        auto previous = model_.base.shader;
+        if (auto s = model_.load(text); !s) return s;
+        model_.reflect(project.bin / "assets", previous != model_.base.shader);
+        preview_.invalidate();
+        return {};
+    }
+    Status open(const CodeDocument& document, auto publish) {
+        path = document.path;
+        publish_ = std::move(publish);
+        return change(document.text);
+    }
+    void rejected(std::string error) { model_.warning = std::move(error); }
+    void hierarchy(Surface& ui, int width, int bottom, const auto& shaders) {
+        preview_.hierarchy(ui,width,bottom);
+        if (bottom < 270) return;
+        ui.text({10,214,width-20,24},"Project shaders",0x93c5f5);
+        int rows = (bottom - 241) / 25;
+        shaderScroll_ = std::clamp(shaderScroll_ + ui.scroll({0,241,width,bottom-241}), 0,
+                                   std::max(0,int(shaders.size())-rows));
+        for (int i=shaderScroll_; i<std::min(int(shaders.size()),shaderScroll_+rows); ++i) {
+            const auto& key = shaders[i];
+            if (ui.button({5,241+25*(i-shaderScroll_),width-10,23},Path(key).filename().string(),model_.base.shader==key)) {
+                if (auto s = update(model_.edit("shader",key)); !s) field.error = s.error();
+                else field.error.clear();
+            }
+        }
+    }
+    Path inspector(Surface& ui, int x, int w, bool modified) {
+        ui.text({x,44,w,24}, modified ? "Material *" : "Material", 0x93c5f5);
+        ui.text({x,72,w,24}, path.filename().string());
+        if (ui.button({x,100,w/2-2,24}, "Source")) return path;
+        if (ui.button({x+w/2+2,100,w/2-2,24}, "Shader", false, !model_.base.shader.empty())) {
+            auto shader = project.root / "assets" / model_.base.shader;
+            if (shader.extension().empty()) shader += ".slang";
+            return shader;
+        }
+        ui.text({x,128,w,24}, field.error.empty() ? model_.warning : field.error, 0xff9977);
+        int rows = std::max(1,(ui.height-182)/26);
+        int count = 0;
+        if (!field.active()) scroll_ = std::max(0, scroll_ + ui.scroll({x,154,w,rows*26}));
+        auto slot = [&]() { int i = count++ - scroll_; return i >= 0 && i < rows ? 154 + 26*i : -1; };
+        auto property = [&](std::string name, std::string fallback = {}, const StageField::Options& options = {}) {
+            int y = slot();
+            if (y < 0) return;
+            field.draw(ui,{x,y,w,23},name,model_.value(name,false,fallback),
+                [this,name](std::string v) { return update(model_.edit(name,std::move(v))); },
+                StageField::Type::Text,options);
+        };
+        property("shader");
+        property("texture");
+        static const auto blends = choices<MaterialBlend>();
+        static const auto filters = choices<MaterialFilter>();
+        property("blend", std::string(MaterialRules::defaultBlend), blends);
+        property("filter", std::string(MaterialRules::defaultFilter), filters);
+        if (int y = slot(); y >= 0) ui.text({x,y,w,23},"Shader parameters",0x93c5f5);
+        std::string reset;
+        for (const auto& f : model_.shader.fields) {
+            int header = slot();
+            int y = slot();
+            if (header < 0 && y < 0) continue;
+            auto label = f.name + " (" + f.type() + ")";
+            if (header >= 0) ui.text({x,header,w,23},label);
+            if (y < 0) continue;
+            auto v = model_.value(f.name,true);
+            if (ui.button({x+w-29,y,29,23},"R",false,!v.empty())) reset = f.name;
+            StageField::Options options;
+            if (f.kind == Kind::Bool) options = {{"Auto",""},{"On","true"},{"Off","false"}};
+            field.draw(ui,{x,y,w-32,23},std::move(label),v,
+                       [this,f](std::string value) { return update(model_.edit(f.name,std::move(value),&f)); },
+                       StageField::Type::Text,options,false);
+        }
+        for (const auto& key : model_.orphaned) {
+            int y = slot();
+            if (y >= 0 && ui.button({x,y,w,23},"Remove unmatched: " + key)) reset = key;
+        }
+        if (int y = slot(); y >= 0) ui.text({x,y,w,23},"Tint and UV",0x93c5f5);
+        for (auto key : {"r","g","b","a","scaleU","scaleV"}) property(key,"1");
+        for (auto key : {"offsetU","offsetV"}) property(key,"0");
+        scroll_ = std::min(scroll_, std::max(0,count-rows));
+        if (!reset.empty())
+            if (auto s = update(model_.edit(reset,{},nullptr,true)); !s) field.error = s.error();
+        return {};
+    }
+    Status draw(Runtime& runtime, Surface& ui, Box region, PreviewTiles& tiles, bool busy,
+                bool& close, auto request) {
+        return preview_.draw(runtime, ui, region, tiles, busy, close, request, model_);
+    }
+};
+}

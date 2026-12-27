@@ -1,9 +1,9 @@
 #pragma once
 
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Engine/detail/GameSession.hpp>
 #include <Alpha/Engine/detail/PackedSlots.hpp>
 #include <Alpha/Engine/GameArchive.hpp>
-#include <stdlib.h>
 #if !ALPHA_PS1
 #include <Alpha/Engine/SaveFile.hpp>
 #endif
@@ -35,19 +35,19 @@ class PackedArchive final {
 
     struct RecoveryBuffer {
         void* data{};
-        ~RecoveryBuffer() { ::free(data); }
+        ~RecoveryBuffer() { sceneArena().release(data); }
         RecoveryBuffer() = default;
         RecoveryBuffer(const RecoveryBuffer&) = delete;
         RecoveryBuffer& operator=(const RecoveryBuffer&) = delete;
 
         void reset() {
-            ::free(data);
+            sceneArena().release(data);
             data = nullptr;
         }
 
         bool allocate(unsigned size) {
             reset();
-            data = ::malloc(size);
+            data = sceneArena().allocate(size);
             return data != nullptr;
         }
     };

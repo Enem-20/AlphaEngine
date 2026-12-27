@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TransformTool.hpp"
+#include "Marquee.hpp"
 
 namespace Editor {
 class CanvasView {
@@ -8,13 +9,11 @@ class CanvasView {
     Surface& ui;
     TransformTool& transform;
     std::vector<int> movingBranch_;
-    std::vector<int> marqueeBase_, marqueePreview_;
-    bool dragging_{}, moved_{}, selecting_{}, additiveMarquee_{};
-    float marqueeX_{}, marqueeY_{};
+    bool dragging_{}, moved_{};
     float dx_{}, dy_{};
     unsigned dragRevision_{};
     int dragPage_{};
-    int marqueeHit_{-1};
+    Marquee marquee_;
 
   public:
     struct Options {
@@ -26,10 +25,9 @@ class CanvasView {
     CanvasView(Document& doc, Surface& surface, TransformTool& tool)
         : document(doc), ui(surface), transform(tool) {}
     void cancel() {
-        dragging_ = selecting_ = false;
+        dragging_ = false;
         movingBranch_.clear();
-        marqueeBase_.clear();
-        marqueePreview_.clear();
+        marquee_.cancel();
     }
     bool dragging() const { return dragging_; }
     Status draw(GameFrame& frame, const Navigation& navigation, Options options, bool& styled,
@@ -78,7 +76,7 @@ class CanvasView {
         }
         auto mx = (ui.mouse.x - originX) / scale, my = (ui.mouse.y - originY) / scale;
         const bool pointing = !navigation.moving() && !dialogue && ui.hover(area) && !dragging_ &&
-                              !selecting_ && !transform.dragging() &&
+                              !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
         if (!readOnly && transform.gizmoEnabled() && pointing && ui.hover(visible) && edit.object() &&
@@ -128,38 +126,20 @@ class CanvasView {
                 Links links;
                 if (!links.resolve(objects))
                     return fail("Cannot move an invalid hierarchy");
-                for (int root : selected) {
-                    bool nested = false;
-                    for (int parent = links.parents[root]; parent >= 0; parent = links.parents[parent])
-                        nested |= std::ranges::find(selected, parent) != selected.end();
-                    if (nested)
-                        continue;
-                    for (int branchIndex : edit.scene().branch(root))
-                        if (std::ranges::find(movingBranch_, branchIndex) == movingBranch_.end())
-                            movingBranch_.push_back(branchIndex);
-                }
+                const auto owners = links.branchOwners(selected);
+                for (int index : links.order)
+                    if (owners[index] >= 0) movingBranch_.push_back(index);
                 dragging_ = true;
                 break;
             }
             if (hit < 0 || !std::ranges::contains(originalSelection, hit)) {
-                additiveMarquee_ = ui.gestures.control || ui.gestures.shift;
-                marqueeBase_ = additiveMarquee_ ? std::move(originalSelection) : std::vector<int>{};
-                if (hit < 0 && !additiveMarquee_)
-                    select(-1, false);
-                selecting_ = true;
-                marqueeHit_ = hit;
-                marqueeX_ = ui.mouse.hasEdgePositions ? ui.mouse.pressX : ui.mouse.x;
-                marqueeY_ = ui.mouse.hasEdgePositions ? ui.mouse.pressY : ui.mouse.y;
-                marqueePreview_.clear();
+                const bool additive = ui.gestures.control || ui.gestures.shift;
+                if (hit < 0 && !additive) select(-1, false);
+                if (!additive) originalSelection.clear();
+                marquee_.begin(ui.mouse, hit, std::move(originalSelection));
             }
         }
-        auto updateMarquee = [&](float x, float y) {
-            x = std::clamp(x, float(area.x), float(area.x + area.w));
-            y = std::clamp(y, float(area.y), float(area.y + area.h));
-            const float left = std::min(marqueeX_, x), top = std::min(marqueeY_, y);
-            const float right = std::max(marqueeX_, x), bottom = std::max(marqueeY_, y);
-            marqueePreview_ = marqueeBase_;
-            int active = marqueeBase_.empty() ? -1 : marqueeBase_.back();
+        auto collect = [&](float left, float top, float right, float bottom, auto include) {
             for (int i = 0; i < int(objects.size()); ++i) {
                 const auto& object = objects[i];
                 const float halfW = (std::abs(std::cos(object.rz * .01745329252f)) * object.width +
@@ -171,38 +151,10 @@ class CanvasView {
                 const float cx = originX + object.x * scale, cy = originY + object.y * scale;
                 if (cx + halfW < left || cx - halfW > right || cy + halfH < top || cy - halfH > bottom)
                     continue;
-                if (std::ranges::find(marqueePreview_, i) == marqueePreview_.end())
-                    marqueePreview_.push_back(i);
-                active = i;
+                include(i);
             }
-            return std::pair{active, Box{int(left), int(top), int(right - left), int(bottom - top)}};
         };
-        Box marqueeBox{};
-        bool showMarquee = false;
-        if (navigation.moving() || (!ui.mouse.down && !ui.mouse.released && !ui.mouse.pressed)) {
-            selecting_ = false;
-            marqueePreview_.clear();
-        }
-        const auto dragged = [&](float x, float y) {
-            return std::abs(x - marqueeX_) >= 4 || std::abs(y - marqueeY_) >= 4;
-        };
-        if (selecting_ && ui.mouse.down && dragged(ui.mouse.x, ui.mouse.y)) {
-            auto [active, box] = updateMarquee(ui.mouse.x, ui.mouse.y);
-            static_cast<void>(active);
-            marqueeBox = box;
-            showMarquee = true;
-        } else if (selecting_ && ui.mouse.down) {
-            marqueePreview_.clear();
-        } else if (selecting_ && ui.mouse.released) {
-            const float x = ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
-            const float y = ui.mouse.hasEdgePositions ? ui.mouse.releaseY : ui.mouse.y;
-            auto [active, box] = updateMarquee(x, y);
-            static_cast<void>(box);
-            if (dragged(x, y) || marqueeHit_ < 0)
-                selectGroup(std::move(marqueePreview_), active, active);
-            marqueePreview_.clear();
-            selecting_ = false;
-        }
+        auto marquee = marquee_.update(ui.mouse, navigation.moving(), area, int(objects.size()), collect, selectGroup);
         transform.update(document,ui.mouse,snap,view,{},scale);
         if (transform.gizmoEnabled() || !ui.mouse.down ||
             (dragging_ && (dragPage_ != edit.page || dragRevision_ != document.history().head())))
@@ -228,7 +180,7 @@ class CanvasView {
         for (int i = 0; i < int(objects.size()); ++i) {
             const auto& o = objects[i];
             const auto* sprite = spriteFor(o);
-            const bool highlighted = std::ranges::contains(selected, i) || std::ranges::contains(marqueePreview_, i);
+            const bool highlighted = std::ranges::contains(selected, i) || marquee_.contains(i);
             if (sprite) {
                 styled = true;
                 drawn &= TransformTool::sprite(frame,o,originX+o.x*scale,originY+o.y*scale,scale,*sprite,i==edit.index,visible);
@@ -281,7 +233,8 @@ class CanvasView {
             const float radius = std::clamp(std::max(active.width, active.height) * scale * .5f + 18.f, 30.f, 72.f);
             TransformTool::draw2D(ui, visible, cx, cy, radius, transform.mode(), transform.activeAxis());
         }
-        if (showMarquee) {
+        if (marquee) {
+            const auto& marqueeBox = *marquee;
             const unsigned color = 0x62b8ff;
             fill(clip({marqueeBox.x, marqueeBox.y, marqueeBox.w, 1}, area), color);
             fill(clip({marqueeBox.x, marqueeBox.y + marqueeBox.h, marqueeBox.w, 1}, area), color);

@@ -20,7 +20,7 @@ struct AssetOpening {
     }
 
     static AssetOpening resolve(const Path& root, const Path& path, bool fromSearch, bool match,
-                                bool preview) {
+                                bool preview, bool (*supports)(const Path&, const Path&) = nullptr) {
         namespace fs = std::filesystem;
         std::error_code ec;
         auto relative = path.lexically_relative(root);
@@ -35,7 +35,8 @@ struct AssetOpening {
         bool model = AssetImport::model(path);
         bool draggable = model || ext == ".mat" || ext == ".mtl";
         bool drag = draggable && !fromSearch;
-        if (preview && *relative.begin() == "assets" && (draggable || ModelImport::image(path)))
+        if (preview && *relative.begin() == "assets" && (draggable || ModelImport::image(path) ||
+            (supports && supports(path, root / "assets"))))
             return {Kind::Preview, drag};
         if (relative.parent_path() == "assets/origins" && originName(path.filename().generic_string()))
             return {Kind::Origin};

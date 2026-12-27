@@ -1,4 +1,5 @@
 #include "Pack.hpp"
+#include <Alpha/Contracts/PaletteRow.hpp>
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
@@ -129,6 +130,17 @@ Image decode(const Bytes& data) {
     }
     return image;
 }
+
+void appendRows(Bytes& body, const Bytes& indices, const Alpha::Engine::detail::PaletteRow& row,
+                unsigned width, unsigned height) {
+    const unsigned stride = row.bytes(width);
+    const auto start = body.size();
+    body.resize(start + stride * height);
+    auto* in = reinterpret_cast<const std::uint8_t*>(indices.data());
+    auto* out = reinterpret_cast<std::uint8_t*>(body.data() + start);
+    for (unsigned y = 0; y < height; ++y)
+        row.pack(in + y * width, width, out + y * stride);
+}
 }
 
 Bytes texture(const fs::path& file, bool png, bool ps1) {
@@ -152,18 +164,21 @@ Bytes texture(const fs::path& file, bool png, bool ps1) {
         indices += char(it->second);
     }
     bool direct = ps1 && (table.size() > 256 || palette.size() + 2 >= indices.size());
+    const Alpha::Engine::detail::PaletteRow row(table.size());
+    const bool packed = ps1 && !direct && row.bytes(image.width) < image.width;
     if (direct) {
         for (auto [r, g, b, a] : image.pixels)
             u16(body, a ? 0x8000 | (r >> 3) | (g << 2) | (b << 7) : 0);
     } else if (table.size() <= 256) {
         u16(body, table.size());
         body += palette;
-        body += indices;
+        if (packed) appendRows(body, indices, row, image.width, image.height);
+        else body += indices;
     } else {
         u16(body, 0);
         body.append(reinterpret_cast<const char*>(image.pixels.data()), image.pixels.size() * 4);
     }
-    Bytes result = direct ? "AMT1" : "AMT2";
+    Bytes result = direct ? "AMT1" : packed ? "AMT3" : "AMT2";
     u16(result, image.width);
     u16(result, image.height);
     U32 checksum = crc(body);

@@ -18,9 +18,12 @@ function(alpha_fixed_headers sdk)
     include("${engine}/serialization/FixedFields.cmake")
     alpha_fixed_fields("${sdk}/detail")
     alpha_mesh_backend("${sdk}/.." "${ALPHA_PLATFORM}")
-    foreach(header IN ITEMS core/detail/GameBuffer.hpp serialization/detail/RecordReflection.hpp
+    foreach(header IN ITEMS core/detail/GameBuffer.hpp resources/detail/GameArenas.hpp serialization/detail/RecordReflection.hpp
+            resources/detail/DiscReadWindow.hpp resources/detail/ArchiveStartup.hpp serialization/detail/FixedSchema.hpp
             scripting/detail/ScriptReflection.hpp scripting/detail/ScriptFields.hpp scripting/detail/SceneBehaviours.hpp
             graphics/detail/FrameLayers.hpp graphics/detail/DesktopLights2D.hpp graphics/detail/FixedLights2D.hpp
+            graphics/detail/SightFog2D.hpp graphics/detail/SpriteShadowCache2D.hpp
+            graphics/detail/CompactAtlas.hpp graphics/detail/GlowTexture.hpp
             graphics/detail/LightComposite2D.hpp graphics/detail/StaticLightGrid2D.hpp
             graphics/detail/ShaftLighting2D.hpp graphics/detail/LightEffects2D.hpp
             core/detail/SessionStorage.hpp core/detail/RuntimeAccess.hpp
@@ -35,6 +38,7 @@ function(alpha_fixed_headers sdk)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()
     foreach(header IN ITEMS core/FrameClock.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
+            graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
             graphics/PlayerInput2D.hpp graphics/Display2D.hpp graphics/DialogueInput.hpp graphics/SpriteBatch2D.hpp graphics/SceneLights2D.hpp graphics/SpriteShadow2D.hpp
             graphics/PanelCanvas.hpp graphics/PanelLayout.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp

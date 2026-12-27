@@ -6,16 +6,6 @@
 #include <array>
 #include <tuple>
 
-namespace Alpha::Engine {
-struct DesktopLightSettings2D {
-    StaticLightShadows2D staticShadows;
-    PointShadow2D lanternShadow{.95f, .18f};
-    std::array<float, 3> lanternColor{1, .65f, .32f};
-    float lanternRadius{4.1f}, lanternInner{.6f};
-    bool operator==(const DesktopLightSettings2D&) const = default;
-};
-}
-
 namespace Alpha::Engine::detail {
 template<class Scene, class Style>
 struct LightPass2D {
@@ -37,13 +27,13 @@ class DesktopLighting2D {
     std::vector<Occluder2D> casters_;
     std::size_t fixedCasters_{};
     std::vector<LightSource2D> baked_;
-    DesktopLightSettings2D lastSettings_;
+    LightSettings2D lastSettings_;
     Point lastViewpoint_{}, lastLantern_{};
     float lastStrength_{}, overlayFrame_{};
     bool geometryChanged_{true}, castersChanged_{};
 
     bool update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
-                Point lantern, float strength, const DesktopLightSettings2D& settings, bool shaderChanged) {
+                Point lantern, float strength, const LightSettings2D& settings, bool shaderChanged) {
         const bool staticChanged = settings.staticShadows != lastSettings_.staticShadows;
         const bool bake = scene.dirty || castersChanged_ || staticChanged || map_.changed(area.w, area.h, camera);
         if (scene.dirty) {
@@ -110,7 +100,7 @@ class DesktopLighting2D {
             shader = style.lightShader();
         const auto settings = [&] {
             if constexpr (requires { style.lighting(); }) return style.lighting();
-            else return DesktopLightSettings2D{};
+            else return LightSettings2D{};
         }();
         bool shaderChanged = map_.selectShader(shader, batch.shaderRuntime());
         bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), settings,

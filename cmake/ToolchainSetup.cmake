@@ -739,124 +739,33 @@ function(alpha_get_missing_rpm_packages OUTPUT_VARIABLE)
     )
 endfunction()
 
-# ============================================================
-# Fedora / RHEL
-# ============================================================
-
-function(alpha_dnf_dependencies)
-    alpha_find_host_program(
-        DNF_EXECUTABLE
-        dnf dnf5
+function(alpha_rpm_dependencies manager executable mpc)
+    alpha_get_missing_rpm_packages(MISSING_PACKAGES
+        gcc gcc-c++ binutils make flex bison texinfo curl wget xz
+        gmp-devel mpfr-devel ${mpc} isl-devel zlib-devel libzstd-devel
     )
-
-    set(PACKAGES
-        gcc
-        gcc-c++
-        binutils
-        make
-        flex
-        bison
-        texinfo
-        curl
-        wget
-        xz
-        gmp-devel
-        mpfr-devel
-        libmpc-devel
-        isl-devel
-        zlib-devel
-        libzstd-devel
-    )
-
-    alpha_get_missing_rpm_packages(
-        MISSING_PACKAGES
-        ${PACKAGES}
-    )
-
     if(NOT MISSING_PACKAGES)
-        message(STATUS
-            "All DNF dependencies are installed"
-        )
+        message(STATUS "All ${manager} dependencies are installed")
         return()
     endif()
 
-    alpha_check_missing_dependencies(
-        ${MISSING_PACKAGES}
-    )
-
-    alpha_get_privilege_command(
-        PRIVILEGE_COMMAND
-    )
-
+    alpha_check_missing_dependencies(${MISSING_PACKAGES})
+    alpha_get_privilege_command(PRIVILEGE_COMMAND)
     alpha_execute(
-        NAME "Installing DNF dependencies"
+        NAME "Installing ${manager} dependencies"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMAND
-            ${PRIVILEGE_COMMAND}
-            "${DNF_EXECUTABLE}"
-            install -y ${MISSING_PACKAGES}
+        COMMAND ${PRIVILEGE_COMMAND} "${executable}" ${ARGN} ${MISSING_PACKAGES}
     )
 endfunction()
 
-# ============================================================
-# openSUSE
-# ============================================================
+function(alpha_dnf_dependencies)
+    alpha_find_host_program(DNF_EXECUTABLE dnf dnf5)
+    alpha_rpm_dependencies(DNF "${DNF_EXECUTABLE}" libmpc-devel install -y)
+endfunction()
 
 function(alpha_zypper_dependencies)
-    alpha_find_host_program(
-        ZYPPER_EXECUTABLE
-        zypper
-    )
-
-    set(PACKAGES
-        gcc
-        gcc-c++
-        binutils
-        make
-        flex
-        bison
-        texinfo
-        curl
-        wget
-        xz
-        gmp-devel
-        mpfr-devel
-        mpc-devel
-        isl-devel
-        zlib-devel
-        libzstd-devel
-    )
-
-    alpha_get_missing_rpm_packages(
-        MISSING_PACKAGES
-        ${PACKAGES}
-    )
-
-    if(NOT MISSING_PACKAGES)
-        message(STATUS
-            "All Zypper dependencies are installed"
-        )
-        return()
-    endif()
-
-    alpha_check_missing_dependencies(
-        ${MISSING_PACKAGES}
-    )
-
-    alpha_get_privilege_command(
-        PRIVILEGE_COMMAND
-    )
-
-    alpha_execute(
-        NAME "Installing Zypper dependencies"
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        COMMAND
-            ${PRIVILEGE_COMMAND}
-            "${ZYPPER_EXECUTABLE}"
-            --non-interactive
-            install
-            ${MISSING_PACKAGES}
-    )
+    alpha_find_host_program(ZYPPER_EXECUTABLE zypper)
+    alpha_rpm_dependencies(Zypper "${ZYPPER_EXECUTABLE}" mpc-devel --non-interactive install)
 endfunction()
 
 # ============================================================

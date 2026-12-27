@@ -27,6 +27,8 @@ struct TexturePage {
     const std::uint8_t* rgba{};
 #if ALPHA_PS1
     const std::uint8_t* mask{};
+    const void* source{};
+    void (*readRow)(const void*, unsigned, std::uint16_t*) noexcept{};
     constexpr void expandMaskRow(unsigned y, std::uint16_t* out) const {
         const auto* row = mask + y * ((width + 7) / 8);
         for (unsigned x = 0; x < width; ++x)
@@ -47,6 +49,7 @@ struct TexturePage {
     void copyRow(unsigned y, std::uint16_t* out) const noexcept {
 #if ALPHA_PS1
         if (mask) return expandMaskRow(y, out);
+        if (readRow) return readRow(source, y, out);
 #endif
         if (pixels) std::memcpy(out, pixels + y * width, width * sizeof(*out));
         else for (unsigned x = 0; x < width; ++x)
@@ -55,11 +58,12 @@ struct TexturePage {
     void copyRgba(std::uint8_t* out) const noexcept {
         if (rgba) std::memcpy(out, rgba, width * height * 4);
 #if ALPHA_PS1
-        else if (mask) {
+        else if (mask || readRow) {
+            alignas(4) std::uint16_t row[256];
             for (unsigned y = 0; y < height; ++y) {
-                const auto* row = mask + y * ((width + 7) / 8);
+                copyRow(y, row);
                 for (unsigned x = 0; x < width; ++x)
-                    std::memset(out + 4 * (y * width + x), row[x >> 3] & (1u << (x & 7)) ? 255 : 0, 4);
+                    expand(row[x], out + 4 * (y * width + x));
             }
         }
 #endif
@@ -68,7 +72,8 @@ struct TexturePage {
     constexpr bool valid() const {
         unsigned sources = unsigned(bool(pixels)) + unsigned(bool(rgba));
 #if ALPHA_PS1
-        sources += unsigned(bool(mask));
+        if (bool(source) != bool(readRow)) return false;
+        sources += unsigned(bool(mask)) + unsigned(bool(readRow));
 #endif
         if (sources != 1) return false;
         return width && height && width <= 256 && height <= 256 && revision;

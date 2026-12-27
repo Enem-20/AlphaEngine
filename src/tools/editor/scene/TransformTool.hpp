@@ -17,7 +17,7 @@ class TransformTool {
     int snapRotation_{15};
     float x_{}, y_{}, cx_{}, cy_{};
     struct Member {
-        int index, root;
+        int index, rootSlot;
         Transform original, changed;
     };
     Transform original_;
@@ -59,6 +59,59 @@ class TransformTool {
         box.w = std::max(0, right - box.x);
         box.h = std::max(0, bottom - box.y);
         return box;
+    }
+
+    struct ProjectedAxis {
+        Point pivot;
+        Vec3 direction;
+        float worldLength;
+        Point endpoint;
+    };
+    ProjectedAxis projectedAxis(const Transform& eye, const Object& camera, Box view) const {
+        const auto pivot = project(eye, camera, view, original_.position);
+        const auto direction = axisVector(axis_);
+        const float worldLength = pivot.depth * 60.f / view.h;
+        const auto endpoint = project(
+            eye, camera, view,
+            {original_.position.x + direction.x * worldLength, original_.position.y + direction.y * worldLength,
+             original_.position.z + direction.z * worldLength});
+        return {pivot, direction, worldLength, endpoint};
+    }
+
+    static void rotationSegments(const Transform& eye, const Object& camera, Box view,
+                                 Vec3 position, Point center, auto visit) {
+        const float radius = center.depth * 50.f / view.h;
+        const Alpha::Engine::Levels::Basis basis({});
+        for (int axis = 1; axis <= 3; ++axis) {
+            const Vec3 first = axis == 1 ? basis.up : basis.right;
+            const Vec3 second = axis == 3 ? basis.up : basis.back;
+            Point previous{};
+            for (int i = 0; i <= 32; ++i) {
+                const float angle = 6.2831853f * i / 32.f;
+                const auto next = project(
+                    eye, camera, view,
+                    {position.x + radius * (first.x * std::cos(angle) + second.x * std::sin(angle)),
+                     position.y + radius * (first.y * std::cos(angle) + second.y * std::sin(angle)),
+                     position.z + radius * (first.z * std::cos(angle) + second.z * std::sin(angle))});
+                if (i && previous.visible && next.visible)
+                    visit(axis, previous, next);
+                previous = next;
+            }
+        }
+    }
+
+    static std::pair<Point, Point> axisSegment(const Transform& eye, const Object& camera, Box view,
+                                               Vec3 position, Point center, int axis) {
+        const auto direction = axisVector(axis);
+        const float length = center.depth * 60.f / view.h;
+        auto end = project(eye, camera, view,
+                           {position.x + direction.x * length, position.y + direction.y * length,
+                            position.z + direction.z * length});
+        if (!end.visible || std::hypot(end.x - center.x, end.y - center.y) < 14.f)
+            end = {center.x + (axis == 1 ? 58.f : axis == 2 ? 0.f : -41.f),
+                   center.y + (axis == 1 ? 0.f : axis == 2 ? -58.f : -41.f), center.depth, true};
+        Point start{center.x + (end.x - center.x) * .15f, center.y + (end.y - center.y) * .15f, center.depth, true};
+        return {start, end};
     }
 
     static void pixel(Surface& ui, Box area, float x, float y, unsigned color, int size = 3) {
@@ -228,23 +281,22 @@ class TransformTool {
             }
             if (std::ranges::find(selected, index_) == selected.end())
                 selected.push_back(index_);
-            std::vector<int> selectedRoots;
-            for (int root : selected) {
-                if (scene.objects[root].spatial() != spatial) {
+            for (int i : selected) {
+                if (scene.objects[i].spatial() != spatial) {
                     cancel();
                     return;
                 }
-                bool nested = false;
-                for (int parent = links.parents[root]; parent >= 0; parent = links.parents[parent])
-                    nested |= std::ranges::find(selected, parent) != selected.end();
-                if (!nested)
-                    selectedRoots.push_back(root);
             }
-            for (int root : selectedRoots) {
-                roots_.push_back({root, root, objectTransform(scene.objects[root]), {}});
-                for (int index : links.branch(root))
-                    if (index != root)
-                        branch_.push_back({index, root, objectTransform(scene.objects[index]), {}});
+            auto owners = links.branchOwners(selected);
+            for (int i : links.order) {
+                const int root = owners[i];
+                if (root < 0) continue;
+                if (root == i) {
+                    owners[i] = int(roots_.size());
+                    roots_.push_back({i, owners[i], objectTransform(scene.objects[i]), {}});
+                } else {
+                    branch_.push_back({i, owners[root], objectTransform(scene.objects[i]), {}});
+                }
             }
             captured_ = true;
         }
@@ -283,13 +335,7 @@ class TransformTool {
                 next.scale.z *= factor;
             } else {
                 const auto& camera = scene.objects[scene.camera()];
-                const auto pivot = project(eye, camera, view, original_.position);
-                const auto direction = axisVector(axis_);
-                const float worldLength = pivot.depth * 60.f / view.h;
-                const auto endpoint = project(
-                    eye, camera, view,
-                    {original_.position.x + direction.x * worldLength, original_.position.y + direction.y * worldLength,
-                     original_.position.z + direction.z * worldLength});
+                const auto [pivot, direction, worldLength, endpoint] = projectedAxis(eye, camera, view);
                 const float px = endpoint.x - pivot.x, py = endpoint.y - pivot.y;
                 const float length = std::hypot(px, py);
                 const float delta = length > 2.f ? (dx * px + dy * py) / length : dx - dy;
@@ -327,13 +373,7 @@ class TransformTool {
                 next.position.y += move(b.y - a.y);
                 next.position.z += move(b.z - a.z);
             } else {
-                const auto pivot = project(eye, camera, view, original_.position);
-                const auto direction = axisVector(axis_);
-                const float worldLength = pivot.depth * 60.f / view.h;
-                const auto endpoint = project(
-                    eye, camera, view,
-                    {original_.position.x + direction.x * worldLength, original_.position.y + direction.y * worldLength,
-                     original_.position.z + direction.z * worldLength});
+                const auto [pivot, direction, worldLength, endpoint] = projectedAxis(eye, camera, view);
                 float px = endpoint.x - pivot.x, py = endpoint.y - pivot.y;
                 float length = std::hypot(px, py);
                 if (length < 2.f) {
@@ -386,11 +426,9 @@ class TransformTool {
             if (!allowed(root.index, root.changed)) return;
         }
         for (auto& child : branch_) {
-            auto root = std::ranges::find(roots_, child.root, &Member::index);
-            if (root == roots_.end())
-                continue;
+            const auto& root = roots_[child.rootSlot];
             child.changed = child.original;
-            Alpha::Engine::Levels::follow(child.changed, root->original, root->changed);
+            Alpha::Engine::Levels::follow(child.changed, root.original, root.changed);
             if (!allowed(child.index, child.changed)) return;
         }
         if (!moved_) {
@@ -477,48 +515,23 @@ class TransformTool {
         if (!center.visible)
             return -1;
         if (mode == Mode::Rotate) {
-            const float radius = center.depth * 50.f / view.h;
-            const Alpha::Engine::Levels::Basis basis({});
             float best = 8.f;
             int hitAxis = -1;
-            for (int axis = 1; axis <= 3; ++axis) {
-                Vec3 first = axis == 1 ? basis.up : basis.right;
-                Vec3 second = axis == 3 ? basis.up : basis.back;
-                Point previous{};
-                for (int i = 0; i <= 32; ++i) {
-                    const float angle = 6.2831853f * i / 32.f;
-                    auto point = project(eye, camera, view,
-                                         {position.x + radius * (first.x * std::cos(angle) + second.x * std::sin(angle)),
-                                          position.y + radius * (first.y * std::cos(angle) + second.y * std::sin(angle)),
-                                          position.z + radius * (first.z * std::cos(angle) + second.z * std::sin(angle))});
-                    if (i && previous.visible && point.visible) {
-                        const float distance = segmentDistance(x, y, previous, point);
-                        if (distance < best) {
-                            best = distance;
-                            hitAxis = axis;
-                        }
-                    }
-                    previous = point;
+            rotationSegments(eye, camera, view, position, center, [&](int axis, Point a, Point b) {
+                const float distance = segmentDistance(x, y, a, b);
+                if (distance < best) {
+                    best = distance;
+                    hitAxis = axis;
                 }
-            }
+            });
             return hitAxis;
         }
         if (std::hypot(x - center.x, y - center.y) <= 9.f)
             return 0;
         for (int axis = 1; axis <= 3; ++axis) {
-            const auto direction = axisVector(axis);
-            const float length = center.depth * 60.f / view.h;
-            auto end = project(eye, camera, view,
-                               {position.x + direction.x * length, position.y + direction.y * length,
-                                position.z + direction.z * length});
-            if (!end.visible || std::hypot(end.x - center.x, end.y - center.y) < 14.f) {
-                end = {center.x + (axis == 1 ? 58.f : axis == 2 ? 0.f : -41.f),
-                       center.y + (axis == 1 ? 0.f : axis == 2 ? -58.f : -41.f), center.depth, true};
-            }
+            auto [start, end] = axisSegment(eye, camera, view, position, center, axis);
             const float distance = mode == Mode::Scale ? std::hypot(x - end.x, y - end.y)
-                                                       : segmentDistance(x, y, {center.x + (end.x - center.x) * .15f,
-                                                                               center.y + (end.y - center.y) * .15f},
-                                                                         end);
+                                                       : segmentDistance(x, y, start, end);
             if (distance <= (mode == Mode::Scale ? 10.f : 7.f))
                 return axis;
         }
@@ -537,37 +550,14 @@ class TransformTool {
         if (!center.visible)
             return;
         if (mode == Mode::Rotate) {
-            const float radius = center.depth * 50.f / view.h;
-            const Alpha::Engine::Levels::Basis basis({});
-            for (int axis = 1; axis <= 3; ++axis) {
-                const Vec3 first = axis == 1 ? basis.up : basis.right;
-                const Vec3 second = axis == 3 ? basis.up : basis.back;
-                Point previous{};
-                for (int i = 0; i <= 32; ++i) {
-                    const float angle = 6.2831853f * i / 32.f;
-                    const auto next = project(
-                        eye, camera, view,
-                        {position.x + radius * (first.x * std::cos(angle) + second.x * std::sin(angle)),
-                         position.y + radius * (first.y * std::cos(angle) + second.y * std::sin(angle)),
-                         position.z + radius * (first.z * std::cos(angle) + second.z * std::sin(angle))});
-                    if (i && previous.visible && next.visible)
-                        line(ui, view, previous, next, activeAxis == axis ? 0xffffff : colors[axis], 3);
-                    previous = next;
-                }
-            }
+            rotationSegments(eye, camera, view, position, center, [&](int axis, Point a, Point b) {
+                line(ui, view, a, b, activeAxis == axis ? 0xffffff : colors[axis], 3);
+            });
             pixel(ui, view, center.x, center.y, 0xffffff, 8);
             return;
         }
         for (int axis = 1; axis <= 3; ++axis) {
-            const auto direction = axisVector(axis);
-            const float length = center.depth * 60.f / view.h;
-            auto end = project(eye, camera, view,
-                               {position.x + direction.x * length, position.y + direction.y * length,
-                                position.z + direction.z * length});
-            if (!end.visible || std::hypot(end.x - center.x, end.y - center.y) < 14.f)
-                end = {center.x + (axis == 1 ? 58.f : axis == 2 ? 0.f : -41.f),
-                       center.y + (axis == 1 ? 0.f : axis == 2 ? -58.f : -41.f), center.depth, true};
-            Point start{center.x + (end.x - center.x) * .15f, center.y + (end.y - center.y) * .15f, center.depth, true};
+            auto [start, end] = axisSegment(eye, camera, view, position, center, axis);
             line(ui, view, start, end, activeAxis == axis ? 0xffffff : colors[axis], 4);
             if (mode == Mode::Scale) {
                 pixel(ui, view, end.x, end.y, activeAxis == axis ? 0xffffff : colors[axis], 10);

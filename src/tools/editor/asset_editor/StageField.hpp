@@ -84,9 +84,9 @@ class StageField {
         }
     }
     void draw(Surface& ui, Box b, std::string label, std::string value, auto apply, Type type = Type::Text,
-              Options options = {}) {
-        int width = std::min(115, b.w / 2);
-        ui.text({b.x, b.y, width, b.h}, label);
+              const Options& options = {}, bool showLabel = true) {
+        int width = showLabel ? std::min(115, b.w / 2) : 0;
+        if (showLabel) ui.text({b.x, b.y, width, b.h}, label);
         b.x += width;
         b.w -= width;
         if (type == Type::Flag) {
@@ -97,20 +97,20 @@ class StageField {
             }
             return;
         }
-        auto open = [&](Box box) {
+        auto open = [&](Box box, Options items) {
             if (active()) return;
             selected_ = -1;
-            for (int i = 0; i < int(options.size()); ++i)
-                if (options[i].second == value) selected_ = i;
+            for (int i = 0; i < int(items.size()); ++i)
+                if (items[i].second == value) selected_ = i;
             menu_.open(ui.absolute(box), std::max(0, selected_));
-            options_ = std::move(options);
+            options_ = std::move(items);
             apply_ = std::move(apply);
         };
         if (!options.empty()) {
             auto current = value;
             for (auto& [name, key] : options)
                 if (key == value) current = name;
-            if (ui.button(b, current + "  v")) open(b);
+            if (ui.button(b, current + "  v")) open(b, options);
             return;
         }
         if (type == Type::Color && b.w > 50) {
@@ -122,8 +122,7 @@ class StageField {
             ui.fill(swatch, rgb);
             ui.outline(swatch, 0x777777);
             if (ui.click(swatch)) {
-                options = palette(value);
-                open(swatch);
+                open(swatch, palette(value));
             }
         }
         bool start = ui.click(b) && !active();

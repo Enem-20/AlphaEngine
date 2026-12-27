@@ -4,7 +4,7 @@
         <identifiers system="PLAYSTATION" volume="ALPHA" application="PLAYSTATION" />
         <directory_tree>
             <file name="SYSTEM.CNF" type="data" source="system.cnf" />
-            <file name="PSX.EXE" type="data" source="${target}.exe" />
+            <file name="PSX.EXE" type="data" source="${disc_executable}" />
             <file name="GAME.PAK" type="data" source="${target}.pak" />
         </directory_tree>
     </track>

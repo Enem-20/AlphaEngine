@@ -5,7 +5,21 @@ using namespace Alpha::Engine;
 
 int packFixture(std::string_view action);
 
+static int compactRows(const char* archive) {
+    GameAssets assets;
+    GameMaterial<21> image;
+    const char* key = "materials/rows.amaterial";
+    if (!assets.open(archive) || !image.load(assets, key)) return 50;
+    auto page = image.texture();
+    if (page.width != 7 || page.height != 3 || !page.rgba) return 51;
+    constexpr unsigned char expected[][4]{{248, 0, 0, 255}, {0, 248, 0, 255}, {}};
+    for (unsigned i = 0; i < 21; ++i)
+        if (std::memcmp(page.rgba + 4 * i, expected[i % 3], 4)) return 52;
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "rows") return compactRows(argv[2]);
     if (argc == 2) return packFixture(argv[1]);
     if (argc != 5) return 1;
     GameAssets assets;

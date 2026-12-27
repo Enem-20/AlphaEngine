@@ -2,6 +2,11 @@
 #include <Alpha/Engine/Document.hpp>
 
 #include <limits>
+#include <list>
+
+namespace Alpha::Engine::binary {
+template<> inline constexpr ContainerSchema containerSchema<std::list<int>>{ContainerKind::Sequence, 'l', 2 * sizeof(void*)};
+}
 
 using namespace Alpha::Engine;
 using Alpha::Json::Array;
@@ -51,6 +56,12 @@ void namedProperties() {
 }
 
 void containers() {
+    const std::list<int> list{4, 2, 7};
+    const auto bytes = MUST(serialize(list));
+    CHECK(MUST(deserialize<std::list<int>>(bytes)) == list);
+    CHECK_ERROR(deserialize<std::vector<int>>(bytes));
+    CHECK(MUST(fromValue<std::list<int>>(MUST(toValue(list)))) == list);
+
     struct Data {
         std::array<int, 3> sizes;
         char bytes[4];

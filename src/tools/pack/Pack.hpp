@@ -123,6 +123,12 @@ struct Entry {
     std::optional<Bytes> data;
     std::uintmax_t size;
     U32 key;
+
+    std::string textureSource() const {
+        if (!data) return name;
+        auto base = name.substr(0, name.size() - std::string_view(".amaterial").size());
+        return imageFile(lower(utf8(path.extension()))) ? base : base + ".material.json";
+    }
 };
 struct Material {
     std::string texture;

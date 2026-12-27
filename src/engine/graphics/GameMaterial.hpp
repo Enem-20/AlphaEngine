@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Engine/GameAssets.hpp>
 #include <Alpha/Engine/Asset.hpp>
+#include <Alpha/Contracts/PaletteRow.hpp>
 
 namespace Alpha::Engine {
 
@@ -57,56 +58,100 @@ struct MaterialDecoder {
         return true;
     }
 
-    bool indexed(GameAssets::Stream& source, unsigned count, unsigned entries) {
+    struct Layout {
+        unsigned width, height, entries, revision, tint, colors;
+        bool legacy, packed;
+    };
+
+    bool indexed(GameAssets::Stream& source, const Layout& info) {
         Channel palette[256 * channels];
-        if (!readPixels(source, palette, entries, false)) return false;
+        if (!readPixels(source, palette, info.entries, false)) return false;
         unsigned char indices[256];
+        const PaletteRow row(info.packed ? info.entries : 256);
+        const unsigned count = info.width * info.height;
+        const unsigned chunk = info.packed ? info.width : 256;
         for (unsigned first = 0; first < count;) {
-            const unsigned n = count - first > 256 ? 256 : count - first;
-            if (!read(source, indices, n)) return false;
-            for (unsigned i = 0; i < n; ++i) {
-                if (indices[i] >= entries) return false;
+            const unsigned n = count - first > chunk ? chunk : count - first;
+            if (!read(source, indices, row.bytes(n))) return false;
+            if (!row.each(indices, n, [&](unsigned i, unsigned index) {
+                if (index >= info.entries) return false;
                 for (unsigned c = 0; c < channels; ++c)
-                    pixels_[(first + i) * channels + c] = palette[indices[i] * channels + c];
-            }
+                    pixels_[(first + i) * channels + c] = palette[index * channels + c];
+                return true;
+            })) return false;
             first += n;
         }
         return true;
     }
 
-    [[nodiscard]] Status decode(GameAssets::Stream& stream, unsigned pixels, unsigned colors,
-                                Asset<Texture>& image, Asset<Material>& description) {
+    [[nodiscard]] static Result<Layout> header(GameAssets::Stream& stream, unsigned pixels, unsigned colors) {
         const auto size = stream.size();
         unsigned char header[20];
         if (!read(stream, header, sizeof(header)) || header[0] != 'A' || header[1] != 'M' ||
-            header[2] != 'T' || (header[3] != '1' && header[3] != '2')) return fail("Invalid material header");
+            header[2] != 'T' || header[3] < '1' || header[3] > '3') return fail("Invalid material header");
         const unsigned w = word(header+4), h = word(header+6), n = dword(header+16);
         const auto revision = dword(header+8);
         if (!w || !h || w > 256 || h > 256 || w*h > pixels || !revision || n > colors ||
             n > (size - sizeof(header)) / 4) return fail("Material dimensions or storage mismatch");
+        return Layout{w, h, 0, revision, dword(header + 12), n, header[3] == '1', header[3] == '3'};
+    }
+
+    [[nodiscard]] static Status prepare(GameAssets::Stream& stream, Layout& info, unsigned* values) {
+        if (info.colors && !read(stream, values, info.colors * 4)) return fail("Cannot read material colors");
+        if (!info.legacy) {
+            unsigned char length[2];
+            if (!read(stream, length, 2) || (info.entries = word(length)) > 256) return fail("Invalid material palette");
+        }
+        if (info.packed && !info.entries) return fail("Invalid material palette");
+        const auto stride = info.packed ? PaletteRow(info.entries).bytes(info.width) : info.width;
+        const unsigned count = stride * info.height;
+        const unsigned bytes = info.entries ? info.entries * 4 + count : count * (info.legacy ? 2 : 4);
+        if (stream.size() - stream.position() != bytes) return fail("Material texture size mismatch");
+        return {};
+    }
+
+    [[nodiscard]] Status decode(GameAssets::Stream& stream, unsigned pixels, unsigned colors,
+                                Asset<Texture>& image, Asset<Material>& description) {
+        auto info = header(stream, pixels, colors);
+        if (!info) return fail(info.error());
         image = {};
         description = {};
         width_ = height_ = revision_ = tint_ = count_ = 0;
-        if (n && !read(stream, colors_, n * 4)) return fail("Cannot read material colors");
-        const bool legacy = header[3] == '1';
-        unsigned entries = 0;
-        if (!legacy) {
-            unsigned char length[2];
-            if (!read(stream, length, 2) || (entries = word(length)) > 256) return fail("Invalid material palette");
-        }
-        const unsigned count = w * h;
-        const unsigned bytes = entries ? entries * 4 + count : count * (legacy ? 2 : 4);
-        if (size - stream.position() != bytes) return fail("Material texture size mismatch");
-        if (!(entries ? indexed(stream, count, entries) : readPixels(stream, pixels_, count, legacy)))
+        if (auto result = prepare(stream, *info, colors_); !result) return result;
+        const auto count = info->width * info->height;
+        if (!(info->entries ? indexed(stream, *info) : readPixels(stream, pixels_, count, info->legacy)))
             return fail("Invalid material texture");
-        width_ = w;
-        height_ = h;
-        revision_ = revision;
-        tint_ = dword(header+12);
-        count_ = n;
+        width_ = info->width;
+        height_ = info->height;
+        revision_ = info->revision;
+        tint_ = info->tint;
+        count_ = info->colors;
         return {};
     }
 };
+
+#if ALPHA_PS1
+struct MaterialSource {
+    GameAssets::Stream& stream;
+    unsigned width, height, entries, revision;
+    bool legacy, packed;
+
+    static Result<MaterialSource> open(GameAssets::Stream& stream) {
+        auto info = MaterialDecoder::header(stream, 256 * 256, 0);
+        if (!info) return fail(info.error());
+        if (auto result = MaterialDecoder::prepare(stream, *info, nullptr); !result) return fail(result.error());
+        return MaterialSource{stream, info->width, info->height, info->entries, info->revision, info->legacy, info->packed};
+    }
+
+    Status readPixels(std::uint16_t* out, unsigned count) const {
+        if (!MaterialDecoder::readPixels(stream, out, count, legacy)) return fail("Invalid material texture");
+        return {};
+    }
+    bool readIndices(std::uint8_t* out, unsigned count) const {
+        return MaterialDecoder::read(stream, out, count);
+    }
+};
+#endif
 }
 
 template<unsigned PixelCapacity, unsigned ColorCapacity = 0>

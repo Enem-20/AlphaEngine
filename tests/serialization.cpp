@@ -155,6 +155,19 @@ void wrongShape() {
 }
 
 void malformed() {
+    using Values = std::vector<std::uint32_t>;
+    Values values{1, 2, 3, 4};
+    auto payload = MUST(serialize(values));
+    CHECK(MUST(deserialize<Values>(payload)) == values);
+    CHECK(*MUST(deserializeShared<Values>(payload)) == values);
+    payload.pop_back();
+    CHECK_ERROR(deserialize<Values>(payload));
+    CHECK_ERROR(deserializeShared<Values>(payload));
+    binary::Reader truncated{"abcd"};
+    Values target;
+    CHECK_ERROR(binary::readItems(truncated, target, 4));
+    CHECK(target.capacity() == 0 && truncated.bytes == "abcd");
+
     auto flag = MUST(serialize(true));
     flag.back() = 2;
     CHECK_ERROR(deserialize<bool>(flag));

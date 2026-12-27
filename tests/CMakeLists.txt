@@ -444,6 +444,8 @@ alpha_test(material_binding)
 target_sources(test_material_binding PRIVATE "${PROJECT_SOURCE_DIR}/src/modules/renderer/Materials.cpp"
     "${renderer_dir}/Shader.cpp")
 add_test(NAME platform_presets COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_registry/Presets.cmake")
+add_test(NAME build_parallelism COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_registry/Parallel.cmake")
+add_test(NAME ps1_memory_summary COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/ps1_memory.cmake")
 if(TARGET AlphaDevice)
     include("${PROJECT_SOURCE_DIR}/cmake/PackTool.cmake")
     alpha_prepare_packer()

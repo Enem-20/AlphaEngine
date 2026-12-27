@@ -1,15 +1,15 @@
 #pragma once
 
+#include <Alpha/Engine/detail/GameArenas.hpp>
+#include <Alpha/Engine/GameLimits.hpp>
+#include <string_view>
 #include <utility>
 #include <span>
 #if ALPHA_PS1
 #include <Alpha/Engine/GameList.hpp>
-#include <Alpha/Engine/GameLimits.hpp>
-#include <string_view>
 #include <cstddef>
 #include <type_traits>
 #include <new>
-#include <stdlib.h>
 #else
 #include <deque>
 #include <vector>
@@ -36,11 +36,17 @@ struct SceneStorage {
     using Stable = List<T, Name>;
 #else
 struct SceneStorage {
+    static consteval unsigned capacity(std::string_view) { return GameLimits::objects; }
     template<class T, ComponentName Name>
     using List = std::vector<T>;
     template<class T, ComponentName Name>
     using Stable = std::deque<T>;
 #endif
+
+    template<ComponentName Name>
+    static constexpr bool accepts(unsigned count) {
+        return GameLimits::dynamic || count <= capacity(Name.value);
+    }
 
     template<class T>
     class Objects {
@@ -58,7 +64,7 @@ struct SceneStorage {
         Objects(const Objects&) = delete;
         Objects& operator=(const Objects&) = delete;
 #if ALPHA_PS1
-        ~Objects() { ::free(items_); }
+        ~Objects() { detail::sceneArena().release(items_); }
         std::span<T> view() { return {items_, count_}; }
         std::span<const T> view() const { return {items_, count_}; }
 #else
@@ -70,7 +76,7 @@ struct SceneStorage {
             if (!items_) {
                 if (!limit) return false;
                 capacity_ = limit < GameLimits::objects ? limit : GameLimits::objects;
-                items_ = static_cast<T*>(::malloc(capacity_ * sizeof(T)));
+                items_ = static_cast<T*>(detail::sceneArena().allocate(capacity_ * sizeof(T)));
                 if (!items_) return false;
             }
             if (count_ >= capacity_ || count_ >= limit) return false;

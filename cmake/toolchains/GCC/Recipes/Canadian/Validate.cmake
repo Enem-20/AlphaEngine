@@ -1,6 +1,6 @@
 include_guard(GLOBAL)
 
-include("${CMAKE_CURRENT_LIST_DIR}/../../Capabilities.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../ValidationProbes.cmake")
 
 function(alpha_canadian_validate prefix out)
     set(${out} FALSE PARENT_SCOPE)
@@ -109,146 +109,11 @@ function(alpha_canadian_validate prefix out)
             endif()
         endforeach()
 
-        file(WRITE "${work}/main.cpp" [=[
-#include <meta>
-#include <array>
-#include <cstdint>
-
-struct Record
-{
-    int value;
-};
-
-constexpr auto members = std::define_static_array(
-    std::meta::nonstatic_data_members_of(
-        ^^Record,
-        std::meta::access_context::unchecked()
-    )
-);
-
-static_assert(members.size() == 1);
-static_assert(Record{42}.[:members[0]:] == 42);
-
-volatile std::uint64_t numerator = 10000000000ULL;
-volatile std::uint64_t denominator = 17;
-volatile double real_value = 10.0;
-volatile double divisor = 3.0;
-
-volatile std::uint64_t integer_result;
-volatile double real_result;
-
-extern "C" void _start()
-{
-    integer_result = numerator / denominator;
-    real_result = real_value / divisor;
-
-    for (;;)
-    {
-    }
-}
-]=])
-
-        list(APPEND flags
-            -ffreestanding
-            -fno-exceptions
-            -fno-rtti
-            -fno-pic
-            -fno-stack-protector
-            -fno-unwind-tables
-            -fno-asynchronous-unwind-tables
-            -march=r3000
-            -mtune=r3000
-            -mabi=32
-            -msoft-float
-            -mno-mt
-            -mno-llsc
-            -mno-abicalls
-            -G0
-            -nostdinc++
-            "-I${headers}"
-            "-I${headers}/${V_TARGET}"
-            "-I${prefix}/runtime/include/libpsn00b"
-            -nostdlib
-            -nostartfiles
-            -Wl,--fatal-warnings
-            -Wl,-Ttext=0x80010000
-            -Wl,-e,_start
-        )
-
-        set(libraries
-            -Wl,--start-group
-            "${prefix}/runtime/lib/libstdc++.a"
-            "${prefix}/runtime/lib/libsupc++.a"
-            -lgcc
-            -Wl,--end-group
-        )
-
+        alpha_ps1_validation_probe("${work}" "${prefix}" "${headers}" "${V_TARGET}" "${flags}")
         set(program probe.elf)
 
     else()
-        file(WRITE "${work}/main.cpp" [=[
-#include <meta>
-#include <atomic>
-#include <thread>
-#include <format>
-#include <iostream>
-#include <filesystem>
-#include <vector>
-#include <stdexcept>
-
-struct Record
-{
-    int value;
-};
-
-constexpr auto members = std::define_static_array(
-    std::meta::nonstatic_data_members_of(
-        ^^Record,
-        std::meta::access_context::unchecked()
-    )
-);
-
-static_assert(members.size() == 1);
-static_assert(Record{42}.[:members[0]:] == 42);
-
-int main()
-{
-    std::atomic<int> result{0};
-
-    {
-        std::jthread worker([&]
-        {
-            std::vector<int> values{10, 20, 12};
-
-            for (int value : values)
-                result.fetch_add(value);
-        });
-    }
-
-    std::filesystem::path path("alphaengine/test");
-
-    try
-    {
-        throw std::runtime_error("validation");
-    }
-    catch (const std::exception&)
-    {
-        std::cout << std::format(
-            "AlphaEngine: {}, {}\n",
-            result.load(),
-            path.filename().string()
-        );
-    }
-
-    return result.load() == 42 ? 0 : 1;
-}
-]=])
-
-        list(APPEND flags
-            -static-libgcc
-            -static-libstdc++
-        )
-
+        alpha_desktop_validation_probe("${work}" "${flags}")
         if(V_TARGET MATCHES "-linux-gnu$")
             list(APPEND flags -pthread)
         endif()
@@ -397,36 +262,10 @@ int main()
     endif()
 
     if(T_LTO OR ALPHA_CANADIAN_LTO)
-
-        set(probe_args)
-
-        if(launcher)
-            list(APPEND probe_args LAUNCHER ${launcher})
+        alpha_validate_lto_modes(valid "${cxx}" "${work}" ${launcher})
+        if(NOT valid)
+            return()
         endif()
-
-        foreach(mode IN ITEMS SLIM FAT FAT-NOLTO)
-
-            alpha_gcc_probe_lto(lto_valid
-                COMPILER "${cxx}"
-                WORK "${work}/lto-${mode}"
-                MODE "${mode}"
-                ${probe_args}
-            )
-
-            if(NOT lto_valid)
-
-                message(STATUS
-                    "Required LTO capability failed: ${mode}")
-
-                message(STATUS
-                    "Probe retained: ${work}/lto-${mode}")
-
-                return()
-
-            endif()
-
-        endforeach()
-
     endif()
 
     file(REMOVE_RECURSE "${work}")

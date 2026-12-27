@@ -21,7 +21,7 @@ consteval std::string settingsType() {
         return settingsType<typename T::value_type, T, Parents...>() + "?";
     else if constexpr (std::is_bounded_array_v<T>)
         return settingsType<std::remove_extent_t<T>, T, Parents...>() + "[]";
-    else if constexpr (binary::array<T> || binary::instanceOf<T, std::vector> || binary::set<T>)
+    else if constexpr (binary::array<T> || binary::sequence<T> || binary::set<T>)
         return settingsType<typename T::value_type, T, Parents...>() + "[]";
     else if constexpr (binary::reflected<T>) {
         std::string result = "{ ";

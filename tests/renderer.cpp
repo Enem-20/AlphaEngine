@@ -261,6 +261,8 @@ int main(int argc, char** argv) {
     for (auto* file : {"layered.ashader", "push_constants.ashader", "push_only.ashader"})
         MUST(writeDocumentFile(root / file, MUST(readDocumentFile(file))));
 #endif
+    MUST(writeDocumentFile(root / "push.mat",
+        R"({"shader":"push_constants.slang","parameters":{"color":[0.5,1.0,0.25],"opacity":0.8,"gain":1.0}})"));
     MUST(writeDocumentFile(root / "alpha.materials", "auto.mat\nmesh.mat\n"));
     MUST(writeDocumentFile(root / "auto.mat", R"({"shader":"fields","components":["Water","Wind"]})"));
     MUST(writeDocumentFile(root / "mesh.mat", R"({"shader":"large","texture":"tile.bmp",
@@ -327,10 +329,7 @@ int main(int argc, char** argv) {
     const auto c = MUST(polygon->addVertex(0, 20, 0, .5f, 1));
     MUST(polygon->addTriangle(a, b, c));
 #if ALPHA_TEST_SLANG
-    auto* pushed = MUST(overlay->addComponent(Material{.shader="push_constants.slang"}));
-    MUST(pushed->setVec3("color", .5f, 1.f, .25f));
-    MUST(pushed->setFloat("opacity", .8f));
-    MUST(pushed->setFloat("gain", 1.f));
+    auto* pushed = MUST(overlay->addComponent(Material{.source="push.mat"}));
     auto* paint = MUST(cube->addComponent(Material{.shader="push_only.slang"}));
     MUST(paint->setVec4("factor", .25f, .5f, 1.f, 1.f));
 #endif

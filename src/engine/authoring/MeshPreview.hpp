@@ -67,6 +67,25 @@ class MeshPreview {
         return {};
     }
   public:
+    Status primitive(std::string_view shape, const Material& paint) {
+        PreviewModel model;
+        model.library = true;
+        model.parts.emplace_back();
+        auto& part = model.parts.front();
+        if (auto s = Alpha::Engine::detail::primitives::generate(part.data, shape, 24, 20000); !s) return s;
+        part.paint = paint;
+        model.radius = shape == "cube" ? .8660254f : .5f;
+        model_ = std::move(model);
+        current_ = 0;
+        dirty_ = true;
+        return {};
+    }
+    void paint(const Material& value) {
+        if (!model_.parts.empty()) {
+            model_.parts.front().paint = value;
+            invalidate();
+        }
+    }
     void reset() {
         pitch_ = -20;
         yaw_ = 35;

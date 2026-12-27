@@ -38,6 +38,26 @@ struct SceneLinks {
             return fail("Cannot parent an object to itself or its descendant");
         return {};
     }
+    std::vector<int> branchOwners(const std::vector<int>& selected) const {
+        std::vector<int> owners(parents.size(), -1);
+        for (int i : selected)
+            if (unsigned(i) < owners.size()) owners[i] = i;
+        for (int i : order) {
+            int parent = parents[i];
+            if (parent >= 0 && owners[parent] >= 0) owners[i] = owners[parent];
+        }
+        return owners;
+    }
+    std::vector<int> roots(const std::vector<int>& selected) const {
+        auto owners = branchOwners(selected);
+        std::vector<int> result;
+        for (int i : selected) {
+            if (unsigned(i) >= owners.size() || owners[i] != i) continue;
+            result.push_back(i);
+            owners[i] = -1;
+        }
+        return result;
+    }
     std::vector<int> branch(int root) const {
         std::vector<int> result;
         std::vector<bool> member(order.size());

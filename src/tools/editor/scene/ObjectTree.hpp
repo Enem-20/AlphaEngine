@@ -139,17 +139,7 @@ class ObjectTree {
         if (ui.click(root))
             select(-1, false, false, {});
         const auto movingSelection = doc.edit.selection();
-        auto movingRoots = [&] {
-            std::vector<int> roots;
-            for (int item : movingSelection) {
-                bool nested = false;
-                for (int parent = links_.parents[item]; parent >= 0; parent = links_.parents[parent])
-                    nested |= std::ranges::find(movingSelection, parent) != movingSelection.end();
-                if (!nested)
-                    roots.push_back(item);
-            }
-            return roots;
-        };
+        const auto roots = moving_ ? links_.roots(movingSelection) : std::vector<int>{};
         for (int k = scroll_; k < std::min(int(rows_.size()), scroll_ + n); ++k) {
             auto [i, depth, branch] = rows_[k];
             auto& item = scene.objects[i];
@@ -158,8 +148,9 @@ class ObjectTree {
             bool hovered = ui.hover(row);
             if (moving_ && hovered)
                 target = i;
-            if (doc.edit.selected(i) || hovered)
-            ui.fill(row, doc.edit.index == i ? 0x325c87 : doc.edit.selected(i) ? 0x29435d : 0x444444);
+            const bool selected = std::ranges::contains(movingSelection, i);
+            if (selected || hovered)
+                ui.fill(row, doc.edit.index == i ? 0x325c87 : selected ? 0x29435d : 0x444444);
             if (depth)
                 ui.fill({indent - 4, row.y, 1, 22}, 0x646464);
             Box arrow{indent + 2, row.y, 19, 22};
@@ -188,13 +179,12 @@ class ObjectTree {
             }
             if (moving_ && hovered) {
                 bool valid = true;
-                for (int rootIndex : movingRoots())
+                for (int rootIndex : roots)
                     valid &= links_.accepts(rootIndex, i);
                 ui.outline(row, valid ? 0x7ac2fe : 0xdc7769);
             }
         }
         if (moving_) {
-            auto roots = movingRoots();
             bool valid = target >= -1 && !roots.empty() &&
                          std::ranges::all_of(roots, [&](int rootIndex) { return links_.accepts(rootIndex, target); });
             ui.text({10, bottom - 28, width - 14, 24},

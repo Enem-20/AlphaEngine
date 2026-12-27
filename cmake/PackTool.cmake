@@ -19,9 +19,12 @@ function(alpha_package_packer package mode)
     set(json_dir pack/json)
     set(contracts_dir pack/contracts)
     set(stb_dir pack/stb)
-    file(GLOB pack "${src}/tools/pack/*.cpp" "${src}/tools/pack/*.hpp")
+    if(mode STREQUAL "INSTALL")
+        set(track_sources CONFIGURE_DEPENDS)
+    endif()
+    file(GLOB pack ${track_sources} "${src}/tools/pack/*.cpp" "${src}/tools/pack/*.hpp")
     set(json "${src}/modules/json/Parser.cpp" "${src}/modules/json/Json.hpp" "${src}/modules/json/Utf8.hpp")
-    set(contracts "${src}/contracts/ModelVertex.hpp" "${src}/contracts/Result.hpp" "${src}/contracts/Material.hpp" "${src}/contracts/Reflection.hpp")
+    set(contracts "${src}/contracts/ModelVertex.hpp" "${src}/contracts/Result.hpp" "${src}/contracts/Material.hpp" "${src}/contracts/MaterialRules.hpp" "${src}/contracts/Reflection.hpp" "${src}/contracts/PaletteRow.hpp")
     set(stb "${root}/external/preloaded/includes/stb/stb_image.h")
     foreach(group IN LISTS groups)
         set(destination "${package}/${${group}_dir}")
@@ -100,22 +103,33 @@ function(alpha_prepare_packer)
     foreach(header IN ITEMS Json.hpp Utf8.hpp)
         configure_file("${json}/${header}" "${dir}/Alpha/Json/${header}" COPYONLY)
     endforeach()
-    foreach(header IN ITEMS Result.hpp Reflection.hpp Material.hpp ModelVertex.hpp)
+    foreach(header IN ITEMS Result.hpp Reflection.hpp Material.hpp MaterialRules.hpp ModelVertex.hpp PaletteRow.hpp)
         configure_file("${contracts}/${header}" "${dir}/Alpha/Contracts/${header}" COPYONLY)
     endforeach()
     set(sources "${src}/Main.cpp" "${src}/Bindings.cpp" "${src}/Material.cpp"
         "${src}/Texture.cpp" "${src}/Model.cpp" "${json}/Parser.cpp")
+    set(pool)
+    if(CMAKE_GENERATOR MATCHES "^Ninja" AND CMAKE_JOB_POOL_COMPILE)
+        set(pool JOB_POOL "${CMAKE_JOB_POOL_COMPILE}")
+    endif()
     add_custom_command(OUTPUT "${dir}/ufbx.o"
         COMMAND "${cxx}" -x c -std=c11 -O2 -c "${ufbx}/ufbx.c" ${multiarch} -o "${dir}/ufbx.o"
-        DEPENDS "${cxx}" "${ufbx}/ufbx.c" "${ufbx}/ufbx.h" VERBATIM)
+        DEPENDS "${cxx}" "${ufbx}/ufbx.c" "${ufbx}/ufbx.h" ${pool} VERBATIM)
+    set(objects "${dir}/ufbx.o")
+    foreach(source IN LISTS sources)
+        cmake_path(GET source STEM stem)
+        set(object "${dir}/${stem}.o")
+        add_custom_command(OUTPUT "${object}"
+            COMMAND "${cxx}" -std=gnu++26 -freflection -fno-exceptions -fno-rtti -O1
+                "-I${dir}" "-I${stb}" "-I${models}" "-I${ufbx}" ${multiarch}
+                -MMD -MF "${object}.d" -c "${source}" -o "${object}"
+            DEPENDS "${cxx}" "${source}" DEPFILE "${object}.d" ${pool} VERBATIM)
+        list(APPEND objects "${object}")
+    endforeach()
     add_custom_command(OUTPUT "${tool}"
-        COMMAND "${cxx}" -std=gnu++26 -freflection -fno-exceptions -fno-rtti -O1
-            "-I${dir}" "-I${stb}" "-I${models}" "-I${ufbx}" "${dir}/ufbx.o" ${sources} ${flags} -o "${tool}"
-        DEPENDS "${dir}/ufbx.o" "${models}/ModelSource.hpp" "${models}/ModelBuffer.hpp" "${dir}/Alpha/Contracts/ModelVertex.hpp"
-            "${cxx}" ${sources} "${src}/Pack.hpp" "${stb}/stb_image.h"
-            "${dir}/Alpha/Json/Json.hpp" "${dir}/Alpha/Json/Utf8.hpp"
-            "${dir}/Alpha/Contracts/Result.hpp" "${dir}/Alpha/Contracts/Reflection.hpp" "${dir}/Alpha/Contracts/Material.hpp"
-        COMMENT "Building AlphaPack with host GCC ${version}" VERBATIM)
+        COMMAND "${cxx}" ${objects} ${flags} -o "${tool}"
+        DEPENDS "${cxx}" ${objects}
+        COMMENT "Linking AlphaPack with host GCC ${version}" VERBATIM)
     add_custom_target(AlphaPackBuild DEPENDS "${tool}")
     add_executable(Alpha::Pack IMPORTED GLOBAL)
     set_target_properties(Alpha::Pack PROPERTIES IMPORTED_LOCATION "${tool}")

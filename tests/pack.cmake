@@ -57,9 +57,22 @@ Connections: {
     C: "OO",2,0
 }
 ]=])
+    file(MAKE_DIRECTORY "${files}/scenes")
+    file(WRITE "${files}/scenes.json" [=[{"scenes":["scenes/Start.json","scenes/Next.json"]}]=])
+    file(WRITE "${files}/scenes/Start.json" [=[{"objects":[
+        {"material":"materials/plain.mat","components":[{"material":"materials/crystal.mat"}]},
+        {"material":"materials/paint.mat"},{"material":"materials/crystal.mat"}
+    ]}]=])
+    file(WRITE "${files}/scenes/Next.json" [=[{"objects":[{"material":"materials/star.mat"}]}]=])
+    file(WRITE "${materials}/star.mat" [=[{"texture":"materials/star.material.json"}]=])
+    file(WRITE "${materials}/rows.material.json" [=[{"palette":{"a":"#f80000","b":"#00f800","c":null},
+        "pixels":["abcabca","bcabcab","cabcabc"]}]=])
     run("${PACK}" assets assets.pak "${header}")
     run("${PACK}" assets compact.pak Compact.hpp --ps1 --omit-sources)
+    run("${PACK}" assets no-header.pak --ps1 --omit-sources)
+    run("${CMAKE_COMMAND}" -E compare_files compact.pak no-header.pak)
     run("${READER}" materials)
+    run("${READER}" rows "${root}/compact.pak")
     run("${CMAKE_COMMAND}" -E compare_files "${header}" Compact.hpp)
     file(SHA256 "${root}/${header}" previous)
     file(SHA256 "${root}/assets.pak" saved_archive)

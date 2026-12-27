@@ -1,4 +1,5 @@
 #include "Bindings.hpp"
+#include "Numbers.hpp"
 #include "PersistentState.hpp"
 #include <Alpha/Json/Json.hpp>
 #include <cmath>
@@ -8,7 +9,6 @@ namespace Alpha::Engine::LuaBindings {
 namespace {
 
 constexpr auto metatable = "AlphaEngine.SettingsDraft";
-constexpr std::int64_t exactInteger = 1LL << 53;
 char nullToken;
 
 void push(lua_State* vm, const Json::Value& value) {
@@ -30,7 +30,7 @@ void push(lua_State* vm, const Json::Value& value) {
     } else if (const auto* text = value.getIf<std::string>()) lua_pushlstring(vm, text->data(), text->size());
     else if (const auto* flag = value.getIf<bool>()) lua_pushboolean(vm, *flag);
     else if (const auto* number = value.getIf<double>()) lua_pushnumber(vm, *number);
-    else if (const auto* n = value.getIf<std::int64_t>(); n && *n >= -exactInteger && *n <= exactInteger)
+    else if (const auto* n = value.getIf<std::int64_t>(); n && fitsInteger(*n))
         lua_pushnumber(vm, static_cast<double>(*n));
     else if (value.getIf<std::nullptr_t>()) lua_pushlightuserdata(vm, &nullToken);
     else luaL_error(vm, "settings integer outside Lua's exact range");
@@ -59,7 +59,7 @@ struct Reader {
         case LUA_TNUMBER: {
             const double n = lua_tonumber(vm, index);
             if (!std::isfinite(n)) luaL_error(vm, "settings require finite numbers");
-            if (std::abs(n) <= exactInteger && std::trunc(n) == n && !(original && original->getIf<double>()))
+            if (isInteger(n) && !(original && original->getIf<double>()))
                 out = static_cast<std::int64_t>(n);
             else out = n;
             return;

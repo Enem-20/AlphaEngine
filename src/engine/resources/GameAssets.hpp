@@ -7,6 +7,8 @@
 
 namespace Alpha::Engine {
 
+namespace detail { struct DiscReadWindow; }
+
 class GameAssets {
     static constexpr unsigned sectorBytes = 2048, payload = 2044;
     static constexpr unsigned headerBytes = 16, recordBytes = 20, orderBytes = 4;
@@ -28,16 +30,28 @@ class GameAssets {
         return ~crc;
     }
 
-    [[nodiscard]] Result<unsigned> mount(const char* archive);
+    struct Mount {
+        unsigned bytes;
+        const char* error{};
+    };
+
+    [[nodiscard]] Mount mount(const char* archive, bool buffered);
     [[nodiscard]] bool fetch(unsigned first, unsigned count, unsigned char* out);
     void unmount();
 
-    bool cache(unsigned sector) {
-        if (sector == cached_) return true;
+    static bool validSector(const unsigned char* data) {
+        return checksum(data) == word(data + payload);
+    }
+
+    const unsigned char* cache(unsigned sector) {
+#if ALPHA_PS1
+        if (window_) return bufferedSector(sector);
+#endif
+        if (sector == cached_) return block_;
         cached_ = ~0u;
-        if (!fetch(sector, 1, block_) || checksum(block_) != word(block_ + payload)) return false;
+        if (!fetch(sector, 1, block_) || !validSector(block_)) return nullptr;
         cached_ = sector;
-        return true;
+        return block_;
     }
 
     bool copy(unsigned pos, void* out, unsigned count) {
@@ -51,14 +65,15 @@ class GameAssets {
                 if (!fetch(pos / payload, sectors, dst)) return false;
                 for (unsigned i = 0; i < sectors; ++i) {
                     const auto* raw = dst + i * sectorBytes;
-                    if (checksum(raw) != word(raw + payload)) return false;
+                    if (!validSector(raw)) return false;
                     if (i) std::memmove(dst + i * payload, raw, payload);
                 }
                 n = sectors * payload;
             } else {
-                if (!cache(pos / payload)) return false;
+                const auto* data = cache(pos / payload);
+                if (!data) return false;
                 n = count < payload - start ? count : payload - start;
-                std::memcpy(dst, block_ + start, n);
+                std::memcpy(dst, data + start, n);
             }
             pos += n;
             dst += n;
@@ -86,6 +101,8 @@ class GameAssets {
 
 #if ALPHA_PS1
     unsigned firstSector_{};
+    detail::DiscReadWindow* window_{};
+    const unsigned char* bufferedSector(unsigned sector);
 #else
     void* file_{};
 #endif
@@ -123,18 +140,23 @@ public:
     ~GameAssets() { close(); }
 
     static const char* defaultArchive() noexcept;
+    bool isOpen() const noexcept { return size_ != 0; }
+    [[nodiscard]] Status openBuffered(const char* archive = defaultArchive()) { return openArchive(archive, true); }
+    [[nodiscard]] Status open(const char* archive = defaultArchive()) { return openArchive(archive, false); }
+    bool discardReadBuffer();
 
-    [[nodiscard]] Status open(const char* archive = defaultArchive()) {
+private:
+    Status openArchive(const char* archive, bool buffered) {
         if (size_) return fail("Asset archive already open");
         if (!archive || !*archive) return fail("Missing archive name");
-        auto bytes = mount(archive);
-        if (!bytes) return fail(bytes.error());
-        if (*bytes >= sectorBytes && !(*bytes % sectorBytes) && cache(0) &&
-            !std::memcmp(block_, "APK2", 4)) {
-            const unsigned length = word(block_ + 4);
-            count_ = word(block_ + 8);
-            payloadStart_ = word(block_ + 12);
-            if (length && (length - 1) / payload + 1 == *bytes / sectorBytes &&
+        const auto [bytes, error] = mount(archive, buffered);
+        if (error) return fail(error);
+        const auto* header = bytes >= sectorBytes && !(bytes % sectorBytes) ? cache(0) : nullptr;
+        if (header && !std::memcmp(header, "APK2", 4)) {
+            const unsigned length = word(header + 4);
+            count_ = word(header + 8);
+            payloadStart_ = word(header + 12);
+            if (length && (length - 1) / payload + 1 == bytes / sectorBytes &&
                 payloadStart_ >= headerBytes && payloadStart_ <= length &&
                 count_ <= (payloadStart_ - headerBytes) / (recordBytes + orderBytes)) {
                 size_ = length;
@@ -146,6 +168,7 @@ public:
         return fail("Invalid asset archive");
     }
 
+public:
     void close() {
         if (size_) {
             unmount();
@@ -171,8 +194,9 @@ private:
         for (unsigned i = 0; i < bytes;) {
             const auto offset = (item.name + i) % payload;
             const auto n = bytes - i < payload - offset ? bytes - i : payload - offset;
-            if (!cache((item.name + i) / payload)) return fail("Invalid asset sector");
-            if (int order = std::memcmp(block_ + offset, prefix + i, n)) return order;
+            const auto* data = cache((item.name + i) / payload);
+            if (!data) return fail("Invalid asset sector");
+            if (int order = std::memcmp(data + offset, prefix + i, n)) return order;
             i += n;
         }
         return item.length < length ? -1 : 0;

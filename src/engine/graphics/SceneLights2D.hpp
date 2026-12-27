@@ -1,8 +1,10 @@
 #pragma once
 
+#include <Alpha/Engine/LightSettings2D.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
 #include <Alpha/Engine/GameList.hpp>
 #include <Alpha/Engine/LightShaft2D.hpp>
+#include <span>
 #include <type_traits>
 #if ALPHA_PS1
 #include <Alpha/Engine/detail/FixedLights2D.hpp>
@@ -79,20 +81,18 @@ class SceneLights2D {
         scene_.dirty = true;
         return true;
     }
-    bool obstacle(Point centre, Point half, bool casts) {
-        if (!scene_.sight.add(centre, half)) return false;
+    bool obstacle(Point centre, Point half, bool casts, bool blocksSight = true) {
+        if (half.x < 0 || half.y < 0) return false;
+        if (blocksSight && !scene_.sight.add(centre, half)) return false;
         if constexpr (requires { renderer_.obstacle(centre, half, casts); })
             renderer_.obstacle(centre, half, casts);
         scene_.aimChanged = true;
         scene_.dirty = true;
         return true;
     }
-#if !ALPHA_PS1
-    void spriteShadows(std::span<const Occluder2D> shapes)
-        requires requires { renderer_.spriteShadows(shapes); } {
-        renderer_.spriteShadows(shapes);
+    void spriteShadows(std::span<const Occluder2D> shapes) {
+        if constexpr (requires { renderer_.spriteShadows(shapes); }) renderer_.spriteShadows(shapes);
     }
-#endif
   private:
     void setView(float angle, float radius, float nearRadius) {
         scene_.range = std::max(1.f, radius);

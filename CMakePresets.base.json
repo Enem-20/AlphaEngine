@@ -112,8 +112,7 @@
   "buildPresets": [
     {
       "name": "build",
-      "hidden": true,
-      "jobs": 5
+      "hidden": true
     },
     {
       "name": "debug",

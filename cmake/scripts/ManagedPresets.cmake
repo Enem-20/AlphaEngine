@@ -55,7 +55,7 @@ function(alpha_managed_presets stage)
                 "ALPHA_USE_PREBUILT_TOOLCHAINS":true,"ALPHA_TOOLCHAIN_V2_OFFLINE":@offline@,
                 "ALPHA_HOST_TOOLS_DIR":"@preloaded@/host-tools","ALPHA_OPTIMIZATION":"AUTO",
                 "ALPHA_LTO":"@lto@","ALPHA_LTO_OBJECTS":"FAT","ALPHA_LUA_HINTS":false@packages@}}]=])
-            set(build [=[{"name":"@preset@","configurePreset":"@preset@","jobs":5@build_targets@}]=])
+            set(build [=[{"name":"@preset@","configurePreset":"@preset@"@build_targets@}]=])
             set(workflow [=[{"name":"@preset@","steps":[{"type":"configure","name":"@preset@"},{"type":"build","name":"@preset@"}@test@]}]=])
             foreach(kind IN ITEMS configure build workflow)
                 string(CONFIGURE "${${kind}}" item @ONLY)
@@ -68,7 +68,7 @@ function(alpha_managed_presets stage)
                     "{\"name\":\"${leaf}-editor\",\"inherits\":\"${preset}\",\"cacheVariables\":{\"ALPHA_EDITOR\":true}}")
                 string(JSON n LENGTH "${json}" buildPresets)
                 string(JSON json SET "${json}" buildPresets ${n}
-                    "{\"name\":\"${leaf}-editor\",\"configurePreset\":\"${leaf}-editor\",\"jobs\":5}")
+                    "{\"name\":\"${leaf}-editor\",\"configurePreset\":\"${leaf}-editor\"}")
                 string(JSON n LENGTH "${json}" workflowPresets)
                 string(JSON json SET "${json}" workflowPresets ${n}
                     "{\"name\":\"${leaf}-editor\",\"steps\":[{\"type\":\"configure\",\"name\":\"${leaf}-editor\"},{\"type\":\"build\",\"name\":\"${leaf}-editor\"}]}")

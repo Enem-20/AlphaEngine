@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Engine/detail/RecordReflection.hpp>
+#include <Alpha/Engine/detail/ContainerSchema.hpp>
 #include <array>
 #include <concepts>
 #include <functional>
@@ -26,7 +27,7 @@ template<class T> consteval auto reflectedMembers() {
 }
 
 template<class T> consteval bool needsConstructor() {
-    if constexpr (!reflected<T>) return false;
+    if constexpr (Container<T> || !reflected<T>) return false;
     else {
         static constexpr auto fields = reflectedMembers<T>();
         if constexpr (!std::default_initializable<T>) return true;
@@ -46,7 +47,7 @@ template<class T> consteval bool needsConstructor() {
 template<class T> inline constexpr bool constructRecord = needsConstructor<T>();
 
 template<class T> consteval bool needsElements() {
-    if constexpr (!requires { std::tuple_size<T>::value; } || reflected<T>) return false;
+    if constexpr (Container<T> || !requires { std::tuple_size<T>::value; } || reflected<T>) return false;
     else if constexpr (std::default_initializable<T> && std::is_move_assignable_v<T>) return false;
     else return []<std::size_t... I>(std::index_sequence<I...>) {
         return !(std::is_reference_v<std::tuple_element_t<I, T>> || ...);

@@ -1,4 +1,4 @@
-alpha_library(AlphaPortableLua PortableLua PORTABLE PortableLua.cpp)
+alpha_library(AlphaPortableLua PortableLua PORTABLE PortableLua.cpp PortableState.cpp)
 target_include_directories(AlphaPortableLua PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(AlphaPortableLua PUBLIC AlphaSDK)
 target_compile_definitions(AlphaPortableLua PUBLIC ALPHA_PORTABLE_LUA=1)

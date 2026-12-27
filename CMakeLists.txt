@@ -92,6 +92,8 @@ if(ALPHA_DEMO_SDK)
 endif()
 
 project(AlphaEngine VERSION 0.35.0 LANGUAGES C CXX)
+include(cmake/toolchains/Parallel.cmake)
+alpha_compile_pool()
 include(cmake/GNUStandard.cmake)
 include(cmake/Profiles.cmake)
 option(ALPHA_SIMD "Use explicit SIMD paths and allow compiler vectorization" ON)

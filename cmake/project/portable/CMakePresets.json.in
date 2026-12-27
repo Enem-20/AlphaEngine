@@ -50,13 +50,11 @@
     "buildPresets": [
         {
             "name": "desktop",
-            "configurePreset": "desktop",
-            "jobs": 5
+            "configurePreset": "desktop"
         },
         {
             "name": "ps1",
             "configurePreset": "ps1",
-            "jobs": 5,
             "targets": [
                 "@GAME_NAME@Disc"
             ]

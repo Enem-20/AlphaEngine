@@ -49,10 +49,22 @@ struct Selection {
     std::vector<int> selection() const {
         std::vector<int> result;
         const auto& objects = data.scenes[page].objects;
-        for (int id : selectedIds) {
-            const int found = data.scenes[page].indexOf(id);
-            if (found >= 0 && std::ranges::find(result, found) == result.end())
-                result.push_back(found);
+        if (selectedIds.size() <= 4) {
+            for (int id : selectedIds) {
+                const int found = data.scenes[page].indexOf(id);
+                if (found >= 0 && !std::ranges::contains(result, found)) result.push_back(found);
+            }
+        } else {
+            std::unordered_map<int, size_t> slots;
+            slots.reserve(selectedIds.size());
+            for (int id : selectedIds)
+                if (id) slots.try_emplace(id, slots.size());
+            result.resize(slots.size(), -1);
+            for (int i = 0; i < int(objects.size()); ++i) {
+                auto it = slots.find(objects[i].id);
+                if (it != slots.end() && result[it->second] < 0) result[it->second] = i;
+            }
+            std::erase(result, -1);
         }
         if (result.empty() && index >= 0 && unsigned(index) < objects.size())
             result.push_back(index);
@@ -62,22 +74,52 @@ struct Selection {
         const auto indices = selection();
         return std::ranges::find(indices, objectIndex) != indices.end();
     }
+    struct Change {
+        std::vector<int> indices;
+        int active, anchor;
+    };
+    Change pick(int item, bool control, bool shift, const std::vector<int>& order) const {
+        const int previous = anchorId ? data.scenes[page].indexOf(anchorId) : index;
+        const int anchor = previous < 0 ? item : previous;
+        auto current = selection();
+        if (shift) {
+            auto first = std::ranges::find(order, anchor);
+            auto last = std::ranges::find(order, item);
+            std::vector<int> range;
+            if (first == order.end() || last == order.end()) range.push_back(item);
+            else {
+                if (first > last) std::swap(first, last);
+                range.assign(first, last + 1);
+            }
+            if (control) range.insert(range.end(), current.begin(), current.end());
+            return {std::move(range), item, anchor};
+        }
+        auto found = std::ranges::find(current, item);
+        if (control) {
+            if (found == current.end()) current.push_back(item);
+            else current.erase(found);
+            return {std::move(current), item, item};
+        }
+        if (found != current.end()) return {std::move(current), item, anchor};
+        return {{item}, item, item};
+    }
     void select(std::vector<int> indices, int active, int anchor = -1) {
         const auto& objects = scene().objects;
-        std::vector<int> normalized;
         selectedIds.clear();
+        std::vector<bool> seen;
+        if (indices.size() > 1) seen.resize(objects.size());
+        int last = -1;
+        bool hasActive = false;
         for (int i : indices) {
-            if (i < 0 || unsigned(i) >= objects.size() ||
-                std::ranges::find(normalized, i) != normalized.end())
-                continue;
-            normalized.push_back(i);
+            if (unsigned(i) >= objects.size() || (!seen.empty() && seen[i])) continue;
+            if (!seen.empty()) seen[i] = true;
             selectedIds.push_back(objects[i].id);
+            hasActive |= i == active;
+            last = i;
         }
-        if (std::ranges::find(normalized, active) == normalized.end())
-            active = normalized.empty() ? -1 : normalized.back();
-        index = active;
+        index = hasActive ? active : last;
         if (anchor < 0 || unsigned(anchor) >= objects.size())
-            anchor = active;
+            anchor = index;
         anchorId = anchor < 0 ? 0 : objects[anchor].id;
     }
 };

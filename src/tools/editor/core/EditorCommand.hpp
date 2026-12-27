@@ -49,11 +49,20 @@ struct EditorKeys {
                                        {Cmd::GoToLine, Key::G, "Go to Line", "Ctrl+G"},
                                        {Cmd::Undo, Key::Z, "Undo", "Ctrl+Z"},
                                        {Cmd::Redo, Key::Y, "Redo", "Ctrl+Y"}};
+    static constexpr Cmd history(Key key, bool shift) {
+        if (key == Key::Z) return shift ? Cmd::Redo : Cmd::Undo;
+        return key == Key::Y ? Cmd::Redo : Cmd::None;
+    }
+    static Cmd pressedHistory(auto pressed, bool shift) {
+        for (auto key : {Key::Y, Key::Z})
+            if (pressed(key)) return history(key, shift);
+        return Cmd::None;
+    }
     static Cmd edit(Key key, Modifiers modifiers) {
         if (!Alpha::Engine::hasModifier(modifiers, Modifiers::Control)) return {};
         if (key == Key::S) return Cmd::Save;
-        if (key == Key::Z && Alpha::Engine::hasModifier(modifiers, Modifiers::Shift))
-            return Cmd::Redo;
+        if (auto command = history(key, Alpha::Engine::hasModifier(modifiers, Modifiers::Shift)); command != Cmd::None)
+            return command;
         for (auto& binding : editing)
             if (key == binding.key) return binding.command;
         return {};

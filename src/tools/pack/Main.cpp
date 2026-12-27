@@ -1,4 +1,6 @@
 #include "Pack.hpp"
+#include "DiscLayout.hpp"
+#include "DiscLocation.hpp"
 #include <random>
 
 namespace pack {
@@ -55,7 +57,7 @@ std::vector<Entry> collect(const fs::path& root, bool ps1) {
     return entries;
 }
 
-Bytes index(const std::vector<Entry>& entries) {
+Bytes index(const std::vector<Entry>& entries, const std::vector<U32>& layout) {
     auto start = 16 + 24 * entries.size();
     std::uintmax_t payload = start, size = 0;
     for (auto& e : entries) {
@@ -69,14 +71,19 @@ Bytes index(const std::vector<Entry>& entries) {
     u32(data, size);
     u32(data, entries.size());
     u32(data, payload);
-    for (auto& e : entries) {
+    std::vector<U32> offsets(entries.size());
+    for (auto i : layout) {
+        offsets[i] = payload;
+        payload += align4(entries[i].size);
+    }
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        auto& e = entries[i];
         u32(data, e.key);
         u32(data, start);
         u32(data, e.name.size());
-        u32(data, payload);
+        u32(data, offsets[i]);
         u32(data, e.size);
         start += e.name.size();
-        payload += align4(e.size);
     }
     std::vector<U32> order(entries.size());
     std::iota(order.begin(), order.end(), 0);
@@ -185,6 +192,13 @@ int run(int argc, auto** argv) {
         for (auto& dir : temporary)
             fs::remove_all(dir, ec);
     });
+    if (argc == 7 && fs::path(argv[1]) == "--ps1-location") {
+        auto output = destination(argv[6]);
+        auto temp = stage(output);
+        stageDiscExecutable(argv[2], argv[3], argv[4], argv[5], temp);
+        publish(temp, output, {}, {});
+        return 0;
+    }
     bool ps1 = false, omit = false;
     std::vector<fs::path> args;
     for (int i = 1; i < argc; ++i) {
@@ -214,12 +228,15 @@ int run(int argc, auto** argv) {
             auto name = lower(e.name);
             return imageFile(name) || name.ends_with(".obj") || name.ends_with(".fbx");
         });
-    auto data = index(entries);
+    std::vector<U32> layout(entries.size());
+    std::iota(layout.begin(), layout.end(), 0);
+    if (ps1) orderDiscPayload(layout, entries);
+    auto data = index(entries, layout);
     auto archive = stage(args[1]);
     Writer writer{std::ofstream(archive, std::ios::binary), {}};
     writer.emit(data);
-    for (auto& e : entries)
-        writer.append(e);
+    for (auto i : layout)
+        writer.append(entries[i]);
     if (!writer.pending.empty()) writer.emit(Bytes(2044 - writer.pending.size(), 0));
     writer.stream.close();
     if (!writer.stream) error("Cannot finish archive");

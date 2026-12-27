@@ -11,7 +11,8 @@ class Build {
     using Status = Alpha::Engine::Status;
     Output& output_;
     std::future<Status> pending_;
-    bool game_{};
+    enum class Target { Module, Game, Assets };
+    Target target_{Target::Module};
 
     static void collectOutput(void* context, std::string_view text) {
         static_cast<Output::Stream*>(context)->append(text.data(), text.size());
@@ -26,17 +27,15 @@ class Build {
         return status;
     }
 
-  public:
-    explicit Build(Output& output) : output_(output) {}
-    bool running() const { return pending_.valid(); }
-    bool standalone() const { return game_; }
-    Status start(bool game = false) {
-        if (running())
-            return Alpha::Engine::fail("Build in progress");
-        game_ = game;
+    Status launch(Target target) {
+        if (running()) return Alpha::Engine::fail("Build in progress");
+        target_ = target;
         const auto& project = Editor::project;
-        output_.post(Output::Build, "Building " + (game ? project.name : project.target));
-        pending_ = std::async(std::launch::async, [this, project, game]() -> Status {
+        auto name = target == Target::Game ? project.name : project.target;
+        if (target == Target::Assets) name += "Assets";
+        else output_.post(Output::Build, "Building " + name);
+        pending_ = std::async(std::launch::async, [this, project, target, name = std::move(name)]() -> Status {
+            const bool game = target == Target::Game;
             const auto root = project.root.string();
             const auto directory = (game ? project.root / "build/editor-game-release" : project.build).string();
             const auto* cmake = project.cmake.c_str();
@@ -61,7 +60,7 @@ class Build {
                     return status;
             }
             const char* compile[]{cmake, "--build", directory.c_str(), "--target",
-                game ? project.name.c_str() : project.target.c_str(), nullptr};
+                name.c_str(), nullptr};
             auto status = run(compile);
             if (game && status)
                 output_.post(Output::Build, "Game built in " + (std::filesystem::path(directory) / "bin").string());
@@ -69,6 +68,14 @@ class Build {
         });
         return {};
     }
+
+  public:
+    explicit Build(Output& output) : output_(output) {}
+    bool running() const { return pending_.valid(); }
+    bool assetsOnly() const { return target_ == Target::Assets; }
+    bool standalone() const { return target_ == Target::Game; }
+    Status reloadAssets() { return launch(Target::Assets); }
+    Status start(bool game = false) { return launch(game ? Target::Game : Target::Module); }
     bool ready() {
         return running() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }

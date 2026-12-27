@@ -1,7 +1,7 @@
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Engine/GameAssets.hpp>
 #include <Alpha/Engine/GameSlot.hpp>
 #include <fstream>
-#include <stdlib.h>
 
 namespace std::filesystem::__detail {
 Alpha::Engine::GameAssets& disc(error_code&);
@@ -10,6 +10,7 @@ Alpha::Engine::GameAssets& disc(error_code&);
 namespace std {
 namespace {
 using Alpha::Engine::GameSlot;
+using Alpha::Engine::detail::resourceArena;
 struct CardFile {
     char name[12];
     unsigned length{}, cursor{};
@@ -80,7 +81,7 @@ void __file_stream::_M_open(const char* name, openmode mode) {
     if (ec) return setstate(badbit | failbit);
     auto source = volume.stream(name);
     if (!source || ((mode & ate) && !source->seek(source->size()))) return setstate(failbit);
-    auto* storage = ::malloc(sizeof(_File));
+    auto* storage = resourceArena().allocate(sizeof(_File));
     if (!storage) return setstate(badbit | failbit);
     _M_file = ::new (storage) _File{*source, mode};
     _M_count = 0;
@@ -89,14 +90,14 @@ void __file_stream::_M_open(const char* name, openmode mode) {
 
 void __file_stream::_M_card(const char* name, openmode mode) {
     if (!*name || std::strlen(name) > 11) return setstate(failbit);
-    auto* storage = ::malloc(sizeof(_File) + sizeof(CardFile));
+    auto* storage = resourceArena().allocate(sizeof(_File) + sizeof(CardFile));
     if (!storage) return setstate(badbit | failbit);
     auto* file = ::new (storage) _File{{}, mode};
     auto* card = file->card = ::new (file + 1) CardFile;
     auto length = GameSlot::readIfPresent(name, card->bytes, GameSlot::capacity);
     const bool replace = (mode & trunc) || ((mode & out) && !(mode & (in | app)));
     if (!length || (!*length && !replace && !(mode & app))) {
-        ::free(storage);
+        resourceArena().release(storage);
         return setstate(failbit);
     }
     std::strcpy(card->name, name);
@@ -149,7 +150,7 @@ void __file_stream::close() {
     if (!is_open()) return setstate(failbit);
     _M_commit();
     _M_file->~_File();
-    ::free(_M_file);
+    resourceArena().release(_M_file);
     _M_file = nullptr;
 }
 

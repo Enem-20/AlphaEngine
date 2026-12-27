@@ -17,7 +17,6 @@ struct Context {
     Machine* machine{};
 };
 
-int pushValue(lua_State* vm, const NativeValue& value);
 int pushMethod(lua_State* vm, const char* type, int (*callback)(lua_State*));
 int invokeAsset(lua_State* vm, Context& context, const NativeType& type, const void* data, const char* name);
 

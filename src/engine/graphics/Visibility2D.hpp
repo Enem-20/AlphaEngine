@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Engine/LightSettings2D.hpp>
 #include <Alpha/Engine/Point2D.hpp>
 #include <algorithm>
 #include <array>
@@ -7,11 +8,6 @@
 #include <utility>
 
 namespace Alpha::Engine {
-struct Occluder2D {
-    Point2D centre, half;
-    bool operator==(const Occluder2D&) const = default;
-};
-
 class Visibility2D {
     static constexpr int side = 128;
     std::array<float, side * 4> limits_{};

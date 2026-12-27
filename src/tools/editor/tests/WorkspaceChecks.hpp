@@ -1,11 +1,39 @@
 #pragma once
 #include "Workspace.hpp"
 #include "AssetRegressionChecks.hpp"
+#include "MaterialChecks.hpp"
+#include "SelectionChecks.hpp"
 #include <thread>
 
 namespace Editor {
 struct WorkspaceChecks {
     Workspace& w;
+
+    static Status checkShortcuts() {
+        using Alpha::Engine::Key;
+        using Cmd = EditorCommand;
+        static_assert(EditorKeys::history(Key::Z, false) == Cmd::Undo);
+        static_assert(EditorKeys::history(Key::Z, true) == Cmd::Redo);
+        static_assert(EditorKeys::history(Key::Y, false) == Cmd::Redo);
+        static_assert(EditorKeys::history(Key::S, true) == Cmd::None);
+        TransformTool tool;
+        Navigation navigation;
+        bool snap{};
+        int queries{};
+        auto spatial = [&] { ++queries; return false; };
+        auto press = [&](Key key) {
+            return SceneShortcuts::handle([&](Key k) { return k == key; }, tool, navigation, spatial, snap);
+        };
+        if (press(Key{}) || queries) return fail("Idle shortcuts queried the scene");
+        if (!press(Key::E) || tool.mode() != TransformTool::Mode::Rotate || press(Key::X))
+            return fail("Unexpected 2D transform shortcut");
+        navigation.mode = Navigation::Look;
+        if (press(Key::S) || snap) return fail("Fly movement toggled snap");
+        navigation.mode = Navigation::Idle;
+        if (!press(Key::S) || !snap || !press(Key::F) || !navigation.focus)
+            return fail("Scene shortcuts failed");
+        return {};
+    }
 
     static Status checkTiles() {
         PreviewTiles target;
@@ -118,9 +146,29 @@ struct WorkspaceChecks {
         const auto name = doc.edit.object()->origin;
         if (auto s = checkOriginSession(doc, name); !s) return s;
         {
-            OriginStage isolated(w.ui_);
+            AssetStages editors;
+            editors.open(std::make_unique<OriginEditor>(w.ui_));
+            auto& isolated = editors.get<OriginEditor>()->stage;
             auto head = doc.history().head();
             if (auto status = isolated.open(doc, name); !status) return status;
+            {
+                Creator screen;
+                screen.choose(Creator::Screen);
+                CodeDocument page;
+                page.path = "test.ui.lua";
+                page.text = screen.source();
+                auto widget = std::make_unique<WidgetEditor>();
+                if (auto result = widget->stage.open({0, {}, page.path, {}}, page, {0, 0, 320, 240}); !result)
+                    return result;
+                editors.open(std::move(widget));
+                if (editors.field() != &editors.get<WidgetEditor>()->stage.field || editors.sceneNavigation())
+                    return fail("Nested UI lost focus to Origin");
+                bool closed{};
+                editors.escape([&] { closed = true; });
+                if (closed || editors.get<WidgetEditor>() || editors.field() != &isolated.field ||
+                    !editors.sceneNavigation() || head != doc.history().head())
+                    return fail("Closing UI changed the parent Origin");
+            }
             if (isolated.scene().objects.size() != doc.edit.scene().branch(doc.edit.index).size())
                 return fail("Origin preview contains unrelated objects");
             auto render = [&](OriginStage& stage) -> Status {
@@ -364,6 +412,11 @@ struct WorkspaceChecks {
         if (auto result = writeDocumentFile(source, "\xef\xbb\xbfline\r\nтест тест"); !result) return result;
         if (auto result = writeDocumentFile(root / "build" / "Source.lua", "тест"); !result) return result;
         const auto license = root / "LICENSE";
+        const auto assets = root / "assets";
+        if (!AssetStages::supports(assets / "materials/test.mat", assets) ||
+            AssetStages::supports(assets / "materials/sprites/test.mat", assets) ||
+            AssetStages::supports(assets / "models/test.obj", assets))
+            return fail("Asset editor file routing");
         const auto binary = root / "binary";
         if (auto result = writeDocumentFile(license, "license text"); !result) return result;
         if (auto result = writeDocumentFile(binary, std::string("тест") + char(0)); !result) return result;
@@ -688,7 +741,7 @@ struct WorkspaceChecks {
         };
         if (auto status = gesture(0, 0, {}); !status)
             return status;
-        const float cx = w.view_.x + w.view_.w * .5f, cy = w.view_.y + w.view_.h * .5f;
+        const float cx = w.viewport_.area.x + w.viewport_.area.w * .5f, cy = w.viewport_.area.y + w.viewport_.area.h * .5f;
         if (auto status = gesture(cx, cy, {.wheel = 3, .wheelX = cx, .wheelY = cy}); !status)
             return status;
         if (spatial) {
@@ -699,9 +752,9 @@ struct WorkspaceChecks {
                 return status;
             if (w.document_.edit.index != -1)
                 return fail("Orbit selected an object");
-        } else if (w.canvasView_.canvas.zoom <= 1)
+        } else if (w.viewport_.canvasView.canvas.zoom <= 1)
             return fail("Canvas did not zoom");
-        const float shift = std::min(80.f, w.view_.w * .18f);
+        const float shift = std::min(80.f, w.viewport_.area.w * .18f);
         if (auto status = gesture(cx + shift, cy, {.pressX = cx, .pressY = cy, .pressed = Editor::MiddleButton});
             !status)
             return status;
@@ -714,9 +767,9 @@ struct WorkspaceChecks {
         if (spatial) {
             if (w.document_.edit.index != 0 || w.document_.edit.object()->z != 500)
                 return fail("Navigation modified Main Camera");
-        } else if (w.canvasView_.canvas.x != 160 || w.canvasView_.canvas.y != 120 || w.canvasView_.canvas.zoom <= 1)
+        } else if (w.viewport_.canvasView.canvas.x != 160 || w.viewport_.canvasView.canvas.y != 120 || w.viewport_.canvasView.canvas.zoom <= 1)
             return fail("Hierarchy focus failed");
-        w.resetView();
+        w.viewport_.reset();
         w.select(-1);
         return w.frame();
     }
@@ -827,10 +880,10 @@ struct WorkspaceChecks {
             return result;
         auto& edit = w.document_.edit;
         auto originalWidth = edit.scene().canvasWidth;
-        w.field_ = "Canvas W";
-        w.draft_.clear();
+        w.inspector_.activeKey = "Canvas W";
+        w.inspector_.draft.clear();
         w.commit();
-        if (w.error_ || !w.field_.empty() || edit.scene().canvasWidth != originalWidth)
+        if (w.error_ || !w.inspector_.activeKey.empty() || edit.scene().canvasWidth != originalWidth)
             return fail("Empty canvas edit changed the scene");
         for (unsigned i = 0; i < edit.data.scenes.size(); ++i) {
             edit.page = int(i);
@@ -1134,7 +1187,8 @@ struct WorkspaceChecks {
         const auto childFolder = folder / "ChildFolder";
         fs::create_directories(childFolder, ec);
         if (ec) return fail(ec.message());
-        if (!tree.canMove(folder, targetDir) || tree.canMove(folder, childFolder))
+        if (!tree.canMove(folder, targetDir) || tree.canMove(folder, childFolder) ||
+            !tree.canCopy(folder, targetDir) || tree.canCopy(folder, childFolder))
             return fail("File tree folder move validation failed");
         std::filesystem::path copiedFolder;
         if (auto status = tree.copy(folder, targetDir, copiedFolder); !status) return status;
@@ -1386,7 +1440,7 @@ struct WorkspaceChecks {
             w.preview_ = std::move(previous);
             w.componentView_ = components;
             w.previewEnabled_ = preview;
-            w.resetView();
+            w.viewport_.reset();
             w.ui_.begin(nullptr);
         }
         Creator creator;
@@ -1535,7 +1589,7 @@ struct WorkspaceChecks {
             w.ui_.mouse.x = x;
             w.ui_.mouse.y = y;
             w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
-            if (!main && !w.field_.empty())
+            if (!main && !w.inspector_.activeKey.empty())
                 w.commit();
             if (auto result = w.drawFrame(main); !result)
                 return result;
@@ -1583,6 +1637,8 @@ struct WorkspaceChecks {
         if (auto s = checkOriginHistory(); !s) return s;
         if (auto s = checkPanelOwnership(); !s) return s;
         if (auto result = checkTiles(); !result) return result;
+        if (auto result = checkSelection(w.ui_); !result) return result;
+        if (auto result = checkMaterialEditor(w.runtime_,w.ui_); !result) return result;
         if (auto result = SpriteEditor::check(file.parent_path() / "hierarchy" / "sprites"); !result)
             return result;
         {
@@ -1617,7 +1673,7 @@ struct WorkspaceChecks {
                 if (auto result = click(w.ui_.width - 77, 53); !result) return result;
             }
             if (auto result = click(w.ui_.width - 77, 166); !result) return result;
-            w.draft_ = name;
+            w.inspector_.draft = name;
             return click(w.ui_.width - 95, 233);
         };
         if (auto result = attach("hEaLtH"); !result)
@@ -1636,7 +1692,7 @@ struct WorkspaceChecks {
             return result;
         if (auto result = click(w.ui_.width - 64, 225); !result)
             return result;
-        w.draft_ = "75";
+        w.inspector_.draft = "75";
         w.commit();
         if (w.error_)
             return fail(w.message_);
@@ -1655,6 +1711,8 @@ struct WorkspaceChecks {
             return result;
         if (w.document_.edit.scene().objects.size() != 1)
             return fail("Editor round trip failed");
+        if (auto status = checkShortcuts(); !status)
+            return status;
         if (auto status = checkNavigation(false); !status)
             return status;
         if (auto result = clickToolbar(playStop, true); !result)
@@ -1705,8 +1763,8 @@ struct WorkspaceChecks {
             return result;
         if (auto result = checkNavigation(true); !result)
             return result;
-        w.ui_.mouse.x = w.view_.x + w.view_.w / 2;
-        w.ui_.mouse.y = w.view_.y + w.view_.h / 2;
+        w.ui_.mouse.x = w.viewport_.area.x + w.viewport_.area.w / 2;
+        w.ui_.mouse.y = w.viewport_.area.y + w.viewport_.area.h / 2;
         w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
         if (auto result = w.viewport(); !result)
             return result;

@@ -1,15 +1,10 @@
 #pragma once
 
+#include <Alpha/Engine/LightSettings2D.hpp>
 #include <Alpha/Engine/detail/LightComposite2D.hpp>
 #include <Alpha/Engine/detail/ShaftLighting2D.hpp>
 
 namespace Alpha::Engine {
-struct StaticLightShadows2D {
-    PointShadow2D points;
-    float shaftSpread{.07f};
-    bool operator==(const StaticLightShadows2D&) const = default;
-};
-
 class ShadowMap2D {
     detail::StaticLightGrid2D grid_;
     detail::PointLights2D points_;

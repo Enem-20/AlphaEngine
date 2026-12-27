@@ -1,4 +1,5 @@
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/Parallel.cmake")
 
 function(alpha_toolchain_build_kind out)
     cmake_parse_arguments(
@@ -60,34 +61,7 @@ function(alpha_toolchain_build_jobs out)
         endif()
     endforeach()
 
-    cmake_host_system_information(
-        RESULT cores
-        QUERY NUMBER_OF_LOGICAL_CORES
-    )
-
-    cmake_host_system_information(
-        RESULT memory
-        QUERY AVAILABLE_PHYSICAL_MEMORY
-    )
-
-    if(NOT cores MATCHES "^[1-9][0-9]*$")
-        set(cores 1)
-    endif()
-
-    if(NOT memory MATCHES "^[0-9]+$")
-        set(memory "${J_MEMORY_PER_JOB}")
-    endif()
-
-    math(EXPR jobs "${memory} / ${J_MEMORY_PER_JOB}")
-
-    if(jobs LESS 1)
-        set(jobs 1)
-    endif()
-
-    if(jobs GREATER cores)
-        set(jobs "${cores}")
-    endif()
-
+    alpha_tool_jobs(jobs "${J_MEMORY_PER_JOB}")
     if(jobs GREATER J_MAX_JOBS)
         set(jobs "${J_MAX_JOBS}")
     endif()

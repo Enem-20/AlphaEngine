@@ -1,3 +1,4 @@
+#include <Alpha/Contracts/MaterialRules.hpp>
 #include "Materials.hpp"
 #include <Alpha/Engine/detail/FieldVisitor.hpp>
 #include <Alpha/Engine/detail/MaterialSampling.hpp>
@@ -43,14 +44,17 @@ Result<const MaterialVariant*> selectVariant(std::span<const MaterialVariant> va
         if (variant.shader.empty()) return fail("Empty variant shader");
         bool matches = true;
         for (const auto& feature : variant.features) {
-            if (feature == "vulkan") matches &= vulkan;
-            else if (feature == "opengl") matches &= !vulkan;
-            else if (feature == "compute") matches &= limits.compute;
-            else if (feature == "geometry") matches &= limits.geometry;
-            else if (feature == "tessellation") matches &= limits.tessellation;
-            else if (feature == "wireframe") matches &= limits.wireframe;
-            else if (feature == "stencil") matches &= limits.stencil;
-            else return fail("Unknown material feature " + feature);
+            using enum MaterialRules::Feature;
+            switch (MaterialRules::feature(feature)) {
+                case Vulkan: matches &= vulkan; break;
+                case OpenGL: matches &= !vulkan; break;
+                case Compute: matches &= limits.compute; break;
+                case Geometry: matches &= limits.geometry; break;
+                case Tessellation: matches &= limits.tessellation; break;
+                case Wireframe: matches &= limits.wireframe; break;
+                case Stencil: matches &= limits.stencil; break;
+                case Unknown: return fail("Unknown material feature " + feature);
+            }
         }
         if (matches) return &variant;
     }
@@ -174,6 +178,16 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
         for (const auto& bin : bins)
             if (auto it = bin.find(key); it != bin.end()) count += it->second.size();
         if (auto status = packet->prepare(std::move(program), count); !status) return status;
+        std::vector<MaterialParameter> combined;
+        auto parameters = [&](std::span<const MaterialParameter> dynamic) -> std::span<const MaterialParameter> {
+            if (!inherit || material->parameters.empty()) return dynamic;
+            if (dynamic.empty()) return material->parameters;
+            combined.assign(dynamic.begin(), dynamic.end());
+            for (const auto& value : material->parameters)
+                if (std::ranges::find(dynamic, value.name, &MaterialParameter::name) == dynamic.end())
+                    combined.push_back(value);
+            return combined;
+        };
         std::vector<ComponentView> scratch;
         scratch.reserve(names.size());
         for (std::size_t w = 0; w < bins.size(); ++w) {
@@ -185,7 +199,7 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
                 if (auto streams = captureStream(host, quad, use.attributes, *packet, previous.get(), limits, vulkan);
                     !streams) return fail(shader + ": " + streams.error());
                 auto result = plan.capture(host, use.reader, names, *packet, scratch,
-                                           fallback ? previous.get() : nullptr, use.parameters);
+                                           fallback ? previous.get() : nullptr, parameters(use.parameters));
                 if (!result) return fail(shader + ": " + result.error());
             }
         }

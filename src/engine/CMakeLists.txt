@@ -48,6 +48,7 @@ foreach(header IN ITEMS
         modules/Module.hpp
         resources/detail/NativeResources.hpp
         resources/detail/AssetReflection.hpp
+        resources/detail/MaterialDocument.hpp
         scripting/detail/NativeCall.hpp
         resources/ResourceManager.hpp
         scene/detail/ComponentFields.hpp
@@ -60,6 +61,9 @@ foreach(header IN ITEMS
         serialization/detail/DocumentFormat.hpp
         serialization/detail/Subobject.hpp
         serialization/detail/Graph.hpp
+        serialization/detail/ContainerSchema.hpp
+        serialization/detail/BinarySchema.hpp
+        serialization/detail/BinaryStream.hpp
         serialization/detail/Records.hpp
         serialization/Document.hpp
         serialization/Formats.hpp
@@ -140,6 +144,7 @@ target_sources(AlphaEngine PRIVATE
     scene/Schedule.cpp
     scene/SceneSave.cpp
     scripting/Bindings.cpp
+    scripting/BindingValidation.cpp
     scripting/Engine.cpp
     serialization/SaveFile.cpp
     threading/Jobs.cpp)

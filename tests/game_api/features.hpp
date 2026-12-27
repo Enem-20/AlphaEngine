@@ -5,10 +5,62 @@
 #include <Alpha/Engine/LightField2D.hpp>
 #include <Alpha/Engine/ShadowMap2D.hpp>
 #include <Alpha/Engine/SceneLights2D.hpp>
+#include <Alpha/Engine/SpriteLighting2D.hpp>
+#include <Alpha/Engine/LightShader2D.hpp>
+#include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/SpriteShadow2D.hpp>
 #include <Alpha/Engine/Motion2D.hpp>
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
+
+inline void spriteLightingFeatures() {
+    using namespace Alpha::Engine;
+    static_assert(Levels::SceneStorage::accepts<"Actor">(GameLimits::objects + 1));
+    static_assert(requires(SpriteBatch2D& batch, Runtime& runtime, UI::WidgetArea area) {
+        batch.begin(runtime, area, 0);
+    });
+    SceneLights2D<2> field;
+    SpriteLighting2D lighting;
+    SpriteBatch2D batch;
+    GameFrame frame;
+    const CameraProjection2D camera{{}, 4, 4};
+    const UI::WidgetArea area{0, 0, 32, 32};
+    const Occluder2D wall{{1, 0}, {.1f, 1}};
+    const auto bind = [&](float opacity) {
+        field.clearObstacles();
+        lighting.clear();
+        lighting.configure(1, .1f);
+        CHECK(lighting.bind(field, {}, &wall, true, [&] {
+            return std::pair{false, SightMask2D{wall, opacity}};
+        }));
+        CHECK(field.configure(90, 10, 0, .4f));
+        field.aim({}, {1, 0});
+        lighting.aim({});
+        frame.begin();
+        CHECK(batch.begin(frame, area, 0));
+        unsigned draws{};
+        CHECK(lighting.begin(batch, area, camera, [&] { ++draws; return true; }));
+        CHECK(draws == 1);
+    };
+    bind(.5f);
+    CHECK(field.visible({1.5f, 0}));
+    CHECK(lighting.tint({.8f, 0}, 0xffffff) == 0xffffff);
+    auto partial = lighting.tint({1.5f, 0}, 0xffffff);
+    CHECK(partial > 0 && partial < 0xffffff);
+    bind(1);
+    CHECK(!field.visible({1.5f, 0}));
+    CHECK(lighting.tint({1.5f, 0}, 0xffffff) == 0);
+    SpriteLighting2D::Surface surface;
+    unsigned reads{};
+    auto describe = [&] { ++reads; return SpriteSurface2D{}; };
+    surface.refresh(true, true, describe);
+    CHECK(lighting.draw(surface, {}, {}, {}, 0xffffff, [](unsigned) { return false; }));
+    surface.refresh(false, false, describe);
+    CHECK(reads == 1);
+    CHECK(lighting.draw(surface, {}, {1.5f, 0}, {}, 0xffffff, [](unsigned color) { return color == 0; }));
+    lighting.clear();
+    CHECK(lighting.tint({1.5f, 0}, 0xffffff) == 0xffffff);
+}
 
 inline void lightingFeatures() {
     using namespace Alpha::Engine;
@@ -247,6 +299,7 @@ inline void lightingFeatures() {
 
 inline void gameFeatures() {
     lightingFeatures();
+    spriteLightingFeatures();
     using namespace Alpha::Engine;
     FixedVisibility2D<4> sight;
     CHECK(sight.add({2, 0}, {1, 1}));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Engine/Camera3D.hpp>
 #include <Alpha/Engine/FixedScene.hpp>
 #include <Alpha/Engine/Frame.hpp>
@@ -8,7 +9,6 @@
 #include <Alpha/Renderer/detail/MeshBackend.hpp>
 #include <type_traits>
 #include <new>
-#include <stdlib.h>
 
 namespace Alpha::Engine {
 
@@ -22,6 +22,22 @@ struct FixedMesh {
 };
 
 namespace detail {
+#if ALPHA_PS1
+template<unsigned Capacity>
+class MeshFaces {
+    using Faces = MeshTriangle[Capacity];
+    static_assert(std::is_trivially_copyable_v<MeshTriangle> && std::is_aggregate_v<MeshTriangle>);
+    alignas(Faces) unsigned char bytes_[sizeof(Faces)];
+public:
+    bool ensure(unsigned count) const noexcept { return count <= Capacity; }
+    MeshTriangle* data() noexcept { return *std::launder(reinterpret_cast<Faces*>(bytes_)); }
+    MeshTriangle& operator[](unsigned index) noexcept { return data()[index]; }
+};
+#else
+template<unsigned Capacity>
+using MeshFaces = GameBuffer<MeshTriangle, Capacity>;
+#endif
+
 template<class T, bool Deferred>
 class MeshStorage {
     T storage_{};
@@ -37,15 +53,18 @@ public:
     MeshStorage() = default;
     MeshStorage(const MeshStorage&) = delete;
     MeshStorage& operator=(const MeshStorage&) = delete;
-    ~MeshStorage() {
-        if (storage_) storage_->~T();
-        ::free(storage_);
+    ~MeshStorage() { reset(); }
+    void reset() noexcept {
+        if (!storage_) return;
+        storage_->~T();
+        detail::frameArena().release(storage_);
+        storage_ = nullptr;
     }
     bool prepare() noexcept {
         if (storage_) return true;
-        auto* memory = ::malloc(sizeof(T));
+        auto* memory = detail::frameArena().allocate(sizeof(T));
         if (!memory) return false;
-        storage_ = ::new (memory) T{};
+        storage_ = ::new (memory) T;
         return true;
     }
     T* operator->() noexcept { return storage_; }
@@ -73,7 +92,7 @@ class FixedMeshRenderer {
     struct Workspace {
         Backend backend;
         detail::GameBuffer<unsigned char, MaxVertices> outside;
-        detail::GameBuffer<detail::MeshTriangle, MaxTriangles> faces;
+        detail::MeshFaces<MaxTriangles> faces;
     };
     detail::MeshStorage<Workspace, Deferred> workspace_;
     unsigned accelerated_{};
@@ -196,6 +215,12 @@ public:
     }
 
     unsigned acceleratedVertices() const noexcept { return accelerated_; }
+
+    void endFrame() noexcept {
+        count_ = 0;
+        focal_ = 0;
+        if constexpr (Deferred) workspace_.reset();
+    }
 
     [[nodiscard]] Status begin(unsigned width, unsigned height, Transform view = {.position={0,0,5}, .rotation={}},
                                Camera3D lens = {}, float nearPlane = .1f, float farPlane = 4096) {

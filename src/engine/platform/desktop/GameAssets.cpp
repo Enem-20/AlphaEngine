@@ -6,20 +6,22 @@
 
 namespace Alpha::Engine {
 
-Result<unsigned> GameAssets::mount(const char* archive) {
+bool GameAssets::discardReadBuffer() { return false; }
+
+GameAssets::Mount GameAssets::mount(const char* archive, bool) {
     const char* base = SDL_GetBasePath();
-    if (!base) return fail(SDL_GetError());
+    if (!base) return {0, SDL_GetError()};
     const bool absolute = *archive == '/' || *archive == '\\' || archive[1] == ':';
     const auto path = absolute ? std::string(archive) : std::string(base) + archive;
     auto* file = SDL_IOFromFile(path.c_str(), "rb");
-    if (!file) return fail(SDL_GetError());
+    if (!file) return {0, SDL_GetError()};
     const auto bytes = SDL_GetIOSize(file);
     if (bytes <= 0 || bytes > 0x7fffffff) {
         SDL_CloseIO(file);
-        return fail("Invalid asset archive size");
+        return {0, "Invalid asset archive size"};
     }
     file_ = file;
-    return static_cast<unsigned>(bytes);
+    return {static_cast<unsigned>(bytes)};
 }
 
 bool GameAssets::fetch(unsigned first, unsigned count, unsigned char* out) {

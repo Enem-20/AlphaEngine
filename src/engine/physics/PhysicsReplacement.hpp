@@ -1,11 +1,11 @@
 #pragma once
 
+#include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Engine/ScenePhysics.hpp>
 #include <utility>
 #if ALPHA_PS1
 #include <cstring>
-#include <stdlib.h>
 #endif
 
 namespace Alpha::Engine::Physics {
@@ -37,7 +37,7 @@ class PhysicsReplacement {
         if (!target.reserveReplacement(flat, solid)) return fail("Physics body storage exhausted");
 #if ALPHA_PS1
         if (retain) {
-            previous_ = ::malloc(sizeof(live_));
+            previous_ = detail::sceneArena().allocate(sizeof(live_));
             if (!previous_) return fail("Insufficient memory for physics transition");
             std::memcpy(previous_, &live_, sizeof(live_));
         }
@@ -57,7 +57,7 @@ class PhysicsReplacement {
     void commit() {
         pending_ = false;
 #if ALPHA_PS1
-        ::free(previous_);
+        detail::sceneArena().release(previous_);
         previous_ = nullptr;
 #endif
     }

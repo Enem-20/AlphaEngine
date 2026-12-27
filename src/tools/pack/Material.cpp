@@ -1,10 +1,12 @@
 #include "Pack.hpp"
 #include <Alpha/Contracts/Material.hpp>
+#include <Alpha/Contracts/MaterialRules.hpp>
 #include <meta>
 
 namespace pack {
 namespace {
 namespace engine = Alpha::Engine;
+namespace rules = engine::MaterialRules;
 
 const std::string& text(const Value& v, bool empty = false) {
     auto& s = as<std::string>(v);
@@ -15,16 +17,14 @@ const std::string& text(const Value& v, bool empty = false) {
 std::string path(const Value& v, bool empty = false) {
     auto raw = text(v, empty);
     std::replace(raw.begin(), raw.end(), '\\', '/');
-    if (raw.starts_with('/') || raw.contains(':')) error("Expected a relative asset path");
+    if (!rules::relativePath(raw)) error("Expected a relative asset path");
     std::string result;
     for (auto part : raw | std::views::split('/')) {
         View s(part);
-        if (s == "..") error("Parent traversal in asset path");
         if (s.empty() || s == ".") continue;
         if (!result.empty()) result += '/';
         result += s;
     }
-    if (result.empty() && !raw.empty()) error("Missing asset filename");
     return result;
 }
 
@@ -108,9 +108,7 @@ Names program(const std::string& target, const Value& value, Names& lines) {
 }
 
 void parameter(const std::string& name, const Value& value, Names& lines) {
-    if (name.empty() || std::isdigit((unsigned char)name[0]) ||
-        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") != name.npos)
-        error("Invalid material parameter " + name);
+    if (!rules::parameterName(name)) error("Invalid material parameter " + name);
     auto call = [&](std::string fn, std::string args) {
         lines.push_back("if (auto status = m." + fn + "(" + literal(name) + ", " + args +
                         "); !status) return fail(status.error());");
@@ -136,7 +134,7 @@ void parameter(const std::string& name, const Value& value, Names& lines) {
         };
         if (items.empty()) error("Empty parameter");
         if (auto* first = items.front().getIf<Array>()) {
-            unsigned i = 0;
+            unsigned i = 1;
             for (auto& item : items) {
                 auto& row = as<Array>(item);
                 if (row.empty() || row.size() > 4 || row.size() != first->size()) error("Invalid row width");
@@ -157,8 +155,8 @@ Material describe(const fs::path& file) {
     const auto& value = *parsed;
     Material result;
     auto& lines = result.lines;
-    auto blend = value.find("blend") ? text(*value.find("blend")) : "alpha";
-    auto filter = value.find("filter") ? text(*value.find("filter")) : "linear";
+    auto blend = value.find("blend") ? text(*value.find("blend")) : std::string(rules::defaultBlend);
+    auto filter = value.find("filter") ? text(*value.find("filter")) : std::string(rules::defaultFilter);
     enumerator<engine::MaterialBlend>(blend);
     enumerator<engine::MaterialFilter>(filter);
     lines = {"m.blend = \"" + blend + "\";", "m.filter = \"" + filter + "\";"};
@@ -176,7 +174,7 @@ Material describe(const fs::path& file) {
             allowed.insert(name);
             if (auto* v = value.find(name)) {
                 double n = number(*v);
-                if (name.size() == 1 && (n < 0 || n > 1)) error("Invalid color channel");
+                if (!rules::validChannel(name, n)) error("Invalid color channel");
                 lines.push_back("m." + std::string(name) + " = " + real(n) + ";");
             }
         }
@@ -186,7 +184,7 @@ Material describe(const fs::path& file) {
     for (char axis : {'U', 'V'}) {
         auto* off = value.find("offset"s + axis);
         auto* scale = value.find("scale"s + axis);
-        if (std::abs(double(off ? float(number(*off)) : 0.f) + (scale ? float(number(*scale)) : 1.f)) > FLT_MAX)
+        if (!rules::validUV(off ? float(number(*off)) : 0.f, scale ? float(number(*scale)) : 1.f))
             error("Texture coordinate overflow");
     }
     result.components = program("m", value, lines);
@@ -199,12 +197,10 @@ Material describe(const fs::path& file) {
             program("v", v, lines);
             if (auto* list = v.find("requires")) {
                 auto features = names(*list);
-                if (std::ranges::contains(features, "vulkan"s) && std::ranges::contains(features, "opengl"s))
+                if (rules::conflictingBackends(features))
                     error("Conflicting backends");
                 for (auto& f : features) {
-                    static constexpr View supported[]{"vulkan",       "opengl",    "compute", "geometry",
-                                                      "tessellation", "wireframe", "stencil"};
-                    if (!std::ranges::contains(supported, f)) error("Invalid material feature");
+                    if (rules::feature(f) == rules::Feature::Unknown) error("Invalid material feature");
                     lines.push_back("v.features.push_back(" + literal(f) + ");");
                 }
             }

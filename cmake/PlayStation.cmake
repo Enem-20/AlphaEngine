@@ -173,17 +173,32 @@ function(alpha_add_game target)
     endif()
 
     set(boot "${CMAKE_CURRENT_BINARY_DIR}/system.cnf")
-    if(DEFINED ALPHA_PS1_RAM_RESERVE)
-        set(check_ram "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/PlayStationMemory.cmake")
-        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${check_ram}")
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" "-DMAP=${CMAKE_CURRENT_BINARY_DIR}/${target}.map"
-                "-DRESERVE=${ALPHA_PS1_RAM_RESERVE}" -P "${check_ram}" VERBATIM)
+    if(NOT DEFINED ALPHA_PS1_RAM_RESERVE)
+        set(ALPHA_PS1_RAM_RESERVE 0)
     endif()
+    set(check_ram "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/PlayStationMemory.cmake")
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${check_ram}")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" "-DMAP=${CMAKE_CURRENT_BINARY_DIR}/${target}.map"
+            "-DRESERVE=${ALPHA_PS1_RAM_RESERVE}" -P "${check_ram}" VERBATIM)
     file(CONFIGURE OUTPUT "${boot}" CONTENT "BOOT=cdrom:\\PSX.EXE;1\nTCB=4\nEVENT=10\nSTACK=801FFFF0\n" NEWLINE_STYLE CRLF)
-    psn00bsdk_add_cd_image(${target}Disc ${target} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/PlayStation.xml"
-        DEPENDS ${target} "${CMAKE_CURRENT_BINARY_DIR}/${target}.exe" "${boot}" "${alpha_game_archive}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/PlayStation.xml")
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${target}.exe"
+    set(layout "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/PlayStation.xml")
+    set(plan "${CMAKE_CURRENT_BINARY_DIR}/${target}-plan.xml")
+    set(disc_executable "${target}.exe")
+    configure_file("${layout}" "${plan}")
+    set(disc_executable "disc/${target}.exe")
+    set(staged "${CMAKE_CURRENT_BINARY_DIR}/${disc_executable}")
+    add_custom_command(OUTPUT "${staged}"
+        BYPRODUCTS "${target}-sectors.h"
+        COMMAND "${MKPSXISO}" -y -noisogen -lbahead "${target}-sectors.h" "${plan}"
+        COMMAND "$<TARGET_FILE:Alpha::Pack>" --ps1-location "${target}.exe" "${target}.map"
+            "${alpha_game_archive}" "${target}-sectors.h" "${staged}"
+        DEPENDS ${target} "${CMAKE_CURRENT_BINARY_DIR}/${target}.exe" "${CMAKE_CURRENT_BINARY_DIR}/${target}.map"
+            "${boot}" "${alpha_game_archive}" "${plan}" AlphaPackBuild "$<TARGET_FILE:Alpha::Pack>"
+        VERBATIM)
+    psn00bsdk_add_cd_image(${target}Disc ${target} "${layout}"
+        DEPENDS "${staged}" "${boot}" "${alpha_game_archive}" "${layout}")
+    install(FILES "${staged}"
         "${CMAKE_CURRENT_BINARY_DIR}/${target}.bin" "${CMAKE_CURRENT_BINARY_DIR}/${target}.cue" DESTINATION bin)
     if(BUILD_TESTING)
         set(check "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/ps1_image.cmake")

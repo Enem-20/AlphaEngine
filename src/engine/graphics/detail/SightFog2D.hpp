@@ -1,0 +1,155 @@
+#pragma once
+
+#include <Alpha/Engine/CameraProjection2D.hpp>
+#include <Alpha/Engine/Display2D.hpp>
+#include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/Visibility2D.hpp>
+#include <cmath>
+#include <vector>
+
+namespace Alpha::Engine::detail {
+class SightFog2D {
+    using Point = Point2D;
+    using Box = Occluder2D;
+    using Camera = CameraProjection2D;
+    using Area = UI::WidgetArea;
+    struct Blocker {
+        Box box;
+        float opacity, falloffDistance;
+    };
+    struct Bounds {
+        Point low, high;
+        float opacity, falloffDistance;
+    };
+    std::vector<Blocker> blockers_;
+    std::vector<Bounds> relative_;
+    std::vector<std::uint8_t> pixels_;
+    Point eye_{}, lastEye_{};
+    Camera lastCamera_{};
+    float opacity_{}, softness_{.2f};
+    unsigned width_{}, height_{}, revision_{};
+    bool dirty_{true};
+
+    static bool intersect(float delta, float inverse, float low, float high, float& entry, float& exit) {
+        if (!delta) return low <= 0 && high >= 0;
+        const float a = low * inverse, b = high * inverse;
+        entry = std::max(entry, std::min(a, b));
+        exit = std::min(exit, std::max(a, b));
+        return entry <= exit;
+    }
+
+    void updateBlockers() {
+        relative_.clear();
+        relative_.reserve(blockers_.size());
+        for (const auto& [box, opacity, falloffDistance] : blockers_) {
+            const auto centre = box.centre - eye_;
+            const auto low = centre - box.half, high = centre + box.half;
+            if (!(low.x <= 0 && low.y <= 0 && high.x >= 0 && high.y >= 0))
+                relative_.push_back({low, high, opacity, falloffDistance});
+        }
+        lastEye_ = eye_;
+    }
+
+    static const Material& surface() {
+        static const auto material = [] {
+            Material value;
+            value.blend = "alpha";
+            value.filter = "linear";
+            return value;
+        }();
+        return material;
+    }
+
+  public:
+    void clear() {
+        blockers_.clear();
+        relative_.clear();
+        dirty_ = true;
+    }
+    void configure(float opacity, float softness) {
+        opacity_ = std::clamp(opacity, 0.f, 1.f);
+        softness_ = std::clamp(softness, .01f, 2.f);
+        dirty_ = true;
+    }
+
+    void add(Point centre, Point half, float opacity = 1, float falloffDistance = 0) {
+        if (!(half.x > 0 && half.y > 0 && opacity > 0) ||
+            !std::isfinite(centre.x + half.x) || !std::isfinite(centre.y + half.y))
+            return;
+        blockers_.push_back({{centre, half}, std::min(1.f, opacity), std::max(0.f, falloffDistance)});
+        dirty_ = true;
+    }
+
+    void aim(Point eye) { eye_ = eye; }
+    bool enabled() const { return opacity_ > 0 && !blockers_.empty(); }
+
+    float darkness(Point receiver) const {
+        const auto delta = receiver - eye_;
+        const Point low{std::min(0.f, delta.x), std::min(0.f, delta.y)};
+        const Point high{std::max(0.f, delta.x), std::max(0.f, delta.y)};
+        const Point inverse{delta.x ? 1 / delta.x : 0, delta.y ? 1 / delta.y : 0};
+        const float depth = std::max(std::abs(delta.x), std::abs(delta.y));
+        const float inverseSoftness = 1 / softness_;
+        float amount = 0;
+        for (const auto& box : relative_) {
+            if (box.opacity <= amount) continue;
+            if (high.x < box.low.x || low.x > box.high.x || high.y < box.low.y || low.y > box.high.y) continue;
+            float entry = 0, exit = 1;
+            if (!intersect(delta.x, inverse.x, box.low.x, box.high.x, entry, exit) ||
+                !intersect(delta.y, inverse.y, box.low.y, box.high.y, entry, exit)) continue;
+            const float behind = (1 - exit) * depth;
+            const float edge = ViewLight2D::smooth(behind * inverseSoftness);
+            float coverage = box.opacity * edge;
+            if (box.opacity < 1) {
+                const float observerDistance = entry * depth;
+                const float reach = box.falloffDistance > 0
+                    ? std::min(observerDistance, softness_ + box.falloffDistance) : observerDistance;
+                if (behind >= reach) continue;
+                const float fadeStart = std::min(softness_, reach * .5f);
+                coverage *= 1 - ViewLight2D::smooth((behind - fadeStart) / (reach - fadeStart));
+            }
+            amount = std::max(amount, coverage);
+            if (amount >= 1) return opacity_;
+        }
+        return opacity_ * amount;
+    }
+
+    float darkness(Point receiver, const Box& blocker) const {
+        const auto low = blocker.centre - blocker.half, high = blocker.centre + blocker.half;
+        const Point face{std::clamp(eye_.x, low.x, high.x), std::clamp(eye_.y, low.y, high.y)};
+        const Point delta = face - eye_;
+        const float distance = delta.length();
+        return distance > 0 ? darkness(face - delta * std::min(1.f, .05f / distance)) : darkness(receiver);
+    }
+
+    bool draw(GameFrame& frame, Area area, const Camera& camera) {
+        if (!enabled() || area.w <= 0 || area.h <= 0 || !(camera.halfWidth > 0 && camera.halfHeight > 0))
+            return true;
+        const bool recast = dirty_ || eye_ != lastEye_;
+        if (recast) updateBlockers();
+        const float scale = std::min(1.f, 160.f / std::max(area.w, area.h));
+        const auto width = std::max(1u, unsigned(area.w * scale)), height = std::max(1u, unsigned(area.h * scale));
+        if (recast || width != width_ || height != height_ || camera.centre != lastCamera_.centre ||
+            camera.halfWidth != lastCamera_.halfWidth || camera.halfHeight != lastCamera_.halfHeight) {
+            width_ = width;
+            height_ = height;
+            lastCamera_ = camera;
+            dirty_ = false;
+            pixels_.resize(width * height * 4);
+            const float dx = 2 * camera.halfWidth / width, dy = 2 * camera.halfHeight / height;
+            const Point corner{camera.centre.x - camera.halfWidth, camera.centre.y + camera.halfHeight};
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < width; ++x) {
+                    Point world{corner.x + (x + .5f) * dx, corner.y - (y + .5f) * dy};
+                    pixels_[(y * width + x) * 4 + 3] = std::uint8_t(darkness(world) * 255 + .5f);
+                }
+            if (!++revision_) ++revision_;
+        }
+        const auto page = frame.bind({nullptr, width, height, revision_, pixels_.data()});
+        if (!page) return false;
+        const short l = short(area.x), t = short(area.y), r = short(area.x + area.w), b = short(area.y + area.h);
+        return frame.submit({{{l, t}, {r, t}, {r, b}, {l, b}}, 0xffffff, 0, 0,
+                             static_cast<unsigned short>(width), static_cast<unsigned short>(height), {*page, &surface()}});
+    }
+};
+}

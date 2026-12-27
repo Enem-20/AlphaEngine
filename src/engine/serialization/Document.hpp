@@ -153,8 +153,7 @@ struct Document {
                 object.emplace(key, std::move(*child));
             }
             return object;
-        } else if constexpr (binary::array<T> || binary::instanceOf<T, std::vector> ||
-                             binary::set<T> || binary::mapping<T> || binary::tuple<T>) {
+        } else if constexpr (binary::array<T> || binary::Container<T> || binary::tuple<T>) {
             Array array;
             auto append = [&](const auto& item) -> Status {
                 auto child = write(item, depth + 1);
@@ -330,8 +329,7 @@ struct Document {
         } else if constexpr (StringMap<T>) {
             const auto* object = node.getIf<Object>();
             if (!object) return fail("Expected an object");
-            constexpr auto width = sizeof(typename T::value_type) + 4 * sizeof(void*);
-            if (auto status = container(depth, object->size(), width); !status) return status;
+            if (auto status = container(depth, object->size(), binary::elementCost<T>); !status) return status;
             out.clear();
             for (const auto& [key, child] : *object) {
                 if (auto status = text(key); !status) return status;
@@ -339,25 +337,24 @@ struct Document {
                 if (!item) return std::unexpected(std::move(item).error());
                 out.emplace(key, std::move(*item));
             }
-        } else if constexpr (binary::instanceOf<T, std::vector> || binary::set<T> || binary::mapping<T>) {
+        } else if constexpr (binary::Container<T>) {
             const auto* array = node.getIf<Array>();
             if (!array) return fail("Expected an array");
-            constexpr auto overhead = binary::instanceOf<T, std::vector> ? 0 : 4 * sizeof(void*);
-            constexpr auto width = sizeof(typename T::value_type) + overhead;
-            if (auto status = container(depth, array->size(), width); !status) return status;
+            if (auto status = container(depth, array->size(), binary::elementCost<T>); !status) return status;
             out.clear();
-            if constexpr (binary::instanceOf<T, std::vector>) {
-                if constexpr (!std::same_as<typename T::value_type, bool> &&
+            if constexpr (binary::sequence<T>) {
+                if constexpr (requires { out.resize(array->size()); } && !std::same_as<typename T::value_type, bool> &&
                               !graph::constructed<typename T::value_type> &&
                               std::default_initializable<typename T::value_type>) {
                     if (inputGraph && inputGraph->stableField) {
                         out.resize(array->size());
-                        for (std::size_t i = 0; i < array->size(); ++i)
-                            if (auto status = read((*array)[i], out[i], depth + 1); !status) return status;
+                        auto next = array->begin();
+                        for (auto& item : out)
+                            if (auto status = read(*next++, item, depth + 1); !status) return status;
                         return {};
                     }
                 }
-                out.reserve(array->size());
+                if constexpr (requires { out.reserve(array->size()); }) out.reserve(array->size());
             }
             for (const auto& child : *array) {
                 if constexpr (binary::mapping<T>) {

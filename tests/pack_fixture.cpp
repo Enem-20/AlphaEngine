@@ -128,6 +128,19 @@ void corrupt() {
 
 void materials() {
     Archive full("assets.pak"), compact("compact.pak");
+    unsigned materialEnd = 0, otherBegin = compact.data.size();
+    for (auto& [name, record] : compact.offsets) {
+        auto base = dword(compact.data, record + 12);
+        if (name.ends_with(".amaterial"))
+            materialEnd = std::max(materialEnd, base + dword(compact.data, record + 16));
+        else
+            otherBegin = std::min(otherBegin, base);
+    }
+    if (materialEnd > otherBegin) error("Scattered PS1 materials");
+    auto base = [&](const char* name) { return dword(compact.data, compact.offsets.at(name) + 12); };
+    if (base("materials/crystal.png.amaterial") >= base("materials/ship.amaterial") ||
+        base("materials/ship.amaterial") >= base("materials/star.amaterial"))
+        error("Incorrect PS1 scene texture order");
     auto slope = full.get("slope.fbx.amodel");
     if (!slope.starts_with("AMO1") || dword(slope, 4) != 3 || dword(slope, 8) != 3 ||
         std::bit_cast<float>(dword(slope, 12)) != 3.f || slope != compact.get("slope.fbx.amodel") ||
@@ -155,9 +168,13 @@ void materials() {
     if (area != 3) error("Triangulation changed area");
     auto texture = "materials/crystal.png.amaterial";
     if (compact.get(texture).size() >= full.get(texture).size()) error("PS1 texture not compacted");
+    const auto rows = compact.get("materials/rows.amaterial");
+    if (!rows.starts_with("AMT3") || rows.size() != 22 + 12 + 6 ||
+        !full.get("materials/rows.amaterial").starts_with("AMT2")) error("Wrong palette row encoding");
     for (auto* a : {&full, &compact}) {
         auto image = a->get(texture);
-        if (!image.starts_with("AMT2") || crc(View(image).substr(20)) != dword(image, 8)) error("Invalid PNG texture");
+        if ((!image.starts_with("AMT2") && !(a == &compact && image.starts_with("AMT3"))) ||
+            crc(View(image).substr(20)) != dword(image, 8)) error("Invalid PNG texture");
     }
 }
 }

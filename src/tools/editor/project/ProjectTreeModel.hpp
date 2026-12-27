@@ -206,45 +206,11 @@ class ProjectTreeModel {
     }
 
     bool canMove(const Path& source, const Path& destination) const {
-        namespace fs = std::filesystem;
-        if (!projectDirectory(destination))
-            return false;
-        if (!projectEntry(source))
-            return false;
-        std::error_code ec;
-        bool folder = fs::is_directory(source, ec);
-        if (ec)
-            return false;
-        if (folder) {
-            auto relative = destination.lexically_relative(source);
-            if (!relative.empty() && *relative.begin() != "..")
-                return false;
-        }
-        auto target = destination / source.filename();
-        if (target == source)
-            return false;
-        auto status = fs::symlink_status(target, ec);
-        if (!ec && status.type() != fs::file_type::not_found)
-            return false;
-        if (ec && ec != std::errc::no_such_file_or_directory)
-            return false;
-        return true;
+        return bool(moveTarget(source, destination, source.filename()));
     }
 
     bool canCopy(const Path& source, const Path& destination) const {
-        namespace fs = std::filesystem;
-        if (!projectDirectory(destination) || !projectEntry(source))
-            return false;
-        std::error_code ec;
-        const bool folder = fs::is_directory(source, ec);
-        if (ec)
-            return false;
-        if (folder) {
-            auto relative = destination.lexically_relative(source);
-            if (!relative.empty() && *relative.begin() != "..")
-                return false;
-        }
-        return true;
+        return bool(checkTransfer(source, destination));
     }
 
     Status importFile(const Path& source, const Path& destination, Path& copied) {
@@ -261,21 +227,9 @@ class ProjectTreeModel {
     }
 
     Status copy(const Path& source, const Path& destination, Path& copied) {
-        namespace fs = std::filesystem;
-        if (!projectDirectory(destination))
-            return fail("The destination folder moved or is a symbolic link");
-        if (!projectEntry(source))
-            return fail("Only regular project files and folders can be copied");
-        std::error_code ec;
-        const bool folder = fs::is_directory(source, ec);
-        if (ec)
-            return fail(ec.message());
-        if (folder) {
-            auto relative = destination.lexically_relative(source);
-            if (!relative.empty() && *relative.begin() != "..")
-                return fail("A folder cannot be copied into itself");
-        }
-        if (!folder) return importFile(source, destination, copied);
+        auto folder = checkTransfer(source, destination);
+        if (!folder) return fail(folder.error());
+        if (!*folder) return importFile(source, destination, copied);
         auto target = copyTarget(source, destination);
         if (auto status = copyDirectory(source, target); !status)
             return status;
@@ -294,30 +248,41 @@ class ProjectTreeModel {
     }
 
   private:
-    Status relocate(const Path& source, const Path& destination, const Path& leaf, Path& moved) {
-        namespace fs = std::filesystem;
+    Result<bool> checkTransfer(const Path& source, const Path& destination) const {
         if (!projectDirectory(destination))
             return fail("The destination folder moved or is a symbolic link");
         if (!projectEntry(source))
-            return fail("Only regular project files and folders can be moved");
-        auto target = destination / leaf;
-        if (target == source)
-            return fail("The entry is already in that folder");
+            return fail("Only regular project files and folders can be transferred");
         std::error_code ec;
-        bool folder = fs::is_directory(source, ec);
-        if (ec)
-            return fail(ec.message());
+        const bool folder = std::filesystem::is_directory(source, ec);
+        if (ec) return fail(ec.message());
         if (folder) {
             auto relative = destination.lexically_relative(source);
             if (!relative.empty() && *relative.begin() != "..")
-                return fail("A folder cannot be moved into itself");
+                return fail("A folder cannot be copied or moved into itself");
         }
+        return folder;
+    }
+
+    Result<Path> moveTarget(const Path& source, const Path& destination, const Path& leaf) const {
+        namespace fs = std::filesystem;
+        if (auto check = checkTransfer(source, destination); !check) return fail(check.error());
+        auto target = destination / leaf;
+        if (target == source) return fail("The entry is already in that folder");
+        std::error_code ec;
         auto status = fs::symlink_status(target, ec);
         if (!ec && status.type() != fs::file_type::not_found)
             return fail("An entry with that name already exists");
-        if (ec && ec != std::errc::no_such_file_or_directory)
-            return fail(ec.message());
-        ec.clear();
+        if (ec && ec != std::errc::no_such_file_or_directory) return fail(ec.message());
+        return target;
+    }
+
+    Status relocate(const Path& source, const Path& destination, const Path& leaf, Path& moved) {
+        namespace fs = std::filesystem;
+        auto checked = moveTarget(source, destination, leaf);
+        if (!checked) return fail(checked.error());
+        auto& target = *checked;
+        std::error_code ec;
         fs::rename(source, target, ec);
         if (ec)
             return fail("Cannot move entry: " + ec.message());

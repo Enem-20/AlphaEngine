@@ -32,7 +32,7 @@ file(CONFIGURE OUTPUT ResourceTypes.inc CONTENT "${schemas}" @ONLY)
 file(CONFIGURE OUTPUT ResourceMethods.inc CONTENT
     "constexpr Method methods[]{\n${methods}};\nconstexpr luaL_Reg services[]{\n${services}};\n" @ONLY)
 
-alpha_engine_module(AlphaLua Lua.cpp VmPool.cpp Bindings.cpp Resources.cpp Transform.cpp)
+alpha_engine_module(AlphaLua Lua.cpp VmPool.cpp Bindings.cpp Publication.cpp Resources.cpp Transform.cpp)
 if(ALPHA_DOCUMENT_FORMATS)
     target_sources(AlphaLua PRIVATE Settings.cpp)
 endif()

@@ -69,6 +69,19 @@ void initializeVideo() {
     SetDispMask(1);
 }
 
+[[gnu::noinline]] static bool uploadRows(unsigned page, const TexturePage& atlas, unsigned stride) {
+    constexpr unsigned capacity = 256 * 4;
+    alignas(4) std::uint16_t rows[capacity];
+    if (stride != atlas.width) std::memset(rows, 0, sizeof(rows));
+    const unsigned batch = capacity / stride;
+    for (unsigned y = 0; y < atlas.height; y += batch) {
+        const unsigned count = atlas.height - y < batch ? atlas.height - y : batch;
+        for (unsigned i = 0; i < count; ++i) atlas.copyRow(y + i, rows + i * stride);
+        if (!transfer(page, rows, y, stride, count)) return false;
+    }
+    return true;
+}
+
 static bool uploadTexture(unsigned page, const TexturePage& atlas) {
     if (!atlas.valid()) return false;
     const auto w = atlas.width, h = atlas.height;
@@ -76,13 +89,8 @@ static bool uploadTexture(unsigned page, const TexturePage& atlas) {
     if (atlas.pixels && w * h % dmaPixels == 0 && (reinterpret_cast<std::uintptr_t>(atlas.pixels) & 3) == 0)
         return transfer(page, atlas.pixels, 0, w, h);
 
-    alignas(4) std::uint16_t row[256]{};
     const unsigned stride = (w + dmaPixels - 1) / dmaPixels * dmaPixels;
-    for (unsigned y = 0; y < h; ++y) {
-        atlas.copyRow(y, row);
-        if (!transfer(page, row, y, stride, 1)) return false;
-    }
-    return true;
+    return uploadRows(page, atlas, stride);
 }
 
 static bool fillTile(int x, int y, int w, int h, unsigned rgb, bool additive) {

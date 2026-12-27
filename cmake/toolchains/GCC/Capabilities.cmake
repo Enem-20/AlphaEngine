@@ -252,83 +252,28 @@ int main()
         )
     endif()
 
-    alpha_gcc_probe_command(valid
-        WORK "${P_WORK}"
-        LOG "${log}"
-        COMMAND
-            ${P_LAUNCHER}
-            "${P_COMPILER}"
-            ${library_flags}
-            -c library.cpp
-            -o library.o
-    )
-
-    if(NOT valid)
-        return()
-    endif()
-
-    alpha_gcc_probe_command(valid
-        WORK "${P_WORK}"
-        LOG "${log}"
-        COMMAND
-            ${P_LAUNCHER}
-            "${ar}"
-            rcs libprobe.a library.o
-    )
-
-    if(NOT valid)
-        return()
-    endif()
-
-    alpha_gcc_probe_command(valid
-        WORK "${P_WORK}"
-        LOG "${log}"
-        COMMAND
-            ${P_LAUNCHER}
-            "${ranlib}"
-            libprobe.a
-    )
-
-    if(NOT valid)
-        return()
-    endif()
-
-    alpha_gcc_probe_command(valid
-        WORK "${P_WORK}"
-        LOG "${log}"
-        COMMAND
-            ${P_LAUNCHER}
-            "${P_COMPILER}"
-            ${consumer_flags}
-            -c main.cpp
-            -o main.o
-    )
-
-    if(NOT valid)
-        return()
-    endif()
-
     set(program probe.elf)
-
     if(triple MATCHES "-mingw32$")
         set(program probe.exe)
     endif()
 
-    alpha_gcc_probe_command(valid
-        WORK "${P_WORK}"
-        LOG "${log}"
-        COMMAND
-            ${P_LAUNCHER}
-            "${P_COMPILER}"
-            ${consumer_flags}
-            ${link_flags}
-            -v
-            main.o
-            libprobe.a
-            -o "${program}"
-    )
+    set(compile_library "${P_COMPILER}" ${library_flags} -c library.cpp -o library.o)
+    set(archive "${ar}" rcs libprobe.a library.o)
+    set(index_archive "${ranlib}" libprobe.a)
+    set(compile_main "${P_COMPILER}" ${consumer_flags} -c main.cpp -o main.o)
+    set(link_program "${P_COMPILER}" ${consumer_flags} ${link_flags} -v main.o libprobe.a -o "${program}")
+    foreach(step IN ITEMS compile_library archive index_archive compile_main link_program)
+        alpha_gcc_probe_command(valid
+            WORK "${P_WORK}"
+            LOG "${log}"
+            COMMAND ${P_LAUNCHER} ${${step}}
+        )
+        if(NOT valid)
+            return()
+        endif()
+    endforeach()
 
-    if(NOT valid OR NOT EXISTS "${P_WORK}/${program}")
+    if(NOT EXISTS "${P_WORK}/${program}")
         return()
     endif()
 

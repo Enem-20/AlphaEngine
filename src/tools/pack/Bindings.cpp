@@ -18,6 +18,52 @@ std::string symbol(View path) {
     return name + "Material";
 }
 
+using Aliases = std::map<std::string, unsigned>;
+
+void materialIndex(std::ostream& out, const Aliases& aliases) {
+    if (aliases.empty()) return;
+    const auto slots = std::bit_ceil(aliases.size() + aliases.size() / 2 + 1);
+    std::vector<const Aliases::value_type*> table(slots);
+    for (const auto& entry : aliases) {
+        auto i = hash(entry.first) & (slots - 1);
+        while (table[i]) i = (i + 1) & (slots - 1);
+        table[i] = &entry;
+    }
+    const bool compact = std::ranges::all_of(aliases, [](const auto& entry) { return entry.second <= 0xffffu; });
+    out << "    using Index = " << (compact ? "unsigned short" : "unsigned") << R"(;
+    struct Entry { Index tag, id; const char* name; };
+    static constexpr Entry table[]{
+)";
+    for (auto* e : table) {
+        if (e) out << "        {" << (hash(e->first) >> 16) << "u," << e->second << "," << literal(e->first) << "},\n";
+        else out << "        {},\n";
+    }
+    out << R"(    };
+    constexpr unsigned mask = sizeof(table) / sizeof(*table) - 1;
+    const unsigned key = fixed_detail::hash(name);
+    for (auto i = key & mask; table[i].id; i = (i + 1) & mask)
+        if (table[i].tag == (key >> 16) && !std::strcmp(name, table[i].name)) return table[i].id;
+)";
+}
+
+void texturePaths(std::ostream& out, const Names& symbols, const std::vector<std::vector<unsigned>>& ids,
+                  std::size_t count) {
+    std::vector<const std::string*> paths(count + 1);
+    for (unsigned i = 0; i < symbols.size(); ++i)
+        for (auto id : ids[i]) paths[id] = &symbols[i];
+    out << R"(inline const char* texturePath(unsigned id) {
+    static constexpr const char* paths[]{
+)";
+    for (auto* symbol : paths) {
+        if (symbol) out << "        " << *symbol << "::path,\n";
+        else out << "        nullptr,\n";
+    }
+    out << R"(    };
+    return id <= count ? paths[id] : nullptr;
+}
+)";
+}
+
 void models(std::ostream& out, const std::vector<Entry>& entries) {
     std::map<U32, std::vector<const Entry*>> groups;
     for (auto& e : entries)
@@ -48,7 +94,7 @@ std::string bindings(const std::vector<Entry>& entries) {
 #include <type_traits>
 namespace Alpha::Engine::GameMaterials {
 )";
-    std::map<std::string, unsigned> aliases;
+    Aliases aliases;
     std::vector<Names> descriptions;
     std::vector<std::pair<std::string, Material>> materials;
     std::vector<std::vector<unsigned>> ids;
@@ -67,15 +113,16 @@ namespace Alpha::Engine::GameMaterials {
             else if (!std::ifstream(e.path, std::ios::binary).read(header.data(), 20))
                 error("Short material header");
             auto w = word(header, 4), h = word(header, 6), colors = dword(header, 16);
-            if ((!header.starts_with("AMT1") && !header.starts_with("AMT2")) || !w || !h || w > 256 || h > 256 ||
+            if ((!header.starts_with("AMT1") && !header.starts_with("AMT2") && !header.starts_with("AMT3")) ||
+                !w || !h || w > 256 || h > 256 ||
                 colors > (e.size - 20) / 4)
                 error("Invalid material header");
             auto base = e.name.substr(0, e.name.size() - 10);
             auto ns = symbol(base);
             if (std::ranges::contains(symbols, ns)) error("Material identifier collision: " + ns);
             symbols.push_back(ns);
-            bool image = e.data && imageFile(lower(utf8(e.path.extension())));
-            auto source = !e.data ? e.name : image ? base : base + ".material.json";
+            auto source = e.textureSource();
+            bool image = source == base;
             out << "namespace " << ns << " {\nusing Type = GameMaterial<" << w * h << ", " << colors
                 << ">;\ninline constexpr char path[] = " << literal(e.name)
                 << ";\ninline constexpr char source[] = " << literal(source) << R"(;
@@ -117,28 +164,18 @@ inline Result<Type*> load(auto& resources, GameAssets& assets) {
         }
         out << "    if (result) return result;\n";
     }
-    out << "    return result;\n}\ninline constexpr unsigned count = " << descriptions.size() << R"(;
+    out << "    return result;\n}\ninline constexpr unsigned textureCount = " << count
+        << ";\ninline constexpr unsigned count = " << descriptions.size() << R"(;
 inline unsigned index(const char* name) {
     if (!name) return 0;
-    switch (fixed_detail::hash(name)) {
 )";
-    std::map<U32, Names> keys;
-    for (auto& [alias, _] : aliases)
-        keys[hash(alias)].push_back(alias);
-    for (auto& [key, names] : keys) {
-        out << "    case " << key << "u:\n";
-        for (auto& name : names)
-            out << "        if (!std::strcmp(name, " << literal(name) << ")) return " << aliases[name] << ";\n";
-        out << "        break;\n";
-    }
-    out << R"(    }
-    return 0;
+    materialIndex(out, aliases);
+    out << R"(    return 0;
 }
 inline bool contains(const char* key) { return index(key) != 0; }
 inline bool isTexture(const char* key) {
     const auto id = index(key);
-    return id && id <= )"
-        << count << R"(;
+    return id && id <= textureCount;
 }
 template<class T> [[nodiscard]] Result<T> describe(const char* key) {
     T m{};
@@ -167,6 +204,7 @@ template<class Visitor>
         out << "        return visitor.template operator()<" << symbols[i] << "::Type>(" << symbols[i] << "::path);\n";
     }
     out << "    }\n    return fail(\"Unknown material texture\");\n}\n";
+    texturePaths(out, symbols, ids, descriptions.size());
     models(out, entries);
     return out.str() + "}\n";
 }
