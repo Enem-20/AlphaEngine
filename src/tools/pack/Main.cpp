@@ -192,10 +192,10 @@ int run(int argc, auto** argv) {
         for (auto& dir : temporary)
             fs::remove_all(dir, ec);
     });
-    if (argc == 7 && fs::path(argv[1]) == "--ps1-location") {
+    if (argc == 7 && (fs::path(argv[1]) == "--ps1-location" || fs::path(argv[1]) == "--require-ps1-location")) {
         auto output = destination(argv[6]);
         auto temp = stage(output);
-        stageDiscExecutable(argv[2], argv[3], argv[4], argv[5], temp);
+        stageDiscExecutable(argv[2], argv[3], argv[4], argv[5], temp, fs::path(argv[1]) == "--require-ps1-location");
         publish(temp, output, {}, {});
         return 0;
     }

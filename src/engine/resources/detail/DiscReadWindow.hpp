@@ -1,10 +1,11 @@
 #pragma once
 
+#include <Alpha/Contracts/DiscLocation.hpp>
 #include <algorithm>
 
 namespace Alpha::Engine::detail {
 struct DiscReadWindow {
-    static constexpr unsigned sectorBytes = 2048;
+    static constexpr unsigned sectorBytes = DiscLocation::sectorBytes;
     static constexpr unsigned directoryCapacity = 4, dataCapacity = 6;
 
     explicit DiscReadWindow(unsigned sectors) noexcept : sectors_(sectors) {}

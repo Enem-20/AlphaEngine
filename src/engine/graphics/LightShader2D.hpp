@@ -11,26 +11,29 @@ class LightShader2D {
 #if !ALPHA_PS1
     std::string shader_;
     unsigned preset_{};
+    bool selected_{};
     std::uint64_t revision_{};
 
   public:
-    void select(const Runtime& runtime, bool enabled, unsigned preset, auto path) {
+    void select(const auto& runtime, bool enabled, unsigned preset, auto path) {
         if (!enabled) {
+            selected_ = false;
             shader_.clear();
             return;
         }
         const auto revision = runtime.assetRevision();
-        if (!shader_.empty() && preset == preset_ && revision == revision_) return;
+        if (selected_ && preset == preset_ && revision == revision_) return;
+        selected_ = true;
         shader_.clear();
         revision_ = revision;
         preset_ = preset;
-        const auto material = runtime.resources().load<Material>(path(preset));
+        const auto material = runtime.resources().template load<Material>(path(preset));
         if (material) shader_ = (*material)->shader;
     }
     std::string_view name() const { return shader_; }
 #else
   public:
-    void select(const Runtime&, bool, unsigned, auto) {}
+    void select(const auto&, bool, unsigned, auto) {}
     std::string_view name() const { return {}; }
 #endif
 };

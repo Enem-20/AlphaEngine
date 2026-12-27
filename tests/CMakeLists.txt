@@ -6,6 +6,8 @@ if(NOT alpha_module_watch)
     add_compile_definitions(ALPHA_TEST_MANUAL_MODULES)
 endif()
 
+add_test(NAME platform_profiles COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_profiles.cmake")
+
 function(alpha_test name)
     add_executable(test_${name} ${name}.cpp)
     target_link_libraries(test_${name} PRIVATE Alpha::Engine)
@@ -34,6 +36,10 @@ add_test(NAME platform_registry COMMAND "${CMAKE_COMMAND}"
 
 if(NOT CMAKE_CROSSCOMPILING AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME managed_project COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_lto/TestManagedProject.cmake")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_test(NAME lto_policy COMMAND "${CMAKE_COMMAND}" "-DCXX=${CMAKE_CXX_COMPILER}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_lto/TestPolicy.cmake")
+    endif()
     find_package(LibArchive QUIET)
     if(LibArchive_FOUND)
         add_executable(test_extract_sysroot "${PROJECT_SOURCE_DIR}/cmake/toolchains/ExtractLinuxSysroot.cpp")

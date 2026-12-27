@@ -12,8 +12,7 @@
                 "CMAKE_C_COMPILER": "${sourceDir}/@ALPHA_PROJECT_GCC@",
                 "CMAKE_CXX_COMPILER": "${sourceDir}/@ALPHA_PROJECT_GXX@",
                 "ALPHA_OPTIMIZATION": "AUTO",
-                "ALPHA_LTO": "AUTO",
-                "ALPHA_LTO_OBJECTS": "FAT"
+                "ALPHA_LTO": "AUTO"
             }
         },
         {
@@ -28,8 +27,7 @@
                 "CMAKE_C_COMPILER": "${sourceDir}/@ALPHA_PROJECT_GCC@",
                 "CMAKE_CXX_COMPILER": "${sourceDir}/@ALPHA_PROJECT_GXX@",
                 "ALPHA_OPTIMIZATION": "AUTO",
-                "ALPHA_LTO": "AUTO",
-                "ALPHA_LTO_OBJECTS": "FAT"
+                "ALPHA_LTO": "AUTO"
             }
         },
         {

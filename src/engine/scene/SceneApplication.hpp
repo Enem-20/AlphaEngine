@@ -121,8 +121,10 @@ class SystemPipeline {
         auto step = [&]<class S, bool enabled>() {
             if constexpr (enabled) {
                 if (revision != scenes.revision()) return false;
-                status = invoke(std::get<S>(session_->systems));
-                return status.has_value();
+                auto result = invoke(std::get<S>(session_->systems));
+                if (result) return true;
+                status = std::move(result);
+                return false;
             } else return true;
         };
         (void)(step.template operator()<Systems, Enabled>() && ...);
@@ -246,7 +248,8 @@ class SceneApplication {
   public:
     Status start(Runtime& runtime) {
 #if ALPHA_PS1 && ALPHA_PACKED_GAME
-        detail::ArchiveStartup startup(GameMaterials::textureCount != 0);
+        constexpr bool prefetch = detail::needsBufferedArchive<Scenes, Systems...>();
+        detail::ArchiveStartup startup(prefetch);
 #endif
         if constexpr (!requires { scenes.bindSystems(systems_); }) systems_.reset();
         if constexpr (sizeof...(Systems) && requires { scenes.bindSystems(systems_); }) {

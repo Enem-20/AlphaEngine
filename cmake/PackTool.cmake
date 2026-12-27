@@ -24,7 +24,7 @@ function(alpha_package_packer package mode)
     endif()
     file(GLOB pack ${track_sources} "${src}/tools/pack/*.cpp" "${src}/tools/pack/*.hpp")
     set(json "${src}/modules/json/Parser.cpp" "${src}/modules/json/Json.hpp" "${src}/modules/json/Utf8.hpp")
-    set(contracts "${src}/contracts/ModelVertex.hpp" "${src}/contracts/Result.hpp" "${src}/contracts/Material.hpp" "${src}/contracts/MaterialRules.hpp" "${src}/contracts/Reflection.hpp" "${src}/contracts/PaletteRow.hpp")
+    set(contracts "${src}/contracts/ModelVertex.hpp" "${src}/contracts/Result.hpp" "${src}/contracts/Material.hpp" "${src}/contracts/MaterialRules.hpp" "${src}/contracts/Reflection.hpp" "${src}/contracts/PaletteRow.hpp" "${src}/contracts/DiscLocation.hpp")
     set(stb "${root}/external/preloaded/includes/stb/stb_image.h")
     foreach(group IN LISTS groups)
         set(destination "${package}/${${group}_dir}")
@@ -103,7 +103,7 @@ function(alpha_prepare_packer)
     foreach(header IN ITEMS Json.hpp Utf8.hpp)
         configure_file("${json}/${header}" "${dir}/Alpha/Json/${header}" COPYONLY)
     endforeach()
-    foreach(header IN ITEMS Result.hpp Reflection.hpp Material.hpp MaterialRules.hpp ModelVertex.hpp PaletteRow.hpp)
+    foreach(header IN ITEMS Result.hpp Reflection.hpp Material.hpp MaterialRules.hpp ModelVertex.hpp PaletteRow.hpp DiscLocation.hpp)
         configure_file("${contracts}/${header}" "${dir}/Alpha/Contracts/${header}" COPYONLY)
     endforeach()
     set(sources "${src}/Main.cpp" "${src}/Bindings.cpp" "${src}/Material.cpp"
@@ -116,11 +116,12 @@ function(alpha_prepare_packer)
         COMMAND "${cxx}" -x c -std=c11 -O2 -c "${ufbx}/ufbx.c" ${multiarch} -o "${dir}/ufbx.o"
         DEPENDS "${cxx}" "${ufbx}/ufbx.c" "${ufbx}/ufbx.h" ${pool} VERBATIM)
     set(objects "${dir}/ufbx.o")
+    alpha_gcc_memory_options(gc)
     foreach(source IN LISTS sources)
         cmake_path(GET source STEM stem)
         set(object "${dir}/${stem}.o")
         add_custom_command(OUTPUT "${object}"
-            COMMAND "${cxx}" -std=gnu++26 -freflection -fno-exceptions -fno-rtti -O1
+            COMMAND "${cxx}" -std=gnu++26 -freflection -fno-exceptions -fno-rtti -O1 ${gc}
                 "-I${dir}" "-I${stb}" "-I${models}" "-I${ufbx}" ${multiarch}
                 -MMD -MF "${object}.d" -c "${source}" -o "${object}"
             DEPENDS "${cxx}" "${source}" DEPFILE "${object}.d" ${pool} VERBATIM)

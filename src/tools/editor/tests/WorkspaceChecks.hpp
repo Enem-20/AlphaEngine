@@ -9,6 +9,97 @@ namespace Editor {
 struct WorkspaceChecks {
     Workspace& w;
 
+    Status checkPlatformPanel(const std::filesystem::path& root) {
+        std::error_code error;
+        std::filesystem::create_directories(root, error);
+        PlatformPanel panel;
+        if (auto status = panel.open(root, Editor::project.build); !status) return status;
+        auto press = [&](int x, int y, std::string text = {}) {
+            w.ui_.begin(nullptr);
+            w.ui_.mouse.x = x;
+            w.ui_.mouse.y = y;
+            w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+            std::vector<TextInput::Input> events;
+            if (!text.empty()) events.push_back({{}, std::move(text)});
+            return panel.draw(w.ui_, events, nullptr);
+        };
+        press(140, 130);
+        press(360, 132);
+        press(140, 655);
+        press(140, 690, "custom");
+        press(1030, 66);
+        press(1110, 24);
+        if (!panel.saved()) return fail("Cannot apply profile from Platforms");
+        PlatformProfiles result;
+        if (auto status = result.open(root, Editor::project.build); !status) return status;
+        if (result.active.at("ps1") != "custom" || result.mode("custom","GAMEPAD") != "OFF")
+            return fail("Platform settings did not lock desktop input");
+        press(410, 24);
+        press(1160, 66);
+        auto csv = readDocumentFile(root / "build/platform-comparison.csv");
+        if (!csv || *csv != PlatformComparison(result).csv()) return fail("Invalid exported platform comparison");
+        press(290, 24);
+        press(360, 192);
+        if (!press(1210, 24) || press(1210, 24)) return fail("Unsaved platform changes not confirmed");
+        return {};
+    }
+
+    static Status checkPlatforms(const std::filesystem::path& root) {
+        std::error_code ec;
+        std::filesystem::create_directories(root, ec);
+        PlatformProfiles profiles;
+        if (auto s = profiles.open(root,Editor::project.build); !s) return s;
+        if (profiles.set("ps1","HOT_RELOAD","ON") || profiles.set("ps1","PHYSICS_2D","ON") ||
+            profiles.set("ps1","SCRIPT_MODULES","ON") || profiles.clone("ps1","../invalid"))
+            return fail("Unsupported platform settings accepted");
+        if (!profiles.clone("linux","portable") || !profiles.set("portable","GAMEPAD","ON") ||
+            !profiles.clone("portable","second") || !profiles.set("portable","GAMEPAD","OFF") ||
+            profiles.mode("second","GAMEPAD")!="ON") return fail("Profile copy is not independent");
+        profiles.active["linux"]="second";
+        if (auto s = profiles.save(); !s) return s;
+        PlatformProfiles loaded;
+        if (auto s = loaded.open(root,Editor::project.build); !s) return s;
+        if (loaded.active.at("linux")!="second" || loaded.mode("second","GAMEPAD")!="ON" ||
+            loaded.profiles.at("second").overrides.size() != loaded.labels.size() ||
+            !PlatformComparison(loaded).csv().contains("Unavailable")) return fail("Profile persistence failed");
+        if (auto s = PlatformPort::create(root,loaded,"second","testport"); !s) return s;
+        if (PlatformPort::create(root,loaded,"second","testport") ||
+            !std::filesystem::exists(root/"platforms/testport/Platform.cmake"))
+            return fail("Unsafe platform generation");
+        if (auto s = writeDocumentFile(root/"game.platforms.json","{}"); !s) return s;
+        if (loaded.save()) return fail("External profile change was lost");
+        return {};
+    }
+
+    static Status checkAttachments() {
+        Document doc({});
+        auto& scene = doc.edit.scene();
+        scene.append({"Twin", "Rectangle"});
+        scene.append({"Twin", "Rectangle"});
+        doc.edit.index = 0;
+        const auto pending = PendingAttachment::capture(doc, "Speed");
+        doc.edit.index = 1;
+        auto* target = pending.resolve(doc);
+        if (target != &scene.objects.front()) return fail("Pending component followed selection");
+        using Action = ComponentAttachment;
+        PlayApi api{};
+        api.allow = [](const auto& entry, const auto&) { return entry.type != "Denied"; };
+        doc.catalog = &api;
+        if (Action::apply(doc, *target, {"Camera3D"}) || Action::apply(doc, *target, {"RigidBody3D"}) ||
+            Action::apply(doc, *target, {"Denied"}) || doc.dirty)
+            return fail("Forbidden component changed history");
+        if (auto status = Action::apply(doc, *target, {"Speed"}); !status) return status;
+        auto revision = doc.revision();
+        if (pending.resolve(doc) || Action::apply(doc, *target, {"Speed"}) || doc.revision() != revision ||
+            !scene.objects.back().components.empty()) return fail("Invalid component target or duplicate");
+        doc.undo();
+        if (!doc.edit.scene().objects.front().components.empty() || pending.resolve(doc))
+            return fail("Attachment survived undo or stale request was reused");
+        doc.undo(true);
+        if (doc.edit.scene().objects.front().components.size() != 1) return fail("Attachment redo failed");
+        return {};
+    }
+
     static Status checkShortcuts() {
         using Alpha::Engine::Key;
         using Cmd = EditorCommand;
@@ -1222,11 +1313,23 @@ struct WorkspaceChecks {
             ScriptInspector script;
             script.browse(path);
             if (!script.active) return fail(script.info);
-            WidgetStage stage;
+            AssetStages stages;
+            stages.open(std::make_unique<WidgetEditor>());
+            auto& stage = stages.get<WidgetEditor>()->stage;
             Box view{0, 0, 320, 240};
             if (auto status = stage.open({0, {}, path, {}}, script.document(), view); !status) return status;
             script.hide();
             stage.bind([&](const auto& text) { script.replaceAll(text); });
+            const std::string changed = "ui:mount(Canvas{Button{x=2,text=\"Replaced\"},Label{text=\"Extra\"}})\n";
+            const ProjectChange changes[]{{path, initial, changed, true}};
+            const auto size = stage.items().size();
+            for (auto direction : {ProjectChangeDirection::Replace, ProjectChangeDirection::Undo}) {
+                script.acceptProjectChanges(changes, direction);
+                if (auto result = stages.reloadFiles(script.document(), [&](const auto& file) { return file == path; });
+                    !result) return result;
+                if (stage.items().size() != size + unsigned(direction == ProjectChangeDirection::Replace))
+                    return fail("Visual stage missed a project edit");
+            }
             WidgetSource source;
             source.load(initial, true, false);
             if (auto result = stage.change(source.patch(1, {{"text", "Start"}, {"x", "15"}})); !result)
@@ -1605,6 +1708,14 @@ struct WorkspaceChecks {
             return {};
         };
         w.ui_.begin(nullptr);
+        if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
+        if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
+        w.action("Platforms");
+        if (!w.platforms_) return fail("Platform menu missing");
+        if (auto status = click(410,24); !status) return status;
+        if (auto status = click(1210,24); !status) return status;
+        if (w.platforms_) return fail("Platform menu did not close");
+        w.ui_.begin(nullptr);
         if (auto status = checkFileTreeModel(file.parent_path() / "hierarchy" / "file-tree"); !status)
             return status;
         if (auto status = checkFileGestures(file.parent_path() / "hierarchy" / "file-gestures"); !status)
@@ -1711,6 +1822,7 @@ struct WorkspaceChecks {
             return result;
         if (w.document_.edit.scene().objects.size() != 1)
             return fail("Editor round trip failed");
+        if (auto status = checkAttachments(); !status) return status;
         if (auto status = checkShortcuts(); !status)
             return status;
         if (auto status = checkNavigation(false); !status)

@@ -8,12 +8,19 @@
 
 namespace Editor {
 
-class ShaderWatch;
 class ScriptInspector;
 
 template<class T>
-concept EditorStage = requires(T& editor, Surface& ui, const ShaderWatch& shaders, ScriptInspector& script) {
-    { editor.hierarchy(ui, 0, 0, shaders) } -> std::same_as<void>;
+concept StageHierarchy = requires(T& editor, Surface& ui) {
+    { editor.hierarchy(ui, 0, 0) } -> std::same_as<void>;
+} || requires(T& editor, Surface& ui, const std::vector<std::string>& sources) {
+    { editor.hierarchy(ui, 0, 0, sources) } -> std::same_as<void>;
+};
+
+template<class T>
+concept EditorStage = StageHierarchy<T> && requires(T& editor, ScriptInspector& script) {
+    typename T::Inspector;
+    typename T::Viewport;
     { editor.history(script, false) } -> std::same_as<Status>;
     { editor.stage.field } -> std::same_as<StageField&>;
     { editor.cancel() } -> std::same_as<bool>;
@@ -82,6 +89,26 @@ public:
             else return true;
         };
         return !blocked() && (ready(get<Stages>()) && ...);
+    }
+
+    Status reloadFiles(const auto& document, auto changed) {
+        Status result{};
+        auto reload = [&](auto& editor) {
+            if constexpr (requires { editor->path(); editor->reload(document.text); }) {
+                if (!editor || !changed(editor->path())) return;
+                editor->stage.field.cancel();
+                if (editor->path() != document.path) {
+                    editor.reset();
+                    return;
+                }
+                if (auto status = editor->reload(document.text); !status) {
+                    result = fail("Cannot preview " + document.path.filename().string() + ": " + status.error());
+                    editor.reset();
+                }
+            }
+        };
+        (reload(slot<Stages>()), ...);
+        return result;
     }
 
     void refreshAssets() {

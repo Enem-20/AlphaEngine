@@ -89,6 +89,7 @@ install(FILES "${cmake}/scripts/ScriptFile.cpp.in"
     "${cmake}/scripts/PlayStationMemory.cmake"
     DESTINATION ${package}/scripts)
 install(FILES "${cmake}/project/starter/BuildGame.cmake" "${cmake}/project/starter/SceneSystems.cmake"
+        "${cmake}/project/starter/PlatformProfiles.cmake" "${cmake}/project/starter/PlatformCatalog.json"
         "${cmake}/project/starter/StarterGame.hpp" "${cmake}/project/starter/Hud.cpp" DESTINATION ${package}/project/starter)
 install(DIRECTORY "${cmake}/project/levels/cmake" DESTINATION ${package}/project/levels)
 install(FILES ../Entry.cpp DESTINATION ${package}/platform)

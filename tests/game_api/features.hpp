@@ -7,11 +7,50 @@
 #include <Alpha/Engine/SceneLights2D.hpp>
 #include <Alpha/Engine/SpriteLighting2D.hpp>
 #include <Alpha/Engine/LightShader2D.hpp>
+#include <optional>
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/SpriteShadow2D.hpp>
 #include <Alpha/Engine/Motion2D.hpp>
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/FixedVisibility2D.hpp>
+
+struct LightMaterialFixture {
+    Alpha::Engine::Material material;
+    unsigned revision{};
+    mutable unsigned reads{};
+    bool ready{};
+    auto assetRevision() const { return revision; }
+    auto& resources() const { return *this; }
+    template<class T> auto load(const char*) const {
+        ++reads;
+        return ready ? std::optional<const T*>{&material} : std::nullopt;
+    }
+};
+
+inline void checkLightMaterial() {
+    LightMaterialFixture source;
+    Alpha::Engine::LightShader2D shader;
+    auto refresh = [&](bool enabled = true) {
+        shader.select(source, enabled, 0, [](unsigned) { return "lighting.mat"; });
+    };
+    refresh();
+    refresh();
+    CHECK(shader.name().empty() && source.reads == 1);
+    source.ready = true;
+    source.material.shader = "first";
+    ++source.revision;
+    refresh();
+    CHECK(shader.name() == "first");
+    source.material.shader = "second";
+    ++source.revision;
+    refresh();
+    refresh();
+    CHECK(shader.name() == "second" && source.reads == 3);
+    refresh(false);
+    CHECK(shader.name().empty());
+    refresh();
+    CHECK(shader.name() == "second" && source.reads == 4);
+}
 
 inline void spriteLightingFeatures() {
     using namespace Alpha::Engine;
@@ -298,6 +337,7 @@ inline void lightingFeatures() {
 }
 
 inline void gameFeatures() {
+    checkLightMaterial();
     lightingFeatures();
     spriteLightingFeatures();
     using namespace Alpha::Engine;

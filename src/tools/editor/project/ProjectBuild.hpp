@@ -66,7 +66,7 @@ class ProjectBuild {
         const auto stamp = fs::last_write_time(marker,ec);
         if (ec || !fs::is_regular_file(project.bin/project.library,ec) ||
             !fs::is_regular_file(project.build/"build.ninja",ec)) return false;
-        for (auto input : {"CMakeLists.txt","game.features.cmake","limits.json","src","include","cmake","tools","assets"})
+        for (auto input : {"CMakeLists.txt","game.features.cmake","game.platforms.json","limits.json","src","include","cmake","tools","assets"})
             if (changed(project.root/input,stamp)) return false;
         if (!project.sdk.empty()) {
             auto installed = Path(project.sdk)/"lib/cmake/AlphaEngine/sdk.stamp";

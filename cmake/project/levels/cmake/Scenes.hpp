@@ -251,6 +251,9 @@ private:
 #endif
 
   public:
+#if ALPHA_PS1 && ALPHA_PACKED_GAME
+    static consteval bool startupContains(std::string_view type) { return Layout::startupContains(type); }
+#endif
     void prepareWith(Status (*validate)(const Pending&, BodyBudget&)) { prepare_ = validate; }
     template<class Pipeline>
     void bindSystems(Pipeline& systems) {

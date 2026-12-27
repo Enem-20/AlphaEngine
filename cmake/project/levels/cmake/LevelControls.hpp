@@ -64,6 +64,10 @@ struct LevelInputSystem {
 
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float,
                                  const LevelInputSource& input, Resource& frame) {
+        return sample(runtime, scenes, input, frame);
+    }
+    static Alpha::Engine::Status sample(Alpha::Engine::Runtime& runtime, Scenes& scenes,
+                                        const LevelInputSource& input, Resource& frame) {
         using Alpha::Engine::GameButton;
         if (!scenes.loaded()) return Alpha::Engine::fail("No scenes loaded");
         frame.reset(scenes.count());
@@ -86,8 +90,16 @@ struct LevelMovementSystem {
     static constexpr auto phase = Alpha::Engine::Game::Phase::Physics;
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt,
                                  const LevelInputSource&, LevelInputSystem::Resource& frame) {
-        using namespace Alpha::Engine;
         if (frame.destination != scenes.count()) return {};
+        drive(runtime, scenes, dt, frame);
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+        if (auto result = scenes.simulate(runtime, dt, [](float) {}); !result) return result;
+#endif
+        scenes.sync(runtime);
+        return {};
+    }
+    static void drive(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt, LevelInputSystem::Resource& frame) {
+        using namespace Alpha::Engine;
         const auto& level = scenes.currentLevel();
         for (unsigned i = 0; i < scenes.objectCount(); ++i) {
             auto* player = scenes.object(runtime, i);
@@ -116,11 +128,6 @@ struct LevelMovementSystem {
             position.x = move(position.x, dx, level.canvasWidth);
             position.y = move(position.y, dy, level.canvasHeight);
         }
-#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
-        if (auto result = scenes.simulate(runtime, dt, [](float) {}); !result) return result;
-#endif
-        scenes.sync(runtime);
-        return {};
     }
 };
 
@@ -129,6 +136,10 @@ struct LevelTransitionSystem {
                                                                Alpha::Engine::Game::Phase::Animation>();
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float,
                                  const LevelInputSource&, const LevelInputSystem::Resource& frame) {
+        return apply(runtime, scenes, frame);
+    }
+    static Alpha::Engine::Status apply(Alpha::Engine::Runtime& runtime, Scenes& scenes,
+                                       const LevelInputSystem::Resource& frame) {
         using namespace Alpha::Engine;
         if (frame.destination != scenes.count()) return scenes.load(runtime, frame.destination);
         if (!frame.controlled) return {};
@@ -162,8 +173,7 @@ struct LevelTransitionSystem {
 
 using LevelControlSystems = Alpha::Engine::Game::SystemRegistry<LevelInputSystem, LevelMovementSystem, LevelTransitionSystem>;
 
-class LevelControls {
-    LevelControlSystems::Pipeline systems_;
+class LevelDevices {
     using Status = Alpha::Engine::Status;
     using Runtime = Alpha::Engine::Runtime;
 #if ALPHA_GAMEPAD && !ALPHA_PS1
@@ -201,9 +211,9 @@ public:
         return pad.keys;
     }
 #endif
-    Status update(Runtime& runtime, Scenes& scenes, float dt) {
+    Status sample(Runtime& runtime, auto consume) {
 #if ALPHA_GAMEPAD && !ALPHA_PS1
-        auto result = update(runtime, scenes, dt, [&](unsigned port) {
+        auto result = consume([&](unsigned port) {
             auto keys = runtime.input(port);
             auto& pad = pads_[port];
             if (!pad.sampled) pad.sample(port);
@@ -220,14 +230,36 @@ public:
         }
         return result;
 #else
-        return update(runtime, scenes, dt, [&](unsigned port) { return runtime.input(port); });
+        return consume([&](unsigned port) { return runtime.input(port); });
 #endif
     }
-    Status update(Runtime& runtime, Scenes& scenes, float dt, auto&& input) {
+    Status read(Runtime& runtime, Scenes& scenes, LevelInputSystem::Resource& frame) {
+        return sample(runtime, [&](auto input) {
+            return LevelInputSystem::sample(runtime, scenes, source(input), frame);
+        });
+    }
+    static LevelInputSource source(auto& input) {
         using Input = std::remove_reference_t<decltype(input)>;
-        LevelInputSource source{const_cast<void*>(static_cast<const void*>(&input)), [](void* context, unsigned port) {
+        return {const_cast<void*>(static_cast<const void*>(&input)), [](void* context, unsigned port) {
             return (*static_cast<Input*>(context))(port);
         }};
+    }
+};
+
+class LevelControls {
+    LevelControlSystems::Pipeline systems_;
+    [[no_unique_address]] LevelDevices devices_;
+    using Status = Alpha::Engine::Status;
+    using Runtime = Alpha::Engine::Runtime;
+public:
+#if ALPHA_GAMEPAD && !ALPHA_PS1
+    auto samplePrimaryPad() { return devices_.samplePrimaryPad(); }
+#endif
+    Status update(Runtime& runtime, Scenes& scenes, float dt) {
+        return devices_.sample(runtime, [&](auto input) { return update(runtime, scenes, dt, input); });
+    }
+    Status update(Runtime& runtime, Scenes& scenes, float dt, auto&& input) {
+        auto source = LevelDevices::source(input);
         if (auto result = systems_.sync(runtime, scenes); !result) return result;
         return systems_.update(runtime, scenes, dt, source);
     }

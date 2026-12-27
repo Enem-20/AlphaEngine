@@ -187,11 +187,16 @@ function(alpha_add_game target)
     set(disc_executable "${target}.exe")
     configure_file("${layout}" "${plan}")
     set(disc_executable "disc/${target}.exe")
+    set(location_option --ps1-location)
+    if(ALPHA_GAME_SCENES)
+        set(location_option --require-ps1-location)
+        target_link_options(${target} PRIVATE LINKER:--undefined=alpha_ps1_archive)
+    endif()
     set(staged "${CMAKE_CURRENT_BINARY_DIR}/${disc_executable}")
     add_custom_command(OUTPUT "${staged}"
         BYPRODUCTS "${target}-sectors.h"
         COMMAND "${MKPSXISO}" -y -noisogen -lbahead "${target}-sectors.h" "${plan}"
-        COMMAND "$<TARGET_FILE:Alpha::Pack>" --ps1-location "${target}.exe" "${target}.map"
+        COMMAND "$<TARGET_FILE:Alpha::Pack>" "${location_option}" "${target}.exe" "${target}.map"
             "${alpha_game_archive}" "${target}-sectors.h" "${staged}"
         DEPENDS ${target} "${CMAKE_CURRENT_BINARY_DIR}/${target}.exe" "${CMAKE_CURRENT_BINARY_DIR}/${target}.map"
             "${boot}" "${alpha_game_archive}" "${plan}" AlphaPackBuild "$<TARGET_FILE:Alpha::Pack>"
@@ -205,7 +210,7 @@ function(alpha_add_game target)
         if(NOT EXISTS "${check}")
             set(check "${PROJECT_SOURCE_DIR}/tests/ps1_image.cmake")
         endif()
-        add_test(NAME ${target}_image COMMAND "${CMAKE_COMMAND}" "-DGAME=${target}"
+        add_test(NAME ${target}_image COMMAND "${CMAKE_COMMAND}" "-DGAME=${target}" "-DREQUIRE_LOCATION=${ALPHA_GAME_SCENES}"
             -P "${check}")
     endif()
 endfunction()

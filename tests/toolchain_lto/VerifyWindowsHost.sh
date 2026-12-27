@@ -60,7 +60,7 @@ for mode in ON OFF; do
         "-DALPHA_SHADER_TOOLS_DIR=${WIN_PATH_11}" \
         -DCMAKE_BUILD_TYPE=Release -DALPHA_PLATFORM=Windows \
         -DALPHA_OPTIMIZATION=AUTO "-DALPHA_LTO=$mode" \
-        -DALPHA_LTO_OBJECTS=FAT -DALPHA_LUA_HINTS=OFF \
+        -DALPHA_LUA_HINTS=OFF \
         -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     MAKE=unavailable-make.exe wine "$CMAKE" --build "${WIN_PATH_2}" --parallel 8
     wine "$NINJA" -C "${WIN_PATH_2}" -t commands > "$BUILD/commands.txt"

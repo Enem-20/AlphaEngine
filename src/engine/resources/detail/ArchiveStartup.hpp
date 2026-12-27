@@ -42,6 +42,16 @@ public:
     }
 };
 
+template<class Scenes, class... Systems>
+consteval bool needsBufferedArchive() {
+    auto usesArchive = []<class System> {
+        if constexpr (requires { Scenes::startupContains(System::bufferedArchiveFor); })
+            return Scenes::startupContains(System::bufferedArchiveFor);
+        else return false;
+    };
+    return (usesArchive.template operator()<Systems>() || ...);
+}
+
 class ArchiveStartup {
     bool pending_;
 

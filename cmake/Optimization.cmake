@@ -12,15 +12,24 @@ set(ALPHA_LTO "AUTO" CACHE STRING
 set_property(CACHE ALPHA_LTO PROPERTY STRINGS
     AUTO ON OFF)
 
-set(ALPHA_LTO_OBJECTS "FAT" CACHE STRING
+set(ALPHA_LTO_OBJECTS "SLIM" CACHE STRING
     "GCC LTO object format")
 
 set_property(CACHE ALPHA_LTO_OBJECTS PROPERTY STRINGS
-    FAT SLIM)
+    SLIM FAT)
 
+option(ALPHA_GCC_LOW_MEMORY "Reduce GCC memory use for LTO and AlphaPack" ON)
 option(ALPHA_FAST_LINKER "Use LLD for native Linux links without GCC LTO" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/toolchains/GCC/Capabilities.cmake")
+
+function(alpha_gcc_memory_options out)
+    if(ALPHA_GCC_LOW_MEMORY)
+        set(${out} --param=ggc-min-expand=35 --param=ggc-min-heapsize=65536 PARENT_SCOPE)
+    else()
+        set(${out} "" PARENT_SCOPE)
+    endif()
+endfunction()
 
 function(alpha_probe_lto out)
 
@@ -247,14 +256,17 @@ function(alpha_apply_optimization target)
 
     if(ipo)
 
-        if(ALPHA_LTO_OBJECTS STREQUAL "FAT")
+        get_target_property(require_native "${target}" ALPHA_REQUIRE_NATIVE_OBJECTS)
+        if(require_native OR ALPHA_LTO_OBJECTS STREQUAL "FAT")
             set(object_flag -ffat-lto-objects)
         else()
             set(object_flag -fno-fat-lto-objects)
         endif()
 
-        target_compile_options("${target}" PRIVATE
-            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:${object_flag}>")
+        set(ipo_config "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
+        set(ipo_compile "$<AND:$<COMPILE_LANGUAGE:C,CXX>,${ipo_config}>")
+        alpha_gcc_memory_options(gc)
+        target_compile_options("${target}" PRIVATE "$<${ipo_compile}:${object_flag};${gc}>")
 
     endif()
 
@@ -266,7 +278,7 @@ function(alpha_apply_optimization target)
             if(NOT linker_override)
                 if(ipo)
                     target_link_options("${target}" PRIVATE
-                        "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-fuse-ld=lld>")
+                        "$<$<NOT:${ipo_config}>:-fuse-ld=lld>")
                 else()
                     target_link_options("${target}" PRIVATE -fuse-ld=lld)
                 endif()
@@ -276,8 +288,9 @@ function(alpha_apply_optimization target)
         if(ipo)
 
             target_link_options("${target}" PRIVATE
-                "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-fno-lto>"
-                "$<$<NOT:$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-fno-use-linker-plugin>")
+                "$<${ipo_config}:${gc}>"
+                "$<$<NOT:${ipo_config}>:-fno-lto>"
+                "$<$<NOT:${ipo_config}>:-fno-use-linker-plugin>")
 
         else()
 

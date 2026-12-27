@@ -1,5 +1,5 @@
 #pragma once
-#include "MaterialStage.hpp"
+#include "StageEditors.hpp"
 #include "ShaderSources.hpp"
 #include <set>
 
@@ -48,9 +48,13 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
     CodeDocument doc;
     doc.path = "assets/materials/preview.mat";
     doc.text = R"({"r":0.8})";
-    MaterialStage stage;
+    AssetStages editors;
+    editors.open(std::make_unique<MaterialEditor>());
+    auto& stage = editors.get<MaterialEditor>()->stage;
     std::string saved;
     if (auto s = stage.open(doc,[&](auto& text) { saved = text; }); !s) return s;
+    doc.text = R"({"r":0.25})";
+    if (auto result = editors.reloadFiles(doc, [](const auto&) { return true; }); !result) return result;
     PreviewTiles tiles;
     std::vector<std::string> shaders{"shaders/test.slang"};
     for (int i = 0; i < 3; ++i) {
@@ -76,6 +80,10 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
     stage.hierarchy(ui,220,460,shaders);
     if (!draft.load(saved) || draft.base.shader != shaders.front() || !stage.change(doc.text))
         return fail("Material shader selection failed");
+    if (draft.base.r != .25f) return fail("Material edit lost project replacement");
+    doc.text = "{";
+    if (editors.reloadFiles(doc, [](const auto&) { return true; }) || editors.active())
+        return fail("Invalid project edit retained a stale material");
     ui.begin(nullptr);
     runtime.draw().begin();
     return {};

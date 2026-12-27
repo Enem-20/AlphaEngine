@@ -115,13 +115,13 @@ class OriginStage {
         if (adding_ && catalog) {
             choiceScroll_ = std::max(0, choiceScroll_ + ui.scroll({x, 192, w, rows * 26}));
             for (auto& candidate : catalog->available()) {
-                if (!ComponentInspector::allowed(doc_, candidate) ||
-                    std::ranges::any_of(obj->components, [&](auto& c) { return c.type == candidate.type; }))
-                    continue;
+                if (ComponentAttachment::check(doc_, *obj, candidate) != ComponentAttachment::Check::Available) continue;
                 int row = count++ - choiceScroll_;
                 if (row >= 0 && row < rows && ui.button({x, 192 + row * 26, w, 24}, candidate.type)) {
-                    doc_.store("Add " + candidate.type);
-                    obj->components.push_back(candidate);
+                    if (auto status = ComponentAttachment::apply(doc_, *obj, candidate); !status) {
+                        field.error = status.error();
+                        return;
+                    }
                     adding_ = false;
                     scroll_ = 99999;
                     return;

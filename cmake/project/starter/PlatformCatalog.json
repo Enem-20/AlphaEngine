@@ -1,0 +1,94 @@
+{
+  "features": {
+    "SCENES": "Scenes and ECS",
+    "SCRIPT_MODULES": "Dynamic C++ scripts",
+    "LUA": "Lua scripting",
+    "HOT_RELOAD": "Script hot reload",
+    "GAMEPAD": "Desktop gamepads",
+    "PHYSICS_2D": "2D physics",
+    "PHYSICS_3D": "3D physics",
+    "PHYSICS_FIXED": "Fixed point physics",
+    "PS1_COMPACT": "Compact PS1 build",
+    "PS1_OMIT_SOURCES": "Strip source PNG / OBJ"
+  },
+  "targets": {
+    "linux": {
+      "name": "Linux",
+      "arch": "x86_64",
+      "abi": "gnu",
+      "triple": "x86_64-pc-linux-gnu",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "x86-64",
+        "Memory": "Host managed",
+        "Rendering": "OpenGL / Vulkan",
+        "Shaders": "Slang",
+        "Threads": "Worker pool",
+        "Lua": "Portable Lua / JIT",
+        "Input": "Keyboard / mouse / pads",
+        "Output": "ELF"
+      },
+      "blocked": {
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE",
+        "ON"
+      ]
+    },
+    "windows": {
+      "name": "Windows",
+      "arch": "x86_64",
+      "abi": "mingw-ucrt-win32",
+      "triple": "x86_64-w64-mingw32",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "x86-64",
+        "Memory": "Host managed",
+        "Rendering": "OpenGL / Vulkan",
+        "Shaders": "Slang",
+        "Threads": "Worker pool",
+        "Lua": "Portable Lua / JIT",
+        "Input": "Keyboard / mouse / pads",
+        "Output": "EXE / DLL"
+      },
+      "blocked": {
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE",
+        "ON"
+      ]
+    },
+    "ps1": {
+      "name": "PlayStation 1",
+      "arch": "mipsel",
+      "abi": "o32",
+      "triple": "mipsel-none-elf",
+      "entry": "CUSTOM",
+      "runtime": "FREESTANDING",
+      "facts": {
+        "CPU": "MIPS R3000A",
+        "Memory": "2 MiB RAM / 1 MiB VRAM",
+        "Rendering": "Fixed GPU",
+        "Shaders": "Unavailable",
+        "Threads": "Single",
+        "Lua": "Portable Lua",
+        "Input": "Native pads",
+        "Output": "PS-X EXE / BIN + CUE"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static linking only",
+        "HOT_RELOAD": "No live scripts on CD",
+        "GAMEPAD": "Native pad input is built in"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    }
+  }
+}

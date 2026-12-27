@@ -37,7 +37,13 @@ for config in debug release; do
   test -n "$game"
   if [[ $config == release ]]; then
    grep -Eq '^[[:space:]]*FLAGS =.* -flto([=[:space:]]|$)' "build/$preset/build.ninja"
-   grep -Eq '^[[:space:]]*FLAGS =.* -ffat-lto-objects([[:space:]]|$)' "build/$preset/build.ninja"
+   for flag in -fno-fat-lto-objects --param=ggc-min-expand=35 --param=ggc-min-heapsize=65536; do
+    grep -Eq "^[[:space:]]*FLAGS =.* $flag([[:space:]]|$)" "build/$preset/build.ninja"
+   done
+   if grep -Eq '^[[:space:]]*FLAGS =.* -ffat-lto-objects([[:space:]]|$)' "build/$preset/build.ninja"; then
+    echo "Unexpected FAT objects in $preset" >&2
+    exit 1
+   fi
   elif grep -Eq '(^|[[:space:]])-flto([=[:space:]]|$)' "build/$preset/build.ninja"; then
    echo "Unexpected LTO in $preset" >&2
    exit 1

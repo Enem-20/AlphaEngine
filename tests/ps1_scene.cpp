@@ -235,6 +235,22 @@ void checkDiscWindow() {
     }, [](const unsigned char* data) { return *data == 42; }));
 }
 
+namespace startup {
+struct FirstScene {
+    static consteval bool startupContains(std::string_view type) { return type == "Sprite"; }
+};
+struct Sprites { static constexpr auto bufferedArchiveFor = "Sprite"; };
+struct Later { static constexpr auto bufferedArchiveFor = "Terrain"; };
+struct Idle {};
+static_assert(detail::needsBufferedArchive<FirstScene, Later, Sprites>());
+static_assert(!detail::needsBufferedArchive<FirstScene, Idle, Later>());
+static_assert(!detail::needsBufferedArchive<Idle, Sprites>());
+static_assert(detail::DiscLocation{1, 2048, 0}.valid());
+static_assert(!detail::DiscLocation{0, 2048, 0}.valid());
+static_assert(!detail::DiscLocation{1, 2049, 0}.valid());
+static_assert(!detail::DiscLocation{detail::DiscLocation::sectorLimit, 2048, 0}.valid());
+}
+
 void checkDiscDirectory() {
     using Window = detail::DiscReadWindow;
     detail::DiscDirectory directory;

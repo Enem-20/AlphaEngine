@@ -86,7 +86,6 @@ cmake --fresh \
     -DALPHA_LUA_HINTS=OFF \
     -DALPHA_OPTIMIZATION=AUTO \
     -DALPHA_LTO=OFF \
-    -DALPHA_LTO_OBJECTS=FAT \
     -DBUILD_TESTING=OFF
 
 echo "===== BUILD PORTABLE SDK ====="

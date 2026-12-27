@@ -1,18 +1,22 @@
 #pragma once
 
 #include "Pack.hpp"
+#include <Alpha/Contracts/DiscLocation.hpp>
 
 namespace pack {
+using Alpha::Engine::detail::DiscLocation;
 
 inline std::optional<U32> discLocationAddress(const fs::path& path) {
     context = utf8(path);
     std::ifstream map(path);
     std::string line;
     while (std::getline(map, line)) {
-        if (!line.starts_with("alpha_ps1_archive ")) continue;
+        if (!line.starts_with(DiscLocation::symbol)) continue;
         std::string name, type;
         U32 address, size;
-        if (!(std::istringstream(line) >> name >> type >> std::hex >> address >> size) || size != 12)
+        std::istringstream fields(line);
+        if (!(fields >> name) || name != DiscLocation::symbol) continue;
+        if (!(fields >> type >> std::hex >> address >> size) || size != sizeof(DiscLocation))
             error("Invalid disc location symbol");
         return address;
     }
@@ -28,36 +32,38 @@ inline U32 archiveSector(const fs::path& path) {
         std::string directive, name;
         U32 sector;
         if (std::istringstream(line) >> directive >> name >> sector && directive == "#define" &&
-            name == "LBA_GAME_PAK" && sector && sector < 100 * 60 * 75) return sector;
+            name == "LBA_GAME_PAK" && sector && sector < DiscLocation::sectorLimit) return sector;
     }
     error("Missing or invalid GAME.PAK sector");
 }
 
 inline void stageDiscExecutable(const fs::path& source, const fs::path& map, const fs::path& archive,
-                                const fs::path& layout, const fs::path& output) {
+                                const fs::path& layout, const fs::path& output, bool required) {
+    constexpr auto sectorBytes = DiscLocation::sectorBytes;
+    constexpr auto checksum = DiscLocation::checksumOffset;
     auto exe = read(source, 2 * 1024 * 1024);
     if (const auto address = discLocationAddress(map)) {
         context = utf8(source);
-        if (exe.size() < 2048 || !exe.starts_with("PS-X EXE")) error("Invalid PS-X EXE");
+        if (exe.size() < sectorBytes || !exe.starts_with("PS-X EXE")) error("Invalid PS-X EXE");
         const auto base = dword(exe, 24);
-        if (*address < base || *address - base >= exe.size() - 2048) error("Disc location outside executable");
-        const auto offset = 2048 + (*address - base);
-        if (exe.compare(offset, 12, Bytes(12, '\xff'))) error("Invalid disc location slot");
+        if (*address < base || *address - base >= exe.size() - sectorBytes) error("Disc location outside executable");
+        const auto offset = sectorBytes + (*address - base);
+        if (exe.compare(offset, sizeof(DiscLocation), Bytes(sizeof(DiscLocation), '\xff'))) error("Invalid disc location slot");
         const auto sector = archiveSector(layout);
         context = utf8(archive);
         std::error_code ec;
         const auto size = fs::file_size(archive, ec);
-        Bytes header(2048, 0);
-        if (ec || !size || size % 2048 || size > 0x7fffffff ||
+        Bytes header(sectorBytes, 0);
+        if (ec || !size || size % sectorBytes || size > 0x7fffffff ||
             !std::ifstream(archive, std::ios::binary).read(header.data(), header.size()) ||
-            !header.starts_with("APK2") || crc(View(header).substr(0, 2044)) != dword(header, 2044))
+            !header.starts_with("APK2") || crc(View(header).substr(0, checksum)) != dword(header, checksum))
             error("Invalid disc archive");
         Bytes location;
         u32(location, sector);
         u32(location, size);
-        location.append(header, 2044, 4);
+        location.append(header, checksum, 4);
         exe.replace(offset, location.size(), location);
-    }
+    } else if (required) error("Missing PS1 archive location symbol");
     context = utf8(output);
     std::ofstream file(output, std::ios::binary);
     file.write(exe.data(), exe.size());

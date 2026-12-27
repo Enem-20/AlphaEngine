@@ -49,6 +49,7 @@ class OriginSession {
         return reload();
     }
     Status sync(bool replace = false) {
+        document.catalog = project_->catalog;
         if (revision_ == document.revision())
             return projectRevision_ == project_->revision() ? Status{} : reload();
         if (projectRevision_ != project_->revision()) {

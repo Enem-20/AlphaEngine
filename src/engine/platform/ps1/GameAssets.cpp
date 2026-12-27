@@ -4,13 +4,7 @@
 
 namespace Alpha::Engine {
 
-struct DiscLocation {
-    unsigned sector, bytes, headerCrc;
-
-    bool valid() const {
-        return sector && sector < 100 * 60 * 75 && bytes && !(bytes % detail::DiscReadWindow::sectorBytes);
-    }
-};
+using detail::DiscLocation;
 
 extern "C" {
 [[gnu::used]] volatile const DiscLocation alpha_ps1_archive{~0u, ~0u, ~0u};

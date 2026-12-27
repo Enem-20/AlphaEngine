@@ -18,8 +18,7 @@
                 "CMAKE_CXX_SCAN_FOR_MODULES": false,
                 "AlphaEngine_DIR": "${sourceDir}/external/preloaded/implibs/AlphaEngine/${presetName}/lib/cmake/AlphaEngine",
                 "ALPHA_OPTIMIZATION": "AUTO",
-                "ALPHA_LTO": "AUTO",
-                "ALPHA_LTO_OBJECTS": "FAT"
+                "ALPHA_LTO": "AUTO"
             }
         },
         {

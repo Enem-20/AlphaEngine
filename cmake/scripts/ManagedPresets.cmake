@@ -54,7 +54,7 @@ function(alpha_managed_presets stage)
                 "CMAKE_PREFIX_PATH":"@sdk@","ALPHA_EXPECTED_SDK_TARGET":"@target@","ALPHA_MANAGED_TARGET":"@target@",
                 "ALPHA_USE_PREBUILT_TOOLCHAINS":true,"ALPHA_TOOLCHAIN_V2_OFFLINE":@offline@,
                 "ALPHA_HOST_TOOLS_DIR":"@preloaded@/host-tools","ALPHA_OPTIMIZATION":"AUTO",
-                "ALPHA_LTO":"@lto@","ALPHA_LTO_OBJECTS":"FAT","ALPHA_LUA_HINTS":false@packages@}}]=])
+                "ALPHA_LTO":"@lto@","ALPHA_LUA_HINTS":false@packages@}}]=])
             set(build [=[{"name":"@preset@","configurePreset":"@preset@"@build_targets@}]=])
             set(workflow [=[{"name":"@preset@","steps":[{"type":"configure","name":"@preset@"},{"type":"build","name":"@preset@"}@test@]}]=])
             foreach(kind IN ITEMS configure build workflow)

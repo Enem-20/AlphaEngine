@@ -1,7 +1,7 @@
 #pragma once
 #include "EditorProject.hpp"
 
-#include "Project.hpp"
+#include "ComponentAttachment.hpp"
 #include "MaterialPicker.hpp"
 #include "InspectorDropdown.hpp"
 #include "InspectorField.hpp"
@@ -103,16 +103,6 @@ class ComponentInspector {
             apply(InspectorField::component(openComponent_, openField_), options_[index]->value);
         if (!choicesOpen()) closeChoices();
     }
-    static bool allowed(Document& doc, const Component& entry) {
-        const auto& entries = doc.edit.object()->components;
-        if (doc.catalog && !doc.catalog->allow(entry, entries)) return false;
-        const auto& object = *doc.edit.object();
-        if ((entry.type == "Camera3D" && object.role != "Camera") ||
-            (entry.type == "RigidBody2D" && object.spatial()) ||
-            (entry.type == "RigidBody3D" && (!object.spatial() || object.role == "Camera")))
-            return false;
-        return true;
-    }
     const auto& available() {
         if (choices_.empty())
             scan();
@@ -185,7 +175,7 @@ class ComponentInspector {
             first_ += 2 + int(c.fields.size()) + int(c.type.starts_with("UI/"));
         }
     }
-    std::string previewRequested;
+    std::string previewRequested, attachmentError;
     void search(std::string_view value) {
         if (filter_ != value) {
             filter_ = value;
@@ -221,7 +211,7 @@ class ComponentInspector {
             if (Editor::project.lua && ui.button({x + w - 124, ui.height - 84, 62, 24}, "+ UI", false, edit))
                 createUIRequested = true;
             auto available = [&](const auto& entry) {
-                if (!allowed(doc, entry)) return false;
+                if (ComponentAttachment::check(doc, *doc.edit.object(), entry) == ComponentAttachment::Check::Forbidden) return false;
                 return matches(entry.type, filter_);
             };
             const int count = int(std::ranges::count_if(choices_, available));
@@ -239,8 +229,10 @@ class ComponentInspector {
                 bool added = std::ranges::find(entries, entry.type, &Component::type) != entries.end();
                 Box item{x, listTop + 34 + row * 30, w, 27};
                 if (ui.button(item, entry.type + (added ? "  (added)" : ""), false, edit && !added)) {
-                    doc.store("Add " + entry.type);
-                    entries.push_back(entry);
+                    if (auto status = ComponentAttachment::apply(doc, *doc.edit.object(), entry); !status) {
+                        attachmentError = status.error();
+                        return true;
+                    }
                     tab_ = Tab::Attached;
                     focus.clear();
                     first_ = int(entries.size()) * 2;
