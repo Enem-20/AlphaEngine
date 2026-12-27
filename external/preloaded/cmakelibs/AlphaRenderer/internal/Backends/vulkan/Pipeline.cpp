@@ -210,13 +210,13 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ModelVertex, nx)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ModelVertex, u)}};
     std::vector<VkVertexInputAttributeDescription> attributes;
-    using Sprite = vulkan::SpriteInstance;
-    constexpr VkVertexInputBindingDescription spriteBinding{Sprite::binding, sizeof(Sprite), VK_VERTEX_INPUT_RATE_INSTANCE};
+    constexpr auto binding = vulkan::SpriteStream::binding;
+    constexpr VkVertexInputBindingDescription spriteBinding{binding, sizeof(SpriteInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
     constexpr VkVertexInputAttributeDescription spriteAttributes[]{
-        {0, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, xy)},
-        {1, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, xy) + 4 * sizeof(float)},
-        {2, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, color)},
-        {3, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, uv)}};
+        {0, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, xy)},
+        {1, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, xy) + 4 * sizeof(float)},
+        {2, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, color)},
+        {3, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, uv)}};
     if (geometry == Geometry::Sprite) {
         vertices.vertexBindingDescriptionCount = 1;
         vertices.pVertexBindingDescriptions = &spriteBinding;

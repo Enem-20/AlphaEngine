@@ -1,28 +1,11 @@
 #pragma once
 
 #include "MappedBuffer.hpp"
-#include "../RenderTypes.hpp"
+#include "../SpriteBatch.hpp"
 #include <cstring>
 #include <optional>
 
 namespace Alpha::Engine::Render::vulkan {
-
-struct SpriteInstance {
-    std::array<float, 8> xy;
-    std::array<float, 4> color, uv;
-
-    explicit SpriteInstance(const Quad& quad) : xy(quad.xy), color(quad.color), uv(quad.uv) {
-        if (!quad.triangle) return;
-        const auto a = quad.texCoord(0), b = quad.texCoord(1), c = quad.texCoord(2);
-        uv = {a[0], a[1], b[0], b[1]};
-        xy[6] = c[0];
-        xy[7] = c[1];
-    }
-
-    static constexpr std::uint32_t binding = 2;
-    static constexpr std::uint32_t scaleOffset = 64;
-};
-static_assert(sizeof(SpriteInstance) == 64);
 
 struct DrawRun {
     std::uint32_t first, instance, count;
@@ -31,11 +14,6 @@ struct DrawRun {
 class DrawList {
     std::vector<DrawRun> runs_;
     std::uint32_t sprites_{}, size_{};
-
-    static bool compatible(const Quad& a, const Quad& b) {
-        return !b.mesh && !b.shader && a.triangle == b.triangle && a.blend == b.blend &&
-               a.pass == b.pass && a.overlayWindow == b.overlayWindow && a.state == b.state;
-    }
 
 public:
     Status build(std::span<const Quad> quads, std::span<const VkDescriptorSet> images) {
@@ -47,7 +25,7 @@ public:
             const auto& quad = quads[first];
             auto end = first + 1;
             if (!quad.mesh && !quad.shader)
-                while (end < quads.size() && images[first] == images[end] && compatible(quad, quads[end])) ++end;
+                while (end < quads.size() && compatibleSprites(quad, quads[end], images[first], images[end])) ++end;
             runs_.push_back({first, sprites_, end - first});
             if (!quad.mesh) sprites_ += end - first;
             first = end;
@@ -70,6 +48,9 @@ class SpriteStream {
     DrawList draws_;
 
 public:
+    static constexpr std::uint32_t binding = 2;
+    static constexpr std::uint32_t scaleOffset = 64;
+
     explicit SpriteStream(VkDevice device) : buffer_(device) {}
     VkBuffer buffer() const { return buffer_.buffer(); }
     const DrawList& draws() const { return draws_; }

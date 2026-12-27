@@ -53,10 +53,10 @@ struct Profile {
 
 constexpr auto vertexSource = R"(
     #if __VERSION__ >= 130
-        in vec3 alphaVertex;
+        in vec4 alphaVertex;
         in vec4 alphaColor;
-        in vec3 alphaProjection;
-        in vec2 alphaTexCoord;
+        in vec4 alphaProjection;
+        in vec4 alphaTexCoord;
         in vec3 alphaVertexNormal;
         in vec4 alphaRowX;
         in vec4 alphaRowY;
@@ -81,20 +81,44 @@ constexpr auto vertexSource = R"(
         varying vec3 alphaNormal;
         varying vec3 alphaPosition;
     #endif
+    #if __VERSION__ >= 330
+        vec2 sprite(out vec2 uv) {
+            bool triangle = gl_VertexID >= 6;
+            int id = triangle ? gl_VertexID - 6 : gl_VertexID;
+            if (id == 0 || id == 5) {
+                uv = alphaRect.xy;
+                return alphaVertex.xy;
+            }
+            if (id == 1) {
+                uv = triangle ? alphaRect.zw : vec2(alphaRect.x + alphaRect.z, alphaRect.y);
+                return alphaVertex.zw;
+            }
+            if (id == 4) {
+                uv = vec2(alphaRect.x, alphaRect.y + alphaRect.w);
+                return alphaTexCoord.zw;
+            }
+            uv = triangle ? alphaTexCoord.zw : alphaRect.xy + alphaRect.zw;
+            return alphaTexCoord.xy;
+        }
+    #endif
     void main() {
         alphaTint = alphaColor;
         if (alphaProjection.x == 0.0) {
-            vec4 p = vec4(alphaVertex, 1.0);
+            vec4 p = vec4(alphaVertex.xyz, 1.0);
             float w = dot(alphaRowW, p);
             gl_Position = vec4(dot(alphaRowX, p), -dot(alphaRowY, p), w - 0.1, w);
             alphaUV = alphaRect.xy + vec2(alphaTexCoord.x, 1.0 - alphaTexCoord.y) * alphaRect.zw;
             alphaNormal = alphaVertexNormal;
-            alphaPosition = alphaVertex;
+            alphaPosition = alphaVertex.xyz;
         } else {
-            gl_Position = vec4(alphaVertex.xy * alphaProjection.xy + vec2(-1.0, 1.0), 0.0, 1.0);
-            alphaUV = alphaTexCoord;
+            vec2 pos = alphaVertex.xy;
+            alphaUV = alphaTexCoord.xy;
+            #if __VERSION__ >= 330
+                if (alphaProjection.w == 0.0) pos = sprite(alphaUV);
+            #endif
+            gl_Position = vec4(pos * alphaProjection.xy + vec2(-1.0, 1.0), 0.0, 1.0);
             alphaNormal = vec3(0.0, 0.0, 1.0);
-            alphaPosition = vec3(alphaTexCoord, 0.0);
+            alphaPosition = vec3(alphaUV, 0.0);
         }
         if (alphaProjection.z < 0.0) gl_Position.y = -gl_Position.y;
     }
@@ -223,10 +247,39 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
     return program;
 }
 
+struct UniformLayout {
+    GLenum type{};
+    std::size_t words{};
+
+    static UniformLayout from(const ShaderField& field, bool slang) {
+        if (field.rows == 2) return {GL_FLOAT_MAT2, 8};
+        if (field.rows == 3) return {GL_FLOAT_MAT3, 12};
+        if (field.rows == 4) return {GL_FLOAT_MAT4, 16};
+        if (field.rows != 1) return {};
+        switch (field.kind) {
+            case ShaderKind::Float:   return {GL_FLOAT, 1};
+            case ShaderKind::Int:     return {GL_INT, 1};
+            case ShaderKind::Bool:    return {slang ? GLenum(GL_INT) : GLenum(GL_BOOL), 1};
+            case ShaderKind::Vec2:    return {GL_FLOAT_VEC2, 2};
+            case ShaderKind::Vec3:    return {GL_FLOAT_VEC3, 3};
+            case ShaderKind::Vec4:    return {GL_FLOAT_VEC4, 4};
+            case ShaderKind::Sampler: return {GL_SAMPLER_2D, 0};
+        }
+        return {};
+    }
+
+    bool fits(const ShaderProgram& shader, const ShaderField& field, std::size_t size) const {
+        if (type == GL_SAMPLER_2D) return size == 1 && field.index < shader.samplerCount;
+        if (!words || words > shader.wordCount || field.index > shader.wordCount - words) return false;
+        const auto available = shader.wordCount - words - field.index;
+        return size == 1 || (field.stride >= words && field.stride <= available / (size - 1));
+    }
+};
+
 struct Uniform {
     GLint location;
-    std::size_t index, count;
-    std::size_t dimension{};
+    GLsizei elements;
+    std::size_t index, count, dimension;
     PFNGLUNIFORM1FVPROC send;
 };
 
@@ -241,11 +294,11 @@ struct LinkedProgram {
     LinkedProgram* fallback{};
     bool used{};
     bool initialized{};
-    std::vector<std::uint32_t> previous;
-    std::size_t samplerCount{};
+    std::vector<GLfloat> previous;
+    std::size_t wordCount{}, samplerCount{};
 
     bool compatible(const ShaderProgram& next) const {
-        if (!id || path != next.path || previous.size() != next.wordCount ||
+        if (!id || path != next.path || wordCount != next.wordCount ||
             samplerCount != next.samplerCount || attributes != next.attributes ||
             customVertex != !next.vertex.spirv.empty()) return false;
         return std::ranges::equal(fields, next.fields, [](const auto& a, const auto& b) {
@@ -257,6 +310,7 @@ struct LinkedProgram {
 
 class Programs {
     GLuint builtin_{};
+    std::vector<LinkedProgram*> bindings_;
     std::map<std::uint64_t, LinkedProgram> versions_;
     PFNGLUNIFORM1IPROC integer_{};
     std::array<PFNGLUNIFORM1FVPROC, 4> floats_{};
@@ -280,6 +334,7 @@ class Programs {
         PFNGLGETUNIFORMLOCATIONPROC uniformLocation{};
         if (auto status = load(activeUniform, "glGetActiveUniform"); !status) return status;
         if (auto status = load(uniformLocation, "glGetUniformLocation"); !status) return status;
+        std::size_t activeWords{};
         for (GLint i = 0; i < count; ++i) {
             GLenum type{};
             GLint size{};
@@ -298,36 +353,26 @@ class Programs {
                 (size > 1 && !array))
                 return fail("Unexpected uniform " + std::string(key));
             const auto* field = found->second;
-            GLenum expected{};
-            std::size_t words = 1;
-            switch (field->kind) {
-                case ShaderKind::Float:   expected = GL_FLOAT; break;
-                case ShaderKind::Int:     expected = GL_INT; break;
-                case ShaderKind::Bool:    expected = slang ? GL_INT : GL_BOOL; break;
-                case ShaderKind::Vec2:    expected = GL_FLOAT_VEC2; words = 2; break;
-                case ShaderKind::Vec3:    expected = GL_FLOAT_VEC3; words = 3; break;
-                case ShaderKind::Vec4:    expected = GL_FLOAT_VEC4; words = 4; break;
-                case ShaderKind::Sampler: expected = GL_SAMPLER_2D; break;
-            }
-            const auto dimension = field->rows;
-            if (dimension > 1) {
-                expected = dimension == 2 ? GL_FLOAT_MAT2 : dimension == 3 ? GL_FLOAT_MAT3 : GL_FLOAT_MAT4;
-                words = dimension * 4;
-            }
-            if (type != expected || (field->kind == ShaderKind::Sampler
-                ? field->index >= shader.samplerCount
-                : words > shader.wordCount || field->index + (size - 1) * field->stride > shader.wordCount - words))
+            const auto layout = UniformLayout::from(*field, slang);
+            if (type != layout.type || !layout.fits(shader, *field, size))
                 return fail("Invalid uniform layout for " + field->name);
-            for (GLint item = 0; item < size; ++item) {
+            if (type == GL_SAMPLER_2D) {
+                auto& slot = samplers[field->index];
+                slot = uniformLocation(*id, name.c_str());
+                if (slot < 0) return fail("Missing uniform " + field->name);
+                continue;
+            }
+            const auto send = type == GL_INT || type == GL_BOOL || field->rows > 1 ? nullptr : floats_[layout.words - 1];
+            const GLsizei elements = send && field->stride == layout.words ? size : 1;
+            for (GLint item = 0; item < size; item += elements) {
                 std::string element = name.c_str();
                 if (item) element.replace(element.size() - 3, 3, "[" + std::to_string(item) + "]");
                 const auto location = uniformLocation(*id, element.c_str());
                 if (location < 0) return fail("Missing uniform " + field->name);
-                if (type == GL_SAMPLER_2D) samplers[field->index] = location;
-                else {
-                    auto send = type == GL_INT || type == GL_BOOL || dimension > 1 ? nullptr : floats_[words - 1];
-                    output.uniforms.push_back({location, field->index + item * field->stride, words, dimension, send});
-                }
+                const auto countWords = layout.words * elements;
+                output.uniforms.push_back({location, elements, field->index + item * field->stride,
+                                           countWords, field->rows, send});
+                activeWords += countWords;
             }
         }
         if (shader.samplerCount) {
@@ -340,7 +385,8 @@ class Programs {
         output.fields = shader.fields;
         output.attributes = shader.attributes;
         output.customVertex = !shader.vertex.spirv.empty();
-        output.previous.resize(shader.wordCount);
+        output.previous.resize(activeWords);
+        output.wordCount = shader.wordCount;
         output.samplerCount = shader.samplerCount;
         output.path = shader.path;
         output.id = std::exchange(pending.id, 0u);
@@ -382,11 +428,24 @@ public:
         }
         auto* linked = entry.id ? &entry : entry.fallback;
         if (!linked) return fail(entry.error);
-        if (linked->previous.size() != shader.wordCount || linked->samplerCount != shader.samplerCount)
+        if (linked->wordCount != shader.wordCount || linked->samplerCount != shader.samplerCount)
             return fail("OpenGL shader layout changed without a version update");
         linked->used = true;
         return linked;
     }
+
+    Status bind(const Host& host, const Profile& profile, std::span<const ShaderProgram* const> programs) {
+        bindings_.clear();
+        bindings_.reserve(programs.size());
+        for (const auto* shader : programs) {
+            auto linked = resolve(host, profile, *shader);
+            if (!linked) return std::unexpected(std::move(linked).error());
+            bindings_.push_back(*linked);
+        }
+        return {};
+    }
+
+    LinkedProgram* binding(std::size_t slot) const { return bindings_[slot]; }
 
     void collect() {
         for (auto it = versions_.begin(); it != versions_.end();) {
@@ -399,29 +458,30 @@ public:
     }
 
     void clear(PFNGLDELETEPROGRAMPROC release) {
+        bindings_.clear();
         for (auto& [_, entry] : versions_) if (entry.id) release(entry.id);
         versions_.clear();
     }
 
     void upload(LinkedProgram& linked, const ShaderDraw& draw) const {
-        if (linked.initialized && std::ranges::equal(linked.previous, draw.words)) return;
-        for (const auto& [location, index, count, dimension, send] : linked.uniforms) {
-            if (linked.initialized && !std::memcmp(linked.previous.data() + index, draw.words.data() + index,
-                                                    count * sizeof(std::uint32_t))) continue;
+        static_assert(sizeof(GLfloat) == sizeof(std::uint32_t));
+        auto cursor = linked.previous.data();
+        for (const auto& [location, elements, index, count, dimension, send] : linked.uniforms) {
+            auto* data = cursor;
+            cursor += count;
+            const auto bytes = count * sizeof(GLfloat);
+            if (linked.initialized && !std::memcmp(data, draw.words.data() + index, bytes)) continue;
+            std::memcpy(data, draw.words.data() + index, bytes);
             if (dimension > 1) {
                 GLfloat values[16];
                 for (std::size_t row = 0; row < dimension; ++row)
-                    std::memcpy(values + row * dimension, draw.words.data() + index + row * 4,
+                    std::memcpy(values + row * dimension, data + row * 4,
                                 dimension * sizeof(GLfloat));
                 matrices_[dimension - 2](location, 1, GL_FALSE, values);
-            } else if (send) {
-                GLfloat values[4];
-                std::memcpy(values, draw.words.data() + index, count * sizeof(GLfloat));
-                send(location, 1, values);
-            } else integer_(location, std::bit_cast<GLint>(draw.words[index]));
+            } else if (send) send(location, elements, data);
+            else integer_(location, std::bit_cast<GLint>(draw.words[index]));
         }
         linked.initialized = true;
-        std::ranges::copy(draw.words, linked.previous.begin());
     }
 };
 

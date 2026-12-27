@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "SpriteBatch.hpp"
 #include "vulkan/Attachment.hpp"
 #include "vulkan/Record.hpp"
 
@@ -277,6 +278,43 @@ void drawBoundaries() {
     MeshDraw mesh{};
     split([&](Quad& q) { q.mesh = &mesh; });
     CHECK(list.sprites() == 2 && list.runs().back().instance == 1);
+    for (auto& quad : quads) quad = {.shader = &material};
+    MUST(list.build(quads, images));
+    CHECK(list.runs().size() == 3 && list.sprites() == 3);
+}
+
+void spriteGrouping() {
+    Quad a{}, b{};
+    b.xy = {1, 2, 3, 4, 5, 6, 7, 8};
+    b.color = {1, 0, 0, .5f};
+    b.uv = {.25f, .125f, .5f, .25f};
+    CHECK(compatibleSprites(a, b, 7, 7));
+    CHECK(!compatibleSprites(a, b, 7, 8));
+    b.state.wireframe = true;
+    CHECK(!compatibleSprites(a, b, 7, 7));
+    b.state = a.state;
+    const SpriteInstance rect(b);
+    CHECK(rect.xy == b.xy && rect.uv == b.uv && rect.color == b.color);
+    b.triangle = true;
+    b.coordinates = {0, 0, 255, 0, 0, 255};
+    CHECK(!compatibleSprites(a, b, 7, 7));
+    const SpriteInstance triangle(b);
+    CHECK((triangle.uv == std::array<float, 4>{.25f, .125f, .75f, .125f}));
+    CHECK((triangle.xy == std::array<float, 8>{1, 2, 3, 4, 5, 6, .25f, .375f}));
+    a.triangle = true;
+    std::array<std::uint32_t, 1> left{12}, right{12};
+    ShaderDraw x{.words = left}, y{.words = right};
+    auto equal = [](const ShaderDraw& x, const ShaderDraw& y) { return std::ranges::equal(x.words, y.words); };
+    a.shader = &x;
+    CHECK(!compatibleSprites(a, b, 7, 7, equal));
+    b.shader = &y;
+    CHECK(!compatibleSprites(a, b, 7, 7));
+    CHECK(compatibleSprites(a, b, 7, 7, equal));
+    right[0] = 13;
+    CHECK(!compatibleSprites(a, b, 7, 7, equal));
+    right[0] = 12;
+    b.pass = 1;
+    CHECK(!compatibleSprites(a, b, 7, 7, equal));
 }
 
 void poolLimits() {
@@ -328,6 +366,7 @@ void reuse(const VulkanDevice& gpu) {
 }
 
 int main() {
+    spriteGrouping();
     drawBoundaries();
     poolLimits();
     VkInstance instance{};

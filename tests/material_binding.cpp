@@ -1,7 +1,10 @@
 #include "Check.hpp"
 #include "../src/modules/renderer/Materials.hpp"
 #include "../src/modules/renderer/FrameOverlay.hpp"
+#include "opengl/TextureCache.hpp"
+#include <chrono>
 #include <limits>
+#include <set>
 
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Render;
@@ -17,7 +20,78 @@ struct Store {
     std::vector<OverlayQuad> overlay;
 };
 
+static void textureReuse() {
+    struct Driver {
+        mutable unsigned created{};
+        mutable std::set<unsigned> live;
+        bool reject{};
+        Result<unsigned> upload(const Texture*, MaterialFilter, unsigned reuse) const {
+            if (reuse) CHECK(live.contains(reuse));
+            if (reject) return fail("Texture upload failed");
+            if (!reuse) CHECK(live.insert(++created).second);
+            return reuse ? reuse : created;
+        }
+        void deleteTextures(int count, const unsigned* id) const { CHECK(count == 1 && live.erase(*id)); }
+    } gl;
+    GL::TextureCache cache;
+    std::chrono::steady_clock::time_point now{};
+    constexpr auto nearest = MaterialFilter::Nearest;
+    const Texture image{16, 16}, large{1024, 1024};
+    auto draw = [&](unsigned version, MaterialFilter filter, bool shared = false, bool upload = true) {
+        bool changed{};
+        auto id = MUST(cache.resolve(gl, {version, filter}, &image, shared, changed, now));
+        CHECK(changed == upload);
+        return id;
+    };
+    auto retire = [&] { cache.collect(gl, now); cache.collect(gl, now); };
+    const auto first = draw(1, nearest);
+    const auto second = draw(2, nearest);
+    CHECK(first != second);
+    retire();
+    CHECK(draw(1, nearest, true, false) == first);
+    CHECK(draw(3, MaterialFilter::Linear) != second);
+    retire();
+    CHECK(draw(4, nearest) == second);
+    CHECK(draw(5, nearest) != first);
+    cache.clear(gl);
+    CHECK(gl.live.empty());
+    bool uploaded{};
+    for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {i, nearest}, &large, false, uploaded, now));
+    retire();
+    CHECK(gl.live.size() == 4);
+    for (int i = 0; i < 119; ++i) cache.collect(gl, now);
+    CHECK(gl.live.size() == 4);
+    cache.collect(gl, now);
+    CHECK(gl.live.empty());
+
+    const auto older = draw(10, nearest);
+    const auto exact = draw(11, nearest);
+    retire();
+    now += std::chrono::milliseconds(1999);
+    CHECK(draw(11, nearest, false, false) == exact);
+    retire();
+    now += std::chrono::seconds(2);
+    const auto fresh = draw(11, nearest);
+    CHECK(fresh != exact && !gl.live.contains(older) && !gl.live.contains(exact));
+    retire();
+    now += std::chrono::seconds(3);
+    CHECK(draw(12, nearest) != fresh && !gl.live.contains(fresh));
+    retire();
+    gl.reject = true;
+    uploaded = false;
+    auto failed = cache.resolve(gl, {13, nearest}, &image, false, uploaded, now);
+    CHECK(!failed && failed.error() == "Texture upload failed" && !uploaded && gl.live.empty());
+    gl.reject = false;
+    const auto recovered = draw(13, nearest);
+    CHECK(draw(13, nearest, false, false) == recovered);
+    retire();
+    now += std::chrono::seconds(2);
+    cache.collect(gl, now);
+    CHECK(gl.live.empty());
+}
+
 int main() {
+    textureReuse();
     Store store;
     Host host{};
     host.context = &store;

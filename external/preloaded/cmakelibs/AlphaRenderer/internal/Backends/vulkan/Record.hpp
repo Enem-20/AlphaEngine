@@ -101,12 +101,12 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
         } else {
             if (!bound) {
                 constexpr VkDeviceSize zero = 0;
-                vkCmdBindVertexBuffers(cmd, vulkan::SpriteInstance::binding, 1, &instances, &zero);
+                vkCmdBindVertexBuffers(cmd, vulkan::SpriteStream::binding, 1, &instances, &zero);
                 bound = true;
             }
             if (needsScale) {
                 vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT,
-                                   vulkan::SpriteInstance::scaleOffset, sizeof(scale), scale);
+                                   vulkan::SpriteStream::scaleOffset, sizeof(scale), scale);
                 needsScale = false;
             }
             vkCmdDraw(cmd, quad.triangle ? 3 : 6, count, quad.triangle ? 6 : 0, instance);

@@ -7,6 +7,7 @@
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_opengl.h>
 #include <SDL3/SDL_video.h>
 #include <bit>
 #include <iostream>
@@ -74,6 +75,48 @@ void writeGraphics(const std::filesystem::path& root) {
         ]
     })"));
 #endif
+}
+
+void checkSpriteBatches(Runtime& runtime) {
+    auto create = reinterpret_cast<PFNGLGENQUERIESPROC>(SDL_GL_GetProcAddress("glGenQueries"));
+    auto begin = reinterpret_cast<PFNGLBEGINQUERYPROC>(SDL_GL_GetProcAddress("glBeginQuery"));
+    auto end = reinterpret_cast<PFNGLENDQUERYPROC>(SDL_GL_GetProcAddress("glEndQuery"));
+    auto result = reinterpret_cast<PFNGLGETQUERYOBJECTUIVPROC>(SDL_GL_GetProcAddress("glGetQueryObjectuiv"));
+    auto destroy = reinterpret_cast<PFNGLDELETEQUERIESPROC>(SDL_GL_GetProcAddress("glDeleteQueries"));
+    CHECK(create && begin && end && result && destroy);
+    GLuint query{};
+    create(1, &query);
+    constexpr unsigned sprites = 128 * 64;
+    std::vector<DrawCommand> commands(sprites + 4);
+    FrameEncoder encoder(commands.data(), unsigned(commands.size()));
+    auto samples = [&] {
+        GLuint passed{};
+        begin(GL_SAMPLES_PASSED, query);
+        MUST(runtime.tick(.01f, encoder.frame()));
+        end(GL_SAMPLES_PASSED);
+        result(query, GL_QUERY_RESULT, &passed);
+        return passed;
+    };
+    const auto scene = samples();
+    CHECK(encoder.fill(0, 0, 128, 128, 0xffffff));
+    const auto reference = samples();
+    CHECK(reference > scene);
+    const std::uint16_t atlas[]{pixel(0xff0000), pixel(0x00ff00), pixel(0x0000ff), pixel(0xffffff)};
+    encoder.begin({atlas, 2, 2, 1});
+    constexpr Sprite uv{0, 0, 2, 2};
+    for (short y = 0; y < 64; ++y)
+        for (short x = 0; x < 128; ++x)
+            CHECK(encoder.submitScreenQuad({x, y}, {short(x + 1), short(y + 1)}, 0xffffff, uv, {}));
+    CHECK(encoder.submitScreenQuad({0, 64}, {32, 128}, 0xffffff, uv, {}));
+    CHECK(encoder.submit({.points={{32,64},{96,64},{32,128}}, .color=0xffffff, .w=2, .h=2,
+                          .mapping={{{2,0},{2,2},{0,0}}, true}}));
+    CHECK(encoder.submit({.points={{96,64},{96,128},{32,128}}, .color=0xffffff, .w=2, .h=2,
+                          .mapping={{{2,2},{0,2},{0,0}}, true}}));
+    CHECK(encoder.fill(96, 64, 32, 64, 0xffffff));
+    const auto tiled = samples();
+    destroy(1, &query);
+    const auto tolerance = (reference - scene) / 100;
+    CHECK(tiled + tolerance >= reference && tiled <= reference + tolerance);
 }
 
 SDL_WindowID nativeWindow(std::string_view title, int expectedCount) {
@@ -351,7 +394,7 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 1024; ++i) {
         auto* object = MUST(runtime.createObject("tile"));
-        MUST(object->addComponent(Rectangle{6, 6, 255, 180, 90, 177}));
+        MUST(object->addComponent(Alpha::Engine::Rectangle{6, 6, 255, 180, 90, 177}));
         if (i % 4 == 0) MUST(object->addComponent(Material{.source = "tile.mat"}));
         if (i % 4 == 1) MUST(object->addComponent(Material{
             .texture = "tile.bmp", .a = 0.6f, .offsetU = 1, .scaleU = -1, .blend = "additive"}));
@@ -424,6 +467,10 @@ int main(int argc, char** argv) {
                 CHECK(encoder.draw(Transform{.position={12,12,0}}, Sprite{0,0,2,2,8}));
                 MUST(runtime.tick(.01f, encoder.frame()));
             } else MUST(runtime.tick(.01f));
+        }
+        if (!generation && mode.starts_with("gl")) {
+            profile->postProcessing = false;
+            checkSpriteBatches(runtime);
         }
         CHECK(!runtime.shouldQuit());
         info = MUST(runtime.graphicsInfo());
