@@ -2,9 +2,14 @@
 
 #include <Alpha/Engine/WidgetProperties.hpp>
 #include <Alpha/Engine/WidgetStorage.hpp>
+#include <Alpha/Engine/WidgetStyle.hpp>
 
 #if ALPHA_HAS_STATIC_REFLECTION
+#include <span>
 namespace Alpha::Engine::UI {
+#if ALPHA_PROJECT_PALETTES
+const WidgetStyle* projectWidgetStyle(std::string_view name);
+#endif
 
 class WidgetTree {
     WidgetStorage storage_;
@@ -84,6 +89,61 @@ public:
         }
         destroy(id);
         return 0;
+    }
+
+#if ALPHA_EDITOR
+    std::span<const WidgetStyle> previewStyles;
+#endif
+    bool applyStyle(std::string_view name, auto apply) const {
+        if (name.empty() || name == "Original") return true;
+        if (styled(name, apply)) return true;
+#if ALPHA_EDITOR
+        for (const auto& palette : previewStyles)
+            if (palette.name == name) {
+                apply(palette);
+                return true;
+            }
+#endif
+#if ALPHA_PROJECT_PALETTES
+        if (const auto* palette = projectWidgetStyle(name)) {
+            apply(*palette);
+            return true;
+        }
+#endif
+        return false;
+    }
+
+    struct StyleContext {
+        std::string_view direct, inherited;
+    };
+
+    bool style(unsigned id, std::string_view theme, std::string_view local, std::string_view scope,
+               StyleContext& branch) {
+        if (!validScope(scope)) return false;
+        if (local == "Inherit") local = {};
+        const bool self = !local.empty() && appliesTo(scope, 0);
+        if (!self && !local.empty() && !applyStyle(local, [](const auto&) {})) return false;
+        if (!style(id, theme, self ? local : branch.direct)) return false;
+        branch.direct = !local.empty() && appliesTo(scope, 1) ? local : branch.inherited;
+        if (!local.empty() && appliesTo(scope, 2)) branch.inherited = local;
+        return true;
+    }
+
+    bool style(unsigned id, std::string_view theme, std::string_view local = {}) {
+        if (local == "Inherit") local = {};
+        auto* object = find(id);
+        if (!object) return false;
+        if (!local.empty() && !applyStyle(theme, [](const auto&) {})) return false;
+        return applyStyle(local.empty() ? theme : local, [&](const WidgetStyle& colors) {
+            if (layout_.column && layout_.root == id)
+                layout_.column->background = colors.tint(layout_.column->background, colors.background);
+            GameCanvas::eachType([&]<class T> {
+                if constexpr (requires(T& item) { colors.apply(item); })
+                    if (auto* item = object->getComponent<T>()) colors.apply(*item);
+            });
+            if (auto* icon = object->getComponent<Icon>(); icon && (!icon->texture[0] || !local.empty()))
+                icon->color = colors.tint(icon->color, colors.background);
+        });
     }
 
     bool set(unsigned id, const char* type, const char* key, const char* text) {

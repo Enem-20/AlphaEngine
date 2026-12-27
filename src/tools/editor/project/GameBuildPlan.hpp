@@ -87,6 +87,11 @@ struct GameBuildPlan {
         }
     }
 
+    static Path directory(const Path& root, const PlatformProfiles& model, const std::string& id) {
+        const auto folder = id == model.host ? "editor-game-release" : "editor-game-" + id + "-release";
+        return root / "build" / folder;
+    }
+
     Job job(const EditorProject& project, const PlatformProfiles& model, const std::string& id) const {
         const auto& base = model.profiles.at(id).base;
         const auto& target = model.targets.at(base);
@@ -95,8 +100,7 @@ struct GameBuildPlan {
         result.id = id;
         result.label = target.port.at("name") + " / " + id;
         result.error = recipe.error;
-        const auto folder = id == model.host ? "editor-game-release" : "editor-game-" + id + "-release";
-        result.directory = project.root / "build" / folder;
+        result.directory = directory(project.root, model, id);
         result.output = target.output.empty() ? result.directory : result.directory / target.output;
         if (target.limited)
             result.memory = result.directory / (project.name + ".memory");

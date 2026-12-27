@@ -12,6 +12,9 @@ class LuaScreen {
     GameLua script_;
 public:
     explicit LuaScreen(GameCanvas& canvas) : tree_(canvas) {}
+#if ALPHA_EDITOR
+    void palettes(std::span<const WidgetStyle> colors) { tree_.previewStyles = colors; }
+#endif
 #if !ALPHA_PS1
     int ordinal(unsigned id) { return tree_.ordinal(id); }
 #endif
@@ -42,6 +45,14 @@ public:
             },
             [](void* p, unsigned id, const char* type, const char* key, double& value, bool write,
                bool* boolean, const char** text, std::size_t* length) {
+                if (write && text && *text && length && key) {
+                    if (!std::strcmp(key, "checkTheme"))
+                        return static_cast<WidgetTree*>(p)->applyStyle({*text, *length}, [](const auto&) {});
+                    if (!std::strcmp(key, "theme"))
+                        return static_cast<WidgetTree*>(p)->style(id, {*text, *length});
+                    if (!std::strcmp(key, "style"))
+                        return static_cast<WidgetTree*>(p)->style(id, {}, {*text, *length});
+                }
                 return static_cast<WidgetTree*>(p)->field(id, type, key, value, write, boolean, text, length);
             }};
         WidgetTree::Mount mount(tree_);

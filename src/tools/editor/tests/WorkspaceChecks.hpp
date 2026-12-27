@@ -11,6 +11,45 @@ namespace Editor {
 struct WorkspaceChecks {
     Workspace& w;
 
+    static Status checkBuildCleanup(const std::filesystem::path& root) {
+        namespace fs = std::filesystem;
+        EditorProject project;
+        project.root = root;
+        project.build = root / "build/linux-editor";
+        auto cache = [&](const fs::path& dir, const fs::path& owner) {
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            std::ofstream(dir / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << owner.generic_string() << '\n';
+            std::ofstream(dir / "output.bin") << "binary";
+        };
+        auto game = root / "build/editor-game-release";
+        auto other = root / "build/foreign";
+        auto outside = root / "keep";
+        cache(game, root);
+        cache(other, game);
+        cache(project.build, root);
+        cache(outside, root);
+        std::ofstream(project.build / "editor.layout") << "layout";
+        std::error_code ec;
+        fs::create_directory_symlink(outside, root / "build/link", ec);
+        fs::create_directory_symlink(outside, game / "inside", ec);
+        BuildCleanup all(project);
+        if (!all.scan() || all.paths().size() != 2 || !all.exits()) return fail("Incorrect build selection");
+        auto selected = all;
+        selected.retain([&](const auto& path) { return path == game; });
+        if (selected.exits()) return fail("Standalone cleanup requested exit");
+        auto log = [](const auto&) {};
+        cache(project.build, game);
+        if (all.run(log) || !fs::exists(game / "output.bin")) return fail("Clean accepted a changed cache");
+        cache(project.build, root);
+        if (!selected.run(log) || fs::exists(game) || !fs::exists(other / "output.bin") ||
+            !fs::exists(outside / "output.bin") || !fs::exists(project.build / "output.bin"))
+            return fail("Cleanup escaped selection");
+        if (!all.scan() || !all.run(log) || fs::exists(project.build / "CMakeCache.txt") ||
+            !fs::exists(project.build / "editor.layout")) return fail("Module cleanup lost layout or retained cache");
+        return {};
+    }
+
     Status checkPlatformPanel(const std::filesystem::path& root) {
         std::error_code error;
         std::filesystem::create_directories(root, error);
@@ -46,6 +85,21 @@ struct WorkspaceChecks {
         auto csv = readDocumentFile(root / "build/platform-comparison.csv");
         if (!csv || *csv != PlatformComparison(result).csv()) return fail("Invalid exported platform comparison");
         press(290, 24);
+        auto output = root / "build/ps1";
+        std::filesystem::create_directories(output, error);
+        std::ofstream(output / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << root.generic_string() << '\n';
+        press(1030, 784);
+        press(132, 66);
+        if (!press(1170, 784) || !press(120, 24) || panel.takeCleanup())
+            return fail("Clean confirmation or cancellation failed");
+        press(1030, 784);
+        press(132, 66);
+        if (!press(1170, 784) || press(1170, 784)) return fail("Clean request missing");
+        auto cleanup = panel.takeCleanup();
+        if (!cleanup || cleanup->paths().size() != 1 || cleanup->paths().front() != output || panel.buildRequested())
+            return fail("Clean started a build or selected the wrong directory");
+        panel = PlatformPanel{};
+        if (auto status = panel.open(root, Editor::project.build); !status) return status;
         press(440, 192);
         if (!press(1210, 24) || press(1210, 24)) return fail("Unsaved platform changes not confirmed");
         return {};
@@ -1567,7 +1621,11 @@ struct WorkspaceChecks {
             }
             WidgetSource source;
             source.load(initial, true, false);
-            if (auto result = stage.change(source.patch(1, {{"text", "Start"}, {"x", "15"}})); !result)
+            auto themed = source.patchTheme("Graphite");
+            if (!themed || !stage.previewChange(*themed) || script.pending() ||
+                !stage.previewChange(initial) || script.pending()) return fail("Preview changed document");
+            source.load(*themed, true, false);
+            if (auto result = stage.change(source.patch(1, {{"text", "Start"}, {"x", "15"}, {"style", "Slate"}})); !result)
                 return result;
             if (!script.pending()) return fail("Missing visual draft");
             script.undo(false);
@@ -1578,6 +1636,7 @@ struct WorkspaceChecks {
                 return fail("Visual redo/save");
             CodeDocument reloaded;
             if (!reloaded.open(path) || !reloaded.text.contains("x=15") || !reloaded.text.contains("Start") ||
+                !reloaded.text.contains("Graphite") || !reloaded.text.contains("Slate") ||
                 !stage.open({0, {}, path, {}}, reloaded, view))
                 return fail("Visual save did not persist");
             return {};
@@ -1943,6 +2002,7 @@ struct WorkspaceChecks {
             return {};
         };
         w.ui_.begin(nullptr);
+        if (auto status = checkBuildCleanup(file.parent_path() / "hierarchy/cleanup"); !status) return status;
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
         w.action("Platforms");

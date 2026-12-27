@@ -1,5 +1,6 @@
 #pragma once
 #include "WidgetSource.hpp"
+#include "StyleDraft.hpp"
 #include <Alpha/Engine/Authoring/CanvasPreview.hpp>
 #include <Alpha/Engine/WidgetLayout.hpp>
 
@@ -58,7 +59,111 @@ inline Status checkAdaptiveLayouts() {
     return {};
 }
 
+inline Status checkStyleAssets() {
+    StyleDraft model;
+    if (!model.load(StyleDraft::create("Custom"))) return fail("Style creation");
+    auto colors = StyleDraft::defaults();
+    colors["background"] = "#123456";
+    auto sheet = model.update(true, "Night", colors, true);
+    if (!sheet || !model.load(*sheet) || model.update(true, "Night", colors, true))
+        return fail("Palette duplication");
+    for (bool lua : {false, true}) {
+        Authoring::CanvasPreview page;
+        page.setPalettes({{"Custom_Night", UI::WidgetStyle{{}, 0, 0, 0x111111, 0x123456, 0, 0, 0}}});
+        auto status = lua ? page.open(std::string_view(R"(ui:mount(Canvas{style="Custom_Night",scope="Children",Button{width=90,height=30}}))"), {}) :
+                            page.openJson(R"({"type":"Canvas","style":"Custom_Night","scope":"Children","children":[{"type":"Button","width":90,"height":30}]})");
+        if (!status) return status;
+        GameFrame frame;
+        if (auto s = page.draw(frame, Box{0,0,320,240}, [](auto) { return false; }); !s) return s;
+        if (!frame.frame().count || frame.frame().commands[0].color != 0x123456) return fail("Project palette preview");
+    }
+    auto bad = model.update(false, "Body", {{"color", "#xyz"}});
+    if (!bad || model.load(*bad) || !model.entries(true).contains("Night")) return fail("Style rollback");
+    WidgetSource source;
+    source.load(R"({"A":{"role":"Body"}})", false, true);
+    auto linked = source.patchAsset("ui/styles/Custom.style.json");
+    if (!linked) return fail(linked.error());
+    source.load(*linked, false, true, *sheet);
+    if (source.styleAsset() != "ui/styles/Custom.style.json" || source.inlineStyle() ||
+        source.palettes().size() != 2 || source.value(0, "color") != "#eee7dfff")
+        return fail("External style metadata");
+    auto adjusted = source.patch(0, {{"style", "Night"}, {"scope", "Subtree"}});
+    if (!adjusted || !adjusted->contains("Custom.style.json") || adjusted->contains("eee7df"))
+        return fail("Style link was expanded during edit");
+    auto detached = source.patchAsset("");
+    if (!detached || detached->contains("$style") || !Alpha::Json::Codec{}.parse(*detached))
+        return fail("Style reference removal");
+    UI::WidgetLayout layout;
+    auto doc = "{\"$style\":" + *sheet + R"(,"A":{"type":"Panel","style":"Night","scope":"Subtree"},
+        "B":{"type":"Panel","parent":"A","style":"Slate","scope":"Children"},
+        "C":{"type":"Panel","parent":"B"},"D":{"type":"Panel","parent":"C"},
+        "E":{"type":"Panel","style":"Original","role":"Body","parent":"C"}})";
+    if (!layout.load(doc) || layout["A"].color != 0x123456ff || layout["B"].color != 0x123456ff ||
+        layout["C"].color != 0x20262eff || layout["D"].color != 0x123456ff || layout["E"].color != 0xeee7dfff)
+        return fail("Palette scope and nearest override");
+    if (!layout.load(R"({"A":{"style":"Pine","scope":"Descendants","color":"#112233ff"},
+        "B":{"type":"Panel","parent":"A"},"C":{"type":"Panel","parent":"B"}})") ||
+        layout["A"].color != 0x112233ff || layout["C"].color != 0x202825ff ||
+        layout.load(R"({"A":{"scope":"Invalid"}})") || !layout.contains("C"))
+        return fail("Descendant style or scope validation");
+    return {};
+}
+
+inline Status checkWidgetStyles() {
+    if (auto s = checkStyleAssets(); !s) return s;
+    UI::WidgetLayout panels;
+    constexpr auto authored = R"({"Button":{"color":"#aabbcc80","normal":"#556677ff","highlighted":"#ffeeddff"}})";
+    if (!panels.load(authored) || panels["Button"].themedButton || panels["Button"].color != 0xaabbcc80 ||
+        panels["Button"].normal != 0x556677ff || panels["Button"].highlighted != 0xffeeddff)
+        return fail("Unstyled panel changed authored colors");
+    WidgetSource source;
+    constexpr auto sheet = R"({"$style":{"name":"Local","roles":{"Card":{"color":"#10111280"}}},
+        "Panel":{"role":"Card"},"Action":{"role":"Card","color":"#223344ff"}})";
+    source.load(sheet, false, true);
+    if (!panels.load(sheet) || panels["Panel"].color != 0x10111280 || panels["Action"].color != 0x223344ff ||
+        source.theme() != "Local" || source.size() != 2 || source.value(source.index("Panel"), "color") != "#10111280")
+        return fail("Project style role or override");
+    auto override = source.patch(source.index("Panel"), {{"style", "Local"}});
+    if (!override || !panels.load(*override, "Pine") || panels["Panel"].color != 0x10111280 ||
+        panels["Action"].color != 0x202825ff) return fail("Project style inside theme");
+    source.load(R"({"$pixelScale":2,"A":{"color":"#11223380"},"B":{"style":"Original","color":"#332211ff"},"C":{"type":"Group","style":"Pine"},"Container":{}})", false, true);
+    auto first = source.patchTheme("Slate");
+    if (!first || !panels.load(*first) || panels["A"].color != 0x20262e80 || panels["B"].color != 0x332211ff ||
+        panels["Container"].color != 0xffffffff || !panels["C"].group || panels["C"].group->borderColor >> 8 != 0x92b69e)
+        return fail("Named panel theme or local override");
+    source.load(*first, false, true);
+    auto second = source.patchTheme("Walnut");
+    if (!second || source.size() != 4 || source.theme() != "Slate" || !panels.load(*second) ||
+        panels["A"].color != 0x29262480 || !panels.load(*second, "Plum") || panels["A"].color != 0x29242c80 ||
+        panels.load(R"({"$theme":"Missing","A":{}})") || panels["A"].color != 0x29242c80)
+        return fail("Theme replacement or validation");
+    for (bool lua : {true, false}) {
+        source.load(lua ? R"(ui:mount(Canvas{Button{x=10,y=12,width=90,height=30}}))" :
+                          R"({"type":"Canvas","children":[{"type":"Button","x":10,"y":12,"width":90,"height":30}]})", lua, false);
+        auto themed = source.patchTheme("Walnut");
+        if (!themed) return fail(themed.error());
+        source.load(*themed, lua, false);
+        for (auto style : {"Pine", "Inherit", "Original"}) {
+            auto local = source.patch(1, {{"style",style}});
+            if (!local) return fail(local.error());
+            Authoring::CanvasPreview page;
+            if (auto status = lua ? page.open(*local, {}) : page.openJson(*local); !status) return status;
+            GameFrame frame;
+            if (auto status = page.draw(frame, Box{0,0,320,240}, [](auto) { return false; }); !status) return status;
+            const unsigned expected = style == std::string_view("Inherit") ? 0x945d42 :
+                                      style == std::string_view("Original") ? UI::Button{}.highlight >> 8 : 0x507362;
+            if (!frame.frame().count || frame.frame().commands[0].color != expected)
+                return fail(lua ? "Lua button style" : "JSON button style");
+        }
+    }
+    Authoring::CanvasPreview invalid;
+    if (invalid.open(std::string_view(R"(ui:mount(Canvas{theme="Missing",style="Original"}))"), {}))
+        return fail("Unknown Lua theme accepted");
+    return {};
+}
+
 inline Status checkWidgetGroups() {
+    if (auto status = checkWidgetStyles(); !status) return status;
     using Page = Authoring::CanvasPreview;
     const Box view{0, 0, 320, 240};
     const std::string lua = R"(

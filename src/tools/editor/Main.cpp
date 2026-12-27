@@ -3,7 +3,7 @@
 #include <Alpha/Engine/GameLoop.hpp>
 #include <iostream>
 
-int main(int argc, char** argv) {
+static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>& cleanup) {
     using namespace Alpha::Engine;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (!Editor::ProjectBuild{Editor::project}.open(argc,argv)) {
@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
         auto result = Game::loop(*game, *options, [&](float dt) { return workspace.frame(dt); });
         if (!result)
             return fail(result.error());
+        cleanup = workspace.takeCleanup();
         return {};
     };
     auto result = run();
@@ -81,4 +82,14 @@ int main(int argc, char** argv) {
     if (!result)
         return report(result);
     return stopped ? 0 : report(stopped);
+}
+
+int main(int argc, char** argv) {
+    std::optional<Editor::BuildCleanup> cleanup;
+    int code = runEditor(argc, argv, cleanup);
+    if (code || !cleanup) return code;
+    auto status = cleanup->run([](const auto& path) { std::cout << "Cleaning " << path << '\n'; });
+    if (status) return 0;
+    std::cerr << status.error() << '\n';
+    return 1;
 }

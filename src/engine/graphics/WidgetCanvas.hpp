@@ -290,7 +290,7 @@ class WidgetCanvas {
 
     void widget(const WidgetSpec& spec, Region rect, float scale, unsigned tint = 0xffffffff) {
         if (!spec.visible || decorate(rect, spec, scale)) return;
-        if (!spec.sprite.empty() || (spec.text.empty() && spec.color != 0xffffffff))
+        if (!spec.sprite.empty() || spec.themedButton || (spec.text.empty() && spec.color != 0xffffffff))
             background(rect, spec, scale, tint);
         if (!spec.text.empty()) label(rect, spec, spec.text, scale);
     }
@@ -300,7 +300,7 @@ class WidgetCanvas {
         const auto saved = area;
         layout.visit(area, scale, [&](const WidgetSpec& spec, Region rect, Pixels clip) {
             area = {clip.x, clip.y, clip.width, clip.height};
-            widget(spec, rect, scale);
+            widget(spec, rect, scale, spec.themedButton ? spec.normal : 0xffffffff);
         });
         area = saved;
     }

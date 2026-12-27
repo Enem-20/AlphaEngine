@@ -52,7 +52,7 @@ function ui:widget(id)
     return names and names[id]
 end
 
-local function node(spec, parent, depth)
+local function node(spec, parent, depth, theme, direct, inherited)
     assert(depth < 32 and type(spec) == "table" and spec.kind, "Invalid UI tree")
     local kind = spec.kind
     assert(spec.size == nil or spec.fontSize == nil, "Duplicate UI text size")
@@ -88,20 +88,45 @@ local function node(spec, parent, depth)
                     last = current
                 end
             end
+        elseif key == "theme" then
+            assert(not parent and type(value) == "string", "Expected a theme on the UI root")
+        elseif key == "scope" then
+            assert(value == "" or value == "Self" or value == "Subtree" or value == "Children" or
+                value == "Descendants", "Invalid widget style scope")
+        elseif key == "style" then
+            assert(type(value) == "string", "Expected a widget style")
         elseif key ~= "kind" then
             assert(type(key) == "string" and key ~= "parent", "Invalid UI property")
             local bind = bindings[value]
             if bind then bind(item, key) else item[key] = value end
         end
     end
-    for i = 1, #spec do node(spec[i], object, depth + 1) end
+    local current = direct
+    direct = inherited
+    local style, scope = spec.style, spec.scope
+    if style and style ~= "" and style ~= "Inherit" then
+        if scope == "Children" or scope == "Descendants" then
+            item.checkTheme = style
+        else
+            current = style
+        end
+        if scope == "Subtree" or scope == "Descendants" then inherited = style end
+        if scope == "Children" then direct = style else direct = inherited end
+    end
+    if current then
+        if not parent and theme then item.checkTheme = theme end
+        item.style = current
+    elseif theme and theme ~= "" then
+        item.theme = theme
+    end
+    for i = 1, #spec do node(spec[i], object, depth + 1, theme, direct, inherited) end
     return object
 end
 
 function ui:mount(root)
     assert(not mounted and not evaluating, "UI is already mounted")
     mounted = true
-    return node(root, nil, 0)
+    return node(root, nil, 0, root.theme)
 end
 
 return function(update)

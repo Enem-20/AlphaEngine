@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Display2D.hpp>
+#include <Alpha/Engine/WidgetStyle.hpp>
 #include <algorithm>
 #include <string_view>
 #if !ALPHA_PS1
@@ -44,6 +45,16 @@ struct PanelNode {
     WidgetArea bounds;
     unsigned color, normal, highlighted;
     const PanelNode* parent{};
+    constexpr PanelNode styledWith(const WidgetStyle& style, bool label, bool button) const {
+        auto node = *this;
+        style.panel(node, label, button);
+        return node;
+    }
+    constexpr PanelNode styledWith(std::string_view name, bool label, bool button) const {
+        auto node = *this;
+        if (auto* style = widgetStyle(name)) style->panel(node, label, button);
+        return node;
+    }
 };
 
 template <class Definition> class PanelLayout {

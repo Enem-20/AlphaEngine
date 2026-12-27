@@ -204,8 +204,8 @@ inline Status checkPanelOwnership(Surface& ui) {
     ui.gestures = {.wheelX = 150, .wheelY = 200, .rows = 3};
     ui.mouse.inside = ui.mouse.pressed = true;
     ui.mouse.x = 240;
-    ui.mouse.y = 184 + 8 * 26 + 10;
-    inspector.draw(ui, 0, 250, field, source, 0, [](auto) -> Status { return {}; });
+    ui.mouse.y = 150 + 126 + 182 + 30 + 3 * 28 + 10;
+    inspector.draw(ui, 0, 250, field, source, 0, [](auto) -> Status { return {}; }, [](auto) -> Status { return {}; }, "Panel");
     if (!field.choosing()) return fail("Widget fields moved while all rows fit");
     field.cancel();
     ui.begin(nullptr);
@@ -218,6 +218,33 @@ inline Status checkPanelOwnership(Surface& ui) {
         auto patched = source.patch(0, {{"color", option.second}});
         if (!patched || !layout.load(*patched)) return fail("Palette generated an invalid named color");
     }
+    std::string preview, committed;
+    auto drawInspector = [&](int x, int y, bool pressed, bool held = false) {
+        ui.begin(nullptr);
+        ui.mouse.inside = true;
+        ui.mouse.pressed = pressed;
+        ui.mouse.down = held;
+        ui.mouse.x = x;
+        ui.mouse.y = y;
+        inspector.draw(ui, 0, 250, field, source, 0,
+            [&](auto next) -> Status { if (!next) return fail(next.error()); committed = *next; return {}; },
+            [&](auto next) -> Status { if (!next) return fail(next.error()); preview = *next; return {}; }, "Panel");
+    };
+    drawInspector(180, 190, true);
+    if (!field.choosing()) return fail("Missing theme menu");
+    ui.mouse.pressed = false;
+    ui.mouse.y = 241;
+    field.choices(ui, nullptr);
+    if (!committed.empty() || !preview.contains("Walnut") || !field.cancel() || preview != source.source())
+        return fail("Hover preview or theme cancellation");
+    drawInspector(140, 318, true, true);
+    drawInspector(190, 318, false, true);
+    if (!committed.empty() || !preview.contains("[0.5,0]") || !field.cancel() || preview != source.source())
+        return fail("Position axis preview or cancellation");
+    drawInspector(215, 318, true, true);
+    drawInspector(240, 318, false, true);
+    drawInspector(240, 318, false);
+    if (!committed.contains("[0,0.25]")) return fail("Y axis edit changed X");
     if (StageField::palette("#abcdef80").front().second != "#ffffff80")
         return fail("Palette changed alpha");
     return {};

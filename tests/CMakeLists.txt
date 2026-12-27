@@ -7,6 +7,7 @@ if(NOT alpha_module_watch)
 endif()
 
 add_test(NAME platform_profiles COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_profiles.cmake")
+add_test(NAME project_sdk_discovery COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/project_sdk.cmake")
 
 function(alpha_test name)
     add_executable(test_${name} ${name}.cpp)

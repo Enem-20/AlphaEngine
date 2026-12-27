@@ -2,6 +2,7 @@
 #include "EditorProject.hpp"
 
 #include "SourceFiles.hpp"
+#include "StyleAssets.hpp"
 #include "Surface.hpp"
 #include "Project.hpp"
 #include <Alpha/Engine/Authoring/CanvasPreview.hpp>
@@ -52,7 +53,7 @@ class PreviewSources {
 
 class ScenePreview {
     using Page = Authoring::CanvasPreview;
-    SourceFiles files_;
+    SourceFiles files_, styles_;
     PreviewSources sources_;
     std::unique_ptr<Page> page_;
     std::string scene_;
@@ -99,7 +100,14 @@ class ScenePreview {
         if (stale(revision, pageIndex)) clearSelection();
         revision_ = revision;
         sources_.collect(files_, scene, doc, revision, pageIndex);
-        if (!files_.changed() && scene_ == scene.name && pageIndex_ == pageIndex) return;
+        StyleAssets styles;
+        const bool filesChanged = files_.changed();
+        if (!files_.empty()) {
+            styles.scan(project.root / "assets");
+            for (auto& key : styles.paths()) styles_.add(project.root / "assets" / key, doc);
+        }
+        const bool colorsChanged = styles_.changed();
+        if (!filesChanged && !colorsChanged && scene_ == scene.name && pageIndex_ == pageIndex) return;
         clearSelection();
         if (scene_ != scene.name || files_.empty() || pageIndex_ != pageIndex) page_.reset();
         pageIndex_ = pageIndex;
@@ -107,6 +115,11 @@ class ScenePreview {
         error.clear();
         if (files_.empty()) return;
         auto page = std::make_unique<Page>();
+        styles.configure(doc);
+        if (auto loaded = styles.populate(*page); !loaded) {
+            error = loaded.error();
+            return;
+        }
         unsigned index = 0;
         auto status = files_.load(doc, [&](const auto& code, const auto& material) -> Status {
             const auto& file = sources_.at(index++, files_.size());

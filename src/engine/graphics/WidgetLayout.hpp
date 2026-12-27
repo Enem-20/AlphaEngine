@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/Display2D.hpp>
 #include <Alpha/Engine/AdaptiveLayout.hpp>
+#include <Alpha/Engine/PanelStyleSheet.hpp>
 #include <memory>
 #include <optional>
 #include <Alpha/Json/Json.hpp>
@@ -13,6 +14,7 @@
 #include <vector>
 
 namespace Alpha::Engine::UI {
+
 struct WidgetSpec {
     using Pair = std::array<float, 2>;
     std::string parent, sprite, text;
@@ -20,7 +22,7 @@ struct WidgetSpec {
     Pair anchorMin{}, anchorMax{1, 1}, pivot{.5f, .5f}, position{}, sizeDelta{};
     std::array<float, 4> border{}, padding{};
     float fontSize{24}, minFontSize{}, spacing{}, fade{}, align{1}, vertical{256}, alignment{3};
-    bool visible{true}, wrapText{true}, expandHeight{}, controlHeight{};
+    bool visible{true}, wrapText{true}, expandHeight{}, controlHeight{}, themedButton{};
     unsigned spriteFill{}, color{0xffffffff}, normal{0xffffffff}, highlighted{0xffffffff}, pressed{0xffffffff},
         selected{0xffffffff}, disabled{0xffffffff};
 
@@ -63,8 +65,18 @@ struct WidgetSpec {
                 host.w - int((padding[0] + padding[2]) * scale), int(std::round(h))};
     }
 
-    bool read(const Alpha::Json::Value& v) {
+    bool read(const Alpha::Json::Value& v, std::string_view theme = {}, const PanelStyleSheet& sheet = {}, bool direct = false) {
         using namespace Alpha::Json;
+        const Value* role{};
+        if (auto* entry = v.find("role")) {
+            const auto* key = entry->getIf<std::string>();
+            if (!key) return false;
+            if (!key->empty() && (!sheet.roles || !(role = sheet.roles->find(*key)))) return false;
+        }
+        auto property = [&](const char* key) {
+            auto* value = v.find(key);
+            return !value && role ? role->find(key) : value;
+        };
         auto parse = [&](const Value& value, float& out) {
             if (auto* n = value.getIf<double>())
                 out = float(*n);
@@ -75,10 +87,10 @@ struct WidgetSpec {
             return std::isfinite(out) && std::abs(out) <= 16384;
         };
         auto field = [&](const char* key, auto& out) {
-            auto* value = v.find(key);
+            using Type = std::remove_cvref_t<decltype(out)>;
+            const Value* value = std::is_same_v<Type, unsigned> ? property(key) : v.find(key);
             if (!value)
                 return true;
-            using Type = std::remove_cvref_t<decltype(out)>;
             if constexpr (std::is_same_v<Type, float>)
                 return parse(*value, out);
             else if constexpr (std::is_same_v<Type, unsigned>) {
@@ -104,6 +116,7 @@ struct WidgetSpec {
         };
         std::string type;
         if (!field("type", type)) return false;
+        const auto* colors = sheet.find(theme);
         if (Arrangement::accepts(type)) {
             arrangement = type == "Grid" ? Arrangement::from(Grid{}) :
                           type == "Row" ? Arrangement::from(Row{}) : Arrangement::from(Flow{});
@@ -126,6 +139,7 @@ struct WidgetSpec {
                 style->titleSize <= 0 || style->titleSize > 256 || style->padding < 0 ||
                 style->headerHeight < 0 || style->borderWidth < 0) return false;
             std::copy(title.begin(), title.end(), style->title);
+            if (colors) colors->apply(*style);
             group = std::move(style);
         } else if (type == "Separator") {
             auto& line = separator.emplace();
@@ -158,6 +172,14 @@ struct WidgetSpec {
         if (spriteSize[0] <= 0 || spriteSize[1] <= 0 || border[0] + border[2] > spriteSize[0] ||
             border[1] + border[3] > spriteSize[1])
             return false;
+        if (colors) {
+            if (separator) colors->apply(*separator);
+            const bool label = type == "Label" || type == "Text" || !text.empty();
+            themedButton = type == "Button" || property("normal") || property("highlighted");
+            const bool panel = type == "Panel" || property("spriteFill") || (sprite.empty() && property("color"));
+            if (direct || panel || label || themedButton)
+                colors->panel(*this, label, themedButton);
+        }
         return fontSize > 0 && fontSize <= 256 && minFontSize >= 0 && minFontSize <= fontSize && fade >= 0;
     }
 };
@@ -197,16 +219,25 @@ class WidgetLayout {
 
   public:
     float scale(float fallback = 1) const { return pixelScale_ > 0 ? pixelScale_ : fallback; }
-    bool load(std::string_view data) {
+    bool load(std::string_view data, std::string_view theme = {}) {
         auto doc = Alpha::Json::Codec{}.parse(data);
         if (!doc)
             return false;
         auto* values = doc->getIf<Alpha::Json::Object>();
         if (!values || values->empty() || values->size() > 1024)
             return false;
+        if (auto* entry = doc->find("$theme")) {
+            auto* name = entry->getIf<std::string>();
+            if (!name) return false;
+            if (theme.empty()) theme = *name;
+        }
+        PanelStyleSheet sheet;
+        if (const auto* definition = doc->find("$style"); definition && !sheet.read(*definition)) return false;
+        if (!sheet.accepts(theme)) return false;
         WidgetLayout next;
         next.nodes_.reserve(values->size());
         for (auto& [id, v] : *values) {
+            if (id == "$theme" || id == "$style") continue;
             if (id == "$pixelScale") {
                 if (auto* real = v.getIf<double>())
                     next.pixelScale_ = float(*real);
@@ -221,7 +252,9 @@ class WidgetLayout {
             if (id.empty())
                 return false;
             next.names_.emplace(id, next.nodes_.size());
-            if (!next.nodes_.emplace_back().spec.read(v))
+            auto selected = theme;
+            bool direct{};
+            if (!sheet.select(*doc, v, selected, direct) || !next.nodes_.emplace_back().spec.read(v, selected, sheet, direct))
                 return false;
         }
         if (next.nodes_.empty())

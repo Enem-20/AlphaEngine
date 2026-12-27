@@ -1,5 +1,20 @@
 cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/CompileCanvas.cmake")
+file(MAKE_DIRECTORY "${dir}")
+file(WRITE "${dir}/style.lua" [=[ui:mount(Canvas{theme="Walnut",
+    Group{style="Pine", scope="Subtree",
+        Group{style="Slate", scope="Children", Button{Label{text="Continue"}}},
+        Group{style="Original", scope="Descendants", Label{style="Plum", scope="Self", text="Title"}}},
+    Label{style="Original", text="Caption"}})]=])
+alpha_convert_canvas("${dir}/style.lua" "${dir}/style.json" Styled)
+alpha_convert_canvas("${dir}/style.json" "${dir}/style.hpp" Styled)
+alpha_convert_canvas("${dir}/style.hpp" "${dir}/result.lua" Styled)
+alpha_canvas_read("${dir}/style.lua" before)
+alpha_canvas_read("${dir}/result.lua" after)
+string(JSON same EQUAL "${before}" "${after}")
+if(NOT same)
+    message(FATAL_ERROR "Canvas styles changed during conversion")
+endif()
 set(source "${CMAKE_CURRENT_LIST_DIR}/column.lua")
 alpha_convert_canvas("${source}" "${dir}/column.json" Test)
 alpha_convert_canvas("${dir}/column.json" "${dir}/column.hpp" Test)
@@ -108,6 +123,8 @@ expect_rejected(json "${batch}/bad.lua" "${batch}/bad.json")
 
 foreach(node IN ITEMS
     [=[{"type":"UnknownWidget"}]=]
+    [=[{"type":"Label","scope":"Parent"}]=]
+    [=[{"type":"Label","scope":true}]=]
     [=[{"type":"Label","typoWidth":12}]=]
     [=[{"type":"Label","text":"first\u0000second"}]=]
     [=[{"type":"Label","id":"ab\u0000cd"}]=]

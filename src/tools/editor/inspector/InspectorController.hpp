@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ComponentInspector.hpp"
+#include "InspectorBody.hpp"
 #include "InspectorNumberDrag.hpp"
 #include "PanelLayout.hpp"
 
@@ -11,7 +12,7 @@ class InspectorController {
     ComponentInspector& components_;
     const PanelLayout& panels_;
     Status issue_;
-    int scroll_{};
+    InspectorBody body_;
     std::string originalKey, originalDraft;
     std::optional<InspectorField> focused;
     static constexpr unsigned border = Palette::border, dim = Palette::muted, focusBorder = Palette::focus;
@@ -25,14 +26,9 @@ public:
     bool canvasSelected{};
     InspectorNumberDrag numberDrag;
     bool numberHover{};
-    void resetScroll() { scroll_ = 0; }
+    void resetScroll() { body_.reset(); }
     void body(int x, int w, int bottom, auto draw) {
-        constexpr int top = 150;
-        const int available = ui_.height - 26;
-        Box area{x - 7, top, w + 14, available - top};
-        scroll_ = std::clamp(scroll_ + ui_.scroll(area) * 30, 0, std::max(0, bottom - available));
-        if (bottom <= available) draw();
-        else ui_.region(area, area.x, top + scroll_, ui_.width, ui_.height, draw);
+        body_.draw(ui_, x, w, bottom, draw);
     }
 
     void commit(Document& doc, auto apply, auto external) {
@@ -125,8 +121,7 @@ public:
             }
             const int step = (w - 72) / 3;
             for (int i = 0; i < 3; ++i)
-                ui_.text({x + 73 + i * step, 457, step - 3, 18}, i == 0 ? "X" : i == 1 ? "Y" : "Z",
-                         i == 0 ? Palette::axisX : i == 1 ? Palette::axisY : Palette::axisZ, true);
+                InspectorAxes::label(ui_, {x + 73 + i * step, 457, step - 3, 18}, i);
             auto row = [&](int y, const std::string& title, InspectorField kx, InspectorField ky, InspectorField kz,
                            double vx, double vy, double vz, InspectorNumber number) {
                 ui_.text({x, y, 71, 24}, title, dim);
@@ -158,9 +153,9 @@ public:
             numericField(doc, 520, InspectorField::height(), objectData.height, InspectorNumber::integer(1, e.scene().canvasHeight));
             numericField(doc, 550, InspectorField::rotationZ(), objectData.rz, InspectorNumber::integer(-360, 360));
             const int half = (w - 73) / 2;
-            ui_.text({x, 580, 71, 24}, "Scale XY", dim);
-            numberBox(doc, {x + 73, 580, half - 2, 24}, objectData.scaleX, InspectorField::scaleX(), {.01, .0001, 10000});
-            numberBox(doc, {x + 73 + half, 580, half, 24}, objectData.scaleY, InspectorField::scaleY(), {.01, .0001, 10000});
+            ui_.text({x, 580, 71, 24}, "Scale", dim);
+            numberBox(doc, InspectorAxes::field(ui_, {x + 73, 580, half - 2, 24}, 0), objectData.scaleX, InspectorField::scaleX(), {.01, .0001, 10000});
+            numberBox(doc, InspectorAxes::field(ui_, {x + 73 + half, 580, half, 24}, 1), objectData.scaleY, InspectorField::scaleY(), {.01, .0001, 10000});
         }
     }
 

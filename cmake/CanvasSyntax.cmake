@@ -5,3 +5,8 @@ set(WidgetId [=[if (id == @value@) return tree.at(@index@-1);
 ]=])
 set(WidgetField [=[if (!tree.set(n@index@, "@type@", "@key@", @value@)) return false;
 ]=])
+set(WidgetStyle [=[if (!tree.style(n@index@, "@screen_theme@", "@local_style@")) return false;
+]=])
+set(WidgetScopedStyle [=[Alpha::Engine::UI::WidgetTree::StyleContext s@index@{@style_parent@};
+if (!tree.style(n@index@, "@screen_theme@", "@local_style@", @style_scope@, s@index@)) return false;
+]=])

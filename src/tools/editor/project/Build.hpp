@@ -4,6 +4,7 @@
 #include <Alpha/Engine/System.hpp>
 #include <future>
 #include "GameBuild.hpp"
+#include "BuildCleanup.hpp"
 
 namespace Editor {
 class Build {
@@ -11,7 +12,7 @@ class Build {
     Output& output_;
     BuildReport completed_, working_;
     std::future<Status> pending_;
-    enum class Target { Module, Game, Assets };
+    enum class Target { Module, Game, Assets, Clean };
     Target target_{Target::Module};
 
     static void collectOutput(void* context, std::string_view text) {
@@ -52,6 +53,16 @@ class Build {
     bool running() const { return pending_.valid(); }
     bool assetsOnly() const { return target_ == Target::Assets; }
     bool standalone() const { return target_ == Target::Game; }
+    bool cleaning() const { return target_ == Target::Clean; }
+    Status clean(BuildCleanup plan) {
+        if (running()) return Alpha::Engine::fail("Build in progress");
+        if (plan.exits()) return Alpha::Engine::fail("Close the editor before removing its module");
+        target_ = Target::Clean;
+        pending_ = std::async(std::launch::async, [this, plan = std::move(plan)] {
+            return plan.run([&](const auto& path) { output_.post(Output::Build, "Cleaning " + path); });
+        });
+        return {};
+    }
     Status reloadAssets() { return launch(Target::Assets); }
     Status start(bool game = false) { return launch(game ? Target::Game : Target::Module); }
     bool ready() {
@@ -60,6 +71,7 @@ class Build {
     const BuildReport& report() const { return completed_; }
     Status finish() {
         auto result = pending_.get();
+        if (cleaning()) completed_.clear();
         if (standalone()) completed_ = std::move(working_);
         return result;
     }

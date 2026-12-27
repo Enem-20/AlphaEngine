@@ -5,12 +5,16 @@
 #include "WidgetDrag.hpp"
 #include "WidgetInspector.hpp"
 #include "WidgetHierarchy.hpp"
+#include "StyleAssets.hpp"
 
 namespace Editor {
 class WidgetStage {
     using Page = Authoring::CanvasPreview;
     PreviewSource source_;
-    std::string code_, event_;
+    StyleAssets assets_;
+    StyleAssets::Resolved resolved_;
+    std::string code_, event_, previewCode_;
+    const auto& displayed() const { return previewCode_.empty() ? code_ : previewCode_; }
     std::unique_ptr<Page> canvas_;
     std::unique_ptr<PanelStage> panel_;
     unsigned selected_{}, root_{};
@@ -18,7 +22,10 @@ class WidgetStage {
     WidgetInspector inspector_;
     bool testing_{}, mapped_{}, layoutOnly_{};
     void mapSource() {
-        model_.load(code_, source_.path.extension() == ".lua", bool(panel_));
+        model_.load(code_, source_.path.extension() == ".lua", bool(panel_), resolved_.sheet);
+        if (canvas_)
+            for (auto& entry : canvas_->palettes) model_.addPalette(entry.name);
+        inspector_.loadStyles(model_);
         mapped_ = !panel_ && model_.matches(*canvas_);
     }
     WidgetSource model_;
@@ -41,16 +48,22 @@ class WidgetStage {
         event_.clear();
         if (source_.path.extension() == ".json") {
             auto layout = std::make_unique<PanelStage>();
-            if (auto status = layout->open(code_); status) {
+            auto data = assets_.resolve(displayed());
+            if (!data) return fail(data.error());
+            auto status = layout->open(data->text(displayed()));
+            if (!status && !data->sheet.empty()) return fail("Check roles and styles in the selected sheet");
+            if (status) {
                 if (auto result = layout->prepare(view_); !result) return result;
+                resolved_ = std::move(*data);
                 canvas_.reset();
                 panel_ = std::move(layout);
                 return {};
             }
         }
         auto next = std::make_unique<Page>();
-        auto status = source_.path.extension() == ".json" ? next->openJson(code_, source_.material)
-                                                          : next->open(code_, source_.material);
+        if (auto result = assets_.populate(*next); !result) return result;
+        auto status = source_.path.extension() == ".json" ? next->openJson(displayed(), source_.material)
+                                                          : next->open(displayed(), source_.material);
         if (!status) return status;
         if (auto result = next->prepare(view_); !result) return result;
         panel_.reset();
@@ -66,6 +79,7 @@ class WidgetStage {
 
   public:
     StageField field;
+    void reader(const auto& documents) { assets_.configure(documents); }
     void bind(auto fn) { publish_ = std::move(fn); }
     bool cancel() {
         if (field.cancel()) return true;
@@ -81,11 +95,26 @@ class WidgetStage {
         }
         return false;
     }
+    Status previewChange(Result<std::string> next) {
+        if (!next) return fail(next.error());
+        if (displayed() == *next) return {};
+        if (*next == code_) next->clear();
+        previewCode_.swap(*next);
+        if (auto status = reload(); !status) {
+            previewCode_.swap(*next);
+            return status;
+        }
+        return {};
+    }
     Status change(Result<std::string> next, bool publish = true) {
         if (!next) return fail(next.error());
-        if (code_ == *next) return {};
+        if (code_ == *next) return previewChange(std::move(next));
+        const bool prepared = previewCode_ == *next;
+        auto oldPreview = std::move(previewCode_);
+        previewCode_.clear();
         code_.swap(*next);
-        if (auto result = reload(); !result) {
+        if (auto result = prepared ? Status{} : reload(); !result) {
+            previewCode_ = std::move(oldPreview);
             code_.swap(*next);
             return result;
         }
@@ -111,7 +140,11 @@ class WidgetStage {
                 (path.extension() == ".lua" || path.extension() == ".json"));
     }
     Status open(PreviewSource source, const CodeDocument& document, Box view, int ordinal = -1) {
+        field.cancel();
+        previewCode_.clear();
         source_ = std::move(source);
+        assets_.scan(project.root / "assets");
+        model_.assets(assets_.paths());
         view_ = view;
         if (source_.path != document.path) return fail("UI source changed");
         code_ = document.text;
@@ -151,7 +184,7 @@ class WidgetStage {
                                }
                    });
     }
-    bool inspector(Surface& ui, int x, int w) {
+    bool inspector(Surface& ui, int x, int w, int footer = 26) {
         ui.text({x, 44, w, 24}, "UI Components", Palette::heading);
         ui.text({x, 73, w, 23}, source_.path.filename().string());
         if (ui.button({x, 102, w, 24}, "Open source")) return true;
@@ -159,16 +192,13 @@ class WidgetStage {
         int id = index(selected_);
         ui.text({x, 130, w, 22}, !field.error.empty() ? field.error : event_,
                 field.error.empty() ? Palette::heading : Palette::error);
-        if (!item) {
-            ui.text({x, 158, w, 25}, "Select a UI element");
+        if (testing_ || (!panel_ && !mapped_)) {
+            ui.text({x, 158, w, 25}, testing_ ? "Testing UI" : "Generated by script");
             return false;
         }
-        ui.group({x - 7, 154, w + 14, ui.height - 217}, item->components);
-        if (testing_ || !model_.valid(id)) {
-            ui.text({x, 182, w, 25}, testing_ ? "Testing UI" : "Generated by script");
-            return false;
-        }
-        inspector_.draw(ui, x, w, field, model_, id, [this](auto next) { return change(std::move(next)); });
+        inspector_.draw(ui, x, w, field, model_, id, [this](auto next) { return change(std::move(next)); },
+                        [this](auto next) { return previewChange(std::move(next)); },
+                        item ? item->components : "", footer);
         return false;
     }
     template <class Render = std::nullptr_t>
@@ -217,7 +247,7 @@ class WidgetStage {
                          testing_, layoutOnly_);
         auto render = [&](auto& page) -> Status {
             auto [start, projected, inactive] = preview_.draw(ui, frame, region, view, dt, panel_.get(),
-                isolation_, root_, testing_, layoutOnly_, source_.path, code_, preview);
+                isolation_, root_, testing_, layoutOnly_, source_.path, resolved_.text(displayed()), preview);
             if (!projected || preview_.context.regions.empty()) {
                 if (auto status = page.prepare(view); !status) return status;
             }

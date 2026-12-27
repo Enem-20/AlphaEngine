@@ -12,6 +12,24 @@ class WidgetSource {
     using Range = Authoring::JsonSource::Range;
     std::vector<WidgetParser::Node> nodes_;
     std::string text_;
+    Range theme_{};
+    struct Sheet {
+        Range range{};
+        std::string key, base;
+        std::vector<std::string> palettes;
+        std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> roles;
+        void read(const Alpha::Json::Value& data) {
+            if (auto* name = data.find("name"); name && name->getIf<std::string>()) base = *name->getIf<std::string>();
+            if (auto* list = data.find("palettes"); list && list->getIf<Alpha::Json::Object>())
+                for (const auto& [label, value] : *list->getIf<Alpha::Json::Object>()) palettes.push_back(label);
+            if (auto* list = data.find("roles"); list && list->getIf<Alpha::Json::Object>())
+                for (const auto& [label, fields] : *list->getIf<Alpha::Json::Object>())
+                    if (auto* values = fields.getIf<Alpha::Json::Object>())
+                        for (const auto& [field, value] : *values)
+                            if (auto* color = value.getIf<std::string>()) roles[label][field] = *color;
+        }
+    } sheet_;
+    std::vector<std::string> assets_;
     bool lua_{}, named_{};
     std::map<std::string, int, std::less<>> names_;
 
@@ -27,18 +45,20 @@ class WidgetSource {
 
   public:
     using Changes = std::map<std::string, std::string>;
-    void load(std::string_view text, bool lua, bool named) {
+    void load(std::string_view text, bool lua, bool named, std::string_view external = {}) {
         nodes_.clear();
         names_.clear();
         text_ = text;
         lua_ = lua;
         named_ = named;
+        theme_ = {};
+        sheet_ = {};
         if (lua) {
             if (!WidgetParser::parseLua(text_, nodes_)) nodes_.clear();
         } else
             WidgetParser::json(
                 text, named, nodes_, names_, [this](int i, auto key) { return value(i, key); },
-                [this](auto key) { return index(key); });
+                [this](auto key) { return index(key); }, theme_, sheet_, external);
     }
     bool matches(const auto& page) const {
         if (!lua_) return true;
@@ -59,6 +79,35 @@ class WidgetSource {
         const auto owner = parent(i);
         return valid(owner) && (nodes_[owner].kind == "Column" || UI::Arrangement::accepts(nodes_[owner].kind));
     }
+    const auto& source() const { return text_; }
+    const auto& roles() const { return sheet_.roles; }
+    const auto& baseStyle() const { return sheet_.base; }
+    void assets(const std::vector<std::string>& paths) { assets_ = paths; }
+    const auto& styleAssets() const { return assets_; }
+    const auto& styleAsset() const { return sheet_.key; }
+    void addPalette(std::string_view key) { sheet_.palettes.emplace_back(key); }
+    const auto& palettes() const { return sheet_.palettes; }
+    bool inlineStyle() const { return sheet_.range.end && sheet_.key.empty(); }
+    Result<std::string> patchAsset(const std::string& key) const {
+        if (!named_ || inlineStyle()) return fail("Expected an external style");
+        if (key == sheet_.key) return text_;
+        auto copy = text_;
+        if (key.empty()) {
+            if (!sheet_.range.end) return copy;
+            auto start = copy.rfind("\"$style\"", sheet_.range.begin);
+            if (start == copy.npos) return fail("Invalid sheet reference");
+            auto end = copy.find_first_not_of(" \t\r\n", sheet_.range.end);
+            if (end != copy.npos && copy[end] == ',') ++end;
+            else {
+                auto comma = copy.find_last_not_of(" \t\r\n", start - 1);
+                if (comma != copy.npos && copy[comma] == ',') start = comma;
+            }
+            copy.erase(start, end - start);
+        } else if (sheet_.range.end)
+            copy.replace(sheet_.range.begin, sheet_.range.end - sheet_.range.begin, quote(key));
+        else copy.insert(copy.find('{') + 1, "\"$style\": " + quote(key) + ", ");
+        return copy;
+    }
     bool named() const { return named_; }
     int index(std::string_view key) const {
         auto found = names_.find(key);
@@ -70,8 +119,17 @@ class WidgetSource {
         if (!valid(i)) return fallback;
         auto& fields = nodes_[i].fields;
         auto it = fields.find(key);
-        if (it == fields.end()) return fallback;
-        auto s = raw(it->second);
+        Range range{};
+        if (it != fields.end()) range = it->second;
+        else if (!sheet_.roles.empty() && WidgetFields::color(key, true)) {
+            auto role = sheet_.roles.find(value(i, "role"));
+            if (role != sheet_.roles.end()) {
+                auto field = role->second.find(key);
+                if (field != role->second.end()) return field->second;
+            }
+        }
+        if (!range.end) return fallback;
+        auto s = raw(range);
         if (named_ && s.starts_with('[') && !s.contains('"')) {
             std::erase_if(s, [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; });
             return s;
@@ -82,6 +140,27 @@ class WidgetSource {
         }
         if (s.starts_with('\'') && s.ends_with('\'')) return s.substr(1, s.size() - 2);
         return s;
+    }
+    std::string theme() const {
+        if (!named_) return value(0, "theme", "Original");
+        if (theme_.end) {
+            auto parsed = Alpha::Json::Codec{}.parse(raw(theme_));
+            if (parsed && parsed->getIf<std::string>()) return *parsed->getIf<std::string>();
+        }
+        return sheet_.base.empty() ? "Original" : sheet_.base;
+    }
+    Result<std::string> patchTheme(const std::string& name) const {
+        if (!named_) return patch(0, {{"theme", name}});
+        auto copy = text_;
+        if (theme_.end)
+            copy.replace(theme_.begin, theme_.end - theme_.begin, quote(name));
+        else {
+            auto open = copy.find('{');
+            if (open == std::string::npos) return fail("Invalid panel");
+            bool empty = copy.find_first_not_of(" \t\n\r", open + 1) == copy.find('}', open + 1);
+            copy.insert(open + 1, "\"$theme\": " + quote(name) + (empty ? "" : ", "));
+        }
+        return copy;
     }
     double number(int i, std::string_view key, double fallback = 0) const {
         double n;

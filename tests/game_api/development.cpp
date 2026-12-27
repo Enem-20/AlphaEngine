@@ -446,8 +446,50 @@ void reload(Runtime& game) {
 }
 
 #if ALPHA_PORTABLE_LUA && ALPHA_HAS_STATIC_REFLECTION
+void styleScopes(UI::GameCanvas& canvas) {
+    UI::JsonScreen json(canvas);
+    CHECK_ERROR(json.open(R"({"type":"Canvas","scope":"Parent"})"));
+    CHECK_ERROR(json.open(R"({"type":"Canvas","scope":"Children","style":"Missing"})"));
+    MUST(json.open(R"({"type":"Canvas","theme":"Walnut","children":[
+        {"type":"Label","id":"branch","style":"Pine","scope":"Subtree","children":[
+            {"type":"Label","id":"self","style":"Slate","children":[{"type":"Label","id":"below"}]},
+            {"type":"Label","id":"inner","style":"Original","scope":"Children","children":[
+                {"type":"Label","id":"child","style":"Inherit","color":"#112233","children":[{"type":"Label","id":"deep"}]}]},
+            {"type":"Label","id":"outer","style":"Plum","scope":"Descendants","children":[
+                {"type":"Label","id":"level","children":[{"type":"Label","id":"leaf"}]}]}]},
+        {"type":"Label","id":"sibling"}]})"));
+    auto color = [&](const char* id) { return json.find(id)->getComponent<UI::Label>()->color; };
+    auto text = [](const char* style) { return (UI::widgetStyle(style)->text << 8) | 255u; };
+    CHECK(color("branch") == text("Pine") && color("self") == text("Slate") && color("below") == text("Pine"));
+    CHECK(color("inner") == text("Pine") && color("child") == 0x112233ff && color("deep") == text("Pine"));
+    CHECK(color("outer") == text("Pine") && color("level") == text("Plum") && color("leaf") == text("Plum"));
+    CHECK(color("sibling") == text("Walnut"));
+    json.close();
+    UI::LuaScreen lua(canvas);
+    CHECK_ERROR(lua.open("ui:mount(Canvas{scope=false})"));
+    CHECK_ERROR(lua.open("ui:mount(Canvas{scope='Parent'})"));
+    CHECK_ERROR(lua.open("ui:mount(Canvas{scope='Descendants',style='Missing'})"));
+    MUST(lua.open(R"(
+        ui:mount(Canvas{theme="Walnut",
+            Label{id="branch",style="Pine",scope="Subtree",
+                Label{id="self",style="Slate",Label{id="below"}},
+                Label{id="inner",style="Original",scope="Children",
+                    Label{id="child",style="Inherit",color="#112233",Label{id="deep"}}},
+                Label{id="outer",style="Plum",scope="Descendants",Label{id="level",Label{id="leaf"}}}},
+            Label{id="sibling"}})
+        local function color(id) return ui:widget(id):getComponent("Label").color end
+        assert(color("branch") ~= color("self") and color("branch") == color("below"))
+        assert(color("inner") == color("branch") and color("child") == 0x112233ff and color("deep") == color("branch"))
+        assert(color("outer") == color("branch") and color("level") ~= color("branch") and color("leaf") == color("level"))
+        assert(color("sibling") ~= color("branch"))
+    )"));
+    MUST(lua.close());
+    CHECK(canvas.size() == 0);
+}
+
 void screen(Runtime& game) {
     auto& canvas = game.ui();
+    styleScopes(canvas);
     UI::LuaScreen panel(canvas);
     MUST(panel.setMaterial("materials/default.mat"));
     MUST(panel.open(R"(

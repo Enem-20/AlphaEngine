@@ -2,6 +2,7 @@
 
 #include "StageStack.hpp"
 #include "MaterialStage.hpp"
+#include "StyleStage.hpp"
 #include "WidgetStage.hpp"
 #include "OriginStage.hpp"
 #include "Origin.hpp"
@@ -36,6 +37,31 @@ inline Status changeStageText(ScriptInspector& script, bool redo, auto apply) {
     if (!status) script.undo(!redo);
     return status;
 }
+
+struct StyleEditor {
+    struct Inspector { const ScriptInspector& script; };
+    struct Viewport {};
+    StyleStage stage;
+    static constexpr bool sceneNavigation = false, usesTiles = false;
+    static bool accepts(const std::filesystem::path& path, const std::filesystem::path& assets) {
+        return StyleAssets::accepts(path, assets);
+    }
+    const auto& path() const { return stage.path; }
+    bool cancel() { return stage.field.cancel(); }
+    Status reload(const std::string& text) { return stage.change(text); }
+    Status history(ScriptInspector& script, bool redo) {
+        return changeStageText(script, redo, [&](const auto& text) { return reload(text); });
+    }
+    void hierarchy(Surface& ui, int width, int bottom) { stage.hierarchy(ui, width, bottom); }
+    void inspect(StageInspector panel, Inspector context, auto& actions) {
+        if (stage.inspector(panel.ui, panel.x, panel.width, context.script.modified(path()))) actions.open(path());
+    }
+    Status draw(StageViewport& frame, Viewport) {
+        frame.styled = true;
+        stage.preview(frame.ui, frame.region, frame.close);
+        return {};
+    }
+};
 
 struct MaterialEditor {
     struct Inspector { const ScriptInspector& script; };
@@ -82,17 +108,15 @@ struct WidgetEditor {
         stage.hierarchy(ui, width, bottom);
     }
     void inspect(StageInspector panel, Inspector context, auto& actions) {
-        if (stage.inspector(panel.ui, panel.x, panel.width)) {
+        auto* owner = context.document.edit.object();
+        auto type = owner && context.canAttach && panel.ui.height > 480 ? stage.componentType() : std::string{};
+        const bool attach = !type.empty() &&
+            ComponentAttachment::check(context.document, *owner, {type, {}}) == ComponentAttachment::Check::Available;
+        if (stage.inspector(panel.ui, panel.x, panel.width, attach ? 68 : 26)) {
             actions.open(path());
             return;
         }
-        auto* owner = context.document.edit.object();
-        if (!owner || !context.canAttach || panel.ui.height <= 480) return;
-        const auto type = stage.componentType();
-        if (type.empty()) return;
-        if (ComponentAttachment::check(context.document, *owner, {type, {}}) != ComponentAttachment::Check::Available)
-            return;
-        if (panel.ui.button({panel.x, panel.ui.height - 62, panel.width, 25}, "Attach to " + owner->name))
+        if (attach && panel.ui.button({panel.x, panel.ui.height - 62, panel.width, 25}, "Attach to " + owner->name))
             actions.attach(type);
     }
     Status draw(StageViewport& frame, Viewport preview) {
@@ -118,5 +142,5 @@ struct OriginEditor {
     Status history(ScriptInspector&, bool redo) { return stage.undo(redo); }
 };
 
-using AssetStages = StageStack<MaterialEditor, WidgetEditor, OriginEditor>;
+using AssetStages = StageStack<StyleEditor, MaterialEditor, WidgetEditor, OriginEditor>;
 }

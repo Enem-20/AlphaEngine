@@ -156,6 +156,8 @@ class HeaderReader {
         if (!pattern(layout, "code", name)) return false;
         std::vector<Object> nodes(1);
         std::vector<unsigned> parents{0};
+        std::vector<bool> scoped{false};
+        std::string theme;
         while (starts(CanvasTemplates::WidgetNode)) {
             const unsigned id = unsigned(nodes.size());
             unsigned parent{};
@@ -183,6 +185,25 @@ class HeaderReader {
                     if (tag == "value") return literal(value);
                     return false;
                 }) || !node.emplace(key,std::move(value)).second) return false;
+            }
+            const bool branch = starts(CanvasTemplates::WidgetScopedStyle);
+            if (scoped[parent] && !branch) return false;
+            scoped.push_back(branch);
+            if (branch || starts(CanvasTemplates::WidgetStyle)) {
+                std::string local, inherited, scope;
+                if (!statement(branch ? CanvasTemplates::WidgetScopedStyle : CanvasTemplates::WidgetStyle, [&](View tag) {
+                    if (tag == "index") return index();
+                    if (tag == "style_parent") return !scoped[parent] || take("s" + std::to_string(parent));
+                    if (tag == "style_scope") return string(scope);
+                    if (tag == "screen_theme") return identifierString(inherited);
+                    return tag == "local_style" && identifierString(local);
+                })) return false;
+                if (id == 1) {
+                    theme = inherited;
+                    if (theme != "Original") node["theme"] = theme;
+                } else if (inherited != (theme.empty() ? "Original" : theme)) return false;
+                if (local != "Inherit") node["style"] = local;
+                if (!scope.empty()) node["scope"] = scope;
             }
         }
         if (nodes.size() < 2 || !pattern(layout, "names", name, unsigned(nodes.size()-1))) return false;

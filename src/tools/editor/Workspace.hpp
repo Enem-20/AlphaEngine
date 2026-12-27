@@ -103,6 +103,7 @@ class Workspace {
     ProjectFinder finder_;
     AssetStages stages_;
     std::unique_ptr<PlatformPanel> platforms_;
+    std::optional<BuildCleanup> cleanupOnExit_;
     StageField palette_;
     OriginStage* origin() {
         auto* editor = stages_.get<OriginEditor>();
@@ -143,6 +144,7 @@ class Workspace {
         if (!script_.active || script_.document().path != source.path) script_.browse(source.path);
         if (!script_.active || script_.document().path != source.path) return;
         auto next = std::make_unique<WidgetEditor>();
+        next->stage.reader(script_.sources());
         if (auto status = next->stage.open(std::move(source), script_.document(), objects().view.area, ordinal); !status) {
             report(std::move(status), {});
             return;
@@ -427,14 +429,14 @@ class Workspace {
         components_.materials.close();
         creator_.active = false;
         if (!origin()) {
-            if (kind == Creator::Material) previewAsset(creator_.path());
+            if (kind == Creator::Material || kind == Creator::Style) previewAsset(creator_.path());
             else openSource(creator_.path());
         } else {
             files_.refresh();
             script_.refresh();
             components_.reset();
         }
-        if (kind == Creator::Graph) {
+        if (kind == Creator::Graph || kind == Creator::Style) {
             report({}, "Created " + creator_.name);
             return;
         }
@@ -497,6 +499,10 @@ class Workspace {
     }
     void finishBuild() {
         auto status = build_.finish();
+        if (build_.cleaning()) {
+            report(std::move(status), "Build outputs cleaned");
+            return;
+        }
         if (componentFiles_.busy()) {
             finishComponentBuild(std::move(status));
             return;
@@ -1114,7 +1120,7 @@ class Workspace {
         }
         if (edit && stages_.field()) {
             StageInspector panel{ui_, x, w};
-            auto contexts = std::tuple{MaterialEditor::Inspector{script_},
+            auto contexts = std::tuple{StyleEditor::Inspector{script_}, MaterialEditor::Inspector{script_},
                                        WidgetEditor::Inspector{document_, !stages_.scene() && !build_.running()}};
             StageActions actions{
                 [&](std::filesystem::path path) { openSource(std::move(path)); },
@@ -1333,7 +1339,7 @@ class Workspace {
         if (!play_.playing() && stages_.field()) {
             objects().view.fit({region.x, region.y + 31, region.w, region.h - 31}, viewedScene(), false);
             StageViewport frame{runtime_, ui_, region, objects().view.area, styled_};
-            auto contexts = std::tuple{MaterialEditor::Viewport{tiles_, shaders_, build_.running()},
+            auto contexts = std::tuple{StyleEditor::Viewport{}, MaterialEditor::Viewport{tiles_, shaders_, build_.running()},
                                        WidgetEditor::Viewport{dialogue_, dt, !previewFailed_ && !build_.running()}};
             Status result;
             stages_.visitPanel([&]<class T>(T& editor) {
@@ -1375,6 +1381,11 @@ class Workspace {
             if (stage) {
                 if (ui_.button({a + 4, region.y + 4, 80, 22}, "Scene")) {
                     closeStages();
+                    return {};
+                }
+            } else if (!play_.playing() && script_.active && StyleAssets::accepts(script_.document().path, Editor::project.root / "assets")) {
+                if (ui_.button({a + 4, region.y + 4, 80, 22}, "Edit style")) {
+                    pendingPreview_ = script_.document().path;
                     return {};
                 }
             } else if (!play_.playing() && script_.active && WidgetStage::supports(script_.document().path)) {
@@ -1585,9 +1596,17 @@ class Workspace {
                     if (auto result = script_.fileRemoved(Editor::project.root / "game.platforms.json"); !result)
                         report(std::move(result), {});
                 const bool start = platforms_->buildRequested();
+                auto cleanup = platforms_->takeCleanup();
                 platforms_.reset();
                 files_.refresh();
-                if (start) build(true);
+                if (cleanup && cleanup->exits()) {
+                    if (save()) {
+                        cleanupOnExit_ = std::move(cleanup);
+                        runtime_.requestQuit();
+                    }
+                } else if (cleanup) {
+                    report(build_.clean(std::move(*cleanup)), "Cleaning build outputs");
+                } else if (start) build(true);
             }
             if (auto status = input_.listen(platforms_ && platforms_->typing(), window); !status) return status;
             if (auto status = ui_.finish(); !status) return status;
@@ -1609,6 +1628,7 @@ class Workspace {
             if (auto s = build_.reloadAssets(); !s) report(std::move(s), {});
         const bool choosing = components_.choicesOpen() || (stageField() && stageField()->choosing());
         const bool scrubbing = inspector_.numberDrag.active();
+        if (auto* field = stageField(); field && field->active()) field->modifiers(window);
         components_.beginChoices();
         inspector_.numberHover = false;
         const bool fileMenu = files_.capturing();
@@ -1667,9 +1687,7 @@ class Workspace {
             if (!window || modal || play_.playing() || window->isKeyPressed(Alpha::Engine::Key::Escape)) {
                 inspector_.numberDrag.cancel(objectDoc());
             } else {
-                const bool shift = window->isKeyDown(Alpha::Engine::Key::LeftShift) || window->isKeyDown(Alpha::Engine::Key::RightShift);
-                const bool alt = window->isKeyDown(Alpha::Engine::Key::LeftAlt) || window->isKeyDown(Alpha::Engine::Key::RightAlt);
-                auto result = inspector_.numberDrag.update(objectDoc(), pointer, shift ? 10. : alt ? .1 : 1.,
+                auto result = inspector_.numberDrag.update(objectDoc(), pointer, InspectorMotion::speed(window),
                                                 [&](const auto& key, const auto& value) { inspector_.focusField(key, value); });
                 if (!result) report(fail(result.error()), {});
                 else if (*result) report({}, "Modified");
@@ -1956,6 +1974,7 @@ class Workspace {
   public:
     Workspace(Runtime& runtime, std::filesystem::path path, PlayModules& modules)
         : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) {}
+    auto takeCleanup() { return std::move(cleanupOnExit_); }
     ~Workspace() {
         while (componentFiles_.busy()) finishBuild();
         if (play_.playing())

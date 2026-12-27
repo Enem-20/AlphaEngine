@@ -6,10 +6,11 @@
 namespace Editor {
 class InspectorDropdown {
     Box anchor_{};
-    int selected_{}, first_{};
+    int selected_{}, first_{}, highlighted_{};
     bool open_{};
 
   public:
+    int highlighted() const { return highlighted_; }
     bool active() const { return open_; }
     void close() { open_ = false; }
     void place(Box box) { anchor_ = box; }
@@ -51,9 +52,11 @@ class InspectorDropdown {
         first_ = std::clamp(first_ + ui.scroll(box), 0, count - rows);
         ui.fill(box, Palette::surface);
         ui.outline(box, 0x626469);
+        highlighted_ = selected_;
         const bool pointer = ui.hover(box);
         for (int i = first_; i < first_ + rows; ++i) {
             Box item{box.x + 1, box.y + 1 + (i - first_) * row, box.w - 2, row};
+            if (ui.hover(item)) highlighted_ = i;
             if (ui.hover(item) || (!pointer && selected_ == i))
                 ui.fill(item, Palette::accent);
             if (current == i)

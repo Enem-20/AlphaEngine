@@ -3,6 +3,7 @@
 
 #include "Surface.hpp"
 #include "WidgetFields.hpp"
+#include "StyleDraft.hpp"
 #include <filesystem>
 #include <utility>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -24,10 +25,11 @@ class Creator {
                                       {"Slang Shader", "assets/shaders", ".slang", "NewShader"},
                                       {"Material", "assets/materials", ".mat", "NewMaterial"},
                                       {"Palette Texture", "assets/materials", ".material.json", "NewTexture"},
-                                      {"Dialogue Graph", "assets/dialogues", ".json", "NewDialogue"}};
+                                      {"Dialogue Graph", "assets/dialogues", ".json", "NewDialogue"},
+                                      {"UI Style", "assets/ui/styles", ".style.json", "NewStyle"}};
 
   public:
-    enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph } kind{};
+    enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph, Style } kind{};
     static inline const auto& widgets = WidgetFields::controls();
     unsigned widget{};
     bool active{};
@@ -51,6 +53,8 @@ class Creator {
     }
     std::string source(unsigned slot = 0) const {
         switch (kind) {
+        case Style:
+            return StyleDraft::create(name);
         case Graph:
             return R"({
   "characters": [
@@ -151,12 +155,12 @@ class Creator {
                 focus.clear();
             }
         }
-        field(299, "File", name);
-        ui.text({x, 330, w, 24}, path().lexically_relative(root_).generic_string(), Palette::muted);
+        field(329, "File", name);
+        ui.text({x, 360, w, 24}, path().lexically_relative(root_).generic_string(), Palette::muted);
         const bool attach = selected && kind <= Screen;
-        int y = 363;
+        int y = 393;
         if (kind == Component) {
-            ui.text({x, 354, w, 24}, implementation().lexically_relative(root_).generic_string(), Palette::muted);
+            ui.text({x, 384, w, 24}, implementation().lexically_relative(root_).generic_string(), Palette::muted);
             y += 24;
         }
         if (kind == Screen) {

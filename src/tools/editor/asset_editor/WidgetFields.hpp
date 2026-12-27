@@ -5,8 +5,11 @@
 
 namespace Editor {
 class WidgetFields {
-    using Schema = UI::WidgetSchema;
+  public:
     enum class Kind { Number, Flag, Text, Color };
+
+  private:
+    using Schema = UI::WidgetSchema;
     struct Field {
         std::string_view key;
         Kind kind;
@@ -50,11 +53,14 @@ class WidgetFields {
         }();
         return definitions;
     }
+
+  public:
     static Kind lookup(std::string_view key, bool named) {
+        if (key == "theme" || key == "style" || key == "scope") return Kind::Text;
         if (named) {
             if (key == "visible") return Kind::Flag;
             if (key == "align") return Kind::Number;
-            if (key == "parent" || key == "sprite") return Kind::Text;
+            if (key == "parent" || key == "sprite" || key == "role") return Kind::Text;
         }
         for (auto& entry : definitions())
             for (auto& field : entry.fields)
@@ -62,7 +68,6 @@ class WidgetFields {
         return Kind::Number;
     }
 
-  public:
     static const auto& controls() {
         static const auto result = [] {
             std::vector<std::string_view> types;
@@ -84,7 +89,8 @@ class WidgetFields {
     static bool color(std::string_view key, bool named) { return lookup(key, named) == Kind::Color; }
     static bool flag(std::string_view key, bool named) { return lookup(key, named) == Kind::Flag; }
     static bool text(std::string_view key, bool named) {
-        return lookup(key, named) == Kind::Text || color(key, named);
+        const auto kind = lookup(key, named);
+        return kind == Kind::Text || kind == Kind::Color;
     }
     static void each(const auto& source, int id, auto prop) {
         if (source.named()) {

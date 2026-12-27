@@ -1,9 +1,28 @@
 #pragma once
 #include "PlayApi.hpp"
 #include "ScriptInspector.hpp"
+#include "StyleAssets.hpp"
+#include <chrono>
 namespace Editor {
 class DialoguePreview {
     const PlayApi* api_{};
+    std::string source_, resolved_;
+    std::chrono::steady_clock::time_point check_{};
+    const std::string& resolve(const ScriptInspector& inspector) {
+        const auto& text = inspector.document().text;
+        if (!text.contains("$style")) return text;
+        const auto now = std::chrono::steady_clock::now();
+        if (text != source_ || now >= check_) {
+            check_ = now + std::chrono::milliseconds(500);
+            StyleAssets assets;
+            assets.configure(inspector.sources());
+            assets.scan(project.root / "assets");
+            auto data = assets.resolve(text);
+            source_ = text;
+            resolved_ = data ? std::move(data->layout) : std::string{};
+        }
+        return resolved_.empty() ? text : resolved_;
+    }
   public:
     void bind(const PlayApi* api) { api_ = api; }
     std::filesystem::path source() const { return api_ && api_->source ? api_->source() : std::filesystem::path{}; }
@@ -30,7 +49,7 @@ class DialoguePreview {
                api_->preview(inspector.document().path,inspector.document().text,controls,area,nullptr,nullptr);
     }
     void draw(const ScriptInspector& inspector, Surface& controls, Runtime& runtime, Box view) {
-        if (api_ && api_->preview) api_->preview(inspector.document().path,inspector.document().text,controls,view,&runtime,nullptr);
+        if (api_ && api_->preview) api_->preview(inspector.document().path,resolve(inspector),controls,view,&runtime,nullptr);
     }
 };
 }

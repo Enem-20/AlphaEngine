@@ -115,15 +115,25 @@ struct WidgetParser {
         }
         return !nodes_.empty();
     }
-    static void json(std::string_view text, bool named, auto& nodes_, auto& names_, auto value, auto index) {
+    static void json(std::string_view text, bool named, auto& nodes_, auto& names_, auto value, auto index, Range& theme, auto& sheetInfo, std::string_view external) {
         Alpha::Json::Value doc;
         auto root = Authoring::JsonSource::parse(text, doc);
         if (!root) return;
         if (!named)
             jsonNode(*root, -1, nodes_, named, names_, value);
         else {
+            theme = root->field("$theme").range;
+            const auto& sheet = root->field("$style");
+            sheetInfo.range = sheet.range;
+            if (const auto* data = doc.find("$style")) {
+                if (const auto* ref = data->getIf<std::string>()) {
+                    sheetInfo.key = *ref;
+                    auto asset = Alpha::Json::Codec{}.parse(external);
+                    if (asset) sheetInfo.read(*asset);
+                } else sheetInfo.read(*data);
+            }
             for (const auto& part : root->children)
-                if (part.key != "$pixelScale") jsonNode(part, -1, nodes_, named, names_, value);
+                if (part.key != "$pixelScale" && part.key != "$theme" && part.key != "$style") jsonNode(part, -1, nodes_, named, names_, value);
             for (auto& [key, id] : names_)
                 nodes_[id].parent = index(value(id, "parent"));
         }

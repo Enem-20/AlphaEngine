@@ -3,6 +3,7 @@
 #include "PlatformExport.hpp"
 #include "PlatformTree.hpp"
 #include "BuildResults.hpp"
+#include "CleanBuildPanel.hpp"
 #include "TextInput.hpp"
 
 namespace Editor {
@@ -10,6 +11,7 @@ class PlatformPanel {
     PlatformProfiles model_;
     PlatformTree tree_;
     std::optional<GameBuildPlan> plan_;
+    std::optional<CleanBuildPanel> cleaner_;
     BuildReport results_;
     bool showingResults_{}, build_{};
     std::filesystem::path root_;
@@ -220,6 +222,10 @@ class PlatformPanel {
         return {};
     }
     bool buildRequested() const noexcept { return build_; }
+    std::optional<BuildCleanup> takeCleanup() {
+        if (cleaner_) return cleaner_->take();
+        return {};
+    }
     bool saved() const noexcept { return saved_; }
     bool typing() const noexcept { return typing_; }
     bool draw(Surface &ui, const auto &events, Window *window) {
@@ -233,6 +239,11 @@ class PlatformPanel {
             }
         ui.fill({0, 0, ui.width, ui.height}, Palette::inset);
         int width = std::min(1180, ui.width - 32), x = (ui.width - width) / 2;
+        if (cleaner_) {
+            const auto action = cleaner_->draw(ui, x, width, close);
+            if (action == CleanBuildPanel::Action::Back) cleaner_.reset();
+            return action != CleanBuildPanel::Action::Clean;
+        }
         const int startX = x + (width < 712 ? 106 : 156);
         const int tab = width < 712 ? 95 : 122;
         ui.text({x, 10, startX - x - 4, 30}, dirty_ ? "Platforms *" : "Platforms", 0xf0f0f0);
@@ -254,6 +265,16 @@ class PlatformPanel {
             offset_ = 0;
         }
         const bool selected = !model_.builds.empty();
+        if (ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
+            auto project = Editor::project;
+            project.root = root_;
+            typing_ = false;
+            if (auto status = cleaner_.emplace(project).open(root_, model_); !status) {
+                cleaner_.reset();
+                notify(std::move(status), {});
+            }
+            return true;
+        }
         bool start = ui.button({x + width - 184, ui.height - 38, 184, 27},
             std::string(dirty_ ? "Apply & Build" : "Build Game") + " (" + std::to_string(model_.builds.size()) + ")",
             false, selected);
@@ -291,7 +312,7 @@ class PlatformPanel {
                     showingResults_ ? "Linked RAM includes code and static data. Runtime peaks are separate." :
                     !recipe.error.empty() ? recipe.error : !recipe.bootstrap.empty() ?
                     "First build will prepare " + recipe.bootstrap : "Check targets to build. Select a name to configure it.";
-        ui.text({x, ui.height - 38, width - 192, 30}, message_.empty() ? hint : message_,
+        ui.text({x, ui.height - 38, width - 290, 30}, message_.empty() ? hint : message_,
                 error_ ? Palette::error : Palette::secondary);
         return true;
     }

@@ -11,6 +11,18 @@ namespace Alpha::Engine::Authoring {
 #if ALPHA_PORTABLE_LUA && ALPHA_HAS_STATIC_REFLECTION
 class CanvasPreview {
   public:
+#if ALPHA_EDITOR
+    std::map<std::string, UI::WidgetStyle, std::less<>> paletteNames;
+    std::vector<UI::WidgetStyle> palettes;
+    void setPalettes(std::map<std::string, UI::WidgetStyle, std::less<>> colors) {
+        paletteNames = std::move(colors);
+        palettes.clear();
+        for (auto& [key, value] : paletteNames) {
+            value.name = key;
+            palettes.push_back(value);
+        }
+    }
+#endif
     struct Widget {
         unsigned id, parent, source;
         UI::Pixels area, visible;
@@ -161,6 +173,9 @@ class CanvasPreview {
         width = height = 0;
         auto& screen = screens.emplace_back().lua;
         screen = std::make_unique<UI::LuaScreen>(canvas);
+#if ALPHA_EDITOR
+        screen->palettes(palettes);
+#endif
         if (auto result = screen->setMaterial(material.c_str()); !result) return result;
         return screen->open(code.data(), unsigned(code.size()));
     }
@@ -168,6 +183,9 @@ class CanvasPreview {
         width = height = 0;
         auto& screen = screens.emplace_back().json;
         screen = std::make_unique<UI::JsonScreen>(canvas);
+#if ALPHA_EDITOR
+        screen->palettes(palettes);
+#endif
         if (auto status = screen->setMaterial(material.c_str()); !status) return status;
         return screen->open(code);
     }

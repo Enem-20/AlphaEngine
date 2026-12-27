@@ -238,8 +238,10 @@ class Surface {
         textWithFont(area, text, color, mono ? "ui/Code.fnt" : "", mono ? 9.f * 36 / 22 : 14, center);
     }
     bool button(Box b, std::string_view title, bool active = false, bool enabled = true) {
-        rawFill(b, active ? theme.accent : hover(b) && enabled ? Palette::hover : theme.button);
-        outline(b, active ? Palette::focus : Palette::border);
+        rawFill(b, active ? Palette::focus : Palette::border);
+        if (b.w > 2 && b.h > 2)
+            rawFill({b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                    active ? theme.accent : hover(b) && enabled ? Palette::hover : theme.button);
         text(b, title, enabled ? Palette::text : Palette::disabled, true);
         return enabled && click(b);
     }
