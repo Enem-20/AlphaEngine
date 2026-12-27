@@ -1,0 +1,85 @@
+#pragma once
+#include "AlphaEngine.slangh"
+
+#include "LightContract2D.slangh"
+
+int rayIndex(float index) {
+    return int(index - float(rayCount) * floor(index / float(rayCount)));
+}
+
+float rayVisibility(float index, float2 delta, float distance) {
+    float4 ray = shadowRays[rayIndex(index)];
+    float gap = ray.x - distance;
+    float2 contact = ray.zw;
+    float2 edge = (contact - delta) * sign(contact);
+    if (contact.x != 0.0) gap = max(gap, edge.x);
+    if (contact.y != 0.0) gap = max(gap, edge.y);
+    return saturate(1.0 + gap * shadowFilter.z);
+}
+
+float rayPair(float angle, float2 delta, float distance) {
+    float index = floor(angle - 0.5);
+    return lerp(rayVisibility(index, delta, distance), rayVisibility(index + 1.0, delta, distance),
+                angle - 0.5 - index);
+}
+
+float transmission(float2 delta) {
+    float distance = max(abs(delta.x), abs(delta.y));
+    if (distance <= 0.001) return 1.0;
+    const float halfFace = faceSize * 0.5;
+    float angle;
+    if (abs(delta.x) >= abs(delta.y))
+        angle = halfFace * ((delta.x > 0.0 ? 1.0 : 5.0) + delta.y / delta.x);
+    else
+        angle = halfFace * ((delta.y > 0.0 ? 3.0 : 7.0) - delta.x / delta.y);
+    float index = floor(angle);
+    float blocker = min(shadowRays[rayIndex(index)].y,
+                        min(shadowRays[rayIndex(index - 5.0)].y, shadowRays[rayIndex(index + 5.0)].y));
+    if (distance <= blocker) return 1.0;
+    float penumbra = shadowFilter.y * (distance - blocker) / max(0.02, blocker);
+    float spread = min(6.0, penumbra * halfFace / distance);
+    float centre = rayPair(angle, delta, distance);
+    if (spread <= 0.0) return centre;
+    return (rayPair(angle - spread, delta, distance) + 2.0 * centre +
+            rayPair(angle + spread, delta, distance)) * 0.25;
+}
+
+float4 sampleLightCell(float2 uv) {
+    float4 cell = albedo.Sample(uv);
+    return float4(cell.rgb * cell.rgb, cell.a);
+}
+
+float4 sampleLightGrid(float2 uv) {
+    float2 size = lightGrid.zw;
+    float2 step = 1.0 / (size + 1.0);
+    float2 p = clamp(uv * size, 0.5, size - 0.5) * step;
+    float4 a = sampleLightCell(p);
+    float4 b = sampleLightCell(p + float2(step.x, 0.0));
+    float4 c = sampleLightCell(p + float2(0.0, step.y));
+    float4 d = sampleLightCell(p + step);
+    return lerp(lerp(a, b, lightGrid.x), lerp(c, d, lightGrid.x), lightGrid.y);
+}
+
+float4 exposeLight(float2 uv, float2 world) {
+    float4 field = sampleLightGrid(uv);
+    float2 delta = world - eyePosition.xy;
+    float distance = length(delta);
+    float proximity = eyePosition.z > 0.0 ?
+        smoothstep(0.0, 0.65 * eyePosition.z, eyePosition.z - distance) : 0.0;
+    float cosine = dot(eyeCone.xy, delta) / max(0.001, distance);
+    float cone = eyeCone.z <= -1.0 ? 1.0 : smoothstep(eyeCone.z - 0.14, eyeCone.z + 0.2, cosine);
+    float visible = max(proximity, cone) * smoothstep(0.0, max(0.00001, 0.38 * eyeCone.w), eyeCone.w - distance);
+    float bounce = 0.58 * proximity * (1.0 - visible);
+    float dim = (1.0 - visible - bounce) * saturate(eyePosition.w);
+    float lit = visible * (1.0 + 0.1 * proximity) + bounce;
+    float2 offset = world - lampBounds.xy;
+    float falloff = saturate((lampBounds.w - length(offset)) / max(0.001, lampBounds.w - lampBounds.z));
+    float spot = lampEnergy.w * falloff * falloff;
+    if (spot > 0.0) spot *= lerp(1.0 - shadowFilter.x, 1.0, transmission(offset));
+    float2 centred = uv * 2.0 - 1.0;
+    float edge = 1.0 - 0.57 * saturate((dot(centred, centred) - 0.38) / 1.44);
+    float3 gain = float3(0.86, 1.02, 1.16) * dim + float3(1.03, 0.98, 0.91) * lit;
+    float3 base = field.rgb * energyRange;
+    float3 energy = (base + ambientLight.rgb) * ambientLight.w + lampEnergy.rgb * spot;
+    return float4(sqrt(max(0.0, energy)) * gain * edge, field.a * (1.0 - visible * (scatterAttenuation / scatterScale)));
+}

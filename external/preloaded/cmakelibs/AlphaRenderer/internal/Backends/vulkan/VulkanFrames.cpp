@@ -62,6 +62,7 @@ struct VulkanFrames::Frame {
     std::vector<Scene> scenes;
     std::vector<Job> jobs;
     std::vector<Pipeline::DrawRange> colorRanges, depthRanges;
+    vulkan::SpriteStream sprites;
     Commands primary;
     std::vector<std::unique_ptr<Commands>> pools;
     std::vector<unsigned char> recordingWorkers;
@@ -71,7 +72,7 @@ struct VulkanFrames::Frame {
     VkFence fence{};
     std::uint64_t completion{};
 
-    Frame(VkDevice device, std::size_t count) : primary(device), pools(count), recordingWorkers(count) {}
+    Frame(VkDevice device, std::size_t count) : sprites(device), primary(device), pools(count), recordingWorkers(count) {}
 
     Status init(const VulkanDevice& gpu, bool timeline) {
         if (auto status = primary.init(gpu.family); !status) return status;
@@ -88,6 +89,39 @@ struct VulkanFrames::Frame {
     ~Frame() {
         vkDestroyFence(primary.device, fence, nullptr);
         vkDestroySemaphore(primary.device, acquired, nullptr);
+    }
+
+    Status recordSecondary(const VulkanDevice& gpu, const JobService& service, const DrawSource& source) {
+        const auto runs = sprites.draws().runs();
+        const auto count = jobs.size();
+        secondary.assign(count, VK_NULL_HANDLE);
+        const auto lanes = std::min(count, pools.size());
+        if (count && !lanes) return fail("No Vulkan recording workers");
+        std::ranges::fill(recordingWorkers, 0);
+        const auto recordLane = [&](std::size_t lane) noexcept -> Status {
+            const auto worker = service.workerIndex();
+            if (worker >= recordingWorkers.size()) return fail("Invalid Vulkan worker index");
+            recordingWorkers[worker] = 1;
+            auto& pool = pools[lane];
+            if (!pool) {
+                auto candidate = std::make_unique<Commands>(gpu.device);
+                if (auto status = candidate->init(gpu.family); !status) return status;
+                pool = std::move(candidate);
+            }
+            for (auto index = lane; index < count; index += lanes) {
+                auto cmd = pool->take(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+                if (!cmd) return std::unexpected(std::move(cmd).error());
+                const auto [scene, first, end] = jobs[index];
+                const auto& pass = scenes[scene];
+                auto status = recordBatch(*cmd, *pass.pipeline, pass.view, *pass.variants, source, runs.subspan(first, end - first));
+                if (!status) return status;
+                secondary[index] = *cmd;
+            }
+            return {};
+        };
+        if (auto status = service.parallelFor(lanes, recordLane, 1); !status) return status;
+        if (std::ranges::contains(secondary, VK_NULL_HANDLE)) return fail("Incomplete command recording");
+        return {};
     }
 
     Status reuse(const VulkanDevice& gpu, VkSemaphore timeline) {
@@ -317,28 +351,36 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     frame.colorRanges.clear();
     frame.depthRanges.clear();
 
+    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors()); !status) return status;
+    const auto& draws = frame.sprites.draws();
+    const auto runs = draws.runs();
+    const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer()};
     const auto ui = OverlayRange::select(quads, window, [](const Quad& quad) { return quad.overlayWindow; });
     const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
-    const auto workload = adaptive ? std::bit_width(quads.size()) : 0;
+    const auto workload = adaptive ? std::bit_width(runs.size()) : 0;
     if (workload != workload_) {
         workload_ = workload;
         recording_ = detail::DispatchPolicy(std::max<std::size_t>(1, jobs_.workerCount));
     }
+    constexpr std::size_t drawsPerJob = 64;
     const auto addRange = [&](std::size_t first, std::size_t end) {
         auto& scene = frame.scenes.back();
         auto& ranges = scene.depth ? frame.depthRanges : frame.colorRanges;
         ranges.push_back({first, end});
-        const auto size = end - first;
-        const auto count = std::min((size + 63) / 64, recording_.participants());
+        const auto beginRun = draws.offset(first), endRun = draws.offset(end);
+        if (!beginRun || !endRun || *endRun < *beginRun) return false;
+        const auto size = *endRun - *beginRun;
+        const auto count = std::min((size + drawsPerJob - 1) / drawsPerJob, recording_.participants());
         const auto index = frame.scenes.size() - 1;
         scene.count += count;
         for (std::size_t i = 0; i < count; ++i)
-            frame.jobs.push_back({index, first + i * size / count, first + (i + 1) * size / count});
+            frame.jobs.push_back({index, *beginRun + i * size / count, *beginRun + (i + 1) * size / count});
+        return true;
     };
     const auto addScene = [&](GraphTargets::View view, bool depth, std::size_t first, std::size_t end) {
         frame.scenes.push_back({view, depth ? graph_->depthPipeline() : pipeline_.get(),
                                 depth ? &frame.depthPrograms : &frame.programs, frame.jobs.size(), 0, depth});
-        addRange(first, end);
+        return addRange(first, end);
     };
     if (graph_) {
         if (auto status = graph_->begin(*image_, style->background); !status) return status;
@@ -350,11 +392,13 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
             const auto& node = nodes[i];
             if (node.kind == GraphKind::Fullscreen || node.kind == GraphKind::Compute) continue;
             const std::uint64_t first = node.firstPass;
-            addScene(graph_->scene(i), node.kind == GraphKind::Depth, offset(first), offset(first + node.passCount));
+            if (!addScene(graph_->scene(i), node.kind == GraphKind::Depth, offset(first), offset(first + node.passCount)))
+                return fail("Invalid Vulkan graph draw range");
         }
     } else {
-        addScene({display_.extent, targets_[*image_].framebuffer, {}}, false, 0, ui.sceneEnd);
-        if (!post_ && ui.first != ui.end) addRange(ui.first, ui.end);
+        if (!addScene({display_.extent, targets_[*image_].framebuffer, {}}, false, 0, ui.sceneEnd) ||
+            (!post_ && ui.first != ui.end && !addRange(ui.first, ui.end)))
+            return fail("Invalid Vulkan window draw range");
     }
     const auto prepare = [&](Pipeline& pipeline, Pipeline::Batch& batch, const auto& ranges) -> Status {
         if (!textures->needsVariants() || ranges.empty()) return pipeline.prepare({}, *textures, batch);
@@ -366,40 +410,20 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         if (!status) return status;
     }
     const auto count = frame.jobs.size();
-    frame.secondary.assign(count, VK_NULL_HANDLE);
-    const auto lanes = std::min(count, frame.pools.size());
-    if (count && !lanes) return fail("No Vulkan recording workers");
-    std::ranges::fill(frame.recordingWorkers, 0);
-    const auto recordLane = [&](std::size_t lane) noexcept -> Status {
-        const auto worker = jobs_.workerIndex();
-        if (worker >= frame.recordingWorkers.size()) return fail("Invalid Vulkan worker index");
-        frame.recordingWorkers[worker] = 1;
-        auto& pool = frame.pools[lane];
-        if (!pool) {
-            auto candidate = std::make_unique<Commands>(gpu_.device);
-            if (auto status = candidate->init(gpu_.family); !status) return status;
-            pool = std::move(candidate);
-        }
-        for (auto index = lane; index < count; index += lanes) {
-            auto cmd = pool->take(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
-            if (!cmd) return std::unexpected(std::move(cmd).error());
-            const auto [scene, first, end] = frame.jobs[index];
-            const auto& pass = frame.scenes[scene];
-            auto status = recordBatch(*cmd, *pass.pipeline, pass.view, display_.extent, quads.subspan(first, end - first),
-                                      *textures, *pass.variants, first);
-            if (!status) return status;
-            frame.secondary[index] = *cmd;
-        }
-        return {};
-    };
-    using Clock = std::chrono::steady_clock;
-    const auto start = adaptive ? Clock::now() : Clock::time_point{};
-    if (auto status = jobs_.parallelFor(lanes, recordLane, 1); !status) return status;
-    if (count && adaptive)
+    const bool direct = count == 1;
+    const auto timed = [&](auto&& record) {
+        using Clock = std::chrono::steady_clock;
+        if (!adaptive || runs.size() <= drawsPerJob) return record();
+        const auto start = Clock::now();
+        record();
         recording_.observe(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
-    if (std::ranges::contains(frame.secondary, VK_NULL_HANDLE))
-        return fail("Incomplete command recording");
-    const auto workers = std::ranges::count(frame.recordingWorkers, 1);
+    };
+    if (count > 1) {
+        Status status;
+        timed([&] { status = frame.recordSecondary(gpu_, jobs_, source); });
+        if (!status) return status;
+    }
+    const auto workers = count < 2 ? count : std::ranges::count(frame.recordingWorkers, 1);
     info_.peakRecordingWorkers = std::max(info_.peakRecordingWorkers, static_cast<std::uint32_t>(workers));
     info_.peakCommandBuffers = std::max(info_.peakCommandBuffers, static_cast<std::uint32_t>(count));
 
@@ -419,9 +443,17 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         if (scene.depth) values[0].color = {{1, 1, 1, 1}};
         const VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, scene.pipeline->renderPass,
             scene.view.framebuffer, {{0, 0}, scene.view.extent}, 2, values};
-        vkCmdBeginRenderPass(frame.command, &pass, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-        if (scene.count) vkCmdExecuteCommands(frame.command, static_cast<std::uint32_t>(scene.count),
-                                              frame.secondary.data() + scene.first);
+        vkCmdBeginRenderPass(frame.command, &pass, direct ? VK_SUBPASS_CONTENTS_INLINE :
+                                                           VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+        if (direct && scene.count) {
+            const auto& job = frame.jobs.front();
+            timed([&] {
+                recordDraws(frame.command, *scene.pipeline, scene.view, *scene.variants, source,
+                            runs.subspan(job.first, job.end - job.first));
+            });
+        } else if (scene.count) {
+            vkCmdExecuteCommands(frame.command, static_cast<std::uint32_t>(scene.count), frame.secondary.data() + scene.first);
+        }
         vkCmdEndRenderPass(frame.command);
     };
     const Fullscreen::Overlay overlay{quads.subspan(ui.first, ui.end - ui.first),

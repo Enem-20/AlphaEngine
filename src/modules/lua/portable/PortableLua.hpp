@@ -44,6 +44,12 @@ public:
         bool (*component)(void*, unsigned, const char*, bool);
         bool (*field)(void*, unsigned, const char*, const char*, double&, bool, bool*, const char**, std::size_t*);
     };
+    struct WidgetLinks {
+        unsigned (*find)(void*, const char*, const char*);
+        bool (*name)(void*, unsigned, const char*);
+        bool (*publish)(void*, const char*);
+        bool (*attach)(void*, unsigned, unsigned);
+    };
 #if !defined(ALPHA_PS1)
     [[nodiscard]] static Status checkSyntax(const char* source, std::size_t size);
 #endif
@@ -56,6 +62,8 @@ public:
                               const Bindings* deferred = nullptr);
     [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                               const Bindings* deferred, const Widgets* widgets);
+    [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                              const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links);
     [[nodiscard]] Status setEnabled(bool enabled);
     [[nodiscard]] Status update(float dt);
     [[nodiscard]] Result<unsigned> saveState(void* bytes, unsigned capacity);

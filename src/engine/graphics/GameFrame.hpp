@@ -5,6 +5,7 @@
 #if !ALPHA_PS1
 #include <Alpha/Engine/Material.hpp>
 #include <deque>
+#include <memory>
 #endif
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <limits>
@@ -25,7 +26,9 @@ class GameFrame {
     detail::GameBuffer<TexturePage, GameLimits::dynamic ? 0 : 3> pages_;
     unsigned pageCount_{};
 #if !ALPHA_PS1
-    std::deque<Material> styles_;
+    using Styles = std::deque<Material>;
+    std::shared_ptr<Styles> styles_;
+    std::vector<std::shared_ptr<const void>> retained_;
     std::vector<RenderObject> objects_;
 #endif
     FrameEncoder encoder_{commands_.data(), capacity};
@@ -49,7 +52,9 @@ public:
         encoder_.begin(atlas);
         pageCount_ = 0;
 #if !ALPHA_PS1
-        styles_.clear();
+        retained_.clear();
+        if (styles_.use_count() == 1) styles_->clear();
+        else styles_.reset();
         objects_.clear();
 #endif
     }
@@ -76,7 +81,11 @@ public:
         encoder_.size_ = out;
     }
     const Material* style(Material&& material) {
-        return &styles_.emplace_back(static_cast<Material&&>(material));
+        if (!styles_) styles_ = std::make_shared<Styles>();
+        return &styles_->emplace_back(std::move(material));
+    }
+    void retain(std::shared_ptr<const void> resource) {
+        if (resource) retained_.push_back(std::move(resource));
     }
 #endif
     [[nodiscard]] Result<unsigned short> bind(TexturePage page) {
@@ -105,6 +114,8 @@ public:
 #if !ALPHA_PS1
         result.objects = objects_.data();
         result.objectCount = static_cast<unsigned>(objects_.size());
+        if (styles_ && !styles_->empty()) result.styles = styles_;
+        result.retained = retained_;
 #endif
         return result;
     }
@@ -112,14 +123,17 @@ public:
         const auto original = encoder_.atlas_;
         const auto count = pageCount_;
 #if !ALPHA_PS1
-        const auto styles = styles_.size(), objects = objects_.size();
+        const auto styles = styles_ ? styles_->size() : 0;
+        const auto retained = retained_.size();
+        const auto objects = objects_.size();
 #endif
         auto status = encoder_.batch(emit);
         if (!status) {
             encoder_.atlas_ = original;
             pageCount_ = count;
 #if !ALPHA_PS1
-            styles_.resize(styles);
+            if (styles_) styles_->resize(styles);
+            retained_.resize(retained);
             objects_.resize(objects);
 #endif
         }
@@ -134,6 +148,8 @@ public:
         if (source.count && contains(encoder_.commands_, encoder_.size_, source.commands)) return true;
         if (source.pageCount && pageCount_ && contains(&pages_[0], pageCount_, source.pages)) return true;
 #if !ALPHA_PS1
+        if (!source.retained.empty() && contains(retained_.data(), static_cast<unsigned>(retained_.size()), source.retained.data()))
+            return true;
         if (source.objectCount && contains(objects_.data(), static_cast<unsigned>(objects_.size()), source.objects))
             return true;
 #endif
@@ -181,6 +197,9 @@ public:
                 if (!submit(command)) return fail("Frame exceeds draw command budget");
             }
 #if !ALPHA_PS1
+            retain(frame.styles);
+            if (!frame.retained.empty())
+                retained_.insert(retained_.end(), frame.retained.begin(), frame.retained.end());
             if (frame.objectCount)
                 objects_.insert(objects_.end(), frame.objects, frame.objects + frame.objectCount);
 #endif

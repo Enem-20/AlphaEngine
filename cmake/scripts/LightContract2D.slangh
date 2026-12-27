@@ -1,0 +1,39 @@
+#pragma once
+
+#ifdef __cplusplus
+#include <Alpha/Engine/detail/PackedFloat4Block.hpp>
+namespace Alpha::Engine::detail::light {
+#define ALPHA_LIGHT_CONSTANT(type, name, value) inline constexpr type name = value
+#define ALPHA_LIGHT_UNIFORM(type, name) inline constexpr char name[] = #name
+#define ALPHA_LIGHT_RAYS(name) struct Rays { PackedFloat4Block<rayCount> name; }
+#else
+#define ALPHA_LIGHT_CONSTANT(type, name, value) static const type name = value
+#define ALPHA_LIGHT_UNIFORM(type, name) uniform type name
+#define ALPHA_LIGHT_RAYS(name) uniform float4 name[rayCount]
+#endif
+
+ALPHA_LIGHT_CONSTANT(int, faceSize, 128);
+ALPHA_LIGHT_CONSTANT(int, rayCount, faceSize * 4);
+ALPHA_LIGHT_CONSTANT(float, scatterScale, 0.36f);
+ALPHA_LIGHT_CONSTANT(float, scatterAttenuation, 0.17f);
+
+ALPHA_LIGHT_UNIFORM(float, scatterPass);
+ALPHA_LIGHT_UNIFORM(float, time);
+ALPHA_LIGHT_UNIFORM(float4, view);
+ALPHA_LIGHT_UNIFORM(float, energyRange);
+ALPHA_LIGHT_UNIFORM(float, glareThreshold);
+ALPHA_LIGHT_UNIFORM(float4, eyePosition);
+ALPHA_LIGHT_UNIFORM(float4, eyeCone);
+ALPHA_LIGHT_UNIFORM(float4, lampBounds);
+ALPHA_LIGHT_UNIFORM(float4, lampEnergy);
+ALPHA_LIGHT_UNIFORM(float4, ambientLight);
+ALPHA_LIGHT_UNIFORM(float4, shadowFilter);
+ALPHA_LIGHT_UNIFORM(float4, lightGrid);
+ALPHA_LIGHT_RAYS(shadowRays);
+
+#undef ALPHA_LIGHT_RAYS
+#undef ALPHA_LIGHT_UNIFORM
+#undef ALPHA_LIGHT_CONSTANT
+#ifdef __cplusplus
+}
+#endif

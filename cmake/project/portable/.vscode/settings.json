@@ -13,7 +13,7 @@
         "*.slangh": "slang"
     },
     "Lua.runtime.version": "LuaJIT",
-    "Lua.diagnostics.globals": ["self", "state", "ui", "Canvas", "RectTransform", "Icon", "Label", "Button", "ProgressBar", "Slider"],
+    "Lua.diagnostics.globals": ["self", "state", "ui", "Canvas", "Column", "Group", "Separator", "Grid", "Flow", "Row", "RectTransform", "Icon", "Label", "Button", "ProgressBar", "Slider", "Brush"],
     "Lua.workspace.library": [],
     "slang.additionalSearchPaths": [
         "${workspaceFolder}/external/preloaded/implibs/AlphaEngine/desktop/lib/cmake/AlphaEngine/scripts",

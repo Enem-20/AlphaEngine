@@ -1,5 +1,6 @@
 #include "Pipeline.hpp"
 #include "Textures.hpp"
+#include "SpriteStream.hpp"
 #include "Attachment.hpp"
 #include "VulkanCheck.hpp"
 
@@ -18,6 +19,9 @@ namespace {
 
 constexpr std::uint32_t vertexCode[] =
 #include "quad.vert.inc"
+;
+constexpr std::uint32_t spriteCode[] =
+#include "sprite.vert.inc"
 ;
 constexpr std::uint32_t meshCode[] =
 #include "mesh.vert.inc"
@@ -90,7 +94,7 @@ Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCoun
     return createHandle(pass, "vkCreateRenderPass", vkCreateRenderPass, device, &info);
 }
 
-enum class Geometry { Sprite, ScreenMesh, WorldMesh };
+enum class Geometry { Sprite, Effect, ScreenMesh, WorldMesh };
 
 VkCompareOp comparison(Compare value) {
     switch (value) {
@@ -158,7 +162,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
                        VkRenderPass pass, VkPipelineLayout layout, std::span<const std::uint32_t> code,
                        Geometry geometry, std::span<VkPipeline> pipelines, std::size_t firstBlend = 0,
                        const ShaderProgram* shader = nullptr, const RasterState& state = {}) {
-    const bool mesh = geometry != Geometry::Sprite;
+    const bool mesh = geometry == Geometry::ScreenMesh || geometry == Geometry::WorldMesh;
     const bool world = geometry == Geometry::WorldMesh;
     const bool tessellate = shader && !shader->hull.spirv.empty();
     if (shader && tessellate != !shader->domain.spirv.empty())
@@ -178,6 +182,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     };
     std::span<const std::uint32_t> vs = mesh ? std::span<const std::uint32_t>(meshCode)
                                             : std::span<const std::uint32_t>(vertexCode);
+    if (geometry == Geometry::Sprite) vs = spriteCode;
     if (shader && !shader->vertex.spirv.empty()) vs = shader->vertex.spirv;
     if (auto status = addStage(vertex, VK_SHADER_STAGE_VERTEX_BIT, vs); !status) return status;
     if (tessellate) {
@@ -205,7 +210,19 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ModelVertex, nx)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ModelVertex, u)}};
     std::vector<VkVertexInputAttributeDescription> attributes;
-    if (mesh) {
+    using Sprite = vulkan::SpriteInstance;
+    constexpr VkVertexInputBindingDescription spriteBinding{Sprite::binding, sizeof(Sprite), VK_VERTEX_INPUT_RATE_INSTANCE};
+    constexpr VkVertexInputAttributeDescription spriteAttributes[]{
+        {0, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, xy)},
+        {1, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, xy) + 4 * sizeof(float)},
+        {2, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, color)},
+        {3, Sprite::binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Sprite, uv)}};
+    if (geometry == Geometry::Sprite) {
+        vertices.vertexBindingDescriptionCount = 1;
+        vertices.pVertexBindingDescriptions = &spriteBinding;
+        vertices.vertexAttributeDescriptionCount = std::size(spriteAttributes);
+        vertices.pVertexAttributeDescriptions = spriteAttributes;
+    } else if (mesh) {
         vertices.vertexBindingDescriptionCount = 1;
         vertices.pVertexBindingDescriptions = bindings;
         vertices.vertexAttributeDescriptionCount = std::size(base);
@@ -328,7 +345,7 @@ Status Pipeline::init(VkFormat format, VkDescriptorSetLayout textures, VkFormat 
 Status Pipeline::makeEffect(VkFormat format, VkRenderPass pass, VkPipelineLayout effectLayout,
                             std::span<const std::uint32_t> code, VkPipeline& result, MaterialBlend blend) const {
     if (code.empty()) code = fragmentCode;
-    return createPipelines(device_, format, VK_SAMPLE_COUNT_1_BIT, pass, effectLayout, code, Geometry::Sprite,
+    return createPipelines(device_, format, VK_SAMPLE_COUNT_1_BIT, pass, effectLayout, code, Geometry::Effect,
                            {&result, 1}, std::to_underlying(blend));
 }
 

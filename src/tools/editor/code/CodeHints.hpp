@@ -80,7 +80,9 @@ class CodeHints {
         for (const auto& [key, signature] : functions_) words.insert(key.substr(key.find_last_of(".:") + 1));
     }
     std::string_view owner(std::string_view key, std::string_view preceding, unsigned revision) const {
-        if (!runtime_ || !key.ends_with('.') || key == "runtime." || key.size() < 2) return key;
+        if (!runtime_ || !key.ends_with('.') || key == "runtime." || key == "canvas." || key == "tree.") return key;
+        if (key == "." && preceding.ends_with("ui()")) return "canvas.";
+        if (key.size() < 2) return key;
         if (revision != resolvedRevision_ || resolvedAt_ != preceding.size() || resolvedName_ != key) {
             resolvedName_ = key;
             resolvedAt_ = preceding.size();

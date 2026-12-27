@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/Asset.hpp>
 #include <Alpha/Contracts/Transform.hpp>
+#include <Alpha/Contracts/ComponentView.hpp>
 #include <Alpha/Engine/detail/MaterialClass.hpp>
 #include <array>
 #include <bit>
@@ -98,11 +99,18 @@ template<class T> consteval auto componentFields() {
                         }
                         return true;
                     }};
+            } else if constexpr (requires(const U& value, FieldBlock& block) {
+                { value.writeUniformBlock(block) } noexcept -> std::same_as<bool>;
+            }) {
+                table.entries[table.used++] = {name, FieldKind::Block,
+                    [](const void* p, FieldValue& out) noexcept {
+                        return out.block && (static_cast<const T*>(p)->[:member:]).writeUniformBlock(*out.block);
+                    }};
             } else if constexpr (uniformList<U> && !width && uniformBlock<U>()) {
                 table.entries[table.used++] = {name, FieldKind::Block,
                     [](const void* p, FieldValue& out) noexcept {
                         std::size_t row{};
-                        return out.block && packBlock(static_cast<const T*>(p)->[:member:], *out.block, row) &&
+                        return out.block && out.block->words && packBlock(static_cast<const T*>(p)->[:member:], *out.block, row) &&
                                row == out.block->rows;
                     }};
             } else if constexpr (std::integral<U> && sizeof(U) <= 8) {
@@ -138,4 +146,14 @@ template<class T> consteval auto componentFields() {
     return table;
 }
 
+template<class T> ComponentReader reflectedReader(const T& instance) {
+    static constexpr auto fields = componentFields<T>();
+    return {&instance, [](const void* context, const char* name) noexcept -> ComponentView {
+        if (!name || std::string_view(name) != componentType<T>) return {};
+        return {context, fields.entries.data(), fields.used, &fields};
+    }, 1, [](const void*, std::size_t index, const char** alias) noexcept -> const char* {
+        if (alias) *alias = nullptr;
+        return index == 0 ? componentType<T> : nullptr;
+    }};
+}
 }

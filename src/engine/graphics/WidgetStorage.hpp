@@ -25,6 +25,7 @@ public:
             return 0;
         }
         canvas_.position(object->id()) = tree_.count;
+        canvas_.positions_[GameCanvas::Page::slot(object->id())].custom = tree_.custom;
         return tree_.ids[tree_.count++] = object->id();
     }
 
@@ -42,15 +43,41 @@ public:
     }
 
     int ordinal(unsigned id) { return find(id) ? int(canvas_.position(id)) : -1; }
-    bool acceptsParent(unsigned child, decltype(RectTransform::parent) parent) {
-        for (unsigned left = size(); parent; --left) {
-            if (!left || child == parent || parent > ~0u) return false;
-            auto* node = find(static_cast<unsigned>(parent));
-            if (!node) return false;
-            const auto* rect = node->getComponent<RectTransform>();
-            parent = rect ? rect->parent : 0;
+    bool publish(std::string_view screen) {
+        if (!canvas_.writable(tree_)) return false;
+        auto* previous = canvas_.screen(screen);
+        return (!previous || previous == &tree_) && directory().publish(screen);
+    }
+    bool name(unsigned id, std::string_view key) {
+        return find(id) && directory().bind(id, key);
+    }
+    GameCanvas::Object* lookup(std::string_view key) {
+        if (key.empty()) return at(0);
+        auto id = tree_.names ? tree_.names->lookup(key) : 0;
+        return id ? find(id) : nullptr;
+    }
+    GameCanvas& canvas() { return canvas_; }
+    WidgetNames& directory() {
+        if (!tree_.names) {
+            tree_.names = std::make_unique<WidgetNames>();
+            tree_.removing = [](GameCanvas& canvas, GameCanvas::Handles& tree) {
+                auto removed = [&](unsigned id) { return canvas.positions_[GameCanvas::Page::slot(id)].removed; };
+                canvas.disconnect(tree, removed);
+                tree.names->prune(removed);
+                if (std::all_of(tree.ids.data(), tree.ids.data() + tree.count, removed)) {
+                    tree.names.reset();
+                    tree.removing = nullptr;
+                }
+            };
         }
-        return true;
+        return *tree_.names;
+    }
+    void* publishedOwner(unsigned id) {
+        auto* owner = canvas_.owner(id);
+        return owner && owner->published() ? owner->context : nullptr;
+    }
+    bool acceptsParent(unsigned child, decltype(RectTransform::parent) parent) {
+        return canvas_.acceptsParent(tree_, child, parent);
     }
 
     explicit WidgetStorage(GameCanvas& canvas) : canvas_(canvas) {
@@ -61,6 +88,8 @@ public:
     ~WidgetStorage() { canvas_.detach(tree_); }
     unsigned size() const { return tree_.count; }
     bool empty() const { return !tree_.count; }
+    void customPainter() { if (empty()) tree_.custom = true; }
+    bool accessed() const { return tree_.accessed; }
     bool clear() {
         if (!canvas_.writable(tree_)) return false;
         canvas_.release(tree_);

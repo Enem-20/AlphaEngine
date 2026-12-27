@@ -4,13 +4,11 @@
 
 #if ALPHA_HAS_STATIC_REFLECTION && !ALPHA_PS1
 #include <Alpha/Json/Json.hpp>
-#include <map>
 
 namespace Alpha::Engine::UI {
 
 class JsonScreen {
     WidgetTree tree_;
-    std::map<std::string, unsigned, std::less<>> ids_;
 
     bool property(unsigned id, const char* type, const char* key, const Json::Value& input) {
         if (auto* s = input.getIf<std::string>())
@@ -46,7 +44,7 @@ class JsonScreen {
             if (key == "type" || key == "children") continue;
             if (key == "id") {
                 auto* token = value.getIf<std::string>();
-                if (!token || token->empty() || token->contains('\0') || !ids_.emplace(*token, id).second)
+                if (!token || !tree_.name(id, *token))
                     return fail("Invalid or duplicate UI id");
                 continue;
             }
@@ -84,12 +82,11 @@ public:
     [[nodiscard]] Status setMaterial(const char* source) { return tree_.setMaterial(source); }
     int ordinal(unsigned id) { return tree_.ordinal(id); }
     bool owns(unsigned id) { return tree_.find(id) != nullptr; }
+    bool publish(std::string_view name) { return tree_.publish(name); }
     GameCanvas::Object* find(std::string_view key) {
-        auto it = ids_.find(key);
-        return it == ids_.end() ? nullptr : tree_.find(it->second);
+        return tree_.widget(key);
     }
     void close() {
-        ids_.clear();
         tree_.clear();
     }
 };

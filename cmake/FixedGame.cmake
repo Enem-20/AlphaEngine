@@ -18,7 +18,7 @@ function(alpha_fixed_headers sdk)
     include("${engine}/serialization/FixedFields.cmake")
     alpha_fixed_fields("${sdk}/detail")
     alpha_mesh_backend("${sdk}/.." "${ALPHA_PLATFORM}")
-    foreach(header IN ITEMS core/detail/GameBuffer.hpp resources/detail/GameArenas.hpp serialization/detail/RecordReflection.hpp
+    foreach(header IN ITEMS core/detail/GameBuffer.hpp resources/detail/GameArenas.hpp resources/detail/ResourcePool.hpp serialization/detail/RecordReflection.hpp
             resources/detail/DiscReadWindow.hpp resources/detail/ArchiveStartup.hpp serialization/detail/FixedSchema.hpp
             scripting/detail/ScriptReflection.hpp scripting/detail/ScriptFields.hpp scripting/detail/SceneBehaviours.hpp
             graphics/detail/FrameLayers.hpp graphics/detail/DesktopLights2D.hpp graphics/detail/FixedLights2D.hpp
@@ -40,7 +40,7 @@ function(alpha_fixed_headers sdk)
     foreach(header IN ITEMS core/FrameClock.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
             graphics/PlayerInput2D.hpp graphics/Display2D.hpp graphics/DialogueInput.hpp graphics/SpriteBatch2D.hpp graphics/SceneLights2D.hpp graphics/SpriteShadow2D.hpp
-            graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
+            graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
@@ -48,7 +48,7 @@ function(alpha_fixed_headers sdk)
             scripting/Script.hpp graphics/MeshRenderer.hpp graphics/Panel.hpp graphics/Column.hpp graphics/Screen.hpp graphics/Material.hpp graphics/Drawable.hpp
             core/GameInput.hpp core/GameDevice.hpp core/GameSettings.hpp
             core/GameLimits.hpp scene/GameScene.hpp resources/GameResources.hpp
-            graphics/GameUI.hpp graphics/WidgetStorage.hpp graphics/WidgetLayoutPolicy.hpp graphics/WidgetSchema.hpp graphics/WidgetTree.hpp graphics/WidgetProperties.hpp graphics/GameHud.hpp graphics/JsonUI.hpp graphics/CanvasExport.hpp graphics/LuaUI.hpp graphics/GameMesh.hpp graphics/GameFrame.hpp graphics/GameWindows.hpp
+            graphics/GameUI.hpp graphics/WidgetNames.hpp graphics/WidgetStorage.hpp graphics/WidgetLayoutPolicy.hpp graphics/WidgetSchema.hpp graphics/WidgetTree.hpp graphics/WidgetProperties.hpp graphics/GameHud.hpp graphics/JsonUI.hpp graphics/CanvasExport.hpp graphics/LuaUI.hpp graphics/GameMesh.hpp graphics/GameFrame.hpp graphics/GameWindows.hpp
             threading/GameJobs.hpp resources/GameFiles.hpp scripting/GameLua.hpp
             scene/FixedScene.hpp scene/FixedMath.hpp scene/GameMath.hpp scripting/FixedScript.hpp threading/InlineJobs.hpp
             graphics/Camera3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/UIGroup.hpp graphics/AdaptiveLayout.hpp graphics/FixedUI.hpp
@@ -88,6 +88,10 @@ function(alpha_pack_assets target output generated)
 endfunction()
 
 function(alpha_portable_game target)
+    set(widget_api "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/AlphaWidgets.lua")
+    if(EXISTS "${widget_api}")
+        configure_file("${widget_api}" "${CMAKE_BINARY_DIR}/lua/AlphaWidgets.lua" COPYONLY)
+    endif()
     set(device "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/engine/platform")
     if(EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/platform/Entry.cpp")
         set(device "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/platform")

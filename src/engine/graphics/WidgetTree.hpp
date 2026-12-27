@@ -12,8 +12,12 @@ const WidgetStyle* projectWidgetStyle(std::string_view name);
 #endif
 
 class WidgetTree {
+    friend struct WidgetLink;
     WidgetStorage storage_;
     WidgetLayoutPolicy layout_;
+    GameCanvas::Object* linked(const WidgetLink& link) {
+        return storage_.canvas().lookup(link.screen, link.key, link.outgoing);
+    }
 public:
     explicit WidgetTree(GameCanvas& canvas) : storage_(canvas) {
         storage_.onRemoval(this, [](void* context) {
@@ -33,16 +37,48 @@ public:
 
     unsigned size() const { return storage_.size(); }
     bool empty() const { return storage_.empty(); }
+    void customPainter() { storage_.customPainter(); }
+    bool accessed() const { return storage_.accessed(); }
     unsigned create() { return storage_.create(); }
     bool destroy(unsigned id) { return storage_.destroy(id); }
     GameCanvas::Object* find(unsigned id) { return storage_.find(id); }
     GameCanvas::Object* at(unsigned index) { return storage_.at(index); }
+    bool publish(std::string_view screen) { return storage_.publish(screen); }
+    bool name(unsigned id, std::string_view key) { return storage_.name(id, key); }
+    GameCanvas::Object* widget(std::string_view key) { return storage_.lookup(key); }
+    GameCanvas::Object* widget(std::string_view screen, std::string_view key) {
+        return storage_.canvas().widget(screen, key);
+    }
+    WidgetTree* access(unsigned id) {
+        return find(id) ? this : static_cast<WidgetTree*>(storage_.publishedOwner(id));
+    }
+    bool attach(unsigned id, unsigned parent) {
+        return access(id) && storage_.canvas().reparent(id, parent);
+    }
+    bool attach(unsigned id, std::string_view address) {
+        const auto split = address.find('#');
+        auto* parent = widget(address.substr(0, split), split == address.npos ? std::string_view{} : address.substr(split + 1));
+        return parent && attach(id, parent->id());
+    }
+    bool bind(unsigned id, const char* type, bool outgoing, std::string_view address) {
+        WidgetLink link;
+        if (!type || !find(id) || !link.parse(id, type, outgoing, address)) return false;
+        auto& directory = storage_.directory();
+        directory.sync = [](void* context, const WidgetNames& names) -> Status {
+            for (const auto& link : names.links)
+                if (!link.sync(*static_cast<WidgetTree*>(context)))
+                    return fail("Incompatible UI binding: " + link.screen + "#" + link.key + "." + link.remoteType + "." + link.remoteField);
+            return {};
+        };
+        directory.links.push_back(std::move(link));
+        return true;
+    }
     [[nodiscard]] Status setMaterial(const char* source) { return storage_.setMaterial(source); }
     void clear() {
         if (storage_.clear()) layout_.saved = {};
     }
-#if !ALPHA_PS1
     int ordinal(unsigned id) { return storage_.ordinal(id); }
+#if !ALPHA_PS1
     const auto& layout() const { return layout_.saved; }
 #endif
 
@@ -73,7 +109,7 @@ public:
     unsigned node(const char* type, unsigned parent) {
         if (!type) return 0;
         const bool rootOnly = !std::strcmp(type, "Canvas") || !std::strcmp(type, "Column");
-        if (parent ? rootOnly || !find(parent) : !rootOnly && !Arrangement::accepts(type)) return 0;
+        if (parent ? rootOnly || !access(parent) : !rootOnly && !Arrangement::accepts(type)) return 0;
         const auto id = create();
         if (!id) return 0;
         if (component(id, type, true)) {
@@ -148,6 +184,10 @@ public:
 
     bool set(unsigned id, const char* type, const char* key, const char* text) {
         if (!text) return false;
+        if (key && !std::strcmp(key, "readFrom")) return bind(id, type, false, text);
+        if (key && !std::strcmp(key, "writeTo")) return bind(id, type, true, text);
+        if (key && !std::strcmp(key, "attachTo")) return attach(id, text);
+        if (key && !std::strcmp(key, "screen")) return find(id) && at(0)->id() == id && publish(text);
         auto length = std::strlen(text);
         double value{};
         return field(id, type, key, value, true, nullptr, &text, &length);

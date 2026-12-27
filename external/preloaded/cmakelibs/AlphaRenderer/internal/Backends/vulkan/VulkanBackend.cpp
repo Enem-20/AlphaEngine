@@ -1,4 +1,5 @@
 #include "VulkanBackend.hpp"
+#include "DriverSelection.hpp"
 #include "VulkanCalls.hpp"
 #include "VulkanFrames.hpp"
 #include "../RendererLogger.hpp"
@@ -129,9 +130,10 @@ struct VulkanBackend::Impl {
 #endif
     }
 
-    Status start() {
+    Status start(vulkan::DriverSelection& drivers) {
         Alpha::DependencyResolver scope;
-        if (auto status = Alpha::VulkanResourceLoader::loadInstance(scope); !status) return status;
+        auto loaded = drivers.load([&] { return Alpha::VulkanResourceLoader::loadInstance(scope); });
+        if (!loaded) return loaded;
         struct Inputs {
             [[=Alpha::inject]] std::shared_ptr<const VkInstance> instance;
         } inputs;
@@ -292,12 +294,14 @@ VulkanBackend::VulkanBackend() = default;
 Status VulkanBackend::open(const Host& host) {
     RendererLogScope logging(&host);
     SDL_SetMainReady();
-    auto loader = loadVulkan();
-    if (!loader) return std::unexpected(std::move(loader).error());
-    auto candidate = std::make_unique<Impl>(host, std::move(*loader));
-    if (auto status = candidate->start(); !status) return status;
-    impl_ = std::move(candidate);
-    return {};
+    return vulkan::DriverSelection::open([&](auto& drivers) -> Status {
+        auto loader = loadVulkan();
+        if (!loader) return std::unexpected(std::move(loader).error());
+        auto candidate = std::make_unique<Impl>(host, std::move(*loader));
+        if (auto status = candidate->start(drivers); !status) return status;
+        impl_ = std::move(candidate);
+        return {};
+    });
 }
 
 VulkanBackend::~VulkanBackend() = default;

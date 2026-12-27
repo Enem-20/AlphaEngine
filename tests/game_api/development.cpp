@@ -487,8 +487,81 @@ void styleScopes(UI::GameCanvas& canvas) {
     CHECK(canvas.size() == 0);
 }
 
+void sharedWidgets() {
+    UI::GameCanvas canvas;
+    UI::WidgetTree host(canvas);
+    const auto root = host.node("Canvas", 0);
+    const auto slot = host.node("Group", root);
+    CHECK(slot && host.publish("hud") && host.name(slot, "slot"));
+    CHECK(host.set(slot, "Group", "x", 42));
+    CHECK(host.set(slot, "Group", "width", 180));
+    CHECK(!host.name(root, "slot"));
+    UI::JsonScreen dialog(canvas);
+    CHECK_ERROR(dialog.open(R"({"type":"Canvas","screen":"hud"})"));
+    CHECK_ERROR(dialog.open(R"({"type":"Canvas","screen":"bad","readFrom":"invalid"})"));
+    CHECK(!canvas.widget("bad"));
+    CHECK_ERROR(dialog.open(R"({"type":"Canvas","screen":"dialog","attachTo":"missing#slot"})"));
+    MUST(dialog.open(R"({"type":"Canvas","screen":"dialog","attachTo":"hud#slot","children":[
+        {"type":"Label","id":"title","text":"first","writeTo":"menu#caption.Label.text"},
+        {"type":"ProgressBar","id":"progress","readFrom":"menu#volume.Slider.value"}
+    ]})"));
+    auto* panel = canvas.widget("dialog");
+    CHECK(panel && panel->getComponent<UI::RectTransform>()->parent == slot);
+    CHECK(!canvas.reparent(root, panel->id()));
+    CHECK(!canvas.reparent(slot, dialog.find("title")->id()));
+    CHECK(!canvas.reparent(slot, ~0u));
+    UI::LuaScreen menu(canvas);
+    CHECK_ERROR(menu.open("ui:mount(Canvas{screen='dialog'})"));
+    MUST(menu.open(R"(
+        ui:mount(Canvas{screen="menu",Label{id="caption"}, Slider{id="volume",value=0.25}})
+        local title = ui:widget("dialog","title")
+        assert(title and not ui:widget("absent","title"))
+        local extra = ui:createObject()
+        assert(ui:name(extra, "extra") and ui:widget("extra").id == extra.id)
+        assert(not ui:name(extra, "extra"))
+        assert(ui:destroyObject(extra) and not ui:widget("menu","extra"))
+        assert(not ui:destroyObject(title))
+        title:getComponent("Label").text = "Lua"
+        assert(ui:attach(ui:widget("caption"), ui:widget("hud","slot")))
+        assert(not ui:attach(ui:widget("hud","slot"), title))
+        return function()
+            assert(not title:getComponent("Label"))
+            assert(ui:widget("dialog","title"):getComponent("Label").text == "new")
+        end
+    )"));
+    CHECK(canvas.widget("dialog", "title") == dialog.find("title"));
+    CHECK(!std::strcmp(dialog.find("title")->getComponent<UI::Label>()->text, "Lua"));
+    CHECK(canvas.widget("menu", "volume") == menu.find("volume"));
+    auto paint = [](int, int, int, int, unsigned) { return true; };
+    MUST(canvas.frame(320, 240, {}, paint));
+    CHECK(!std::strcmp(menu.find("caption")->getComponent<UI::Label>()->text, "Lua"));
+    CHECK(dialog.find("progress")->getComponent<UI::ProgressBar>()->value == .25f);
+    const auto title = dialog.find("title")->id();
+    CHECK(host.access(title)->set(title, "Label", "text", "C++"));
+    MUST(canvas.frame(320, 240, {}, paint));
+    CHECK(!std::strcmp(menu.find("caption")->getComponent<UI::Label>()->text, "C++"));
+    CHECK(host.destroy(slot));
+    CHECK(!canvas.widget("hud", "slot"));
+    CHECK(!menu.find("caption")->getComponent<UI::RectTransform>()->parent);
+    CHECK(!canvas.widget("dialog")->getComponent<UI::RectTransform>()->parent);
+    dialog.close();
+    CHECK(!canvas.widget("dialog") && !host.access(title));
+    MUST(dialog.open(R"({"type":"Canvas","screen":"dialog","children":[{"type":"Label","id":"title","text":"new"}]})"));
+    MUST(menu.update(.016f));
+    dialog.close();
+    MUST(menu.close());
+    host.clear();
+    CHECK(!canvas.size() && !canvas.widget("menu"));
+    TestCanvas generated(canvas);
+    CHECK(generated.open() && generated.publish("generated"));
+    CHECK(canvas.widget("generated","ok") == generated.find("ok"));
+    generated.close();
+    CHECK(!canvas.size() && !canvas.widget("generated"));
+}
+
 void screen(Runtime& game) {
     auto& canvas = game.ui();
+    sharedWidgets();
     styleScopes(canvas);
     UI::LuaScreen panel(canvas);
     MUST(panel.setMaterial("materials/default.mat"));

@@ -5,6 +5,8 @@
 #include <Alpha/Contracts/ComponentView.hpp>
 #include <Alpha/Contracts/Transform.hpp>
 #if !ALPHA_PS1
+#include <memory>
+#include <span>
 #include <tuple>
 #endif
 
@@ -74,6 +76,9 @@ struct TexturePage {
 #if ALPHA_PS1
         if (bool(source) != bool(readRow)) return false;
         sources += unsigned(bool(mask)) + unsigned(bool(readRow));
+#else
+        if (rgba) return sources == 1 && width && height && revision && width <= UINT16_MAX &&
+                         height <= UINT16_MAX && std::uint64_t(width) * height <= UINT32_MAX / 4;
 #endif
         if (sources != 1) return false;
         return width && height && width <= 256 && height <= 256 && revision;
@@ -147,6 +152,8 @@ struct RenderFrame {
 #if !ALPHA_PS1
     const RenderObject* objects{};
     unsigned objectCount{};
+    std::shared_ptr<const void> styles{};
+    std::span<const std::shared_ptr<const void>> retained{};
 #endif
     const TexturePage* texture(unsigned index) const noexcept {
         if (!index) return &atlas;

@@ -251,6 +251,7 @@ public:
     void prepare(auto& nodes, unsigned count) {
         for (unsigned i = 0; i < count; ++i) {
             auto& n = nodes[i];
+            n.reset();
             if (n.group) inputs_[i].insets = Insets::of(n.group);
             if (n.rect) std::memcpy(inputs_[i].rect, n.rect, sizeof(RectTransform));
             if (n.canvas) std::memcpy(inputs_[i].canvas, n.canvas, sizeof(Canvas));
@@ -471,9 +472,15 @@ class Layout {
         const Group* group;
         Arrangement layout;
         enum : unsigned char { New, Visiting, Done } state = New;
-        bool placed{};
+        bool placed : 1 {};
+        bool custom : 1 {};
         Index first, next;
         Box box{};
+        void reset() {
+            first = none;
+            placed = false;
+            state = New;
+        }
     };
     detail::GameBuffer<Node, Capacity> nodes_;
     detail::GameBuffer<Index, Capacity> order_, stack_;
@@ -509,7 +516,7 @@ class Layout {
         unsigned last = count_;
         for (unsigned i = count_; i-- > 0;) {
             auto& child = nodes_[i];
-            if (!child.rect || !child.rect->visible || !child.rect->parent || child.canvas) continue;
+            if (!child.rect || !child.rect->visible || !child.rect->parent) continue;
             const auto id = child.rect->parent;
             if (last == count_ || nodes_[last].id != id) last = parentIndex(id);
             if (last == count_ || !nodes_[last].layout.kind) continue;
@@ -556,7 +563,7 @@ class Layout {
             if (n.state == Node::Done) break;
             n.state = Node::Visiting;
             stack_[depth++] = index;
-            if (n.placed || n.canvas || !n.rect->parent) break;
+            if (n.placed || !n.rect || !n.rect->parent) break;
             index = parentIndex(n.rect->parent);
         }
         while (depth) {
@@ -565,7 +572,7 @@ class Layout {
             n.state = Node::Done;
             auto& box = n.box;
             if (!n.placed) {
-                if (n.canvas || !n.rect->parent) box = viewport(n.canvas, screen);
+                if (!n.rect || !n.rect->parent) box = viewport(n.canvas, screen);
                 else if (index == count_) box = {};
                 else {
                     const auto& parent = nodes_[index];
@@ -574,6 +581,10 @@ class Layout {
                 }
             }
             index = i;
+            if (n.canvas && n.rect && n.rect->parent) {
+                if (!n.canvas->visible || (n.canvas->window && n.canvas->window != window_)) box.clip = {};
+                box.order += n.canvas->order;
+            }
             if (!box.clip.empty() && n.rect) {
                 const auto& r = *n.rect;
                 if (!n.placed) {
@@ -595,7 +606,7 @@ class Layout {
                 ++box.depth;
             }
             const auto part = box.clip.intersect(box.area);
-            if (!part.empty()) {
+            if (!n.custom && !part.empty()) {
                 if (n.bar && !fixed::finite(n.bar->value)) return fail("UI: invalid progress");
                 unsigned at = visible_++;
                 while (Capacity && at && before(n, nodes_[order_[at - 1]])) {
@@ -661,19 +672,21 @@ public:
                 reuse = reuse && cache_.matches(count_, node, object.id(), rect, canvas, group) &&
                         node.layout.kind == style.kind && (!style.kind || node.layout == style);
 #endif
-            bind(count_++, object);
-            if (style.kind) node.layout = style;
-            else node.layout.kind = Arrangement::Manual;
-            node.first = none;
-            node.placed = false;
-            node.state = Node::New;
-            node.id = object.id();
-            node.canvas = canvas;
-            node.rect = rect;
-            node.group = group;
-            node.button = button;
+            const bool custom = bind(count_++, object);
+            if (reuse && node.custom != custom) reuse = false;
+            node.custom = custom;
+            if constexpr (Capacity) node.reset();
+            if (!reuse) {
+                if (style.kind) node.layout = style;
+                else node.layout.kind = Arrangement::Manual;
+                node.id = object.id();
+                node.canvas = canvas;
+                node.rect = rect;
+                node.group = group;
+            }
+            node.button = custom ? nullptr : button;
             node.bar = component<ProgressBar, Scene>(object);
-            node.slider = component<Slider, Scene>(object);
+            node.slider = custom ? nullptr : component<Slider, Scene>(object);
             if constexpr (Capacity) controls |= node.button || node.slider;
             else {
                 buttons.observe(node, focus_);
@@ -752,14 +765,17 @@ public:
     std::uint32_t focus() const { return layout_.focus(); }
     void requestFocus(std::uint32_t id) { layout_.requestFocus(id); }
 
-    template<class Scene, class Fill, class Texture = decltype(nullptr)>
+    template<class Scene, class Fill, class Texture = decltype(nullptr), class Custom = decltype(nullptr)>
     [[nodiscard]] Status frame(Scene& scene, int width, int height, Navigation keys,
-                               Fill&& fill, Texture&& texture = nullptr) {
+                               Fill&& fill, Texture&& texture = nullptr, Custom custom = nullptr) {
         if constexpr (!Capacity)
             if (!content_.ensure(scene.size())) return fail("UI: content allocation failed");
         auto bind = [&](unsigned index, auto& object) {
+            if constexpr (!std::is_same_v<Custom, decltype(nullptr)>)
+                if (custom(object.id())) return true;
             content_[index] = {fixed::component<Picture, Scene>(object), fixed::component<Caption, Scene>(object),
                                fixed::component<Brush, Scene>(object), fixed::component<Separator, Scene>(object)};
+            return false;
         };
         if (auto result = layout_.arrange(scene, width, height, keys, bind); !result) return result;
         auto result = layout_.eachVisible([&](unsigned index, const auto& node) {

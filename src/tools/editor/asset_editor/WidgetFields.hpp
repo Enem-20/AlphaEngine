@@ -56,7 +56,8 @@ class WidgetFields {
 
   public:
     static Kind lookup(std::string_view key, bool named) {
-        if (key == "theme" || key == "style" || key == "scope") return Kind::Text;
+        if (key == "theme" || key == "style" || key == "scope" || key == "screen" || key == "attachTo" ||
+            key == "readFrom" || key == "writeTo") return Kind::Text;
         if (named) {
             if (key == "visible") return Kind::Flag;
             if (key == "align") return Kind::Number;

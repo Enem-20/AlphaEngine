@@ -19,6 +19,8 @@ public:
     int ordinal(unsigned id) { return tree_.ordinal(id); }
 #endif
     bool owns(unsigned id) { return tree_.find(id) != nullptr; }
+    GameCanvas::Object* find(std::string_view key) { return tree_.widget(key); }
+    bool publish(std::string_view name) { return tree_.publish(name); }
     ~LuaScreen() { (void)close(); }
 
     [[nodiscard]] Status setMaterial(const char* source) {
@@ -41,22 +43,37 @@ public:
             [](void* p) { return static_cast<WidgetTree*>(p)->create(); },
             [](void* p, unsigned id) { return static_cast<WidgetTree*>(p)->destroy(id); },
             [](void* p, unsigned id, const char* type, bool add) {
-                return static_cast<WidgetTree*>(p)->component(id, type, add);
+                auto* target = static_cast<WidgetTree*>(p)->access(id);
+                return target && target->component(id, type, add);
             },
             [](void* p, unsigned id, const char* type, const char* key, double& value, bool write,
                bool* boolean, const char** text, std::size_t* length) {
+                auto* target = static_cast<WidgetTree*>(p)->access(id);
+                if (!target) return false;
                 if (write && text && *text && length && key) {
+                    if (!std::strcmp(key, "readFrom") || !std::strcmp(key, "writeTo"))
+                        return target->bind(id, type, *key == 'w', {*text, *length});
+                    if (!std::strcmp(key, "attachTo"))
+                        return target->attach(id, std::string_view(*text, *length));
                     if (!std::strcmp(key, "checkTheme"))
-                        return static_cast<WidgetTree*>(p)->applyStyle({*text, *length}, [](const auto&) {});
+                        return target->applyStyle({*text, *length}, [](const auto&) {});
                     if (!std::strcmp(key, "theme"))
-                        return static_cast<WidgetTree*>(p)->style(id, {*text, *length});
+                        return target->style(id, {*text, *length});
                     if (!std::strcmp(key, "style"))
-                        return static_cast<WidgetTree*>(p)->style(id, {}, {*text, *length});
+                        return target->style(id, {}, {*text, *length});
                 }
-                return static_cast<WidgetTree*>(p)->field(id, type, key, value, write, boolean, text, length);
+                return target->field(id, type, key, value, write, boolean, text, length);
             }};
+        static constexpr PortableLua::WidgetLinks links{
+            [](void* p, const char* screen, const char* key) {
+                auto* item = static_cast<WidgetTree*>(p)->widget(screen, key ? key : "");
+                return item ? item->id() : 0u;
+            },
+            [](void* p, unsigned id, const char* key) { return static_cast<WidgetTree*>(p)->name(id, key); },
+            [](void* p, const char* key) { return static_cast<WidgetTree*>(p)->publish(key); },
+            [](void* p, unsigned id, unsigned parent) { return static_cast<WidgetTree*>(p)->attach(id, parent); }};
         WidgetTree::Mount mount(tree_);
-        auto result = script_.open(source, size, target_, widgets);
+        auto result = script_.open(source, size, target_, widgets, 256 * 1024, &links);
         if (result && !mount.finish()) {
             (void)close();
             return fail("Invalid UI column");

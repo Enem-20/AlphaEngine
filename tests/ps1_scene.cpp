@@ -12,6 +12,7 @@
 #include <Alpha/Engine/detail/ArchiveStartup.hpp>
 #include <Alpha/Engine/detail/DiscReadWindow.hpp>
 #include <Alpha/Engine/detail/GameArenas.hpp>
+#include <Alpha/Engine/detail/ResourcePool.hpp>
 #include <Alpha/Engine/detail/GlowTexture.hpp>
 #include <array>
 #include <cmath>
@@ -57,6 +58,38 @@ void checkDeferredStorage() {
     MUST(loadFixedScene(loaded, bytes, size));
     auto* copy = loaded.findObject(object->id());
     CHECK(copy && copy->getComponent<unsigned>() && *copy->getComponent<unsigned>() == 42);
+}
+
+void checkResourceLists() {
+    auto& pool = detail::gameArenas().pool;
+    auto& arena = detail::resourceArena();
+    const auto initial = pool.used();
+    constexpr unsigned limit = GameLimits::resources + 4;
+    using List = packed::List<unsigned, limit, true>;
+    {
+        List items;
+        CHECK(items.empty() && items.begin() == items.end() && pool.used() == initial);
+        auto* guard = arena.allocate(pool.available() - 32);
+        CHECK(guard && !items.try_push_back(1) && items.valid() && items.empty());
+        arena.release(guard);
+        CHECK(items.insert(items.begin(), {7, 8}) && items.size() == 2);
+        const auto used = pool.used();
+        CHECK(used > initial);
+        List copy = items;
+        CHECK(copy == items && copy.data() != items.data() && pool.used() == used);
+        CHECK(!copy.resize(limit) && copy == items);
+        CHECK(copy.resize(limit - 2) && copy[0] == 7 && copy[1] == 8);
+        List full;
+        CHECK(!full.resize(1));
+        full = static_cast<List&&>(copy);
+        CHECK(copy.empty() && full[1] == 8);
+        items.clear();
+        CHECK(full[0] == 7 && pool.used() == used);
+        full.clear();
+        CHECK(pool.used() == initial);
+        CHECK(items.resize(limit) && items[0] == 0 && !items.resize(limit + 1));
+    }
+    CHECK(pool.used() == initial);
 }
 
 void checkCanvasStorage() {
@@ -685,6 +718,7 @@ void checkScene(detail::SceneObjects& scene) {
 
 int main() {
     checkArenas();
+    checkResourceLists();
     checkDeferredStorage();
     checkCanvasStorage();
     checkFrameLifetime();

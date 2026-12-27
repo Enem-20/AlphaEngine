@@ -2,6 +2,7 @@
 #include "vulkan/Attachment.hpp"
 #include "vulkan/Record.hpp"
 
+#include <chrono>
 #include <bit>
 #include <fstream>
 
@@ -77,10 +78,9 @@ void readback(VkCommandBuffer command, VkImage image, VkBuffer destination) {
                          0, 1, &visible, 0, nullptr, 0, nullptr);
 }
 
-void draw(const VulkanDevice& gpu, const char* file, float shift) {
+std::shared_ptr<const TextureBatch> drawFrame(const VulkanDevice& gpu, Textures& textures, const char* file,
+                                               float shift, const Asset<Texture>* texture = nullptr, bool dark = false) {
     const auto device = gpu.device;
-    Textures textures(gpu);
-    MUST(textures.init());
     auto shader = program(file, textures.limits());
     VkFormat depth{};
     for (auto format : depthStencilFormats) {
@@ -130,8 +130,9 @@ void draw(const VulkanDevice& gpu, const char* file, float shift) {
         }
     }
     ShaderDraw material{shader.get(), words, {}};
-    std::array<Quad, 10> quads{};
-    for (auto& q : quads) {
+    std::array<Quad, 14> quads{};
+    for (auto& q : std::span(quads).first(10)) {
+        q.texture = texture;
         q.color = {.8f, .1f, .02f, 1};
         q.shader = &material;
         q.mesh = &scene;
@@ -156,6 +157,16 @@ void draw(const VulkanDevice& gpu, const char* file, float shift) {
     constexpr MaterialBlend modes[]{MaterialBlend::Alpha, MaterialBlend::Multiply, MaterialBlend::Screen,
         MaterialBlend::Premultiplied, MaterialBlend::Opaque, MaterialBlend::Additive};
     for (std::size_t i = 0; i < std::size(modes); ++i) quads[4 + i].blend = modes[i];
+    quads[10].xy = {0, 0, 8, 0, 8, 8, 0, 8};
+    quads[10].color = {1, 0, 0, 1};
+    quads[11].xy = {4, 0, 12, 0, 12, 8, 4, 8};
+    quads[11].color = {0, 0, 1, .5f};
+    quads[12].triangle = true;
+    quads[12].xy = {16, 0, 24, 0, 16, 8};
+    quads[12].color = {0, 1, 0, 1};
+    quads[13].triangle = true;
+    quads[13].xy = {24, 0, 32, 0, 24, 8};
+    quads[13].color = {0, 0, 1, 1};
     auto batch = MUST(textures.prepare(quads));
     CHECK(bool(batch->materialLayout(shader->version)) == shader->hasMaterialSet());
     Pipeline::Batch programs;
@@ -180,7 +191,12 @@ void draw(const VulkanDevice& gpu, const char* file, float shift) {
     };
     auto primary = allocate(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
     auto secondary = allocate(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
-    MUST(recordBatch(secondary, pipeline, {size, framebuffer, {}}, size, quads, *batch, programs, 0));
+    vulkan::SpriteStream sprites(gpu.device);
+    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors()));
+    const auto runs = sprites.draws().runs();
+    CHECK(runs.size() == 12 && runs[10].count == 2 && runs[11].count == 2 && runs[11].instance == 2);
+    MUST(recordBatch(secondary, pipeline, {size, framebuffer, {}}, programs,
+                     {size, quads, *batch, sprites.buffer()}, runs));
     const VkCommandBufferBeginInfo start{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
     CHECK(vkBeginCommandBuffer(primary, &start) == VK_SUCCESS);
     batch->upload(primary);
@@ -201,19 +217,24 @@ void draw(const VulkanDevice& gpu, const char* file, float shift) {
     CHECK(vkMapMemory(device, allocation, 0, bytes, 0, &mapped) == VK_SUCCESS);
     auto rgba = static_cast<const std::uint8_t*>(mapped);
     unsigned count = 0, sum = 0;
-    for (unsigned i = 0; i < size.width * size.height; ++i) {
+    auto sample = [&](unsigned x) { return rgba + 4 * (size.width + x); };
+    CHECK(sample(1)[0] == 255 && sample(1)[2] == 0);
+    CHECK(std::abs(sample(5)[0] - 127) <= 1 && std::abs(sample(5)[2] - 128) <= 1);
+    CHECK(sample(10)[0] == 0 && std::abs(sample(10)[3] - 128) <= 1);
+    CHECK(sample(17)[1] == 255 && sample(23)[3] == 0 && sample(25)[2] == 255);
+    for (unsigned i = 8 * size.width; i < size.width * size.height; ++i) {
         if (!rgba[4 * i + 3]) continue;
         sum += i % size.width;
         ++count;
     }
     CHECK(count > 3000 && count < 3400);
     const float center = static_cast<float>(sum) / count;
-    CHECK(std::abs(center - (63.5f + shift * 64)) < .5f);
+    CHECK(std::abs(center - (63.5f + (dark ? 0.f : shift * 64))) < .5f);
     if (shader->hull.spirv.empty()) {
         const auto* pixel = rgba + 4 * (64 * size.width + 64);
         if (!material.pushConstants().empty())
             CHECK(pixel[0] == 51 && pixel[1] >= 12 && pixel[1] <= 13 && pixel[2] == 0 && pixel[3] == 255);
-        else CHECK(pixel[0] > 200 && pixel[1] < 30 && pixel[2] < 10);
+        else CHECK((dark ? pixel[0] == 0 : pixel[0] > 200) && pixel[1] < 30 && pixel[2] < 10);
     }
     std::printf("%s: %u pixels, centroid %.3f\n", file, count, center);
     vkUnmapMemory(device, allocation);
@@ -223,11 +244,92 @@ void draw(const VulkanDevice& gpu, const char* file, float shift) {
     vkDestroyFramebuffer(device, framebuffer, nullptr);
     target.destroy(device);
     mask.destroy(device);
+    return batch;
+}
+
+void draw(const VulkanDevice& gpu, const char* file, float shift) {
+    Textures textures(gpu);
+    MUST(textures.init());
+    drawFrame(gpu, textures, file, shift);
+}
+
+void drawBoundaries() {
+    vulkan::DrawList list;
+    std::array<Quad, 3> quads{};
+    std::array<VkDescriptorSet, 3> images{};
+    CHECK(!list.build(quads, {}));
+    MUST(list.build(quads, images));
+    CHECK(list.runs().size() == 1 && list.sprites() == 3 && list.runs()[0].count == 3);
+    CHECK(!list.offset(1) && list.offset(0) == 0 && list.offset(3) == 1 && !list.offset(4));
+    auto split = [&](auto set) {
+        quads[1] = {};
+        set(quads[1]);
+        MUST(list.build(quads, images));
+        CHECK(list.runs().size() == 3 && list.offset(1) == 1 && list.offset(2) == 2);
+    };
+    split([](Quad& q) { q.state.reference = 3; });
+    split([](Quad& q) { q.blend = MaterialBlend::Additive; });
+    split([](Quad& q) { q.triangle = true; });
+    split([](Quad& q) { q.overlayWindow = 1; });
+    split([](Quad& q) { q.pass = 1; });
+    ShaderDraw material{};
+    split([&](Quad& q) { q.shader = &material; });
+    MeshDraw mesh{};
+    split([&](Quad& q) { q.mesh = &mesh; });
+    CHECK(list.sprites() == 2 && list.runs().back().instance == 1);
+}
+
+void poolLimits() {
+    vulkan::ReusePool<unsigned> pool(12, 2);
+    auto any = [](unsigned) { return true; };
+    auto held = std::make_shared<unsigned>(4);
+    pool.retain(held, 4);
+    CHECK(!pool.take(any));
+    pool.retain(std::make_shared<unsigned>(8), 8);
+    held.reset();
+    CHECK(*pool.take(any) == 4);
+    pool.retain(std::make_shared<unsigned>(6), 6);
+    CHECK(!pool.take([](unsigned n) { return n == 8; }));
+    pool.retain(std::make_shared<unsigned>(13), 13);
+    CHECK(*pool.take(any) == 6);
+    CHECK(!pool.take(any));
+    for (unsigned i = 1; i <= 3; ++i) pool.retain(std::make_shared<unsigned>(i), i);
+    CHECK(!pool.take([](unsigned n) { return n == 1; }));
+    using Clock = std::chrono::steady_clock;
+    for (unsigned frame = 1; frame <= 120; ++frame)
+        pool.advance(Clock::time_point{} + std::chrono::microseconds(100 * frame));
+    CHECK(pool.take(any));
+    pool.advance(Clock::time_point{} + std::chrono::milliseconds(150));
+    CHECK(!pool.take(any));
+}
+
+void reuse(const VulkanDevice& gpu) {
+    Textures textures(gpu);
+    MUST(textures.init());
+    auto render = [&](unsigned version, unsigned width, bool dark) {
+        std::vector<std::uint8_t> data(width * 4, 255);
+        if (dark) for (unsigned i = 0; i < width; ++i) data[4 * i] = 0;
+        const Texture texture{width, 1, data};
+        auto asset = MUST(Asset<Texture>::take({"Texture", sizeof(Texture), alignof(Texture), &texture, version}));
+        return drawFrame(gpu, textures, "vk-vulkan_vertex", -.1f, &asset, dark);
+    };
+    auto held = render(10, 4, false);
+    const auto image = held->descriptors()[0];
+    const auto material = held->material(0).set;
+    CHECK(render(11, 8, false)->descriptors()[0] != image);
+    CHECK(render(12, 4, false)->descriptors()[0] != image);
+    held.reset();
+    auto updated = render(13, 4, true);
+    CHECK(updated->descriptors()[0] == image);
+    CHECK(updated->material(0).set == material);
+    CHECK(render(13, 4, true)->descriptors()[0] == image);
 }
 
 }
 
 int main() {
+    drawBoundaries();
+    poolLimits();
     VkInstance instance{};
     VkInstanceCreateInfo create{};
     create.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -235,6 +337,7 @@ int main() {
     {
         VulkanDevice gpu;
         open(instance, gpu);
+        reuse(gpu);
         draw(gpu, "vk-vulkan_vertex", -.1f);
         draw(gpu, "push_constants", 0);
         draw(gpu, "push_only", 0);

@@ -73,7 +73,7 @@ template <class T, unsigned N, bool pooled = false> class List {
             if (!storage_.reserve(n)) overflow_ = true;
     }
     T* insert(const T* position, std::initializer_list<T> items) {
-        const unsigned before = size(), offset = unsigned(position - data());
+        const unsigned before = size(), offset = before ? unsigned(position - data()) : 0;
         if (!items.size()) return data() + offset;
         if (offset > before || items.size() > N - before || !storage_.resize(before + items.size())) {
             overflow_ = true;

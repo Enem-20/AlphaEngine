@@ -52,6 +52,211 @@ inline void checkLightMaterial() {
     CHECK(shader.name() == "second" && source.reads == 4);
 }
 
+inline void frameOwnershipFeatures() {
+    using namespace Alpha::Engine;
+    GameFrame result;
+    std::weak_ptr<unsigned> retained;
+    {
+        GameFrame source, middle;
+        source.begin();
+        middle.begin();
+        result.begin();
+        auto token = std::make_shared<unsigned>(42);
+        retained = token;
+        source.retain(std::move(token));
+        detail::GlowOverlay2D glow;
+        auto* pixels = glow.begin(1, 1);
+        pixels[3] = 64;
+        auto page = glow.bind(source);
+        CHECK(page);
+        Material material;
+        material.blend = "multiply";
+        DrawCommand quad{};
+        quad.w = quad.h = 1;
+        quad.surface = {*page, source.style(std::move(material))};
+        CHECK(source.submit(quad));
+        CHECK(!result.batch([&]() -> Status {
+            CHECK(result.append(source.frame()));
+            return fail("rollback");
+        }));
+        CHECK(!result.frame().count && result.frame().retained.empty());
+        CHECK(middle.append(source.frame()));
+        source.begin();
+        CHECK(result.append(middle.frame()));
+        middle.begin();
+        glow.add(0, 0, 10);
+        CHECK(glow.page().rgba[3] == 74);
+    }
+    CHECK(!retained.expired());
+    CHECK(result.frame().commands[0].surface.material->blend == "multiply");
+    CHECK(result.frame().atlas.rgba[3] == 64);
+    result.begin();
+    CHECK(retained.expired());
+
+    {
+        detail::SightFog2D fog;
+        fog.configure(1, .1f);
+        fog.add({1, 0}, {.25f, 2});
+        CameraProjection2D camera{{}, 4, 4};
+        GameFrame source;
+        source.begin();
+        CHECK(fog.draw(source, {0, 0, 8, 8}, camera));
+        CHECK(result.append(source.frame()));
+        source.begin();
+        fog.aim({3, 0});
+        CHECK(fog.draw(source, {0, 0, 8, 8}, camera));
+        CHECK(source.frame().atlas.rgba[31] == 0);
+    }
+    CHECK(result.frame().atlas.rgba[31] == 255);
+    result.begin();
+
+    const std::uint8_t pixel[4]{};
+    TexturePage rgba{nullptr, 512, 320, 1, pixel};
+    CHECK(rgba.valid());
+    rgba.width = UINT16_MAX + 1u;
+    CHECK(!rgba.valid());
+    rgba.width = rgba.height = UINT16_MAX;
+    CHECK(!rgba.valid());
+}
+
+inline void gpuLightingFeatures() {
+    using namespace Alpha::Engine;
+    struct Provider {
+        unsigned revision{};
+        mutable unsigned checks{};
+        bool available{true};
+        unsigned spriteShaderRevision() const { return revision; }
+        bool validateSpriteShader(const Material&) const { ++checks; return available; }
+    } provider;
+    CameraProjection2D camera{{}, 4, 4};
+    struct Box { Point2D low, high; float opacity, falloffDistance; };
+    std::vector<Box> boxes(64, {{1, -1}, {2, 1}, .5f, 2});
+    detail::GpuSightFog2D<Provider> fog;
+    fog.shader("fog.slang");
+    auto prepare = [&] { return fog.prepare(provider, camera, {}, 1, .2f, boxes); };
+    CHECK(prepare() && prepare() && provider.checks == 1);
+    GameFrame frame;
+    frame.begin();
+    CHECK(fog.draw(frame, {0, 0, 32, 32}));
+    CHECK(frame.frame().count == 1 && frame.frame().atlas.width == 1);
+    boxes.push_back(boxes.front());
+    CHECK(!prepare());
+    boxes.resize(1);
+    provider.available = false;
+    ++provider.revision;
+    CHECK(!prepare() && !prepare() && provider.checks == 2);
+    provider.available = true;
+    ++provider.revision;
+    CHECK(prepare() && provider.checks == 3);
+
+    detail::GpuLight2D gpu;
+    detail::StaticLightGrid2D grid;
+    detail::GlowOverlay2D overlay;
+    Visibility2D shadows;
+    shadows.cast({}, {}, 8);
+    ViewLight2D eye;
+    LightSource2D lamp;
+    detail::LightExposure2D exposure{{}, nullptr, eye, lamp, shadows, {}, 1, {}};
+    auto bake = [&] { grid.update(8, 8, camera, true, [](auto&) {}); };
+    auto expose = [&] { return gpu.prepare(camera, exposure, 8, 8, grid, overlay); };
+    bake();
+    CHECK(!expose());
+    CHECK(gpu.select({}, provider) && expose());
+    auto version = overlay.page().revision;
+    eye.direction = {1, 0};
+    CHECK(expose() && overlay.page().revision == version);
+    bake();
+    CHECK(expose() && overlay.page().revision != version);
+    frame.begin();
+    CHECK(frame.bind(overlay.page()));
+    CHECK(gpu.draw(frame, {{{0, 0}, {32, 0}, {32, 32}, {0, 32}}, 0xffffff, 0, 0, 8, 8}, 1));
+    CHECK(frame.frame().count == 2);
+    const auto first = frame.frame().commands[0].surface;
+    const auto second = frame.frame().commands[1].surface;
+    CHECK(first.components.context && first.components.context == second.components.context);
+    CHECK(first.material->components.size() == 1 && second.material->components == first.material->components);
+    const auto block = first.components.find(first.components.context, first.material->components.front().c_str());
+    CHECK(block.count == 1 && std::string_view(block.fields[0].name) == "shadowRays");
+    CHECK(first.components.count == 1);
+    CHECK(!first.components.find(first.components.context, "other").instance);
+    CHECK(expose() && gpu.draw(frame, {}, 1));
+    CHECK(frame.frame().commands[2].surface.components.context == first.components.context);
+    struct Clock {
+        float frame{};
+        float overlayFrame() const { return frame; }
+    } clock;
+    CHECK(overlay.prepare(clock) && !overlay.prepare(clock));
+    ++clock.frame;
+    CHECK(overlay.prepare(clock) && !overlay.prepare(clock));
+    std::array<std::uint32_t, Visibility2D::rayCount * 4> data{};
+    FieldBlock output{data.data(), Visibility2D::rayCount, 4, FieldKind::Float};
+    FieldValue value{};
+    value.block = &output;
+    shadows.cast({}, {}, 5);
+    CHECK(expose() && block.fields[0].read(block.instance, value));
+    CHECK(std::bit_cast<float>(data[0]) == 8 && std::bit_cast<float>(data[1]) == 8);
+    CHECK(gpu.draw(frame, {}, 2));
+    const auto next = frame.frame().commands[4].surface.components;
+    CHECK(next.context != first.components.context);
+    const auto updated = next.find(next.context, first.material->components.front().c_str());
+    CHECK(updated.fields[0].read(updated.instance, value));
+    CHECK(std::bit_cast<float>(data[0]) == 5 && std::bit_cast<float>(data[1]) == 5);
+    output.rows--;
+    CHECK(!block.fields[0].read(block.instance, value));
+    output.rows++;
+    output.columns = 3;
+    CHECK(!block.fields[0].read(block.instance, value));
+    output.columns = 4;
+    output.scalar = FieldKind::Int;
+    CHECK(!block.fields[0].read(block.instance, value));
+    detail::PackedFloat4Block<1> packed;
+    CHECK(!packed.set(1, 1, 2, 3, 4));
+    CHECK(!packed.set(0, 1, std::numeric_limits<float>::infinity(), 3, 4));
+    auto paint = [](auto& region) {
+        for (unsigned y = 0; y < region.rows; ++y)
+            for (unsigned x = 0; x < region.cols; ++x) {
+                auto p = region.point(x, y);
+                region.at(x, y).scatter = 1 + p.x * .08f - p.y * .06f;
+            }
+    };
+    grid.update(8, 8, camera, true, paint);
+    CHECK(expose());
+    version = overlay.page().revision;
+    for (float x : {.25f, .5f, .999f, 1.f, 1.001f, .75f, -.125f, 0.f}) {
+        camera.centre = {x, -.5f * x};
+        grid.update(8, 8, camera, false, paint);
+        CHECK(expose());
+        const auto page = overlay.page();
+        CHECK(page.width == 9 && page.height == 9);
+        CHECK((page.revision != version) == (grid.refreshed() != 0));
+        version = page.revision;
+        frame.begin();
+        CHECK(frame.bind(page));
+        CHECK(gpu.draw(frame, {}, 0));
+        const auto& params = frame.frame().commands[0].surface.material->parameters;
+        auto uv = std::ranges::find(params, std::string_view{"lightGrid"}, &MaterialParameter::name);
+        CHECK(uv != params.end() && uv->numbers[2] == 8 && uv->numbers[3] == 8);
+        auto alpha = [&](unsigned i, unsigned j) { return page.rgba[4 * (j * page.width + i) + 3] / (255 * .36f); };
+        for (unsigned j : {0u, 7u})
+            for (unsigned i : {0u, 7u}) {
+                float a = std::lerp(alpha(i, j), alpha(i + 1, j), uv->numbers[0]);
+                float b = std::lerp(alpha(i, j + 1), alpha(i + 1, j + 1), uv->numbers[0]);
+                CHECK(std::abs(std::lerp(a, b, uv->numbers[1]) - grid.sample(i, j).scatter) < .006f);
+            }
+    }
+    grid.update(256, 160, camera, true, [](auto&) {});
+    CHECK(gpu.prepare(camera, exposure, 256, 160, grid, overlay));
+    CHECK(overlay.page().valid() && overlay.width() == 257 && overlay.height() == 161);
+    CHECK(overlay.prepare(clock));
+    bake();
+    exposure.obstruction = &shadows;
+    CHECK(!expose() && !gpu.active());
+    exposure.obstruction = nullptr;
+    CHECK(expose());
+    provider.available = false;
+    CHECK(!gpu.select({}, provider) && !expose());
+}
+
 inline void spriteLightingFeatures() {
     using namespace Alpha::Engine;
     static_assert(Levels::SceneStorage::accepts<"Actor">(GameLimits::objects + 1));
@@ -277,17 +482,20 @@ inline void lightingFeatures() {
     CHECK(original > 0 && original < 255);
     map.glow().add(40, 30, 8);
     map.glow().add(40, 30, 15);
-    CHECK(initial[index] > original);
+    CHECK(map.glow().page().rgba[index] == std::min(255, original + 23));
+    CHECK(initial[index] == original);
     map.clearOverlay();
+    CHECK(map.glow().page().rgba[index] == original);
     CHECK(initial[index] == original);
 
     ViewLight2D rotated = view;
     rotated.direction = {0, -1};
     LightSource2D off{{}, 1, 1, 1, 0};
     map.expose(sight, rotated, off, sight, 1, true);
-    std::vector<std::uint8_t> partial(initial, initial + 80 * 80 * 4);
+    auto* current = map.glow().page().rgba;
+    std::vector<std::uint8_t> partial(current, current + 80 * 80 * 4);
     map.expose(sight, rotated, off, sight);
-    CHECK(std::equal(partial.begin(), partial.end(), initial));
+    CHECK(std::equal(partial.begin(), partial.end(), map.glow().page().rgba));
 
     CameraProjection2D moving{{}, 4, 4};
     auto slide = [&](Point2D centre, unsigned refreshed) {
@@ -337,7 +545,9 @@ inline void lightingFeatures() {
 }
 
 inline void gameFeatures() {
+    frameOwnershipFeatures();
     checkLightMaterial();
+    gpuLightingFeatures();
     lightingFeatures();
     spriteLightingFeatures();
     using namespace Alpha::Engine;

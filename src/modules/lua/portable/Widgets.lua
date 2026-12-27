@@ -48,7 +48,17 @@ function ui:bind(deps, compute)
 end
 
 local names
-function ui:widget(id)
+local register = ui.name
+if register then
+    function ui:name(object, key)
+        if not register(self, object, key) then return false end
+        names = names or {}
+        names[key] = object
+        return true
+    end
+end
+function ui:widget(id, key)
+    if key ~= nil then return self:findObject(id, key) end
     return names and names[id]
 end
 
@@ -60,6 +70,9 @@ local function node(spec, parent, depth, theme, direct, inherited)
     local adaptive = kind == "Row" or kind == "Grid" or kind == "Flow"
     assert(adaptive or rootOnly == (not parent), "Invalid UI root")
     local object = ui:createObject()
+    if spec.screen ~= nil then
+        assert(not parent and ui.publish and ui:publish(spec.screen), "Invalid or duplicate screen name")
+    end
     local item = object:addComponent(kind)
     if not rootOnly then
         local rect = kind == "RectTransform" and item or object:addComponent("RectTransform")
@@ -71,6 +84,7 @@ local function node(spec, parent, depth, theme, direct, inherited)
         elseif key == "id" then
             names = names or {}
             assert(type(value) == "string" and value ~= "" and not names[value], "Invalid or duplicate UI id")
+            assert(not register or register(ui, object, value), "Invalid UI name")
             names[value] = object
         elseif key == "onClick" or key == "onChange" then
             assert(type(value) == "function", "Expected an event handler")
@@ -95,7 +109,7 @@ local function node(spec, parent, depth, theme, direct, inherited)
                 value == "Descendants", "Invalid widget style scope")
         elseif key == "style" then
             assert(type(value) == "string", "Expected a widget style")
-        elseif key ~= "kind" then
+        elseif key ~= "kind" and key ~= "screen" then
             assert(type(key) == "string" and key ~= "parent", "Invalid UI property")
             local bind = bindings[value]
             if bind then bind(item, key) else item[key] = value end

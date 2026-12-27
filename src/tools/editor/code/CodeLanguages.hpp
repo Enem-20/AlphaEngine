@@ -21,7 +21,7 @@ struct LanguageData {
 #else
         add(target, "Column Label Icon wrapText padding gap background anchor");
 #endif
-        add(target, "fontSize widget id");
+        add(target, "fontSize widget id theme style scope screen attachTo readFrom writeTo");
     }
     static void add(CodeWords& target, const char* source) {
         std::istringstream stream(source);
@@ -73,6 +73,7 @@ struct LuaLanguage {
     static void populate(LanguageData& data) {
         auto& [path, words_, hints] = data;
         LanguageData::widgets(words_);
+        hints.add("ui:widget(id, key)");
         if (path.parent_path().filename() == "editor")
             LanguageData::add(
                 words_,
@@ -107,7 +108,9 @@ struct LuaLanguage {
             hints.read(std::filesystem::path(project.sdk) / "lib/cmake/AlphaEngine/scripts/LuaEngine.lua.in");
         if (path.parent_path().filename() == "editor") hints.read(project.root / "tools/editor/Editor.lua");
         for (auto api : {"ui:mount(root)", "ui:state(initial)", "ui:bind(deps, compute)", "ui:findObject(id)",
-                         "ui:widget(id)", "ui:createObject()", "ui:destroyObject(object)",
+                         "ui:createObject()", "ui:destroyObject(object)",
+                         "ui:publish(screen)", "ui:name(object, key)", "ui:attach(child, parent)",
+                         "getComponent(type)", "addComponent(type)",
                          "self:getComponent(name)", "Update(dt)", "Start()", "Awake()"})
             hints.add(api);
     }
@@ -118,7 +121,13 @@ struct SlangLanguage {
         auto& [path, words_, hints] = data;
         LanguageData::add(words_,
                           "float2 float3 float4 float4x4 half Texture2D SamplerState Sample lerp normalize "
-                          "saturate mul dot shade tint");
+                          "saturate mul dot shade tint cbuffer ConstantBuffer StructuredBuffer RWStructuredBuffer "
+                          "TextureCube Texture2DArray RWTexture2D uint uint2 uint3 uint4 int2 int3 int4 half2 half3 "
+                          "half4 SV_Position SV_Target SV_DispatchThreadID shader vertex fragment compute numthreads");
+        hints.add("SampleLevel(sampler, location, level)");
+        hints.add("smoothstep(min, max, value)");
+        hints.add("reflect(direction, normal)");
+        hints.add("cross(a, b)");
         for (auto api : {"lerp(x, y, s)", "mul(x, y)", "dot(x, y)", "normalize(x)", "saturate(x)",
                          "clamp(x, min, max)", "Sample(sampler, location)"})
             hints.add(api);
@@ -130,7 +139,17 @@ struct CppLanguage {
         auto& [path, words_, hints] = data;
         LanguageData::add(words_,
                           "Alpha Engine Runtime Status GameObject Transform Game createObject destroyObject "
-                          "getComponent addComponent addBehaviour frame tick");
+                          "getComponent addComponent addBehaviour frame tick UI GameCanvas WidgetTree LuaScreen JsonScreen");
+        LanguageData::widgets(words_);
+        for (auto api : {"canvas.widget(screen, key)", "canvas.reparent(child, parent)", "canvas.findObject(id)",
+                         "canvas.createObject()", "canvas.destroyObject(id)", "canvas.frame(width, height, keys, painter)",
+                         "canvas.requestFocus(id)", "canvas.focus()", "canvas.size()", "canvas.viewport()",
+                         "canvas.setViewport(bounds)", "tree.widget(screen, key)", "tree.publish(screen)",
+                         "tree.name(id, key)", "tree.attach(id, parent)", "tree.node(type, parent)",
+                         "tree.style(id, theme, style)", "tree.find(id)", "tree.set(id, type, key, value)",
+                         "tree.bind(id, type, outgoing, address)", "tree.create()", "tree.destroy(id)",
+                         "tree.access(id)", "tree.at(index)", "tree.clear()", "tree.size()", "tree.empty()"})
+            hints.add(api);
         for (auto api :
              {"createObject(name)", "getComponent<T>()", "addComponent<T>()", "start(Runtime&, Scenes&)",
               "update(Runtime&, Scenes&, float, const Commands&)", "draw(Runtime&, Scenes&)"})
@@ -156,7 +175,13 @@ template<CodeLanguage... Services> struct LanguageRegistry {
                            "return then true until while"
                          : "auto bool break case class const constexpr continue default do else enum false "
                            "float for if int namespace public private return static struct template true "
-                           "unsigned using void while include define endif pragma";
+                           "unsigned using void while include define endif pragma alignas alignof and asm bitand "
+                           "catch char char8_t concept consteval constinit const_cast co_await co_return co_yield "
+                           "decltype default delete dynamic_cast double explicit export extern final friend goto "
+                           "import inline long module mutable new noexcept nullptr operator or override protected "
+                           "reinterpret_cast requires short signed sizeof static_assert static_cast switch this "
+                           "throw try typedef typeid typename union virtual volatile wchar_t out in inout uniform "
+                           "groupshared interface extension __target_switch";
         LanguageData::add(keywords_, json_ ? "true false null" : keys);
         words_ = keywords_;
         (void)((Services::accepts(ext) && (Services::populate(data), true)) || ...);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Presentation.hpp"
+#include "ReusePool.hpp"
 #include "../RenderTypes.hpp"
 
 #include <array>
@@ -11,6 +12,7 @@ namespace Alpha::Engine::Render {
 
 struct SampledImage;
 struct MaterialArena;
+namespace vulkan { class MappedBuffer; }
 
 struct MaterialLayout {
     explicit MaterialLayout(VkDevice dev) : device(dev) {}
@@ -43,8 +45,7 @@ public:
         VkDescriptorSet set{};
         std::uint32_t offset{};
     };
-    explicit TextureBatch(VkDevice device) : device_(device) {}
-    ~TextureBatch();
+    TextureBatch() = default;
     TextureBatch(const TextureBatch&) = delete;
     TextureBatch& operator=(const TextureBatch&) = delete;
     void upload(VkCommandBuffer command) const;
@@ -65,9 +66,7 @@ private:
         VkImage image;
         VkBufferImageCopy region;
     };
-    VkDevice device_;
-    VkBuffer staging_{};
-    VkDeviceMemory memory_{};
+    std::shared_ptr<vulkan::MappedBuffer> staging_;
     std::vector<Copy> copies_;
     std::vector<std::shared_ptr<SampledImage>> images_;
     std::vector<VkDescriptorSet> descriptors_;
@@ -106,15 +105,13 @@ private:
     std::unordered_map<std::uint64_t, std::shared_ptr<MaterialLayout>> layouts_;
     std::unordered_map<std::uint64_t, std::shared_ptr<MeshBuffer>> models_;
     std::vector<std::shared_ptr<MaterialArena>> arenas_;
+    vulkan::ReusePool<SampledImage> recycled_{16ull << 20, 64};
+    vulkan::ReusePool<vulkan::MappedBuffer> uploads_{16ull << 20, 8};
 
+    struct UploadPlan;
+    struct ImagePlan;
+    struct GeometryPlan;
     struct MaterialPlan;
-    struct GeometryUpload {
-        std::span<const std::byte> vertices;
-        std::span<const std::uint32_t> indices;
-    };
-    Status create(SampledImage& image, VkExtent3D size);
-    Status stage(TextureBatch& batch, VkDeviceSize bytes, std::span<const Texture* const> sources,
-                 std::span<const GeometryUpload> geometry);
 };
 
 }

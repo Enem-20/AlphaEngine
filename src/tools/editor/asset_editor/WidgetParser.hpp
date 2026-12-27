@@ -7,8 +7,8 @@
 
 namespace Editor {
 struct WidgetParser {
-    using Range = Authoring::JsonSource::Range;
-    using Span = Authoring::JsonSource::Span;
+    using Range = Alpha::Engine::Authoring::JsonSource::Range;
+    using Span = Alpha::Engine::Authoring::JsonSource::Span;
     struct Node {
         Range range{};
         size_t body{}, insert{};
@@ -117,7 +117,7 @@ struct WidgetParser {
     }
     static void json(std::string_view text, bool named, auto& nodes_, auto& names_, auto value, auto index, Range& theme, auto& sheetInfo, std::string_view external) {
         Alpha::Json::Value doc;
-        auto root = Authoring::JsonSource::parse(text, doc);
+        auto root = Alpha::Engine::Authoring::JsonSource::parse(text, doc);
         if (!root) return;
         if (!named)
             jsonNode(*root, -1, nodes_, named, names_, value);

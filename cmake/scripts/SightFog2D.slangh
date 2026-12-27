@@ -1,0 +1,38 @@
+#pragma once
+#include "AlphaEngine.slangh"
+
+uniform float4 fogView;
+uniform float4 fogSettings;
+uniform float4 fogBounds[64];
+uniform float2 fogOpacity[64];
+
+float sightFog(float2 uv) {
+    float2 delta = fogView.xy + (uv * 2.0 - 1.0) * fogView.zw;
+    float depth = max(abs(delta.x), abs(delta.y));
+    float2 inverse = float2(delta.x == 0.0 ? 0.0 : 1.0 / delta.x, delta.y == 0.0 ? 0.0 : 1.0 / delta.y);
+    float amount = 0.0;
+    for (int i = 0; i < int(fogSettings.z); ++i) {
+        float2 mask = fogOpacity[i];
+        if (mask.x <= amount) continue;
+        float4 box = fogBounds[i];
+        if (any(max(delta, 0.0) < box.xy) || any(min(delta, 0.0) > box.zw)) continue;
+        float2 a = box.xy * inverse;
+        float2 b = box.zw * inverse;
+        float2 lo = min(a,b);
+        float2 hi = max(a,b);
+        float entry = max(0.0, max(lo.x, lo.y));
+        float exitAt = min(delta.x == 0.0 ? 1.0 : hi.x, delta.y == 0.0 ? 1.0 : hi.y);
+        if (entry > exitAt || exitAt >= 1.0) continue;
+        float behind = (1.0 - exitAt) * depth;
+        float coverage = mask.x * smoothstep(0.0, fogSettings.y, behind);
+        if (mask.x < 1.0) {
+            float reach = entry * depth;
+            if (mask.y > 0.0) reach = min(reach, fogSettings.y + mask.y);
+            if (behind >= reach) continue;
+            coverage *= 1.0 - smoothstep(min(fogSettings.y, reach * 0.5), reach, behind);
+        }
+        amount = max(amount, coverage);
+        if (amount >= 1.0) break;
+    }
+    return amount * fogSettings.x;
+}

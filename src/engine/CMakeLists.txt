@@ -1,6 +1,7 @@
 set(sdk "${PROJECT_BINARY_DIR}/sdk/include/Alpha/Engine")
 include("${PROJECT_SOURCE_DIR}/cmake/FixedGame.cmake")
 alpha_fixed_headers("${sdk}")
+configure_file("${PROJECT_SOURCE_DIR}/cmake/scripts/LightContract2D.slangh" "${sdk}/detail/LightContract2D.hpp" COPYONLY)
 foreach(header IN ITEMS
         authoring/AssetImport.hpp
         authoring/AssetPaths.hpp
@@ -45,6 +46,14 @@ foreach(header IN ITEMS
         core/ModuleSettings.hpp
         core/detail/SettingsHints.hpp
         graphics/UILayout.hpp
+        graphics/detail/GpuLight2D.hpp
+        graphics/detail/FramePixels.hpp
+        graphics/detail/LightPasses2D.hpp
+        graphics/detail/LightTexture2D.hpp
+        graphics/detail/PackedFloat4Block.hpp
+        graphics/detail/ShadowBlock2D.hpp
+        graphics/detail/GpuSightFog2D.hpp
+        graphics/detail/LightExposure2D.hpp
         modules/Module.hpp
         resources/detail/NativeResources.hpp
         resources/detail/AssetReflection.hpp

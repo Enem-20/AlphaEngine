@@ -190,6 +190,12 @@ class Dialogue {
     }
     bool last() const { return sentence_ + 1 == line().sentences.size(); }
     size_t choices() const { return last() ? line().replies.size() : 0; }
+    size_t maxChoices() const {
+        size_t count{};
+        for (const auto& book : books_)
+            for (const auto& entry : book) count = std::max(count, entry.second.replies.size());
+        return count;
+    }
     size_t selected() const { return selected_; }
 
     void select(int n) {

@@ -38,11 +38,11 @@ class BeamDust2D {
             auto settings = context.style.dust();
             if (context.scene.shafts.empty() || !settings.count) return;
             auto& glow = context.map.glow();
-            auto w = glow.width(), h = glow.height();
+            auto h = context.map.glowRows();
             Motion::sample(context.scene.shafts, settings, context.style.time, [&](Point2D at, float scale, float power) {
                 float light = context.map.scatterAt(at);
                 if (light <= .02f) return;
-                auto p = context.camera.project(at, 0, 0, w, h);
+                auto p = context.map.glowPosition(at);
                 float size = std::clamp(scale * h / (2 * context.camera.halfHeight), .6f, 2.8f);
                 float gain = power * std::min(light, 1.f) * size * size * .08f;
                 int x = int(std::floor(p.x - .5f)), y = int(std::floor(p.y - .5f));

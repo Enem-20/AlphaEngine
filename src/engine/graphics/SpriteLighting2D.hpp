@@ -50,7 +50,9 @@ class SpriteLighting2D {
         fog_.clear();
     }
     unsigned revision() const { return revision_; }
-    void configure(float opacity, float softness) { fog_.configure(opacity, softness); }
+    void configure(float opacity, float softness, std::string_view shader = "shaders/sight-fog.slang") {
+        fog_.configure(opacity, softness, shader);
+    }
     void aim(Point2D eye) { fog_.aim(eye); }
     bool bind(auto& field, Point2D position, const Occluder2D* obstacle, bool casts, auto describe) {
         const auto [sprite, mask] = describe();
@@ -64,7 +66,7 @@ class SpriteLighting2D {
     bool begin(SpriteBatch2D& batch, Area area, const CameraProjection2D& camera, auto background) {
         shadows_.begin();
         fogEnabled_ = fog_.enabled();
-        return !fogEnabled_ || (background() && fog_.draw(batch.frame(), area, camera));
+        return !fogEnabled_ || (background() && fog_.draw(batch.frame(), area, camera, batch.shaderRuntime()));
     }
     bool draw(const Surface& surface, const Image& image, Point2D centre, Point2D size, unsigned color, auto emit) {
         const auto& geometry = surface.geometry;

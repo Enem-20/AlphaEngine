@@ -299,7 +299,11 @@ int getComponent(lua_State* vm) {
 
 struct Widget {
     PortableLua::Bindings binding;
-    PortableLua::Widgets ui;
+    struct {
+        void* context;
+        decltype(PortableLua::Widgets::component) component;
+        decltype(PortableLua::Widgets::field) field;
+    } ui;
 };
 
 template<bool Add>
@@ -315,18 +319,34 @@ int widgetComponent(lua_State* vm) {
     return componentProxy(vm, 2);
 }
 
-unsigned widgetId(lua_State* vm) {
-    if (lua_istable(vm, 2)) lua_getfield(vm, 2, "id");
-    else lua_pushvalue(vm, 2);
+unsigned widgetId(lua_State* vm, int slot = 2) {
+    if (lua_istable(vm, slot)) lua_getfield(vm, slot, "id");
+    else lua_pushvalue(vm, slot);
     const auto value = lua_tonumber(vm, -1);
     lua_pop(vm, 1);
     return value > 0 && value <= 4294967295. && unsigned(value) == value ? unsigned(value) : 0;
 }
 
+struct WidgetApi {
+    PortableLua::Widgets ui;
+    PortableLua::WidgetLinks links;
+};
+
+WidgetApi& widgetApi(lua_State* vm) {
+    return *static_cast<WidgetApi*>(lua_touserdata(vm, lua_upvalueindex(1)));
+}
+
 template<bool Create>
 int widgetObject(lua_State* vm) {
-    auto& ui = *static_cast<PortableLua::Widgets*>(lua_touserdata(vm, lua_upvalueindex(1)));
-    const unsigned id = Create ? ui.create(ui.context) : widgetId(vm);
+    auto& [ui, links] = widgetApi(vm);
+    unsigned id{};
+    if constexpr (Create) id = ui.create(ui.context);
+    else if (lua_gettop(vm) >= 3 && links.find) {
+        const auto* screen = identifier(vm, 2);
+        const auto* key = identifier(vm, 3);
+        if (!screen || (!key && !lua_isnil(vm, 3))) return 0;
+        id = links.find(ui.context, screen, key);
+    } else id = widgetId(vm);
     if (!id || !ui.component(ui.context, id, nullptr, false)) {
         if constexpr (Create) return error(vm, "Cannot allocate UI object");
         return 0;
@@ -335,7 +355,7 @@ int widgetObject(lua_State* vm) {
     lua_pushnumber(vm, id);
     lua_setfield(vm, -2, "id");
     auto* w = new (lua_newuserdata(vm, sizeof(Widget))) Widget{};
-    w->ui = ui;
+    w->ui = {ui.context, ui.component, ui.field};
     w->binding = {w, [](void* ptr, const char* type, const char* key, double& value, bool write, bool* boolean) {
         auto& item = *static_cast<Widget*>(ptr);
         return item.ui.field(item.ui.context, item.binding.id, type, key, value, write, boolean, nullptr, nullptr);
@@ -358,9 +378,9 @@ int widgetObject(lua_State* vm) {
     return 1;
 }
 
-void bindWidgets(lua_State* vm, const PortableLua::Widgets& ui) {
-    lua_createtable(vm, 0, 3);
-    new (lua_newuserdata(vm, sizeof(ui))) PortableLua::Widgets(ui);
+void bindWidgets(lua_State* vm, const PortableLua::Widgets& ui, const PortableLua::WidgetLinks* links) {
+    lua_createtable(vm, 0, links ? 6 : 3);
+    new (lua_newuserdata(vm, sizeof(WidgetApi))) WidgetApi{ui, links ? *links : PortableLua::WidgetLinks{}};
     auto bind = [&](const char* name, lua_CFunction function) {
         lua_pushvalue(vm, -1);
         lua_pushcclosure(vm, function, 1);
@@ -368,8 +388,28 @@ void bindWidgets(lua_State* vm, const PortableLua::Widgets& ui) {
     };
     bind("createObject", widgetObject<true>);
     bind("findObject", widgetObject<false>);
+    if (links) {
+        bind("publish", [](lua_State* vm) {
+            auto& api = widgetApi(vm);
+            auto* key = identifier(vm, 2);
+            lua_pushboolean(vm, key && api.links.publish(api.ui.context, key));
+            return 1;
+        });
+        bind("name", [](lua_State* vm) {
+            auto& api = widgetApi(vm);
+            auto* key = identifier(vm, 3);
+            lua_pushboolean(vm, key && api.links.name(api.ui.context, widgetId(vm), key));
+            return 1;
+        });
+        bind("attach", [](lua_State* vm) {
+            auto& api = widgetApi(vm);
+            auto parent = widgetId(vm, 3);
+            lua_pushboolean(vm, (parent || lua_isnil(vm, 3)) && api.links.attach(api.ui.context, widgetId(vm), parent));
+            return 1;
+        });
+    }
     bind("destroyObject", [](lua_State* vm) {
-        auto& widgets = *static_cast<PortableLua::Widgets*>(lua_touserdata(vm, lua_upvalueindex(1)));
+        auto& widgets = widgetApi(vm).ui;
         lua_pushboolean(vm, widgets.destroy(widgets.context, widgetId(vm)));
         return 1;
     });
@@ -391,6 +431,7 @@ struct Instance {
     Transform& target;
     const PortableLua::Bindings* bindings;
     const PortableLua::Widgets* widgets;
+    const PortableLua::WidgetLinks* links;
 };
 
 struct Source {
@@ -544,7 +585,7 @@ int PortableLua::prepare(lua_State* vm) {
     lua_setglobal(vm, "string");
     lua_newtable(vm);
     lua_setglobal(vm, "cpp");
-    if (instance.widgets) bindWidgets(vm, *instance.widgets);
+    if (instance.widgets) bindWidgets(vm, *instance.widgets, instance.links);
     lua_pushcfunction(vm, [](lua_State* vm) {
         lua_settop(vm, 1);
         return lua_error(vm);
@@ -607,6 +648,13 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
 
 Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                          const Bindings* deferred, const Widgets* widgets) {
+    return open(memory, capacity, source, size, target, deferred, widgets, nullptr);
+}
+
+Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                         const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links) {
+    if (links && (!widgets || !links->find || !links->name || !links->publish || !links->attach))
+        return fail("Incomplete widget links");
     if (widgets && (!widgets->type || !widgets->create || !widgets->destroy || !widgets->component || !widgets->field))
         return fail("Invalid UI bindings");
     if (vm_) return fail("Lua state already open");
@@ -624,7 +672,7 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
 #endif
     const auto original = target;
     Source input{source, size};
-    Instance instance{target, deferred, widgets};
+    Instance instance{target, deferred, widgets, links};
     lua_sethook(vm_, timeout, LUA_MASKCOUNT, budget);
     if (lua_cpcall(vm_, prepare, &instance) || (widgets && lua_cpcall(vm_,loadWidgets,nullptr)) ||
         lua_load(vm_, readSource, &input, "game") ||

@@ -41,7 +41,8 @@ class ShadowMap2D {
         width_ = w;
         height_ = h;
         last_ = cam;
-        float scale = std::min(1.f, 256.f / std::max(1u, std::max(w, h)));
+        constexpr float maxResolution = 256;
+        float scale = std::min(1.f, maxResolution / std::max(1u, std::max(w, h)));
         cols_ = std::max(1u, unsigned(w * scale));
         rows_ = std::max(1u, unsigned(h * scale));
         if (dirty) points_.prepare(lamps, solids);
@@ -62,6 +63,12 @@ class ShadowMap2D {
         update(w, h, cam, lamps, solids, shafts, true, shadow);
     }
     auto& glow() { return composite_.glow(); }
+    Point2D glowPosition(Point2D world) const {
+        auto p = last_.project(world, 0, 0, float(cols_), float(rows_));
+        return composite_.gridTexture() ? p + grid_.fraction() : p;
+    }
+    unsigned glowRows() const { return rows_; }
+    bool prepareOverlay(const auto& style) { return composite_.prepareOverlay(style); }
     void clearOverlay() { composite_.clearOverlay(); }
     bool selectShader(std::string_view shader, const Runtime* runtime) { return composite_.selectShader(shader, runtime); }
     void expose(const Visibility2D& vision, const ViewLight2D& eye, const LightSource2D& lantern,

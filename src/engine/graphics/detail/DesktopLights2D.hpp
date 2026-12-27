@@ -29,10 +29,10 @@ class DesktopLighting2D {
     std::vector<LightSource2D> baked_;
     LightSettings2D lastSettings_;
     Point lastViewpoint_{}, lastLantern_{};
-    float lastStrength_{}, overlayFrame_{};
+    float lastStrength_{};
     bool geometryChanged_{true}, castersChanged_{};
 
-    bool update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
+    void update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
                 Point lantern, float strength, const LightSettings2D& settings, bool shaderChanged) {
         const bool staticChanged = settings.staticShadows != lastSettings_.staticShadows;
         const bool bake = scene.dirty || castersChanged_ || staticChanged || map_.changed(area.w, area.h, camera);
@@ -66,7 +66,6 @@ class DesktopLighting2D {
         }
         geometryChanged_ = false;
         castersChanged_ = false;
-        return changed || scene.aimChanged;
     }
 
   public:
@@ -103,21 +102,12 @@ class DesktopLighting2D {
             else return LightSettings2D{};
         }();
         bool shaderChanged = map_.selectShader(shader, batch.shaderRuntime());
-        bool refresh = update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), settings,
-                              shaderChanged);
-        if constexpr (requires { style.overlayFrame(); }) {
-            float frame = style.overlayFrame();
-            refresh |= overlayFrame_ != frame;
-            overlayFrame_ = frame;
-        } else {
-            refresh = true;
-        }
+        update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), settings, shaderChanged);
         LightPass2D context{batch, area, camera, scene, style, map_};
         auto prepare = [&](auto& effect) {
             if constexpr (requires { effect.prepare(context); }) effect.prepare(context);
         };
-        if (refresh) {
-            map_.clearOverlay();
+        if (map_.prepareOverlay(style)) {
             std::apply([&](auto&... effect) { (prepare(effect), ...); }, effects_);
         }
         float time = 0;

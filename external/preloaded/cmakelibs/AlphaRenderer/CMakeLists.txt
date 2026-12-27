@@ -38,14 +38,18 @@ else()
 endif()
 set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/vulkan/shaders")
 file(MAKE_DIRECTORY "${shader_dir}")
-foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
+function(alpha_vulkan_shader shader output)
     set(source "${backends}/vulkan/shaders/${shader}")
-    add_custom_command(OUTPUT "${shader_dir}/${shader}.inc"
-        COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -mfmt=c
-                "${source}" -o "${shader_dir}/${shader}.inc"
+    add_custom_command(OUTPUT "${shader_dir}/${output}.inc"
+        COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -mfmt=c ${ARGN}
+                "${source}" -o "${shader_dir}/${output}.inc"
         DEPENDS "${source}" VERBATIM)
-    target_sources(AlphaRendererCore PRIVATE "${shader_dir}/${shader}.inc")
+    target_sources(AlphaRendererCore PRIVATE "${shader_dir}/${output}.inc")
+endfunction()
+foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
+    alpha_vulkan_shader("${shader}" "${shader}")
 endforeach()
+alpha_vulkan_shader(quad.vert sprite.vert -DALPHA_SPRITE_INSTANCES=1)
 
 
 target_sources(AlphaRendererCore PRIVATE

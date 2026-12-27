@@ -10,6 +10,9 @@ if(CMAKE_SCRIPT_MODE_FILE)
         message(FATAL_ERROR "Incomplete reflected widget schema (${count} fields, marker '${expected}')")
     endif()
     list(SORT fields)
+    include("${CMAKE_CURRENT_LIST_DIR}/WidgetHints.cmake")
+    cmake_path(GET OUTPUT PARENT_PATH directory)
+    alpha_widget_hints("${directory}")
     string(REPLACE ";" "\n" fields "${fields}")
     file(CONFIGURE OUTPUT "${OUTPUT}" CONTENT "@fields@\n" @ONLY)
     return()
@@ -24,11 +27,16 @@ if(ALPHA_DOCUMENT_FORMATS OR ALPHA_PS1_CXX26)
         set_target_properties(AlphaWidgetFields PROPERTIES PSN00BSDK_TARGET_TYPE EXECUTABLE_GPREL)
     endif()
     set(ALPHA_WIDGET_SCHEMA "${PROJECT_BINARY_DIR}/tools/Widgets.schema")
-    add_custom_command(OUTPUT "${ALPHA_WIDGET_SCHEMA}"
+    set(widget_outputs "${ALPHA_WIDGET_SCHEMA}" "${PROJECT_BINARY_DIR}/tools/alpha-ui.schema.json"
+        "${PROJECT_BINARY_DIR}/tools/WidgetEngine.lua.in" "${PROJECT_BINARY_DIR}/tools/AlphaWidgets.lua")
+    add_custom_command(OUTPUT ${widget_outputs}
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_OBJECTS:AlphaWidgetFields>" "-DOUTPUT=${ALPHA_WIDGET_SCHEMA}"
             -P "${CMAKE_CURRENT_LIST_FILE}"
-        DEPENDS AlphaWidgetFields $<TARGET_OBJECTS:AlphaWidgetFields> "${CMAKE_CURRENT_LIST_FILE}" VERBATIM)
-    add_custom_target(AlphaWidgetSchema ALL DEPENDS "${ALPHA_WIDGET_SCHEMA}")
+        DEPENDS AlphaWidgetFields $<TARGET_OBJECTS:AlphaWidgetFields> "${CMAKE_CURRENT_LIST_FILE}"
+            "${CMAKE_CURRENT_LIST_DIR}/WidgetHints.cmake" "${CMAKE_CURRENT_LIST_DIR}/scripts/LuaEngine.lua.in" VERBATIM)
+    add_custom_target(AlphaWidgetSchema ALL DEPENDS ${widget_outputs})
     add_dependencies(AlphaEngine AlphaWidgetSchema)
     install(FILES "${ALPHA_WIDGET_SCHEMA}" DESTINATION lib/cmake/AlphaEngine)
+    install(FILES "${PROJECT_BINARY_DIR}/tools/WidgetEngine.lua.in" "${PROJECT_BINARY_DIR}/tools/AlphaWidgets.lua"
+        DESTINATION lib/cmake/AlphaEngine/scripts)
 endif()

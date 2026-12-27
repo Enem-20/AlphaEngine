@@ -145,7 +145,10 @@ ui = {}
 function ui:mount(root) end
 function ui:state(initial) end
 function ui:bind(deps, compute) end
-function ui:widget(id) end
+function ui:widget(id, key) end
+function ui:publish(screen) end
+function ui:name(object, key) end
+function ui:attach(child, parent) end
 function ui:createObject() end
 function ui:findObject(id) end
 function ui:destroyObject(object) end
@@ -159,3 +162,8 @@ function Button(properties) return properties end
 function ProgressBar(properties) return properties end
 function Slider(properties) return properties end
 function Brush(properties) return properties end
+function Group(properties) return properties end
+function Separator(properties) return properties end
+function Row(properties) return properties end
+function Grid(properties) return properties end
+function Flow(properties) return properties end

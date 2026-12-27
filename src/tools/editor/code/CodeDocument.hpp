@@ -8,6 +8,8 @@
 #include <sstream>
 #include "UndoTree.hpp"
 #include "CodeLanguages.hpp"
+#include "CodeBlocks.hpp"
+#include "WidgetCompletion.hpp"
 
 namespace Editor {
 using namespace Alpha::Engine;
@@ -21,6 +23,7 @@ class CodeDocument {
     std::string original_;
     std::set<std::string, std::less<>> words_, keywords_;
     CodeHints hints_;
+    mutable CodeBlocks blocks_;
     std::string owner_;
     std::size_t prefix_{};
     mutable unsigned indexed_{};
@@ -238,6 +241,7 @@ class CodeDocument {
         label += sample == "\n" ? "newline" : "'" + fragment + "'";
         auto& change = history_.append(std::move(label), Change{pos, std::move(before), std::move(value)});
         text.replace(pos, change.before.size(), change.after);
+        blocks_.invalidate(text, pos, history_.head());
         move(pos + change.after.size());
     }
     const auto& history() const { return history_; }
@@ -246,6 +250,7 @@ class CodeDocument {
             const auto& from = forward ? change.before : change.after;
             const auto& to = forward ? change.after : change.before;
             text.replace(change.pos, from.size(), to);
+            blocks_.invalidate(text, change.pos, id);
             move(change.pos + to.size());
         });
     }
@@ -258,10 +263,15 @@ class CodeDocument {
         auto prefix = text.substr(prefix_, cursor - prefix_);
         if (force) dictionary();
         owner_.clear();
+        auto source = std::string_view(text);
+        if (!json_ && cursor) {
+            auto pos = cursor - 1;
+            if (blocks_.color(source, lua_, history_.head(), pos, cursor) == 0x82a579) return;
+        }
+        if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices)) return;
         if (!json_ && prefix_ && (text[prefix_ - 1] == '.' || (lua_ && text[prefix_ - 1] == ':'))) {
             auto first = prefix_ - 1;
             while (first && word(text[first - 1])) --first;
-            auto source = std::string_view(text);
             auto key = source.substr(first, prefix_ - first);
             owner_ = hints_.owner(key, source.substr(0, first), history_.head());
         }
@@ -281,12 +291,14 @@ class CodeDocument {
         return hints_.signature(std::string(owner) + std::string(key.substr(dot + 1)));
     }
     std::string_view hint(int hovered = -1) const {
-        if (json_) return {};
         if (!choices.empty()) {
             const auto& candidate = choices[hovered < 0 ? choice : hovered];
+            if (!owner_.empty() && !owner_.ends_with('.') && !owner_.ends_with(':'))
+                return WidgetCompletion::hint(owner_, candidate);
             auto signature = hints_.signature(owner_ + candidate);
             return signature.empty() ? hints_.signature(candidate) : signature;
         }
+        if (json_) return {};
         const auto start = begin(cursor);
         auto line = std::string_view(text).substr(start, cursor - start);
         auto token = cursor;
@@ -332,6 +344,8 @@ class CodeDocument {
         json_ = path.extension() == ".json" || path.extension() == ".mat";
         move(0);
         history_.reset();
+        blocks_ = {};
+        WidgetSymbols::shared().refresh();
         dictionary();
         return {};
     }
@@ -370,6 +384,8 @@ class CodeDocument {
 
   public:
     unsigned token(std::size_t& i, std::size_t stop) const {
+        if (!json_)
+            if (auto color = blocks_.color(text, lua_, history_.head(), i, stop)) return color;
         auto start = i;
         char first = text[i];
         i = next(i);
@@ -391,7 +407,12 @@ class CodeDocument {
             }
             return 0xe6ac88;
         }
-        if (json_ && (first == '-' || (first >= '0' && first <= '9'))) {
+        if ((json_ && first == '-') || (first >= '0' && first <= '9')) {
+            if (!json_ && first == '0' && i < stop && (text[i] == 'x' || text[i] == 'X')) {
+                ++i;
+                while (i < stop && std::isxdigit(static_cast<unsigned char>(text[i]))) ++i;
+                return 0xb7d69a;
+            }
             auto digits = [&] {
                 while (i < stop && text[i] >= '0' && text[i] <= '9') ++i;
             };
@@ -405,6 +426,7 @@ class CodeDocument {
                 if (i < stop && (text[i] == '+' || text[i] == '-')) ++i;
                 digits();
             }
+            if (!json_ && !lua_ && i < stop && std::string_view("uUfFlL").contains(text[i])) ++i;
             return 0xb7d69a;
         }
         if (word(first)) {
@@ -412,6 +434,9 @@ class CodeDocument {
             auto value = std::string_view(text).substr(start, i - start);
             if (keywords_.contains(value)) return 0x84b9ed;
             if (json_) return 0xd6d6d6;
+            if (lua_ && (value == "ui" || value == "self" || value == "editor")) return 0x9cdcfe;
+            if (start && (text[start-1] == '.' || (lua_ && text[start-1] == ':')) &&
+                (i == stop || text[i] != '(')) return 0x9cdcfe;
             if (std::isdigit(static_cast<unsigned char>(first))) return 0xb7d69a;
             if (first >= 'A' && first <= 'Z') return 0x63d0b6;
             if (i < stop && text[i] == '(') return 0xe7d394;

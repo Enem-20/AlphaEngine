@@ -2,14 +2,19 @@
 
 #include <Alpha/Engine/LightSettings2D.hpp>
 #include <Alpha/Engine/Point2D.hpp>
+#include <Alpha/Engine/detail/LightContract2D.hpp>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <array>
 #include <span>
 #include <utility>
 
 namespace Alpha::Engine {
 class Visibility2D {
-    static constexpr int side = 128;
+    static constexpr int side = detail::light::faceSize;
+    static_assert(side > 0 && (side & (side - 1)) == 0);
+    std::uint64_t revision_{};
     std::array<float, side * 4> limits_{};
     std::array<float, side * 4> clearTo_{};
     std::array<Point2D, side * 4> contacts_{};
@@ -49,7 +54,15 @@ class Visibility2D {
 
   public:
     Point2D origin{};
+    static constexpr int rayCount = detail::light::rayCount;
+    std::uint64_t revision() const { return revision_; }
+    void forEachRay(auto emit) const {
+        for (int i = 0; i < rayCount; ++i)
+            emit(limits_[i], clearTo_[i], contacts_[i]);
+    }
     void cast(Point2D source, std::span<const Occluder2D> geometry, float range) {
+        static std::atomic<std::uint64_t> next{1};
+        revision_ = next.fetch_add(1, std::memory_order_relaxed);
         origin = source;
         limits_.fill(range);
         contacts_.fill({});

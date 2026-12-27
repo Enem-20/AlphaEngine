@@ -31,6 +31,7 @@ class StaticLightGrid2D {
     unsigned stride_{}, height_{};
     Point2D origin_{}, step_{}, fraction_{};
     unsigned refreshed_{};
+    std::uint64_t revision_{};
 
     void fill(int x, int y, int w, int h, auto& paint) {
         if (w <= 0 || h <= 0) return;
@@ -43,13 +44,20 @@ class StaticLightGrid2D {
     }
 
   public:
+    unsigned width() const { return stride_; }
+    unsigned height() const { return height_; }
     unsigned refreshed() const { return refreshed_; }
+    std::uint64_t contentRevision() const { return revision_; }
+    bool matches(unsigned cols, unsigned rows) const { return stride_ == cols + 1 && height_ == rows + 1; }
+    Point2D fraction() const { return fraction_; }
+    std::span<const Irradiance2D> cells() const { return cells_; }
     void update(unsigned cols, unsigned rows, const CameraProjection2D& camera, bool invalidate, auto&& paint) {
         Point2D step{2 * camera.halfWidth / cols, 2 * camera.halfHeight / rows};
         Point2D top{camera.centre.x - camera.halfWidth, camera.centre.y + camera.halfHeight};
         const int w = int(cols + 1), h = int(rows + 1);
         refreshed_ = 0;
         auto reset = [&] {
+            ++revision_;
             stride_ = w;
             height_ = h;
             origin_ = top;
@@ -58,7 +66,7 @@ class StaticLightGrid2D {
             cells_.resize(w * h);
             fill(0, 0, w, h, paint);
         };
-        if (invalidate || stride_ != cols + 1 || height_ != rows + 1 || step != step_) return reset();
+        if (invalidate || !matches(cols, rows) || step != step_) return reset();
         float u = (top.x - origin_.x) / step.x, v = (origin_.y - top.y) / step.y;
         if (!(std::abs(u) < w && std::abs(v) < h)) return reset();
         int sx = int(std::floor(u)), sy = int(std::floor(v));
@@ -66,6 +74,7 @@ class StaticLightGrid2D {
         if (!sx && !sy) return;
         int keepW = w - std::abs(sx), keepH = h - std::abs(sy);
         if (!keepW || !keepH) return reset();
+        ++revision_;
         int left = std::max(0, -sx), first = std::max(0, -sy);
         for (int i = 0; i < keepH; ++i) {
             int row = first + (sy < 0 ? keepH - 1 - i : i);

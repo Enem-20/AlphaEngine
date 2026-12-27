@@ -3,6 +3,9 @@
 #include <Alpha/Engine/CameraProjection2D.hpp>
 #include <Alpha/Engine/Display2D.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/detail/GpuSightFog2D.hpp>
+#include <Alpha/Engine/detail/FramePixels.hpp>
 #include <Alpha/Engine/Visibility2D.hpp>
 #include <cmath>
 #include <vector>
@@ -23,7 +26,8 @@ class SightFog2D {
     };
     std::vector<Blocker> blockers_;
     std::vector<Bounds> relative_;
-    std::vector<std::uint8_t> pixels_;
+    FramePixels pixels_;
+    GpuSightFog2D<Runtime> gpu_;
     Point eye_{}, lastEye_{};
     Camera lastCamera_{};
     float opacity_{}, softness_{.2f};
@@ -66,7 +70,8 @@ class SightFog2D {
         relative_.clear();
         dirty_ = true;
     }
-    void configure(float opacity, float softness) {
+    void configure(float opacity, float softness, std::string_view shader = {}) {
+        gpu_.shader(shader);
         opacity_ = std::clamp(opacity, 0.f, 1.f);
         softness_ = std::clamp(softness, .01f, 2.f);
         dirty_ = true;
@@ -122,11 +127,16 @@ class SightFog2D {
         return distance > 0 ? darkness(face - delta * std::min(1.f, .05f / distance)) : darkness(receiver);
     }
 
-    bool draw(GameFrame& frame, Area area, const Camera& camera) {
+    bool draw(GameFrame& frame, Area area, const Camera& camera, const Runtime* runtime = nullptr) {
         if (!enabled() || area.w <= 0 || area.h <= 0 || !(camera.halfWidth > 0 && camera.halfHeight > 0))
             return true;
         const bool recast = dirty_ || eye_ != lastEye_;
         if (recast) updateBlockers();
+        if (runtime && gpu_.prepare(*runtime, camera, eye_, opacity_, softness_, relative_)) {
+            dirty_ = false;
+            width_ = 0;
+            return gpu_.draw(frame, area);
+        }
         const float scale = std::min(1.f, 160.f / std::max(area.w, area.h));
         const auto width = std::max(1u, unsigned(area.w * scale)), height = std::max(1u, unsigned(area.h * scale));
         if (recast || width != width_ || height != height_ || camera.centre != lastCamera_.centre ||
@@ -135,17 +145,18 @@ class SightFog2D {
             height_ = height;
             lastCamera_ = camera;
             dirty_ = false;
-            pixels_.resize(width * height * 4);
+            auto& pixels = pixels_.edit(false);
+            pixels.resize(width * height * 4);
             const float dx = 2 * camera.halfWidth / width, dy = 2 * camera.halfHeight / height;
             const Point corner{camera.centre.x - camera.halfWidth, camera.centre.y + camera.halfHeight};
             for (unsigned y = 0; y < height; ++y)
                 for (unsigned x = 0; x < width; ++x) {
                     Point world{corner.x + (x + .5f) * dx, corner.y - (y + .5f) * dy};
-                    pixels_[(y * width + x) * 4 + 3] = std::uint8_t(darkness(world) * 255 + .5f);
+                    pixels[(y * width + x) * 4 + 3] = std::uint8_t(darkness(world) * 255 + .5f);
                 }
             if (!++revision_) ++revision_;
         }
-        const auto page = frame.bind({nullptr, width, height, revision_, pixels_.data()});
+        const auto page = pixels_.bind(frame, width, height, revision_);
         if (!page) return false;
         const short l = short(area.x), t = short(area.y), r = short(area.x + area.w), b = short(area.y + area.h);
         return frame.submit({{{l, t}, {r, t}, {r, b}, {l, b}}, 0xffffff, 0, 0,

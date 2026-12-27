@@ -59,13 +59,14 @@ private:
     PortableLua script_;
 
     [[nodiscard]] Status start(const char* source, unsigned size, Transform& target, const PortableLua::Bindings* bindings,
-                               const PortableLua::Widgets* widgets = nullptr, unsigned screenBytes = 256 * 1024) {
+                               const PortableLua::Widgets* widgets = nullptr, unsigned screenBytes = 256 * 1024,
+                               const PortableLua::WidgetLinks* links = nullptr) {
         if (active()) return fail("Lua state already open");
         if (!source || !size) return fail("Expected Lua source");
         const auto bytes = widgets && GameLimits::dynamic && capacity() < screenBytes ? screenBytes : capacity();
         auto* memory = memory_.acquire(bytes);
         if (!memory) return fail("Cannot allocate Lua memory");
-        auto status = script_.open(memory, bytes, source, size, target, bindings, widgets);
+        auto status = script_.open(memory, bytes, source, size, target, bindings, widgets, links);
         if (!status) memory_.release();
         return status;
     }
@@ -81,8 +82,8 @@ public:
     }
 
     [[nodiscard]] Status open(const char* source, unsigned size, Transform& target, const PortableLua::Widgets& widgets,
-                              unsigned screenBytes = 256 * 1024) {
-        return start(source, size, target, nullptr, &widgets, screenBytes);
+                              unsigned screenBytes = 256 * 1024, const PortableLua::WidgetLinks* links = nullptr) {
+        return start(source, size, target, nullptr, &widgets, screenBytes, links);
     }
 
     [[nodiscard]] Status update(float dt) { return script_.update(dt); }

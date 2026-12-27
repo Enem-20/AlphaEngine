@@ -1,4 +1,26 @@
 {
+    "AlphaEngine shared UI widget": {
+        "scope": "lua",
+        "prefix": "alpha-widget",
+        "body": [
+            "local ${1:widget} = ui:widget(\"${2:hud}\", \"${3:title}\")",
+            "if $1 then",
+            "    local item = $1:getComponent(\"${4:Label}\")",
+            "    if item then item.${5:text} = ${6:\"Hello\"} end",
+            "end"
+        ]
+    },
+    "AlphaEngine shared UI canvas": {
+        "scope": "cpp",
+        "prefix": "alpha-widget",
+        "body": [
+            "if (auto* object = ${1:runtime}.ui().widget(\"${2:hud}\", \"${3:title}\")) {",
+            "    if (auto* item = object->getComponent<Alpha::Engine::UI::${4:Label}>()) {",
+            "        ${5:item->size = 18;}",
+            "    }",
+            "}"
+        ]
+    },
     "AlphaEngine UI": {
         "scope": "lua",
         "prefix": "alpha-ui",

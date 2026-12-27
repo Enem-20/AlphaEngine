@@ -12,13 +12,16 @@ public:
         static_assert(Alpha::Engine::GameLimits::dynamic || @count@ <= Alpha::Engine::GameLimits::widgets);
         if (!tree.empty()) return false;
         Alpha::Engine::UI::WidgetTree::Mount layout(tree);
-        if (mount() && layout.finish()) return true;
+        if (mount() && layout.finish() && registerNames()) return true;
         tree.clear();
         return false;
     }
     void close() { tree.clear(); }
-    Alpha::Engine::UI::GameCanvas::Object* find(std::string_view id) {
+    bool publish(std::string_view name) { return tree.publish(name); }
+    Alpha::Engine::UI::GameCanvas::Object* find(std::string_view id) { return tree.widget(id); }
+private:
+    bool registerNames() {
 @names@
-        return nullptr;
+        return true;
     }
 };

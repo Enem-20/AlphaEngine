@@ -2,22 +2,21 @@
 
 #include "GraphTargets.hpp"
 #include "Textures.hpp"
+#include "SpriteStream.hpp"
 #include "VulkanCheck.hpp"
 
 namespace Alpha::Engine::Render {
 
-inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
-                          VkExtent2D window, std::span<const Quad> quads, const TextureBatch& textures,
-                          const Pipeline::Batch& programs, std::size_t first) {
-    VkCommandBufferInheritanceInfo inheritance{};
-    inheritance.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
-    inheritance.renderPass = pipeline.renderPass;
-    inheritance.framebuffer = target.framebuffer;
-    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
-        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
-        &inheritance};
-    if (auto status = check(vkBeginCommandBuffer(cmd, &begin), "Begin secondary command buffer"); !status)
-        return status;
+struct DrawSource {
+    VkExtent2D window;
+    std::span<const Quad> quads;
+    const TextureBatch& textures;
+    VkBuffer instances;
+};
+
+inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
+                        const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs) {
+    const auto& [window, quads, textures, instances] = source;
     const auto extent = target.extent;
     const VkViewport viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
     const VkRect2D rect{{0, 0}, extent};
@@ -30,13 +29,14 @@ inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTa
     const RasterState* stencil{};
     bool needsScale = true;
     TextureBatch::Samplers previousSamplers{};
-    const auto descriptors = textures.descriptors().subspan(first, quads.size());
+    const auto descriptors = textures.descriptors();
     const float width = static_cast<float>(window.width), height = static_cast<float>(window.height);
     const float scale[]{2.f / width, 2.f / height};
-    for (std::size_t i = 0; i < quads.size(); ++i) {
+    bool bound = false;
+    for (const auto& [i, instance, count] : runs) {
         const auto& quad = quads[i];
         const auto variant = programs.draws.empty() ? pipeline.sprite(std::to_underlying(quad.blend))
-                                                    : programs.draws[first + i];
+                                                    : programs.draws[i];
         if (previousPipeline != variant) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, variant);
             previousPipeline = variant;
@@ -60,17 +60,17 @@ inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTa
         }
         if (const auto* shader = quad.shader) {
             if (shader->program->hasMaterialSet()) {
-                const auto& material = textures.material(first + i);
+                const auto& material = textures.material(i);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, material.pipeline,
                                         1, 1, &material.set, shader->program->uniformWords ? 1u : 0u,
                                         &material.offset);
                 previousSamplers = {};
             } else if (!shader->textures.empty()) {
-                const auto& sets = textures.samplers(first + i);
+                const auto& sets = textures.samplers(i);
                 if (previousSamplers != sets) {
-                    const auto count = static_cast<std::uint32_t>(shader->textures.size());
+                    const auto samplerCount = static_cast<std::uint32_t>(shader->textures.size());
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout,
-                                            1, count, sets.data(), 0, nullptr);
+                                            1, samplerCount, sets.data(), 0, nullptr);
                     previousSamplers = sets;
                 }
             }
@@ -80,14 +80,14 @@ inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTa
                                    push.data());
         }
         if (quad.mesh) {
-            const auto& model = textures.mesh(first + i);
+            const auto& model = textures.mesh(i);
             if (model.buffer != previousModel) {
                 constexpr VkDeviceSize zero = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &model.buffer, &zero);
                 vkCmdBindIndexBuffer(cmd, model.buffer, model.indexOffset, VK_INDEX_TYPE_UINT32);
                 previousModel = model.buffer;
             }
-            if (auto stream = textures.stream(first + i); stream && previousStream != stream) {
+            if (auto stream = textures.stream(i); stream && previousStream != stream) {
                 constexpr VkDeviceSize zero = 0;
                 previousStream = stream;
                 vkCmdBindVertexBuffers(cmd, 1, 1, &previousStream, &zero);
@@ -99,22 +99,33 @@ inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTa
             vkCmdDrawIndexed(cmd, model.indexCount, 1, 0, 0, 0);
             needsScale = true;
         } else {
+            if (!bound) {
+                constexpr VkDeviceSize zero = 0;
+                vkCmdBindVertexBuffers(cmd, vulkan::SpriteInstance::binding, 1, &instances, &zero);
+                bound = true;
+            }
             if (needsScale) {
-                vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT, 64, sizeof(scale), scale);
+                vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT,
+                                   vulkan::SpriteInstance::scaleOffset, sizeof(scale), scale);
                 needsScale = false;
             }
-            struct { std::array<float, 8> xy; std::array<float, 4> color, uv; } values{quad.xy, quad.color, quad.uv};
-            if (quad.triangle) {
-                const auto a = quad.texCoord(0), b = quad.texCoord(1), c = quad.texCoord(2);
-                values.uv = {a[0], a[1], b[0], b[1]};
-                values.xy[6] = c[0];
-                values.xy[7] = c[1];
-            }
-            static_assert(sizeof(values) == 64);
-            vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(values), &values);
-            vkCmdDraw(cmd, quad.triangle ? 3 : 6, 1, 0, quad.triangle ? 1 : 0);
+            vkCmdDraw(cmd, quad.triangle ? 3 : 6, count, quad.triangle ? 6 : 0, instance);
         }
     }
+}
+
+inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
+                          const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs) {
+    VkCommandBufferInheritanceInfo inheritance{};
+    inheritance.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
+    inheritance.renderPass = pipeline.renderPass;
+    inheritance.framebuffer = target.framebuffer;
+    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
+        &inheritance};
+    if (auto status = check(vkBeginCommandBuffer(cmd, &begin), "Begin secondary command buffer"); !status)
+        return status;
+    recordDraws(cmd, pipeline, target, programs, source, runs);
     return check(vkEndCommandBuffer(cmd), "End secondary command buffer");
 }
 

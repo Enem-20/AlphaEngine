@@ -114,8 +114,9 @@ class PanelCache {
     Key last_{};
 #endif
   public:
-    bool draw(GameFrame& frame, const Key& key, auto&& render) {
+    bool draw(GameFrame& frame, const Key& key, auto&& render, bool cacheable = true) {
 #if ALPHA_PS1
+        if (!cacheable) { count_ = 0; return render(); }
         if (count_ && last_ == key) return frame.replay({commands_, count_});
         count_ = 0;
         unsigned first = frame.frame().count;

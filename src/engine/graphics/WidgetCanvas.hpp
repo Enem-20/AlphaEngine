@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/GameFrame.hpp>
 #include <Alpha/Engine/WidgetLayout.hpp>
 #if ALPHA_PLAY_MODULE
 #include <Alpha/Engine/PanelLayout.hpp>
@@ -196,6 +196,9 @@ class WidgetCanvas {
     }
 
     void background(Region b, const WidgetSpec& spec, float scale, unsigned state = 0xffffffff) {
+        background(b, spec, scale, state, spec.color);
+    }
+    void background(Region b, const WidgetSpec& spec, float scale, unsigned state, unsigned tint) {
 #if ALPHA_PLAY_MODULE
         Trace trace{frame_, b.trace};
 #endif
@@ -203,7 +206,7 @@ class WidgetCanvas {
             return;
         unsigned rgba = 0;
         for (int i : {0, 8, 16, 24})
-            rgba |= ((((state >> i) & 255) * ((spec.color >> i) & 255) + 127) / 255) << i;
+            rgba |= ((((state >> i) & 255) * ((tint >> i) & 255) + 127) / 255) << i;
         if (spec.sprite.empty()) {
             alpha(b, rgba >> 8, (rgba & 255) / 255.f);
             return;
@@ -226,12 +229,15 @@ class WidgetCanvas {
     }
 
     void label(Region b, const WidgetSpec& spec, std::string_view value, float scale) {
+        label(b, spec, value, scale, spec.color, spec.fontSize);
+    }
+    void label(Region b, const WidgetSpec& spec, std::string_view value, float scale, unsigned color, float fontSize) {
 #if ALPHA_PLAY_MODULE
         Trace trace{frame_, b.trace};
 #endif
-        if (!spec.visible || !(spec.color & 255) || b.w < 1 || b.h < 1)
+        if (!spec.visible || !(color & 255) || b.w < 1 || b.h < 1)
             return;
-        int size = std::max(1, int(std::round(spec.fontSize * scale)));
+        int size = std::max(1, int(std::round(std::clamp(fontSize, 1.f, 512.f) * scale)));
         if (spec.minFontSize > 0) {
             int lo = std::max(1, int(std::round(spec.minFontSize * scale))), hi = size;
             while (lo < hi) {
@@ -253,7 +259,7 @@ class WidgetCanvas {
         for (auto line : lines_) {
             int space = b.w - width(line, size);
             int x = b.x + (spec.align == 2 ? space / 2 : spec.align == 4 ? space : 0);
-            text(x, y, line, size, spec.color >> 8, (spec.color & 255) / 255.f);
+            text(x, y, line, size, color >> 8, (color & 255) / 255.f);
             y += step;
         }
     }

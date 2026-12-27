@@ -1,7 +1,17 @@
 cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/CompileCanvas.cmake")
 file(MAKE_DIRECTORY "${dir}")
-file(WRITE "${dir}/style.lua" [=[ui:mount(Canvas{theme="Walnut",
+if(ALPHA_WIDGET_SCHEMA)
+    cmake_path(GET ALPHA_WIDGET_SCHEMA PARENT_PATH tools)
+    file(READ "${tools}/AlphaWidgets.lua" hints)
+    file(READ "${tools}/alpha-ui.schema.json" schema)
+    string(JSON child TYPE "${schema}" definitions child oneOf)
+    if(NOT child STREQUAL "ARRAY" OR NOT schema MATCHES "readFrom" OR NOT hints MATCHES "function ui:attach"
+       OR NOT hints MATCHES "kind:'Slider'" OR hints MATCHES "@ALPHA_")
+        message(FATAL_ERROR "Incomplete widget completion metadata")
+    endif()
+endif()
+file(WRITE "${dir}/style.lua" [=[ui:mount(Canvas{theme="Walnut",screen="hud",attachTo="frame#slot",
     Group{style="Pine", scope="Subtree",
         Group{style="Slate", scope="Children", Button{Label{text="Continue"}}},
         Group{style="Original", scope="Descendants", Label{style="Plum", scope="Self", text="Title"}}},
@@ -106,7 +116,7 @@ function(expect_rejected format input output)
     endif()
 endfunction()
 
-string(REPLACE "if (mount() && layout.finish()) return true;"
+string(REPLACE "if (mount() && layout.finish() && registerNames()) return true;"
     [=[if (mount() && layout.finish()) return tree.set(tree.at(1)->id(), "Label", "width", 55);]=] logic "${header}")
 file(WRITE "${batch}/logic.hpp" "${logic}")
 file(WRITE "${batch}/extra.hpp" "${header}\nvoid extra() {}\n")

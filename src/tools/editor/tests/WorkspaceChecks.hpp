@@ -698,7 +698,20 @@ struct WorkspaceChecks {
         if (d.text != original) return fail("Block outdent failed");
         key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
         type("ui:wi");
-        if (d.hint() != "ui:widget(id)") return fail("Lua widget hint failed");
+        if (d.hint() != "ui:widget(id, key)") return fail("Lua widget hint failed");
+        auto complete = [&](std::string source, std::string_view choice, std::string_view hint) {
+            key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
+            type(std::move(source));
+            return !d.choices.empty() && d.choices.front() == choice && d.hint() == hint;
+        };
+        if (!complete("ui:att", "attach", "ui:attach(child, parent)") ||
+            !complete("ui:mount(Canvas{Label{wrapT", "wrapText", "Label.wrapText  bool") ||
+            !complete("ui:widget('hud','title'):getComponent('Label').tex", "text", "Label.text  string"))
+            return fail("UI member completion failed");
+        editor.replaceAll("--[=[example\nui:widget('btn')\n]=]");
+        auto position = d.text.find("ui:");
+        if (position == d.text.npos || d.token(position, d.end(position)) != 0x82a579)
+            return fail("Lua block comment highlighting failed");
         key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
         type("ui:mo");
         if (d.hint() != "ui:mount(root)") return fail("Lua API hint failed");
@@ -732,6 +745,19 @@ struct WorkspaceChecks {
         cppSource.accept();
         if (!cppSource.text.ends_with("runtime.draw}")) return fail("Invalid runtime completion");
         auto root = path.parent_path() / "search";
+        {
+            CodeDocument widgets;
+            auto test = [&](auto file, std::string text, std::string_view hint) {
+                if (!writeDocumentFile(file, text) || !widgets.open(file)) return false;
+                widgets.move(widgets.text.size());
+                widgets.suggest();
+                return widgets.hint() == hint;
+            };
+            if (!test(path.parent_path() / "sample.ui.json", R"({"type":"Slider","ste)", "Slider.step  float") ||
+                !test(path.parent_path() / "sample.cpp", "runtime.ui().wid", "canvas.widget(screen, key)") ||
+                !test(path.parent_path() / "sample.hpp", "item->getComponent<UI::Label>()->tex", "Label.text  string"))
+                return fail("Typed widget hints failed");
+        }
         auto source = root / "nested" / "Source.lua";
         if (auto result = writeDocumentFile(source, "\xef\xbb\xbfline\r\nтест тест"); !result) return result;
         if (auto result = writeDocumentFile(root / "build" / "Source.lua", "тест"); !result) return result;
