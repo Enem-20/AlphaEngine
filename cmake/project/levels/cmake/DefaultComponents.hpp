@@ -1,19 +1,7 @@
 #pragma once
 
-namespace Gameplay::Components {
-struct Health {
-    int hp{100};
-};
-struct PlayerInput {
-    int player{};
-};
-struct SceneExit {
-    bool enabled{true};
-};
-struct Velocity {
-    float x{}, y{}, z{};
-};
-struct Spin {
-    float x{}, y{60}, z{};
-};
-}
+#include "defaults/Health.hpp"
+#include "defaults/PlayerInput.hpp"
+#include "defaults/SceneExit.hpp"
+#include "defaults/Spin.hpp"
+#include "defaults/Velocity.hpp"

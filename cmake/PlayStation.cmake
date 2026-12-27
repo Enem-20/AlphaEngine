@@ -154,6 +154,7 @@ function(alpha_add_game target)
     alpha_platform_capabilities(${target} PS1 ${capabilities})
     alpha_deploy_licenses(${target})
     if(ALPHA_PS1_COMPACT AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_link_options(${target} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:--param=lto-partitions=4>")
         set_property(SOURCE "${game_MAIN}" APPEND PROPERTY COMPILE_OPTIONS
             "$<$<NOT:$<CONFIG:Debug>>:-fno-inline-functions;-finline-limit=50>")
     endif()

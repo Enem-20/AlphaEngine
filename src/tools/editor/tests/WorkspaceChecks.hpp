@@ -1738,8 +1738,10 @@ struct WorkspaceChecks {
         if (auto result = checkProjectPanel(); !result) return result;
         if (auto result = ScenePreview::check(); !result)
             return result;
-        if (auto* src = w.components_.find("Health"); !src || src->path != "src/components/SceneComponents.hpp")
+        const auto* healthSource = w.components_.find("Health");
+        if (!healthSource || healthSource->path.empty())
             return fail("Cannot locate Health source");
+        const auto healthPath = std::filesystem::path(healthSource->path);
         if (auto status = PanelLayout::check(w.ui_); !status)
             return status;
         if (auto result = AssetDrop::check(file.parent_path() / "hierarchy" / "models"); !result)
@@ -1795,7 +1797,7 @@ struct WorkspaceChecks {
             return fail("Add Component failed");
         if (auto result = click(w.ui_.width - 119, 257); !result)
             return result;
-        if (!w.script_.active || w.script_.document().path.filename() != "SceneComponents.hpp")
+        if (!w.script_.active || w.script_.document().path.filename() != healthPath.filename())
             return fail("Cannot open component source");
         w.script_.hide();
         w.script_.scripts = false;

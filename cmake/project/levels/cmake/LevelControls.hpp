@@ -1,6 +1,10 @@
 #pragma once
 
 #include <Scenes.hpp>
+#if __has_include(<components/PlayerInput.hpp>)
+#include <components/PlayerInput.hpp>
+#include <components/SceneExit.hpp>
+#endif
 #include <Alpha/Engine/SceneApplication.hpp>
 #if !ALPHA_PS1
 #include <vector>
