@@ -62,7 +62,7 @@ struct LspClient::State {
         name = server.name;
         status = name + "...";
         deadline = Clock::now() + std::chrono::seconds(20);
-        if (!process.start(server.executable, server.arguments, root, server.launch))
+        if (!process.start(server.executable, server.arguments, root, server.launch, server.prepare))
             return fail(server.executable.empty() ? "not installed" : "cannot start");
         auto params = initialize(root);
         if (language == LspLanguage::Lua) params["initializationOptions"] = Object{{"workspaceTrusted", false}};

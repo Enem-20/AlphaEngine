@@ -33,7 +33,7 @@ class CodeServices {
     bool background_{}, saving_{}, reflection_{}, compiling_{}, large_{};
     Clock::time_point syncAt_{never}, checkAt_{never}, hoverAt_{never}, pollAt_{};
     Clock::time_point projectReady_{};
-    std::size_t cursor_{}, hovered_{std::string::npos};
+    std::size_t cursor_{}, hovered_{std::string::npos}, hoverEnd_{};
     std::string hover_, signature_, compilerError_;
     std::vector<LspIssue> checked_;
     struct Query {
@@ -160,8 +160,9 @@ class CodeServices {
             drafts_ != session.draftsRevision())
             changed(session, Clock::now());
     }
+    bool canNavigate() const { return mode_ != Mode::Off && !large_ && supported(); }
     bool activate() {
-        if (mode_ == Mode::Off || large_ || !supported()) return false;
+        if (!canNavigate()) return false;
         if (!enabled() || client_.failed()) {
             if (client_.failed()) client_.stop();
             requested_ = true;
@@ -188,7 +189,8 @@ class CodeServices {
         return enabled() ? client_.status() : "Local / Ctrl+Space";
     }
     const auto& issues() const { return reflection_ ? checked_ : client_.diagnostics(); }
-    std::string_view help() const { return hover_.empty() ? signature_ : hover_; }
+    std::string_view hoverHelp() const { return hover_; }
+    std::string_view signatureHelp() const { return signature_; }
     void request(Action action, const CodeDocument& d, std::string name = {}) {
         if (!activate()) return;
         interactive_ = action == Action::Definition || action == Action::References || action == Action::Rename;
@@ -221,9 +223,10 @@ class CodeServices {
         client_.cancel(Action::Rename);
         slang_.cancel();
     }
-    void hover(std::size_t at) {
+    void hover(std::size_t at, std::size_t end) {
         if (hovered_ == at) return;
         hovered_ = at;
+        hoverEnd_ = end;
         hover_.clear();
         client_.cancel(Action::Hover);
         hoverAt_ = at == std::string::npos ? never : Clock::now() + std::chrono::milliseconds(370);
@@ -231,8 +234,13 @@ class CodeServices {
     std::optional<LspClient::Reply> tick(DocumentSession& session) {
         auto& d = session.current();
         observe(session);
-        if (!supported() || large_ || (!enabled() && !reflection_)) return {};
+        if (!supported() || large_) return {};
         const auto now = Clock::now();
+        if (now >= hoverAt_ && hoverEnd_) {
+            hover_ = d.signature(hovered_, hoverEnd_);
+            hoverEnd_ = 0;
+        }
+        if (!enabled() && !reflection_) return {};
         if (cursor_ != d.cursor) {
             cursor_ = d.cursor;
             client_.cancel(Action::Completion);
@@ -265,7 +273,7 @@ class CodeServices {
                     d.suggestions(std::move(reply->choices));
                     break;
                 case Action::Hover:
-                    hover_ = std::move(reply->help);
+                    if (!reply->help.empty()) hover_ = std::move(reply->help);
                     break;
                 case Action::Signature:
                     signature_ = std::move(reply->help);
@@ -276,7 +284,8 @@ class CodeServices {
                 }
             }
         }
-        if ((client_.failed() && (query_ || interactive_)) || (interactive_ && now >= expire_)) {
+        if (client_.failed() && !interactive_) query_.reset();
+        if (interactive_ && (client_.failed() || now >= expire_)) {
             LspClient::Reply failed;
             failed.error = client_.failed() ? std::string(client_.status()) : "Language request timed out";
             cancel();

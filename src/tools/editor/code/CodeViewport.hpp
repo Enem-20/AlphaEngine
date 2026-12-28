@@ -1,7 +1,7 @@
 #pragma once
 #include "CodeSearch.hpp"
 #include "DebugMarkers.hpp"
-#include "CodeDiagnostics.hpp"
+#include "CodeIssues.hpp"
 #include "CodeHelp.hpp"
 #include "ContextMenu.hpp"
 #include "ScrollBar.hpp"
@@ -9,6 +9,17 @@
 
 namespace Editor {
 class CodeViewport {
+    struct Token {
+        std::size_t start{std::string::npos}, end{};
+        Box box{};
+    };
+    std::string details_;
+    std::string_view details(std::string_view signature) {
+        auto description = codeHelp(signature);
+        if (description.empty()) return signature;
+        details_.assign(signature).append("\n").append(description);
+        return details_;
+    }
     static void tooltip(Surface& ui, Box page, std::string_view value, int x, int y) {
         if (value.empty() || page.w < 100 || page.h < 64) return;
         const int width = std::min(480, page.w);
@@ -71,13 +82,17 @@ class CodeViewport {
             } while (start < end);
         }
     }
-    void line(Surface& ui, Box area, std::size_t startOfLine, std::size_t stop, int left, CodeDocument& d) {
+    Token line(Surface& ui, Box area, std::size_t startOfLine, std::size_t stop, int left, CodeDocument& d) {
+        Token hit;
+        const bool inspect = ui.hover(area);
         auto pos = startOfLine;
         auto end = d.end(pos);
         int column = 0;
         while (pos < stop && (column - left) * 9 < area.w) {
+            const auto token = pos;
             auto start = pos;
             auto color = d.token(pos, end);
+            const auto tokenEnd = pos;
             pos = std::min(pos, stop);
             int x = area.x + (column - left) * 9;
             if (d.text[start] == '\t') {
@@ -92,15 +107,23 @@ class CodeViewport {
             }
             if (shown == pos) continue;
             x = std::max(x, area.x);
+            if (inspect && CodeDocument::word(d.text[token]) && color != Palette::codeNumber &&
+                color != Palette::codeKeyword && color != Palette::codeComment && color != Palette::codeString) {
+                const int edge = area.x + std::min(area.w, (column - left) * 9);
+                Box bounds{x, area.y, edge - x, area.h};
+                if (ui.hover(bounds)) hit = {token, tokenEnd, bounds};
+            }
             ui.text({x, area.y, area.x + area.w - x, area.h},
                     std::string_view(d.text).substr(shown, pos - shown), color, false, true);
         }
+        return hit;
     }
 
   public:
+    CodeIssues issues;
     DebugMarkers* markers{};
     int pageRows{10}, first{}, left{};
-    bool drag{}, reveal{}, wrap{};
+    bool drag{}, reveal{}, wrap{}, hideSignature{};
     void resetWrap() { wrapWidth_ = 0; }
     void toggleWrap() { wrap = !wrap; first = left = 0; reveal = true; }
     void vertical(CodeDocument& document, int step, bool extend) {
@@ -124,24 +147,14 @@ class CodeViewport {
         int w = ui.width - right, h = ui.height - 63;
         top = search_.draw(ui, d, right, top, reveal);
         diagnostics_.update(d);
-        const auto& issue = diagnostics_.message();
-        if (!issue.empty()) {
-            Box banner{right + 6, top, w - 12, 22};
-            ui.fill(banner, 0x482e30);
-            auto prefix = diagnostics_.row() < 0 ? "" : "Ln " + std::to_string(diagnostics_.row() + 1) + "  ";
-            ui.text({right + 10, top, w - 20, 22}, prefix + issue, 0xffb0a6);
-            if (ui.click(banner) && diagnostics_.row() >= 0) {
-                search_.close();
-                d.move(d.lineStart(diagnostics_.row()));
-                reveal = true;
-            }
-            top += 25;
+        const auto list = issues.draw(ui, right, top, d, diagnostics_, service.issues());
+        if (list.jumped) {
+            search_.close();
+            reveal = true;
         }
-        auto help = search_.active() ? std::string_view{} : codeHelp(d.hint());
-        int helpWidth = std::max(12, (w - 16) / 9);
-        int extra = help.empty() ? 0 : (helpWidth < 54 ? 60 : 40);
+        const int bottom = ui.height - 48 - list.height;
         int cols = std::max(4, (w - 58) / 9);
-        int bar = !wrap && d.maxColumns() >= cols ? 11 : 0;
+        int bar = wrap ? 0 : ScrollBar::thickness + 1;
         if (wrap) layout(d, cols);
         auto visual = [&](int n) -> Row {
             if (wrap) return wrapped_[n];
@@ -154,7 +167,7 @@ class CodeViewport {
             auto segment = visual(std::max(0, n));
             return std::min(segment.stop, d.atColumn(segment.start, column));
         };
-        int rows = std::max(1, (ui.height - 48 - extra - bar - top) / 20);
+        int rows = std::max(1, (bottom - bar - top) / 20);
         int x = right + 48, y = top;
         pageRows = std::max(1, rows - 1);
         int row = d.row(d.cursor), col = d.column(d.cursor);
@@ -167,7 +180,7 @@ class CodeViewport {
             left = std::clamp(left, col - cols + 1, col);
             reveal = false;
         }
-        if (!ui.gestures.shift) first += ui.scroll({right, top, w, std::max(1, ui.height-top-48)});
+        if (!ui.gestures.shift) first += ui.scroll({right, top, w, std::max(1, bottom-top)});
         if (wrap) left = 0;
         else horizontal_.horizontal(ui, {x, y, cols * 9, rows * 20 + bar}, cols, d.maxColumns() + 1, left);
         first = std::clamp(first, 0, std::max(0, lines - rows));
@@ -194,18 +207,16 @@ class CodeViewport {
                  suggestions * 21};
         if (menu.y + menu.h > y + page.h) menu.y = cy - menu.h;
         bool popup = suggestions && cursorRow >= first && cursorRow < first + rows;
-        std::size_t hover = std::string::npos;
-        if (service.enabled() && !popup && !context_.active() && !search_.active() && ui.hover(page) && !ui.mouse.down) {
-            int n = first + int(ui.mouse.y - y) / 20;
-            auto at = position(n, left + int((ui.mouse.x - x) / 9));
-            if (n < lines && at < visual(n).stop && CodeDocument::word(d.text[at])) {
-                while (at && CodeDocument::word(d.text[at-1])) --at;
-                hover = at;
+        Token token;
+        const bool overCode = !context_.active() && ui.hover(page) && !(popup && ui.hover(menu));
+        if (overCode) ui.cursor(page, CursorShape::Text);
+        if (ui.mouse.pressed) {
+            if (overCode) {
+                search_.close();
+                hideSignature = false;
             }
+            drag = overCode && !(ui.gestures.control && service.canNavigate());
         }
-        service.hover(hover);
-        if (ui.mouse.pressed && ui.hover(page)) search_.close();
-        if (ui.mouse.pressed) drag = !context_.active() && ui.hover(page) && !(popup && ui.hover(menu));
         if (!ui.mouse.down && !ui.mouse.pressed) drag = false;
         const bool debug = markers && DebugMarkers::supports(d.path);
         const bool stopped = debug && markers->current == d.path;
@@ -227,10 +238,6 @@ class CodeViewport {
             if (drag && ui.hover({x, top, page.w, 20})) {
                 auto at = position(n, left + int((ui.mouse.x - x + 4) / 9));
                 d.move(at, !ui.mouse.pressed);
-                if (ui.mouse.pressed && ui.gestures.control) {
-                    service.request(LspAction::Definition, d);
-                    drag = false;
-                }
                 if (ui.mouse.pressed && ui.gestures.thrice) {
                     d.selectLine(at);
                     drag = false;
@@ -257,10 +264,22 @@ class CodeViewport {
                     : cursorRow == n              ? Palette::text
                                             : Palette::muted,
                     true);
-            line(ui, {x, top, page.w, 20}, d.lineStart(logical), stop, left + column, d);
+            const auto hit = line(ui, {x, top, page.w, 20}, d.lineStart(logical), stop, left + column, d);
+            if (overCode && hit.end) token = hit;
             if (!search_.active() && cursorRow == n && cx >= x && cx < x + page.w)
                 ui.fill({cx, top + 1, 1, 18}, Palette::text);
         }
+        if (ui.gestures.control && token.end && !drag && service.canNavigate()) {
+            ui.cursor(token.box, CursorShape::Hand);
+            ui.fill({token.box.x, token.box.y + 18, token.box.w, 1}, Palette::heading);
+            if (ui.mouse.pressed) {
+                d.move(token.start);
+                service.request(LspAction::Definition, d);
+                popup = false;
+            }
+        }
+        if (popup || ui.mouse.down || search_.active()) token = {};
+        service.hover(token.start, token.end);
         int hovered = -1;
         if (popup) {
             ui.fill(menu, Palette::panel);
@@ -279,21 +298,23 @@ class CodeViewport {
             ui.outline(menu, Palette::divider);
         }
         auto hint = search_.active() ? search_.help() : d.hint(hovered);
-        help = codeHelp(hint);
-        if (extra && !help.empty() && !search_.active()) {
-            auto topHelp = ui.height - 48 - extra;
-            ui.text({right + 8, topHelp, w - 16, 20}, hint, Palette::heading);
-            auto split = help.size() > std::size_t(helpWidth) ? help.rfind(' ', helpWidth) : help.npos;
-            ui.text({right + 8, topHelp + 20, w - 16, 20}, help.substr(0, split));
-            if (split != help.npos) ui.text({right + 8, topHelp + 40, w - 16, 20}, help.substr(split + 1));
-            hint = {};
+        if (!list.tip.empty()) tooltip(ui, page, list.tip, page.x, bottom);
+        else if (!context_.active() && !search_.active() && !drag) {
+            if (!service.hoverHelp().empty())
+                tooltip(ui, page, details(service.hoverHelp()), int(ui.mouse.x), token.box.y);
+            else if (!hideSignature && cursorRow >= first && cursorRow < first + rows) {
+                auto text = service.signatureHelp();
+                if (text.empty() && (hint.contains('(') || hint.contains('\n') || !codeHelp(hint).empty())) text = hint;
+                if (popup) {
+                    const int above = std::min(cy, menu.y) - page.y;
+                    const int below = page.y + page.h - std::max(cy + 20, menu.y + menu.h);
+                    if (above > below) page.h = above;
+                    else { page.y += page.h - below; page.h = below; }
+                }
+                tooltip(ui, page, details(text), cx, cy);
+            }
         }
-        if (!context_.active() && !search_.active() && !drag) {
-            if (!popup) tooltip(ui, page, service.help(), hover == std::string::npos ? cx : int(ui.mouse.x),
-                                hover == std::string::npos ? cy : int(ui.mouse.y));
-            else if (hint.contains('\n')) tooltip(ui, page, hint, menu.x, menu.y - 170);
-        }
-        ui.text({right + 8, ui.height - 48, w - 12, 23},
+        ui.text({right + 8, ui.height - 48, w - 12 - CodeIssues::width, 23},
                 "Ln " + std::to_string(row + 1) + "   Col " + std::to_string(col + 1) + "     " +
                     (hint.empty() ? (service.supported() ? std::string(service.status()) + "   F12   Shift+F12   F2" : info)
                                   : std::string(hint.substr(0, hint.find('\n')))),

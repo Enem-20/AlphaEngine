@@ -9,7 +9,6 @@ class LanguagePanel {
     std::vector<LspLocation> results_;
     std::vector<LspLocation> back_;
     std::string original_, requested_, message_;
-    bool problems_{};
     int first_{}, left_{};
     static bool identifier(std::string_view name) {
         return !name.empty() && name.size() <= 256 && !std::isdigit(static_cast<unsigned char>(name.front())) &&
@@ -26,7 +25,6 @@ class LanguagePanel {
     void clear() {
         name_.reset();
         results_.clear();
-        problems_ = false;
         message_.clear();
         first_ = 0;
     }
@@ -64,7 +62,7 @@ class LanguagePanel {
                CodeServices& service) {
         auto key = event.key.scancode;
         if (key == Key::Escape) {
-            bool visible = name_ || problems_ || !results_.empty() || !message_.empty();
+            bool visible = name_ || !results_.empty() || !message_.empty();
             clear();
             return visible;
         }
@@ -91,53 +89,34 @@ class LanguagePanel {
             top += 25;
             return;
         }
-        const auto& issues = service.issues();
-        if (issues.empty()) problems_ = false;
         if (service.waiting()) {
             ui.text({x, top, w - 28, 22}, "Searching...  Esc to cancel", Palette::heading);
             top += 25;
             return;
         }
-        if (issues.empty() && results_.empty() && message_.empty()) return;
+        if (results_.empty() && message_.empty()) return;
         if (!message_.empty()) {
             ui.text({x, top, w - 28, 22}, message_, Palette::heading);
             if (ui.button({x + w - 25, top, 25, 22}, "X")) clear();
             top += 25;
             return;
         }
-        const bool problems = results_.empty();
-        const int count = int(problems ? issues.size() : results_.size());
-        if (problems) {
-            if (ui.button({x, top, 79, 22}, "Issues " + std::to_string(count), problems_)) {
-                problems_ = !problems_;
-                first_ = 0;
-            }
-            auto& issue = issues.front();
-            ui.text({x + 85, top, w - 85, 22}, std::to_string(issue.range.start.line + 1) + "  " + issue.message,
-                    issue.warning ? Palette::heading : Palette::error);
-            if (ui.click({x + 85, top, w - 85, 22})) jump = LspLocation{d.path, issue.range};
-            top += 25;
-            if (!problems_) return;
-        } else {
-            ui.text({x, top, w - 28, 22}, std::to_string(count) + " locations", Palette::heading);
-            bool close = ui.button({x + w - 25, top, 25, 22}, "X");
-            top += 25;
-            if (close) return clear();
-        }
+        const int count = int(results_.size());
+        ui.text({x, top, w - 28, 22}, std::to_string(count) + " locations", Palette::heading);
+        bool close = ui.button({x + w - 25, top, 25, 22}, "X");
+        top += 25;
+        if (close) return clear();
         int rows = std::min(count, std::clamp((ui.height - top - 155) / 22, 1, 6));
         first_ = std::clamp(first_ + ui.scroll({x, top, w, rows * 22}), 0, count - rows);
         for (int i = first_; i < first_ + rows; ++i) {
-            const auto& range = problems ? issues[i].range : results_[i].range;
+            const auto& range = results_[i].range;
             auto title =
                 std::to_string(range.start.line + 1) + ":" + std::to_string(range.start.character + 1) + "  ";
-            if (problems)
-                title += issues[i].message;
-            else
-                title += results_[i].path.lexically_relative(project.root).generic_string();
+            title += results_[i].path.lexically_relative(project.root).generic_string();
             Box row{x, top, w, 21};
             if (ui.hover(row)) ui.fill(row, Palette::accent);
             ui.text({x + 4, top, w - 8, 21}, title);
-            if (ui.click(row)) jump = problems ? LspLocation{d.path, range} : results_[i];
+            if (ui.click(row)) jump = results_[i];
             top += 22;
         }
     }

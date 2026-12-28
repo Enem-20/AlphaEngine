@@ -24,6 +24,8 @@ if(UNIX OR WIN32)
     alpha_test(lsp_protocol)
     target_sources(test_lsp_protocol PRIVATE "${editor_code}/LspProtocol.cpp")
     target_link_libraries(test_lsp_protocol PRIVATE Alpha::Json)
+    alpha_test(clangd_database)
+    target_link_libraries(test_clangd_database PRIVATE Alpha::Json Threads::Threads)
     alpha_test(lsp_startup)
     set(editor_lsp_sources
         "${editor_code}/../core/HostResources.cpp"

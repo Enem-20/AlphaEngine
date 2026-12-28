@@ -14,6 +14,7 @@ struct LspServer {
     std::vector<std::string> arguments;
     std::string name;
     LspLaunch launch{LspLaunch::Default};
+    LspTransport::Prepare prepare{};
 };
 
 LspLanguage lspLanguage(const std::filesystem::path& file);

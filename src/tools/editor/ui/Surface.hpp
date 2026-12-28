@@ -30,6 +30,8 @@ class Surface {
     Box clip_{};
     int dx_{}, dy_{};
     bool local_{};
+    // Keep the existing offsets of fields shared with previously built preview modules.
+    CursorShape cursor_{CursorShape::Arrow};
     Element* take(Box area) {
         if (local_) {
             area.x += dx_;
@@ -94,6 +96,7 @@ class Surface {
         revision_ = revision(runtime_);
     }
     void begin(Window* window) {
+        cursor_ = CursorShape::Arrow;
         if (revision_ != revision(runtime_))
             reset();
         if (!window) {
@@ -163,6 +166,10 @@ class Surface {
         return {};
     }
     bool hover(Box box) const { return mouse.inside && box.contains(mouse.x, mouse.y); }
+    void cursor(Box box, CursorShape shape) {
+        if (hover(box)) cursor_ = shape;
+    }
+    CursorShape cursor() const { return cursor_; }
     Box absolute(Box box) const {
         if (local_) {
             box.x += dx_;

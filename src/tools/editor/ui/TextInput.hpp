@@ -50,6 +50,7 @@ class TextInput {
     }
 
     static bool field(Surface& ui, Box b, CodeDocument& d, int& left, bool active, std::string_view hint) {
+        ui.cursor(b, CursorShape::Text);
         if (ui.click(b)) {
             active = true;
             d.move(d.atColumn(0, left + std::max(0, int(ui.mouse.x) - b.x - 2) / 9));

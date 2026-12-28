@@ -340,6 +340,7 @@ class JsonMenu {
                 continue;
             }
             bool combo = !data_.choices(field).empty();
+            if (!combo && popup_ < 0) ui.cursor(value, CursorShape::Text);
             ui.fill(value, Palette::field);
             ui.outline(value, active ? (issue_.empty() ? Palette::focus : Palette::error) : Palette::border);
             if (combo) {

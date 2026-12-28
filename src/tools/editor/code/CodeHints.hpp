@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CodeHelp.hpp"
+#include "CodeMethods.hpp"
 #include "EditorProject.hpp"
 #include <Alpha/Contracts/Reflection.hpp>
 #include <Alpha/Engine/Runtime.hpp>
@@ -13,12 +14,14 @@
 
 namespace Editor {
 class CodeHints {
-    std::map<std::string, std::string, std::less<>> functions_;
-    bool runtime_{};
+    using Catalog = std::map<std::string, std::string, std::less<>>;
+    Catalog functions_;
+    bool runtime_{}, lua_{};
     mutable std::size_t resolvedAt_{};
     mutable unsigned resolvedRevision_{};
     mutable std::string resolvedName_;
-    mutable bool resolvedRuntime_{};
+    mutable std::string resolvedOwner_;
+    mutable Catalog resolvedMethods_;
     static const auto& runtimeApi() {
         static const auto api = [] {
             CodeHints catalog;
@@ -80,6 +83,19 @@ class CodeHints {
 
   public:
     void enableRuntime() { runtime_ = true; }
+    void enableLua(std::string_view source) {
+        lua_ = true;
+        luaDeclarations(source, false);
+    }
+    void luaDeclarations(std::string_view lines, bool remove) {
+        if (!lines.contains("function")) return;
+        CodeMethods::lua(lines, [&](auto name, auto args) {
+            CodeMethods::luaSignature(name, args, [&](auto key, auto parameters) {
+                if (remove) resolvedMethods_.erase(std::string(key));
+                else resolvedMethods_[std::string(key)] = std::string(key) + "(" + std::string(parameters) + ")";
+            });
+        });
+    }
     bool reflectionOperator(std::string_view text) const {
         return runtime_ && (text.starts_with("^^") || text.starts_with("[:") || text.starts_with(":]"));
     }
@@ -109,6 +125,12 @@ class CodeHints {
         auto right = signature.find(')');
         if (left == signature.npos || right == signature.npos || left >= right) return;
         auto name = signature.substr(0, left);
+        if (lua_) {
+            CodeMethods::luaSignature(name, signature.substr(left + 1, right - left - 1), [&](auto key, auto args) {
+                functions_.try_emplace(std::string(key), std::string(key) + "(" + std::string(args) + ")");
+            });
+            return;
+        }
         functions_.try_emplace(std::string(name.substr(0, name.find('<'))), signature.substr(0, right + 1));
     }
     void read(const std::filesystem::path& path) {
@@ -119,8 +141,9 @@ class CodeHints {
 
     void exportNames(auto& words) const {
         for (const auto& [key, signature] : functions_) words.insert(key.substr(key.find_last_of(".:") + 1));
+        for (const auto& [key, signature] : resolvedMethods_) words.insert(key.substr(key.find_last_of(".:") + 1));
     }
-    std::string_view owner(std::string_view key, std::string_view preceding, unsigned revision) const {
+    std::string_view owner(std::string_view key, std::string_view preceding, unsigned revision, bool pointer = false) const {
         if (!runtime_ || !key.ends_with('.') || key == "runtime." || key == "canvas." || key == "tree.") return key;
         if (key == "." && preceding.ends_with("ui()")) return "canvas.";
         if (key.size() < 2) return key;
@@ -128,28 +151,19 @@ class CodeHints {
             resolvedName_ = key;
             resolvedAt_ = preceding.size();
             resolvedRevision_ = revision;
-            resolvedRuntime_ = declaredRuntime(key, preceding);
+            resolvedMethods_.clear();
+            resolvedOwner_ = CodeMethods::cpp(key, preceding, [&](std::string_view name, std::string_view args,
+                                                                  std::string_view result) {
+                auto member = std::string(key) + std::string(name);
+                auto display = member;
+                if (pointer) display.replace(key.size() - 1, 1, "->");
+                resolvedMethods_.try_emplace(member, display + std::string(args) + " -> " + std::string(result));
+            });
         }
-        return resolvedRuntime_ ? std::string_view{"runtime."} : std::string_view{};
-    }
-    static bool declaredRuntime(std::string_view key, std::string_view preceding) {
-        key.remove_suffix(1);
-        auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
-        for (auto end = preceding.size(); end;) {
-            auto pos = preceding.rfind(key, end - 1);
-            if (pos == preceding.npos) break;
-            end = pos;
-            if (pos + key.size() < preceding.size() && isWord(preceding[pos + key.size()])) continue;
-            auto prefix = preceding.substr(0, pos);
-            auto last = prefix.find_last_not_of(" \t\r\n&");
-            if (last == prefix.npos || last + 1 == pos) continue;
-            prefix = prefix.substr(0, last + 1);
-            if (prefix.ends_with("Runtime") && (prefix.size() == 7 || !isWord(prefix[prefix.size() - 8])))
-                return true;
-        }
-        return {};
+        return resolvedOwner_.empty() ? key : std::string_view(resolvedOwner_);
     }
     std::string_view signature(std::string_view key) const {
+        if (auto local = resolvedMethods_.find(key); local != resolvedMethods_.end()) return local->second;
         const auto& catalog = runtime_ && key.starts_with("runtime.") ? runtimeApi() : functions_;
         auto it = catalog.find(key);
         if (it != catalog.end()) return it->second;
@@ -169,14 +183,27 @@ class CodeHints {
             }
             return owner != "std::" || !choices.empty();
         }
-        const auto& catalog = runtime_ && owner == "runtime." ? runtimeApi() : functions_;
-        auto it = catalog.lower_bound(owner);
-        if (it == catalog.end() || !it->first.starts_with(owner)) return false;
-        for (; it != catalog.end() && it->first.starts_with(owner); ++it) {
-            auto name = std::string_view(it->first).substr(owner.size());
-            if (name != prefix && name.starts_with(prefix)) choices.emplace_back(name);
-        }
-        return true;
+        auto append = [&](const Catalog& catalog) {
+            auto it = catalog.lower_bound(owner);
+            if (it == catalog.end() || !it->first.starts_with(owner)) return false;
+            for (; it != catalog.end() && it->first.starts_with(owner); ++it) {
+                if (lua_ && &catalog == &functions_ && resolvedMethods_.contains(it->first)) continue;
+                auto name = std::string_view(it->first).substr(owner.size());
+                if (name != prefix && name.starts_with(prefix)) choices.emplace_back(name);
+            }
+            return true;
+        };
+        if (runtime_ && owner == "runtime.") return append(runtimeApi());
+        if (runtime_ && owner == resolvedOwner_) return append(resolvedMethods_);
+        const bool local = lua_ && append(resolvedMethods_);
+        if (append(functions_) || local) return true;
+        if (!lua_ || !owner.ends_with(':')) return false;
+        auto other = std::string(owner.substr(0, owner.size() - 1)) + ".";
+        auto known = [&](const Catalog& catalog) {
+            auto it = catalog.lower_bound(other);
+            return it != catalog.end() && it->first.starts_with(other);
+        };
+        return known(resolvedMethods_) || known(functions_);
     }
 };
 }

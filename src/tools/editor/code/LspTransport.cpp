@@ -473,12 +473,17 @@ struct LspTransport::State {
         return nullptr;
     }
 
-    void run(const Path& executable, const std::vector<std::string>& arguments, const Path& cwd, LspLaunch launch) {
+    void run(const Path& executable, std::vector<std::string> arguments, const Path& cwd, LspLaunch launch,
+             Prepare prepare) {
         const char* error{};
-        if (!stopping.load()) {
-            Server server;
-            error = server.launch(executable, arguments, cwd, launch, optimized) ? exchange(server)
-                                                                                : "Cannot launch language server";
+        {
+            std::jthread refresh;
+            if (prepare && !stopping.load()) refresh = prepare(arguments, stopping);
+            if (!stopping.load()) {
+                Server server;
+                error = server.launch(executable, arguments, cwd, launch, optimized) ? exchange(server)
+                                                                                    : "Cannot launch language server";
+            }
         }
         std::lock_guard guard(lock);
         if (error && !stopping.load()) failure = error;
@@ -493,7 +498,7 @@ LspTransport::~LspTransport() {
 }
 
 bool LspTransport::start(const Path& executable, const std::vector<std::string>& arguments, const Path& cwd,
-                         LspLaunch launch) {
+                         LspLaunch launch, Prepare prepare) {
     auto& state = *state_;
     if (running()) return false;
     if (state.worker.joinable()) state.worker.join();
@@ -511,7 +516,7 @@ bool LspTransport::start(const Path& executable, const std::vector<std::string>&
         state.stopping.store(false);
         state.active.store(true);
     }
-    state.worker = std::thread(&State::run, &state, executable, arguments, cwd, launch);
+    state.worker = std::thread(&State::run, &state, executable, arguments, cwd, launch, std::move(prepare));
     return true;
 }
 

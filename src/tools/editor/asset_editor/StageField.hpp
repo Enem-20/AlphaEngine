@@ -287,6 +287,7 @@ class StageField {
                 input_.move(input_.text.size(), true);
             }
         } else {
+            if (!choosing()) ui.cursor(b, type == Type::Number ? CursorShape::ResizeHorizontal : CursorShape::Text);
             ui.fill(b, type == Type::Number && ui.hover(b) ? Palette::background : Palette::field);
             ui.outline(b, Palette::border);
             ui.text({b.x + 5, b.y, b.w - 8, b.h}, value);

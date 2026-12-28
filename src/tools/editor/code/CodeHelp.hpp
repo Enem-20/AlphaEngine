@@ -61,6 +61,12 @@ struct ReflectionHelp {
 
 inline std::string_view codeHelp(std::string_view signature) {
     if (signature.empty()) return {};
+    if (signature.ends_with(".start(Runtime& runtime) -> Status") ||
+        signature.ends_with("->start(Runtime& runtime) -> Status"))
+        return "Initializes the application before the first frame. A failed status stops startup.";
+    if (signature.ends_with(".frame(Runtime& runtime, float dt) -> Status") ||
+        signature.ends_with("->frame(Runtime& runtime, float dt) -> Status"))
+        return "Runs one application frame. dt is the elapsed time in seconds.";
     if (signature == ReflectionHelp::reflect.signature) return ReflectionHelp::reflect.description;
     if (signature == ReflectionHelp::splice.signature) return ReflectionHelp::splice.description;
     if (signature == ReflectionHelp::expand.signature) return ReflectionHelp::expand.description;
@@ -143,8 +149,13 @@ inline std::string_view codeHelp(std::string_view signature) {
     };
     auto name = signature.substr(0, signature.find_first_of("(<"));
     if (!name.empty())
-        for (const auto& entry : entries)
+        for (const auto& entry : entries) {
             if (entry.name == name) return entry.help;
+            auto split = entry.name.find(':');
+            if (split != entry.name.npos && name.size() == entry.name.size() && name[split] == '.' &&
+                name.substr(0, split) == entry.name.substr(0, split) && name.substr(split + 1) == entry.name.substr(split + 1))
+                return entry.help;
+        }
     return {};
 }
 }

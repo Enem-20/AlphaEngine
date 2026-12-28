@@ -70,7 +70,7 @@ class ScriptInspector {
             items[i] = {action.title, action.shortcut, action.command, !action.selection || selection};
         }
         auto next = std::size(EditorKeys::editing);
-        bool enabled = services_.supported();
+        bool enabled = services_.canNavigate();
         items[next++] = {"Go to definition", "F12", Cmd::Definition, enabled};
         items[next++] = {"Find references", "Shift+F12", Cmd::References, enabled};
         items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, enabled};
@@ -194,6 +194,11 @@ class ScriptInspector {
 
   public:
     void input(const TextInput::Input& event, Alpha::Engine::Window* window = nullptr) {
+        using Key = Alpha::Engine::Key;
+        const auto keyCode = event.key.scancode;
+        // Pressing Ctrl over a scrolled view must not reveal the off-screen caret.
+        if (keyCode >= Key::LeftCtrl && keyCode <= Key::RightSuper) return;
+        viewport_.hideSignature = keyCode == Key::Escape;
         if (context_.active()) {
             auto code = event.key.scancode;
             if (code == Alpha::Engine::Key::Up || code == Alpha::Engine::Key::Down || code == Alpha::Engine::Key::Escape ||
@@ -214,6 +219,8 @@ class ScriptInspector {
         }
         if (event.key.scancode == Alpha::Engine::Key::Escape) services_.cancel();
         if (language_.input(event, window, doc(), services_)) return;
+        if (event.key.scancode == Alpha::Engine::Key::Escape && !search_.active() && doc().choices.empty())
+            viewport_.issues.close();
         if (menu()) {
             auto code = event.key.scancode;
             bool ctrl = event.key.mod & Alpha::Engine::KeyModifier::Control;
@@ -253,6 +260,8 @@ class ScriptInspector {
         diagnostics_ = {};
         active = true;
         viewport_.first = viewport_.left = 0;
+        viewport_.hideSignature = false;
+        viewport_.issues.close();
         viewport_.resetWrap();
         discard_ = viewport_.drag = false;
         menu_.reveal();

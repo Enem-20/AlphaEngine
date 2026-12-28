@@ -85,9 +85,11 @@ class PanelLayout {
             m.down = m.pressed = m.released = m.inside = false;
         }
     }
-    Status finishPointer(Alpha::Engine::Window* window, bool custom, bool numeric) {
-        if (!window) return {};
-        auto shape = Alpha::Engine::CursorShape::Arrow;
+    Status finishPointer(Alpha::Engine::Window* window, bool custom, bool numeric, CursorShape shape) {
+        if (!window || !window->isFocused()) {
+            cursorSet_ = false;
+            return {};
+        }
         if (numeric || (!custom && (hover_ == Edge::Left || hover_ == Edge::Right)))
             shape = Alpha::Engine::CursorShape::ResizeHorizontal;
         else if (!custom && hover_ == Edge::Bottom)

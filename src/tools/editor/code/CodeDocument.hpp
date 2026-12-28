@@ -51,7 +51,7 @@ class CodeDocument {
     bool crlf_{}, bom_{}, lua_{}, json_{};
     static bool continuation(char c) { return (static_cast<unsigned char>(c) & 192) == 128; }
     void dictionary() {
-        EditorLanguages::load({path, words_, hints_}, keywords_, lua_, json_);
+        EditorLanguages::load({path, words_, hints_, text}, keywords_, lua_, json_);
         if (json_) return;
         for (std::size_t i = 0; i < text.size();) {
             if (!word(text[i])) {
@@ -63,6 +63,28 @@ class CodeDocument {
             if (i - from > 1 && !std::isdigit(static_cast<unsigned char>(text[from])))
                 words_.insert(text.substr(from, i - from));
         }
+    }
+    std::string memberOwner(std::size_t at) const {
+        auto before = std::string_view(text).substr(0, at);
+        const bool pointer = !lua_ && before.ends_with("->");
+        if (pointer) before.remove_suffix(2);
+        else if (before.ends_with('.') || (lua_ && before.ends_with(':'))) before.remove_suffix(1);
+        else return {};
+        auto first = before.size();
+        while (first && word(before[first - 1])) --first;
+        auto key = std::string(before.substr(first)) + (text[at - 1] == ':' ? ':' : '.');
+        return std::string(hints_.owner(key, before.substr(0, first), history_.head(), pointer));
+    }
+    void applyEdit(std::size_t pos, std::size_t length, const std::string& value, unsigned revision) {
+        auto affected = [&](std::size_t size) {
+            auto first = begin(pos);
+            return std::string_view(text).substr(first, end(pos + size) - first);
+        };
+        if (lua_) hints_.luaDeclarations(affected(length), true);
+        text.replace(pos, length, value);
+        if (lua_) hints_.luaDeclarations(affected(value.size()), false);
+        blocks_.invalidate(text, pos, revision);
+        move(pos + value.size());
     }
 
   public:
@@ -243,18 +265,14 @@ class CodeDocument {
         std::string label = before.empty() ? "Insert " : value.empty() ? "Delete " : "Replace with ";
         label += sample == "\n" ? "newline" : "'" + fragment + "'";
         auto& change = history_.append(std::move(label), Change{pos, std::move(before), std::move(value)});
-        text.replace(pos, change.before.size(), change.after);
-        blocks_.invalidate(text, pos, history_.head());
-        move(pos + change.after.size());
+        applyEdit(pos, change.before.size(), change.after, history_.head());
     }
     const auto& history() const { return history_; }
     void checkout(unsigned id) {
         history_.visit(id, [&](const Change& change, bool forward) {
             const auto& from = forward ? change.before : change.after;
             const auto& to = forward ? change.after : change.before;
-            text.replace(change.pos, from.size(), to);
-            blocks_.invalidate(text, change.pos, id);
-            move(change.pos + to.size());
+            applyEdit(change.pos, from.size(), to, id);
         });
     }
     void undo(bool redo = false) { checkout(history_.target(redo)); }
@@ -273,12 +291,7 @@ class CodeDocument {
             if (blocks_.color(source, lua_, history_.head(), pos, cursor) == Palette::codeComment) return;
         }
         if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices)) return;
-        if (!json_ && prefix_ && (text[prefix_ - 1] == '.' || (lua_ && text[prefix_ - 1] == ':'))) {
-            auto first = prefix_ - 1;
-            while (first && word(text[first - 1])) --first;
-            auto key = source.substr(first, prefix_ - first);
-            owner_ = hints_.owner(key, source.substr(0, first), history_.head());
-        }
+        if (!json_) owner_ = memberOwner(prefix_);
         if (owner_.empty()) owner_ = hints_.scope(source.substr(0, prefix_));
         if (hints_.complete(owner_, prefix, choices)) return;
         if (!force && prefix.size() < 2) return;
@@ -288,12 +301,14 @@ class CodeDocument {
     std::string_view signature(std::size_t start, std::size_t end) const {
         auto source = std::string_view(text);
         auto key = source.substr(start, end - start);
-        auto direct = hints_.signature(key);
-        auto dot = key.find('.');
-        if (!direct.empty() || dot == key.npos) return direct;
-        auto owner = hints_.owner(key.substr(0, dot + 1), source.substr(0, start), history_.head());
+        auto name = end;
+        while (name > start && word(text[name - 1])) --name;
+        auto before = source.substr(0, name);
+        if (!before.ends_with('.') && !(lua_ && before.ends_with(':')) && !before.ends_with("->"))
+            return hints_.signature(key);
+        auto owner = memberOwner(name);
         if (owner.empty()) return {};
-        return hints_.signature(std::string(owner) + std::string(key.substr(dot + 1)));
+        return hints_.signature(owner + std::string(source.substr(name, end - name)));
     }
     void suggestions(std::vector<CodeSuggestion> items) {
         // Keep SDK-specific completions that the general language server cannot infer.
@@ -302,7 +317,7 @@ class CodeDocument {
         std::vector<std::string> merged;
         for (const auto& item : items) {
             merged.push_back(item.text);
-            seen.insert(item.text);
+            seen.insert(lua_ ? std::string_view(item.text).substr(0, item.text.find('(')) : item.text);
         }
         for (auto& item : choices)
             if (!seen.contains(item)) merged.push_back(std::move(item));
@@ -316,8 +331,9 @@ class CodeDocument {
             const auto& candidate = choices[hovered < 0 ? choice : hovered];
             if (!owner_.empty() && !owner_.ends_with('.') && !owner_.ends_with(':'))
                 return WidgetCompletion::hint(owner_, candidate);
-            auto signature = hints_.signature(owner_ + candidate);
-            return signature.empty() ? hints_.signature(candidate) : signature;
+            auto key = owner_;
+            key.append(candidate, 0, lua_ ? candidate.find('(') : candidate.npos);
+            return hints_.signature(key);
         }
         if (json_) return {};
         const auto start = begin(cursor);
@@ -332,16 +348,25 @@ class CodeDocument {
             auto exact = signature(token, endToken);
             if (!exact.empty()) return exact;
         }
-        auto opening = line.rfind('(');
-        if (opening == line.npos) return {};
-        auto paren = start + opening;
-        auto args = line.substr(opening);
-        if (args.contains(')')) return {};
+        auto paren = cursor;
+        unsigned depth{};
+        while (paren > start) {
+            --paren;
+            if (text[paren] == ')') ++depth;
+            else if (text[paren] == '(') {
+                if (!depth) break;
+                --depth;
+            }
+        }
+        if (paren == start) return {};
+        while (paren > start && (text[paren - 1] == ' ' || text[paren - 1] == '\t')) --paren;
         auto name = paren;
         while (name && (word(text[name - 1]) || text[name - 1] == ':' || text[name - 1] == '.')) --name;
         auto key = std::string_view(text).substr(name, paren - name);
         auto signature = this->signature(name, paren);
-        return signature.empty() ? hints_.signature(key.substr(key.find_last_of(".:") + 1)) : signature;
+        if (signature.empty() && !lua_ && key.contains("::"))
+            return hints_.signature(key.substr(key.rfind("::") + 2));
+        return signature;
     }
     void accept() {
         if (choices.empty()) return;

@@ -12,6 +12,8 @@
 #include "SelectionChecks.hpp"
 #include "ComponentFileChecks.hpp"
 #include "LspEditsChecks.hpp"
+#include "CodeHintChecks.hpp"
+#include "CodeInteractionChecks.hpp"
 #include "ProjectAssetChecks.hpp"
 #include "AssetRegistryChecks.hpp"
 #include "AssetRelinkerChecks.hpp"
@@ -2164,6 +2166,8 @@ struct WorkspaceChecks {
             return status;
         if (auto status = checkComponentCreation(file.parent_path() / "hierarchy/components"); !status)
             return status;
+        if (auto status = checkCodeHints(); !status) return status;
+        if (auto status = checkCodeInteractions(w.ui_); !status) return status;
         if (auto status = checkLspEdits(file.parent_path() / "hierarchy/lsp-edits"); !status)
             return status;
         if (auto status = ComponentFileChecks::check(file.parent_path() / "hierarchy/component-files"); !status)

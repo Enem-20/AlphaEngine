@@ -1,4 +1,5 @@
 #include "LspServers.hpp"
+#include "ClangdDatabase.hpp"
 #include "ClangdJobs.hpp"
 #include "../project/EditorProject.hpp"
 
@@ -214,7 +215,7 @@ LspServer lspServer(LspLanguage language, const Path& build) {
                          LspLaunch::PreferJemalloc};
         if (auto value = std::getenv("ALPHA_CLANGD_JEMALLOC"); value && std::string_view(value) == "0")
             server.launch = LspLaunch::Default;
-        if (!build.empty()) server.arguments.push_back("--compile-commands-dir=" + utf8(build));
+        if (!build.empty()) server.prepare = ClangdDatabase(build);
         return server;
     }
     case LspLanguage::Lua:

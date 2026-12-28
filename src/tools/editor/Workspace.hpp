@@ -2274,8 +2274,6 @@ class Workspace {
                 }
             }
         }
-        if (auto status = panels_.finishPointer(window, custom, !modal && (inspector_.numberHover || inspector_.numberDrag.active()));
-            !status) report(std::move(status), {});
         if (!play_.playing() && !modal && !build_.running() && stages_.sceneNavigation() && !stages_.blocked()) {
             for (const auto& drop : ui_.gestures.files) {
                 const auto file = std::filesystem::path(std::u8string_view(
@@ -2395,6 +2393,9 @@ class Workspace {
                     report(std::move(status), {});
             }
         }
+        const bool numeric = !modal && (inspector_.numberHover || inspector_.numberDrag.active());
+        if (auto status = panels_.finishPointer(window, custom, numeric, ui_.cursor()); !status)
+            report(std::move(status), {});
         if (auto result = ui_.finish(); !result)
             return result;
         if (mainWindow && camera != camera_) {

@@ -108,6 +108,7 @@ public:
         originalDraft = value;
     }
     void drawField(Box input, const std::string& value, const std::string& key, bool hovered = false, bool enabled = true) {
+        if (enabled && !components_.choicesOpen()) ui_.cursor(input, CursorShape::Text);
         if (key == activeKey && invalid()) invalidBox_ = ui_.visible(input);
         bool selected = selectedText && key == activeKey;
         ui_.fill(input, selected ? Palette::accent : hovered ? Palette::background : Palette::field);
@@ -116,7 +117,7 @@ public:
                  enabled ? Palette::text : Palette::disabled);
     }
     void editBox(Box input, const std::string& value, const std::string& key) {
-        drawField(input, value, key);
+        drawField(input, value, key, false, !play_.playing());
         if (!play_.playing() && ui_.click(input)) focusField(key, value);
     }
     void numberBox(Document& doc, Box input, double value, InspectorField field, InspectorNumber number) {
@@ -217,7 +218,7 @@ private:
         auto value = commonValue(doc, field);
         const auto* text = value ? std::get_if<std::string>(&*value) : nullptr;
         const auto input = fieldBox(y, field.label());
-        drawField(input, text ? *text : "<mixed>", field.label());
+        drawField(input, text ? *text : "<mixed>", field.label(), false, !play_.playing());
         if (!play_.playing() && ui_.click(input))
             focusField(field, text ? *text : "");
     }
@@ -239,7 +240,7 @@ private:
                 return;
             }
         }
-        drawField(input, "<mixed>", field.label());
+        drawField(input, "<mixed>", field.label(), false, !play_.playing());
         if (!play_.playing() && ui_.click(input)) {
             focusField(field, "");
             range_ = number;

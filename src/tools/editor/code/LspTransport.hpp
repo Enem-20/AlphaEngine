@@ -1,8 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace Editor {
@@ -13,13 +16,15 @@ class LspTransport {
     std::unique_ptr<State> state_;
 
   public:
+    using Prepare = std::function<std::jthread(std::vector<std::string>&, const std::atomic_bool&)>;
+
     LspTransport();
     LspTransport(const LspTransport&) = delete;
     LspTransport& operator=(const LspTransport&) = delete;
     ~LspTransport();
 
     bool start(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
-               const std::filesystem::path& cwd, LspLaunch launch = LspLaunch::Default);
+               const std::filesystem::path& cwd, LspLaunch launch = LspLaunch::Default, Prepare prepare = {});
     bool send(std::string json);
     bool poll(std::string& json);
     bool running() const;

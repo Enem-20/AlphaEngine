@@ -9,6 +9,7 @@ struct LanguageData {
     const std::filesystem::path& path;
     CodeWords& words;
     CodeHints& hints;
+    std::string_view source{};
     static void widgets(CodeWords& target) {
 #if ALPHA_HAS_STATIC_REFLECTION
         using namespace Alpha::Engine::UI;
@@ -31,7 +32,7 @@ struct LanguageData {
 struct JsonLanguage {
     static bool accepts(const std::filesystem::path& ext) { return ext == ".json" || ext == ".mat"; }
     static void populate(LanguageData& data) {
-        auto& [path, words_, hints] = data;
+        auto& [path, words_, hints, source] = data;
         if (path.parent_path().filename() == "ui" || path.filename().string().ends_with(".ui.json")) {
             LanguageData::widgets(words_);
             LanguageData::add(words_, "type children id");
@@ -73,8 +74,9 @@ struct JsonLanguage {
 struct LuaLanguage {
     static bool accepts(const std::filesystem::path& ext) { return ext == ".lua"; }
     static void populate(LanguageData& data) {
-        auto& [path, words_, hints] = data;
+        auto& [path, words_, hints, source] = data;
         LanguageData::widgets(words_);
+        hints.enableLua(source);
         hints.add("ui:widget(id, key)");
         if (path.parent_path().filename() == "editor")
             LanguageData::add(
@@ -120,7 +122,7 @@ struct LuaLanguage {
 struct SlangLanguage {
     static bool accepts(const std::filesystem::path& ext) { return ext == ".slang" || ext == ".slangh"; }
     static void populate(LanguageData& data) {
-        auto& [path, words_, hints] = data;
+        auto& [path, words_, hints, source] = data;
         LanguageData::add(words_,
                           "float2 float3 float4 float4x4 half Texture2D SamplerState Sample lerp normalize "
                           "saturate mul dot shade tint cbuffer ConstantBuffer StructuredBuffer RWStructuredBuffer "
@@ -138,7 +140,7 @@ struct SlangLanguage {
 struct CppLanguage {
     static bool accepts(const std::filesystem::path&) { return true; }
     static void populate(LanguageData& data) {
-        auto& [path, words_, hints] = data;
+        auto& [path, words_, hints, source] = data;
         LanguageData::add(words_,
                           "Alpha Engine Runtime Status GameObject Transform Game createObject destroyObject "
                           "getComponent addComponent addBehaviour frame tick UI GameCanvas WidgetTree LuaScreen JsonScreen");
@@ -172,7 +174,7 @@ concept CodeLanguage = requires(LanguageData& data, const std::filesystem::path&
 
 template<CodeLanguage... Services> struct LanguageRegistry {
     static void load(LanguageData data, CodeWords& keywords_, bool lua_, bool json_) {
-        auto& [path, words_, hints] = data;
+        auto& [path, words_, hints, source] = data;
         auto ext = path.extension();
         hints = {};
         keywords_.clear();
