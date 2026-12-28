@@ -26,7 +26,7 @@ public:
         if (!std::filesystem::exists(ALPHA_SCREEN_PATH, ec) && !ec) return {};
         auto source = readDocumentFile(ALPHA_SCREEN_PATH);
         if (!source) return fail(source.error());
-        return screen_.emplace(runtime.ui()).open(source->data(), unsigned(source->size()));
+        return screen_.emplace(runtime.ui()).open(source->data(), unsigned(source->size()), {"src/", "ui.lua"});
 #else
         return openHud(screen_.emplace(runtime.ui()));
 #endif

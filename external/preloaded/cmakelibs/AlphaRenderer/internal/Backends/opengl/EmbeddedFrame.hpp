@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphTargets.hpp"
+#include <memory>
 
 namespace Alpha::Engine::Render::GL {
 
@@ -8,7 +9,8 @@ class EmbeddedFrame {
     FrameOutput output_;
     FrameTarget target_;
     PFNGLREADPIXELSPROC read_{};
-    std::vector<std::uint8_t> pixels_;
+    std::unique_ptr<std::uint8_t[]> pixels_;
+    std::size_t capacity_{};
 
     Status resize(auto& gl, int width, int height) {
         auto& fb = gl.framebuffers;
@@ -21,7 +23,11 @@ class EmbeddedFrame {
         if (auto status = target_.configure(gl, {width, height, false, true}); !status) return status;
         fb.screen = target_.samples ? target_.samples : target_.output;
         if (!target_.samples) gl.msaaSamples = 1;
-        if (output_.publish) pixels_.resize(static_cast<std::size_t>(width) * height * 4);
+        const auto bytes = static_cast<std::size_t>(width) * height * 4;
+        if (output_.publish && (bytes > capacity_ || (capacity_ > 65536 && bytes < capacity_ / 2))) {
+            pixels_ = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
+            capacity_ = bytes;
+        }
         return {};
     }
 
@@ -52,9 +58,9 @@ public:
             target_.resolve(fb);
             fb.bind(GL_FRAMEBUFFER, target_.output);
         }
-        read_(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
+        read_(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.get());
         if (auto status = gl.checkGL(); !status) return status;
-        output_.publish(output_.context, pixels_.data(), width, height, true);
+        output_.publish(output_.context, pixels_.get(), width, height, true);
         return {};
     }
 };

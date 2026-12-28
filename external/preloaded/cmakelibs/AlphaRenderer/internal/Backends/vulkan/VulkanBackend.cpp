@@ -170,9 +170,8 @@ struct VulkanBackend::Impl {
         SDL_WaitThread(thread, nullptr);
     }
 
-    Status draw(Textures& textures) {
+    Status draw(Textures& textures, std::span<Quad> sorted) {
         Output* first = nullptr;
-        const auto sorted = pending.collect();
         for (auto* output : views) {
             auto status = output->frames->acquire(output->size, output->view.presentMode, output->view.style.get());
             if (!status)
@@ -182,13 +181,16 @@ struct VulkanBackend::Impl {
         if (!first) return {};
         auto batch = textures.prepare(sorted);
         if (!batch) return std::unexpected(std::move(batch).error());
+        const bool single = views.size() == 1;
+        if (single) first->view.projectInPlace(sorted);
         const auto record = [&](std::size_t index) noexcept -> Status {
             auto& output = *views[index];
             if (!output.frames->ready()) return {};
-            return output.frames->record(output.view.id, output.view.project(sorted, output.scratch), *batch, &output == first,
+            const auto quads = single ? std::span<const Quad>(sorted) : output.view.project(sorted, output.scratch);
+            return output.frames->record(output.view.id, quads, *batch, &output == first,
                                          output.view.style.get(), &output == &primary ? profile : GpuProfile::Request{});
         };
-        auto recorded = views.size() == 1 ? record(0) : host.jobs.parallelFor(views.size(), record, 1);
+        auto recorded = single ? record(0) : host.jobs.parallelFor(views.size(), record, 1);
         if (!recorded) return recorded;
         for (auto* output : views) {
             if (auto status = output->frames->present(); !status) return status;
@@ -207,7 +209,8 @@ struct VulkanBackend::Impl {
             if (task == Task::Idle) return {};
             lock.unlock();
             if (task == Task::Draw) {
-                if (auto status = draw(textures); !status) return status;
+                auto status = pending.consume([&](auto items) { return draw(textures, items); });
+                if (!status) return status;
             } else if (task == Task::Attach) {
                 changeStatus = changing->attach(host, gpu, textures.layout());
             } else {

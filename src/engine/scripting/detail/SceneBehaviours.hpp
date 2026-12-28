@@ -92,7 +92,11 @@ class SceneBehaviours {
             double unused{};
             return static_cast<SceneObject*>(context)->field(name, key, unused, write, nullptr, &text, &length);
         }, [](void* context) { return static_cast<SceneObject*>(context)->getComponent<Material>(); }};
+#if ALPHA_PS1
         return entry.lua.start(source, size, object.transform(), &bindings);
+#else
+        return entry.lua.start(source, size, object.transform(), &bindings, {GameScripts::sourcePrefix, entry.path});
+#endif
     }
 
 #if defined(ALPHA_LIVE_LUA_DIR)
@@ -118,6 +122,7 @@ class SceneBehaviours {
         auto size = snapshot.finish();
         if (!size) return fail(size.error());
         const auto transform = object.transform();
+        next->path = old->path;
         if (auto status = start(*next, object, source.data(), unsigned(source.size())); !status) return status;
         FixedReader reader(state.get(), *size, 0);
         if (auto status = next->lua.script_.read(reader); !status) {
@@ -126,7 +131,6 @@ class SceneBehaviours {
         }
         next->next = old->next;
         next->owner = old->owner;
-        next->path = old->path;
         next->stamp = old->stamp;
         next->handle = old->handle;
         next->enabled = old->enabled;
@@ -180,12 +184,12 @@ class SceneBehaviours {
         if (!script.source) return fail("Unknown Lua script");
         auto* entry = acquire(pool_);
         if (!entry) return fail("Lua instance capacity exceeded");
+        entry->path = script.name;
         if (auto status = open(*entry, object, script); !status) {
             release(entry);
             return fail(status.error());
         }
         entry->owner = object.id();
-        entry->path = script.name;
         entry->handle = handle;
         entry->enabled = enabled;
         entry->next = nullptr;

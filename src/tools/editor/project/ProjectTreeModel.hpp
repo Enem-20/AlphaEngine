@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/SaveFile.hpp>
+#include "../core/FileStamp.hpp"
 #include "../core/Time.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -128,7 +129,7 @@ class ProjectTreeModel {
     void scan(const Path& dir, int depth) {
         namespace fs = std::filesystem;
         std::error_code ec;
-        auto stamp = fs::last_write_time(dir, ec);
+        auto stamp = fileStamp(dir, ec);
         if (ec)
             return;
         watched_.emplace_back(dir, stamp);
@@ -318,14 +319,13 @@ class ProjectTreeModel {
     }
 
     bool update() {
-        namespace fs = std::filesystem;
         if (!refresh_ && ticks() < next_)
             return false;
         next_ = ticks() + 800;
         if (!refresh_) {
             std::error_code ec;
             if (std::ranges::none_of(watched_, [&](const auto& item) {
-                    return fs::last_write_time(item.first, ec) != item.second || ec;
+                    return fileStamp(item.first, ec) != item.second || ec;
                 }))
                 return false;
         }

@@ -11,6 +11,7 @@
 #include <Alpha/Contracts/GpuProfile.hpp>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace Alpha::Engine::Render {
 
@@ -64,6 +65,13 @@ private:
     std::optional<std::uint32_t> image_;
     bool dirty_ = true;
 
+    auto activeFrames() noexcept {
+        return std::span{frames_}.first(display_.embedded ? 1u : frames_.size());
+    }
+    Frame& currentFrame() noexcept {
+        const auto slots = activeFrames();
+        return *slots[submitted_ % slots.size()];
+    }
     void clearTargets() noexcept;
     Result<vulkan::WindowPass*> outputPass(bool depth);
     Status selectAttachments(bool effects);

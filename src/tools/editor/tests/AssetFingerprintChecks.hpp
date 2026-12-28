@@ -47,6 +47,12 @@ inline Alpha::Engine::Status checkAssetFingerprint(const std::filesystem::path& 
     if (!renamed || renamed->identity != first->identity || renamed->digest != first->digest ||
         Fingerprint::read(source, &*first))
         return fail("Rename invalidated an asset fingerprint");
+    fs::last_write_time(moved, time + std::chrono::seconds(20), ec);
+    if (ec) return fail(ec.message());
+    auto retimed = Fingerprint::read(moved, &*renamed);
+    if (!retimed || retimed->identity != renamed->identity || retimed->digest != renamed->digest ||
+        retimed->stamp == renamed->stamp || renamed->current(moved) || !retimed->current(moved))
+        return fail("Modification time changed file identity or failed to invalidate cached metadata");
     bytes[65536] = 'X';
     if (!write(moved, bytes)) return fail("Cannot update asset fingerprint fixture");
     fs::last_write_time(moved, time + std::chrono::seconds(10), ec);

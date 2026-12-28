@@ -534,7 +534,7 @@ PresentMode OpenGL::activePresentMode(WindowId id) const noexcept {
     return it == impl_->extra.end() ? impl_->main->activeMode : it->second.activeMode;
 }
 
-Status OpenGL::draw(std::span<const Quad> sorted, std::span<const WindowView> views) {
+Status OpenGL::draw(std::span<Quad> sorted, std::span<const WindowView> views) {
     auto& draws = impl_->draws;
     struct Frame {
         std::vector<Impl::Draw>& draws;
@@ -569,7 +569,7 @@ Status OpenGL::draw(std::span<const Quad> sorted, std::span<const WindowView> vi
             auto& draw = draws[i];
             draw.quads = draw.view->project(sorted, draw.target->projected);
         };
-        if (draws.size() == 1) prepare(0);
+        if (draws.size() == 1) draws.front().view->projectInPlace(sorted);
         else if (auto status = impl_->host.jobs.parallelFor(draws.size(), prepare, 1); !status) return status;
     }
     for (const auto& draw : draws) {

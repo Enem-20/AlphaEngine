@@ -8,6 +8,7 @@ foreach(header IN ITEMS
         authoring/AssetPlacement.hpp
         authoring/CanvasPreview.hpp
         authoring/DebugDraw.hpp
+        authoring/DebugMapping.hpp
         authoring/DebugStream.hpp
         authoring/EcsDebug.hpp
         authoring/DialogueGraphData.hpp

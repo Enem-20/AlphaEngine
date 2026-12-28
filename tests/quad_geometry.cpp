@@ -57,4 +57,24 @@ int main() {
     CHECK(frame[ui.first].id == 0 && frame[ui.first + 1].id == 2 && frame[ui.first].xy == original.xy);
     const auto missing = OverlayRange::select(frame, 3, window);
     CHECK(missing.sceneEnd == 1 && missing.first == missing.end);
+    Snapshot single(3);
+    auto& source = single.shards[2].quads;
+    source = {frame[1], original};
+    const auto* storage = source.data();
+    MUST(single.consume([&](std::span<Quad> items) -> Alpha::Engine::Status {
+        CHECK(items.data() == storage && items.size() == 2 && single.sorted.capacity() == 0);
+        view.projectInPlace(items);
+        CHECK(items[0].xy == frame[0].xy && items[1].xy == frame[1].xy);
+        return {};
+    }));
+    CHECK(source.empty() && source.data() == storage);
+    source.push_back(original);
+    single.shards[0].quads.push_back(frame[1]);
+    CHECK_ERROR(single.consume([&](std::span<Quad> items) -> Alpha::Engine::Status {
+        std::vector<Quad> other;
+        CHECK(view.project(items, other)[0].xy == frame[0].xy);
+        CHECK(items[0].xy == original.xy && items[1].xy == frame[1].xy);
+        return Alpha::Engine::fail("Draw failed");
+    }));
+    CHECK(single.collect().empty());
 }

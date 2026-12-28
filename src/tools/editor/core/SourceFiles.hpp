@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeDocument.hpp"
+#include "FileStamp.hpp"
 
 namespace Editor {
 template<class T>
@@ -22,7 +23,7 @@ class SourceFiles {
     void add(const std::filesystem::path& path, const DraftSource auto& source, bool optional = false, const std::string& material = {}) {
         std::error_code ec;
         const auto* draft = source.draft(path);
-        auto stamp = draft ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, ec);
+        auto stamp = draft ? std::filesystem::file_time_type{} : fileStamp(path, ec);
         if (!draft && optional && ec == std::errc::no_such_file_or_directory)
             return;
         pending_.push_back({path, stamp, draft ? draft->history().head() : 0, draft != nullptr, material});

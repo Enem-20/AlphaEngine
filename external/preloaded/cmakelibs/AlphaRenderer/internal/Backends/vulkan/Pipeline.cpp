@@ -381,7 +381,7 @@ Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textur
         const auto* shader = quad.shader ? quad.shader->program : nullptr;
         if (quad.shader && !shader) return fail("Missing Vulkan material shader");
         const auto blend = std::to_underlying(quad.blend);
-        if (!shader && !quad.mesh && blend < sprites_.size() && quad.state == RasterState{} && sprites_[blend]) {
+        if (builtInSprite(quad) && sprites_[blend]) {
             batch[i] = sprites_[blend];
             continue;
         }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/FileStamp.hpp"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -19,7 +20,7 @@ class AssetWatch {
 
     static auto stamp(const Path& path) {
         std::error_code error;
-        return std::filesystem::last_write_time(path, error);
+        return fileStamp(path, error);
     }
 public:
     void reset() {

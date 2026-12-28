@@ -179,10 +179,9 @@ struct WindowView {
     PresentMode presentMode = PresentMode::Fifo;
     std::shared_ptr<const FrameStyle> style;
 
-    std::span<const Quad> project(std::span<const Quad> sorted, std::vector<Quad>& scratch) const {
-        if (camera == Camera2D{}) return sorted;
-        scratch.assign(sorted.begin(), sorted.end());
-        for (auto& quad : scratch) {
+    void projectInPlace(std::span<Quad> items) const {
+        if (camera == Camera2D{}) return;
+        for (auto& quad : items) {
             if (quad.overlayWindow) break;
             if (quad.mesh) {
                 if (quad.mesh->screen) quad.camera = camera;
@@ -193,6 +192,12 @@ struct WindowView {
                 quad.xy[i + 1] = (quad.xy[i + 1] - camera.y) * camera.zoom;
             }
         }
+    }
+
+    std::span<const Quad> project(std::span<const Quad> sorted, std::vector<Quad>& scratch) const {
+        if (camera == Camera2D{} || sorted.empty() || sorted.front().overlayWindow) return sorted;
+        scratch.assign(sorted.begin(), sorted.end());
+        projectInPlace(scratch);
         return scratch;
     }
 };
@@ -225,6 +230,20 @@ struct Snapshot {
     }
 
     std::span<const Quad> collect() {
+        auto& items = ordered();
+        if (&items != &sorted) sorted.swap(items);
+        return sorted;
+    }
+
+    Status consume(auto&& draw) {
+        auto& items = ordered();
+        auto result = draw(std::span<Quad>(items));
+        items.clear();
+        return result;
+    }
+
+private:
+    std::vector<Quad>& ordered() {
         std::size_t size = 0;
         Shard* first = nullptr;
         for (auto& shard : shards) {
@@ -233,9 +252,8 @@ struct Snapshot {
         }
         sorted.clear();
         if (!first) return sorted;
-        if (first->quads.size() == size) {
-            sorted.swap(first->quads);
-        } else {
+        auto& items = first->quads.size() == size ? first->quads : sorted;
+        if (&items == &sorted) {
             sorted.reserve(size);
             for (auto& shard : shards) {
                 sorted.insert(sorted.end(), shard.quads.begin(), shard.quads.end());
@@ -254,9 +272,9 @@ struct Snapshot {
             }
             return a.z == b.z ? a.id < b.id : a.z < b.z;
         };
-        if (!std::is_sorted(sorted.begin(), sorted.end(), order))
-            std::sort(sorted.begin(), sorted.end(), order);
-        return sorted;
+        if (!std::is_sorted(items.begin(), items.end(), order))
+            std::sort(items.begin(), items.end(), order);
+        return items;
     }
 };
 

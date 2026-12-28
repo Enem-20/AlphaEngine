@@ -27,7 +27,7 @@ class CodeDebugger {
     List stack_, variables_, points_, expanded_;
     CodeDebugToolbar toolbar_;
     DropdownButton details_;
-    std::string variable_;
+    DebugLocalSelection variable_;
     bool showPoints_{};
 
     static bool entry(Surface& ui, Box box, std::string_view text, bool selected = false) {
@@ -40,7 +40,7 @@ class CodeDebugger {
         for (auto& [path,lines] : session.markers.points) count += int(lines.size());
         auto it = session.markers.points.begin();
         int base = 0;
-        NativeDebugger::Breakpoint remove;
+        DebugBreakpoint remove;
         const auto title = box.w >= 265 ? "Breakpoints    Ctrl+F9" : "Breakpoints";
         points_.draw(ui,box,header ? title : "",count,[&](int i, Box b) {
             while (i >= base + int(it->second.size())) {
@@ -55,13 +55,12 @@ class CodeDebugger {
         });
         if (remove.line) session.markers.toggle(remove.file, remove.line);
     }
-    void locals(Surface& ui, Box box, const std::vector<NativeDebugger::Variable>& vars) {
-        auto selected = std::ranges::find(vars,variable_,&NativeDebugger::Variable::name);
-        if (selected == vars.end()) variable_.clear();
-        if (variable_.empty()) {
+    void locals(Surface& ui, Box box, DebugLocation location, std::span<const DebugVariable> vars) {
+        const auto* selected = variable_.resolve(location, vars);
+        if (!selected) {
             variables_.draw(ui,box,"Locals",int(vars.size()),[&](int i, Box b) {
                 if (entry(ui,b,vars[i].name + " = " + vars[i].value)) {
-                    variable_ = vars[i].name;
+                    variable_.select(location, i);
                     expanded_ = {};
                 }
             });
@@ -115,7 +114,8 @@ class CodeDebugger {
                 }
             });
             const int start = stack.x+w;
-            locals(ui,{start,area.y,area.x+area.w-start,area.h},d.locals());
+            locals(ui,{start,area.y,area.x+area.w-start,area.h},
+                   {d.stopRevision(),d.selectedFrame(),session.inLua()},d.locals());
         });
     }
 public:

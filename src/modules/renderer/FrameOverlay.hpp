@@ -29,22 +29,38 @@ class FrameOverlay {
 
     struct Slot {
         TexturePage source{};
-        std::shared_ptr<const Asset<Texture>> texture;
+        std::shared_ptr<Atlas> current, spare;
+        unsigned idle{};
+
+        void unused() {
+            if (source.rgba && ++idle >= 60) *this = {};
+        }
+        std::shared_ptr<const Asset<Texture>> texture() const {
+            return {current, &current->asset};
+        }
 
         Status load(const OverlayServices& host, const TexturePage& page) {
+            idle = 0;
             if (source == page) return {};
             if (!host.nextResourceVersion) return fail("Missing frame texture version service");
             const auto version = host.nextResourceVersion(host.context) | (std::uint64_t{1} << 63);
-            auto data = std::make_shared<Atlas>();
-            const auto size = page.width * page.height;
-            data->rgba.resize(size * 4);
-            page.copyRgba(data->rgba.data());
-            data->texture = {page.width, page.height, data->rgba};
+            if (source.width != page.width || source.height != page.height) {
+                current.reset();
+                spare.reset();
+            }
+            if (current.use_count() > 1) current.swap(spare);
+            if (current.use_count() != 1) current = std::make_shared<Atlas>();
+            const auto size = page.width * page.height * 4;
+            if (page.rgba) current->rgba.assign(page.rgba, page.rgba + size);
+            else {
+                current->rgba.resize(size);
+                page.copyRgba(current->rgba.data());
+            }
+            current->texture = {page.width, page.height, current->rgba};
             auto asset = Asset<Texture>::take({Texture::assetType, sizeof(Texture), alignof(Texture),
-                                               &data->texture, version});
+                                               &current->texture, version});
             if (!asset) return std::unexpected(std::move(asset).error());
-            data->asset = std::move(*asset);
-            texture = std::shared_ptr<const Asset<Texture>>(data, &data->asset);
+            current->asset = std::move(*asset);
             source = page;
             return {};
         }
@@ -90,7 +106,10 @@ public:
     [[nodiscard]] Status append(const OverlayServices& host, Snapshot& scene, Materials& materials,
                                 std::uint32_t pass = UINT32_MAX, std::span<const ScenePass> passes = {}) {
         scene.frameAtlases.clear();
-        if (!host.frame || !host.frame->count) return {};
+        if (!host.frame || !host.frame->count) {
+            for (auto& slot : slots_) slot.unused();
+            return {};
+        }
         const auto& frame = *host.frame;
         if (!frame.commands || scene.shards.empty() || (frame.pageCount && !frame.pages) || frame.pageCount > UINT16_MAX)
             return fail("Invalid render frame");
@@ -117,7 +136,7 @@ public:
                 auto& texture = scene.frameAtlases[slot];
                 if (!texture) {
                     if (auto status = slots_[slot].load(host, *page); !status) return status;
-                    texture = slots_[slot].texture;
+                    texture = slots_[slot].texture();
                 }
             }
             auto emit = [&](Quad& quad) -> Status {
@@ -161,6 +180,8 @@ public:
                 if (auto status = emit(quad); !status) return status;
             } else if (auto status = route(draw, passes, quads, emit); !status) return status;
         }
+        for (std::size_t i = 0; i < slots_.size(); ++i)
+            if (!scene.frameAtlases[i]) slots_[i].unused();
         return {};
     }
 };

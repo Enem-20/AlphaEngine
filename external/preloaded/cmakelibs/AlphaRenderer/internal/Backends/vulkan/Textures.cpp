@@ -331,35 +331,38 @@ struct Textures::ImagePlan {
 
     Result<const SampledImage*> operator()(const Asset<Texture>* asset) {
         const auto version = asset ? asset->version() : 0;
-        if (!texture || version != previous) {
-            auto& slot = images_[version];
+        if (texture && version == previous) return texture;
+        return resolve(asset, version);
+    }
+
+    Result<const SampledImage*> resolve(const Asset<Texture>* asset, std::uint64_t version) {
+        auto& slot = images_[version];
+        if (!slot) {
+            const auto* source = asset ? asset->get() : nullptr;
+            const VkExtent3D size{source ? source->width : 1, source ? source->height : 1, 1};
+            const auto length = VkDeviceSize(size.width) * size.height * 4;
+            if (!size.width || !size.height || size.width > maxSize_ || size.height > maxSize_ ||
+                (source && length != source->pixels.size()) || length > SIZE_MAX - upload.bytes)
+                return fail("Invalid or oversized Vulkan RGBA8 texture");
+            slot = recycled_.take([&](const SampledImage& candidate) {
+                return candidate.extent.width == size.width && candidate.extent.height == size.height;
+            });
             if (!slot) {
-                const auto* source = asset ? asset->get() : nullptr;
-                const VkExtent3D size{source ? source->width : 1, source ? source->height : 1, 1};
-                const auto length = VkDeviceSize(size.width) * size.height * 4;
-                if (!size.width || !size.height || size.width > maxSize_ || size.height > maxSize_ ||
-                    (source && length != source->pixels.size()) || length > SIZE_MAX - upload.bytes)
-                    return fail("Invalid or oversized Vulkan RGBA8 texture");
-                slot = recycled_.take([&](const SampledImage& candidate) {
-                    return candidate.extent.width == size.width && candidate.extent.height == size.height;
-                });
-                if (!slot) {
-                    slot = std::make_shared<SampledImage>(device);
-                    if (auto status = create(*slot, size); !status)
-                        return std::unexpected(std::move(status).error());
-                }
-                upload.sources.push_back(source);
-                batch.copies_.push_back({slot->image,
-                    {upload.bytes, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, size}});
-                upload.bytes += length;
+                slot = std::make_shared<SampledImage>(device);
+                if (auto status = create(*slot, size); !status)
+                    return std::unexpected(std::move(status).error());
             }
-            if (!slot->used) {
-                batch.images_.push_back(slot);
-                slot->used = true;
-            }
-            texture = slot.get();
-            previous = version;
+            upload.sources.push_back(source);
+            batch.copies_.push_back({slot->image,
+                {upload.bytes, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, size}});
+            upload.bytes += length;
         }
+        if (!slot->used) {
+            batch.images_.push_back(slot);
+            slot->used = true;
+        }
+        texture = slot.get();
+        previous = version;
         return texture;
     }
 
@@ -417,7 +420,6 @@ struct Textures::GeometryPlan {
 
     Status bind(const Quad& quad, std::size_t i, std::size_t count) {
         if (quad.mesh) {
-            batch.needsVariants_ = true;
             if (batch.meshes_.empty()) batch.meshes_.resize(count);
             const auto* asset = quad.mesh->model;
             if (!asset || !*asset) return fail("Missing Vulkan model");
@@ -528,7 +530,7 @@ struct Textures::MaterialPlan {
             batch.arena_ = arenas.emplace_back(std::make_shared<MaterialArena>(device));
         auto& arena = *batch.arena_;
         if (auto status = arena.prepare(memory, bytes, groups, blocks, images); !status) return status;
-        batch.materials_.resize(quads.size());
+        batch.materials_.resize(draws.back().index + 1);
         for (const auto& draw : draws) {
             const auto& group = groups[draw.group];
             if (group.range)
@@ -556,8 +558,6 @@ struct Textures::MaterialPlan {
     }
 
     Status bind(TextureBatch& batch, const Quad& quad, std::size_t i, std::size_t count, auto& resolve) {
-        if (quad.state != RasterState{} || quad.blend > MaterialBlend::Opaque || quad.shader)
-            batch.needsVariants_ = true;
         if (!quad.shader) return {};
         const auto& draw = *quad.shader;
         for (const auto* sampler : draw.textures) {
@@ -601,8 +601,10 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
     };
     for (std::size_t i = 0; i < quads.size(); ++i) {
         const auto& quad = quads[i];
-        if (auto status = materials.validate(quad); !status) return reject(std::move(status));
         if (auto status = images.bind(quad); !status) return reject(std::move(status));
+        if (Pipeline::builtInSprite(quad)) continue;
+        batch->needsVariants_ = true;
+        if (auto status = materials.validate(quad); !status) return reject(std::move(status));
         if (auto status = geometry.bind(quad, i, quads.size()); !status) return reject(std::move(status));
         if (auto status = materials.bind(*batch, quad, i, quads.size(), images); !status) return reject(std::move(status));
     }

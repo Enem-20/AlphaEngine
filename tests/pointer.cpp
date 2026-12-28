@@ -1,7 +1,9 @@
 #include "Check.hpp"
+#include "../src/engine/graphics/DebugWindowInput.hpp"
 #include "../src/engine/graphics/WindowRegistry.hpp"
 #include "WindowSet.hpp"
 #include <SDL3/SDL.h>
+#include <chrono>
 
 using namespace Alpha::Engine;
 
@@ -41,9 +43,69 @@ void windowEvent(SDL_WindowID window, SDL_EventType type) {
     event.window.windowID = window;
     CHECK(SDL_PushEvent(&event));
 }
+
+void debugInput() {
+    namespace fs = std::filesystem;
+    using Event = InputEventType;
+    const auto folder = fs::temp_directory_path() /
+        ("alpha-input-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    CHECK(fs::create_directory(folder));
+    Authoring::DebugStream editor, renderer;
+    MUST(editor.create(folder));
+#if defined(__linux__)
+    CHECK(fs::file_size(folder / "game.stream") < 1024);
+#endif
+    auto source = detail::DebugWindowInput::open(folder);
+    CHECK(source);
+    MUST(renderer.connect(folder));
+    const std::uint8_t rgba[]{10, 20, 30, 255, 40, 50, 60, 255};
+    std::span<const std::uint8_t> pixels;
+    unsigned width{}, height{};
+    CHECK(renderer.write(rgba, 1, 2, true));
+    CHECK(editor.read(pixels, width, height) && width == 1 && height == 2);
+    CHECK(pixels.size() == 8 && pixels[0] == 40 && pixels[4] == 10);
+    CHECK(!editor.read(pixels, width, height));
+    detail::WindowInput input{};
+    PointerState pointer{};
+    bool focused = false;
+    auto poll = [&](int w = 640, int h = 360) {
+        focused = source->poll(input, pointer, w, h, focused);
+    };
+    editor.send({.type = Event::MouseDown, .button = MouseButton::Left, .x = 600, .y = 340});
+    poll();
+    CHECK(focused && pointer.inside && pointer.down && pointer.pressed);
+    poll(320, 180);
+    CHECK(!pointer.inside && pointer.down && !pointer.pressed);
+    poll();
+    CHECK(pointer.inside && pointer.down);
+    for (unsigned i = 0; i < 510; ++i) editor.send({.type = Event::MouseMotion});
+    poll();
+    std::string text(255, 'a');
+    text += "猫";
+    text.append(800, 'b');
+    editor.send({.type = Event::Text, .text = text});
+    editor.send({.type = Event::KeyDown, .key = Key::A});
+    poll();
+    CHECK(input.events.size() == 2 && input.events[0].text == text && input.down[unsigned(Key::A)]);
+    editor.send({.type = Event::Text, .text = std::string(150000, 'x')});
+    poll();
+    CHECK(!focused && !pointer.down && !pointer.inside && !input.down[unsigned(Key::A)]);
+    CHECK(input.events.size() == 1 && input.events[0].type == Event::FocusLost);
+    editor.send({.type = Event::Text, .text = text});
+    poll();
+    CHECK(focused && !pointer.inside && input.events.size() == 1 && input.events[0].text == text);
+    editor.close();
+    poll();
+    CHECK(!focused && !renderer.active());
+    source.reset();
+    renderer.close();
+    CHECK(fs::is_empty(folder));
+    CHECK(fs::remove(folder));
+}
 }
 
 int main() {
+    debugInput();
     CHECK(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
     CHECK(SDL_Init(SDL_INIT_VIDEO));
     Backend backend;

@@ -1,46 +1,38 @@
 #pragma once
 
-#include "NativeDebugger.hpp"
-#include <Alpha/Contracts/LuaDebug.hpp>
-#include <map>
-#include <set>
+#include "LuaSources.hpp"
+#include <Alpha/Contracts/Result.hpp>
 
 namespace Editor {
 class LuaDebugger {
   public:
-    using Breakpoint = NativeDebugger::Breakpoint;
-    using Frame = NativeDebugger::Frame;
-    using Variable = NativeDebugger::Variable;
+    using Breakpoint = DebugBreakpoint;
+    using Frame = DebugFrame;
+    using Variable = DebugVariable;
 
   private:
     using Path = Alpha::LuaDebug::Path;
     using Id = Alpha::LuaDebug::Id;
     using Clock = std::chrono::steady_clock;
     using Status = Alpha::Engine::Status;
-    Path folder_, root_;
-    std::map<Id, Path> sources_;
+    Path folder_, pending_;
+    LuaSourceIndex index_;
+    LuaSources sources_;
     std::vector<Frame> frames_;
     std::vector<std::vector<Variable>> locals_;
     int selected_{};
     unsigned revision_{};
+    Id pointRevision_{};
     Id stop_{};
     std::string status_;
     Clock::time_point refresh_{}, heartbeat_{};
 
-    void index(const Path& path) {
-        if (path.extension() != ".lua") return;
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) return;
-        std::ifstream file(path, std::ios::binary);
-        if (!file) return;
-        const std::string bytes(std::istreambuf_iterator<char>(file), {});
-        sources_.try_emplace(Alpha::LuaDebug::key(bytes), path);
-        for (const auto& base : {root_, root_ / "src/scripts/lua", root_ / "assets"}) {
-            const auto name = path.lexically_relative(base);
-            if (name.empty() || *name.begin() == "..") continue;
-            const auto text = name.generic_u8string();
-            sources_.try_emplace(Alpha::LuaDebug::key({reinterpret_cast<const char*>(text.data()), text.size()}), path);
-        }
+    Status publishPoints() {
+        const auto next = pointRevision_ + 1;
+        if (!Alpha::LuaDebug::publish(folder_ / "points", [&](auto& out) { out << next << '\n' << sources_.points(); }))
+            return Alpha::Engine::fail("Cannot update Lua breakpoints");
+        pointRevision_ = next;
+        return {};
     }
     void command(std::string_view action) {
         if (!paused()) return;
@@ -60,22 +52,31 @@ class LuaDebugger {
     LuaDebugger& operator=(const LuaDebugger&) = delete;
     ~LuaDebugger() { stop(); }
 
-    Status start(const Path& root, const Path& session, std::span<const Breakpoint> points = {}) {
+    Status begin(const Path& root, const Path& session, std::span<const Breakpoint> points = {}) {
         namespace fs = std::filesystem;
         stop();
         std::error_code ec;
         if (!session.is_absolute() || !fs::is_directory(fs::symlink_status(session, ec)) ||
             !fs::is_empty(session, ec) || ec) return Alpha::Engine::fail("Expected an empty Lua debug directory");
-        root_ = fs::absolute(root, ec).lexically_normal();
-        if (ec || !fs::is_directory(root_, ec)) return Alpha::Engine::fail("Missing Lua project root");
-        folder_ = session;
-        for (const auto& dir : {root_ / "src", root_ / "assets"}) {
-            if (!fs::is_directory(fs::symlink_status(dir, ec))) continue;
-            for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
-                 !ec && it != end; it.increment(ec))
-                index(it->path());
-        }
-        if (auto result = breakpoints(points); !result) {
+        auto project = fs::absolute(root, ec).lexically_normal();
+        if (ec || !fs::is_directory(project, ec)) return Alpha::Engine::fail("Missing Lua project root");
+        pending_ = session;
+        index_.begin(project, points);
+        status_ = "Indexing Lua";
+        return {};
+    }
+    bool ready() const { return index_.ready(); }
+    Status finish() {
+        namespace fs = std::filesystem;
+        if (!ready()) return Alpha::Engine::fail("Lua index is not ready");
+        auto dir = std::exchange(pending_, {});
+        auto sources = index_.take();
+        std::error_code ec;
+        if (!fs::is_directory(fs::symlink_status(dir, ec)) || !fs::is_empty(dir, ec) || ec)
+            return Alpha::Engine::fail("Lua debug directory changed");
+        folder_ = std::move(dir);
+        sources_ = std::move(sources);
+        if (auto result = publishPoints(); !result) {
             stop();
             return result;
         }
@@ -86,25 +87,15 @@ class LuaDebugger {
         status_ = "Lua running";
         return {};
     }
+    Status start(const Path& root, const Path& session, std::span<const Breakpoint> points = {}) {
+        if (auto result = begin(root, session, points); !result) return result;
+        index_.wait();
+        return finish();
+    }
     Status breakpoints(std::span<const Breakpoint> points) {
         if (!active()) return Alpha::Engine::fail("Lua debugger is stopped");
-        std::map<Path, std::set<int>> byFile;
-        for (const auto& point : points) {
-            if (point.line < 1 || point.file.extension() != ".lua") continue;
-            const auto file = (root_ / point.file).lexically_normal();
-            const auto relative = file.lexically_relative(root_);
-            if (relative.empty() || *relative.begin() == "..") continue;
-            byFile[file].insert(point.line);
-        }
-        for (const auto& [path, lines] : byFile) index(path);
-        if (!Alpha::LuaDebug::publish(folder_ / "points", [&](auto& out) {
-            for (const auto& [id, file] : sources_) {
-                auto found = byFile.find(file);
-                if (found == byFile.end()) out << id << " 0\n";
-                else for (int line : found->second) out << id << ' ' << line << '\n';
-            }
-        })) return Alpha::Engine::fail("Cannot update Lua breakpoints");
-        return {};
+        sources_.update(points);
+        return publishPoints();
     }
     void poll() {
         namespace fs = std::filesystem;
@@ -121,6 +112,7 @@ class LuaDebugger {
             }
             heartbeat_ = now + std::chrono::seconds(1);
         }
+        if (paused()) return;
         std::ifstream input(folder_ / "state", std::ios::binary);
         Id token{};
         unsigned count{};
@@ -133,11 +125,14 @@ class LuaDebugger {
             auto& frame = frames.emplace_back();
             frame.level = int(i);
             if (!(input >> id >> frame.line >> std::quoted(frame.function) >> size) || size > 96) return;
-            if (auto found = sources_.find(id); found != sources_.end()) frame.file = found->second;
+            frame.file = sources_.resolve(id);
             locals[i].resize(size);
             for (auto& var : locals[i])
                 if (!(input >> std::quoted(var.name) >> std::quoted(var.value))) return;
         }
+        input.close();
+        std::error_code ec;
+        fs::remove(folder_ / "state", ec);
         frames_.swap(frames);
         locals_.swap(locals);
         selected_ = 0;
@@ -146,18 +141,18 @@ class LuaDebugger {
         status_ = "Lua paused";
     }
     void stop() {
+        index_.cancel();
+        pending_.clear();
+        status_ = "Lua stopped";
         if (!active()) return;
-        std::error_code ec;
-        for (auto file : {"owner", "pause", "command", "state", "points", "stopped"})
-            std::filesystem::remove(folder_ / file, ec);
+        Alpha::LuaDebug::cleanup(folder_);
         folder_.clear();
-        sources_.clear();
+        sources_ = {};
         frames_.clear();
         locals_.clear();
         heartbeat_ = refresh_ = {};
         selected_ = 0;
         stop_ = 0;
-        status_ = "Lua stopped";
     }
     void pause() {
         if (!running()) return;

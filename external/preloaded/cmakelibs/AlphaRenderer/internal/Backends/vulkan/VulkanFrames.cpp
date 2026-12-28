@@ -174,7 +174,7 @@ Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
     }
     info_.timelineSemaphore = timeline_ != VK_NULL_HANDLE;
     info_.synchronization2 = gpu_.submit2 != nullptr;
-    for (auto& frame : frames_) {
+    for (auto& frame : activeFrames()) {
         frame = std::make_unique<Frame>(gpu_.device, jobs_.workerCount);
         if (auto status = frame->init(gpu_, info_.timelineSemaphore, !display_.embedded); !status) return status;
     }
@@ -304,7 +304,7 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
             auto status = check(vkDeviceWaitIdle(gpu_.device), "Wait before swapchain recreation");
             if (!status) return status;
         } else {
-            for (auto& frame : frames_)
+            for (auto& frame : activeFrames())
                 if (auto status = frame->reuse(gpu_, timeline_); !status) return status;
         }
     }
@@ -364,7 +364,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     if (static_cast<bool>(graph_) != (style && style->graph) ||
         static_cast<bool>(post_) != (!graph_ && style && !style->effects.empty()))
         return fail("Vulkan frame effects changed after image acquisition");
-    auto& frame = *frames_[submitted_ % frames_.size()];
+    auto& frame = currentFrame();
     frame.textures = textures;
     frame.scenes.clear();
     frame.jobs.clear();
@@ -564,7 +564,7 @@ Status VulkanFrames::acquire(VkExtent2D size, PresentMode mode, const FrameStyle
         return {};
     }
 
-    auto& frame = *frames_[submitted_ % frames_.size()];
+    auto& frame = currentFrame();
     if (auto status = frame.reuse(gpu_, timeline_); !status) return status;
     std::uint32_t index{};
     const auto acquired = vkAcquireNextImageKHR(gpu_.device, display_.swapchain,
@@ -585,7 +585,7 @@ Status VulkanFrames::present() {
     if (!image_) return {};
     const auto index = *image_;
     image_.reset();
-    auto& frame = *frames_[submitted_ % frames_.size()];
+    auto& frame = currentFrame();
     if (display_.embedded) {
         if (auto status = submit(frame, VK_NULL_HANDLE); !status) return status;
         if (auto status = frame.reuse(gpu_, timeline_); !status) return status;

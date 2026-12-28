@@ -1,6 +1,8 @@
 #include "NativeDebugger.hpp"
+#include "NativeBreakpoints.hpp"
 #include "DebuggerMI.hpp"
 #include "DebuggerProcess.hpp"
+#include "DebuggerReaper.hpp"
 
 #include <array>
 #include <deque>
@@ -45,9 +47,12 @@ struct NativeDebugger::State {
     struct Command {
         std::string line;
         Kind kind;
-        int level;
+        int level{};
+        Breakpoint point{};
     };
+    DebuggerReaper reaper;
     std::unique_ptr<DebuggerProcess> process;
+    NativeBreakpoints points;
     std::deque<Command> queue;
     std::string status{"Ready"}, buffer, output;
     std::vector<Frame> frames;
@@ -63,24 +68,37 @@ struct NativeDebugger::State {
         if (output.size() + text.size() > limit) output.erase(0, std::max(output.size() / 2, output.size() + text.size() - limit));
         output.append(text);
     }
-    void finish(std::string message) {
+    void finish(std::string message, Path retired = {}) {
         status = std::move(message);
         phase = Phase::Idle;
         frames.clear();
         locals.clear();
         queue.clear();
+        points.clear();
         selected = thread = 0;
         sent = 0;
-        process.reset();
+        reaper.submit(std::move(process), std::move(retired));
     }
     void send(std::string command, Kind kind = Kind::Setup, int level = 0) {
         command += '\n';
         queue.push_back({std::move(command), kind, level});
     }
-    void insert(std::span<const Breakpoint> points) {
-        for (const auto& point : points)
-            send("-break-insert --source " + mi::quote(pathText(point.file)) + " --line " +
-                 std::to_string(point.line), Kind::Breakpoint);
+    void breakpoint(const Breakpoint& point, int number, bool priority = false) {
+        auto line = number ? "-break-delete " + std::to_string(number)
+                           : "-break-insert --source " + mi::quote(pathText(point.file)) +
+                             " --line " + std::to_string(point.line);
+        Command command{std::move(line) + '\n', Kind::Breakpoint, 0, point};
+        if (priority) {
+            queue.push_front(std::move(command));
+            return;
+        }
+        if (queue.size() > std::size_t(sent != 0) &&
+            (queue.back().kind == Kind::Run || queue.back().kind == Kind::Resume))
+            queue.insert(std::prev(queue.end()), std::move(command));
+        else queue.push_back(std::move(command));
+    }
+    void synchronize(std::span<const Breakpoint> requested) {
+        points.update(requested, [&](const auto& p, int number) { breakpoint(p, number); });
     }
     void inspect(int level) {
         selected = level;
@@ -115,10 +133,17 @@ struct NativeDebugger::State {
     }
     void result(std::string_view record) {
         if (queue.empty()) return;
-        const auto kind = queue.front().kind;
-        const auto level = queue.front().level;
+        auto command = std::move(queue.front());
+        const auto kind = command.kind;
+        const auto level = command.level;
         queue.pop_front();
         sent = 0;
+        if (kind == Kind::Breakpoint && !points.complete(command.point, record,
+                [&](const auto& p, int number) { breakpoint(p, number, true); })) {
+            status = "Missing GDB breakpoint number";
+            log(status + "\n");
+            return;
+        }
         if (record.starts_with("^error")) {
             auto message = mi::text(record, "msg");
             if (message.empty()) message = "GDB command failed";
@@ -229,20 +254,23 @@ Status NativeDebugger::start(const Path& executable, const Path& directory, std:
                                         : "-gdb-set environment ALPHA_DEBUG_BACKEND=opengl");
         if (launch.embedded) s.send("-gdb-set environment ALPHA_GAME_VIEW=" + pathText(session));
     }
-    s.insert(points);
+    s.synchronize(points);
     s.send("-exec-run", State::Kind::Run);
     s.poll();
+    if (!s.process) return fail(s.status);
     return {};
 }
 Status NativeDebugger::breakpoints(std::span<const Breakpoint> points) {
     if (auto result = validate(points); !result) return result;
     if (!active()) return fail("Debugger is not active");
-    state_->send("-break-delete", State::Kind::Breakpoint);
-    state_->insert(points);
+    state_->synchronize(points);
     return {};
 }
 void NativeDebugger::poll() { state_->poll(); }
-void NativeDebugger::stop() { if (active()) state_->finish("Stopped"); }
+void NativeDebugger::stop(Path retired) {
+    if (active()) state_->finish("Stopped", std::move(retired));
+    else if (!retired.empty()) state_->reaper.submit({}, std::move(retired));
+}
 void NativeDebugger::pause() {
     if (!running()) return;
     state_->phase = State::Phase::Interrupting;

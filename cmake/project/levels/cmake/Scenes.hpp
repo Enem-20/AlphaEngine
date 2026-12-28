@@ -72,7 +72,11 @@ class Scenes {
             {
                 screen.script = std::make_unique<Alpha::Engine::UI::LuaScreen>(runtime.ui());
                 if (auto result = screen.script->setMaterial(component.surface()); !result) return result;
+#if ALPHA_PS1
                 if (auto result = screen.script->open(code.data(), unsigned(code.size())); !result) return result;
+#else
+                if (auto result = screen.script->open(code.data(), unsigned(code.size()), {"src/ui/", name + 3}); !result) return result;
+#endif
             }
             screens.push_back(std::move(screen));
             return {};

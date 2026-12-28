@@ -20,7 +20,7 @@ public:
                 .presentedFrames = frames_};
     }
     Status publish(Snapshot& snapshot, std::span<const WindowView> views) {
-        auto status = draw(snapshot.collect(), views);
+        auto status = snapshot.consume([&](auto items) { return draw(items, views); });
         frames_ = presentedFrames(views.front().id);
         return status;
     }
@@ -33,7 +33,7 @@ public:
     Result<SDL_Window*> addWindow(WindowId id, const char* title, std::uint32_t width, std::uint32_t height,
                                   PresentMode mode);
     Status removeWindow(WindowId id);
-    Status draw(std::span<const Quad> sorted, std::span<const WindowView> views);
+    Status draw(std::span<Quad> sorted, std::span<const WindowView> views);
     std::uint64_t presentedFrames(WindowId id) const noexcept;
     PresentMode activePresentMode(WindowId id) const noexcept;
     std::uint32_t activeMsaaSamples() const noexcept;

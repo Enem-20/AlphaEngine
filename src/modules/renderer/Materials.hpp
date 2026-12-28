@@ -61,7 +61,7 @@ class Materials {
     std::vector<OverlayRun> overlayRuns_;
 
     std::size_t activate(const Key&);
-    bool parallelPreparation(const Snapshot&, std::size_t count, const ResourceAccess&) const;
+    bool parallelPreparation(std::size_t uses, std::size_t count, const ResourceAccess&) const;
     Status appendOverlay(Snapshot&, std::span<const OverlayQuad>);
 public:
     explicit Materials(std::size_t workers) : bins_(workers) {}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/SaveFile.hpp>
+#include "../core/FileStamp.hpp"
 #include "../core/Utf8.hpp"
 #include <algorithm>
 #include <chrono>
@@ -70,7 +71,7 @@ class ProjectFileIndex {
         std::error_code error;
         if (!fs::is_directory(fs::symlink_status(directory.path, error)) || error)
             return Alpha::Engine::fail("Search directory changed: " + directory.path.filename().string());
-        const auto stamp = fs::last_write_time(directory.path, error);
+        const auto stamp = fileStamp(directory.path, error);
         if (error) return Alpha::Engine::fail("Cannot check search directory: " + error.message());
         if (directory.stamp != stamp || directory.recheck) {
             std::vector<std::pair<Path, bool>> entries;
@@ -197,7 +198,7 @@ class ProjectFileIndex {
     }
     bool read(Entry& entry, std::string& storage, std::string_view& text, unsigned& skipped, std::stop_token stop) {
         std::error_code error;
-        const auto stamp = std::filesystem::last_write_time(entry.path, error);
+        const auto stamp = fileStamp(entry.path, error);
         if (error) return false;
         if (entry.stamp == stamp && !entry.recheck) {
             if (entry.binary) return false;

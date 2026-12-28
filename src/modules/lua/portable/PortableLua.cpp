@@ -665,8 +665,18 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
     return open(memory, capacity, source, size, target, deferred, widgets, nullptr);
 }
 
+#if !defined(ALPHA_PS1)
 Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                          const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links) {
+    return open(memory, capacity, source, size, target, deferred, widgets, links, {});
+}
+
+Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                         const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links, SourcePath path) {
+#else
+Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                         const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links) {
+#endif
     if (links && (!widgets || !links->find || !links->name || !links->publish || !links->attach))
         return fail("Incomplete widget links");
     if (widgets && (!widgets->type || !widgets->create || !widgets->destroy || !widgets->component || !widgets->field))
@@ -691,7 +701,10 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
 #if !defined(ALPHA_PS1)
     std::string chunk;
     if (LuaDebug::DebugHook::active()) {
-        chunk = "@alpha:" + std::to_string(LuaDebug::key({source, size}));
+        const auto id = path.file && *path.file
+            ? LuaDebug::portableKey(path.file, path.directory ? path.directory : "")
+            : LuaDebug::key({source, size});
+        chunk = "@alpha:" + std::to_string(id);
         name = chunk.c_str();
     }
 #endif

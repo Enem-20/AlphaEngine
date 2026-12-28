@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../SpriteBatch.hpp"
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Contracts/Material.hpp>
 #include <array>
@@ -7,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 #include <map>
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -14,7 +16,6 @@
 namespace Alpha::Engine::Render {
 
 bool isSrgb(VkFormat format) noexcept;
-struct Quad;
 class TextureBatch;
 
 class Pipeline {
@@ -39,6 +40,11 @@ public:
     };
     static constexpr std::uint32_t parameterOffset = 80;
     static constexpr std::uint32_t parameterBytes = 48;
+    static constexpr auto spriteVariants = std::to_underlying(MaterialBlend::Opaque) + 1;
+    static bool builtInSprite(const Quad& quad) {
+        return !quad.shader && !quad.mesh && std::to_underlying(quad.blend) < spriteVariants &&
+               sameRasterState(quad.state, {});
+    }
 
     explicit Pipeline(VkDevice device) : device_(device) {}
     static Status colorPass(VkDevice, VkFormat, VkRenderPass&);
@@ -61,7 +67,7 @@ private:
     VkFormat format_{};
     VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
     bool stencil_{};
-    std::array<VkPipeline, 3> sprites_{};
+    std::array<VkPipeline, spriteVariants> sprites_{};
     std::uint64_t generation_{};
     std::map<Key, std::shared_ptr<Program>> programs_;
 };

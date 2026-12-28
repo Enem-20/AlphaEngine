@@ -16,6 +16,13 @@ function(alpha_test name)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
 endfunction()
 
+if(UNIX OR WIN32)
+    alpha_test(debugger_process)
+    target_include_directories(test_debugger_process PRIVATE "${PROJECT_SOURCE_DIR}/src/tools/editor/code")
+    target_link_libraries(test_debugger_process PRIVATE Threads::Threads)
+    set_tests_properties(debugger_process PROPERTIES TIMEOUT 15)
+endif()
+
 if(TARGET Alpha::Injection)
     alpha_test(injection)
     target_link_libraries(test_injection PRIVATE Alpha::Injection)

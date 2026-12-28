@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Result.hpp>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <span>
@@ -45,8 +46,10 @@ class DebuggerProcess {
         if (!n || n >= std::size(gdb)) return fail("Install GDB and add it to PATH");
         SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
         Handle reader, writer;
+        DWORD mode = PIPE_NOWAIT;
         if (!CreatePipe(&reader.value, &in_.value, &security, 65536) ||
             !CreatePipe(&out_.value, &writer.value, &security, 65536) ||
+            !SetNamedPipeHandleState(in_.value, &mode, nullptr, nullptr) ||
             !SetHandleInformation(in_.value, HANDLE_FLAG_INHERIT, 0) ||
             !SetHandleInformation(out_.value, HANDLE_FLAG_INHERIT, 0))
             return fail("Cannot open GDB pipes");
@@ -86,8 +89,13 @@ class DebuggerProcess {
         return {};
     }
     void terminate() {
+        if (!job_.value) return;
         TerminateJobObject(job_.value, 1);
-        WaitForSingleObject(process_.value, 250);
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+        while (QueryInformationJobObject(job_.value, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr)
+               && info.ActiveProcesses && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
   public:
@@ -102,7 +110,9 @@ class DebuggerProcess {
     }
     int write(std::string_view message) {
         DWORD count{};
-        return WriteFile(in_.value, message.data(), DWORD(message.size()), &count, nullptr) ? int(count) : -1;
+        const auto size = DWORD(std::min<std::size_t>(8192, message.size()));
+        if (WriteFile(in_.value, message.data(), size, &count, nullptr)) return int(count);
+        return GetLastError() == ERROR_PIPE_BUSY ? 0 : -1;
     }
 #elif defined(__unix__) || defined(__APPLE__)
     struct Descriptor {
@@ -154,7 +164,11 @@ class DebuggerProcess {
     }
     void terminate() {
         const auto game = tcgetpgrp(game_.fd);
-        if (game > 1 && game != getpgrp()) kill(-game, SIGKILL);
+        if (game > 1 && game != getpgrp() && game != child_) {
+            kill(-game, SIGKILL);
+            drainUntil(std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
+        }
+        if (child_ < 0) return;
         kill(-child_, SIGKILL);
         while (waitpid(child_, nullptr, 0) < 0 && errno == EINTR) {}
         child_ = -1;
@@ -189,22 +203,30 @@ class DebuggerProcess {
     int read(std::span<char>, bool) { return 0; }
     int write(std::string_view) { return -1; }
 #endif
+
+  private:
+    void drainUntil(std::chrono::steady_clock::time_point limit, std::string_view command = {}) {
+        std::array<char, 8192> buffer;
+        while (alive() && std::chrono::steady_clock::now() < limit) {
+            if (!command.empty()) {
+                const int count = write(command);
+                if (count < 0) command = {};
+                else command.remove_prefix(count);
+            }
+            bool received = false;
+            for (bool output : {false, true})
+                for (int i = 0; i < 8 && read(buffer, output) > 0; ++i) received = true;
+            if (!received) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
   public:
     DebuggerProcess() = default;
     DebuggerProcess(const DebuggerProcess&) = delete;
     DebuggerProcess& operator=(const DebuggerProcess&) = delete;
     Status start(const Path& file, const Path& directory) { return launch(file, directory); }
     ~DebuggerProcess() {
-        if (!alive()) return;
-        write("-gdb-exit\n");
-        const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-        while (alive()) {
-            if (std::chrono::steady_clock::now() >= limit) {
-                terminate();
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
+        drainUntil(std::chrono::steady_clock::now() + std::chrono::milliseconds(300), "-gdb-exit\n");
+        terminate();
     }
 };
 }

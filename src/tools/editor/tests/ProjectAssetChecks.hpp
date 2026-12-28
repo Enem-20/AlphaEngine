@@ -6,8 +6,42 @@
 #include "PreviewRegistry.hpp"
 #include "ProjectAssets.hpp"
 #include "ScriptInspector.hpp"
+#if defined(_WIN32)
+#include <handleapi.h>
+#endif
 
 namespace Editor {
+inline Status checkDirectoryChange(AssetWatch& watch, const std::filesystem::path& path) {
+    using namespace std::chrono;
+#if defined(_WIN32)
+    const auto base = floor<seconds>(system_clock::now()) - seconds(4);
+    auto setTime = [&](milliseconds offset) {
+        constexpr DWORD backupSemantics = 0x02000000;
+        auto handle = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, backupSemantics, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        using Tick = duration<std::int64_t, std::ratio<1, 10000000>>;
+        const auto ticks = duration_cast<Tick>(base + offset - sys_days{year{1601}/January/1}).count();
+        FILETIME time{DWORD(ticks), DWORD(ticks >> 32)};
+        const bool ok = SetFileTime(handle, nullptr, nullptr, &time);
+        CloseHandle(handle);
+        return ok;
+    };
+    if (!setTime(milliseconds(100))) return fail("Cannot set test directory modification time");
+    AssetWatch recent;
+    recent.reset();
+    recent.track(path);
+    if (!setTime(milliseconds(800)) || !recent.changed(steady_clock::now() + seconds(1)))
+        return fail("Missed directory change within one second");
+#else
+    std::error_code ec;
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - seconds(4), ec);
+    if (ec) return fail(ec.message());
+#endif
+    if (!watch.changed(steady_clock::now() + seconds(1))) return fail("Did not observe a directory change");
+    return {};
+}
+
 inline Status checkLiveAssetMoves(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
     const auto assets = root / "assets";
@@ -131,9 +165,7 @@ inline Status checkLiveAssetMoves(const std::filesystem::path& root) {
     if (ec) return fail(ec.message());
     fs::rename(other, renamedOrigin, ec);
     if (ec) return fail(ec.message());
-    fs::last_write_time(assets / "materials", fs::file_time_type::clock::now() - std::chrono::seconds(4), ec);
-    if (ec || !watch.changed(std::chrono::steady_clock::now() + std::chrono::seconds(1)))
-        return fail("Did not observe a directory change");
+    if (auto status = checkDirectoryChange(watch, assets / "materials"); !status) return status;
     if (synchronize() || !script.dirty() || fs::exists(target) || !fs::exists(external) ||
         readDocumentFile(root / "asset-guids.json") != unchanged)
         return fail("A dirty editor document did not block external reference updates");

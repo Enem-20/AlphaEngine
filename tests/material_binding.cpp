@@ -271,6 +271,12 @@ int main() {
     };
     repeat(2);
     CHECK(store.tasks == 2);
+    add(0, 1, local);
+    add(1, 2, Material{.source="atlas.mat", .texture="first"});
+    scene.shards.back().quads.resize(1024);
+    MUST(materials.resolve(host, scene));
+    CHECK(store.tasks == 2 && scene.shards[0].quads.front().texture->get() == &store.second);
+    scene.discard();
     repeat(1024);
     CHECK(store.tasks == 4);
     ++store.epoch;
@@ -461,4 +467,32 @@ int main() {
     CHECK(scene.collect()[0].uv == std::array{0.f, 0.f, 1.f, 1.f});
     items[0].u = 1;
     CHECK_ERROR(portable.append(host, scene, materials));
+
+    Snapshot stream(1);
+    FrameOverlay overlay;
+    DrawCommand sprite{.w = 2, .h = 1};
+    RenderFrame view{extra, &sprite, 1};
+    host.frame = &view;
+    auto update = [&] {
+        stream.discard();
+        ++view.atlas.revision;
+        MUST(overlay.append(host, stream, materials));
+    };
+    update();
+    auto firstPage = stream.frameAtlases[0];
+    const auto* buffer = (*firstPage)->pixels.data();
+    rgba[0] = 101;
+    update();
+    auto secondPage = stream.frameAtlases[0];
+    CHECK((*firstPage)->pixels[0] == 10 && (*secondPage)->pixels[0] == 101);
+    CHECK(firstPage->version() != secondPage->version());
+    firstPage.reset();
+    rgba[0] = 202;
+    update();
+    CHECK((*secondPage)->pixels[0] == 101 && (*stream.frameAtlases[0])->pixels[0] == 202);
+    CHECK((*stream.frameAtlases[0])->pixels.data() == buffer);
+    std::weak_ptr<const Asset<Texture>> idle = stream.frameAtlases[0];
+    view.count = 0;
+    for (int i = 0; i < 120; ++i) update();
+    CHECK(idle.expired() && (*secondPage)->pixels[0] == 101);
 }

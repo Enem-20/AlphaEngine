@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DebugTypes.hpp"
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Contracts/Graphics.hpp>
 #include <filesystem>
@@ -19,20 +20,9 @@ class NativeDebugger {
     std::unique_ptr<State> state_;
 
   public:
-    struct Breakpoint {
-        std::filesystem::path file;
-        int line{};
-        bool operator==(const Breakpoint&) const = default;
-    };
-    struct Frame {
-        int level{};
-        std::string function;
-        std::filesystem::path file;
-        int line{};
-    };
-    struct Variable {
-        std::string name, value;
-    };
+    using Breakpoint = DebugBreakpoint;
+    using Frame = DebugFrame;
+    using Variable = DebugVariable;
 
     NativeDebugger();
     ~NativeDebugger();
@@ -41,7 +31,7 @@ class NativeDebugger {
                                 DebugLaunch launch = {});
     Alpha::Engine::Status breakpoints(std::span<const Breakpoint> points);
     void poll();
-    void stop();
+    void stop(std::filesystem::path retired = {});
     void pause();
     void resume();
     void stepIn();

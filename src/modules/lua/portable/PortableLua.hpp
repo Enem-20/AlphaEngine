@@ -29,6 +29,12 @@ class PortableLua {
     void release();
 
 public:
+    struct SourcePath {
+#if !defined(ALPHA_PS1)
+        const char* directory{};
+        const char* file{};
+#endif
+    };
     struct Bindings {
         void* object;
         bool (*field)(void*, const char*, const char*, double&, bool, bool*);
@@ -64,6 +70,10 @@ public:
                               const Bindings* deferred, const Widgets* widgets);
     [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                               const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links);
+#if !defined(ALPHA_PS1)
+    [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                              const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links, SourcePath path);
+#endif
     [[nodiscard]] Status setEnabled(bool enabled);
     [[nodiscard]] Status update(float dt);
     [[nodiscard]] Result<unsigned> saveState(void* bytes, unsigned capacity);

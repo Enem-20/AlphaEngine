@@ -298,28 +298,27 @@ Status Materials::appendOverlay(Snapshot& snapshot, std::span<const OverlayQuad>
     return {};
 }
 
-bool Materials::parallelPreparation(const Snapshot& scene, std::size_t count, const ResourceAccess& resources) const {
+bool Materials::parallelPreparation(std::size_t uses, std::size_t count, const ResourceAccess& resources) const {
     constexpr std::size_t localMaterials = 32, localDraws = 256;
     if (count < 2) return false;
-    if (count > localMaterials) return true;
+    if (count > localMaterials || uses > localDraws) return true;
     const auto revision = resources.revision();
     if (!revision) return true;
     for (std::size_t i = 0; i < count; ++i)
         if (active_[i]->second.checked != revision) return true;
-    std::size_t draws = 0;
-    for (const auto& shard : scene.shards) {
-        draws += shard.quads.size();
-        if (draws > localDraws) return true;
-    }
     return false;
 }
 
 Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, bool vulkan, ShaderLimits limits) {
     const auto& host = services.resources;
     active_.clear();
+    std::size_t materialUses = 0;
     for (auto& bin : bins_) {
         std::erase_if(bin, [](const auto& entry) { return entry.second.empty(); });
-        for (const auto& [key, _] : bin) activate(key);
+        for (const auto& [key, uses] : bin) {
+            activate(key);
+            materialUses += uses.size();
+        }
     }
     const auto sceneCount = active_.size();
     overlayRuns_.clear();
@@ -378,7 +377,7 @@ Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, 
         return {};
     };
     Status result;
-    if (parallelPreparation(snapshot, count, host)) result = services.jobs.parallelFor(count, prepare, 1);
+    if (parallelPreparation(materialUses, count, host)) result = services.jobs.parallelFor(count, prepare, 1);
     else for (std::size_t i = 0; i < count && result; ++i) result = prepare(i);
     for (auto& bin : bins_)
         for (auto& [_, uses] : bin) uses.clear();

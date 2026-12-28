@@ -3,6 +3,7 @@
 #include <Alpha/Engine/GameFrame.hpp>
 #include <Alpha/Engine/Point2D.hpp>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 namespace Alpha::Engine::Authoring {
@@ -37,11 +38,47 @@ private:
         else last = std::min(last, q/p);
         return first <= last;
     }
-    void arc(Point center, float radius, float start, float span, unsigned color, int steps) {
-        Point prev = center + radial(start)*radius;
-        for (int i = 1; i <= steps; ++i) {
-            const auto next = center + radial(start+span*i/steps)*radius;
-            line(prev, next, color);
+    bool outside(Point a, Point b) const {
+        return (a.x < min_.x && b.x < min_.x) || (a.x > max_.x && b.x > max_.x)
+            || (a.y < min_.y && b.y < min_.y) || (a.y > max_.y && b.y > max_.y);
+    }
+    bool inside(Point p) const {
+        return p.x >= min_.x && p.x <= max_.x && p.y >= min_.y && p.y <= max_.y;
+    }
+    void segment(Point a, Point b, unsigned color) {
+        const Point d = b-a;
+        const float squared = d.dot(d);
+        if (!std::isfinite(squared) || squared < .25f) return;
+        if (inside(a) && inside(b)) {
+            b = a+d;
+        } else {
+            float first{}, last{1};
+            if (outside(a,b) || !clip(-d.x,a.x-min_.x,first,last) || !clip(d.x,max_.x-a.x,first,last)
+                || !clip(-d.y,a.y-min_.y,first,last) || !clip(d.y,max_.y-a.y,first,last)) return;
+            b = a+d*last;
+            a = a+d*first;
+        }
+        const float length = std::sqrt(squared);
+        Point n{-d.y/length,d.x/length};
+        auto pixel = [](Point p) {
+            return DrawCommand::Point{short(std::lround(p.x)),short(std::lround(p.y))};
+        };
+        if (target_->submit(DrawCommand{{pixel(a-n),pixel(b-n),pixel(b+n),pixel(a+n)},color})) ++count_;
+    }
+    template<int Steps> static auto directions(float start, float span) {
+        std::array<Point,Steps+1> result;
+        result[0] = radial(start);
+        for (int i = 1; i <= Steps; ++i) result[i] = radial(start+span*i/Steps);
+        return result;
+    }
+    template<int Steps> void arc(Point center, float radius, unsigned color, auto direction) {
+        if (!target_ || count_ >= capacity) return;
+        const Point extent{radius,radius};
+        if (outside(screen(center-extent),screen(center+extent))) return;
+        Point prev = screen(center + direction(0)*radius);
+        for (int i = 1; i <= Steps && count_ < capacity; ++i) {
+            const auto next = screen(center + direction(i)*radius);
+            segment(prev, next, color);
             prev = next;
         }
     }
@@ -68,20 +105,7 @@ public:
 
     void line(Point a, Point b, unsigned color) {
         if (!target_ || count_ >= capacity) return;
-        a = screen(a);
-        const Point d = screen(b)-a;
-        const float length = d.length();
-        if (!std::isfinite(length) || length < .5f) return;
-        float first{}, last{1};
-        if (!clip(-d.x,a.x-min_.x,first,last) || !clip(d.x,max_.x-a.x,first,last)
-            || !clip(-d.y,a.y-min_.y,first,last) || !clip(d.y,max_.y-a.y,first,last)) return;
-        b = a+d*last;
-        a = a+d*first;
-        Point n{-d.y/length,d.x/length};
-        auto pixel = [](Point p) {
-            return DrawCommand::Point{short(std::lround(p.x)),short(std::lround(p.y))};
-        };
-        if (target_->submit(DrawCommand{{pixel(a-n),pixel(b-n),pixel(b+n),pixel(a+n)},color})) ++count_;
+        segment(screen(a),screen(b),color);
     }
     void box(Point center, Point size, unsigned color, float radians = 0) {
         const Point axis = radial(radians);
@@ -92,16 +116,20 @@ public:
         line(center-x+y,center-x-y,color);
     }
     void circle(Point center, float radius, unsigned color) {
-        if (radius > 0) arc(center,radius,0,2*pi,color,40);
+        static const auto ring = directions<40>(0,2*pi);
+        if (radius > 0) arc<40>(center,radius,color,[](int i) { return ring[i]; });
     }
     void capsule(Point center, Point size, unsigned color) {
         float r = .5f*std::min(size.x,size.y);
         if (r <= 0) return;
-        float angle = size.x > size.y ? 0.f : pi*.5f;
+        static const auto right = directions<16>(-pi*.5f,pi), left = directions<16>(pi*.5f,pi);
+        static const auto bottom = directions<16>(0,pi), top = directions<16>(pi,pi);
+        const bool horizontal = size.x > size.y;
+        const float angle = horizontal ? 0.f : pi*.5f;
         Point delta = radial(angle)*(.5f*std::max(size.x,size.y)-r);
         Point n = radial(angle+pi*.5f)*r;
-        arc(center+delta,r,angle-pi*.5f,pi,color,16);
-        arc(center-delta,r,angle+pi*.5f,pi,color,16);
+        arc<16>(center+delta,r,color,[&](int i) { return (horizontal ? right : bottom)[i]; });
+        arc<16>(center-delta,r,color,[&](int i) { return (horizontal ? left : top)[i]; });
         line(center+delta+n,center-delta+n,color);
         line(center+delta-n,center-delta-n,color);
     }
@@ -109,7 +137,7 @@ public:
         if (direction.length() == 0 || radius <= 0) return;
         float from = std::atan2(direction.y,direction.x) - angle*.5f;
         line(eye,eye+radial(from)*radius,color);
-        arc(eye,radius,from,angle,color,32);
+        arc<32>(eye,radius,color,[&](int i) { return radial(from+angle*i/32); });
         line(eye,eye+radial(from+angle)*radius,color);
     }
 };

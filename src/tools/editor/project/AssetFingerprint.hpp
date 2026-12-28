@@ -14,6 +14,7 @@
 #elif defined(_WIN32)
 #include <fileapi.h>
 #include <handleapi.h>
+#include <libloaderapi.h>
 #endif
 
 namespace Editor {
@@ -47,6 +48,15 @@ private:
         if (birth) id += ":" + std::to_string(birth);
         return id;
     }
+#if defined(_WIN32)
+    static bool stableCreationTime() {
+        static const bool stable = [] {
+            auto module = GetModuleHandleW(L"ntdll.dll");
+            return module && !GetProcAddress(module, "wine_get_version");
+        }();
+        return stable;
+    }
+#endif
     static Result metadata(const Path& path) {
         using Alpha::Engine::fail;
 #if defined(__linux__)
@@ -85,7 +95,7 @@ private:
             if (ok) {
                 auto combine = [](DWORD high, DWORD low) { return std::uint64_t(high) << 32 | low; };
                 auto time = [&](FILETIME value) { return combine(value.dwHighDateTime, value.dwLowDateTime); };
-                const auto birth = info.dwVolumeSerialNumber ? time(info.ftCreationTime) : 0;
+                const auto birth = info.dwVolumeSerialNumber && stableCreationTime() ? time(info.ftCreationTime) : 0;
                 auto id = nativeId("win:", info.dwVolumeSerialNumber, combine(info.nFileIndexHigh, info.nFileIndexLow),
                                    birth);
                 return AssetFingerprint{std::move(id), {}, combine(info.nFileSizeHigh, info.nFileSizeLow),

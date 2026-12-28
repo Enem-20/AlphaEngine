@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DebugMapping.hpp"
 #include <Alpha/Contracts/Window.hpp>
 #include <algorithm>
 #include <atomic>
@@ -11,21 +12,6 @@
 #include <span>
 #include <string_view>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 namespace Alpha::Engine::Authoring {
 class DebugStream {
   public:
@@ -35,7 +21,7 @@ class DebugStream {
     using Path = std::filesystem::path;
     using Index = std::atomic<unsigned>;
     static_assert(Index::is_always_lock_free);
-    static constexpr unsigned signature = 0x41445301, fresh = 4, capacity = 512;
+    static constexpr unsigned signature = 0x41445302, fresh = 4, capacity = 512, chunk = 256;
     struct Frame {
         unsigned width, height;
         std::uint8_t pixels[maxWidth * maxHeight * 4];
@@ -48,8 +34,7 @@ class DebugStream {
         std::uint8_t clicks, repeat;
         char32_t character;
         float x, y, dx, dy, wx, wy;
-        std::uint8_t length;
-        char text[255];
+        unsigned length;
     };
     struct Shared {
         Index version{}, middle{1};
@@ -57,64 +42,19 @@ class DebugStream {
         alignas(64) Index sent{}, reset{};
         alignas(64) Index received{};
         Event events[capacity];
+        char text[capacity * chunk];
         Frame frames[3];
     };
+    DebugMapping mapping_;
     Shared* shared_{};
     bool owner_{};
-#if defined(_WIN32)
-    HANDLE file_{INVALID_HANDLE_VALUE};
 
-    Shared* map(const Path& path, bool create) {
-        const auto flags = FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OPEN_REPARSE_POINT |
-                           (create ? FILE_FLAG_DELETE_ON_CLOSE : 0);
-        file_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE |
-                            FILE_SHARE_DELETE, nullptr, create ? CREATE_NEW : OPEN_EXISTING, flags, nullptr);
-        if (file_ == INVALID_HANDLE_VALUE) return nullptr;
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (!GetFileInformationByHandle(file_, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-            (!create && (info.nFileSizeHigh || info.nFileSizeLow != sizeof(Shared)))) return nullptr;
-        auto mapping = CreateFileMappingW(file_, nullptr, PAGE_READWRITE, 0, sizeof(Shared), nullptr);
-        if (!mapping) return nullptr;
-        auto* data = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared));
-        CloseHandle(mapping);
-        return static_cast<Shared*>(data);
+    static unsigned slots(std::size_t bytes) {
+        return bytes ? 1u + unsigned((bytes - 1) / chunk) : 1u;
     }
-    void unmap() {
-        if (shared_) UnmapViewOfFile(shared_);
-        if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
-        file_ = INVALID_HANDLE_VALUE;
-    }
-#else
-    Path path_;
-
-    Shared* map(const Path& path, bool create) {
-        const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
-                              (create ? O_CREAT | O_EXCL : 0), 0600);
-        if (fd < 0) return nullptr;
-        if (create) path_ = path;
-        struct stat info{};
-        void* data = MAP_FAILED;
-#if defined(__linux__)
-        const bool sized = !create || !posix_fallocate(fd, 0, sizeof(Shared));
-#else
-        const bool sized = !create || !ftruncate(fd, sizeof(Shared));
-#endif
-        if (sized && !fstat(fd, &info) &&
-            S_ISREG(info.st_mode) && info.st_size == sizeof(Shared))
-            data = mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        ::close(fd);
-        if (data != MAP_FAILED) madvise(data, offsetof(Shared, frames), MADV_RANDOM);
-        return data == MAP_FAILED ? nullptr : static_cast<Shared*>(data);
-    }
-    void unmap() {
-        if (shared_) munmap(shared_, sizeof(Shared));
-        if (!path_.empty()) ::unlink(path_.c_str());
-        path_.clear();
-    }
-#endif
     Status open(const Path& folder, bool create) {
         if (shared_ || folder.empty()) return fail("Invalid debug stream session");
-        shared_ = map(folder / "game.stream", create);
+        shared_ = static_cast<Shared*>(mapping_.open(folder / "game.stream", sizeof(Shared), create));
         if (create && shared_) {
             owner_ = true;
             ::new (shared_) Shared;
@@ -150,7 +90,7 @@ class DebugStream {
     }
     void close() {
         if (owner_) shared_->version.store(0, std::memory_order_release);
-        unmap();
+        mapping_.close();
         shared_ = nullptr;
         owner_ = false;
     }
@@ -186,20 +126,22 @@ class DebugStream {
         if (!owner_ || !active() || event.type == InputEventType::FileDrop ||
             shared_->reset.load(std::memory_order_acquire)) return;
         const auto sent = shared_->sent.load(std::memory_order_relaxed);
-        if (sent - shared_->received.load(std::memory_order_acquire) >= capacity) {
+        const auto size = event.text.size();
+        if (size > sizeof(shared_->text) ||
+            sent - shared_->received.load(std::memory_order_acquire) > capacity - slots(size)) {
             shared_->reset.store(1, std::memory_order_release);
             return;
         }
         auto& item = shared_->events[sent % capacity];
         item = {event.type, event.key, event.modifiers, event.button, event.clicks, event.repeat, event.character,
-                event.x, event.y, event.deltaX, event.deltaY, event.wheelX, event.wheelY, 0, {}};
-        if (!event.text.empty()) {
-            auto size = std::min(event.text.size(), sizeof(item.text));
-            while (size < event.text.size() && size && (event.text[size] & 0xc0) == 0x80) --size;
-            item.length = static_cast<std::uint8_t>(size);
-            std::memcpy(item.text, event.text.data(), size);
+                event.x, event.y, event.deltaX, event.deltaY, event.wheelX, event.wheelY, unsigned(size)};
+        if (size) {
+            const auto offset = (sent % capacity) * chunk;
+            const auto first = std::min(size, sizeof(shared_->text) - offset);
+            std::memcpy(shared_->text + offset, event.text.data(), first);
+            if (first < size) std::memcpy(shared_->text, event.text.data() + first, size - first);
         }
-        shared_->sent.store(sent + 1, std::memory_order_release);
+        shared_->sent.store(sent + slots(size), std::memory_order_release);
     }
     bool receive(InputEvent& event) {
         if (owner_ || !active()) return false;
@@ -211,11 +153,24 @@ class DebugStream {
             return true;
         }
         const auto pos = shared_->received.load(std::memory_order_relaxed);
-        if (pos == shared_->sent.load(std::memory_order_acquire)) return false;
-        const auto& item = shared_->events[pos % capacity];
+        const auto sent = shared_->sent.load(std::memory_order_acquire);
+        if (pos == sent) return false;
+        const auto item = shared_->events[pos % capacity];
+        if (item.length > sizeof(shared_->text) || slots(item.length) > sent - pos) {
+            shared_->received.store(sent, std::memory_order_release);
+            event = {.type = InputEventType::FocusLost};
+            return true;
+        }
         event = {item.type, item.key, item.modifiers, item.button, item.clicks, bool(item.repeat), item.character,
-                 item.x, item.y, item.dx, item.dy, item.wx, item.wy, std::string(item.text, item.length)};
-        shared_->received.store(pos + 1, std::memory_order_release);
+                 item.x, item.y, item.dx, item.dy, item.wx, item.wy, {}};
+        if (item.length) {
+            const auto offset = (pos % capacity) * chunk;
+            const auto first = std::min<std::size_t>(item.length, sizeof(shared_->text) - offset);
+            event.text.reserve(item.length);
+            event.text.assign(shared_->text + offset, first);
+            if (first < item.length) event.text.append(shared_->text, item.length - first);
+        }
+        shared_->received.store(pos + slots(item.length), std::memory_order_release);
         return true;
     }
 };
