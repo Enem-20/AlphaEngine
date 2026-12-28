@@ -88,7 +88,7 @@ class PlatformPanel {
             Box check{x + 2, y + 4, 17, 17};
             ui.fill(check, checked ? Palette::accent : Palette::inset);
             ui.outline(check, enabled ? Palette::focus : Palette::divider);
-            if (checked) ui.text(check, checked == row.profiles.size() ? "x" : "-", 0xffffff, true);
+            if (checked) ui.text(check, checked == row.profiles.size() ? "x" : "-", Palette::text, true);
             if (enabled && ui.click({x, y, 22, 25})) {
                 row.toggle(model_);
                 changed();
@@ -179,7 +179,7 @@ class PlatformPanel {
             ui.fill(check, edit && on ? Palette::accent : Palette::inset);
             ui.outline(check, edit ? Palette::focus : Palette::divider);
             if (on)
-                ui.text(check, "x", edit ? 0xffffff : Palette::disabled, true);
+                ui.text(check, "x", edit ? Palette::text : Palette::disabled, true);
             ui.text({x + 36, y - 29, hit.w - 32, 26}, label, edit ? Palette::text : Palette::disabled);
             if (edit && ui.click(hit)) {
                 model_.set(selected_, key, on ? "OFF" : option.enabled());
@@ -246,7 +246,7 @@ class PlatformPanel {
         }
         const int startX = x + (width < 712 ? 106 : 156);
         const int tab = width < 712 ? 95 : 122;
-        ui.text({x, 10, startX - x - 4, 30}, dirty_ ? "Platforms *" : "Platforms", 0xf0f0f0);
+        ui.text({x, 10, startX - x - 4, 30}, dirty_ ? "Platforms *" : "Platforms", Palette::text);
         if (ui.button({startX, 12, tab - 6, 26}, "Configure", !comparison_ && !showingResults_)) {
             comparison_.reset();
             showingResults_ = false;

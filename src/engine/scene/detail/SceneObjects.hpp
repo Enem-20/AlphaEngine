@@ -118,7 +118,7 @@ class SceneObjects {
     SceneColumn* columns_{};
 #if ALPHA_PS1
     alignas(16) unsigned char componentData_[GameLimits::componentBytes];
-    GameArena componentArena_{componentData_, sizeof(componentData_)};
+    ComponentArena componentArena_{componentData_, sizeof(componentData_)};
 #else
     GameBuffer<SceneColumn*, 0> table_;
     unsigned slots_{};
@@ -145,8 +145,25 @@ class SceneObjects {
         return column && column->owner == this ? column : nullptr;
     }
 
+#if ALPHA_PS1
+    void reclaimComponents() noexcept {
+        for (auto* column = columns_; column; column = column->next)
+            column->reclaim();
+    }
+#endif
+
+    bool bindPage(SceneColumn& column, unsigned length) {
+        if (column.reserve(length)) return true;
+#if ALPHA_PS1
+        reclaimComponents();
+        return column.reserve(length);
+#else
+        return false;
+#endif
+    }
+
     SceneColumn* bind(const SceneType& type, unsigned length) {
-        if (auto* column = lookup(type.token)) return column->reserve(length) ? column : nullptr;
+        if (auto* column = lookup(type.token)) return bindPage(*column, length) ? column : nullptr;
         auto** link = &columns_;
         while (*link && (*link)->type->key < type.key) link = &(*link)->next;
         if (*link && (*link)->type->key == type.key) return nullptr;
@@ -161,7 +178,7 @@ class SceneObjects {
 #if ALPHA_PS1
         column->arena = &componentArena_;
 #endif
-        if (!column->reserve(length)) {
+        if (!bindPage(*column, length)) {
             type.release(column);
             return nullptr;
         }

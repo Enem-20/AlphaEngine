@@ -212,6 +212,11 @@ class ScriptInspector {
     Status fileMoved(const Path& source, const Path& target) {
         return session_.relocate(source, target);
     }
+    void acceptRelocation(auto&& destination, std::span<const ProjectChange> changes) {
+        session_.acceptRelocation(destination, changes);
+        menu_.reveal();
+        viewport_.reveal = true;
+    }
     Status fileRemoved(const Path& path) {
         const bool current = !doc().path.empty() && containsPath(path, doc().path);
         if (current)
@@ -381,9 +386,9 @@ class ScriptInspector {
             return start != std::string::npos && doc().token(end, doc().text.size()) == color &&
                    end == start + token.size();
         };
-        if (!matches(R"("k\"ey")", 0x9cdcfe) || !matches(R"("text")", 0xe6ac88) ||
-            !matches("-12.5e-3", 0xb7d69a) || !matches("true", 0x84b9ed) || !matches("false", 0x84b9ed) ||
-            !matches("null", 0x84b9ed))
+        if (!matches(R"("k\"ey")", Palette::codeProperty) || !matches(R"("text")", Palette::codeString) ||
+            !matches("-12.5e-3", Palette::codeNumber) || !matches("true", Palette::codeKeyword) || !matches("false", Palette::codeKeyword) ||
+            !matches("null", Palette::codeKeyword))
             return fail("JSON highlighting failed");
         const auto original = doc().text;
         doc().move(2);
@@ -409,7 +414,7 @@ class ScriptInspector {
     void draw(Surface& ui, int right, Alpha::Engine::Window* window = nullptr) {
         auto& d = doc();
         int w = ui.width - right;
-        ui.fill({right, 40, w, ui.height - 63}, 0x282828);
+        ui.fill({right, 40, w, ui.height - 63}, Palette::surface);
         ui.text({right + 10, 40, w - 183, 27},
                 "Inspector    /    " + d.path.filename().string() + (dirty() ? " *" : ""));
         if (!menu()) {

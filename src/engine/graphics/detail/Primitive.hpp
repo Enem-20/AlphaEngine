@@ -111,8 +111,31 @@ inline void surface(auto& mesh, const auto& ring, Index divisions, bool sphere) 
     }
 }
 
+inline void pyramid(auto& mesh) {
+    constexpr float d = .4472136f;
+    auto side = [&](float x, float z) {
+        const auto base = static_cast<Index>(mesh.vertices.size());
+        for (const float s : {-1.f, 1.f})
+            mesh.vertices.push_back({.5f * (x + z*s), -.5f, .5f * (z - x*s), 2*x*d, d, 2*z*d,
+                                     (s+1)*.5f, 1.f});
+        mesh.vertices.push_back({0, .5f, 0, 2*x*d, d, 2*z*d, .5f, 0});
+        mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2});
+    };
+    side(0, 1);
+    side(1, 0);
+    side(0, -1);
+    side(-1, 0);
+    for (const float z : {-.5f, .5f})
+        for (const float x : {-.5f, .5f})
+            mesh.vertices.push_back({x, -.5f, z, 0, -1, 0, x+.5f, z+.5f});
+    strip(mesh, 12, 2);
+}
+
 inline Status generate(auto& mesh, material_storage::View shape, unsigned segments, unsigned budget) {
-    if (shape == "quad" || shape == "cube") {
+    if (shape == "pyramid") {
+        if (budget < 34) return fail("Primitive exceeds the geometry budget");
+        pyramid(mesh);
+    } else if (shape == "quad" || shape == "cube") {
         faces(mesh, shape == "cube");
     } else {
         const bool sphere = shape == "sphere";

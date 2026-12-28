@@ -262,6 +262,7 @@ public:
                                         [[maybe_unused]] const SceneReservePlan* plan = nullptr) {
         if (scene.running_) return fail("Scene is updating");
 #if ALPHA_PS1
+        scene.reclaimComponents();
         if (plan && plan->complete_) {
             if (auto status = scene.reserve(*plan); !status) return status;
         } else

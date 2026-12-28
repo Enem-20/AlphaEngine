@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include "../src/modules/renderer/Meshes.hpp"
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/MeshTint.hpp>
 #include <cmath>
 #include <limits>
 
@@ -30,6 +31,9 @@ void saveScene(std::string_view format) {
     camera->transform().position = {0, 1, 3};
     MUST(model->addComponent(MeshRenderer{{"castle.fbx"}}));
     MUST(model->addComponent(Material{.source="stone.mat"}));
+    auto* tinted = MUST(writer.createObject("Tinted"));
+    MUST(tinted->addComponent(MeshRenderer{{"mesh.obj"}}));
+    MUST(tinted->addComponent(MeshTint{0x88bbee}));
     auto* polygon = MUST(writer.createObject("Triangle"));
     MUST(polygon->addComponent(triangle()));
     const auto bytes = MUST(writer.serializeGame(format));
@@ -41,6 +45,9 @@ void saveScene(std::string_view format) {
     CHECK(eye->getComponent<Camera3D>()->verticalFov == 75 && eye->getComponent<Camera3D>()->priority == 3);
     CHECK(castle->getComponent<MeshRenderer>()->model.path == "castle.fbx");
     CHECK(castle->getComponent<Material>()->source == "stone.mat");
+    CHECK(!castle->getComponent<MeshTint>());
+    auto* colored = runtime.findObject(tinted->id());
+    CHECK(colored && colored->getComponent<MeshTint>() && colored->getComponent<MeshTint>()->rgb == 0x88bbee);
     const auto* restored = runtime.findObject(polygon->id())->getComponent<Drawable>();
     CHECK(restored && restored->space == "screen" && restored->shape.empty());
     CHECK(restored->vertices.size() == 3 && restored->vertices[0].x == -.5f && restored->vertices[0].ny == 1);
@@ -116,12 +123,26 @@ void drawables(Host host) {
     auto& provider = *static_cast<Provider*>(host.context);
     const auto loads = provider.loads;
     host.assetEpoch = [](void* ctx) noexcept { return static_cast<Provider*>(ctx)->version; };
+    RenderFrame mixed{};
+    mixed.meshViewport = RenderFrame::MeshViewport::fit(80, 60, 320, 240, 800, 600);
+    host.frame = &mixed;
     queue(0, 7, Drawable{.space="screen", .model={"mesh.obj"}});
     geometry.add(1, 0, MeshRenderer{{"mesh.obj"}}, {});
     frame.shards[1].quads.push_back(Quad{.id=8});
     MUST(geometry.resolve(host, frame));
     CHECK(provider.loads == loads + 1 && frame.models.size() == 1);
     CHECK(frame.meshes[0].model == frame.meshes[1].model && frame.meshes[0].screen != frame.meshes[1].screen);
+    for (auto& mesh : frame.meshes) {
+        if (mesh.screen) {
+            CHECK(mesh.rowX[3] == 0 && mesh.rowY[3] == 0);
+            continue;
+        }
+        const auto output = meshConstants(Quad{.mesh = &mesh}, 800, 600);
+        CHECK(std::abs(output.rowX[3] / output.rowW[3] + .4f) < .0001f);
+        CHECK(std::abs(output.rowY[3] / output.rowW[3] + .4f) < .0001f);
+        CHECK(std::abs(output.rowY[1] + .4f * std::sqrt(3.f)) < .0001f);
+    }
+    host.frame = nullptr;
     frame.discard();
     queue(0, 7, Drawable{.model={"mesh.obj"}});
     MUST(geometry.resolve(host, frame));
@@ -263,6 +284,37 @@ int main() {
     CHECK_ERROR(geometry.resolve(host, frame));
 
     data.missing = false;
+    frame.discard();
+    ScenePass views[4];
+    views[1].channel = 6;
+    views[2].channel = 7;
+    views[3].camera = GraphCamera{.position = {0, 0, 15}};
+    geometry.camera(1, 1, Camera3D{55, 8}, Transform{.position={0,0,11}}, {6, 2});
+    geometry.camera(0, 3, Camera3D{55, 1}, Transform{.position={0,0,4}}, {0, 1});
+    geometry.camera(0, 4, Camera3D{55, 8}, Transform{.position={0,0,8}}, {6, 3});
+    for (unsigned view = 0; view < 4; ++view) {
+        for (unsigned mask : {1u, 2u}) {
+            add(0, mask + view * 10, MaterialBlend::Opaque, {});
+            auto& q = frame.shards[0].quads.back();
+            q.pass = view;
+            q.visibility = mask;
+        }
+    }
+    MUST(geometry.resolve(host, frame, views));
+    geometry.filter(frame);
+    auto visible = frame.collect();
+    CHECK(visible.size() == 4);
+    CHECK(visible[0].id == 1 && close(visible[0].z, 4));
+    CHECK(visible[1].id == 12 && close(visible[1].z, 11));
+    CHECK(visible[2].pass == 3 && close(visible[2].z, 15) && visible[3].pass == 3);
+    frame.discard();
+    add(0, 9, MaterialBlend::Opaque, {});
+    MUST(geometry.resolve(host, frame, views));
+    geometry.filter(frame);
+    auto reset = frame.collect();
+    CHECK(reset.size() == 1 && close(reset[0].z, 5));
+    const auto pyramid = MUST(primitive("pyramid", 0));
+    CHECK(pyramid.vertices.size() == 16 && pyramid.indices.size() == 18);
     drawables(host);
     invalidDrawables(host);
 }

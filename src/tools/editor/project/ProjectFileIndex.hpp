@@ -49,9 +49,13 @@ class ProjectFileIndex {
         }
         return true;
     }
-    static bool excluded(const Path& path, bool root) {
+    bool projectSources_{};
+    bool excluded(const Path& path, bool root) const {
+        if (projectSources_ && root && (path == "backups" || path == "external" || path == "licenses" ||
+                                       path.filename().generic_string().starts_with('.'))) return true;
         return path == ".git" || path == ".hg" || path == ".svn" || path == ".codex" ||
-               path == ".codex-attachments" || path == ".agents" || (root && path == "build");
+               path == ".codex-attachments" || path == ".agents" ||
+               (root && (path == "build" || path == "asset-guids.json"));
     }
     void discard(const Entry& file) {
         --count_;
@@ -150,6 +154,7 @@ class ProjectFileIndex {
     std::size_t revision() const { return revision_; }
     std::size_t cachedBytes() const { return cachedBytes_; }
 
+    void projectSourcesOnly() { projectSources_ = true; }
     Alpha::Engine::Status update(const Path& root, std::stop_token stop) {
         if (root_.path != root) {
             root_ = {root, {}};

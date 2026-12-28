@@ -93,6 +93,7 @@ struct ObjectState {
     ObjectState(World& world, std::uint64_t id, std::string name, std::size_t group)
         : world(world), id(id), groupIndex(group), name(std::move(name)) {}
     Object view() noexcept;
+    ComponentReader reader() const noexcept;
     NativeView bindings() noexcept;
     std::uint64_t componentRevision() const noexcept;
     std::vector<Data>::iterator lowerBound(std::string_view type) noexcept;

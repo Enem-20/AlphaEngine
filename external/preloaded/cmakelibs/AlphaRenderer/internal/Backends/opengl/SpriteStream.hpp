@@ -1,7 +1,8 @@
 #pragma once
 
-#include "Programs.hpp"
 #include "../SpriteBatch.hpp"
+#include "GLApi.hpp"
+#include <bit>
 
 namespace Alpha::Engine::Render::GL {
 
@@ -49,7 +50,7 @@ public:
 
     bool enabled() const { return buffer_ != 0; }
 
-    void release(const auto& gl) {
+    void release(auto& gl) {
         if (buffer_) gl.deleteBuffers(1, &buffer_);
         buffer_ = 0;
     }

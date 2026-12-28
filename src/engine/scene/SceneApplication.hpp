@@ -21,6 +21,31 @@
 namespace Alpha::Engine::Game {
 
 namespace scene_detail {
+#if !ALPHA_PS1
+template<class T>
+consteval std::string_view profileName() {
+#if defined(_MSC_VER) && !defined(__clang__)
+    std::string_view name = __FUNCSIG__;
+    name.remove_prefix(name.find("profileName<") + 12);
+    name = name.substr(0, name.rfind(">(void)"));
+#else
+    std::string_view name = __PRETTY_FUNCTION__;
+    name.remove_prefix(name.find("T = ") + 4);
+    name = name.substr(0, name.find_first_of(";]"));
+#endif
+    name = name.substr(0, name.find('<'));
+    return name.substr(name.find_last_of(": ") + 1);
+}
+
+consteval std::string_view profilePhase(Phase phase) {
+    if (phase >= Phase::Rendering) return "Rendering";
+    if (phase >= Phase::Camera) return "Camera";
+    if (phase >= Phase::Animation) return "Animation";
+    if (phase >= Phase::Physics) return "Physics";
+    if (phase >= Phase::Simulation) return "Simulation";
+    return "Input";
+}
+#endif
 template<class T>
 class SessionSlots {
     std::optional<T> local_;
@@ -87,23 +112,40 @@ decltype(auto) sample(Input& input, Runtime& runtime, Scenes& scenes) {
         return input.read(runtime);
 }
 
+template<class System>
+decltype(auto) inputFor(const auto& commands) {
+    if constexpr (requires { commands.forSystem(std::type_identity<System>{}); })
+        return commands.forSystem(std::type_identity<System>{});
+    else return (commands);
+}
+
+template<class Input, class Scenes>
+using Commands = std::remove_cvref_t<decltype(sample(
+    std::declval<Input&>(), std::declval<Runtime&>(), std::declval<Scenes&>()))>;
+
+template<class System, class Commands>
+using SystemInput = std::remove_cvref_t<decltype(inputFor<System>(std::declval<const Commands&>()))>;
+
 }
 
 template<class Scenes, class Settings, class Commands>
 struct SceneStep {
+    using Input = scene_detail::SystemInput<SceneStep, Commands>;
     static constexpr Phase phase = Phase::Simulation;
     static constexpr int order = std::numeric_limits<int>::min();
-    Status update(Runtime& runtime, Scenes& scenes, float dt, const Commands&) {
+    Status update(Runtime& runtime, Scenes& scenes, float dt, const Input&) {
         if constexpr (requires { Settings::updateScene(runtime, scenes, dt); })
             return Settings::updateScene(runtime, scenes, dt);
         else return scenes.update(runtime, dt);
     }
 };
 
+template<class System, class Scenes, class Commands, class... All>
+concept SceneSystemFor = std::default_initializable<System> &&
+    scene_detail::valid<System, Scenes, scene_detail::SystemInput<System, Commands>, All...>();
+
 template<class System, class Scenes, class Input, class... All>
-concept SceneSystem = std::default_initializable<System> &&
-    scene_detail::valid<System, Scenes, std::remove_cvref_t<decltype(scene_detail::sample(
-        std::declval<Input&>(), std::declval<Runtime&>(), std::declval<Scenes&>()))>, All...>();
+concept SceneSystem = SceneSystemFor<System, Scenes, scene_detail::Commands<Input, Scenes>, All...>;
 
 template<class... Systems>
 class SystemPipeline {
@@ -113,6 +155,11 @@ class SystemPipeline {
     };
     scene_detail::SessionSlots<Session> session_;
     unsigned revision_{};
+
+    static auto objectScope(Runtime& runtime, auto& scenes) {
+        if constexpr (requires { scenes.objectScope(runtime); }) return scenes.objectScope(runtime);
+        else return nullptr;
+    }
 
     template<bool... Enabled>
     Status run(auto& scenes, auto invoke) {
@@ -134,6 +181,9 @@ class SystemPipeline {
     Status initialize(Runtime& runtime, Scenes& scenes) {
         revision_ = scenes.revision();
         auto status = run<scene_detail::Hooks<Systems>::starts...>(scenes, [&]<class S>(S& system) -> Status {
+#if !ALPHA_PS1
+            auto zone = FrameProfiler::zone(runtime, "Startup", scene_detail::profileName<S>());
+#endif
             using Access = decltype(scene_detail::Lifecycle<Scenes>::match(&S::start));
             return Access::call(session_->resources, [&](auto&... data) {
                 return system.start(runtime, scenes, data...);
@@ -154,6 +204,20 @@ class SystemPipeline {
         };
         (void)(check.template operator()<Systems>() && ...);
         return result;
+    }
+
+    template<class Settings = void, class Scenes>
+    void bind(Scenes& scenes) {
+        if constexpr (!requires { scenes.bindSystems(*this); }) reset();
+        if constexpr (sizeof...(Systems) && requires { scenes.bindSystems(*this); }) {
+            scenes.bindSystems(*this);
+            scenes.prepareWith([](const typename Scenes::Pending& pending, typename Scenes::BodyBudget& budget) -> Status {
+                if constexpr (requires { Settings::prepareScene(pending, budget); })
+                    if (auto result = Settings::prepareScene(pending, budget); !result) return result;
+                return prepare(pending, budget);
+            });
+        } else if constexpr (requires { scenes.prepareWith(&Settings::prepareScene); })
+            scenes.prepareWith(&Settings::prepareScene);
     }
 
     Status activate(Runtime& runtime, auto& scenes) {
@@ -185,11 +249,16 @@ class SystemPipeline {
 
     template<class Scenes, class Commands>
     Status update(Runtime& runtime, Scenes& scenes, float dt, const Commands& commands) {
+        [[maybe_unused]] auto owner = objectScope(runtime, scenes);
         auto status = session_.invoke([&] {
             return run<scene_detail::Hooks<Systems>::updates...>(scenes, [&]<class S>(S& system) -> Status {
-                using Access = decltype(scene_detail::Update<Scenes, Commands>::match(&S::update));
+#if !ALPHA_PS1
+                auto zone = FrameProfiler::zone(runtime, scene_detail::profilePhase(scene_detail::phaseOf<S>()),
+                                                scene_detail::profileName<S>());
+#endif
+                using Access = decltype(scene_detail::Update<Scenes, scene_detail::SystemInput<S, Commands>>::match(&S::update));
                 return Access::call(session_->resources, [&](auto&... data) {
-                    return system.update(runtime, scenes, dt, commands, data...);
+                    return system.update(runtime, scenes, dt, scene_detail::inputFor<S>(commands), data...);
                 });
             });
         });
@@ -199,8 +268,12 @@ class SystemPipeline {
 
     template<class Scenes>
     Status draw(Runtime& runtime, Scenes& scenes) {
+        [[maybe_unused]] auto owner = objectScope(runtime, scenes);
         return session_.invoke([&] {
             return run<scene_detail::Hooks<Systems>::draws...>(scenes, [&]<class S>(S& system) -> Status {
+#if !ALPHA_PS1
+                auto zone = FrameProfiler::zone(runtime, "Draw", scene_detail::profileName<S>());
+#endif
                 using Access = decltype(scene_detail::Lifecycle<Scenes>::match(&S::draw));
                 return Access::call(session_->resources, [&](auto&... data) {
                     return system.draw(runtime, scenes, data...);
@@ -208,17 +281,33 @@ class SystemPipeline {
             });
         });
     }
+
+    Status paint(Runtime& runtime, auto& scenes) {
+        if (auto status = sync(runtime, scenes); !status) return status;
+#if !ALPHA_PS1
+        auto zone = FrameProfiler::zone(runtime, "Draw", "Scene");
+#endif
+        if (auto status = scenes.draw(runtime); !status) return status;
+#if !ALPHA_PS1
+        zone.finish();
+#endif
+        return draw(runtime, scenes);
+    }
 };
 
 template<class... Systems>
 struct SystemRegistry {
+    template<class... First>
+    using Prepend = SystemRegistry<First..., Systems...>;
     using Order = scene_detail::SystemOrder<Systems...>;
     template<template<class...> class Target>
     using Ordered = decltype(Order::template apply<Target>(std::index_sequence_for<Systems...>{}));
     using Pipeline = Ordered<SystemPipeline>;
+    template<class Scenes, class Commands>
+    static constexpr bool accepts = ((scene_detail::once<Systems, Systems...> &&
+                                      SceneSystemFor<Systems, Scenes, Commands, Systems...>) && ...);
     template<class Scenes, class Input>
-    static constexpr bool valid = ((scene_detail::once<Systems, Systems...> &&
-                                    SceneSystem<Systems, Scenes, Input, Systems...>) && ...);
+    static constexpr bool valid = accepts<Scenes, scene_detail::Commands<Input, Scenes>>;
 };
 
 template<class Scenes, class Input, class Settings, class... Systems>
@@ -229,8 +318,7 @@ class SceneApplication {
 
   private:
     Input input_;
-    using Commands = std::remove_cvref_t<decltype(scene_detail::sample(
-        std::declval<Input&>(), std::declval<Runtime&>(), std::declval<Scenes&>()))>;
+    using Commands = scene_detail::Commands<Input, Scenes>;
     using Step = SceneStep<Scenes, Settings, Commands>;
     using Pipeline = std::conditional_t<sizeof...(Systems) == 0, SystemPipeline<>,
                                         typename SystemRegistry<Step, Systems...>::Pipeline>;
@@ -238,8 +326,12 @@ class SceneApplication {
     [[no_unique_address]] typename UI::HudFor<Settings>::Type hud_;
 
     Status update(Runtime& runtime, float dt, const Commands& commands) {
-        if constexpr (sizeof...(Systems) == 0) return Step{}.update(runtime, scenes, dt, commands);
-        else {
+        if constexpr (sizeof...(Systems) == 0) {
+#if !ALPHA_PS1
+            auto zone = FrameProfiler::zone(runtime, "Simulation", "SceneStep");
+#endif
+            return Step{}.update(runtime, scenes, dt, scene_detail::inputFor<Step>(commands));
+        } else {
             if (auto status = systems_.sync(runtime, scenes); !status) return status;
             return systems_.update(runtime, scenes, dt, commands);
         }
@@ -251,16 +343,7 @@ class SceneApplication {
         constexpr bool prefetch = detail::needsBufferedArchive<Scenes, Systems...>();
         detail::ArchiveStartup startup(prefetch);
 #endif
-        if constexpr (!requires { scenes.bindSystems(systems_); }) systems_.reset();
-        if constexpr (sizeof...(Systems) && requires { scenes.bindSystems(systems_); }) {
-            scenes.bindSystems(systems_);
-            scenes.prepareWith([](const typename Scenes::Pending& pending, typename Scenes::BodyBudget& budget) -> Status {
-                if constexpr (requires { Settings::prepareScene(pending, budget); })
-                    if (auto result = Settings::prepareScene(pending, budget); !result) return result;
-                return Pipeline::prepare(pending, budget);
-            });
-        } else if constexpr (requires { scenes.prepareWith(&Settings::prepareScene); })
-            scenes.prepareWith(&Settings::prepareScene);
+        systems_.template bind<Settings>(scenes);
         if (auto result = hud_.start(runtime); !result) return result;
         if constexpr (requires { scenes.pixelsPerUnit; })
             scenes.pixelsPerUnit = Settings::pixelsPerUnit;
@@ -276,19 +359,29 @@ class SceneApplication {
         return systems_.sync(runtime, scenes);
     }
     Status paint(Runtime& runtime) {
-        if (auto status = systems_.sync(runtime, scenes); !status) return status;
-        if (auto status = scenes.draw(runtime); !status) return status;
-        return systems_.draw(runtime, scenes);
+        return systems_.paint(runtime, scenes);
     }
     Status frame(Runtime& runtime, float dt) {
+#if !ALPHA_PS1
+        auto input = FrameProfiler::zone(runtime, "Input", "Sample");
+#endif
         decltype(auto) commands = scene_detail::sample(input_, runtime, scenes);
+#if !ALPHA_PS1
+        input.finish();
+#endif
         if constexpr (requires { commands.scene; }) {
             if (commands.scene >= 0 && unsigned(commands.scene) < scenes.count()) {
                 if (auto result = scenes.load(runtime, unsigned(commands.scene)); !result) return result;
             }
         }
         if (auto result = update(runtime, dt, commands); !result) return result;
+#if !ALPHA_PS1
+        auto hud = FrameProfiler::zone(runtime, "Rendering", "HUD");
+#endif
         if (auto result = hud_.update(runtime, dt, scenes); !result) return result;
+#if !ALPHA_PS1
+        hud.finish();
+#endif
         return runtime.tick(dt, true, [&] { return paint(runtime); });
     }
 };

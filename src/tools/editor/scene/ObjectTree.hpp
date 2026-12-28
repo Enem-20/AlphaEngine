@@ -153,10 +153,10 @@ class ObjectTree {
             if (selected || hovered)
                 ui.fill(row, doc.edit.index == i ? Palette::accent : selected ? Palette::selection : Palette::hover);
             if (depth)
-                ui.fill({indent - 4, row.y, 1, 22}, 0x646464);
+                ui.fill({indent - 4, row.y, 1, 22}, Palette::divider);
             Box arrow{indent + 2, row.y, 19, 22};
             if (branch)
-                ui.text(arrow, folded_.contains(item.id) ? ">" : "v", 0xcfcfcf, true);
+                ui.text(arrow, folded_.contains(item.id) ? ">" : "v", Palette::secondary, true);
             ui.rawFill({indent + 24, row.y + 6, 10, 10}, item.rgb());
             ui.text({indent + 41, row.y, width - 45 - indent, 22}, item.name,
                     item.origin.empty() ? Palette::text : Palette::heading);
@@ -205,7 +205,10 @@ class ObjectTree {
                 if (ui.button({74, bottom - 49, 65, 22}, "Down"))
                     scroll_ += n;
             }
-            ui.text({10, bottom - 25, width - 10, 23}, std::to_string(count - int(hiddenId >= 0)) + " objects", Palette::muted);
+            if (width >= 210)
+                ui.text({10, bottom - 25, width - 128, 23}, std::to_string(count - int(hiddenId >= 0)) + " objects", Palette::muted);
+            if (ui.button({width - 122, bottom - 25, 58, 22}, "+ 2D", false, edit)) create(false, false);
+            if (ui.button({width - 61, bottom - 25, 56, 22}, "+ 3D", false, edit)) create(false, true);
         }
         if (mouse.released || (!mouse.down && !mouse.pressed))
             cancel();

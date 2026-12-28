@@ -11,6 +11,7 @@ class CanvasConversion {
     std::future<Status> job_;
 
   public:
+    bool running() const { return job_.valid(); }
     Status start(Output& output, const std::vector<std::filesystem::path>& inputs, std::string_view format) {
         if (job_.valid()) return Alpha::Engine::fail("UI conversion in progress");
         const auto script = std::filesystem::path(project.sdk) / "lib/cmake/AlphaEngine/ui.cmake";

@@ -1,8 +1,11 @@
 #include "Scenes.hpp"
+#if !ALPHA_PS1 || ALPHA_SCENE_MESH_TINT
+#include <Alpha/Engine/MeshTint.hpp>
+#endif
 
 namespace Gameplay {
 Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Placement& placement) {
-    auto object = runtime.createObject(placement.name);
+    auto object = runtime.createPersistentObject(placement.name);
     if (!object)
         return Alpha::Engine::fail(object.error());
     const auto id = (*object)->id();
@@ -18,13 +21,21 @@ Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Pl
             Alpha::Engine::Camera3D{.verticalFov = placement.rectangle.width});
         if (!lens)
             return Alpha::Engine::fail(lens.error());
-    } else if (placement.role == Layout::Role::Model) {
+    }
+    if (placement.role == Layout::Role::Model) {
         if (!placement.model || !*placement.model) return Alpha::Engine::fail("Missing model path");
         Alpha::Engine::MeshRenderer renderer;
         renderer.model.path = placement.model;
         auto added = (*object)->addComponent(renderer);
         if (!added) return Alpha::Engine::fail(added.error());
-    } else if (placement.role < Layout::Role::Camera) {
+#if !ALPHA_PS1 || ALPHA_SCENE_MESH_TINT
+        if (const auto rgb = placement.rgb(); rgb != 0xffffff) {
+            auto tint = (*object)->addComponent(Alpha::Engine::MeshTint{rgb});
+            if (!tint) return Alpha::Engine::fail(tint.error());
+        }
+#endif
+    }
+    if (placement.role == Layout::Role::Rectangle) {
         auto shape = placement.rectangle;
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
         if (placement.clip) {
@@ -36,6 +47,22 @@ Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Pl
         if (!rectangle)
             return Alpha::Engine::fail(rectangle.error());
     }
+    if (placement.role == Layout::Role::Cube || placement.role == Layout::Role::Pyramid) {
+        auto added = (*object)->addComponent(placement.primitive());
+        if (!added) return Alpha::Engine::fail(added.error());
+    }
+#if !ALPHA_PS1 || ALPHA_SCENE_MULTI_RENDERER
+    if (const auto& part = placement.secondary) {
+        using Shape = Layout::Primitive3D::Shape;
+        auto surface = (*object)->addComponent(Layout::PrimitiveMaterial{});
+        if (!surface) return Alpha::Engine::fail(surface.error());
+        (*surface)->scale = placement.relativeSize();
+        if (part.material) (*surface)->value.source = part.material;
+        auto shape = part.shape == Layout::Role::Pyramid ? Shape::Pyramid : Shape::Cube;
+        auto primitive = (*object)->addComponent(Layout::Primitive3D{shape, part.color});
+        if (!primitive) return Alpha::Engine::fail(primitive.error());
+    }
+#endif
     if (placement.material && *placement.material) {
         Alpha::Engine::Material paint;
         paint.source = placement.material;
@@ -45,6 +72,9 @@ Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Pl
     }
     for (unsigned i = 0; i < placement.componentCount; ++i) {
         const auto& component = placement.components[i];
+#if ALPHA_EDITOR
+        if (component.type == "Primitive3D" && placement.secondary) continue;
+#endif
         if (auto status = Layout::configure(component, *object); !status)
             return status;
 #if ALPHA_SCENE_UI

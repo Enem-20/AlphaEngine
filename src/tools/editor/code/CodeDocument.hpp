@@ -266,7 +266,7 @@ class CodeDocument {
         auto source = std::string_view(text);
         if (!json_ && cursor) {
             auto pos = cursor - 1;
-            if (blocks_.color(source, lua_, history_.head(), pos, cursor) == 0x82a579) return;
+            if (blocks_.color(source, lua_, history_.head(), pos, cursor) == Palette::codeComment) return;
         }
         if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices)) return;
         if (!json_ && prefix_ && (text[prefix_ - 1] == '.' || (lua_ && text[prefix_ - 1] == ':'))) {
@@ -338,6 +338,10 @@ class CodeDocument {
         if (bom_) bytes->erase(0, 3);
         auto incoming = normalize(std::move(*bytes));
         if (!discard && same && original_ == incoming) return {};
+        install(file, std::move(incoming));
+        return {};
+    }
+    void install(const std::filesystem::path& file, std::string incoming) {
         path = file;
         text = original_ = std::move(incoming);
         lua_ = path.extension() == ".lua";
@@ -347,7 +351,6 @@ class CodeDocument {
         blocks_ = {};
         WidgetSymbols::shared().refresh();
         dictionary();
-        return {};
     }
     const std::string& original() const { return original_; }
     std::string encode(const std::string& content) const {
@@ -391,7 +394,7 @@ class CodeDocument {
         i = next(i);
         if (!json_ && (lua_ ? first == '-' : first == '/') && i < stop && text[i] == first) {
             i = stop;
-            return 0x82a579;
+            return Palette::codeComment;
         }
         if (first == '"' || (!json_ && first == '\'')) {
             while (i < stop) {
@@ -399,19 +402,19 @@ class CodeDocument {
                 if (c == first) {
                     if (json_) {
                         auto after = text.find_first_not_of(" \t\r\n", i);
-                        if (after != std::string::npos && text[after] == ':') return 0x9cdcfe;
+                        if (after != std::string::npos && text[after] == ':') return Palette::codeProperty;
                     }
                     break;
                 }
                 if (c == '\\' && i < stop) ++i;
             }
-            return 0xe6ac88;
+            return Palette::codeString;
         }
         if ((json_ && first == '-') || (first >= '0' && first <= '9')) {
             if (!json_ && first == '0' && i < stop && (text[i] == 'x' || text[i] == 'X')) {
                 ++i;
                 while (i < stop && std::isxdigit(static_cast<unsigned char>(text[i]))) ++i;
-                return 0xb7d69a;
+                return Palette::codeNumber;
             }
             auto digits = [&] {
                 while (i < stop && text[i] >= '0' && text[i] <= '9') ++i;
@@ -427,21 +430,21 @@ class CodeDocument {
                 digits();
             }
             if (!json_ && !lua_ && i < stop && std::string_view("uUfFlL").contains(text[i])) ++i;
-            return 0xb7d69a;
+            return Palette::codeNumber;
         }
         if (word(first)) {
             while (i < stop && word(text[i])) ++i;
             auto value = std::string_view(text).substr(start, i - start);
-            if (keywords_.contains(value)) return 0x84b9ed;
-            if (json_) return 0xd6d6d6;
-            if (lua_ && (value == "ui" || value == "self" || value == "editor")) return 0x9cdcfe;
+            if (keywords_.contains(value)) return Palette::codeKeyword;
+            if (json_) return Palette::codeText;
+            if (lua_ && (value == "ui" || value == "self" || value == "editor")) return Palette::codeProperty;
             if (start && (text[start-1] == '.' || (lua_ && text[start-1] == ':')) &&
-                (i == stop || text[i] != '(')) return 0x9cdcfe;
-            if (std::isdigit(static_cast<unsigned char>(first))) return 0xb7d69a;
-            if (first >= 'A' && first <= 'Z') return 0x63d0b6;
-            if (i < stop && text[i] == '(') return 0xe7d394;
+                (i == stop || text[i] != '(')) return Palette::codeProperty;
+            if (std::isdigit(static_cast<unsigned char>(first))) return Palette::codeNumber;
+            if (first >= 'A' && first <= 'Z') return Palette::codeType;
+            if (i < stop && text[i] == '(') return Palette::codeFunction;
         }
-        return 0xd6d6d6;
+        return Palette::codeText;
     }
 };
 }

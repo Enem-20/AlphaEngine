@@ -34,6 +34,7 @@ class InspectorEdit {
             if (selectedAncestor || std::ranges::find(selected, index) != selected.end())
                 continue;
             const auto parent = links.parents[index];
+            if (scene.objects[index].spatial() != scene.objects[parent].spatial()) continue;
             children.push_back({index, parent, scene.objects[index].pose(),
                                 scene.objects[parent].placement().transform()});
         }

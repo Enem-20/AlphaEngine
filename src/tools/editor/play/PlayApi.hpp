@@ -56,7 +56,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 15;
+    static constexpr unsigned revision = 16;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -75,6 +75,7 @@ struct PlayApi {
     bool (*allow)(const Component&,const std::vector<Component>&);
     std::filesystem::path (*source)();
     bool (*preview)(const std::filesystem::path&,const std::string&, Surface&, Box, Runtime*, PreviewContext*);
+    std::string (*currentText)(Alpha::Engine::GameObject*, const Component&, const Alpha::Engine::Levels::Property&){};
     bool compatible() const {
         return version == revision && describe && validate && current && assign && create && destroy && start &&
                frame && scene && index && object && view && paint && allow;

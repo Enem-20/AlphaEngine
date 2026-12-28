@@ -193,12 +193,12 @@ class CodeViewport {
             }
             ui.text({right + 4, top, 40, 20}, column ? "" : std::to_string(logical + 1),
                     diagnostics_.row() == logical ? Palette::error
-                    : cursorRow == n              ? 0xdadada
-                                            : 0x82898f,
+                    : cursorRow == n              ? Palette::text
+                                            : Palette::muted,
                     true);
             line(ui, {x, top, page.w, 20}, d.lineStart(logical), stop, left + column, d);
             if (!search_.active() && cursorRow == n && cx >= x && cx < x + page.w)
-                ui.fill({cx, top + 1, 1, 18}, 0xffffff);
+                ui.fill({cx, top + 1, 1, 18}, Palette::text);
         }
         int hovered = -1;
         if (popup) {
@@ -215,7 +215,7 @@ class CodeViewport {
                     break;
                 }
             }
-            ui.outline(menu, 0x636363);
+            ui.outline(menu, Palette::divider);
         }
         auto hint = search_.active() ? search_.help() : d.hint(hovered);
         help = codeHelp(hint);
@@ -230,7 +230,7 @@ class CodeViewport {
         ui.text({right + 8, ui.height - 48, w - 12, 23},
                 "Ln " + std::to_string(row + 1) + "   Col " + std::to_string(col + 1) + "     " +
                     (hint.empty() ? info : std::string(hint)),
-                0xbdbdbd);
+                Palette::secondary);
     }
 };
 }

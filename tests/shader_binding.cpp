@@ -2,6 +2,7 @@
 #include "Fields.hpp"
 #include "../src/modules/renderer/MaterialCatalog.hpp"
 #include "../src/modules/renderer/Materials.hpp"
+#include "opengl/ProgramCache.hpp"
 #include <Alpha/Engine/GameObject.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <bit>
@@ -223,7 +224,51 @@ static void meshStages() {
 }
 #endif
 
+static void programVersions() {
+    struct Program { unsigned id{}; };
+    GL::ProgramCache<Program> first, second;
+    ShaderProgram shader;
+    shader.path = "water";
+    shader.version = 1;
+    shader.wordCount = 1;
+    shader.fields.push_back({"level", ShaderKind::Float, 0});
+    unsigned builds{}, logs{};
+    auto build = [&](const ShaderProgram& source) -> Result<Program> {
+        ++builds;
+        if (source.version != 1) return fail("Rejected");
+        return Program{builds};
+    };
+    auto log = [&](const char* message) {
+        CHECK(std::string_view(message) == "water: Rejected");
+        ++logs;
+    };
+    std::vector<unsigned> deleted;
+    auto release = [&](unsigned id) { deleted.push_back(id); };
+    auto* original = MUST(first.resolve(shader, build, log));
+    CHECK(original->id == 1 && MUST(second.resolve(shader, build, log))->id == 2);
+    first.collect(release);
+    shader.version = 2;
+    CHECK(MUST(first.resolve(shader, build, log)) == original);
+    first.collect(release);
+    shader.wordCount = 2;
+    CHECK_ERROR(first.resolve(shader, build, log));
+    first.collect(release);
+    shader.wordCount = 1;
+    CHECK(deleted.empty() && MUST(first.resolve(shader, build, log)) == original);
+    CHECK(builds == 3 && logs == 1);
+    first.collect(release);
+    shader.version = 3;
+    shader.fields.front().kind = ShaderKind::Int;
+    CHECK_ERROR(first.resolve(shader, build, log));
+    first.collect(release);
+    CHECK(deleted == std::vector<unsigned>{1});
+    first.clear(release);
+    second.clear(release);
+    CHECK(deleted == std::vector<unsigned>{1, 2});
+}
+
 int main() {
+    programVersions();
     Fixture fixture;
     auto host = fixture.services();
     MaterialCatalog catalog;
@@ -285,6 +330,19 @@ int main() {
     MUST(draw(selected));
     CHECK(frame.collect()[0].shader->program->version != oldVersion);
     CHECK(std::ranges::equal(data->words, words) && data->program->version == oldVersion);
+    std::weak_ptr<ShaderPacket> reusable = frame.shaders.front();
+    MUST(draw(selected));
+    CHECK(!reusable.expired() && reusable.lock() != frame.shaders.front());
+    MUST(draw(selected));
+    CHECK(reusable.lock() == frame.shaders.front());
+    const auto retained = frame.shaders.front();
+    const auto saved = retained->words;
+    fixture.water.strength = .5;
+    MUST(draw(selected));
+    MUST(draw(selected));
+    CHECK(retained != frame.shaders.front() && retained->words == saved);
+    CHECK(std::bit_cast<float>(frame.collect()[0].shader->words[3]) == .5f);
+    fixture.water.strength = .75;
 
     fixture.bytes = MUST(readDocumentFile("large.ashader"));
     ++fixture.version;

@@ -4,6 +4,7 @@
 #include <Alpha/Contracts/Result.hpp>
 #include <cmath>
 #include <random>
+#include <span>
 #include <unordered_map>
 #include <utility>
 
@@ -120,15 +121,54 @@ struct Scene {
     bool reparent(int child, int parent) {
         if (!canParent(child, parent))
             return false;
-        objects[child].parent = parent < 0 ? 0 : objects[parent].id;
+        Links links;
+        if (!links.resolve(objects)) return false;
+        reparent(links, {child}, parent);
         return true;
     }
-    bool canErase(int index) const {
-        return objects[index].role != "Camera" ||
-               std::ranges::count(objects, std::string_view("Camera"), &Object::role) > 1;
+    void reparent(const Links& links, const std::vector<int>& roots, int parent) {
+        auto owner = [&](int i) {
+            while (i >= 0 && (objects[i].origin.empty() || !objects[i].originPath.empty())) i = links.parents[i];
+            return i;
+        };
+        const int destination = owner(parent);
+        std::vector<int> detached;
+        for (int i : roots) {
+            if (owner(links.parents[i]) != destination) detached.push_back(i);
+            objects[i].parent = parent < 0 ? 0 : objects[parent].id;
+        }
+        if (detached.empty()) return;
+        const auto owners = links.branchOwners(detached);
+        std::vector<int> group;
+        for (int i : links.order)
+            if (owners[i] >= 0) group.push_back(i);
+        const auto layers = originLayers(links, group, false);
+        for (int i : group) objects[i].exposeOrigin(layers[i]);
     }
+    bool canDetachCamera(int index) const {
+        return std::ranges::any_of(objects, [&](const Object& other) {
+            return &other != &objects[index] && other.hasCamera();
+        });
+    }
+    bool canErase(std::span<const int> indices) const {
+        const auto cameras = std::ranges::count_if(indices, [&](int i) { return objects[i].hasCamera(); });
+        if (!cameras) return true;
+        if (indices.size() == objects.size()) return false;
+        if (cameras < std::ranges::count_if(objects, &Object::hasCamera)) return true;
+        const auto spatial = std::ranges::count_if(indices, [&](int i) { return objects[i].spatial(); });
+        return spatial == std::ranges::count_if(objects, &Object::spatial);
+    }
+    bool canErase(int index) const { return canErase({&index, 1}); }
     void erase(int index) {
         const auto& victim = objects[index];
+        if (!victim.origin.empty() && victim.originPath.empty()) {
+            Links links;
+            if (links.resolve(objects)) {
+                const auto group = links.branch(index);
+                const auto layers = originLayers(links, group, true);
+                for (int i : group) objects[i].exposeOrigin(layers[i]);
+            }
+        }
         for (auto& item : objects)
             if (item.parent == victim.id)
                 item.parent = victim.parent;
@@ -157,6 +197,18 @@ struct Scene {
             objects[i].y += dy;
         }
     }
+    std::vector<std::size_t> originLayers(const Links& links, const std::vector<int>& group, bool unpack) const {
+        std::vector<std::size_t> layers(objects.size(), std::size_t(-1));
+        for (int i : group) {
+            const auto& object = objects[i];
+            const bool root = i == group.front();
+            auto depth = links.parents[i] < 0 ? std::size_t(-1) : layers[links.parents[i]];
+            if (!object.origin.empty())
+                depth = std::min(depth, object.originPath.size() + (root && unpack));
+            layers[i] = depth;
+        }
+        return layers;
+    }
     int duplicate(int index) {
         Links links;
         if (!links.resolve(objects))
@@ -164,7 +216,9 @@ struct Scene {
         auto group = links.branch(index);
         if (group.empty())
             return -1;
+        auto layers = originLayers(links, group, false);
         std::vector<int> mapping(objects.size(), -1), copies;
+        std::vector<bool> shifts(objects.size());
         objects.reserve(objects.size() + group.size());
         int fresh = nextId();
         const bool sequential = fresh > 0 &&
@@ -173,17 +227,17 @@ struct Scene {
         for (int i : group) {
             auto copy = objects[i];
             const int parent = i == index ? links.parents[i] : mapping[links.parents[i]];
-            if (copy.origin.empty() && (i == index || !objects[parent].originNode)) {
-                copy.originNode = 0;
-                copy.originOverrides.clear();
-            }
+            copy.exposeOrigin(layers[i]);
             copy.id = sequential ? fresh++ : nextId();
             copy.parent = parent < 0 ? 0 : objects[parent].id;
             mapping[i] = int(objects.size());
             objects.push_back(std::move(copy));
-            copies.push_back(mapping[i]);
+            shifts[i] = i == index || (shifts[links.parents[i]] &&
+                                       objects[i].spatial() == objects[links.parents[i]].spatial());
+            if (shifts[i]) copies.push_back(mapping[i]);
         }
-        move(copies, spatial() ? 50 : 8, spatial() ? 0 : 8);
+        const bool solid = !copies.empty() && objects[copies.front()].spatial();
+        move(copies, solid ? 50 : 8, solid ? 0 : 8);
         return mapping[index];
     }
     using Transform = decltype(std::declval<Object>().placement().transform());
@@ -211,7 +265,7 @@ struct Scene {
             o.ry = rounded(pose.rotation.y);
         if (o.rz == old.rz)
             o.rz = rounded(pose.rotation.z);
-        if (o.role == "Camera")
+        if (o.parts.legacyCamera)
             return;
         if (o.width == old.width && o.scaleX == old.scaleX && o.width)
             o.scaleX = pose.scale.x / (o.width * .01f);
@@ -232,7 +286,7 @@ struct Scene {
             if (p < 0 || i >= int(original.objects.size()) || p >= int(original.objects.size()))
                 continue;
             const auto& old = original.objects[i];
-            if (old.parent != o.parent || old.id != o.id)
+            if (old.parent != o.parent || old.id != o.id || o.spatial() != objects[p].spatial())
                 continue;
             auto before = original.objects[p].placement().transform();
             auto after = objects[p].placement().transform();
@@ -241,11 +295,14 @@ struct Scene {
         return {};
     }
     int camera() const {
-        typename Layout::CameraSelection selected;
+        typename Layout::CameraSelection selected, fallback;
         for (unsigned i = 0; i < objects.size(); ++i)
-            if (objects[i].role == "Camera") selected.consider(i, objects[i].cameraPriority());
-        return selected.index;
+            if (objects[i].hasCamera()) (objects[i].channel() ? fallback : selected).consider(i, objects[i].cameraPriority());
+        return selected.index >= 0 ? selected.index : fallback.index;
     }
-    bool spatial() const { return std::ranges::any_of(objects, [](const auto& o) { return o.role == "Camera"; }); }
+    bool spatial() const { return std::ranges::any_of(objects, [](const auto& o) { return o.hasCamera(); }); }
+    bool mixed() const {
+        return spatial() && std::ranges::any_of(objects, [](const auto& o) { return !o.spatial(); });
+    }
 };
 }

@@ -41,12 +41,14 @@ class Materials {
         Asset<Texture> texture;
         ShaderPlan plan;
         std::shared_ptr<ShaderPacket> previous;
+        std::shared_ptr<ShaderPacket> spare;
         std::string diagnostic;
         std::uint64_t checked{};
         ShaderLimits capabilities{};
         std::optional<RasterState> selectedState;
         std::size_t slot = SIZE_MAX;
 
+        void commit(const std::shared_ptr<ShaderPacket>&);
         Status refresh(const ResourceAccess&, const Key&, bool vulkan, ShaderLimits, std::span<const Bin>, Snapshot&,
                        std::shared_ptr<ShaderPacket>& packet);
     };
@@ -59,6 +61,7 @@ class Materials {
     std::vector<OverlayRun> overlayRuns_;
 
     std::size_t activate(const Key&);
+    bool parallelPreparation(const Snapshot&, std::size_t count, const ResourceAccess&) const;
     Status appendOverlay(Snapshot&, std::span<const OverlayQuad>);
 public:
     explicit Materials(std::size_t workers) : bins_(workers) {}

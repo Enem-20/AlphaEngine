@@ -36,7 +36,7 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
     for (const auto& [i, instance, count] : runs) {
         const auto& quad = quads[i];
         const auto variant = programs.draws.empty() ? pipeline.sprite(std::to_underlying(quad.blend))
-                                                    : programs.draws[i];
+                                                    : programs[i];
         if (previousPipeline != variant) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, variant);
             previousPipeline = variant;
@@ -52,7 +52,8 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
                 vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, state.writeMask);
             stencil = &state;
         }
-        const auto albedo = target.albedo ? target.albedo : descriptors[i];
+        const auto albedo = quad.renderTexture < target.textures.size() ? target.textures[quad.renderTexture]
+            : target.albedo ? target.albedo : descriptors[i];
         if (previousSet != albedo) {
             previousSet = albedo;
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout,

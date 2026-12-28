@@ -113,7 +113,8 @@ struct CanvasCamera {
         if (nav.focus && selection) {
             x = selection->x;
             y = selection->y;
-            zoom = std::clamp(std::min(w*.625f / selection->width, h*.625f / selection->height), .25f, 32.f);
+            if (selection->renderable())
+                zoom = std::clamp(std::min(w*.625f / selection->width, h*.625f / selection->height), .25f, 32.f);
         }
         if (nav.mode == Navigation::Pan) {
             x -= nav.dx / (fit * zoom);
@@ -147,7 +148,7 @@ class SceneCamera {
             return;
         const Basis now(angle);
         auto& p = eye_.position;
-        if (!selection || selection->role == "Camera") {
+        if (!selection || selection->parts.legacyCamera) {
             p = now.shift(old.shift(p, 0, 0, -distance_), 0, 0, distance_);
             return;
         }
@@ -172,19 +173,19 @@ class SceneCamera {
     bool detached() const { return free_; }
     void reset() { free_ = false; }
     Transform update(const Object& camera, const Object* selection, Box frame, const Navigation& nav, const Transform* bounds = nullptr) {
-        const float tangent = std::tan(camera.width * rad * .5f);
-        if (nav.reset || (nav.focus && selection && selection->role == "Camera"))
+        const float tangent = std::tan(camera.cameraFov() * rad * .5f);
+        if (nav.reset || (nav.focus && selection && selection->parts.legacyCamera))
             reset();
         if (!free_) {
             eye_ = camera.placement().transform();
             auto p = eye_.position;
             distance_ = std::max(.25f, std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z));
         }
-        if (nav.focus && selection && selection->role != "Camera") {
+        if (nav.focus && selection && selection->parts.legacyCamera == false) {
             auto t = bounds ? *bounds : selection->placement().transform();
             float radius =
                 std::sqrt(t.scale.x * t.scale.x + t.scale.y * t.scale.y + t.scale.z * t.scale.z) * .5f;
-            distance_ = std::clamp(radius * 1.25f / std::sin(camera.width * rad * .5f), radius + .2f, 3500.f);
+            distance_ = std::clamp(radius * 1.25f / std::sin(camera.cameraFov() * rad * .5f), radius + .2f, 3500.f);
             eye_.position = Basis(eye_.rotation).shift(t.position, 0, 0, distance_);
             free_ = true;
         }

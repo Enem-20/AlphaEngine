@@ -30,6 +30,7 @@ class ProjectTreeModel {
     bool all_{}, refresh_{true};
 
     bool visible(const Path& path) const {
+        if (path.parent_path() == root_ && path.filename() == "asset-guids.json") return false;
         if (all_)
             return true;
         const auto name = path.filename().generic_string();
@@ -194,6 +195,7 @@ class ProjectTreeModel {
         if (!projectDirectory(destination))
             return fail("The destination folder moved or is a symbolic link");
         auto path = destination / *leaf;
+        if (path == root_ / "asset-guids.json") return fail("Reserved asset registry name");
         if (folder) {
             if (!fs::create_directory(path, ec))
                 return fail(ec ? ec.message() : "File or folder already exists");
@@ -216,6 +218,7 @@ class ProjectTreeModel {
     Status importFile(const Path& source, const Path& destination, Path& copied) {
         namespace fs = std::filesystem;
         std::error_code ec;
+        if (source.filename() == "asset-guids.json") return fail("Cannot import an asset registry");
         if (!projectDirectory(destination) || !fs::is_regular_file(fs::symlink_status(source, ec)) || ec)
             return fail("Drop a regular file into a project folder");
         auto target = copyTarget(source, destination);
@@ -247,6 +250,11 @@ class ProjectTreeModel {
         return relocate(source, source.parent_path(), *leaf, moved);
     }
 
+    Status transfer(const Path& source, const Path& target) {
+        Path result;
+        return relocate(source, target.parent_path(), target.filename(), result);
+    }
+
   private:
     Result<bool> checkTransfer(const Path& source, const Path& destination) const {
         if (!projectDirectory(destination))
@@ -268,6 +276,8 @@ class ProjectTreeModel {
         namespace fs = std::filesystem;
         if (auto check = checkTransfer(source, destination); !check) return fail(check.error());
         auto target = destination / leaf;
+        if (target == root_ / "asset-guids.json" || source == root_ / "asset-guids.json")
+            return fail("Cannot move the asset registry");
         if (target == source) return fail("The entry is already in that folder");
         std::error_code ec;
         auto status = fs::symlink_status(target, ec);

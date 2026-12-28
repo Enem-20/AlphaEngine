@@ -48,6 +48,7 @@ struct GraphTargets::Image {
     struct Pass {
         VkFramebuffer framebuffer{};
         std::array<VkDescriptorSet, 4> sets{};
+        std::vector<VkDescriptorSet> textures;
         std::size_t count{};
         std::unique_ptr<ComputePass::Bindings> compute;
     };
@@ -80,7 +81,6 @@ GraphTargets::~GraphTargets() {
             scratch.multisample.destroy(device);
         }
     }
-    vkDestroyRenderPass(device, final_, nullptr);
     vkDestroyRenderPass(device, intermediate_, nullptr);
 }
 
@@ -92,14 +92,14 @@ bool GraphTargets::adopt(const std::shared_ptr<const RenderGraph>& graph) {
         const auto& after = graph->nodes[i];
         if (before.kind != after.kind || before.slot != after.slot ||
             before.extent != after.extent || before.inputs != after.inputs ||
-            before.inputOutputs != after.inputOutputs) return false;
+            before.inputOutputs != after.inputOutputs || before.selectiveTextures != after.selectiveTextures) return false;
         if (before.kind == GraphKind::Compute) {
             if (before.program->path != after.program->path || before.program->version != after.program->version ||
                 before.extra.size() != after.extra.size()) return false;
             for (std::size_t j = 0; j < before.extra.size(); ++j)
                 if (before.extra[j].slot != after.extra[j].slot) return false;
         }
-        if (before.inputs.size() > 1 && before.program->extended != after.program->extended) return false;
+        if (before.kind == GraphKind::Fullscreen && before.inputs.size() > 1 && before.program->extended != after.program->extended) return false;
     }
     graph_ = graph;
     return true;
@@ -174,7 +174,7 @@ Status GraphTargets::init(std::shared_ptr<const RenderGraph> graph, VkDescriptor
                 if (auto status = node.extra->init(layout_, *shader); !status) return status;
                 descriptors += shader->samplerCount;
             }
-        } else if (source.inputs.size() > 1) {
+        } else if (!source.selectiveTextures && source.inputs.size() > 1) {
             return fail(source.name + ": a scene can only replace albedo");
         } else if (source.kind == GraphKind::Depth && !depthPipeline_) {
             encodedDepth_ = color_;
@@ -189,8 +189,7 @@ Status GraphTargets::init(std::shared_ptr<const RenderGraph> graph, VkDescriptor
         }
     }
 
-    if (auto status = Fullscreen::colorPass(device, color_, false, intermediate_); !status) return status;
-    if (auto status = Fullscreen::colorPass(device, display_.format, true, final_); !status) return status;
+    if (auto status = Pipeline::colorPass(device, color_, intermediate_); !status) return status;
     if (auto status = Fullscreen::sampler(device, sampler_); !status) return status;
     const auto copies = display_.views.size();
     if (!copies || std::max({descriptors + kernels, storage, buffers}) > UINT32_MAX / copies)
@@ -244,7 +243,7 @@ Status GraphTargets::allocate(Image& image, std::size_t i) {
         pass.compute = std::make_unique<ComputePass::Bindings>();
         return kernel->bind(*pass.compute, pool_, sampler_, inputs, outputs);
     }
-    VkImageView output = display_.views[image_];
+    VkImageView output{};
     if (!last) {
         auto& slot = image.slots[node.slot];
         if (!slot.color.image) {
@@ -257,7 +256,10 @@ Status GraphTargets::allocate(Image& image, std::size_t i) {
         output = slot.color.view;
     }
 
-    if (!node.inputs.empty()) pass.sets[pass.count++] = input(0).set;
+    if (node.selectiveTextures) {
+        pass.textures.resize(node.inputs.size());
+        for (std::size_t j = 0; j < node.inputs.size(); ++j) pass.textures[j] = input(j).set;
+    } else if (!node.inputs.empty()) pass.sets[pass.count++] = input(0).set;
     if (node.kind == GraphKind::Fullscreen) {
         if (auto& extra = nodes_[i].extra) {
             std::vector<VkImageView> views;
@@ -268,7 +270,8 @@ Status GraphTargets::allocate(Image& image, std::size_t i) {
             if (node.inputs.size() > pass.sets.size()) return fail(node.name + ": too many legacy sampler sets");
             for (std::size_t j = 1; j < node.inputs.size(); ++j) pass.sets[pass.count++] = input(j).set;
         }
-        return Fullscreen::framebuffer(device, last ? final_ : intermediate_, size, output, pass.framebuffer);
+        if (last) return {};
+        return Fullscreen::framebuffer(device, intermediate_, size, output, pass.framebuffer);
     }
 
     const auto samples = depth ? VK_SAMPLE_COUNT_1_BIT : samples_;
@@ -310,7 +313,7 @@ Status GraphTargets::begin(std::size_t image, const std::array<float, 4>& backgr
 
 GraphTargets::View GraphTargets::scene(std::size_t node) const {
     const auto& pass = images_[image_].passes[node];
-    return {nodes_[node].extent, pass.framebuffer, pass.sets[0]};
+    return {nodes_[node].extent, pass.framebuffer, pass.sets[0], pass.textures};
 }
 
 void GraphTargets::dispatch(VkCommandBuffer command, std::size_t i) const {
@@ -318,15 +321,15 @@ void GraphTargets::dispatch(VkCommandBuffer command, std::size_t i) const {
 }
 
 Status GraphTargets::fullscreen(VkCommandBuffer command, std::size_t i, Fullscreen::Batch& retained,
-                                Fullscreen::Overlay overlay) {
+                                const Fullscreen::Final& final) {
     const auto& node = graph_->nodes[i];
     const auto& pass = images_[image_].passes[i];
     const bool last = node.slot == UINT32_MAX;
-    const Fullscreen::Output output{last ? final_ : intermediate_, last ? display_.format : color_,
-                                     pass.framebuffer, nodes_[i].extent, last};
+    const auto output = last ? final.target : Fullscreen::Output{
+        intermediate_, color_, pass.framebuffer, nodes_[i].extent, false};
     const auto layout = nodes_[i].extra ? nodes_[i].extra->pipeline : pipeline_.layout;
     return programs_.draw(command, pipeline_, node.program, node.params, output, layout,
-                          {pass.sets.data(), pass.count}, retained, overlay);
+                          {pass.sets.data(), pass.count}, retained, final.overlay);
 }
 
 }

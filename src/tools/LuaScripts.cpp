@@ -1,9 +1,10 @@
 #include "Hints.hpp"
-#include "LuaTokens.hpp"
+#include <Alpha/Engine/Authoring/LuaTokens.hpp>
 #include <sstream>
 
 namespace Hints {
 namespace {
+namespace Lua = Alpha::Engine::Authoring::LuaSource;
 struct Token { View text; String docs; };
 
 std::vector<Token> tokenize(View source) {

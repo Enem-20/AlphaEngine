@@ -120,6 +120,11 @@ void graphTests() {
         R"([{"target":"x"},{"target":"x"},{"target":"screen","input":"x"}])",
         R"([{"target":"x","input":"b"},{"target":"b","input":"x"},{"target":"screen","input":"x"}])",
         R"([{"target":"x","scale":-1},{"target":"screen","input":"x"}])",
+        R"([{"target":"x","textures":["x"]},{"target":"screen","input":"x"}])",
+        R"([{"target":"x","textures":[]},{"target":"screen","input":"x"}])",
+        R"([{"target":"x","camera":{},"cameraChannel":0},{"target":"screen","input":"x"}])",
+        R"([{"target":"x","cameraChannel":-1},{"target":"screen","input":"x"}])",
+        R"([{"target":"x","mask":3.5},{"target":"screen","input":"x"}])",
         R"([{"target":"x","resolution":[10,0]},{"target":"screen","input":"x"}])",
         R"([{"target":"x","camera":{"verticalFov":180}},{"target":"screen","input":"x"}])",
         R"([{"target":"x"},{"target":"screen","input":"x","scale":0.5}])",
@@ -134,6 +139,29 @@ void graphTests() {
         {"target":"scene","scale":0.5,"draws":[{"layer":"back"},{"space":"world"}]},
         {"target":"unused","layer":"unused"}
     ]})"));
+    {
+        GraphicsPlan views;
+        data.profile = R"({"passes":[
+            {"target":"screen","input":"present"},
+            {"target":"present","textures":["rear","map"],"cameraChannel":0,"mask":5},
+            {"target":"map","cameraChannel":2,"resolution":[256,192]},
+            {"target":"rear","cameraChannel":3,"mask":2}
+        ]})";
+        ++data.revision;
+        MUST(views.refresh(host, false, {}));
+        const auto& graph = *views.style()->graph;
+        const auto& present = graph.nodes.at(2);
+        CHECK(present.selectiveTextures && present.inputs.size() == 2);
+        CHECK(graph.inputSlot(present, 0) != graph.inputSlot(present, 1));
+        const auto& pass = views.passes()[present.firstPass];
+        CHECK(pass.channel == 0 && pass.mask == 5);
+        RenderTexture map{"map"}, other{"missing"};
+        Quad q{};
+        CHECK(pass.bind(q, &map) && q.renderTexture == 1);
+        CHECK(!pass.bind(q, &other));
+        q.visibility = 2;
+        CHECK(!pass.bind(q, &map));
+    }
     const auto old = plan.style()->graph;
     CHECK(old && old->nodes.size() == 4 && old->slots == 2);
     CHECK(old->nodes[0].target == "scene" && old->nodes[0].passCount == 2);

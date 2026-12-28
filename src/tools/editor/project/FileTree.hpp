@@ -1,6 +1,7 @@
 #pragma once
 #include "EditorProject.hpp"
 #include "FileOperations.hpp"
+#include "ProjectAssets.hpp"
 #include "FileSelection.hpp"
 #include "ComponentPatch.hpp"
 
@@ -20,6 +21,7 @@ class FileTree {
     using Path = ProjectTreeModel::Path;
     using Row = ProjectTreeModel::Row;
     ProjectTreeModel model_;
+    FileOperations::Check check_;
     Box dropArea_{};
     int dropRows_{};
     Path released_;
@@ -29,7 +31,7 @@ class FileTree {
     using Action = FileMenu::Action;
     FileMenu menu_;
     Path destination_;
-    std::vector<Path> transfer_, pendingDelete_, dragSources_;
+    std::vector<Path> transfer_, pendingDelete_, dragSources_, deleted_;
     Path dragSource_;
     Transfer transferMode_{};
     Action creating_{};
@@ -42,6 +44,7 @@ class FileTree {
     bool reveal_{};
     bool dragging_{};
     bool contextEntry_{}, pendingDeleteFolder_{}, componentEntry_{};
+    bool changed_{};
     float dragX_{}, dragY_{};
 
     Status create() {
@@ -49,6 +52,7 @@ class FileTree {
         if (auto status = model_.create(destination_, name_.text, creating_ == Action::NewFolder, created); !status)
             return status;
         selection.select(created, model_.rows(), false, false);
+        changed_ = true;
         reveal_ = true;
         cancel();
         return {};
@@ -63,13 +67,7 @@ class FileTree {
             if (!leaf->has_extension()) *leaf += renameSource_.extension();
             target = renameSource_.parent_path() / *leaf;
             if (auto status = component(renameSource_, target); !status) return status;
-        } else if (auto status = model_.rename(renameSource_, name_.text, target); !status) return status;
-        else if (auto status = moved(renameSource_, target); !status) {
-            Path restored;
-            if (auto undo = model_.rename(target, renameSource_.filename().string(), restored); !undo)
-                return fail(status.error() + " / Rollback failed: " + undo.error());
-            return status;
-        }
+        } else if (auto status = operations().rename(renameSource_, name_.text, target, moved); !status) return status;
         transfer_.clear();
         transferMode_ = Transfer::None;
         selection.replace({target});
@@ -78,7 +76,7 @@ class FileTree {
         return {};
     }
 
-    FileOperations operations() { return FileOperations(model_); }
+    FileOperations operations() { return FileOperations(model_, check_); }
     auto transferred(const Path& destination) {
         return [this, destination](std::vector<Path> paths) {
             selection.replace(std::move(paths));
@@ -95,11 +93,15 @@ class FileTree {
             }
         }
         else if (transferMode_ == Transfer::Copy)
-            operations().copyEntries(transfer_, destination, modified, report, transferred(destination));
+            operations().copyEntries(transfer_, destination, modified, report, [&](auto paths) {
+                changed_ = true;
+                transferred(destination)(std::move(paths));
+            });
     }
 
   public:
-    explicit FileTree(Path root = Editor::project.root) : model_(std::move(root)) {}
+    explicit FileTree(Path root = Editor::project.root, FileOperations::Check check = {})
+        : model_(std::move(root)), check_(std::move(check)) {}
     bool active{};
     void beginFrame() {
         dropArea_ = {};
@@ -118,12 +120,30 @@ class FileTree {
         }
         Path target;
         if (auto status = model_.importFile(source, destination, target); !status) return status;
+        changed_ = true;
         model_.expand(destination);
         selection.select(target, rows, false, false);
         reveal_ = true;
         return {};
     }
     void refresh() { model_.refresh(); }
+    ProjectTreeModel& model() { return model_; }
+    std::span<const Path> deleted() const { return deleted_; }
+    void indexed() { deleted_.clear(); }
+    void follow(FileMoves::Batch moves) {
+        auto update = [&](Path& path) {
+            if (!path.empty()) path = FileMoves::destination(moves, path);
+        };
+        update(selection.selection_);
+        update(selection.anchor_);
+        for (auto& path : selection.selected_) update(path);
+        for (auto& path : transfer_) update(path);
+        if (!selection.selection_.empty()) model_.expand(selection.selection_.parent_path());
+        refresh();
+        reveal_ = true;
+    }
+    void assetsChanged() { changed_ = true; refresh(); }
+    bool takeChanges() { return std::exchange(changed_, false); }
     bool capturing() const { return menu_.active() || !pendingDelete_.empty() || dragging_; }
     bool naming() const { return creating_ != Action::None; }
     void cancel() {
@@ -192,6 +212,8 @@ class FileTree {
                     return;
                 }
                 operations().remove(paths, protectedEntry, report, removed, [&](const Path& path) {
+                    changed_ = true;
+                    deleted_.push_back(path);
                     std::erase_if(selection.selected_, [&](const Path& item) { return FileSelection::contains(path, item); });
                     std::erase_if(transfer_, [&](const Path& item) { return FileSelection::contains(path, item); });
                 });
@@ -293,7 +315,7 @@ class FileTree {
             }
             auto color = transferMode_ == Transfer::Cut &&
                                  std::ranges::find(transfer_, row.path) != transfer_.end()
-                             ? 0x888888
+                             ? Palette::disabled
                          : row.link                                               ? Palette::muted
                          : row.folder                                             ? Palette::warning
                                                                                   : Palette::text;
@@ -336,7 +358,29 @@ class FileTree {
             const bool canPaste = transferMode_ == Transfer::Cut
                 ? operations().canMoveEntries(transfer_, destination_, protectedEntry)
                 : transferMode_ == Transfer::Copy && operations().canCopyEntries(transfer_, destination_, modified);
-            auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, convert);
+            const bool guid = !entries.empty() && std::ranges::all_of(entries, [&](const Path& file) {
+                auto it = std::ranges::find(rows, file, &Row::path);
+                return it != rows.end() && !it->link && !it->folder &&
+                       AssetRegistry::managed(file.lexically_relative(model_.root()));
+            });
+            auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, guid, convert);
+            if (action == Action::CopyGuid) {
+                if (!window) return report(fail("Clipboard unavailable"));
+                AssetRegistry registry;
+                if (auto status = registry.open(model_.root()); !status)
+                    return report(std::move(status));
+                std::string ids;
+                for (const auto& file : entries) {
+                    auto id = registry.id(file);
+                    if (id.empty()) {
+                        assetsChanged();
+                        return report(fail("Refreshing asset index. Copy GUID again after refresh."));
+                    }
+                    if (!ids.empty()) ids += '\n';
+                    ids += id;
+                }
+                return report(window->setClipboardText(ids));
+            }
             if (action == Action::Rename || action == Action::Delete) {
                 auto found = std::ranges::find_if(entries, [&](const auto& file) {
                     return ComponentPatch::standalone(model_.root(), file);
@@ -409,8 +453,10 @@ class FileTree {
             dragSource_.clear();
             dragSources_.clear();
         }
-        if (ui.button({4, bottom, 62, 23}, "Refresh"))
+        if (ui.button({4, bottom, 62, 23}, "Refresh")) {
             refresh();
+            changed_ = true;
+        }
         if (ui.button({68, bottom, 48, 23}, "All", model_.all())) {
             model_.showAll(!model_.all());
             first_ = 0;

@@ -8,10 +8,13 @@
 #include "../RenderTypes.hpp"
 
 #include <Alpha/Contracts/DispatchPolicy.hpp>
+#include <Alpha/Contracts/GpuProfile.hpp>
 #include <memory>
 #include <optional>
 
 namespace Alpha::Engine::Render {
+
+namespace vulkan { class WindowPass; }
 
 class VulkanFrames final {
 public:
@@ -23,7 +26,8 @@ public:
     Status init(VkExtent2D, PresentMode);
     Status acquire(VkExtent2D, PresentMode, const FrameStyle*);
     bool ready() const noexcept { return image_.has_value(); }
-    Status record(WindowId, std::span<const Quad>, const std::shared_ptr<const TextureBatch>&, bool upload, const FrameStyle*);
+    Status record(WindowId, std::span<const Quad>, const std::shared_ptr<const TextureBatch>&, bool upload, const FrameStyle*,
+                  GpuProfile::Request profile = {});
     Status present();
     GraphicsInfo info() const noexcept { return info_; }
     PresentMode activePresentMode() const noexcept { return display_.activeMode; }
@@ -42,6 +46,7 @@ private:
     VkSemaphore timeline_{};
     std::uint64_t submitted_{};
     std::unique_ptr<Pipeline> pipeline_;
+    std::array<std::unique_ptr<vulkan::WindowPass>, 2> outputs_;
     std::unique_ptr<PostProcess> post_;
     std::unique_ptr<GraphTargets> graph_;
     struct Target {
@@ -59,6 +64,7 @@ private:
     bool dirty_ = true;
 
     void clearTargets() noexcept;
+    Result<vulkan::WindowPass*> outputPass(bool depth);
     Status selectAttachments(bool effects);
     Status resize(VkExtent2D, PresentMode, const FrameStyle*);
     Status submit(Frame&, VkSemaphore signal);

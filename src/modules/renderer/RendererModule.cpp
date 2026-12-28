@@ -1,7 +1,7 @@
 #include <Alpha/Contracts/Rectangle.hpp>
+#include "SceneDraws.hpp"
 #include "api/Renderer.hpp"
 #include "DesktopRenderer.hpp"
-#include "QuadGeometry.hpp"
 #include "FrameOverlay.hpp"
 #include "Materials.hpp"
 #include "MaterialCatalog.hpp"
@@ -63,7 +63,7 @@ struct State {
     Status draw() {
         if (renderer.backend() == GraphicsBackend::None) return {};
         auto geometry = meshes.resolve(host, scene, plan.passes());
-        auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX);
+        auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
         auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits());
         catalog.refresh(host);
         const Selection* choice = nullptr;
@@ -83,6 +83,7 @@ struct State {
             scene.discard();
             return {};
         }
+        meshes.filter(scene);
         const bool vk = renderer.usesSpirv();
         auto style = choice ? plan.style(choice->profile) : plan.style();
         auto updated = choice ? plan.refresh(host, vk, renderer.limits(), choice->profile.source)
@@ -104,96 +105,31 @@ void* create(const Host* host) noexcept {
 template<class View>
 void gather(State& state, const View* object) noexcept {
     if (state.renderer.backend() == GraphicsBackend::None) return;
-    const auto* rect = object->template get<Rectangle>();
-    const auto* mesh = object->template get<MeshRenderer>();
+    const DrawSources sources(*object);
     const auto* camera = object->template get<Camera3D>();
-    const auto* drawable = object->template get<Drawable>();
-    if (drawable && drawable->empty()) drawable = nullptr;
     const auto* profile = object->template get<GraphicsProfile>();
-    if (!rect && !mesh && !camera && !drawable && !profile) return;
+    if (!sources && !camera && !profile) return;
     const auto& t = *object->transform;
     const auto index = state.host.jobs.workerIndex();
     if (index >= state.scene.shards.size()) {
         state.host.reportError(state.host.context, "Invalid renderer worker index");
         return;
     }
-    if (camera) state.meshes.camera(index, object->id, *camera, t);
+    if (camera) {
+        const auto* view = object->template get<CameraView>();
+        state.meshes.camera(index, object->id, *camera, t, view ? *view : CameraView{});
+    }
     if (profile && state.profiles[index].accepts(object->id, profile->priority)) {
         state.profiles[index].profile = *profile;
         state.profiles[index].id = object->id;
     }
-    if (!mesh && !drawable && (!rect || !rect->a)) return;
-    const auto* layer = object->template get<RenderLayer>();
-    if (layer && !layer->visible) return;
-    const std::string_view name = layer ? std::string_view(layer->name) : "default";
+    if (!sources) return;
     auto& shard = state.scene.shards[index];
-    auto& quads = shard.quads;
-    auto reject = [&](const std::string& error) {
+    SceneDraws draws{index, shard.quads, state.plan.passes(), state.catalog, state.materials, state.meshes};
+    if (auto status = draws.gather(object, sources); !status) {
         shard.rejected = true;
-        state.host.reportError(state.host.context, error.c_str());
-    };
-    const auto* material = object->template get<Material>();
-    bool selected = material != nullptr;
-    enum class Source { Sprite, Model, Drawable };
-    auto submit = [&](Quad base, Source geometry) {
-        const bool world = geometry == Source::Model ||
-            (geometry == Source::Drawable && drawable->space == "world");
-        std::uint32_t passIndex = 0;
-        for (const auto& pass : state.plan.passes()) {
-            const auto slot = passIndex++;
-            if (!pass.matches(name, world)) continue;
-            const bool overrideMaterial = !pass.material.source.empty() || !pass.material.shader.empty();
-            if (!overrideMaterial && !selected) {
-                auto match = state.catalog.match(object->components);
-                if (!match) {
-                    reject(match.error());
-                    return;
-                }
-                material = *match;
-                selected = true;
-            }
-            auto quad = base;
-            quad.pass = slot;
-            const auto* chosen = overrideMaterial ? &pass.material : material;
-            if (chosen) {
-                auto status = state.materials.apply(index, quads.size(), quad, *chosen, object->components,
-                                                    geometry == Source::Sprite ? nullptr : object->template get<VertexAttributes>());
-                if (!status) {
-                    reject(status.error());
-                    return;
-                }
-            }
-            const auto item = quads.size();
-            quads.push_back(quad);
-            if (geometry == Source::Model) state.meshes.add(index, item, *mesh, t);
-            if (geometry == Source::Drawable) {
-                auto status = state.meshes.add(index, item, object->id, *drawable, t);
-                if (!status) {
-                    reject(status.error());
-                    return;
-                }
-            }
-        }
-    };
-    if (mesh)
-        submit(Quad{.id = object->id, .color = {1, 1, 1, 1}, .blend = MaterialBlend::Opaque}, Source::Model);
-    if (drawable)
-        submit(Quad{.id = object->id, .color = {1, 1, 1, 1},
-                    .blend = drawable->space == "screen" ? MaterialBlend::Alpha : MaterialBlend::Opaque},
-               Source::Drawable);
-    if (!rect || !rect->a) return;
-    const float w = rect->width * t.scale.x * 0.5f;
-    const float h = rect->height * t.scale.y * 0.5f;
-    const float angle = t.rotation.z * (std::numbers::pi_v<float> / 180.f);
-    if (!std::isfinite(t.position.z) || !std::isfinite(t.position.x) || !std::isfinite(t.position.y) ||
-        !std::isfinite(w) || !std::isfinite(h) || !std::isfinite(angle)) return;
-    const float x = t.position.x, y = t.position.y;
-    const auto xy = angle == 0.f
-        ? std::array{x-w, y-h, x+w, y-h, x+w, y+h, x-w, y+h}
-        : quadCorners(x, y, w, h, std::cos(angle), std::sin(angle));
-    Quad quad{t.position.z, object->id, xy,
-        {rect->r / 255.f, rect->g / 255.f, rect->b / 255.f, rect->a / 255.f}};
-    submit(quad, Source::Sprite);
+        state.host.reportError(state.host.context, status.error().c_str());
+    }
 }
 
 void process(void* instance, Object* object, float) noexcept {

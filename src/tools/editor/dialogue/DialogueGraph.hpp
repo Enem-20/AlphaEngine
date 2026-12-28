@@ -239,7 +239,7 @@ class DialogueGraph {
         bool target = pin_.node >= 0 && hover;
         ui.fill(box, Palette::panel);
         Box title{box.x, box.y, box.w, int(28 * zoom_)};
-        ui.fill(title, n.entry ? 0x424b39 : Palette::section);
+        ui.fill(title, n.entry ? Palette::graphEntry : Palette::section);
         ui.text({box.x + 11, box.y, box.w - 18, title.h}, shorten(n.name.text, (box.w - 22) / 8), Palette::text);
         ui.outline(box, target ? Palette::success : selected_ == i ? Palette::focus : Palette::divider);
         ui.fill({box.x - 4, py(i, 14) - 4, 9, 9}, n.entry ? Palette::success : line);
@@ -285,8 +285,8 @@ class DialogueGraph {
             label(output.label, caption.empty() ? 43 : 76, Palette::secondary);
             if (!caption.empty()) {
                 Box action{box.x + box.w - 71, y - 10, 66, 20};
-                if (ui.hover(action)) ui.fill(action, 0x5f5241);
-                ui.text(action, shorten(caption, 9), 0xd3bc94, true);
+                if (ui.hover(action)) ui.fill(action, Palette::hover);
+                ui.text(action, shorten(caption, 9), Palette::warning, true);
                 if (ui.click(action)) {
                     selected_ = i;
                     pin_ = {i, k, false};

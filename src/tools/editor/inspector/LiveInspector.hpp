@@ -2,15 +2,22 @@
 
 #include "Project.hpp"
 #include <cmath>
+#include <cstdio>
 
 namespace Editor {
 struct LiveInspector {
     Object value;
 
     LiveInspector(const Object& source, GameObject& object)
-        : value{source.name, source.role, source.x, source.y, source.width, source.height,
+        : value{source.name, source.parts, source.x, source.y, source.width, source.height,
                 source.color, source.z, source.depth} {
         if (auto* mesh = object.getComponent<MeshRenderer>()) value.model = mesh->model.path;
+        if (auto* primitive = object.getComponent<Levels::Primitive3D>(); primitive && value.model.empty()) {
+            value.parts.shape = primitive->role() == Levels::Role::Pyramid ? "Pyramid" : "Cube";
+            char color[8];
+            std::snprintf(color, sizeof(color), "#%06x", primitive->color & 0xffffffu);
+            value.color = color;
+        }
         if (auto* material = object.getComponent<Material>())
             value.material = material->source;
         auto t = object.transform();
@@ -22,7 +29,7 @@ struct LiveInspector {
         value.rx = std::lround(t.rotation.x);
         value.ry = std::lround(t.rotation.y);
         value.rz = std::lround(t.rotation.z);
-        if (spatial && source.role != "Camera") {
+        if (spatial && source.parts.legacyCamera == false) {
             value.scaleX = t.scale.x / (source.width * .01f);
             value.scaleY = t.scale.y / (source.height * .01f);
             value.scaleZ = t.scale.z / (source.depth * .01f);

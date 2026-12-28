@@ -79,11 +79,6 @@ Status validate(const Drawable& source) {
 
 }
 
-void Meshes::camera(std::size_t worker, std::uint64_t id, const Camera3D& camera, const Transform& transform) {
-    Camera candidate{id, camera, transform};
-    auto& current = bins_[worker].camera;
-    if (!current || candidate.preferred(*current)) current = candidate;
-}
 
 Meshes::Group& Meshes::Bin::group(View source) {
     auto it = models.lower_bound(source);
@@ -134,7 +129,6 @@ Status Meshes::add(std::size_t worker, std::size_t index, std::uint64_t objectId
 Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
     auto status = prepare(services, scene, passes);
     for (auto& bin : bins_) {
-        bin.camera.reset();
         for (auto& [_, group] : bin.models) {
             group.instances.clear();
             group.changed.reset();
@@ -144,13 +138,12 @@ Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<
 }
 
 Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
-    std::optional<Camera> choice;
+    const auto* choice = views_.primary();
     active_.clear();
     batches_.clear();
     std::size_t total = 0;
     for (std::size_t w = 0; w < bins_.size(); ++w) {
         auto& bin = bins_[w];
-        if (bin.camera && (!choice || bin.camera->preferred(*choice))) choice = bin.camera;
         std::erase_if(bin.models, [](const auto& entry) { return entry.second.instances.empty(); });
         for (auto& [key, group] : bin.models) {
             auto it = cache_.try_emplace(key).first;
@@ -167,8 +160,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     for (const auto& item : active_) item.slot->second.active = false;
     scene.models.resize(active_.size());
     scene.meshes.resize(total);
-    if (!total) return {};
-    const auto view = choice.value_or(Camera{0, {}, Transform{.position = {0, 0, 5}, .rotation = {}}});
+    const auto view = choice ? *choice : SceneViews::Camera{0, {}, Transform{.position = {0, 0, 5}, .rotation = {}}, {}};
     struct Projection {
         Axes axes;
         Vec3 eye;
@@ -179,13 +171,14 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         return Projection{rotation(angles), position, focal};
     };
     const auto main = projectFrom(view.transform.position, view.transform.rotation, view.settings.verticalFov);
+    const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
     std::vector<Projection> cameras;
-    for (std::size_t i = 0; i < passes.size(); ++i) {
-        if (!passes[i].camera) continue;
+    views_.resolve(passes, choice, [&](std::size_t i, const GraphCamera& lens) {
+        if (!total) return;
         if (cameras.empty()) cameras.resize(passes.size(), main);
-        const auto& lens = *passes[i].camera;
         cameras[i] = projectFrom(lens.position, lens.rotation, lens.verticalFov);
-    }
+    });
+    if (!total) return {};
     auto load = [&](std::size_t i) noexcept -> Status {
         auto& [key, slot] = *active_[i].slot;
         const auto& path = key.name;
@@ -195,7 +188,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
                 if (!asset) return std::unexpected(std::move(asset).error());
                 slot.last = std::move(*asset);
             } else if (!slot.last) {
-                auto data = primitive(path, static_cast<std::uint32_t>(key.parameter));
+                auto data = Render::primitive(path, static_cast<std::uint32_t>(key.parameter));
                 if (!data) return std::unexpected(std::move(data).error());
                 auto asset = publish(services, std::move(*data));
                 if (!asset) return std::unexpected(std::move(asset).error());
@@ -257,6 +250,12 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
                                   dot(axis, axes[2]) * scale.z * factor, dot(axis, delta) * factor};
             };
             mesh = {&scene.models[batch.model], row(camera[0], focal), row(camera[1], -focal), row(camera[2], -1)};
+            if (viewport != RenderFrame::MeshViewport{}) {
+                for (unsigned i = 0; i < 4; ++i) {
+                    mesh.rowX[i] = mesh.rowX[i] * viewport.scale + mesh.rowW[i] * viewport.x;
+                    mesh.rowY[i] = mesh.rowY[i] * viewport.scale + mesh.rowW[i] * viewport.y;
+                }
+            }
             if (!finite(mesh.rowX) || !finite(mesh.rowY) || !finite(mesh.rowW))
                 return fail("Non-finite 3D transform or camera projection");
             items[index].mesh = &mesh;

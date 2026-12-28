@@ -11,6 +11,18 @@ struct ScenePass {
     Material material;
     bool depth{}, active = true;
     std::optional<GraphCamera> camera;
+    std::optional<unsigned> channel;
+    unsigned mask = ~0u;
+    std::vector<std::string> textures;
+
+    bool bind(Quad& quad, const RenderTexture* texture) const noexcept {
+        if (!(quad.visibility & mask)) return false;
+        if (!texture || texture->target.empty()) return true;
+        const auto match = std::ranges::find(textures, texture->target);
+        if (match == textures.end()) return false;
+        quad.renderTexture = static_cast<std::uint32_t>(match - textures.begin());
+        return true;
+    }
 
     bool matches(std::string_view name, bool world) const noexcept {
         return active && (layer.empty() || name == layer) &&

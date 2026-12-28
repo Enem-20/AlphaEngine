@@ -143,6 +143,15 @@ Status Materials::apply(std::size_t worker, std::size_t index, Quad& quad, const
     return {};
 }
 
+void Materials::Binding::commit(const std::shared_ptr<ShaderPacket>& packet) {
+    if (previous && previous.use_count() == 1 && packet && previous->program == packet->program) {
+        previous->images.clear();
+        previous->streams.clear();
+        spare = std::move(previous);
+    } else spare.reset();
+    previous = packet;
+}
+
 Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, bool vulkan, ShaderLimits limits,
                                    std::span<const Bin> bins, Snapshot& snapshot,
                                     std::shared_ptr<ShaderPacket>& packet) {
@@ -173,7 +182,8 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
             program = std::move(*loaded);
         }
         if (!program) return fail("Missing previous shader");
-        if (!packet || packet.use_count() != 1) packet = std::make_shared<ShaderPacket>();
+        if (!packet || packet.use_count() != 1)
+            packet = spare ? std::move(spare) : std::make_shared<ShaderPacket>();
         std::size_t count = 0;
         for (const auto& bin : bins)
             if (auto it = bin.find(key); it != bin.end()) count += it->second.size();
@@ -216,7 +226,7 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
     const auto epoch = host.revision();
     if (epoch && checked == epoch && capabilities == limits) {
         if (auto status = capture(base, true); !status) return status;
-        previous = packet;
+        commit(packet);
         return {};
     }
     auto images = detail::resolveMaterialImages(host.assets, key.source, key.texture);
@@ -227,7 +237,7 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
     checked = epoch;
     base = std::move(images->base);
     texture = std::move(images->texture);
-    previous = packet;
+    commit(packet);
     diagnostic.clear();
     return {};
 }
@@ -286,6 +296,22 @@ Status Materials::appendOverlay(Snapshot& snapshot, std::span<const OverlayQuad>
         quad.overlayWindow = item.window;
     }
     return {};
+}
+
+bool Materials::parallelPreparation(const Snapshot& scene, std::size_t count, const ResourceAccess& resources) const {
+    constexpr std::size_t localMaterials = 32, localDraws = 256;
+    if (count < 2) return false;
+    if (count > localMaterials) return true;
+    const auto revision = resources.revision();
+    if (!revision) return true;
+    for (std::size_t i = 0; i < count; ++i)
+        if (active_[i]->second.checked != revision) return true;
+    std::size_t draws = 0;
+    for (const auto& shard : scene.shards) {
+        draws += shard.quads.size();
+        if (draws > localDraws) return true;
+    }
+    return false;
 }
 
 Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, bool vulkan, ShaderLimits limits) {
@@ -351,7 +377,9 @@ Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, 
         }
         return {};
     };
-    auto result = count == 1 ? prepare(0) : services.jobs.parallelFor(count, prepare, 1);
+    Status result;
+    if (parallelPreparation(snapshot, count, host)) result = services.jobs.parallelFor(count, prepare, 1);
+    else for (std::size_t i = 0; i < count && result; ++i) result = prepare(i);
     for (auto& bin : bins_)
         for (auto& [_, uses] : bin) uses.clear();
     if (!overlay) return overlay;

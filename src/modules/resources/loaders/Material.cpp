@@ -1,4 +1,4 @@
-#include <Alpha/Engine/detail/MaterialDocument.hpp>
+#include <Alpha/Engine/MaterialDocument.hpp>
 
 namespace {
 using namespace Alpha::Engine;

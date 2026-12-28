@@ -95,7 +95,13 @@ class ProjectBuild {
 
   public:
     explicit ProjectBuild(EditorProject& value) : project(value) {}
-    bool open(int& argc, char** argv) {
+    static Path projectRoot(const Path& path) {
+        std::error_code ec;
+        auto root = std::filesystem::canonical(path, ec);
+        if (ec || !std::filesystem::is_regular_file(root / "game.features.cmake", ec)) return {};
+        return root;
+    }
+    bool open(int& argc, char** argv, auto&& prepareAssets) {
         namespace fs = std::filesystem;
         std::error_code ec;
         int i = argc>1 && std::string_view(argv[1])=="--project" ? 2 : 1;
@@ -103,8 +109,12 @@ class ProjectBuild {
         if (i==2 && !path) return false;
         auto& root = project.root;
         auto& build = project.build;
-        root = fs::canonical(path ? path : ".",ec);
-        if (ec || !fs::is_regular_file(root/"game.features.cmake",ec)) return false;
+        root = projectRoot(path ? path : ".");
+        if (root.empty()) return false;
+        if (auto status = prepareAssets(root); !status) {
+            std::cerr << "Cannot synchronize project assets: " << status.error() << '\n';
+            return false;
+        }
         if (path) {
             for (int j=1;j+i<=argc;++j) argv[j]=argv[j+i];
             argc-=i;

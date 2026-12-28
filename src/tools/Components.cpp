@@ -1,4 +1,4 @@
-#include "LuaTokens.hpp"
+#include <Alpha/Engine/Authoring/LuaTokens.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -12,7 +12,7 @@
 namespace {
 using namespace std::literals;
 namespace fs = std::filesystem;
-using namespace Lua;
+using namespace Alpha::Engine::Authoring::LuaSource;
 
 struct Declaration {
     Tokens tokens;

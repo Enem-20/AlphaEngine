@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Palette.hpp"
 #include <algorithm>
 #include <string>
 #include <string_view>
@@ -82,7 +83,7 @@ public:
             [](std::size_t pos, const Span& span) { return pos < span.end; });
         if (it == spans_.end() || i < it->begin) return 0;
         i = std::min(stop, it->end);
-        return it->comment ? 0x82a579 : 0xe6ac88;
+        return it->comment ? Palette::codeComment : Palette::codeString;
     }
 };
 }

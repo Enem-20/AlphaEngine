@@ -1,7 +1,9 @@
 #include "../Check.hpp"
+#include "../../src/tools/editor/play/PlayAdapter.hpp"
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/SceneApplication.hpp>
 #include <LevelControls.hpp>
+#include <ComponentReflection.hpp>
 #include "features.hpp"
 #include <Alpha/Engine/LuaUI.hpp>
 #include <Alpha/Engine/JsonUI.hpp>
@@ -173,6 +175,120 @@ void defaults(Runtime& game) {
 }
 }
 
+namespace starter_systems {
+using Gameplay::Scenes;
+using Gameplay::Components::Velocity;
+using Gameplay::Components::PlayerInput;
+
+struct Drive {
+    static constexpr auto phase = Game::Phase::Input;
+    inline static unsigned prepared{};
+    inline static bool reject{};
+    unsigned frames{};
+    static Status prepare(const Scenes::Pending& pending, Scenes::BodyBudget&) {
+        ++prepared;
+        CHECK(pending.size() && pending.object(0));
+        return {};
+    }
+    Status start(Runtime&, Scenes&) {
+        CHECK(prepared > 0);
+        if (reject) return fail("Rejected starter scene");
+        return {};
+    }
+    Status update(Runtime& runtime, Scenes& scenes, float, const GameInput& keys,
+                  const Gameplay::LevelInputSystem::Resource& ports) {
+        if (ports.destination != scenes.count()) return {};
+        CHECK(keys.held(GameButton::Left) && ports.read(2).held(GameButton::Right));
+        scenes.object(runtime, 0)->getComponent<Velocity>()->x = 8.f * ++frames;
+        return {};
+    }
+};
+
+struct Observe {
+    static constexpr auto phase = Game::Phase::Animation;
+    inline static float x{};
+    Status update(Runtime& runtime, Scenes& scenes, float, const GameInput&) {
+        x = scenes.object(runtime, 0)->transform().position.x;
+        return {};
+    }
+};
+
+void schedule(Runtime& runtime) {
+    Scenes scenes;
+    Gameplay::StarterSchedule<Game::SystemRegistry<Observe, Drive>> schedule;
+    MUST(schedule.start(runtime, scenes));
+    CHECK(Drive::prepared == 1);
+    auto* dock = scenes.object(runtime, 0);
+    MUST(dock->addComponent(Velocity{}));
+    MUST(dock->addComponent(PlayerInput{2}));
+    unsigned primary{};
+    auto keys = [&](unsigned port) {
+        if (!port) ++primary;
+        return GameInput{static_cast<unsigned short>(port == 2 ? GameButton::Right : GameButton::Left)};
+    };
+    MUST(schedule.update(runtime, scenes, .125f, keys));
+    CHECK(primary == 1 && Observe::x == 173.5f);
+    Drive::reject = true;
+    const auto revision = scenes.revision();
+    auto start = [](unsigned) { return GameInput{0, static_cast<unsigned short>(GameButton::Start)}; };
+    auto result = schedule.update(runtime, scenes, .125f, start);
+    CHECK(!result && result.error() == "Rejected starter scene");
+    CHECK(Drive::prepared == 2 && scenes.revision() == revision && scenes.object(runtime, 0) == dock);
+    const auto resumed = dock->transform().position.x;
+    MUST(schedule.update(runtime, scenes, .125f, keys));
+    CHECK(primary == 2 && Observe::x == resumed + 14.5f);
+    Drive::reject = false;
+    MUST(schedule.update(runtime, scenes, .125f, start));
+    CHECK(Drive::prepared == 3 && !std::strcmp(scenes.name(), "Beacon"));
+}
+}
+
+namespace play_adapter {
+struct Minimal {
+    inline static unsigned frames{};
+    Status start(Runtime&) { frames = 0; return {}; }
+    Status frame(Runtime&, float) { ++frames; return {}; }
+};
+
+struct WithScenes {
+    struct {
+        unsigned page{};
+        Levels::View view;
+        void source(const Levels::Level*, unsigned, unsigned first) { page = first; }
+        const char* name() const { return "In game"; }
+        unsigned index() const { return page; }
+        Status draw(Runtime&) { return view.width == 700 ? Status{} : fail("Wrong viewport"); }
+    } scenes;
+    Status start(Runtime&) { return scenes.page == 1 ? Status{} : fail("Wrong initial scene"); }
+    Status frame(Runtime&, float) { scenes.page = 0; return {}; }
+};
+
+void check(Runtime& runtime) {
+    const Levels::Level levels[]{{"First", nullptr, 0}, {"Second", nullptr, 0}};
+    using Plain = Editor::PlayAdapter<Minimal>;
+    auto* game = Plain::create(levels, 2, 1);
+    CHECK(game);
+    MUST(Plain::start(game, runtime));
+    MUST(Plain::frame(game, runtime, .01f));
+    Plain::view(game, {});
+    MUST(Plain::paint(game, runtime));
+    CHECK(Minimal::frames == 1 && !Plain::object(game, runtime, 0));
+    CHECK(Plain::index(game) == 1 && !std::strcmp(Plain::scene(game), "Second"));
+    Plain::destroy(game);
+
+    using Mapped = Editor::PlayAdapter<WithScenes>;
+    CHECK(!Mapped::create(levels, 2, 2));
+    game = Mapped::create(levels, 2, 1);
+    CHECK(game);
+    MUST(Mapped::start(game, runtime));
+    Mapped::view(game, {0, 0, 700, 300});
+    MUST(Mapped::paint(game, runtime));
+    MUST(Mapped::frame(game, runtime, .01f));
+    CHECK(Mapped::index(game) == 0 && !std::strcmp(Mapped::scene(game), "In game"));
+    Mapped::destroy(game);
+}
+}
+
 namespace {
 struct SelectionObject {
     bool included = true;
@@ -230,6 +346,94 @@ void selectionContracts() {
     scene.size = 43;
     CHECK_ERROR(bounded.each(scene, runtime, [](unsigned, SelectionObject&) { CHECK(false); }));
 }
+}
+
+void componentProperties() {
+    using Gameplay::Layout::setProperty;
+    using Gameplay::Layout::Property;
+    struct Fields {
+        enum class Mode { Off = -1, Follow = 4 };
+        Mode mode{Mode::Off};
+        char label[12]{};
+        AssetRef<Model> mesh;
+        unsigned long long serial{};
+        long long signedId{};
+        bool visible{};
+    } fields;
+    const Property values[]{{"mode", 4}, {"label", "Actor"}, {"mesh", "models/actor.obj"},
+                            {"serial", "18446744073709551615"}, {"signedId", "-9223372036854775808"},
+                            {"visible", 1}};
+    unsigned visited{};
+    Gameplay::Layout::properties(fields, [&](const char* name, auto& field) {
+        CHECK(visited < std::size(values) && values[visited].matches(name));
+        CHECK(setProperty(field, values[visited++]));
+    });
+    CHECK(visited == std::size(values) && fields.mode == Fields::Mode::Follow);
+    CHECK(fields.visible && fields.mesh.path == "models/actor.obj" && !std::strcmp(fields.label, "Actor"));
+    CHECK(fields.serial == ~0ull && fields.signedId == (std::numeric_limits<long long>::min)());
+    CHECK(!setProperty(fields.mode, {"mode", 2}) && fields.mode == Fields::Mode::Follow);
+    CHECK(!setProperty(fields.visible, {"visible", 2}));
+    CHECK(!setProperty(fields.serial, {"serial", "18446744073709551616"}));
+    CHECK(!setProperty(fields.signedId, {"signedId", "-9223372036854775809"}));
+    CHECK(!setProperty(fields.label, {"label", "Too long for this field"}));
+    CHECK(!setProperty(fields.mesh, {"mesh", "../invalid.obj"}));
+    CHECK(!std::strcmp(fields.label, "Actor") && fields.mesh.path == "models/actor.obj");
+}
+
+void sceneOwnership(Runtime& game) {
+    using Scenes = Gameplay::Scenes;
+    using Id = decltype(std::declval<GameObject&>().id());
+    static Id transient{}, retained{};
+    static bool reject{};
+    struct Spawn {
+        Status start(Runtime& runtime, Scenes&) {
+            CHECK_ERROR(runtime.createPersistentObject("Invalid"));
+            if (reject) return fail("Reject transition");
+            return {};
+        }
+        Status update(Runtime& runtime, Scenes& scenes, float, const scene_systems::Input::Command&) {
+            auto* child = MUST(runtime.createObject("Dynamic"));
+            transient = child->id();
+            if (!retained) retained = MUST(runtime.createPersistentObject("Retained"))->id();
+            CHECK(scenes.object(runtime, scenes.objectCount() - 1) == child);
+            return {};
+        }
+    };
+    Game::SceneApplication<Scenes, scene_systems::Input, scene_systems::Empty, Spawn> app;
+    auto& scenes = app.scenes;
+    CHECK_ERROR(scenes.spawn(game, "No scene"));
+    MUST(app.start(game));
+    const auto initial = scenes.objectCount();
+    for (unsigned step = 0; step < 128; ++step) {
+        MUST(app.frame(game, .01f));
+        CHECK(scenes.objectCount() == initial + 1);
+        bool found = false;
+        MUST(scenes.each<Transform>(game, [&](unsigned, auto& item, Transform&) -> Status {
+            found |= item.id() == transient;
+            CHECK(item.id() != retained);
+            return {};
+        }));
+        CHECK(found);
+        if (!step) {
+            reject = true;
+            CHECK_ERROR(scenes.load(game, "Beacon"));
+            CHECK(game.findObject(transient) && game.findObject(retained));
+            reject = false;
+        }
+        MUST(scenes.load(game, "Harbor"));
+        CHECK(!game.findObject(transient) && game.findObject(retained));
+        CHECK(scenes.objectCount() == initial);
+    }
+    MUST(game.destroyObject(retained));
+    auto* lens = MUST(scenes.spawn(game, "Lens"));
+    MUST(lens->addComponent(Camera3D{70.f, 1}));
+    CHECK(scenes.camera(game) == int(initial));
+    for (unsigned i = 0; i < 512; ++i) {
+        auto id = MUST(scenes.spawn(game, "Particle"))->id();
+        MUST(game.destroyObject(id));
+    }
+    CHECK(scenes.objectCount() <= initial + 16 && scenes.object(game, initial) == lens);
+    scenes.abortActivation(game);
 }
 
 void levels(Runtime& game) {
@@ -394,7 +598,23 @@ void levels(Runtime& game) {
     MUST(scenes.load(game, "Lookout"));
     CHECK(count() == 0);
     auto* camera = scenes.object(game, 0);
-    CHECK(camera && camera->getComponent<Camera3D>()->verticalFov == 48);
+    CHECK(camera && camera->getComponent<Camera3D>() && camera->getComponent<Camera3D>()->verticalFov == 48);
+    using Primitive = Levels::Primitive3D;
+    auto* platform = scenes.object(game, 1);
+    auto* peak = scenes.object(game, 3);
+    CHECK(platform && peak);
+    const auto* cube = platform->getComponent<Primitive>();
+    const auto* pyramid = peak->getComponent<Primitive>();
+    CHECK(cube && cube->shape == Primitive::Shape::Cube && cube->color == 0x52798a);
+    CHECK(pyramid && pyramid->shape == Primitive::Shape::Pyramid);
+    auto* lens = MUST(platform->addComponent(Camera3D{74.5f, 1}));
+    CHECK(scenes.camera(game) == 1 && platform->transform().scale.x == 4.5f);
+    lens->priority = 0;
+    CHECK(scenes.camera(game) == 0);
+    camera->setActive(false);
+    CHECK(scenes.camera(game) == 1);
+    camera->setActive(true);
+    MUST(platform->removeComponent<Camera3D>());
     MUST(scenes.draw(game));
     CHECK(game.draw().frame().count > 0);
     MUST(game.tick(.01f));
@@ -888,7 +1108,11 @@ int main(int, char** argv) {
     selectionContracts();
     scene_systems::defaults(runtime);
     scene_systems::lifecycle(runtime);
+    play_adapter::check(runtime);
+    componentProperties();
+    sceneOwnership(runtime);
     levels(runtime);
+    starter_systems::schedule(runtime);
 #if ALPHA_PORTABLE_LUA && ALPHA_HAS_STATIC_REFLECTION
     screen(runtime);
 #endif

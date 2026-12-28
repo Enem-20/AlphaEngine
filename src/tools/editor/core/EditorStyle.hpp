@@ -23,7 +23,11 @@ class EditorStyle {
     EditorFrame::Drawing cached_;
     Settings applied_;
     void apply(const Settings& s, Surface& ui, PanelLayout& panels) {
-        ui.theme = {s.panel, s.background, s.button, s.accent, s.textColor};
+        ui.projectColors[Palette::panel] = s.panel;
+        ui.projectColors[Palette::background] = s.background;
+        ui.projectColors[Palette::button] = s.button;
+        ui.projectColors[Palette::accent] = s.accent;
+        ui.projectColors[Palette::text] = s.textColor;
         panels.configure(s.hierarchyWidth != applied_.hierarchyWidth ? s.hierarchyWidth : 0,
                          s.inspectorWidth != applied_.inspectorWidth ? s.inspectorWidth : 0,
                          s.bottomHeight != applied_.bottomHeight ? s.bottomHeight : 0);
@@ -70,7 +74,7 @@ ui:mount(Canvas{
         key_.reset();
         safe_ = !safe_;
         if (safe_)
-            ui.theme = {};
+            ui.projectColors = Palette::walnut;
         else if (layout_)
             apply(layout_->settings, ui, panels);
     }
@@ -115,7 +119,7 @@ ui:mount(Canvas{
                 candidate_.reset();
             else {
                 stopped_ = true;
-                ui.theme = {};
+                ui.projectColors = Palette::walnut;
             }
             return false;
         }

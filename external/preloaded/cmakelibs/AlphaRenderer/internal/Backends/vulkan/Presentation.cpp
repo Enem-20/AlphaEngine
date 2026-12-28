@@ -50,6 +50,7 @@ struct Adapter {
     VkPhysicalDevice gpu{};
     std::uint32_t graphics = VK_QUEUE_FAMILY_IGNORED;
     std::uint32_t present = VK_QUEUE_FAMILY_IGNORED;
+    std::uint32_t timestampBits{};
     bool portability{}, timeline{}, sync2{}, compute{};
 
     int score() const { return (compute ? 6 : 0) + (graphics == present ? 3 : 0) + timeline + sync2; }
@@ -92,6 +93,7 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
             if (graphics && score > familyScore) {
                 familyScore = score;
                 candidate.graphics = i;
+                candidate.timestampBits = families[i].timestampValidBits;
                 candidate.compute = compute;
                 if (present) candidate.present = i;
             }
@@ -132,6 +134,7 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
     if (!adapter) return std::unexpected(std::move(adapter).error());
     physical = adapter->gpu;
     family = adapter->graphics;
+    timestampBits = adapter->timestampBits;
     presentFamily = adapter->present;
 
     const float priority = 1.f;

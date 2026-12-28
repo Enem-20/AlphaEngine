@@ -23,8 +23,11 @@
 #include "Commands.hpp"
 #include "ConsoleDock.hpp"
 #include "WorkspaceChrome.hpp"
+#include "ThemePicker.hpp"
 #include "ObjectTree.hpp"
 #include "FileTree.hpp"
+#include "AssetReferences.hpp"
+#include "ProjectAssets.hpp"
 #include "ProjectSearch.hpp"
 #include "StageEditors.hpp"
 #include "StageInput.hpp"
@@ -61,6 +64,7 @@ class Workspace {
     std::string styleError_, previewError_, scriptInfo_;
     Creator creator_;
     EditorStyle style_;
+    ThemePicker themes_{ui_};
     HistoryPanel history_;
     void restoreHistory() {
         closeStages();
@@ -97,7 +101,80 @@ class Workspace {
     }
     std::string message_{"Ready"};
     int offset_{};
-    FileTree files_;
+    FileTree files_{Editor::project.root, [this](auto paths) {
+        for (const auto& path : paths)
+            if (document_.usesFile(path)) return Status(fail("The project uses " + path.filename().string()));
+        return AssetReferences{}.check(Editor::project.root, paths, document_.edit, script_.drafts());
+    }};
+    AssetWatch assetWatch_;
+    std::string indexError_;
+    bool moduleOutdated_{};
+    bool assetsBusy() const {
+        return play_.playing() || build_.running() || finder_.writing() || componentFiles_.busy() || conversion_.running();
+    }
+    void acceptAssets(const AssetMovePlan& plan) {
+        auto affected = [&](const auto& file) {
+            return FileMoves::destination(plan.moves(), file) != file ||
+                   std::ranges::find(plan.changes(), file, &ProjectChange::path) != plan.changes().end();
+        };
+        if (origin() && plan.links()) closeStages();
+        stages_.closeFiles(affected);
+        stages_.refreshAssets();
+        if (asset_.active() && affected(asset_.path)) asset_.close();
+        if (!pendingPreview_.empty() && affected(pendingPreview_)) pendingPreview_.clear();
+        if (plan.links()) {
+            spriteLibrary_.clear();
+            shaders_.request();
+            moduleOutdated_ = true;
+        }
+        components_.reset();
+        refreshAt_ = {};
+        ++materialVersion_;
+        if (plan.external()) {
+            files_.follow(plan.moves());
+            script_.refresh();
+            report({}, "Updated references to " + std::to_string(plan.moves().size()) + " externally moved assets");
+        }
+    }
+    Status applyAssets(ProjectTreeModel& model, AssetMovePlan& plan) {
+        if (plan.moves().empty()) return plan.commit(model);
+        if (!stages_.readyToSave() || inspector_.numberDrag.active()) return fail("Finish editing before moving files");
+        if (auto status = stages_.sync(document_); !status) return status;
+        return ProjectAssets::apply(model, plan, document_, script_, [&](const auto& path) {
+            return asset_.slicing() && FileSelection::contains(path, asset_.path);
+        }, [&](const auto& accepted) { acceptAssets(accepted); });
+    }
+    bool indexAssets(bool automatic = false) {
+        AssetMovePlan plan;
+        AssetRegistry next;
+        auto& model = files_.model();
+        auto status = plan.inspect(model.root(), next, files_.deleted(), &assetWatch_);
+        if (status) status = applyAssets(model, plan);
+        if (!status) {
+            assetWatch_.retry();
+            if (!automatic || status.error() != indexError_) {
+                indexError_ = status.error();
+                report(std::move(status), {});
+            }
+            return false;
+        }
+        indexError_.clear();
+        files_.indexed();
+        return true;
+    }
+    Status saveScenes() {
+        auto status = document_.save();
+        if (status) files_.assetsChanged();
+        return status;
+    }
+    Status relocateFiles(ProjectTreeModel& model, FileMoves::Batch moves) {
+        if (assetsBusy()) return fail("Finish Play or the current project operation before moving files");
+        if (!inspector_.activeKey.empty()) commit();
+        if (!script_.finishField()) return fail("Finish editing the current field first");
+        AssetMovePlan plan;
+        if (auto status = plan.prepare(model.root(), moves); !status) return status;
+        return applyAssets(model, plan);
+    }
     ComponentWorkflow componentFiles_;
     bool componentFocus_{};
     ProjectFinder finder_;
@@ -244,10 +321,11 @@ class Workspace {
             report(fail("Save script changes before Play"), {});
             return;
         }
-        if (!assetsReady && scriptsChanged()) {
+        if (!assetsReady && (assetsBusy() || !indexAssets())) return;
+        if (!assetsReady && (moduleOutdated_ || scriptsChanged())) {
             auto status = build_.start();
             playAfterBuild_ = bool(status);
-            report(std::move(status), "Updating Lua scripts before Play");
+            report(std::move(status), "Updating game module before Play");
             return;
         }
         objects().view.mouse.cancel();
@@ -343,7 +421,7 @@ class Workspace {
             script_.cycle(shift);
         } else if (ctrl && pressed(Key::S)) {
             if (shift || origin()) dispatch(Cmd::SaveAll);
-            else report(document_.save(), "Saved assets/scenes.json");
+            else report(saveScenes(), "Saved assets/scenes.json");
         } else if (ctrl && pressed(Key::D)) duplicate();
         else if (ctrl && pressed(Key::B)) {
             dispatch(EditorKeys::workspace(Key::B, shift));
@@ -424,6 +502,7 @@ class Workspace {
             report(std::move(result), {});
             return;
         }
+        files_.assetsChanged();
         if (kind == Creator::Material && components_.materials.create)
             components_.materials.assign(doc, "materials/" + creator_.name + ".mat");
         components_.materials.close();
@@ -526,6 +605,7 @@ class Workspace {
             auto updated = Editor::project;
             if (updated.readManifest()) Editor::project.lua = updated.lua;
             status = reloadModule();
+            if (status) moduleOutdated_ = false;
         }
         if (std::exchange(playAfterBuild_, false) && status) {
             togglePlay(true);
@@ -572,12 +652,13 @@ class Workspace {
         if (auto* field = stageField(); field && !field->finish()) return false;
         syncStages();
         if (!stages_.readyToSave()) return false;
+        if (!assetsBusy() && !indexAssets()) return false;
         if (!script_.saveAll()) {
             report(fail(script_.info), {});
             return false;
         }
         const bool saveScene = document_.dirty;
-        auto status = saveScene ? document_.save() : Status{};
+        auto status = saveScene ? saveScenes() : Status{};
         const bool saved = bool(status);
         report(std::move(status), saveScene ? "Saved assets/scenes.json" : "Saved assets");
         return saved;
@@ -658,12 +739,14 @@ class Workspace {
                 play_.paused = play_.step = true;
             return;
         }
-        if (key == "EditorUI")
+        if (key == "Theme")
+            themes_.open();
+        else if (key == "EditorUI")
             openStyle();
         else if (key == "Save")
             dispatch(Cmd::SaveAll);
         else if (key == "SaveScene")
-            report(document_.save(), "Scene saved");
+            report(saveScenes(), "Scene saved");
         else if (key == "Reload" && !script_.dirty()) {
             report(document_.load(), "Reloaded assets/scenes.json");
             objects().view.reset();
@@ -778,7 +861,7 @@ class Workspace {
                 if (i >= 0 && !control && !shift && ui_.gestures.twice && !play_.playing())
                     objects().view.navigation.focus = true;
             },
-            [&](bool child) { addObject(child); }, [&](const std::vector<int>& items, int parent) { reparent(items, parent); },
+            [&](bool child, std::optional<bool> space = {}) { select(objects().edits.addObject(child, space)); }, [&](const std::vector<int>& items, int parent) { reparent(items, parent); },
             objects().edits.rootIndex, objects().edits.hiddenId);
     }
     SpriteLibrary spriteLibrary_;
@@ -799,16 +882,12 @@ class Workspace {
     void saveSprite(bool add,bool separate=false) {
         if (!asset_.slicing() || build_.running()) return;
         auto& scene = document_.edit.scene();
-        if (add && scene.spatial()) {
-            report(fail("Choose a 2D scene to add a sprite"), {});
-            return;
-        }
         auto key = asset_.sprites.save(Editor::project.root / "assets",
                                        Editor::project.build / "bin/assets",
                                        [&](const auto& path) { return script_.modified(path); },
                                        [&](const auto& path) { return runtime_.invalidateResource(path); },separate);
         if (!key) { report(fail(key.error()), {}); return; }
-        files_.refresh();
+        files_.assetsChanged();
         components_.materials.close();
         spriteLibrary_.clear();
         if (add) {
@@ -847,7 +926,7 @@ class Workspace {
         if (ModelImport::image(path)) {
             auto key = AssetImport::importImage(runtime_,path,assets,Editor::project.build/"bin/assets");
             if (!key) { report(fail(key.error()),{}); return; }
-            if (assets/ *key != path) files_.refresh();
+            if (assets/ *key != path) files_.assetsChanged();
             report(asset_.open(runtime_,assets/ *key,assets),"Preview " + *key);
         } else if (auto result = asset_.open(runtime_,path,assets); !result)
             report(fail(result.error()), {});
@@ -898,12 +977,17 @@ class Workspace {
                                                 !build_.running() && !play_.playing(), AssetStages::supports);
         using Kind=AssetOpening::Kind;
         if (request.kind==Kind::Invalid) { files_.refresh(); return; }
+        if (request.kind == Kind::Origin && origin() && ui_.gestures.shift) {
+            auto name = path.lexically_relative(Editor::project.root / "assets/origins").generic_string();
+            report(origin()->insert(name), "Added nested Origin");
+            return;
+        }
         closeStages();
         if (request.kind==Kind::Preview) { pendingPreview_=path; return; }
         asset_.close();
         switch(request.kind) {
         case Kind::Origin:
-            inspectOrigin(path.filename().generic_string());
+            inspectOrigin(path.lexically_relative(Editor::project.root / "assets/origins").generic_string());
             break;
         case Kind::Text:
             creator_.active = false;
@@ -925,7 +1009,13 @@ class Workspace {
         auto& edit = doc.edit;
         const auto assets=Editor::project.root/"assets";
         const auto relative=file.lexically_relative(assets).generic_string();
-        if (place && !relative.empty() && materialPath(relative) && edit.object() && edit.object()->role!="Camera") {
+        if (place && relative.starts_with("origins/") && originName(relative.substr(8))) {
+            auto name = relative.substr(8);
+            if (auto* stage = origin()) report(stage->insert(name), "Added nested Origin");
+            else originResult(Origin::insert(doc, name, false, ui_.gestures.shift ? edit.index : -1), "Added Origin");
+            return;
+        }
+        if (place && !relative.empty() && materialPath(relative) && edit.object() && edit.object()->renderable()) {
             doc.store("Assign material");
             edit.object()->material=relative;
             select(edit.index);
@@ -934,12 +1024,12 @@ class Workspace {
         }
         auto path=AssetImport::import(runtime_,file,assets,Editor::project.build/"bin/assets");
         if (!path) {report(fail(path.error()),{});return;}
-        files_.refresh();
+        files_.assetsChanged();
         if (path->parts.empty()) {
             std::string key;
             if (path->key.ends_with(".mat")) key = path->key;
             else if (path->paints.size() == 1) key = path->paints.begin()->second;
-            if (place && !key.empty() && edit.object() && edit.object()->role != "Camera") {
+            if (place && !key.empty() && edit.object() && edit.object()->renderable()) {
                 doc.store("Assign material");
                 edit.object()->material = key;
                 select(edit.index);
@@ -947,13 +1037,18 @@ class Workspace {
             report({}, "Imported " + path->key + "   " + path->warning);
             return;
         }
-        if (!place || !edit.scene().spatial() || DialogueGraph::editing(script_)) {
-            report({},"Imported "+path->key+"   Drag from Files to a 3D scene");
+        if (!place || DialogueGraph::editing(script_)) {
+            report({},"Imported "+path->key+"   Drag from Files to a scene");
             return;
         }
-        auto& camera=edit.scene().objects[edit.scene().camera()];
-        auto point=TransformTool::point(objects().view.world.camera().eye(camera),camera,objects().view.area,x,y);
-        const int index = AssetDrop::add(doc, *path, point);
+        Vec3 point{};
+        if (const int index = edit.scene().camera(); index >= 0) {
+            const auto& camera = edit.scene().objects[index];
+            point = TransformTool::point(objects().view.world.camera().eye(camera), camera, objects().view.area, x, y);
+        }
+        doc.store("Add model " + Authoring::ModelPlacement::nameOf(*path));
+        if (!origin()) SceneEdits::ensureCamera(edit.scene());
+        const int index = Authoring::ModelPlacement::add(edit.scene(), *path, point);
         const int parent = objects().edits.rootIndex;
         if (parent >= 0 && index >= 0) edit.scene().objects[index].parent = edit.scene().objects[parent].id;
         select(index);
@@ -1012,11 +1107,11 @@ class Workspace {
                 fileTop += 24;
             }
             files_.draw(ui_, width, fileTop, window, modifiedFile,
-                        [&](const auto& path) { return document_.usesFile(path); },
+                        [&](const auto& path) { return AssetMovePlan::fixed(path.lexically_relative(Editor::project.root).generic_string()); },
                         [&](const auto& path) { browse(path); },
                         [&](Status status) { report(std::move(status), componentFiles_.busy() ?
                             "Checking component changes" : "File operation complete"); },
-                        [&](const auto& from, const auto& to) { closePreview(from); return script_.fileMoved(from, to); },
+                        [&](auto& model, FileMoves::Batch moves) { return relocateFiles(model, moves); },
                         [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); },
                         [&](const auto& paths, auto format) {
                             report(conversion_.start(output_, paths, format), "Converting UI");
@@ -1063,7 +1158,7 @@ class Workspace {
             closeStages();
             select(document_.edit.index);
             objects().tree.reset();
-            files_.refresh();
+            files_.assetsChanged();
             refreshAt_ = {};
         }
         report(std::move(result), message);
@@ -1085,8 +1180,7 @@ class Workspace {
             return;
         }
         if (ui_.button({x + w * 7 / 10, y + 23, w * 3 / 10, 24}, "Unpack", false, edit)) {
-            document_.store("Unpack Origin");
-            object.origin.clear();
+            originResult(Origin::unpack(document_), "Unpacked Origin");
         }
     }
     void inspector(Alpha::Engine::Window* window) {
@@ -1171,7 +1265,7 @@ class Workspace {
         }
         auto* o = e.object();
         if (!o) {
-            if (stage || e.scene().spatial()) ui_.text({x, 160, w, 24}, "No selection", dim);
+            if (stage) ui_.text({x, 160, w, 24}, "No selection", dim);
             else {
                 inspector_.numericField(doc, 160, InspectorField::canvasWidth(), e.scene().canvasWidth, InspectorNumber::integer(1));
                 inspector_.numericField(doc, 190, InspectorField::canvasHeight(), e.scene().canvasHeight, InspectorNumber::integer(1));
@@ -1180,7 +1274,7 @@ class Workspace {
         }
         const bool protectedSelection = objects().edits.protectedSelection();
         if (e.selection().size() > 1) {
-            inspector_.body(x, w, e.scene().spatial() ? 652 : 441, [&] {
+            inspector_.body(x, w, o->spatial() ? 652 : 441, [&] {
                 auto status = inspector_.group(doc, x, w, edit, protectedSelection, [&] { duplicate(); }, [&] { eraseObject(); });
                 if (!status) report(std::move(status), {});
             });
@@ -1215,7 +1309,7 @@ class Workspace {
             return;
         }
         const int appearanceTop = o->spatial() ? 600 : 612;
-        const int componentTop = appearanceTop + (o->role == "Camera" ? 0 : o->role == "Model" ? 134 : 104);
+        const int componentTop = appearanceTop + (!o->renderable() ? 0 : o->rendererType() == "MeshRenderer" ? 134 : 104);
         inspector_.body(x, w, componentTop, [&] {
             objectFields(doc, x, w, object, edit, protectedSelection, appearanceTop, componentTop);
         });
@@ -1245,14 +1339,14 @@ class Workspace {
         };
         const auto identity = section(158, edit && !stage ? 365 : 311, "Object");
         inspector_.textField(identity.y, InspectorField::name(), o->name);
-        ui_.text({x, 218, 53, 23}, "Type", dim);
-        if (o->role == "Cube" || o->role == "Pyramid") {
-            if (ui_.button({x + 54, 218, w - 54, 23}, o->role, false, edit)) {
+        ui_.text({x, 218, 53, 23}, "Shape", dim);
+        if (o->rendererType() == "Primitive3D") {
+            if (ui_.button({x + 54, 218, w - 54, 23}, o->parts.shape, false, edit)) {
                 doc.store("Change shape");
-                o->role = o->role == "Cube" ? "Pyramid" : "Cube";
+                o->parts.shape = o->parts.shape == "Cube" ? "Pyramid" : "Cube";
             }
         } else {
-            ui_.text({x + 60, 218, w - 60, 23}, o->role, Palette::text);
+            ui_.text({x + 60, 218, w - 60, 23}, o->renderable() ? o->rendererType() : "None", Palette::text);
         }
         parentRow(248);
         ui_.separator({x, 272, w, 5});
@@ -1262,6 +1356,12 @@ class Workspace {
         }
         if (ui_.button({x + w / 2, 278, w / 2, 25}, "Delete", false, edit && !protectedSelection && e.scene().canErase(e.index))) {
             eraseObject();
+            return;
+        }
+        if (stage && edit && !o->origin.empty() &&
+            ui_.button({x, 310, w, 24}, "View Origin / " + o->origin)) {
+            const auto name = o->origin;
+            inspectOrigin(name);
             return;
         }
         if (e.object() && edit && !stage) {
@@ -1278,10 +1378,15 @@ class Workspace {
             inspector_.draft.clear();
             return;
         }
-        section(400, appearanceTop - 4, "Transform");
+        section(400, appearanceTop - 4, o->spatial() ? "Transform3D" : "Transform2D");
         inspector_.transform(doc, x, w, *o, object, edit);
-        if (o->role != "Camera") {
-            const auto appearance = section(appearanceTop, componentTop - 4, "Appearance");
+        if (o->renderable()) {
+            const auto appearance = ui_.group({x - 7, appearanceTop, w + 14, componentTop - appearanceTop - 4},
+                                               o->rendererType(), 75);
+            if (ui_.button({x + w - 69, appearanceTop + 1, 68, 24}, "Remove", false, edit)) {
+                ComponentAttachment::removeRenderer(doc, *o);
+                return;
+            }
             inspector_.textField(appearance.y, InspectorField::color(), o->color);
             Box swatch{x, appearanceTop + 58, w, 10};
             ui_.rawFill(swatch, o->rgb());
@@ -1292,8 +1397,8 @@ class Workspace {
                     return {};
                 });
             int row = appearanceTop + 72;
-            if (o->role == "Model") {
-                ui_.text({x, row, w, 24}, "Model: " + o->model, Palette::heading);
+            if (o->rendererType() == "MeshRenderer") {
+                inspector_.textField(row, InspectorField::model(), o->model);
                 row += 30;
             }
             components_.materials.field(ui_, x, row, w, o->material, edit);
@@ -1306,10 +1411,17 @@ class Workspace {
         auto& doc = objectDoc();
         components_.draw(ui_, doc, x, w, componentTop, object, inspector_.activeKey, inspector_.draft,
                          [&](int y, const auto& label, const auto& value, const auto& key) {
-                             inspector_.field(y, label, value, key);
+                             if constexpr (std::same_as<std::remove_cvref_t<decltype(key)>, InspectorField>)
+                                 inspector_.textField(y, key, value);
+                             else inspector_.field(y, label, value, key);
                          }, [&](int y, const auto& label, double value, const auto& type, const ComponentNumber* info) {
                              InspectorNumber number;
                              if (info) number = {info->integral ? .25 : .01, info->minimum, info->maximum, info->integral};
+                             if (type == "Primitive3D" && (label == "width" || label == "height" || label == "depth")) {
+                                 auto& scene = doc.edit.scene();
+                                 number = {scene.display(1), scene.display(1), scene.display(10000)};
+                                 value = scene.display(int(value));
+                             }
                              inspector_.numberBox(doc, inspector_.fieldBox(y, label), value, InspectorField::component(type, label), number);
                          });
         if (!components_.previewRequested.empty()) {
@@ -1394,7 +1506,7 @@ class Workspace {
                     return {};
                 }
             } else if (w >= 360 || !doc.edit.scene().spatial() || play_.playing())
-                ui_.text({a + 12, region.y, 92, 31}, play_.playing() ? "Game" : "Scene", 0xffffff);
+                ui_.text({a + 12, region.y, 92, 31}, play_.playing() ? "Game" : "Scene", Palette::text);
             const int left = SceneController::toolbarSpace(w, spatial);
             if (!play_.playing() && left >= 185) {
                 const auto& files = script_.files();
@@ -1447,7 +1559,8 @@ class Workspace {
         };
         auto material = [&](const auto& path) { return previewSurface(path); };
         if (spatial) {
-            auto status = viewport.drawWorld(runtime_, view, tiles_, selectObject, group, material);
+            auto status = viewport.drawWorld(runtime_, view, tiles_, selectObject, group, material, styled_,
+                                             [&](const Object& object) { return spriteFor(object); });
             if (!status && !testing_) {
                 if (message_ != status.error()) report(std::move(status), {});
                 return {};
@@ -1479,7 +1592,8 @@ class Workspace {
     void statusBar(bool overScene) {
         WorkspaceChrome::Status status{script_.pending(), document_.dirty, play_.playing(), DialogueGraph::editing(script_),
                                        viewedScene(), objects().view.transform.mode()};
-        WorkspaceChrome::statusBar(ui_, status, objects().view.navigation, overScene, dim);
+        WorkspaceChrome::statusBar(ui_, status, objects().view.navigation, overScene, dim, ThemePicker::width);
+        themes_.button(ui_, !play_.playing());
     }
 
     void prepare(EditorFrame& frame) {
@@ -1578,6 +1692,8 @@ class Workspace {
             output_.post(Output::Console, status.error(), Output::Error);
     }
     Status drawFrame(Window* window, float dt = 1.f / 60) {
+        auto profileFrame = dock_.profile(runtime_);
+        auto profileEditor = Alpha::Engine::FrameProfiler::zone(runtime_, "Editor", "Workspace");
         if (!finder_.active()) finder_.collectCompleted();
         if (componentFiles_.busy() && !build_.ready()) {
             input_.take(window);
@@ -1617,7 +1733,7 @@ class Workspace {
         if (asset_.slicing()) asset_.sprites.advance(dt);
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
         if (conversion_.ready()) {
-            files_.refresh();
+            files_.assetsChanged();
             report(conversion_.finish(), "UI converted");
         }
         if (!finder_.writing() && build_.ready()) {
@@ -1632,12 +1748,17 @@ class Workspace {
         components_.beginChoices();
         inspector_.numberHover = false;
         const bool fileMenu = files_.capturing();
-        if (auto* f = stageField(); f && f->active() && !choosing && ui_.mouse.pressed && !f->inside(ui_.mouse)) {
+        if (auto* f = stageField(); f && f->active() && !choosing && !themes_.active() && ui_.mouse.pressed && !f->inside(ui_.mouse)) {
             if (!f->finish()) ui_.mouse.pressed = false;
             syncStages();
         }
         auto* shortcuts = dock_.terminalFocused() || choosing || scrubbing || finder_.writing() || files_.naming()
             ? nullptr : window;
+        if (shortcuts && !fileMenu && !history_.open && !finder_.active() && !play_.playing() &&
+            window->isKeyPressed(Alpha::Engine::Key::F4) && !ui_.gestures.alt)
+            themes_.open();
+        const bool pickingTheme = themes_.active();
+        if (pickingTheme) shortcuts = nullptr;
         if (shortcuts && !fileMenu && !history_.open && !finder_.active() && !play_.playing() && componentHistoryFocused()) {
             using Alpha::Engine::Key;
             const bool ctrl = window->isKeyDown(Key::LeftCtrl) || window->isKeyDown(Key::RightCtrl);
@@ -1682,7 +1803,7 @@ class Workspace {
             }
         }
         const bool finding = finder_.active();
-        const bool modal = history_.open || finding;
+        const bool modal = history_.open || finding || pickingTheme;
         if (scrubbing) {
             if (!window || modal || play_.playing() || window->isKeyPressed(Alpha::Engine::Key::Escape)) {
                 inspector_.numberDrag.cancel(objectDoc());
@@ -1708,7 +1829,7 @@ class Workspace {
                 style_.toggleSafe(ui_, panels_);
             openStyle();
         }
-        auto events = input_.take(window);
+        auto events = input_.take(pickingTheme ? nullptr : window);
         const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(Alpha::Engine::Key::Grave) &&
             (window->isKeyDown(Alpha::Engine::Key::LeftCtrl) || window->isKeyDown(Alpha::Engine::Key::RightCtrl));
         dock_.begin(modal, terminalShortcut);
@@ -1729,7 +1850,7 @@ class Workspace {
             keyboard(*window);
         auto now = std::chrono::steady_clock::now();
         bool refresh = now >= refreshAt_ && !testing_;
-        EditorFrame frame(document_, components_, script_, ui_, play_, runtime_, window);
+        EditorFrame frame(document_, components_, script_, ui_, play_, runtime_, pickingTheme ? nullptr : window);
         frame.terminalToggle = terminalShortcut;
         frame.documentLocked = inspecting() || choosing || scrubbing || finder_.writing();
         if (refresh) {
@@ -1754,7 +1875,7 @@ class Workspace {
             objects().view.navigation = {};
         } else {
             Box area{scene.x + 2, scene.y + head, scene.w - 4, scene.h - head - 4};
-            objects().view.navigation = objects().view.mouse.read(ui_, area, viewedScene().spatial(), window, dt);
+            objects().view.navigation = objects().view.mouse.read(ui_, area, objects().view.spatialNavigation(), window, dt);
         }
         const bool graphActive = visible && !play_.playing() && DialogueGraph::editing(script_);
         if (!graphActive || ui_.mouse.pressed || typing || modal || customInput) graph_.blur();
@@ -1840,6 +1961,7 @@ class Workspace {
         }
         const auto& rendered = objects().view;
         Camera2D camera{-rendered.area.x / rendered.scale, -rendered.area.y / rendered.scale, rendered.scale};
+        themes_.beginFrame();
         if (custom) {
             WorkspaceChrome::controls(ui_, frame.drawing.items);
             auto i = frame.pane("Inspector");
@@ -1946,17 +2068,34 @@ class Workspace {
                 history_.open = false;
         }
         if (!style_.error.empty() && !style_.safe()) {
-            ui_.fill({0, ui_.height - 22, ui_.width, 22}, 0x522523);
-            ui_.text({8, ui_.height - 22, ui_.width - 16, 22},
+            const int available = ui_.width - ThemePicker::width;
+            ui_.fill({0, ui_.height - 22, available, 22}, 0x522523);
+            ui_.text({8, ui_.height - 22, available - 16, 22},
                      "F9  Editor UI   F10  Default    " + style_.error, 0xffd1c6);
         }
         files_.drawDrag(ui_, pointer);
+        if (themes_.active()) {
+            if (finding || history_.open || play_.playing() || platforms_) {
+                themes_.cancel(ui_);
+            } else {
+                ui_.mouse = pointer;
+                ui_.gestures = gestures;
+                if (!pickingTheme) ui_.mouse.pressed = false;
+                if (auto status = themes_.draw(ui_, pickingTheme ? window : nullptr); !status)
+                    report(std::move(status), {});
+            }
+        }
         if (auto result = ui_.finish(); !result)
             return result;
         if (window && camera != camera_) {
             if (auto result = window->setCamera(camera.x, camera.y, camera.zoom); !result)
                 return result;
             camera_ = camera;
+        }
+        if (!assetsBusy() && !files_.capturing() && !files_.naming()) {
+            if (files_.takeChanges()) indexAssets();
+            else if (!ui_.mouse.down && inspector_.activeKey.empty() && stages_.readyToSave() &&
+                     assetWatch_.changed()) indexAssets(true);
         }
         auto result = play_.tick(runtime_);
         if (!result && (play_.playing() || styled_)) {
@@ -2003,6 +2142,7 @@ class Workspace {
         if (auto result = reloadModule(); !result)
             return result;
         report(document_.load(), "Ready");
+        indexAssets();
         return play_.initialize(runtime_);
     }
     Status frame(float dt = 1.f / 60) {

@@ -1,8 +1,11 @@
 #pragma once
 
 #include "Materials.hpp"
+#include "GraphicsPlan.hpp"
 #include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Engine/Camera3D.hpp>
 #include <cstring>
+#include <limits>
 
 namespace Alpha::Engine::Render {
 
@@ -48,9 +51,44 @@ class FrameOverlay {
     };
     std::vector<Slot> slots_;
 
+    template<class T>
+    static const T* component(ComponentReader source) {
+        if (!source.find) return nullptr;
+        return static_cast<const T*>(source.find(source.context, T::type).instance);
+    }
+
+    static Status route(const DrawCommand& draw, std::span<const ScenePass> passes,
+                        std::vector<Quad>& quads, auto&& emit) {
+        const auto reader = draw.surface.components;
+        const auto* layer = component<RenderLayer>(reader);
+        if (layer && !layer->visible) return {};
+        const auto name = layer ? std::string_view(layer->name) : std::string_view("default");
+        const auto* mask = component<RenderMask>(reader);
+        const auto* texture = component<RenderTexture>(reader);
+        const auto z = draw.layer == DrawCommand::Layer::Projected ? std::numeric_limits<float>::lowest()
+                                                                  : std::numeric_limits<float>::max();
+        auto append = [&](unsigned slot, const ScenePass* pass) -> Status {
+            auto& quad = quads.emplace_back();
+            quad.z = z;
+            quad.pass = slot;
+            if (mask) quad.visibility = mask->bits;
+            if (pass && !pass->bind(quad, texture)) {
+                quads.pop_back();
+                return {};
+            }
+            return emit(quad);
+        };
+        if (passes.empty()) return append(0, nullptr);
+        for (unsigned i = 0; i < passes.size(); ++i) {
+            if (!passes[i].matches(name, false)) continue;
+            if (auto status = append(i, &passes[i]); !status) return status;
+        }
+        return {};
+    }
+
 public:
     [[nodiscard]] Status append(const OverlayServices& host, Snapshot& scene, Materials& materials,
-                                std::uint32_t pass = UINT32_MAX) {
+                                std::uint32_t pass = UINT32_MAX, std::span<const ScenePass> passes = {}) {
         scene.frameAtlases.clear();
         if (!host.frame || !host.frame->count) return {};
         const auto& frame = *host.frame;
@@ -82,40 +120,46 @@ public:
                     texture = slots_[slot].texture;
                 }
             }
-            const auto id = quads.size();
-            auto& quad = quads.emplace_back();
-            quad.id = id;
-            quad.pass = pass;
-            quad.overlayWindow = target;
-            for (unsigned j = 0; j < 4; ++j) {
-                quad.xy[j * 2] = draw.points[j].x;
-                quad.xy[j * 2 + 1] = draw.points[j].y;
-            }
-            auto channel = [&](unsigned shift) { return ((draw.color >> shift) & 255) / 255.f; };
-            quad.color = {channel(16), channel(8), channel(0), 1.f};
-            if (page) {
-                quad.filter = MaterialFilter::Nearest;
-                quad.texture = scene.frameAtlases[slot].get();
-                quad.uv = {float(draw.u) / page->width, float(draw.v) / page->height,
-                           float(draw.w) / page->width, float(draw.h) / page->height};
-            }
-            if (draw.mapping.mapped) {
-                quad.triangle = true;
-                for (unsigned j = 0; j < 3; ++j) {
-                    const auto& t = draw.mapping.corners[j];
-                    auto local = [](unsigned value, unsigned start, unsigned size) {
-                        const unsigned offset = std::clamp(value, start, start + size) - start;
-                        return static_cast<std::uint8_t>((offset * 255 + size / 2) / size);
-                    };
-                    quad.coordinates[2*j] = page ? local(t.u, draw.u, draw.w) : t.u;
-                    quad.coordinates[2*j+1] = page ? local(t.v, draw.v, draw.h) : t.v;
+            auto emit = [&](Quad& quad) -> Status {
+                const auto id = quads.size() - 1;
+                quad.id = id;
+                for (unsigned j = 0; j < 4; ++j) {
+                    quad.xy[j * 2] = draw.points[j].x;
+                    quad.xy[j * 2 + 1] = draw.points[j].y;
                 }
-            }
-            if (const auto* material = draw.surface.material) {
-                auto status = materials.apply(worker, id, quad, *material, draw.surface.components);
-                if (!status) return status;
-                if (page && material->filter.empty()) quad.filter = MaterialFilter::Nearest;
-            }
+                auto channel = [&](unsigned shift) { return ((draw.color >> shift) & 255) / 255.f; };
+                quad.color = {channel(16), channel(8), channel(0), 1.f};
+                if (page) {
+                    quad.filter = MaterialFilter::Nearest;
+                    quad.texture = scene.frameAtlases[slot].get();
+                    quad.uv = {float(draw.u) / page->width, float(draw.v) / page->height,
+                               float(draw.w) / page->width, float(draw.h) / page->height};
+                }
+                if (draw.mapping.mapped) {
+                    quad.triangle = true;
+                    for (unsigned j = 0; j < 3; ++j) {
+                        const auto& t = draw.mapping.corners[j];
+                        auto local = [](unsigned value, unsigned start, unsigned size) {
+                            const unsigned offset = std::clamp(value, start, start + size) - start;
+                            return static_cast<std::uint8_t>((offset * 255 + size / 2) / size);
+                        };
+                        quad.coordinates[2*j] = page ? local(t.u, draw.u, draw.w) : t.u;
+                        quad.coordinates[2*j+1] = page ? local(t.v, draw.v, draw.h) : t.v;
+                    }
+                }
+                if (const auto* material = draw.surface.material) {
+                    auto status = materials.apply(worker, id, quad, *material, draw.surface.components);
+                    if (!status) return status;
+                    if (page && material->filter.empty()) quad.filter = MaterialFilter::Nearest;
+                }
+                return {};
+            };
+            if (draw.layer == DrawCommand::Layer::Default) {
+                auto& quad = quads.emplace_back();
+                quad.pass = pass;
+                quad.overlayWindow = target;
+                if (auto status = emit(quad); !status) return status;
+            } else if (auto status = route(draw, passes, quads, emit); !status) return status;
         }
         return {};
     }

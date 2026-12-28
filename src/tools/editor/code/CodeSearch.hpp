@@ -238,7 +238,7 @@ class CodeSearch {
             const auto index = hit == hits_.end() ? 0 : hit - hits_.begin() + 1;
             ui.text({end - 129, top, 58, 22},
                     std::to_string(index) + "/" + std::to_string(hits_.size()) + (capped_ ? "+" : ""),
-                    hits_.empty() && !query_.empty() ? Palette::error : 0xbdbdbd, true);
+                    hits_.empty() && !query_.empty() ? Palette::error : Palette::secondary, true);
             for (int i : {0, 1})
                 if (ui.button({end - 70 + i * 24, top, 22, 22}, i ? ">" : "<", false, !hits_.empty())) {
                     step(d, !i);
@@ -272,9 +272,9 @@ class CodeSearch {
             if (it->end < pos) continue;
             const int a = std::max(0, d.column(std::max(pos, it->begin)) - left);
             const int b = std::min(box.w / 9, d.column(std::min(stop, it->end)) - left);
-            if (b > a) ui.fill({box.x + a * 9, box.y, (b - a) * 9, box.h}, 0x695428);
+            if (b > a) ui.fill({box.x + a * 9, box.y, (b - a) * 9, box.h}, Palette::match);
             else if (it->begin == it->end && a < box.w / 9)
-                ui.fill({box.x + a * 9, box.y, 2, box.h}, 0x695428);
+                ui.fill({box.x + a * 9, box.y, 2, box.h}, Palette::match);
         }
     }
 };

@@ -3,7 +3,9 @@
 #include <Alpha/Engine/Asset.hpp>
 #include <Alpha/Engine/GameJobs.hpp>
 #include <Alpha/Engine/FixedGraph.hpp>
-#if !ALPHA_PS1
+#if ALPHA_PS1
+#include <Alpha/Engine/detail/GameArenas.hpp>
+#else
 #include <atomic>
 #endif
 #include <Alpha/Engine/GameResources.hpp>
@@ -16,6 +18,19 @@
 namespace Alpha::Engine::detail {
 
 #if ALPHA_PS1
+inline Status readPackedValue(auto& stream, auto& decode) {
+    const unsigned size = stream.size();
+    if (size > GameLimits::resourceBytes) return fail("Packed value exceeds resource budget");
+    struct Buffer {
+        void* data;
+        ~Buffer() { resourceArena().release(data); }
+    } buffer{resourceArena().allocate(size ? size : 1)};
+    if (!buffer.data) return fail("Insufficient memory for packed value");
+    auto count = stream.read(buffer.data, size);
+    if (!count) return fail(count.error());
+    return decode(buffer.data, *count);
+}
+
 inline auto& sharedStorage() {
     using Pool = fixed_detail::FixedStore<GameLimits::resources, GameLimits::resourceBytes, 9>;
     alignas(Pool) static unsigned char bytes[sizeof(Pool)];
@@ -459,19 +474,17 @@ private:
         if (auto status = pack.open(); !status) return status;
         auto stream = pack.stream(key);
         if (!stream) return fail(stream.error());
-        const unsigned size = stream->size();
 #if ALPHA_PS1
-        if (size > GameLimits::resourceBytes) return fail("Packed value exceeds resource budget");
-        alignas(4) unsigned char buffer[GameLimits::resourceBytes];
-        auto* bytes = buffer;
+        return readPackedValue(*stream, decode);
 #else
+        const unsigned size = stream->size();
         std::unique_ptr<unsigned char[]> buffer(new (std::nothrow) unsigned char[size]);
         if (!buffer) return fail("Insufficient memory for packed value");
         auto* bytes = buffer.get();
-#endif
         auto count = stream->read(bytes, size);
         if (!count) return fail(count.error());
         return decode(bytes, *count);
+#endif
     }
 };
 

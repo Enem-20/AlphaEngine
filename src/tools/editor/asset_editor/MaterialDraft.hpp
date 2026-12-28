@@ -1,7 +1,11 @@
 #pragma once
-#include "ShaderReflection.hpp"
+#include <Alpha/Engine/Authoring/ShaderReflection.hpp>
+#include <Alpha/Engine/MaterialDocument.hpp>
+#include <Alpha/Engine/SaveFile.hpp>
 
 namespace Editor {
+using Alpha::Engine::Authoring::ShaderReflection;
+
 class MaterialDraft {
     using Value = Alpha::Json::Value;
     using Object = Alpha::Json::Object;

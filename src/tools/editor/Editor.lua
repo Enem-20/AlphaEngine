@@ -62,10 +62,10 @@ function editor:component(name,index)
     local obj=entry(index)
     if obj then return obj:getComponent("C:"..name) end
 end
-function editor:addComponent(name,index)
+function editor:addComponent(name,index,model)
     api.index=index or api.selection
     api.label="Add "..name
-    api.add=name
+    if name=="MeshRenderer" and model then api.addMesh=model else api.add=name end
     return self:component(name,index)
 end
 function editor:removeComponent(name,index)

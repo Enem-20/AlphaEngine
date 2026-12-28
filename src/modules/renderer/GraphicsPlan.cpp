@@ -73,6 +73,20 @@ Status camera(const Json::Value& data, GraphCamera& output) {
 }
 
 Status drawField(ScenePass& pass, const std::string& key, const Json::Value& value) {
+    if (key == "mask" || key == "cameraChannel") {
+        auto n = number(value);
+        if (!(n >= 0 && n <= UINT32_MAX && n == std::floor(n))) return fail("Expected an unsigned integer for " + key);
+        if (key == "mask") pass.mask = static_cast<unsigned>(n);
+        else {
+            if (pass.camera) return fail("Specify either camera or cameraChannel");
+            pass.channel = static_cast<unsigned>(n);
+        }
+        return {};
+    }
+    if (key == "camera") {
+        if (pass.channel) return fail("Specify either camera or cameraChannel");
+        return camera(value, pass.camera.emplace());
+    }
     auto s = text(value);
     if (!s) return fail("Expected a string for " + key);
     if (key == "layer") pass.layer = *s;
@@ -145,9 +159,20 @@ Result<GraphSource> graphPass(const Json::Value& entry, std::vector<ScenePass>& 
         } else if (key == "draws") {
             draws = value.getIf<Json::Array>();
             if (!draws) return fail("Expected a draws array");
-        } else if (key == "camera") {
-            if (auto status = camera(value, base.camera.emplace()); !status)
-                return std::unexpected(status.error());
+        } else if (key == "textures") {
+            const auto* names = value.getIf<Json::Array>();
+            if (!names || names->empty() || entry.find("input") || entry.find("inputs"))
+                return fail("Specify textures as an array of named render targets without input or inputs");
+            for (const auto& name : *names) {
+                const auto* target = text(name);
+                if (!target || std::ranges::find(source.inputs, *target) != source.inputs.end())
+                    return fail("Expected distinct render texture names");
+                source.inputs.push_back(*target);
+            }
+            base.textures = source.inputs;
+            node.selectiveTextures = true;
+        } else if (key == "camera" || key == "cameraChannel" || key == "mask") {
+            if (auto status = drawField(base, key, value); !status) return std::unexpected(status.error());
         } else if (key == "params") {
             auto params = vector4(value, false);
             if (!params) return std::unexpected(params.error());
@@ -174,7 +199,7 @@ Result<GraphSource> graphPass(const Json::Value& entry, std::vector<ScenePass>& 
     }
     if (node.name.empty()) node.name = node.target;
     const bool hasInputs = !source.named.empty() || !source.inputs.empty();
-    const bool geometry = draw || draws || base.camera.has_value();
+    const bool geometry = draw || draws || base.camera || base.channel || entry.find("mask") || node.selectiveTextures;
     if (type.empty()) type = !geometry && hasInputs && (!source.shader.empty() || node.target == "screen")
         ? "fullscreen" : "scene";
     if (type == "compute") {
@@ -319,24 +344,24 @@ Result<GraphicsPlan::Definition> GraphicsPlan::parse(std::string_view text) {
                     auto* flag = item.getIf<bool>();
                     if (!flag) return fail("Expected a boolean for enabled");
                     enabled = *flag;
-                } else if (post && field == "optional") {
+                } else if (!post) {
+                    if (auto status = drawField(pass, field, item); !status) return std::unexpected(status.error());
+                } else if (field == "optional") {
                     auto* flag = item.getIf<bool>();
                     if (!flag) return fail("Expected a boolean for optional");
                     effect.optional = *flag;
-                } else if (post && field == "params") {
+                } else if (field == "params") {
                     auto params = vector4(item, false);
                     if (!params) return fail("params: " + params.error());
                     effect.params = *params;
                 } else {
                     const auto* str = item.getIf<std::string>();
                     if (!str || str->empty() || str->contains('\0')) return fail("Expected a string for " + field);
-                    if (post && field == "shader") {
+                    if (field == "shader") {
                         if (!relative(*str)) return fail("Expected a relative shader path");
                         effect.shader = *str;
-                    } else if (post && field == "name") effect.name = *str;
-                    else if (!post) {
-                        if (auto status = drawField(pass, field, item); !status) return std::unexpected(status.error());
-                    } else return fail("Unknown field in " + key + ": " + field);
+                    } else if (field == "name") effect.name = *str;
+                    else return fail("Unknown field in " + key + ": " + field);
                 }
             }
             if (post && effect.shader.empty()) return fail("Missing effect shader");

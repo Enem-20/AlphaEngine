@@ -12,6 +12,12 @@ class OriginMerge {
     std::unordered_map<int, int> oldIndex_, newIndex_;
     OriginOrder order_;
 
+    static void follow(Object& child, const Object& parent, const Object& host) {
+        if (child.spatial() == parent.spatial() && child.spatial() == host.spatial())
+            Scene::followChild(child, child.pose(), parent.placement().transform(), host.placement().transform());
+        child.parent = host.id;
+    }
+
   public:
     OriginMerge(const Scene& previous, const Scene& source) : previous_(previous), source_(source) {}
     Status prepare() {
@@ -27,17 +33,15 @@ class OriginMerge {
     static Status identify(Scene& scene, int root, const Scene& base) {
         auto branch = scene.branch(root);
         if (branch.size() != base.objects.size()) return fail("Invalid Origin branch");
-        for (size_t i = 0; i < branch.size(); ++i) {
-            auto& obj = scene.objects[branch[i]];
-            obj.originNode = base.objects[i].id;
-            obj.originOverrides.clear();
-        }
+        for (size_t i = 0; i < branch.size(); ++i)
+            scene.objects[branch[i]].bindOrigin(base.objects[i]);
         return {};
     }
     Status apply(Scene& target, const Scene& baseline, const std::string& name, int skip) const {
-        if (std::ranges::none_of(target.objects, [&](auto& o) { return o.origin == name && o.id != skip; }))
+        if (std::ranges::none_of(target.objects, [&](auto& o) {
+                return o.origin == name && o.originPath.empty() && o.id != skip;
+            }))
             return {};
-        if (target.spatial() != source_.objects.front().spatial()) return fail("Origin space mismatch");
         Links links;
         if (auto status = links.resolve(target.objects); !status) return status;
         OriginInstances instances(target, links, name, skip);
@@ -64,12 +68,10 @@ class OriginMerge {
                     int parent = before_.parents[prev->second];
                     if (parent < 0 || original[parent] < 0) return fail("Origin parent changed");
                     const auto& host = baseline.objects[original[parent]];
-                    Scene::followChild(expected, expected.pose(),
-                                       previous_.objects[parent].placement().transform(),
-                                       host.placement().transform());
-                    expected.parent = host.id;
+                    follow(expected, previous_.objects[parent], host);
                     expected.id = obj.id;
-                    expected.originNode = obj.originNode;
+                    expected.bindOrigin(previous_.objects[prev->second]);
+                    if (legacy) expected.originNode = 0;
                     auto local = serialize(obj, "json"), base = serialize(expected, "json");
                     if (!local || !base || *local != *base)
                         return fail("Cannot delete overridden Origin node: " + obj.name);
@@ -84,11 +86,10 @@ class OriginMerge {
                 if (parent >= 0 && slots[parent] < 0) continue;
                 int slot = slots[i];
                 Object next = spec;
+                next.bindOrigin(spec);
                 if (parent >= 0) {
                     auto& host = target.objects[slots[parent]];
-                    Scene::followChild(next, spec.pose(), source_.objects[parent].placement().transform(),
-                                       host.placement().transform());
-                    next.parent = host.id;
+                    follow(next, source_.objects[parent], host);
                 }
                 if (slot < 0) {
                     if (oldIndex_.contains(spec.id)) continue;
@@ -96,7 +97,6 @@ class OriginMerge {
                     if (!id) return fail(id.error());
                     next.id = *id;
                     slots[i] = int(target.objects.size());
-                    next.originNode = spec.id;
                     target.objects.push_back(std::move(next));
                     continue;
                 }
@@ -106,13 +106,10 @@ class OriginMerge {
                 int p = before_.parents[prev];
                 if (p >= 0 && original[p] >= 0) {
                     auto& host = baseline.objects[original[p]];
-                    Scene::followChild(old, old.pose(), previous_.objects[p].placement().transform(),
-                                       host.placement().transform());
-                    old.parent = host.id;
+                    follow(old, previous_.objects[p], host);
                 }
-                OriginOverrides(next).merge(old, local, i == 0);
+                if (auto status = OriginOverrides(next).merge(old, local, i == 0); !status) return status;
                 next.id = local.id;
-                next.originNode = spec.id;
                 if (i == 0) {
                     next.origin = name;
                     next.parent = local.parent;

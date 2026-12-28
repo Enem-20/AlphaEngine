@@ -4,6 +4,8 @@
 #include <Alpha/Engine/GameLimits.hpp>
 #if !ALPHA_PS1
 #include <Alpha/Engine/Material.hpp>
+#include <Alpha/Engine/MeshTint.hpp>
+#include <Alpha/Engine/Primitive3D.hpp>
 #include <deque>
 #include <memory>
 #endif
@@ -25,11 +27,15 @@ class GameFrame {
     detail::GameBuffer<DrawCommand, capacity> commands_;
     detail::GameBuffer<TexturePage, GameLimits::dynamic ? 0 : 3> pages_;
     unsigned pageCount_{};
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+    RenderFrame::DrawOrder order_{~0u};
+#endif
 #if !ALPHA_PS1
     using Styles = std::deque<Material>;
     std::shared_ptr<Styles> styles_;
     std::vector<std::shared_ptr<const void>> retained_;
     std::vector<RenderObject> objects_;
+    RenderFrame::MeshViewport meshViewport_{};
 #endif
     FrameEncoder encoder_{commands_.data(), capacity};
 
@@ -51,23 +57,41 @@ public:
     void begin(TexturePage atlas = {}) noexcept {
         encoder_.begin(atlas);
         pageCount_ = 0;
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+        order_ = {~0u};
+#endif
 #if !ALPHA_PS1
         retained_.clear();
         if (styles_.use_count() == 1) styles_->clear();
         else styles_.reset();
         objects_.clear();
+        meshViewport_ = {};
 #endif
     }
 #if !ALPHA_PS1
+    void meshViewport(RenderFrame::MeshViewport view) noexcept { meshViewport_ = view; }
     [[nodiscard]] Status submitObject(const auto& object) {
         auto material = object.material();
         if (!material) return fail(material.error());
+        const auto* mesh = object.template getComponent<MeshRenderer>();
+        const auto* camera = object.template getComponent<Camera3D>();
+        const auto* primitive = object.template getComponent<Levels::Primitive3D>();
         objects_.push_back({object.id(), &object.transform(), object.components(), {
-            object.template getComponent<Rectangle>(), object.template getComponent<MeshRenderer>(),
-            object.template getComponent<Camera3D>(), object.template getComponent<Drawable>(),
+            object.template getComponent<Rectangle>(), mesh,
+            camera, object.template getComponent<Drawable>(),
             object.template getComponent<GraphicsProfile>(), object.template getComponent<RenderLayer>(),
-            *material, object.template getComponent<VertexAttributes>()}});
+            *material, object.template getComponent<VertexAttributes>(), mesh ? object.template getComponent<MeshTint>() : nullptr,
+            camera ? object.template getComponent<CameraView>() : nullptr, object.template getComponent<RenderMask>(),
+            object.template getComponent<RenderTexture>(), primitive,
+            primitive ? object.template getComponent<Levels::PrimitiveMaterial>() : nullptr}});
         return {};
+    }
+    void canvasFrom(unsigned first, ComponentReader owner) noexcept {
+        for (unsigned i = first; i < encoder_.size_; ++i) {
+            auto& command = encoder_.commands_[i];
+            command.layer = DrawCommand::Layer::Canvas;
+            command.surface.components = owner;
+        }
     }
     void filterFrom(unsigned start, auto&& keep) {
         if (start >= encoder_.size_) return;
@@ -103,6 +127,27 @@ public:
         return static_cast<unsigned short>(pageCount_);
     }
     void setAtlas(TexturePage atlas) noexcept { encoder_.atlas_ = atlas; }
+#if !ALPHA_PS1 || ALPHA_SCENE_MIXED
+    unsigned commandCount() const noexcept { return encoder_.size_; }
+    void setLayer(unsigned first, DrawCommand::Layer layer) noexcept {
+        for (unsigned i = first; i < encoder_.size_; ++i) encoder_.commands_[i].layer = layer;
+    }
+#endif
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+    void beginCanvas() noexcept {
+        if (order_.canvas == ~0u) order_.canvas = encoder_.size_;
+    }
+    void finishScene(unsigned first) noexcept {
+        if (first >= encoder_.size_) return;
+        auto* commands = encoder_.commands_;
+        auto canvas = order_.canvas;
+        if (canvas > first) {
+            canvas = 0;
+            while (canvas < first && commands[canvas].layer != DrawCommand::Layer::Canvas) ++canvas;
+        }
+        if (canvas < first) order_ = {canvas, first, encoder_.size_};
+    }
+#endif
     const TexturePage* texture(unsigned index) const noexcept {
         if (!index) return &encoder_.atlas_;
         return index <= pageCount_ ? &pages_[index - 1] : nullptr;
@@ -111,17 +156,24 @@ public:
         auto result = encoder_.frame(window);
         result.pages = pageCount_ ? &pages_[0] : nullptr;
         result.pageCount = pageCount_;
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+        if (order_.end) result.order = order_;
+#endif
 #if !ALPHA_PS1
         result.objects = objects_.data();
         result.objectCount = static_cast<unsigned>(objects_.size());
         if (styles_ && !styles_->empty()) result.styles = styles_;
         result.retained = retained_;
+        result.meshViewport = meshViewport_;
 #endif
         return result;
     }
     template<class Emit> [[nodiscard]] Status batch(Emit&& emit) {
         const auto original = encoder_.atlas_;
         const auto count = pageCount_;
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+        const auto order = order_;
+#endif
 #if !ALPHA_PS1
         const auto styles = styles_ ? styles_->size() : 0;
         const auto retained = retained_.size();
@@ -131,6 +183,9 @@ public:
         if (!status) {
             encoder_.atlas_ = original;
             pageCount_ = count;
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+            order_ = order;
+#endif
 #if !ALPHA_PS1
             if (styles_) styles_->resize(styles);
             retained_.resize(retained);
@@ -158,7 +213,9 @@ public:
     [[nodiscard]] static Status validateBuffers(const RenderFrame& frame) {
         if ((frame.count && !frame.commands) || (frame.pageCount && !frame.pages))
             return fail("Invalid frame buffers");
-#if !ALPHA_PS1
+#if ALPHA_PS1
+        if (!frame.order.valid(frame.count)) return fail("Invalid draw order");
+#else
         if (frame.objectCount && !frame.objects) return fail("Missing render objects");
         for (unsigned i = 0; i < frame.objectCount; ++i)
             if (!frame.objects[i].transform) return fail("Missing render transform");
@@ -186,7 +243,11 @@ public:
         if (auto status = validateBuffers(frame); !status) return status;
         return batch([&]() -> Status {
             for (unsigned i = 0; i < frame.count; ++i) {
+#if ALPHA_PS1
+                auto command = frame.command(i);
+#else
                 auto command = frame.commands[i];
+#endif
                 if (command.textured()) {
                     const auto* texture = frame.texture(command.surface.page);
                     if (!texture) return fail("Invalid frame texture page");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Contracts/Asset.hpp>
+#include <Alpha/Contracts/GpuProfile.hpp>
 #include <Alpha/Contracts/Parallel.hpp>
 #include <Alpha/Contracts/Window.hpp>
 #include <Alpha/Contracts/Service.hpp>
@@ -92,6 +93,9 @@ struct Host {
     bool (*autoReloadResource)(void*, const char*) noexcept = nullptr;
     const RenderFrame* frame{};
     ServiceReader services{};
+#if !ALPHA_PS1
+    GpuProfile* gpuProfile{};
+#endif
 };
 
 struct ResourceAccess {

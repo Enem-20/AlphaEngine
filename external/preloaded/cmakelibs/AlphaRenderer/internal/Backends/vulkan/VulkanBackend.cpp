@@ -101,6 +101,7 @@ struct VulkanBackend::Impl {
     Output primary;
     std::map<WindowId, std::unique_ptr<Output>> additional;
     Snapshot pending;
+    GpuProfile::Request profile;
     std::vector<Output*> views;
     SDL_Thread* thread{};
     std::mutex mutex;
@@ -175,7 +176,7 @@ struct VulkanBackend::Impl {
             auto& output = *views[index];
             if (!output.frames->ready()) return {};
             return output.frames->record(output.view.id, output.view.project(sorted, output.scratch), *batch, &output == first,
-                                         output.view.style.get());
+                                         output.view.style.get(), &output == &primary ? profile : GpuProfile::Request{});
         };
         auto recorded = views.size() == 1 ? record(0) : host.jobs.parallelFor(views.size(), record, 1);
         if (!recorded) return recorded;
@@ -283,6 +284,7 @@ struct VulkanBackend::Impl {
             views.push_back(output);
         }
         std::swap(scene, pending);
+        profile = GpuProfile::request(host.gpuProfile);
         task = Task::Draw;
         changed.notify_one();
         return {};

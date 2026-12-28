@@ -62,8 +62,27 @@ struct GameSession {
                 if (!features) return fail(features.error());
                 auto* meshes = SceneGeometry::present(world, features->nativeGeometry) ? &s.layers.meshes() : nullptr;
                 return s.device.drawScene(s.layers.frame, s.width, s.height, [&] {
+#if ALPHA_PS1 && ALPHA_SCENE_MIXED
+                    auto& frame = s.layers.frame;
+                    const auto first = frame.commandCount();
+                    auto width = s.width, height = s.height;
+                    const auto& camera = s.device.camera_;
+                    if (meshes && camera != Camera2D{}) {
+                        auto extent = [&](unsigned pixels, float origin) {
+                            float value = pixels / camera.zoom + 2 * origin;
+                            return value >= 1 && value <= 32767 ? unsigned(value + .5f) : pixels;
+                        };
+                        width = extent(width, camera.x);
+                        height = extent(height, camera.y);
+                    }
+                    auto result = renderScene(world, frame, assets, meshes, width, height,
+                                              features->nativeGeometry, &s.active->rectangles);
+                    if (result) frame.finishScene(first);
+                    return result;
+#else
                     return renderScene(world, s.layers.frame, assets, meshes, s.width, s.height,
                                        features->nativeGeometry, &s.active->rectangles);
+#endif
                 });
             };
         }

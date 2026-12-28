@@ -2,6 +2,8 @@
 #include "../src/modules/renderer/Materials.hpp"
 #include "../src/modules/renderer/FrameOverlay.hpp"
 #include "opengl/TextureCache.hpp"
+#include "opengl/DeferredDeletes.hpp"
+#include "opengl/DrawList.hpp"
 #include <chrono>
 #include <limits>
 #include <set>
@@ -88,10 +90,110 @@ static void textureReuse() {
     now += std::chrono::seconds(2);
     cache.collect(gl, now);
     CHECK(gl.live.empty());
+
+    unsigned calls{};
+    auto idle = [&] {
+        return cache.idle([&](auto collect) -> Status {
+            ++calls;
+            collect(gl);
+            return {};
+        }, now);
+    };
+    MUST(idle());
+    CHECK(!calls);
+    for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {i, nearest}, &large, false, uploaded, now));
+    cache.collect(gl, now);
+    CHECK_ERROR(cache.idle([](auto) -> Status { return fail("No GL context"); }, now));
+    CHECK(gl.live.size() == 6);
+    MUST(idle());
+    CHECK(calls == 1 && gl.live.size() == 4);
+    now += std::chrono::milliseconds(1999);
+    for (unsigned i = 0; i < 119; ++i) MUST(idle());
+    CHECK(calls == 1 && gl.live.size() == 4);
+    MUST(idle());
+    CHECK(calls == 2 && gl.live.empty());
+    const auto visible = draw(21, nearest, true);
+    cache.collect(gl, now);
+    MUST(idle());
+    CHECK(draw(21, nearest, false, false) == visible);
+    cache.collect(gl, now);
+    MUST(idle());
+    now += std::chrono::seconds(2);
+    MUST(idle());
+    MUST(idle());
+    CHECK(calls == 5 && gl.live.empty());
+}
+
+static void deferredDeletes() {
+    struct Driver {
+        struct Programs {
+            unsigned deleted{};
+            void destroy(unsigned id) { CHECK(!deleted && id == 3); deleted = id; }
+        } programs;
+        struct Framebuffers {
+            bool init(bool available) { return available; }
+            void (*deleteStorage)(int, const unsigned*){};
+        } framebuffers;
+        bool profile{};
+        unsigned buffers{}, textures{};
+        void deleteBuffers(int count, const unsigned* ids) {
+            CHECK(!buffers && count == 2 && ids[0] == 1 && ids[1] == 2);
+            buffers = count;
+        }
+        void deleteTextures(int count, const unsigned* ids) {
+            CHECK(!textures && count == 1 && *ids == 4);
+            textures = count;
+        }
+    } gl;
+    GL::DeferredDeletes pending;
+    const unsigned buffers[]{1, 2}, texture = 4;
+    pending.deleteBuffers(2, buffers);
+    pending.program(3);
+    pending.deleteTextures(1, &texture);
+    pending.renderbuffer(5);
+    CHECK(!pending.empty() && !gl.buffers && !gl.textures && !gl.programs.deleted);
+    pending.flush(gl);
+    CHECK(!pending.empty() && gl.buffers == 2 && gl.textures == 1 && gl.programs.deleted == 3);
+    gl.profile = true;
+    gl.framebuffers.deleteStorage = [](int count, const unsigned* ids) { CHECK(count == 1 && *ids == 5); };
+    pending.flush(gl);
+    CHECK(pending.empty());
+    gl.framebuffers.deleteStorage = nullptr;
+    pending.flush(gl);
+}
+
+static void spriteRuns() {
+    std::array<Quad, 8> quads{};
+    GL::DrawList list;
+    const std::array<unsigned, 1> texture{7}, other{9};
+    const auto split = [&](auto change) {
+        list.clear();
+        quads[3] = {};
+        change(quads[3]);
+        CHECK(list.append(quads, 0, texture, nullptr, 0) == 3);
+        CHECK(list.ranges().size() == 1 && list.sprites() == 3);
+    };
+    split([](auto& q) { q.triangle = true; });
+    split([](auto& q) { q.filter = MaterialFilter::Nearest; });
+    split([](auto& q) { q.overlayWindow = 2; });
+    split([](auto& q) { q.renderTexture = 0; });
+    split([](auto& q) { q.pass = 2; });
+    split([](auto& q) { q.state.stencil = Compare::Equal; });
+    ShaderDraw shader{};
+    split([&](auto& q) { q.shader = &shader; });
+    MeshDraw mesh{};
+    split([&](auto& q) { q.mesh = &mesh; });
+    Asset<Texture> image;
+    split([&](auto& q) { q.texture = &image; });
+    CHECK(list.append(quads, 3, other, nullptr, 0) == 4);
+    CHECK(list.append(quads, 4, texture, nullptr, 0) == quads.size());
+    CHECK(list.ranges().size() == 3 && list.sprites() == 8);
 }
 
 int main() {
+    spriteRuns();
     textureReuse();
+    deferredDeletes();
     Store store;
     Host host{};
     host.context = &store;
@@ -160,6 +262,20 @@ int main() {
     const auto next = scene.collect();
     CHECK(store.tasks == 2 && next[0].texture->get() == &store.second && next[0].color[0] == .25f);
     CHECK(next[1].texture->get() == &store.first && batch[0].texture->get() == &store.first);
+    auto repeat = [&](unsigned size) {
+        add(0, 1, local);
+        for (unsigned i = 1; i < size; ++i) add(1, i + 1, Material{.source="atlas.mat", .texture="first"});
+        MUST(materials.resolve(host, scene));
+        auto items = scene.collect();
+        CHECK(items.size() == size && items[0].texture->get() == &store.second && items[1].texture->get() == &store.first);
+    };
+    repeat(2);
+    CHECK(store.tasks == 2);
+    repeat(1024);
+    CHECK(store.tasks == 4);
+    ++store.epoch;
+    repeat(2);
+    CHECK(store.tasks == 6);
     MUST(materials.resolve(host, scene));
     CHECK(scene.textures.empty());
     store.missing = true;
@@ -256,6 +372,34 @@ int main() {
     windows.count = [](void*) noexcept -> std::size_t { return 2; };
     MUST(portable.append(host, scene, materials, 2));
     CHECK(scene.collect()[1].overlayWindow == 7);
+    {
+        MeshDraw model{};
+        auto& items = scene.shards.front().quads;
+        items.push_back(Quad{.z = -4, .id = 41, .xy = {7, 8, 16, 8, 16, 18, 7, 18}, .pass = 1});
+        items.push_back(Quad{.id = 42, .mesh = &model});
+        DrawCommand layers[]{commands[1], commands[0], commands[0]};
+        layers[0].layer = DrawCommand::Layer::Canvas;
+        layers[1].layer = DrawCommand::Layer::Projected;
+        auto mixed = frame;
+        mixed.commands = layers;
+        mixed.count = 3;
+        host.frame = &mixed;
+        ScenePass passes[2];
+        passes[0].space = ScenePass::Space::World;
+        passes[1].space = ScenePass::Space::Screen;
+        MUST(portable.append(host, scene, materials, UINT32_MAX, passes));
+        auto sorted = scene.collect();
+        CHECK(sorted.size() == 5 && sorted[0].world() && sorted[0].id == 42);
+        CHECK(sorted[1].pass == 1 && !sorted[1].overlayWindow && sorted[1].z < sorted[2].z);
+        CHECK(sorted[2].id == 41 && sorted[3].texture == old && !sorted[3].overlayWindow);
+        CHECK(sorted[4].overlayWindow == 7);
+        WindowView view{.camera = {1, 2, 2}};
+        std::vector<Quad> scratch;
+        auto projected = view.project(sorted, scratch);
+        CHECK(projected[1].xy == projected[2].xy && projected[1].xy[0] == 12 && projected[1].xy[1] == 12);
+        CHECK(projected[3].xy[0] == 2 * (sorted[3].xy[0] - 1) && projected[4].xy == sorted[4].xy);
+        host.frame = &frame;
+    }
     pixels[1] = pixel(0);
     ++frame.atlas.revision;
     MUST(portable.append(host, scene, materials));

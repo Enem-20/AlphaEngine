@@ -37,6 +37,7 @@ struct World {
     SettingsState settings{config, windows, jobs, access};
     SharedOwner sharedOwner;
     ResourceRegistry resources;
+    RuntimeProfile profile;
     Host host;
     std::vector<OverlayQuad> overlay;
     bool layingOut{};

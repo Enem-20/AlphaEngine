@@ -39,6 +39,8 @@ struct alignas(64) Quad {
     WindowId overlayWindow{};
     bool triangle{};
     std::array<std::uint8_t, 6> coordinates{};
+    unsigned visibility = 1;
+    std::uint32_t renderTexture = UINT32_MAX;
 
     std::array<float, 2> texCoord(unsigned i) const noexcept {
         return {uv[0] + uv[2] * (coordinates[2*i] / 255.f),
@@ -127,6 +129,7 @@ struct GraphNode {
     std::vector<Output> extra;
     std::vector<std::uint32_t> inputOutputs;
     std::string effectName;
+    bool selectiveTextures{};
 
     std::uint32_t& outputSlot(std::size_t i) noexcept { return i ? extra[i - 1].slot : slot; }
     std::uint32_t outputSlot(std::size_t i) const noexcept { return i ? extra[i - 1].slot : slot; }

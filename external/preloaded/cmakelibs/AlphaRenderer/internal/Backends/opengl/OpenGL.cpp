@@ -1,10 +1,10 @@
 #include "OpenGL.hpp"
-#include "GraphTargets.hpp"
-#include "TextureCache.hpp"
-#include "DrawList.hpp"
-#include "SpritePass.hpp"
+#include "GpuTimer.hpp"
+#include "Programs.hpp"
+#include "FrameRenderer.hpp"
+#include "MaterialResources.hpp"
+#include "DeferredDeletes.hpp"
 #include <cstdio>
-#include <limits>
 
 namespace Alpha::Engine::Render {
 namespace {
@@ -31,48 +31,18 @@ PresentMode currentMode(int fallback) {
     return actual == 0 ? PresentMode::Immediate : PresentMode::Fifo;
 }
 
-struct GLWindow;
-
-struct Scene {
-    std::span<const Quad> sorted;
-    std::span<const DrawRange> ranges;
-    std::span<const GLuint> samplers;
-    SpriteStaging& staging;
-    int width, height;
-    SpriteStream* stream;
-};
-
-constexpr Vertex fullscreen[]{
-    {0,0,{},0,0}, {1,0,{},1,0}, {1,1,{},1,1}, {0,1,{},0,1}
-};
-
-class PostProcess {
-    const Framebuffers& fb;
-    std::array<GLuint, 2> textures{}, framebuffers{};
-    std::vector<GLuint> shaders;
-    int width{}, height{};
-    GLsizei count{};
-
-    Status resize(const GLWindow&, int, int, GLsizei);
-
-public:
-    explicit PostProcess(const Framebuffers& f) : fb(f) {}
-    Status prepare(GLWindow&, const Host&, std::span<const PostEffect>, int, int);
-    void draw(GLWindow&, std::span<const PostEffect>) const;
-    void release(PFNGLDELETETEXTURESPROC deleteTextures, bool current = true);
-};
-
 struct GLWindow {
     const Profile& profile;
     PresentMode& lastMode;
+    DeferredDeletes& pending;
     SDL_Window* window{};
     SDL_GLContext context{};
     GLuint program{}, indexBuffer{}, vertexBuffer{}, vao{};
     SpriteStream instances;
     Programs programs;
     Framebuffers framebuffers;
-    PostProcess post{framebuffers};
-    GraphTargets targets;
+    FrameRenderer renderer{framebuffers};
+    GpuTimer timer;
     ShaderLimits limits{};
     std::vector<GLuint> bound;
     GLint maxTextureSize{};
@@ -119,15 +89,16 @@ struct GLWindow {
     PFNGLDELETETEXTURESPROC deleteTextures{};
     PFNGLFINISHPROC finish{};
 
-    GLWindow(const Profile& requested, PresentMode& last) : profile(requested), lastMode(last) {}
+    GLWindow(const Profile& requested, PresentMode& last, DeferredDeletes& deletes)
+        : profile(requested), lastMode(last), pending(deletes) {}
     GLWindow(const GLWindow&) = delete;
     GLWindow& operator=(const GLWindow&) = delete;
 
     ~GLWindow() {
         if (context) {
             if (SDL_GL_GetCurrentContext() == context) {
-                post.release(deleteTextures);
-                targets.release(*this);
+                timer.release();
+                renderer.release(*this);
                 programs.clear(programs.destroy);
                 instances.release(*this);
                 if (vertexBuffer) deleteBuffers(1, &vertexBuffer);
@@ -137,8 +108,21 @@ struct GLWindow {
         if (window) SDL_DestroyWindow(window);
     }
 
-    Status activate() const {
-        return require(SDL_GL_MakeCurrent(window, context), "SDL_GL_MakeCurrent");
+    void retire() {
+        if (vertexBuffer) {
+            pending.deleteBuffers(1, &vertexBuffer);
+            vertexBuffer = 0;
+        }
+        instances.release(pending);
+        renderer.retire(pending);
+        programs.clear([&](GLuint id) { pending.program(id); });
+    }
+
+    Status activate() {
+        if (auto status = require(SDL_GL_MakeCurrent(window, context), "SDL_GL_MakeCurrent"); !status)
+            return status;
+        if (!pending.empty()) pending.flush(*this);
+        return {};
     }
 
     void setPresentMode(PresentMode mode) {
@@ -338,64 +322,6 @@ struct GLWindow {
         return require(SDL_ShowWindow(window), "SDL_ShowWindow");
     }
 
-    Result<GLuint> upload(const Texture* pixels, MaterialFilter filter, GLuint reuse) const {
-        constexpr std::uint8_t white[]{255, 255, 255, 255};
-        const auto width = pixels ? pixels->width : 1u;
-        const auto height = pixels ? pixels->height : 1u;
-        if (!width || !height || width > static_cast<unsigned>(maxTextureSize) ||
-            height > static_cast<unsigned>(maxTextureSize) ||
-            (pixels && pixels->pixels.size() != std::uint64_t{width} * height * 4))
-            return fail("Invalid or unsupported OpenGL material texture size");
-
-        GLuint texture = reuse;
-        if (!texture) genTextures(1, &texture);
-        bindTexture(GL_TEXTURE_2D, texture);
-        const auto* data = pixels ? pixels->pixels.data() : white;
-        if (reuse) {
-            texSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
-                          GL_RGBA, GL_UNSIGNED_BYTE, data);
-        } else {
-            const GLint sampling = filter == MaterialFilter::Nearest ? GL_NEAREST : GL_LINEAR;
-            texParameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampling);
-            texParameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampling);
-            texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-            texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-            texImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
-                       0, GL_RGBA, GL_UNSIGNED_BYTE, data);
-        }
-        bindTexture(GL_TEXTURE_2D, 0);
-        if (auto status = checkGL(); !status) {
-            if (!reuse) deleteTextures(1, &texture);
-            return std::unexpected(std::move(status).error());
-        }
-        return texture;
-    }
-
-    Result<Geometry> upload(const Model& data) const {
-        if (data.vertices.empty() || data.indices.empty() || data.indices.size() % 3 ||
-            data.indices.size() > std::size_t(std::numeric_limits<GLsizei>::max()) ||
-            data.vertices.size() > std::size_t(std::numeric_limits<GLsizeiptr>::max()) / sizeof(ModelVertex) ||
-            data.indices.size() > std::size_t(std::numeric_limits<GLsizeiptr>::max()) / sizeof(std::uint32_t) ||
-            std::ranges::any_of(data.indices, [&](auto index) { return index >= data.vertices.size(); }))
-            return fail("Invalid OpenGL model geometry");
-        Geometry result{};
-        result.indexCount = static_cast<GLsizei>(data.indices.size());
-        generateBuffers(2, result.buffers.data());
-        bindBuffer(GL_ARRAY_BUFFER, result.buffers[0]);
-        bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.vertices.size_bytes()),
-                   data.vertices.data(), GL_STATIC_DRAW);
-        bindBuffer(GL_ELEMENT_ARRAY_BUFFER, result.buffers[1]);
-        bufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.indices.size_bytes()),
-                   data.indices.data(), GL_STATIC_DRAW);
-        bindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-        bindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
-        if (auto status = checkGL(); !status) {
-            deleteBuffers(2, result.buffers.data());
-            return std::unexpected(std::move(status).error());
-        }
-        return result;
-    }
-
     void setBlend(MaterialBlend mode) {
         if (activeBlend == mode) return;
         if (mode == MaterialBlend::Opaque) disable(GL_BLEND);
@@ -411,52 +337,16 @@ struct GLWindow {
     }
 
     Status drawCurrent(const Host& host, std::span<const Quad> sorted, const DrawList& list,
-                       SpriteStaging& staging, const WindowView& view) {
+                       SpriteStaging& staging, const WindowView& view, GpuProfile::Request request) {
         setPresentMode(view.presentMode);
         int width{}, height{};
         auto size = require(SDL_GetWindowSizeInPixels(window, &width, &height), "SDL_GetWindowSizeInPixels");
         if (!size) return size;
         if (width <= 0 || height <= 0) return {};
-        if (instances.enabled()) {
-            auto status = instances.reserve(*this, std::min(batchSize, list.sprites()));
-            if (!status) return status;
-        }
-        if (auto status = programs.bind(host, profile, list.programs()); !status) {
-            programs.collect();
-            return status;
-        }
-        static const FrameStyle defaults;
-        const auto& style = view.style ? *view.style : defaults;
-        Status prepared;
-        if (style.graph) {
-            post.release(deleteTextures);
-            prepared = targets.prepare(*this, host, *style.graph, width, height);
-        } else {
-            targets.release(*this);
-            prepared = post.prepare(*this, host, style.effects, width, height);
-        }
-        programs.collect();
-        if (!prepared) return prepared;
-        const auto ranges = list.ranges();
-        const auto overlay = OverlayRange::select(ranges, view.id, [&](const DrawRange& range) {
-            return sorted[range.end - 1].overlayWindow;
-        });
-        const Scene scene{sorted, ranges.first(overlay.sceneEnd), list.samplers(), staging, width, height,
-                          instances.enabled() ? &instances : nullptr};
-        if (style.graph) drawGraph(scene, style);
-        else {
-            viewport(0, 0, width, height);
-            clearScene(style.background);
-            drawScene(scene);
-            if (!style.effects.empty()) post.draw(*this, style.effects);
-        }
-        if (overlay.first != overlay.end) {
-            const auto first = overlay.first ? ranges[overlay.first - 1].end : 0;
-            auto ui = scene;
-            ui.ranges = ranges.subspan(overlay.first, overlay.end - overlay.first);
-            drawScene(ui, nullptr, 0, first);
-        }
-        if (auto status = checkGL(); !status) return status;
+        const bool timed = request && timer.begin(profile, request);
+        auto status = renderer.draw(*this, host, sorted, list, staging, view, width, height);
+        if (timed) timer.end();
+        if (!status) return status;
         if (auto status = require(SDL_GL_SwapWindow(window), "SDL_GL_SwapWindow"); !status) return status;
         ++presented;
         return {};
@@ -496,296 +386,19 @@ struct GLWindow {
         } else if (old.stencil != Compare::Off) disable(GL_STENCIL_TEST);
         if (old.writeMask != next.writeMask) stencilMask(next.writeMask);
     }
-
-    void clearScene(const std::array<float, 4>& bg) const {
-        clearColor(bg[0], bg[1], bg[2], bg[3]);
-        clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (limits.stencil ? GL_STENCIL_BUFFER_BIT : 0));
-    }
-
-    void drawScene(const Scene& scene, const GraphNode* node = nullptr, GLuint input = 0, std::size_t start = 0) {
-        const auto& [sorted, all, samplers, staging, width, height, streamBuffer] = scene;
-        if (all.empty()) return;
-        auto ranges = all;
-        float targetWidth = width, targetHeight = height;
-        if (node) {
-            auto lower = [&](std::uint64_t pass) {
-                return std::ranges::lower_bound(all, pass, {}, [&](const DrawRange& range) {
-                    return sorted[range.end - 1].pass;
-                });
-            };
-            const auto begin = lower(node->firstPass);
-            const auto end = lower(std::uint64_t{node->firstPass} + node->passCount);
-            if (begin == end) return;
-            if (begin != all.begin()) start = (begin - 1)->end;
-            ranges = {begin, end};
-            const auto extent = node->extent.size(width, height);
-            targetWidth = static_cast<float>(extent[0]);
-            targetHeight = static_cast<float>(extent[1]);
-        }
-        const float flip = node ? -1.f : 1.f;
-        GLuint activeUnit{}, highestUnit{}, activeProgram = program;
-        auto bind = [&](GLuint unit, GLuint texture) {
-            if (bound[unit] == texture) return;
-            if (activeUnit != unit) {
-                activeTexture(GL_TEXTURE0 + unit);
-                activeUnit = unit;
-            }
-            bindTexture(GL_TEXTURE_2D, texture);
-            bound[unit] = texture;
-        };
-        auto material = [&](const DrawRange& range) {
-            bind(0, input ? input : range.albedo);
-            auto* linked = range.shader ? programs.binding(range.program) : nullptr;
-            const auto next = linked ? linked->id : program;
-            if (activeProgram != next) {
-                programs.use(next);
-                activeProgram = next;
-            }
-            if (linked) {
-                const auto count = static_cast<GLuint>(range.shader->textures.size());
-                highestUnit = std::max(highestUnit, count);
-                for (GLuint i = 0; i < count; ++i)
-                    bind(i + 1, samplers[range.firstSampler + i]);
-                programs.upload(*linked, *range.shader);
-            }
-            setBlend(range.blend);
-        };
-        constexpr RasterState defaults{.depth = Compare::Off, .depthWrite = 1};
-        RasterState active = defaults;
-        GLuint extraBuffer{};
-        std::size_t extraCount{};
-        auto extras = [&](GLuint buffer, const VertexStream* stream) {
-            if (extraBuffer == buffer) return;
-            extraBuffer = buffer;
-            const auto count = stream ? stream->widths.size() : 0;
-            bindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-            for (std::size_t j = count; j < extraCount; ++j) {
-                disableAttribute(9 + j);
-                pointer(9 + j, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), nullptr);
-            }
-            if (stream) {
-                bindBuffer(GL_ARRAY_BUFFER, buffer);
-                std::size_t offset{};
-                for (std::size_t j = 0; j < count; ++j) {
-                    if (j >= extraCount) enableAttribute(9 + j);
-                    pointer(9 + j, stream->widths[j], GL_FLOAT, GL_FALSE, stream->stride * sizeof(float),
-                            reinterpret_cast<void*>(offset));
-                    offset += stream->widths[j] * sizeof(float);
-                }
-            }
-            extraCount = count;
-        };
-        const Geometry* current{};
-        SpritePass sprites(staging, streamBuffer, sorted.first(ranges.back().end));
-        std::size_t first = start;
-        for (const auto& range : ranges) {
-            const auto& item = sorted[first];
-            auto state = item.state;
-            if (state.depth == Compare::Auto) state.depth = item.world() ? Compare::LessEqual : Compare::Off;
-            if (state.depthWrite < 0)
-                state.depthWrite = item.world() && range.blend == MaterialBlend::Opaque && state.depth != Compare::Off;
-            if (state.depth == Compare::Off && state.depthWrite) state.depth = Compare::Always;
-            if (active != state) {
-                raster(active, state, node != nullptr);
-                active = state;
-            }
-            if (range.mesh && !current) sprites.end(*this);
-            extras(range.attributes, item.mesh ? item.mesh->stream : nullptr);
-            material(range);
-            if (range.mesh) {
-                if (!current) {
-                    disableAttribute(1);
-                    enableAttribute(4);
-                    vertexAttrib3f(2, 0, 0, flip);
-                }
-                if (current != range.mesh) {
-                    current = range.mesh;
-                    bindMesh(*current);
-                }
-                const auto values = item.world() ? meshConstants(item, targetWidth, targetHeight)
-                                                 : meshConstants(item, width, height);
-                vertexAttrib4fv(1, values.color.data());
-                vertexAttrib4fv(5, values.rowX.data());
-                vertexAttrib4fv(6, values.rowY.data());
-                vertexAttrib4fv(7, values.rowW.data());
-                vertexAttrib4fv(8, values.uv.data());
-                drawElements(GL_TRIANGLES, current->indexCount, GL_UNSIGNED_INT, nullptr);
-                first = range.end;
-                continue;
-            }
-            if (first == start || current) {
-                if (current) bindQuads();
-                current = nullptr;
-                sprites.begin(*this, width, height, flip);
-            }
-            sprites.draw(*this, first, range.end);
-            first = range.end;
-        }
-        if (current) bindQuads();
-        else sprites.end(*this);
-        extras(0, nullptr);
-        if (active != defaults) raster(active, defaults, node != nullptr);
-        if (activeProgram != program) programs.use(program);
-        for (GLuint unit = 0; unit <= highestUnit; ++unit) bind(unit, 0);
-        if (activeUnit) activeTexture(GL_TEXTURE0);
-    }
-
-    void drawGraph(const Scene& scene, const FrameStyle& style) {
-        const auto& graph = *style.graph;
-        constexpr std::array white{1.f, 1.f, 1.f, 1.f};
-        bool quadReady = false;
-        for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
-            const auto& node = graph.nodes[i];
-            targets.begin(*this, node, scene.width, scene.height);
-            if (node.kind != GraphKind::Fullscreen) {
-                quadReady = false;
-                clearScene(node.kind == GraphKind::Depth ? white : style.background);
-                drawScene(scene, &node, node.inputs.empty() ? 0 : targets.input(graph, node.inputs[0]));
-            } else {
-                const auto& bg = style.background;
-                clearColor(bg[0], bg[1], bg[2], bg[3]);
-                clear(GL_COLOR_BUFFER_BIT);
-                if (!quadReady) {
-                    bufferData(GL_ARRAY_BUFFER, sizeof(fullscreen), fullscreen, GL_STREAM_DRAW);
-                    setBlend(MaterialBlend::Opaque);
-                    quadReady = true;
-                }
-                const auto count = node.program ? node.inputs.size() : 1;
-                for (std::size_t unit = 0; unit < count; ++unit) {
-                    if (unit) activeTexture(GL_TEXTURE0 + static_cast<GLuint>(unit));
-                    bindTexture(GL_TEXTURE_2D, targets.input(graph, node.inputs[unit]));
-                }
-                programs.use(targets.shader(i));
-                vertexAttrib3f(2, 2.f, -2.f, node.slot == UINT32_MAX ? 1.f : -1.f);
-                disableAttribute(1);
-                vertexAttrib4fv(1, node.program ? node.params.data() : white.data());
-                drawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
-                enableAttribute(1);
-                programs.use(program);
-                for (std::size_t unit = count; unit > 0; --unit) {
-                    bindTexture(GL_TEXTURE_2D, 0);
-                    if (unit > 1) activeTexture(GL_TEXTURE0 + static_cast<GLuint>(unit - 2));
-                }
-            }
-            targets.resolve(*this, node);
-        }
-    }
 };
-
-void PostProcess::release(PFNGLDELETETEXTURESPROC deleteTextures, bool current) {
-    if (!count) return;
-    if (fb.blit && current) fb.destroy(count, framebuffers.data());
-    deleteTextures(count, textures.data());
-    count = 0;
-}
-
-Status PostProcess::resize(const GLWindow& gl, int w, int h, GLsizei images) {
-    if (w == width && h == height && images == count) return {};
-    if (w > gl.maxTextureSize || h > gl.maxTextureSize)
-        return fail("OpenGL post-processing exceeds the maximum texture size");
-    release(gl.deleteTextures);
-    width = w;
-    height = h;
-    count = images;
-    gl.genTextures(count, textures.data());
-    if (fb.blit) fb.generate(count, framebuffers.data());
-    bool complete = true;
-    for (int i = 0; i < count; ++i) {
-        gl.bindTexture(GL_TEXTURE_2D, textures[i]);
-        gl.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        gl.texParameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        gl.texParameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        gl.texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl.texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        if (fb.blit) {
-            fb.bind(GL_FRAMEBUFFER, framebuffers[i]);
-            fb.attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
-            complete = fb.check(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-            if (!complete) break;
-        }
-    }
-    if (fb.blit) fb.bind(GL_FRAMEBUFFER, 0);
-    gl.bindTexture(GL_TEXTURE_2D, 0);
-    auto status = gl.checkGL();
-    if (!status || !complete) {
-        release(gl.deleteTextures);
-        if (!status) return status;
-        return fail("Incomplete OpenGL post-processing framebuffer");
-    }
-    return {};
-}
-
-Status PostProcess::prepare(GLWindow& gl, const Host& host, std::span<const PostEffect> effects, int w, int h) {
-    shaders.clear();
-    if (effects.empty()) {
-        release(gl.deleteTextures);
-        return {};
-    }
-    if (auto s = gl.framebuffers.init(gl.profile); !s) return s;
-    for (const auto& effect : effects) {
-        if (!effect.program || effect.program->wordCount || effect.program->samplerCount)
-            return fail("OpenGL post-processing expects only albedo and tint");
-        auto linked = gl.programs.resolve(host, gl.profile, *effect.program);
-        if (!linked) return std::unexpected(std::move(linked).error());
-        shaders.push_back((*linked)->id);
-    }
-    return resize(gl, w, h, fb.blit && effects.size() > 1 ? 2 : 1);
-}
-
-void PostProcess::draw(GLWindow& gl, std::span<const PostEffect> effects) const {
-    constexpr Vertex quads[]{
-        {0,0,{},0,0}, {1,0,{},1,0}, {1,1,{},1,1}, {0,1,{},0,1},
-        {0,0,{},0,1}, {1,0,{},1,1}, {1,1,{},1,0}, {0,1,{},0,0}
-    };
-    gl.bufferData(GL_ARRAY_BUFFER, sizeof(quads), quads, GL_STREAM_DRAW);
-    gl.vertexAttrib3f(2, 2.f, -2.f, 0.f);
-    gl.disableAttribute(1);
-    gl.setBlend(MaterialBlend::Opaque);
-    if (fb.blit) {
-        fb.bind(GL_DRAW_FRAMEBUFFER, framebuffers[0]);
-        fb.blit(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    } else {
-        gl.bindTexture(GL_TEXTURE_2D, textures[0]);
-        fb.copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
-        constexpr float white[]{1,1,1,1};
-        gl.vertexAttrib4fv(1, white);
-        gl.drawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
-    }
-    for (std::size_t i = 0; i < effects.size(); ++i) {
-        const bool last = i + 1 == effects.size();
-        if (fb.blit) {
-            fb.bind(GL_FRAMEBUFFER, last ? 0 : framebuffers[(i + 1) % 2]);
-            gl.bindTexture(GL_TEXTURE_2D, textures[i % 2]);
-        } else {
-            fb.copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
-        }
-        gl.clear(GL_COLOR_BUFFER_BIT);
-        gl.programs.use(shaders[i]);
-        gl.vertexAttrib4fv(1, effects[i].params.data());
-        gl.drawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT,
-                        last ? nullptr : reinterpret_cast<void*>(6 * sizeof(GLushort)));
-    }
-    gl.bindTexture(GL_TEXTURE_2D, 0);
-    gl.enableAttribute(1);
-    gl.programs.use(gl.program);
-}
 
 }
 
 struct OpenGL::Impl {
     const Host& host;
     PresentMode lastMode = PresentMode::Fifo;
+    DeferredDeletes pending;
     std::unique_ptr<GLWindow> main;
     std::map<WindowId, GLWindow> extra;
     SpriteStaging staging;
-    using TextureKey = GL::TextureCache::Key;
-    struct Image { GLuint id; bool used; };
-    GL::TextureCache images;
-    std::map<std::uint64_t, Geometry> geometry;
-    std::map<std::uint64_t, Image> streams;
+    MaterialResources resources;
     DrawList list;
-    std::vector<TextureKey> last;
-    std::vector<GLuint> selected;
     struct Draw {
         GLWindow* target;
         const WindowView* view;
@@ -793,114 +406,27 @@ struct OpenGL::Impl {
     };
     std::vector<Draw> draws;
 
-    Status prepareMaterials(GLWindow& window, std::span<const Quad> sorted, ShaderLimits limits) {
-        last.resize(limits.samplers + 1);
-        selected.assign(last.size(), 0);
-        bool uploaded = false;
-        auto resolve = [&](std::size_t unit, const Asset<Texture>* asset, MaterialFilter filter) -> Status {
-            if ((unit && !asset) || (asset && (!*asset || !asset->version())))
-                return fail("Invalid OpenGL material texture");
-            const TextureKey key{asset ? asset->version() : 0, asset ? filter : MaterialFilter::Nearest};
-            if (!selected[unit] || key != last[unit]) {
-                auto image = images.resolve(window, key, asset ? asset->get() : nullptr, !extra.empty(), uploaded);
-                if (!image) return std::unexpected(std::move(image).error());
-                selected[unit] = *image;
-                last[unit] = key;
+    Status idle() {
+        return resources.idle([&](auto collect) -> Status {
+            auto* active = main.get();
+            const auto context = SDL_GL_GetCurrentContext();
+            if (context != main->context) {
+                auto it = std::ranges::find_if(extra, [&](const auto& pair) { return pair.second.context == context; });
+                if (it != extra.end()) active = &it->second;
+                else if (auto status = main->activate(); !status) return status;
             }
-            return {};
-        };
-        Status status;
-        for (std::size_t i = 0; i < sorted.size(); ++i) {
-            const auto& quad = sorted[i];
-            const Geometry* mesh{};
-            GLuint attributes{};
-            if (quad.mesh) {
-                const auto* model = quad.mesh->model;
-                if (!model || !*model || !model->version()) {
-                    status = fail("Invalid OpenGL mesh draw");
-                    break;
-                }
-                auto found = geometry.find(model->version());
-                if (found == geometry.end()) {
-                    auto buffers = window.upload(**model);
-                    if (!buffers) {
-                        status = std::unexpected(std::move(buffers).error());
-                        break;
-                    }
-                    found = geometry.emplace(model->version(), *buffers).first;
-                    uploaded = true;
-                }
-                found->second.used = true;
-                mesh = &found->second;
-                if (const auto* stream = quad.mesh->stream) {
-                    if (!stream->version || stream->widths.size() + 9 > limits.vertexAttributes ||
-                        stream->data.size() > std::size_t(std::numeric_limits<GLsizeiptr>::max()) / sizeof(float)) {
-                        status = fail("Invalid OpenGL vertex stream");
-                        break;
-                    }
-                    auto [entry, inserted] = streams.try_emplace(stream->version);
-                    auto& vbo = entry->second;
-                    if (inserted) {
-                        window.generateBuffers(1, &vbo.id);
-                        window.bindBuffer(GL_ARRAY_BUFFER, vbo.id);
-                        window.bufferData(GL_ARRAY_BUFFER, stream->data.size() * sizeof(float), stream->data.data(), GL_STATIC_DRAW);
-                        window.bindBuffer(GL_ARRAY_BUFFER, window.vertexBuffer);
-                        if (auto check = window.checkGL(); !check) {
-                            window.deleteBuffers(1, &vbo.id);
-                            streams.erase(entry);
-                            status = std::move(check);
-                            break;
-                        }
-                        uploaded = true;
-                    }
-                    attributes = vbo.id;
-                    vbo.used = true;
-                }
-            }
-            status = resolve(0, quad.texture, quad.filter);
-            if (!status) break;
-            if (const auto* shader = quad.shader) {
-                if (!shader->program || shader->program->samplerCount != shader->textures.size() ||
-                    shader->program->wordCount != shader->words.size()) {
-                    status = fail("Invalid OpenGL material bindings");
-                    break;
-                }
-                if (shader->textures.size() > limits.samplers || shader->words.size() > limits.words) {
-                    status = fail("OpenGL fragment shader exceeds device limits: " + shader->program->path);
-                    break;
-                }
-                for (std::size_t j = 0; j < shader->program->samplerCount; ++j) {
-                    status = resolve(j + 1, shader->textures[j], quad.filter);
-                    if (!status) break;
-                }
-                if (!status) break;
-            }
-            list.append(sorted, i, selected, mesh, attributes);
-        }
-        images.collect(window);
-        for (auto it = geometry.begin(); it != geometry.end();) {
-            if (std::exchange(it->second.used, false)) ++it;
-            else {
-                window.deleteBuffers(2, it->second.buffers.data());
-                it = geometry.erase(it);
-            }
-        }
-        for (auto it = streams.begin(); it != streams.end();) {
-            if (std::exchange(it->second.used, false)) ++it;
-            else {
-                window.deleteBuffers(1, &it->second.id);
-                it = streams.erase(it);
-            }
-        }
-        if (uploaded && !extra.empty()) window.finish();
-        if (!status) return status;
-        return window.checkGL();
+            collect(*active);
+            return active->checkGL();
+        });
     }
 
     explicit Impl(const Host& host) : host(host) {}
     ~Impl() {
         extra.clear();
-        if (main && (SDL_GL_GetCurrentContext() == main->context || main->activate())) images.clear(*main);
+        if (main && (SDL_GL_GetCurrentContext() == main->context || main->activate())) {
+            pending.flush(*main);
+            resources.clear(*main);
+        }
         main.reset();
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
@@ -920,7 +446,7 @@ Status OpenGL::open(const Host& host) {
         if (!automatic && requested != profile.backend) continue;
         for (auto samples = host.msaaSamples; samples; samples /= 2) {
             for (int depth : {24, 16}) {
-                auto candidate = std::make_unique<GLWindow>(profile, state->lastMode);
+                auto candidate = std::make_unique<GLWindow>(profile, state->lastMode, state->pending);
                 auto result = candidate->open(host.windowTitle, host.width, host.height, host.presentMode, depth, samples);
                 if (result) {
                     state->main = std::move(candidate);
@@ -952,7 +478,7 @@ SDL_Window* OpenGL::mainWindow() const noexcept { return impl_->main->window; }
 
 Result<SDL_Window*> OpenGL::addWindow(WindowId id, const char* title, std::uint32_t width, std::uint32_t height,
                                       PresentMode mode) {
-    auto [it, inserted] = impl_->extra.try_emplace(id, impl_->main->profile, impl_->lastMode);
+    auto [it, inserted] = impl_->extra.try_emplace(id, impl_->main->profile, impl_->lastMode, impl_->pending);
     if (!inserted) return fail("Duplicate OpenGL window ID");
     auto result = it->second.open(title, width, height, mode, impl_->main->depthBits,
                                   impl_->main->msaaSamples, impl_->main.get());
@@ -967,15 +493,9 @@ Status OpenGL::removeWindow(WindowId id) {
     auto it = impl_->extra.find(id);
     if (it == impl_->extra.end()) return fail("Unknown secondary OpenGL window");
     if (auto status = it->second.activate(); !status) {
-        if (impl_->main->activate()) {
-            impl_->main->deleteBuffers(1, &it->second.vertexBuffer);
-            it->second.instances.release(*impl_->main);
-            it->second.post.release(impl_->main->deleteTextures, false);
-            if (impl_->main->framebuffers.init(impl_->main->profile))
-                it->second.targets.release(*impl_->main, false);
-            it->second.programs.clear(impl_->main->programs.destroy);
-        }
+        it->second.retire();
         impl_->extra.erase(it);
+        (void)impl_->main->activate();
         return status;
     }
     impl_->extra.erase(it);
@@ -1021,6 +541,7 @@ Status OpenGL::draw(std::span<const Quad> sorted, std::span<const WindowView> vi
         draws.push_back({target, &view, sorted});
         project |= view.camera != Camera2D{};
     }
+    if (draws.empty()) return impl_->idle();
     if (project && !sorted.empty()) {
         const auto prepare = [&](std::size_t i) noexcept {
             auto& draw = draws[i];
@@ -1032,9 +553,11 @@ Status OpenGL::draw(std::span<const Quad> sorted, std::span<const WindowView> vi
     for (const auto& draw : draws) {
         if (auto status = draw.target->activate(); !status) return status;
         if (&draw == &draws.front()) {
-            if (auto status = impl_->prepareMaterials(*draw.target, sorted, limits()); !status) return status;
+            auto status = impl_->resources.prepare(*draw.target, sorted, limits(), !impl_->extra.empty(), impl_->list);
+            if (!status) return status;
         }
-        if (auto status = draw.target->drawCurrent(impl_->host, draw.quads, impl_->list, impl_->staging, *draw.view);
+        const auto request = GpuProfile::request(draw.target == impl_->main.get() ? impl_->host.gpuProfile : nullptr);
+        if (auto status = draw.target->drawCurrent(impl_->host, draw.quads, impl_->list, impl_->staging, *draw.view, request);
             !status)
             return status;
     }

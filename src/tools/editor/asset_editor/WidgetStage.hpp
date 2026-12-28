@@ -237,8 +237,8 @@ class WidgetStage {
         if (region.w > 515 && (!panel_ || region.w > 716))
             ui.text({x + 425, y, 105, 23}, std::to_string(view.w) + " x " + std::to_string(view.h));
         std::optional<Result<std::string>> pending;
-        if (!frame.fill(region.x, region.y + 31, region.w, region.h - 31, Palette::field) ||
-            !frame.fill(view.x, view.y, view.w, view.h, Palette::panel))
+        if (!frame.fill(region.x, region.y + 31, region.w, region.h - 31, ui.color(Palette::field)) ||
+            !frame.fill(view.x, view.y, view.w, view.h, ui.color(Palette::panel)))
             return fail("UI preview exceeds the draw budget");
         if (!find(root_)) root_ = 0;
         auto* subject = find(root_);
@@ -307,7 +307,7 @@ class WidgetStage {
                 if (inactive || frame.frame().count == start)
                     ui.text({view.x + 5, view.y + 3, view.w - 10, 20},
                             inactive ? "Inactive in this state / Layout" : "No content in this state",
-                            0xffc580);
+                            Palette::warning);
             }
             if (auto* item = page.find(selected_); item && !testing_ && !(root_ ? item->area : item->visible).empty()) {
                 auto clip = isolation_.viewport();

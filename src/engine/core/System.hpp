@@ -13,6 +13,7 @@ using DynamicSymbol = void (*)();
 [[nodiscard]] ALPHA_API Status runProcess(std::span<const char* const> arguments,
                                          ProcessOutput output = nullptr, void* context = nullptr);
 [[nodiscard]] ALPHA_API Result<std::filesystem::path> executableDirectory(const char* argv0);
+[[nodiscard]] ALPHA_API Result<std::filesystem::path> userConfigDirectory();
 
 class ALPHA_API DynamicLibrary {
     void* handle_{};

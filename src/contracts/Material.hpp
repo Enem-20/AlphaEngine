@@ -102,6 +102,11 @@ struct RasterState {
 
 enum class MaterialFilter : std::uint8_t { Linear, Nearest };
 
+struct RenderTexture {
+    static constexpr auto type = "Alpha.RenderTexture.v1";
+    material_storage::Name target;
+};
+
 struct RenderLayer {
     static constexpr auto type = "Alpha.RenderLayer.v1";
     material_storage::Name name = "default";

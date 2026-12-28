@@ -1,8 +1,12 @@
 #pragma once
-#include <Alpha/Engine/detail/MaterialDocument.hpp>
-#include <Alpha/Engine/SaveFile.hpp>
+#include <Alpha/Engine/Material.hpp>
+#include <Alpha/Contracts/Result.hpp>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 struct ShaderReflection {
     using Kind = Alpha::Engine::MaterialParameter::Kind;
     struct Field {

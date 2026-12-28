@@ -50,7 +50,7 @@ template<class Command> class ContextMenu {
         Box box{std::clamp(x_, area.x, area.x + area.w - w),
                 std::clamp(y_, area.y, area.y + std::max(0, area.h - h)), w, h};
         ui.fill(box, Palette::surface);
-        ui.outline(box, 0x626469);
+        ui.outline(box, Palette::divider);
         for (int i = 0; i < int(items.size()); ++i) {
             const auto& item = items[i];
             Box b{box.x + 3, box.y + 3 + i * row, w - 6, row};

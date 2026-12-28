@@ -5,11 +5,14 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp")
+include(panels/Profiler.cmake)
+alpha_profile_allocations(AlphaEditor)
 include(regex/Build.cmake)
 alpha_editor_regex(AlphaEditor)
 set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
+    "${editor_sources}/panels/ProfilerPanel.cpp"
     "${editor_sources}/panels/TerminalPanel.cpp"
     "${editor_sources}/terminal/TerminalProcess.cpp"
     "${editor_sources}/terminal/TerminalScreen.cpp"

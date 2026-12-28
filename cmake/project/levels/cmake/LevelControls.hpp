@@ -17,10 +17,15 @@
 namespace Gameplay {
 using Alpha::Engine::GameInput;
 
+struct LevelInputSystem;
+
 struct LevelInputSource {
     void* context;
     GameInput (*sample)(void*, unsigned);
-    GameInput read(unsigned port) const { return sample(context, port); }
+    GameInput primary = sample ? sample(context, 0) : GameInput{};
+    GameInput read(unsigned port) const { return port ? sample(context, port) : primary; }
+    const LevelInputSource& forSystem(std::type_identity<LevelInputSystem>) const { return *this; }
+    const GameInput& forSystem(auto) const { return primary; }
 };
 
 struct LevelInputSystem {
@@ -93,7 +98,7 @@ struct LevelInputSystem {
 struct LevelMovementSystem {
     static constexpr auto phase = Alpha::Engine::Game::Phase::Physics;
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt,
-                                 const LevelInputSource&, LevelInputSystem::Resource& frame) {
+                                 const GameInput&, LevelInputSystem::Resource& frame) {
         if (frame.destination != scenes.count()) return {};
         drive(runtime, scenes, dt, frame);
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
@@ -139,7 +144,7 @@ struct LevelTransitionSystem {
     static constexpr auto phase = Alpha::Engine::Game::between<Alpha::Engine::Game::Phase::Physics,
                                                                Alpha::Engine::Game::Phase::Animation>();
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float,
-                                 const LevelInputSource&, const LevelInputSystem::Resource& frame) {
+                                 const GameInput&, const LevelInputSystem::Resource& frame) {
         return apply(runtime, scenes, frame);
     }
     static Alpha::Engine::Status apply(Alpha::Engine::Runtime& runtime, Scenes& scenes,
@@ -175,7 +180,9 @@ struct LevelTransitionSystem {
     }
 };
 
-using LevelControlSystems = Alpha::Engine::Game::SystemRegistry<LevelInputSystem, LevelMovementSystem, LevelTransitionSystem>;
+template<class Systems>
+using WithLevelControls = Systems::template Prepend<LevelInputSystem, LevelMovementSystem, LevelTransitionSystem>;
+using LevelControlSystems = WithLevelControls<Alpha::Engine::Game::SystemRegistry<>>;
 
 class LevelDevices {
     using Status = Alpha::Engine::Status;
@@ -250,12 +257,22 @@ public:
     }
 };
 
-class LevelControls {
-    LevelControlSystems::Pipeline systems_;
+template<class Registry>
+class LevelSchedule {
+    static_assert(Registry::template accepts<Scenes, LevelInputSource>);
+    typename Registry::Pipeline systems_;
     [[no_unique_address]] LevelDevices devices_;
     using Status = Alpha::Engine::Status;
     using Runtime = Alpha::Engine::Runtime;
 public:
+    Status start(Runtime& runtime, Scenes& scenes) {
+        systems_.bind(scenes);
+        if (auto result = scenes.start(runtime); !result) return result;
+        return systems_.sync(runtime, scenes);
+    }
+    Status paint(Runtime& runtime, Scenes& scenes) {
+        return systems_.paint(runtime, scenes);
+    }
 #if ALPHA_GAMEPAD && !ALPHA_PS1
     auto samplePrimaryPad() { return devices_.samplePrimaryPad(); }
 #endif
@@ -268,4 +285,8 @@ public:
         return systems_.update(runtime, scenes, dt, source);
     }
 };
+using LevelControls = LevelSchedule<LevelControlSystems>;
+template<class Systems>
+using StarterSchedule = LevelSchedule<WithLevelControls<typename Systems::template Prepend<
+    Alpha::Engine::Game::SceneStep<Scenes, void, LevelInputSource>>>>;
 }

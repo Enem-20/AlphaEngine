@@ -17,27 +17,6 @@ VkClearValue clearColor(VkFormat format, const std::array<float, 4>& background)
     return value;
 }
 
-Status Fullscreen::colorPass(VkDevice device, VkFormat format, bool present, VkRenderPass& pass) {
-    const VkAttachmentDescription color{
-        0, format, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
-        VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED,
-        present ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &ref;
-    const VkSubpassDependency dependencies[]{
-        {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
-         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0},
-        {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
-         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 0}};
-    const VkRenderPassCreateInfo create{
-        VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0, 1, &color, 1, &subpass, present ? 1u : 2u, dependencies};
-    return createHandle(pass, "Create post-process render pass", vkCreateRenderPass, device, &create);
-}
-
 Status Fullscreen::framebuffer(VkDevice device, VkRenderPass pass, VkExtent2D extent, VkImageView view, VkFramebuffer& target) {
     const VkFramebufferCreateInfo create{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0,
         pass, 1, &view, extent.width, extent.height, 1};
@@ -51,19 +30,18 @@ struct PostProcess::Target {
         VkDescriptorSet input{};
     };
     std::array<Image, 2> images{};
-    VkFramebuffer output{};
 };
 
 struct Fullscreen::Effect {
     VkDevice device;
-    VkPipeline intermediate{}, final{}, overlay{};
+    VkPipeline intermediate{}, final{}, masked{};
     std::uint64_t generation{};
 
     explicit Effect(VkDevice device) : device(device) {}
     ~Effect() {
         vkDestroyPipeline(device, intermediate, nullptr);
         vkDestroyPipeline(device, final, nullptr);
-        vkDestroyPipeline(device, overlay, nullptr);
+        vkDestroyPipeline(device, masked, nullptr);
     }
     Effect(const Effect&) = delete;
     Effect& operator=(const Effect&) = delete;
@@ -77,13 +55,11 @@ PostProcess::~PostProcess() {
     vkDestroyDescriptorPool(device, pool_, nullptr);
     vkDestroySampler(device, sampler_, nullptr);
     for (auto& target : targets_) {
-        vkDestroyFramebuffer(device, target.output, nullptr);
         for (auto& image : target.images) {
             vkDestroyFramebuffer(device, image.framebuffer, nullptr);
             image.attachment.destroy(device);
         }
     }
-    vkDestroyRenderPass(device, final_, nullptr);
     vkDestroyRenderPass(device, intermediate_, nullptr);
 }
 
@@ -91,8 +67,7 @@ Status PostProcess::init(VkFormat color, VkDescriptorSetLayout textures) {
     format_ = color;
     layout_ = textures;
     const auto device = gpu_.device;
-    if (auto status = Fullscreen::colorPass(device, format_, false, intermediate_); !status) return status;
-    if (auto status = Fullscreen::colorPass(device, display_.format, true, final_); !status) return status;
+    if (auto status = Pipeline::colorPass(device, format_, intermediate_); !status) return status;
     if (auto status = Fullscreen::sampler(device, sampler_); !status) return status;
     const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                     static_cast<std::uint32_t>(2 * display_.views.size())};
@@ -101,12 +76,8 @@ Status PostProcess::init(VkFormat color, VkDescriptorSetLayout textures) {
     if (auto status = createHandle(pool_, "Create frame descriptors", vkCreateDescriptorPool, device, &pool); !status)
         return status;
     targets_.resize(display_.views.size());
-    for (std::size_t index = 0; index < targets_.size(); ++index) {
-        auto& target = targets_[index];
+    for (auto& target : targets_)
         if (auto status = addImage(target, 0); !status) return status;
-        auto output = Fullscreen::framebuffer(device, final_, display_.extent, display_.views[index], target.output);
-        if (!output) return output;
-    }
     return {};
 }
 
@@ -127,7 +98,7 @@ VkImageView PostProcess::sceneView(std::size_t index) const noexcept {
 }
 
 Status PostProcess::record(VkCommandBuffer cmd, const Pipeline& scene, std::size_t index,
-                           const FrameStyle& style, Fullscreen::Batch& retained, Fullscreen::Overlay overlay) {
+                           const FrameStyle& style, Fullscreen::Batch& retained, const Fullscreen::Final& final) {
     auto& target = targets_[index];
     const auto& effects = style.effects;
     if (effects.size() > 1 && !target.images[1].attachment.image) {
@@ -140,10 +111,10 @@ Status PostProcess::record(VkCommandBuffer cmd, const Pipeline& scene, std::size
         if (!effect.program || !effect.program->fields.empty())
             return fail("Vulkan post effects require a shader without material parameters");
         const bool last = i + 1 == effects.size();
-        const Fullscreen::Output output{last ? final_ : intermediate_, last ? display_.format : format_,
-            last ? target.output : target.images[(i + 1) % 2].framebuffer, display_.extent, last};
+        const auto output = last ? final.target : Fullscreen::Output{
+            intermediate_, format_, target.images[(i + 1) % 2].framebuffer, display_.extent, false};
         auto status = programs_.draw(cmd, scene, effect.program, effect.params, output, scene.layout,
-                                     {&target.images[i % 2].input, 1}, retained, overlay);
+                                     {&target.images[i % 2].input, 1}, retained, final.overlay);
         if (!status) return status;
     }
     programs_.finish();
@@ -177,17 +148,12 @@ Status Fullscreen::draw(VkCommandBuffer cmd, const Pipeline& scene, const Progra
                         std::span<const VkDescriptorSet> sets, Batch& retained, Overlay overlay) {
     auto& slot = programs_[shader ? shader->version : 0];
     if (!slot) slot = std::make_shared<Effect>(device_);
-    auto& pipeline = output.present ? slot->final : slot->intermediate;
+    auto& pipeline = output.depth ? slot->masked : output.present ? slot->final : slot->intermediate;
     if (!pipeline) {
         std::span<const std::uint32_t> code;
         if (shader) code = shader->spirv;
         if (auto status = scene.makeEffect(output.format, output.pass, layout, code, pipeline); !status)
             return fail("Post effect " + (shader ? shader->path : std::string("copy")) + ": " + status.error());
-    }
-    const bool drawOverlay = output.present && !overlay.quads.empty();
-    if (drawOverlay && !slot->overlay) {
-        auto status = scene.makeEffect(output.format, output.pass, scene.layout, {}, slot->overlay, MaterialBlend::Alpha);
-        if (!status) return status;
     }
     if (slot->generation != generation_) {
         retained.push_back(slot);
@@ -206,32 +172,18 @@ Status Fullscreen::draw(VkCommandBuffer cmd, const Pipeline& scene, const Progra
     } values;
     static_assert(sizeof(values) == 72);
     if (shader) values.tint = params;
-    const auto clear = clearColor(output.format, background_);
+    VkClearValue clear[]{clearColor(output.format, background_), {}};
+    clear[1].depthStencil = {1.f, 0};
     const VkRenderPassBeginInfo begin{
-        VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, output.pass, output.framebuffer, rect, 1, &clear};
+        VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, output.pass, output.framebuffer, rect,
+        output.depth ? 2u : 1u, clear};
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
                             static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(values), &values);
     vkCmdDraw(cmd, 6, 1, 0, 0);
-    if (drawOverlay) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, slot->overlay);
-        values.pixelToNdc = {2.f / viewport.width, 2.f / viewport.height};
-        VkDescriptorSet previous{};
-        for (std::size_t i = 0; i < overlay.quads.size(); ++i) {
-            const auto& quad = overlay.quads[i];
-            if (previous != overlay.images[i]) {
-                previous = overlay.images[i];
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scene.layout, 0, 1, &previous, 0, nullptr);
-            }
-            values.xy = quad.xy;
-            values.tint = quad.color;
-            values.uv = quad.uv;
-            vkCmdPushConstants(cmd, scene.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(values), &values);
-            vkCmdDraw(cmd, 6, 1, 0, 0);
-        }
-    }
+    if (output.present) overlay(cmd, size);
     vkCmdEndRenderPass(cmd);
     return {};
 }

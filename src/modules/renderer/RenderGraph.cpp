@@ -50,7 +50,7 @@ Result<std::vector<std::string>> bindings(const GraphSource& source) {
         if (program && program->wordCount) return fail("Use the second shade argument for fullscreen parameters");
         if (source.enabled && paths.size() != 1 + (program ? program->samplerCount : 0))
             return fail("Input count does not match albedo and reflected samplers");
-    } else if (paths.size() > 1) return fail("A geometry pass accepts one graph texture as albedo");
+    } else if (paths.size() > 1 && !node.selectiveTextures) return fail("Use textures for per-object bindings");
     return paths;
 }
 

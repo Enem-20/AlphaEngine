@@ -1,7 +1,10 @@
 #include "Check.hpp"
 #include "SpriteBatch.hpp"
 #include "vulkan/Attachment.hpp"
+#include "vulkan/GpuTimer.hpp"
+#include "vulkan/PostProcess.hpp"
 #include "vulkan/Record.hpp"
+#include "vulkan/WindowPass.hpp"
 
 #include <chrono>
 #include <bit>
@@ -13,6 +16,8 @@ using namespace Alpha::Engine::Render;
 namespace {
 
 constexpr VkExtent2D size{128, 128};
+static_assert(vulkan::GpuTimer::ticks(0xfffffffe, 3, 32) == 5);
+static_assert(vulkan::GpuTimer::ticks(UINT64_MAX, 0, 64) == 1);
 constexpr auto color = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr auto samples = VK_SAMPLE_COUNT_1_BIT;
 constexpr VkDeviceSize bytes = size.width * size.height * 4;
@@ -79,19 +84,58 @@ void readback(VkCommandBuffer command, VkImage image, VkBuffer destination) {
                          0, 1, &visible, 0, nullptr, 0, nullptr);
 }
 
+std::vector<std::uint8_t> capture(const VulkanDevice& gpu, VkImage image, auto record) {
+    const auto device = gpu.device;
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(gpu.physical, &memory);
+    VkBuffer pixels{};
+    VkDeviceMemory allocation{};
+    MUST(createBuffer(device, memory, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, pixels, allocation));
+    VkCommandPool pool{};
+    const VkCommandPoolCreateInfo create{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, 0, gpu.family};
+    CHECK(vkCreateCommandPool(device, &create, nullptr, &pool) == VK_SUCCESS);
+    auto allocate = [&](VkCommandBufferLevel level) {
+        VkCommandBuffer command{};
+        const VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, level, 1};
+        CHECK(vkAllocateCommandBuffers(device, &info, &command) == VK_SUCCESS);
+        return command;
+    };
+    auto primary = allocate(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+    const VkCommandBufferBeginInfo start{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
+    CHECK(vkBeginCommandBuffer(primary, &start) == VK_SUCCESS);
+    record(primary, allocate);
+    readback(primary, image, pixels);
+    CHECK(vkEndCommandBuffer(primary) == VK_SUCCESS);
+    const VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &primary, 0, nullptr};
+    CHECK(vkQueueSubmit(gpu.queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
+    CHECK(vkDeviceWaitIdle(device) == VK_SUCCESS);
+
+    void* mapped{};
+    CHECK(vkMapMemory(device, allocation, 0, bytes, 0, &mapped) == VK_SUCCESS);
+    auto rgba = static_cast<const std::uint8_t*>(mapped);
+    std::vector<std::uint8_t> result(rgba, rgba + bytes);
+    vkUnmapMemory(device, allocation);
+    vkDestroyCommandPool(device, pool, nullptr);
+    vkDestroyBuffer(device, pixels, nullptr);
+    vkFreeMemory(device, allocation, nullptr);
+    return result;
+}
+
+VkFormat depthFormat(const VulkanDevice& gpu) {
+    for (auto format : depthStencilFormats) {
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(gpu.physical, format, &props);
+        if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) return format;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
 std::shared_ptr<const TextureBatch> drawFrame(const VulkanDevice& gpu, Textures& textures, const char* file,
                                                float shift, const Asset<Texture>* texture = nullptr, bool dark = false) {
     const auto device = gpu.device;
     auto shader = program(file, textures.limits());
-    VkFormat depth{};
-    for (auto format : depthStencilFormats) {
-        VkFormatProperties props{};
-        vkGetPhysicalDeviceFormatProperties(gpu.physical, format, &props);
-        if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
-            depth = format;
-            break;
-        }
-    }
+    const auto depth = depthFormat(gpu);
     CHECK(depth != VK_FORMAT_UNDEFINED);
     Pipeline pipeline(device);
     MUST(pipeline.init(color, textures.layout(), depth, samples, true));
@@ -175,48 +219,24 @@ std::shared_ptr<const TextureBatch> drawFrame(const VulkanDevice& gpu, Textures&
     CHECK(programs.draws[0] == programs.draws[1] && programs.draws[0] != programs.draws[2]);
     CHECK(programs.draws[2] == programs.draws[3]);
 
-    VkPhysicalDeviceMemoryProperties memory{};
-    vkGetPhysicalDeviceMemoryProperties(gpu.physical, &memory);
-    VkBuffer pixels{};
-    VkDeviceMemory allocation{};
-    MUST(createBuffer(device, memory, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, pixels, allocation));
-    VkCommandPool pool{};
-    const VkCommandPoolCreateInfo create{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, 0, gpu.family};
-    CHECK(vkCreateCommandPool(device, &create, nullptr, &pool) == VK_SUCCESS);
-    auto allocate = [&](VkCommandBufferLevel level) {
-        VkCommandBuffer command{};
-        const VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, level, 1};
-        CHECK(vkAllocateCommandBuffers(device, &info, &command) == VK_SUCCESS);
-        return command;
-    };
-    auto primary = allocate(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
-    auto secondary = allocate(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
     vulkan::SpriteStream sprites(gpu.device);
-    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors()));
+    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), {quads.size(), quads.size(), quads.size()}));
     const auto runs = sprites.draws().runs();
     CHECK(runs.size() == 12 && runs[10].count == 2 && runs[11].count == 2 && runs[11].instance == 2);
-    MUST(recordBatch(secondary, pipeline, {size, framebuffer, {}}, programs,
-                     {size, quads, *batch, sprites.buffer()}, runs));
-    const VkCommandBufferBeginInfo start{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
-    CHECK(vkBeginCommandBuffer(primary, &start) == VK_SUCCESS);
-    batch->upload(primary);
-    VkClearValue clear[2]{};
-    clear[1].depthStencil = {1, 0};
-    const VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, pipeline.renderPass,
-                                      framebuffer, {{0, 0}, size}, 2, clear};
-    vkCmdBeginRenderPass(primary, &begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-    vkCmdExecuteCommands(primary, 1, &secondary);
-    vkCmdEndRenderPass(primary);
-    readback(primary, target.image, pixels);
-    CHECK(vkEndCommandBuffer(primary) == VK_SUCCESS);
-    const VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, 1, &primary, 0, nullptr};
-    CHECK(vkQueueSubmit(gpu.queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
-    CHECK(vkDeviceWaitIdle(device) == VK_SUCCESS);
-
-    void* mapped{};
-    CHECK(vkMapMemory(device, allocation, 0, bytes, 0, &mapped) == VK_SUCCESS);
-    auto rgba = static_cast<const std::uint8_t*>(mapped);
+    const auto captured = capture(gpu, target.image, [&](VkCommandBuffer primary, auto allocate) {
+        auto secondary = allocate(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+        MUST(recordBatch(secondary, pipeline, {size, framebuffer, {}}, programs,
+                         {size, quads, *batch, sprites.buffer()}, runs));
+        batch->upload(primary);
+        VkClearValue clear[2]{};
+        clear[1].depthStencil = {1, 0};
+        const VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, pipeline.renderPass,
+                                          framebuffer, {{0, 0}, size}, 2, clear};
+        vkCmdBeginRenderPass(primary, &begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+        vkCmdExecuteCommands(primary, 1, &secondary);
+        vkCmdEndRenderPass(primary);
+    });
+    const auto* rgba = captured.data();
     unsigned count = 0, sum = 0;
     auto sample = [&](unsigned x) { return rgba + 4 * (size.width + x); };
     CHECK(sample(1)[0] == 255 && sample(1)[2] == 0);
@@ -238,10 +258,6 @@ std::shared_ptr<const TextureBatch> drawFrame(const VulkanDevice& gpu, Textures&
         else CHECK((dark ? pixel[0] == 0 : pixel[0] > 200) && pixel[1] < 30 && pixel[2] < 10);
     }
     std::printf("%s: %u pixels, centroid %.3f\n", file, count, center);
-    vkUnmapMemory(device, allocation);
-    vkDestroyCommandPool(device, pool, nullptr);
-    vkDestroyBuffer(device, pixels, nullptr);
-    vkFreeMemory(device, allocation, nullptr);
     vkDestroyFramebuffer(device, framebuffer, nullptr);
     target.destroy(device);
     mask.destroy(device);
@@ -252,6 +268,105 @@ void draw(const VulkanDevice& gpu, const char* file, float shift) {
     Textures textures(gpu);
     MUST(textures.init());
     drawFrame(gpu, textures, file, shift);
+}
+
+void fullscreenOverlay(const VulkanDevice& gpu, bool masked) {
+    const auto device = gpu.device;
+    Textures textures(gpu);
+    MUST(textures.init());
+    Pipeline scene(device);
+    MUST(scene.init(color, textures.layout(), depthFormat(gpu), samples, true, false));
+    Attachment target;
+    MUST(target.create(gpu, size, color, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT));
+    constexpr std::uint8_t background[]{0, 64, 96, 255};
+    constexpr std::uint8_t texels[]{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+    const Texture sceneImage{1, 1, background}, atlas{2, 2, texels};
+    auto input = MUST(Asset<Texture>::take({"Texture", sizeof(Texture), alignof(Texture), &sceneImage, 1}));
+    auto image = MUST(Asset<Texture>::take({"Texture", sizeof(Texture), alignof(Texture), &atlas, 2}));
+    const auto shader = program("push_constants", textures.limits());
+    std::vector<std::uint32_t> words(shader->wordCount);
+    for (const auto& field : shader->fields) {
+        if (field.name == "gain" || field.name == "opacity") words[field.index] = std::bit_cast<std::uint32_t>(.5f);
+        if (field.name == "color") {
+            words[field.index] = std::bit_cast<std::uint32_t>(.5f);
+            words[field.index + 1] = std::bit_cast<std::uint32_t>(1.f);
+        }
+    }
+    ShaderDraw material{shader.get(), words, {}};
+    CHECK(shader->hasMaterialSet() && !material.pushConstants().empty());
+    std::vector<Quad> quads(6);
+    quads[0].texture = &input;
+    quads[1] = {.xy = {0, 0, 128, 0, 128, 128, 0, 128}, .color = {1, 0, 1, 1}, .overlayWindow = 1};
+    quads[2] = {.xy = {8, 8, 56, 8, 56, 56, 8, 56}, .color = {1, 1, 1, 1}, .texture = &image,
+                .filter = MaterialFilter::Nearest, .overlayWindow = 2, .triangle = true,
+                .coordinates = {0, 255, 0, 0, 255, 0}};
+    quads[3] = {.xy = {64, 8, 96, 8, 96, 40, 64, 40}, .color = {1, 1, 1, 1},
+                .blend = MaterialBlend::Opaque, .shader = &material, .overlayWindow = 2};
+    quads[4] = {.xy = {64, 48, 96, 48, 96, 80, 64, 80}, .color = {1, 0, 0, .5f},
+                .blend = MaterialBlend::Additive, .overlayWindow = 2};
+    quads[5] = quads[1];
+    quads[5].overlayWindow = 3;
+    if (masked) {
+        Quad mask{.xy = {8, 80, 32, 80, 32, 112, 8, 112}, .overlayWindow = 2};
+        mask.state.stencil = Compare::Always;
+        mask.state.pass = StencilOp::Replace;
+        mask.state.reference = 1;
+        mask.state.colorMask = 0;
+        Quad fill{.xy = {8, 80, 56, 80, 56, 112, 8, 112}, .color = {0, 1, 0, 1}, .overlayWindow = 2};
+        fill.state.stencil = Compare::Equal;
+        fill.state.reference = 1;
+        quads.insert(quads.end() - 1, {mask, fill});
+    }
+    const auto batch = MUST(textures.prepare(quads));
+    const auto ui = OverlayRange::select(std::span<const Quad>(quads), 2, [](const Quad& q) { return q.overlayWindow; });
+    CHECK(ui.first == 2 && ui.end == quads.size() - 1);
+    vulkan::SpriteStream sprites(device);
+    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), ui));
+    const auto& draws = sprites.draws();
+    const auto runs = draws.overlays();
+    CHECK(runs.size() == ui.end - ui.first && draws.sprites() == runs.size() + 1);
+    CHECK(vulkan::WindowPass::needsDepth(quads, runs) == masked);
+    vulkan::WindowPass pass(gpu, size, color, masked ? depthFormat(gpu) : VK_FORMAT_UNDEFINED, 1);
+    MUST(pass.init(textures.layout(), true));
+    auto& overlayPipeline = pass.pipeline;
+    MUST(overlayPipeline.ensureSprites());
+    Pipeline::Batch overlayPrograms;
+    const Pipeline::DrawRange ranges[]{{ui.first, ui.end}};
+    MUST(overlayPipeline.prepare(quads, *batch, overlayPrograms, ranges));
+    const DrawSource source{size, quads, *batch, sprites.buffer()};
+    const auto overlay = [&](VkCommandBuffer cmd, VkExtent2D extent) {
+        recordDraws(cmd, overlayPipeline, {extent, {}, {}}, overlayPrograms, source, runs);
+    };
+    Fullscreen effects(device);
+    Fullscreen::Batch retained;
+    const auto output = MUST(pass.output(0, target.view));
+    CHECK(output.depth == masked && output.framebuffer == MUST(pass.output(0, target.view)).framebuffer);
+    const auto rgba = capture(gpu, target.image, [&](VkCommandBuffer command, auto) {
+        batch->upload(command);
+        effects.begin({});
+        MUST(effects.draw(command, scene, {}, {}, output, scene.layout, batch->descriptors().first(1), retained, overlay));
+        effects.finish();
+    });
+    auto pixel = [&](unsigned x, unsigned y, std::array<int, 4> expected) {
+        const auto* actual = rgba.data() + 4 * (size.width * y + x);
+        for (unsigned i = 0; i < 4; ++i) {
+            if (std::abs(actual[i] - expected[i]) <= 1) continue;
+            std::fprintf(stderr, "Overlay (%u, %u) channel %u expected %d, got %d\n", x, y, i, expected[i], actual[i]);
+            CHECK(false);
+        }
+    };
+    pixel(14, 10, {0, 0, 255, 255});
+    pixel(50, 12, {255, 0, 0, 255});
+    pixel(50, 46, {0, 255, 0, 255});
+    pixel(12, 48, {0, 64, 96, 255});
+    pixel(72, 16, {64, 128, 0, 128});
+    pixel(72, 56, {128, 64, 96, 255});
+    if (masked) {
+        pixel(12, 92, {0, 255, 0, 255});
+        pixel(46, 92, {0, 64, 96, 255});
+    }
+    target.destroy(device);
 }
 
 void drawBoundaries() {
@@ -281,6 +396,35 @@ void drawBoundaries() {
     for (auto& quad : quads) quad = {.shader = &material};
     MUST(list.build(quads, images));
     CHECK(list.runs().size() == 3 && list.sprites() == 3);
+}
+
+void windowDraws() {
+    std::array<Quad, 9> quads{};
+    std::array<VkDescriptorSet, 9> images{};
+    MeshDraw mesh{};
+    quads[1].mesh = &mesh;
+    for (std::size_t i = 3; i < quads.size(); ++i) quads[i].overlayWindow = (i - 3) / 2 + 1;
+    vulkan::DrawList list;
+    for (WindowId window : {1, 2, 3, 4}) {
+        const auto ui = OverlayRange::select(std::span<const Quad>(quads), window,
+                                             [](const Quad& q) { return q.overlayWindow; });
+        MUST(list.build(quads, images, ui));
+        CHECK(list.offset(ui.sceneEnd) == 3 && list.offset(ui.first) == 3);
+        CHECK(list.offset(ui.end) == list.runs().size());
+        if (window == 4) {
+            CHECK(list.overlays().empty() && list.sprites() == 2);
+        } else {
+            CHECK(list.overlays().size() == 1 && list.sprites() == 4);
+            const auto run = list.overlays().front();
+            CHECK(run.first == ui.first && run.instance == 2 && run.count == 2);
+        }
+    }
+    MUST(list.build(quads, images, {0, 5, 7}));
+    CHECK(list.overlays().size() == 1 && list.overlays().front().instance == 0);
+    CHECK(!list.build(quads, images, {4, 3, 7}));
+    CHECK(!list.build(quads, images, {3, 8, 7}));
+    CHECK(!list.build(quads, images, {3, 5, 10}));
+    CHECK(list.runs().empty() && list.overlays().empty() && list.sprites() == 0);
 }
 
 void spriteGrouping() {
@@ -368,6 +512,7 @@ void reuse(const VulkanDevice& gpu) {
 int main() {
     spriteGrouping();
     drawBoundaries();
+    windowDraws();
     poolLimits();
     VkInstance instance{};
     VkInstanceCreateInfo create{};
@@ -376,6 +521,8 @@ int main() {
     {
         VulkanDevice gpu;
         open(instance, gpu);
+        fullscreenOverlay(gpu, false);
+        fullscreenOverlay(gpu, true);
         reuse(gpu);
         draw(gpu, "vk-vulkan_vertex", -.1f);
         draw(gpu, "push_constants", 0);

@@ -54,6 +54,8 @@ struct Shader {
 Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCountFlagBits samples,
                   bool offscreen, VkRenderPass& pass) {
     const bool resolve = samples != VK_SAMPLE_COUNT_1_BIT;
+    const bool hasDepth = depth != VK_FORMAT_UNDEFINED;
+    if (!hasDepth && resolve) return fail("Multisample pass requires a depth attachment");
     const auto output = offscreen ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     const VkAttachmentDescription attachments[]{
         {0, format, samples, VK_ATTACHMENT_LOAD_OP_CLEAR,
@@ -75,7 +77,7 @@ Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCoun
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &reference;
     subpass.pResolveAttachments = resolve ? &resolveReference : nullptr;
-    subpass.pDepthStencilAttachment = &depthReference;
+    if (hasDepth) subpass.pDepthStencilAttachment = &depthReference;
     constexpr VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     constexpr VkAccessFlags writes = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -89,7 +91,7 @@ Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCoun
          VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
          VK_ACCESS_SHADER_READ_BIT, 0}};
     const VkRenderPassCreateInfo info{
-        VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0, resolve ? 3u : 2u, attachments,
+        VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0, resolve ? 3u : hasDepth ? 2u : 1u, attachments,
         1, &subpass, offscreen ? 2u : 1u, dependencies};
     return createHandle(pass, "vkCreateRenderPass", vkCreateRenderPass, device, &info);
 }
@@ -318,6 +320,10 @@ struct Pipeline::Program {
     std::uint64_t generation{};
 };
 
+Status Pipeline::colorPass(VkDevice device, VkFormat format, VkRenderPass& pass) {
+    return createPass(device, format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, true, pass);
+}
+
 Status Pipeline::makeLayout(VkDevice device, std::span<const VkDescriptorSetLayout> sets,
                             VkPipelineLayout& result) {
     static_assert(parameterBytes == ShaderProgram::maxPushWords * sizeof(std::uint32_t));
@@ -338,33 +344,45 @@ Status Pipeline::init(VkFormat format, VkDescriptorSetLayout textures, VkFormat 
     const VkDescriptorSetLayout sets[]{textures, textures, textures, textures};
     if (auto status = createPass(device_, format, depth, samples, offscreen, renderPass); !status) return status;
     if (auto status = makeLayout(device_, sets, layout); !status) return status;
-    if (!sprites) return {};
-    return createPipelines(device_, format, samples, renderPass, layout, fragmentCode, Geometry::Sprite, sprites_);
+    return sprites ? ensureSprites() : Status{};
+}
+
+Status Pipeline::ensureSprites() {
+    if (sprites_.front()) return {};
+    return createPipelines(device_, format_, samples_, renderPass, layout, fragmentCode, Geometry::Sprite, sprites_);
 }
 
 Status Pipeline::makeEffect(VkFormat format, VkRenderPass pass, VkPipelineLayout effectLayout,
-                            std::span<const std::uint32_t> code, VkPipeline& result, MaterialBlend blend) const {
+                            std::span<const std::uint32_t> code, VkPipeline& result) const {
     if (code.empty()) code = fragmentCode;
     return createPipelines(device_, format, VK_SAMPLE_COUNT_1_BIT, pass, effectLayout, code, Geometry::Effect,
-                           {&result, 1}, std::to_underlying(blend));
+                           {&result, 1}, std::to_underlying(MaterialBlend::Opaque));
 }
 
 Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textures, Batch& batch,
                          std::span<const DrawRange> ranges) {
     batch.retained.clear();
-    batch.draws.resize(quads.size());
     ++generation_;
     const Key* previous{};
     VkPipeline selected{};
     const DrawRange all{0, quads.size()};
     if (ranges.empty()) ranges = {&all, 1};
+    DrawRange bounds{quads.size(), 0};
+    for (auto [first, end] : ranges) {
+        if (first > end || end > quads.size()) return fail("Invalid Vulkan pipeline range");
+        if (first == end) continue;
+        bounds.first = std::min(bounds.first, first);
+        bounds.end = std::max(bounds.end, end);
+    }
+    batch.first = bounds.end ? bounds.first : 0;
+    batch.draws.resize(bounds.end - batch.first);
     for (auto [first, end] : ranges) for (auto i = first; i < end; ++i) {
         const auto& quad = quads[i];
         const auto* shader = quad.shader ? quad.shader->program : nullptr;
         if (quad.shader && !shader) return fail("Missing Vulkan material shader");
         const auto blend = std::to_underlying(quad.blend);
         if (!shader && !quad.mesh && blend < sprites_.size() && quad.state == RasterState{} && sprites_[blend]) {
-            batch.draws[i] = sprites_[blend];
+            batch[i] = sprites_[blend];
             continue;
         }
         if (!stencil_ && quad.state.stencil != Compare::Off) return fail("Stencil attachment unavailable");
@@ -396,7 +414,7 @@ Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textur
             previous = &it->first;
             selected = program.pipeline;
         }
-        batch.draws[i] = selected;
+        batch[i] = selected;
     }
     std::erase_if(programs_, [&](const auto& entry) { return entry.second->generation != generation_; });
     return {};

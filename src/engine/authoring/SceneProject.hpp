@@ -11,7 +11,7 @@ struct SceneProject {
     using Component = typename Layout::Component;
     std::vector<Scene> scenes;
 
-    Status validate(Status (*check)(const Component&) = nullptr) const {
+    Status validate(Status (*check)(const Component&) = nullptr, bool requireCamera = true) const {
         auto valid = [](const std::string& s) { return !s.empty() && s.size() <= 31 && !s.contains('\0'); };
         if (scenes.empty())
             return fail("Expected a scene");
@@ -26,33 +26,64 @@ struct SceneProject {
             if ((!scene.unitAlias.empty() && scene.unitAlias != "m" && scene.unitAlias != "ft") ||
                 !(scene.unitScale >= .0001 && scene.unitScale <= 10000))
                 return fail("Invalid unit settings");
-            std::vector<bool> linked(scene.objects.size());
             for (int i : links.order) {
                 const auto& object = scene.objects[i];
-                const bool inherited = links.parents[i] >= 0 && linked[links.parents[i]];
-                if (!object.origin.empty() && (!originName(object.origin) || inherited))
-                    return fail("Invalid or nested Origin on " + object.name);
-                linked[i] = inherited || !object.origin.empty();
+                if (object.originNode < 0 || (!object.originNode && !object.originPath.empty()) ||
+                    std::ranges::any_of(object.originPath, [](int id) { return id <= 0; }))
+                    return fail("Invalid Origin link on " + object.name);
+                if (object.origin.empty()) continue;
+                if (!originName(object.origin)) return fail("Invalid Origin on " + object.name);
+                for (int p = links.parents[i]; p >= 0; p = links.parents[p])
+                    if (scene.objects[p].origin == object.origin)
+                        return fail("Cyclic Origin: " + object.origin);
             }
-            const bool spatial = scene.spatial();
+            const bool camera = scene.spatial();
             for (const auto& o : scene.objects) {
-                if (!valid(o.name) || o.rgb() > 0xffffff || spatial != o.spatial())
+                const bool spatial = o.spatial();
+                if (requireCamera && spatial && !camera) return fail("Missing Camera3D in " + scene.name);
+                if (!valid(o.name) || o.rgb() > 0xffffff ||
+                    (o.renderable() && (!SceneSchema::renderer(o.rendererType()) ||
+                                        spatial == (o.rendererType() == "Rectangle"))) ||
+                    (o.rendererType() == "Primitive3D" && o.parts.shape != "Cube" && o.parts.shape != "Pyramid"))
                     return fail("Invalid object in " + scene.name);
                 for (float scale : {o.scaleX, o.scaleY, o.scaleZ})
                     if (!(scale >= .0001f && scale <= 10000.f) ||
-                        ((!spatial || o.role == "Camera") && scale != 1.f))
+                        ((!spatial || o.parts.legacyCamera) && scale != 1.f))
                         return fail("Invalid scale on " + o.name);
-                if (o.role == "Model" ? !modelPath(o.model) : !o.model.empty())
+                if (o.rendererType() == "MeshRenderer" ? !modelPath(o.model) : !o.model.empty())
                     return fail("Invalid model on " + o.name);
-                if (!materialPath(o.material) || (o.role == "Camera" && !o.material.empty()))
+                if (!materialPath(o.material) || (!o.renderable() && !o.material.empty()))
                     return fail("Invalid material on " + o.name);
                 for (const auto& component : o.components) {
-                    if (component.type == "Camera3D" && o.role != "Camera")
-                        return fail("Camera3D requires a camera object");
+                    if (component.type == "CameraView" || component.type == "RenderMask") {
+                        const bool view = component.type == "CameraView";
+                        for (const auto& field : component.fields) {
+                            unsigned value{};
+                            if (field.text || !Layout::assign(value, field.value) ||
+                                (view ? field.name != "mask" && field.name != "channel" : field.name != "bits") ||
+                                std::ranges::count_if(component.fields, [&](const auto& f) {
+                                    return f.name == field.name;
+                                }) != 1) return fail("Invalid " + component.type + " on " + o.name);
+                        }
+                    }
+                    if (component.type == "Primitive3D" && o.rendererType() == "MeshRenderer") {
+                        ScenePrimitive shape;
+                        if (&component != o.extraPrimitive() || !materialPath(component.material) ||
+                            !SceneComposition<Layout>::read(shape, component) ||
+                            (shape.parts.shape != "Cube" && shape.parts.shape != "Pyramid") ||
+                            o.parseColor(shape.color) > 0xffffff)
+                            return fail("Invalid Primitive3D on " + o.name);
+                        for (auto dimension : {shape.width, shape.height, shape.depth})
+                            if (dimension < 1 || dimension > 10000) return fail("Invalid primitive size on " + o.name);
+                        continue;
+                    }
+                    if (component.type == "Camera3D" && !o.spatial())
+                        return fail("Camera3D requires a 3D object");
                     if (!materialPath(component.material) ||
                         (!component.material.empty() && !component.type.starts_with("UI/")))
                         return fail("Invalid UI material on " + o.name);
-                    if (component.type.contains('\0') ||
+                    if (SceneSchema::transform(component.type) || SceneSchema::renderer(component.type) ||
+                        component.type.empty() || component.type.contains('\0') ||
                         std::ranges::count(o.components, component.type,
                                            &Component::type) != 1)
                         return fail("Invalid or duplicate component in " + o.name);
@@ -71,15 +102,14 @@ struct SceneProject {
                     for (int v : {o.width, o.height, o.depth})
                         if (v < 1 || v > 10000)
                             return fail("Expected size from 0.01 to 100 units");
-                    if (o.role == "Camera" && o.width > 179)
+                    if ((o.parts.legacyCamera && !Camera3D::validFov(o.width)) ||
+                        (o.hasCamera() && !Camera3D::validFov(o.cameraFov())))
                         return fail("FOV must be 1 to 179 degrees");
                     continue;
                 }
                 if (o.rz < -360 || o.rz > 360 || o.x < 0 || o.x > scene.canvasWidth || o.y < 0 || o.y > scene.canvasHeight || o.width < 1 || o.width > scene.canvasWidth ||
                     o.height < 1 || o.height > scene.canvasHeight)
                     return fail("Invalid object in " + scene.name + " / " + o.name);
-                if (o.role != "Rectangle")
-                    return fail("Invalid role");
             }
         }
         return {};

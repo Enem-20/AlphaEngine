@@ -169,7 +169,7 @@ class StyleStage {
         if (ui.button({region.x + 5, region.y + 4, 68, 23}, "Scene")) close = true;
         ui.text({region.x + 86, region.y + 4, region.w - 95, 23}, palette_ ? "Palette preview" : "Role preview", Palette::muted);
         if (region.h < 240 || region.w < 220) return;
-        ui.rawFill({region.x, region.y + 31, region.w, region.h - 31}, Palette::field);
+        ui.fill({region.x, region.y + 31, region.w, region.h - 31}, Palette::field);
         int w = std::min(480, region.w - 44), x = region.x + (region.w - w) / 2;
         int y = region.y + (region.h - 172) / 2;
         if (selected_.empty()) {
@@ -192,9 +192,9 @@ class StyleStage {
                 ui.text({x, y + 168, w, 24}, channel_ + "    " + (sample_.empty() ? fields_.at(channel_) : sample_), Palette::muted, true);
             return;
         }
-        const unsigned bg = rgb("background", Palette::panel);
+        const unsigned bg = rgb("background", Palette::walnut[Palette::panel]);
         ui.rawFill({x, y, w, 196}, bg);
-        ui.outline({x, y, w, 196}, rgb("border", Palette::divider));
+        ui.outline({x, y, w, 196}, rgb("border", Palette::walnut[Palette::divider]));
         ui.rawFill({x + 1, y + 1, w - 2, 42}, rgb(palette_ ? "surface" : "spriteFill", bg));
         auto contrast = [](unsigned c) { return (c >> 16) * 3 + ((c >> 8) & 255) * 6 + (c & 255) > 1350 ? 0x1c1a19u : 0xf4f0eau; };
         ui.text({x + 12, y + 8, w - 24, 26}, selected_, rgb("text", contrast(rgb("surface", bg))), true);

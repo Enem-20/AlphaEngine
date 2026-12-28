@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/GameMesh.hpp>
+#include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
 #include "Components.hpp"
 #include "Hierarchy.hpp"
@@ -11,7 +12,28 @@
 
 namespace Alpha::Engine::Levels {
 
-enum class Role { Rectangle, Camera, Cube, Pyramid, Model };
+enum class Role { Rectangle, Camera, Cube, Pyramid, Model, Empty2D, Empty3D };
+
+constexpr bool canvasSpace(Role role) {
+#if ALPHA_PS1 && ALPHA_SCENE_ALL_RENDERED
+    return role == Role::Rectangle;
+#else
+    return role == Role::Rectangle || role == Role::Empty2D;
+#endif
+}
+constexpr bool meshShape(Role role) { return role == Role::Cube || role == Role::Pyramid || role == Role::Model; }
+
+constexpr Role Primitive3D::role() const {
+    return shape == Shape::Pyramid ? Role::Pyramid : Role::Cube;
+}
+
+struct PrimitiveSpec {
+    Role shape{Role::Empty3D};
+    Vec3 size{100, 100, 100};
+    unsigned color{0xffffff};
+    const char* material{};
+    constexpr explicit operator bool() const { return shape == Role::Cube || shape == Role::Pyramid; }
+};
 
 struct Placement {
     const char* name;
@@ -29,9 +51,28 @@ struct Placement {
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
     const SpriteClip* clip{};
 #endif
+#if !ALPHA_PS1 || ALPHA_SCENE_MULTI_RENDERER
+    PrimitiveSpec secondary{};
+    Vec3 relativeSize() const {
+        return {secondary.size.x / rectangle.width, secondary.size.y / rectangle.height, secondary.size.z / depth};
+    }
+    Transform primitiveTransform() const {
+        auto t = transform();
+        t.scale = {secondary.size.x * .01f * scale.x, secondary.size.y * .01f * scale.y,
+                   secondary.size.z * .01f * scale.z};
+        return t;
+    }
+#endif
+    unsigned rgb() const {
+        return unsigned(rectangle.r) << 16 | unsigned(rectangle.g) << 8 | rectangle.b;
+    }
+    Primitive3D primitive() const {
+        using Shape = Primitive3D::Shape;
+        return {role == Role::Pyramid ? Shape::Pyramid : Shape::Cube, rgb()};
+    }
 
     Transform transform() const {
-        if (role < Role::Camera)
+        if (canvasSpace(role))
             return {.position = {x, y, 0}, .rotation = {0,0,rotation.z}};
         Transform result{.position = {x * .01f, y * .01f, z * .01f}, .rotation = rotation};
         if (role != Role::Camera)
@@ -40,6 +81,13 @@ struct Placement {
         return result;
     }
 };
+
+#if !ALPHA_PS1 || ALPHA_SCENE_MULTI_RENDERER
+constexpr Placement withPrimitive(Placement placement, PrimitiveSpec primitive) {
+    placement.secondary = primitive;
+    return placement;
+}
+#endif
 
 struct Level {
     const char* name;
@@ -158,9 +206,18 @@ inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, 
     auto& meshes = renderer ? *renderer : runtime.meshes();
     if (auto result = meshes.begin(view.width, view.height, eye, lens); !result)
         return result;
+    constexpr bool secondary = requires { entry(0u, true); };
     for (unsigned i = 0; i < count; ++i) {
-        auto [role, transform, color, material, model] = entry(i);
+      for (unsigned pass = 0; pass < (secondary ? 2u : 1u); ++pass) {
+        auto [role, transform, color, material, model] = [&] {
+            if constexpr (secondary) return entry(i, pass != 0);
+            else return entry(i);
+        }();
+#if ALPHA_PS1 && ALPHA_SCENE_ALL_RENDERED
         if (role == Role::Camera)
+#else
+        if (!meshShape(role))
+#endif
             continue;
         if (pick)
             color = i + 1;
@@ -192,6 +249,7 @@ inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, 
             meshes.setSurface({}, {}, 0xffffff);
         if (!result)
             return result;
+      }
     }
     return meshes.submit(target);
 }

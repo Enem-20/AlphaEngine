@@ -29,7 +29,7 @@ class ScrollBar {
         ui.fill(track, Palette::field);
         Box thumb = upright ? Box{track.x + 1, position(), thickness - 2, size}
                             : Box{position(), track.y + 1, size, thickness - 2};
-        ui.fill(thumb, grab_ >= 0 || ui.hover(track) ? 0x898f96 : 0x595e64);
+        ui.fill(thumb, grab_ >= 0 || ui.hover(track) ? Palette::muted : Palette::divider);
     }
 
   public:

@@ -1,10 +1,13 @@
 #pragma once
 
+#include "SceneComposition.hpp"
+
 #include <Alpha/Engine/SaveFile.hpp>
 #include <algorithm>
 #include <filesystem>
 #include <map>
 #include <set>
+#include <span>
 #include <vector>
 
 namespace Alpha::Engine::Authoring {
@@ -14,6 +17,7 @@ class SceneFiles {
     };
     std::map<std::string, File, std::less<>> saved_;
     std::vector<std::string> order_;
+    std::string index_;
 
     static std::string key(std::string path) {
         for (auto& c : path)
@@ -22,13 +26,16 @@ class SceneFiles {
         return path;
     }
 
+  public:
     static bool valid(const std::string& path) {
         return path.starts_with("scenes/") && path.ends_with(".json") && path.size() > 12 &&
-               path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-. ",
+               !path.ends_with("/.json") && !path.contains("//") && !path.contains("/./") &&
+               path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-. /",
                                       7) == std::string::npos &&
                !path.contains("..");
     }
 
+  private:
     static std::string pretty(std::string_view json) {
         std::string out;
         int depth = 0;
@@ -66,8 +73,20 @@ class SceneFiles {
     }
 
   public:
+    struct Write {
+        std::filesystem::path path;
+        const std::string* before;
+        const std::string& after;
+    };
+
     bool references(std::string_view path) const {
-        return path == "scenes" ? !order_.empty() : std::ranges::find(order_, path) != order_.end();
+        return std::ranges::any_of(order_, [&](std::string_view ref) {
+            return ref.starts_with(path) && (ref.size() == path.size() || ref[path.size()] == '/');
+        });
+    }
+    void visitSources(auto&& index, auto&& scene) {
+        index(index_, order_);
+        for (auto& [name, file] : saved_) scene(file.path, file.disk, file.normalized);
     }
 
     template<class Project>
@@ -106,23 +125,15 @@ class SceneFiles {
                 fields->try_emplace("id", ++ordinal);
                 fields->try_emplace("parent", 0);
                 fields->try_emplace("components", Alpha::Json::Array{});
-                fields->try_emplace("material", "");
                 fields->try_emplace("origin", "");
                 fields->try_emplace("originNode", 0);
                 fields->try_emplace("originOverrides", Alpha::Json::Array{});
-                fields->try_emplace("model", "");
-                for (auto key : {"scaleX", "scaleY", "scaleZ"})
-                    fields->try_emplace(key, 1.0);
+                fields->try_emplace("originPath", Alpha::Json::Array{});
                 if (Alpha::Json::Array* entries = array(item, "components"))
                     for (auto& component : *entries)
                         if (auto* value = component.getIf<Alpha::Json::Object>())
                             value->try_emplace("material", "");
-                auto* role = item.find("role");
-                if (!role || *role != "Rectangle")
-                    continue;
-                for (auto key : {"z", "rx", "ry", "rz"})
-                    fields->try_emplace(key, 0);
-                fields->try_emplace("depth", 100);
+                if (auto status = SceneSchema::upgrade(*fields); !status) return fail(status.error());
             }
         }
         auto file = fromValue<Project>(*json);
@@ -132,6 +143,7 @@ class SceneFiles {
             return fail(result.error());
         if (auto result = remember(*file); !result)
             return fail(result.error());
+        index_ = std::move(*bytes);
         return file;
     }
     Alpha::Engine::Status resolve(const std::filesystem::path& root, Alpha::Json::Array& scenes) {
@@ -173,6 +185,16 @@ class SceneFiles {
         return {};
     }
     Alpha::Engine::Status save(const std::filesystem::path& path, const auto& project) {
+        return save(path, project, [](std::span<const Write> writes) -> Status {
+            for (const auto& item : writes) {
+                auto status = item.before ? writeDocumentFile(item.path, item.after)
+                                          : createDocumentFile(item.path, item.after);
+                if (!status) return status;
+            }
+            return {};
+        });
+    }
+    Alpha::Engine::Status save(const std::filesystem::path& path, const auto& project, auto&& commit) {
         using namespace Alpha::Engine;
         std::vector<std::string> refs;
         std::map<std::string, File> changes;
@@ -223,18 +245,24 @@ class SceneFiles {
         for (const auto& ref : refs)
             if (!paths.insert(key(ref)).second)
                 return fail("Duplicate scene path: " + ref);
-        for (auto& [name, file] : changes) {
-            if (auto result = writeDocumentFile(root / file.path, file.disk); !result)
-                return result;
-            saved_[name] = std::move(file);
+        std::vector<Write> writes;
+        for (const auto& [name, file] : changes) {
+            auto prior = saved_.find(name);
+            writes.push_back({root / file.path, prior == saved_.end() ? nullptr : &prior->second.disk, file.disk});
         }
+        std::string nextIndex;
         if (refs != order_) {
             Alpha::Json::Array list(refs.begin(), refs.end());
             auto json = Alpha::Json::Codec{}.serialize(Alpha::Json::Object{{"scenes", std::move(list)}});
             if (!json)
                 return fail(json.error());
-            if (auto result = writeDocumentFile(path, pretty(*json)); !result)
-                return result;
+            nextIndex = pretty(*json);
+            writes.push_back({root / path.filename(), index_.empty() ? nullptr : &index_, nextIndex});
+        }
+        if (auto result = commit(std::span<const Write>(writes)); !result) return result;
+        for (auto& [name, file] : changes) saved_[name] = std::move(file);
+        if (refs != order_) {
+            index_ = std::move(nextIndex);
             order_ = std::move(refs);
             std::erase_if(saved_, [&](const auto& entry) { return !paths.contains(key(entry.second.path)); });
         }

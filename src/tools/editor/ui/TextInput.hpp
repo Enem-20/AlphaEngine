@@ -75,7 +75,7 @@ class TextInput {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         if (active && elapsed % 1000 < 620)
-            ui.fill({b.x + 6 + 9 * (caret - left), b.y + 4, 1, b.h - 8}, 0xf6f6f6);
+            ui.fill({b.x + 6 + 9 * (caret - left), b.y + 4, 1, b.h - 8}, Palette::text);
         return active;
     }
 

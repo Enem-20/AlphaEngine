@@ -45,6 +45,13 @@ void writeGraphics(const std::filesystem::path& root) {
 #endif
         "]}";
     MUST(writeDocumentFile(root / "graphics.json", profile));
+    MUST(writeDocumentFile(root / "views.json", R"({"passes":[
+        {"target":"screen","input":"present"},
+        {"target":"present","cameraChannel":0,"textures":["rear","top"],
+         "draws":[{"layer":"default","space":"screen"},{"space":"world"}]},
+        {"target":"rear","cameraChannel":2,"space":"world","resolution":[128,128]},
+        {"target":"top","cameraChannel":0,"space":"world","mask":1}
+    ]})"));
     MUST(writeDocumentFile(root / "flat.mat", R"({"r":0.5, "blend":"opaque"})"));
     MUST(writeDocumentFile(root / "flat.json",
         R"({"passes":[{"space":"world","material":"flat.mat"},{"space":"screen","layer":"default"}]})"));
@@ -352,6 +359,16 @@ int main(int argc, char** argv) {
     auto* camera = MUST(runtime.createObject("camera"));
     camera->transform().position.z = 5;
     MUST(camera->addComponent<Camera3D>());
+    auto* rear = MUST(runtime.createObject("rear"));
+    rear->transform().position.z = 8;
+    MUST(rear->addComponent<Camera3D>());
+    MUST(rear->addComponent(CameraView{2, 1}));
+    for (auto* target : {"rear", "top"}) {
+        auto* monitor = MUST(runtime.createObject(target));
+        monitor->transform().position = {target[0] == 'r' ? 60.f : 150.f, 50, 4};
+        MUST(monitor->addComponent(Alpha::Engine::Rectangle{60, 45, 255, 255, 255, 255}));
+        MUST(monitor->addComponent(RenderTexture{target}));
+    }
     auto* profile = MUST(camera->addComponent<GraphicsProfile>());
     auto* backdrop = MUST(runtime.createObject("backdrop"));
     MUST(backdrop->addComponent(RenderLayer{.name="backdrop"}));
@@ -419,11 +436,14 @@ int main(int argc, char** argv) {
         CHECK(info.presentedFrames == 0);
         if (!config.graphics.timelineSemaphore) CHECK(!info.timelineSemaphore);
         if (!config.graphics.synchronization2) CHECK(!info.synchronization2);
+        FrameProfiler timings;
+        timings.record(true);
         for (int frame = 0; frame < 16; ++frame) {
             profile->postProcessing = frame % 2 != 0;
             MUST(profile->setEffectEnabled("middle", frame % 4 == 3));
             MUST(profile->setEffectParams("fxaa", .125f, .03125f, 8.f, float(frame) / 15));
             profile->source = frame == 5 || frame == 6 ? "flat.json" : "graphics.json";
+            if (generation && (frame == 12 || frame == 13)) profile->source = "views.json";
 #if ALPHA_TEST_GRAPH
             if (generation && frame >= 8 && frame <= 10) profile->source = "graph.json";
 #endif
@@ -458,6 +478,7 @@ int main(int argc, char** argv) {
                 tile->setActive(frame != 7);
                 tile->transform().rotation.z += 5;
             }
+            auto sample = timings.frame(runtime);
             if (frame >= 7 && frame <= 11) {
                 std::uint16_t pixels[]{0, pixel(0xff8800), pixel(unsigned(frame) << 12), pixel(0x44eeff)};
                 DrawCommand queue[2];
@@ -468,6 +489,10 @@ int main(int argc, char** argv) {
                 MUST(runtime.tick(.01f, encoder.frame()));
             } else MUST(runtime.tick(.01f));
         }
+        CHECK(timings.history().count == 16 && timings.latest().count > 1);
+        if (config.headless) CHECK(!timings.gpuHistory().count);
+        else CHECK(timings.gpuUnavailable() || timings.gpuHistory().count > 0);
+        if (timings.gpuHistory().count) CHECK(timings.gpuHistory().count < 16 && timings.gpuHistory().p95() >= 0);
         if (!generation && mode.starts_with("gl")) {
             profile->postProcessing = false;
             checkSpriteBatches(runtime);
@@ -485,6 +510,7 @@ int main(int argc, char** argv) {
         }
         std::cout << backendName(info.backend) << ", presented " << info.presentedFrames
                   << ", MSAA " << info.activeMsaaSamples << "x of " << config.msaaSamples << "x"
+                  << ", GPU samples " << timings.gpuHistory().count << ", p95 " << timings.gpuHistory().p95() << " ms"
                   << ", workers " << info.peakRecordingWorkers << ", buffers " << info.peakCommandBuffers
                   << ", timeline " << info.timelineSemaphore << ", sync2 " << info.synchronization2 << '\n';
     }

@@ -2,6 +2,7 @@
 #include "InspectorRows.hpp"
 #include "MaterialDraft.hpp"
 #include <cctype>
+#include <Alpha/Engine/Authoring/PropertyAccess.hpp>
 #include "StageField.hpp"
 #include "MaterialPreview.hpp"
 
@@ -16,7 +17,7 @@ class MaterialStage {
     template<class Enum>
     static StageField::Options choices() {
         StageField::Options options;
-        Alpha::Engine::detail::visitEnumerators<Enum>([&]<Enum>(std::string_view name) {
+        Alpha::Engine::Authoring::visitEnumerators<Enum>([&]<Enum>(std::string_view name) {
             std::string key(name);
             key.front() = char(std::tolower(static_cast<unsigned char>(key.front())));
             options.emplace_back(name, std::move(key));

@@ -8,7 +8,7 @@ class FileMenu {
     using Path = ProjectTreeModel::Path;
     using Row = ProjectTreeModel::Row;
 public:
-    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete, Rename, Convert, Cpp, Lua, Json };
+    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete, Rename, Convert, Cpp, Lua, Json, CopyGuid };
 private:
     using Menu = ContextMenu<Action>;
     Menu menu_;
@@ -31,7 +31,8 @@ private:
         {"Paste", {}, Action::Paste},
         {"Delete", {}, Action::Delete},
         {"Rename", {}, Action::Rename},
-        {"Convert UI", ">", Action::Convert}
+        {"Convert UI", ">", Action::Convert},
+        {"Copy GUID", {}, Action::CopyGuid}
     };
 public:
     bool active() const { return menu_.active(); }
@@ -42,7 +43,7 @@ public:
     }
 
     Action draw(Surface& ui, Box area, bool entry, const auto& rows, const auto& entries,
-                bool allowed, bool movable, bool paste, auto&& convert) {
+                bool allowed, bool movable, bool paste, bool guid, auto&& convert) {
         if (!entry) {
             auto folders = std::to_array(folderActions_);
             folders[2].enabled = paste;
@@ -70,8 +71,9 @@ public:
                 convert(entries, action == Action::Cpp ? "cpp" : action == Action::Lua ? "lua" : "json");
             return Action::None;
         }
-        items.back().enabled = allowed;
-        auto action = menu_.draw(ui, area, std::span(items).first(items.size() - !convertible));
+        items[7].enabled = allowed;
+        if (!convertible) items[7] = items[8];
+        auto action = menu_.draw(ui, area, std::span(items).first(items.size() - !convertible - !guid));
         if (action == Action::Convert) {
             formats_ = true;
             menu_.open(int(ui.mouse.x) - 8, int(ui.mouse.y));

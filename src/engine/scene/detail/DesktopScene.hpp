@@ -17,7 +17,8 @@ public:
     [[nodiscard]] Result<std::uint64_t> membershipRevision() const;
     using CreationScope = ObjectCreations<std::uint64_t>::Scope;
     [[nodiscard]] Status withObjectRollback(void*, Status (*)(void*), CreationScope);
-    [[nodiscard]] Result<GameObject*> createObject(std::string name);
+    [[nodiscard]] ObjectCreations<std::uint64_t>::Owner ownObjects(CreationScope::Storage&, unsigned);
+    [[nodiscard]] Result<GameObject*> createObject(std::string name, bool persistent = false);
     GameObject* findObject(std::uint64_t id) const noexcept;
     [[nodiscard]] Status destroyObject(std::uint64_t id);
 

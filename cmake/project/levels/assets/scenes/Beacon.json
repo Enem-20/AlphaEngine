@@ -3,41 +3,95 @@
   "objects": [
     {
       "name": "Tower",
-      "role": "Rectangle",
-      "x": 232,
-      "y": 150,
-      "width": 34,
-      "height": 98,
-      "color": "#58548b"
+      "id": 1,
+      "components": [
+        {
+          "type": "Transform2D",
+          "fields": [
+            {"name": "x", "value": 232},
+            {"name": "y", "value": 150}
+          ]
+        },
+        {
+          "type": "Rectangle",
+          "fields": [
+            {"name": "width", "value": 34},
+            {"name": "height", "value": 98},
+            {"name": "color", "value": "#58548b"}
+          ]
+        }
+      ]
     },
     {
       "name": "Light",
-      "role": "Rectangle",
-      "x": 232,
-      "y": 89,
-      "width": 42,
-      "height": 16,
-      "color": "#f69b6e"
+      "id": 2,
+      "components": [
+        {
+          "type": "Transform2D",
+          "fields": [
+            {"name": "x", "value": 232},
+            {"name": "y", "value": 89}
+          ]
+        },
+        {
+          "type": "Rectangle",
+          "fields": [
+            {"name": "width", "value": 42},
+            {"name": "height", "value": 16},
+            {"name": "color", "value": "#f69b6e"}
+          ]
+        }
+      ]
     },
     {
       "name": "Gate",
-      "role": "Rectangle",
-      "components": [{"type": "SceneExit", "fields": []}],
-      "x": 35,
-      "y": 55,
-      "width": 14,
-      "height": 44,
-      "color": "#54d7ab"
+      "id": 3,
+      "components": [
+        {
+          "type": "Transform2D",
+          "fields": [
+            {"name": "x", "value": 35},
+            {"name": "y", "value": 55}
+          ]
+        },
+        {
+          "type": "Rectangle",
+          "fields": [
+            {"name": "width", "value": 14},
+            {"name": "height", "value": 44},
+            {"name": "color", "value": "#54d7ab"}
+          ]
+        },
+        {
+          "type": "SceneExit",
+          "fields": []
+        }
+      ]
     },
     {
       "name": "Player",
-      "role": "Rectangle",
-      "components": [{"type": "PlayerInput", "fields": []}],
-      "x": 274,
-      "y": 156,
-      "width": 16,
-      "height": 16,
-      "color": "#ffcf65"
+      "id": 4,
+      "components": [
+        {
+          "type": "Transform2D",
+          "fields": [
+            {"name": "x", "value": 274},
+            {"name": "y", "value": 156}
+          ]
+        },
+        {
+          "type": "Rectangle",
+          "fields": [
+            {"name": "width", "value": 16},
+            {"name": "height", "value": 16},
+            {"name": "color", "value": "#ffcf65"}
+          ]
+        },
+        {
+          "type": "PlayerInput",
+          "fields": []
+        }
+      ]
     }
   ]
 }

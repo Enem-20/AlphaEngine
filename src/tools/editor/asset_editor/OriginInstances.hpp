@@ -11,9 +11,11 @@ struct OriginInstances {
         std::vector<int> owner(target.objects.size(), -1);
         for (int i : links.order) {
             const auto& obj = target.objects[i];
-            if (obj.origin == name && obj.id != skip) {
-                owner[i] = int(groups.size());
-                groups.emplace_back();
+            if (!obj.origin.empty() && obj.originPath.empty()) {
+                if (obj.origin == name && obj.id != skip) {
+                    owner[i] = int(groups.size());
+                    groups.emplace_back();
+                }
             } else if (links.parents[i] >= 0)
                 owner[i] = owner[links.parents[i]];
             if (owner[i] >= 0) groups[owner[i]].push_back(i);

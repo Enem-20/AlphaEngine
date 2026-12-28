@@ -1,6 +1,6 @@
 function(scene_sprite item)
     scene_field(surface "${item}" material STRING)
-    if(NOT surface MATCHES "^materials/sprites/[^/]+[.]mat$")
+    if(NOT surface MATCHES "^materials/sprites/.+[.]mat$")
         return()
     endif()
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/assets/${surface}")

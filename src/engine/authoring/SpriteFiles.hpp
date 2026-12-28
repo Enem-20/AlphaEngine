@@ -29,7 +29,7 @@ class SpriteFiles {
     bool restore(const Path &key, const auto &paint, const std::string &bytes, const Path &assets, Data &data) {
         auto& [texture,width,height,settings,frames] = data;
         if (width <= 0 || height <= 0) return false;
-        if (key.parent_path() != "materials/sprites" || key.extension() != ".mat" || paint.texture != texture ||
+        if (!key.generic_string().starts_with("materials/sprites/") || key.extension() != ".mat" || paint.texture != texture ||
             !(paint.scaleU > 0 && paint.scaleU <= 1 && paint.scaleV > 0 && paint.scaleV <= 1 &&
               paint.offsetU >= 0 && paint.offsetU < 1 && paint.offsetV >= 0 && paint.offsetV < 1))
             return false;

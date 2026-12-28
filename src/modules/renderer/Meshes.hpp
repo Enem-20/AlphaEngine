@@ -2,8 +2,10 @@
 
 #include "RenderTypes.hpp"
 #include "Primitives.hpp"
+#include "SceneViews.hpp"
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Contracts/RenderFrame.hpp>
 #include <map>
 #include <optional>
 
@@ -16,21 +18,14 @@ struct MeshServices {
     void* context;
     decltype(Host::nextResourceVersion) nextResourceVersion;
     decltype(Host::log) log;
+    const RenderFrame* frame;
 
     MeshServices(const Host& host) noexcept : assets(host.resources()), jobs(host.jobs), context(host.context),
-        nextResourceVersion(host.nextResourceVersion), log(host.log) {}
+        nextResourceVersion(host.nextResourceVersion), log(host.log), frame(host.frame) {}
 };
 
 class Meshes {
-    struct Camera {
-        std::uint64_t id;
-        Camera3D settings;
-        Transform transform;
-        bool preferred(const Camera& other) const noexcept {
-            if (settings.priority != other.settings.priority) return settings.priority > other.settings.priority;
-            return id < other.id;
-        }
-    };
+    SceneViews views_;
     enum class Kind { File, Primitive, Custom };
     template<class Name> struct Source {
         Kind kind;
@@ -51,7 +46,6 @@ class Meshes {
         std::optional<MeshData> changed;
     };
     struct alignas(64) Bin {
-        std::optional<Camera> camera;
         std::map<Key, Group, Less> models;
         Group& group(View source);
     };
@@ -78,8 +72,14 @@ class Meshes {
 
     Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>);
 public:
-    explicit Meshes(std::size_t workers) : bins_(workers) {}
-    void camera(std::size_t worker, std::uint64_t id, const Camera3D&, const Transform&);
+    explicit Meshes(std::size_t workers) : views_(workers), bins_(workers) {}
+    void camera(std::size_t worker, std::uint64_t id, const Camera3D& lens, const Transform& transform, CameraView view = {}) {
+        views_.submit(worker, {id, lens, transform, view});
+    }
+    void filter(Snapshot& scene) const { views_.filter(scene); }
+    void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {
+        bins_[worker].group({Kind::Primitive, shape, 0}).instances.push_back({index, transform});
+    }
     void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&);
     [[nodiscard]] Status add(std::size_t worker, std::size_t index, std::uint64_t objectId,
                              const Drawable&, const Transform&);

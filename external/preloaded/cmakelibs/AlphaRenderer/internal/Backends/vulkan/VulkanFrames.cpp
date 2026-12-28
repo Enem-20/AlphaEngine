@@ -1,7 +1,9 @@
 #include "VulkanFrames.hpp"
+#include "GpuTimer.hpp"
 #include <chrono>
 #include <bit>
 #include "Record.hpp"
+#include "WindowPass.hpp"
 #include "VulkanCheck.hpp"
 
 namespace Alpha::Engine::Render {
@@ -49,7 +51,7 @@ struct Commands {
 
 struct VulkanFrames::Frame {
     std::shared_ptr<const TextureBatch> textures;
-    Pipeline::Batch programs, depthPrograms;
+    Pipeline::Batch programs, depthPrograms, overlayPrograms;
     Fullscreen::Batch effects;
     struct Scene {
         GraphTargets::View view;
@@ -63,6 +65,7 @@ struct VulkanFrames::Frame {
     std::vector<Job> jobs;
     std::vector<Pipeline::DrawRange> colorRanges, depthRanges;
     vulkan::SpriteStream sprites;
+    vulkan::GpuTimer timer;
     Commands primary;
     std::vector<std::unique_ptr<Commands>> pools;
     std::vector<unsigned char> recordingWorkers;
@@ -141,6 +144,7 @@ struct VulkanFrames::Frame {
             textures.reset();
             programs.retained.clear();
             depthPrograms.retained.clear();
+            overlayPrograms.retained.clear();
             effects.clear();
         }
         if (auto status = primary.reset(); !status) return status;
@@ -187,8 +191,21 @@ void VulkanFrames::clearTargets() noexcept {
         target.color.destroy(gpu_.device);
     }
     targets_.clear();
+    outputs_ = {};
     post_.reset();
     graph_.reset();
+}
+
+Result<vulkan::WindowPass*> VulkanFrames::outputPass(bool depth) {
+    auto& pass = outputs_[depth];
+    if (!pass) {
+        auto candidate = std::make_unique<vulkan::WindowPass>(gpu_, display_.extent, display_.format,
+            depth ? depthFormat_ : VK_FORMAT_UNDEFINED, display_.views.size());
+        if (auto status = candidate->init(textureLayout_); !status)
+            return std::unexpected(std::move(status).error());
+        pass = std::move(candidate);
+    }
+    return pass.get();
 }
 
 Status VulkanFrames::selectAttachments(bool effects) {
@@ -340,7 +357,7 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
 }
 
 Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const std::shared_ptr<const TextureBatch>& textures,
-                            bool upload, const FrameStyle* style) {
+                            bool upload, const FrameStyle* style, GpuProfile::Request profile) {
     if (static_cast<bool>(graph_) != (style && style->graph) ||
         static_cast<bool>(post_) != (!graph_ && style && !style->effects.empty()))
         return fail("Vulkan frame effects changed after image acquisition");
@@ -351,11 +368,11 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     frame.colorRanges.clear();
     frame.depthRanges.clear();
 
-    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors()); !status) return status;
+    const auto ui = OverlayRange::select(quads, window, [](const Quad& quad) { return quad.overlayWindow; });
+    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors(), ui); !status) return status;
     const auto& draws = frame.sprites.draws();
     const auto runs = draws.runs();
     const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer()};
-    const auto ui = OverlayRange::select(quads, window, [](const Quad& quad) { return quad.overlayWindow; });
     const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
     const auto workload = adaptive ? std::bit_width(runs.size()) : 0;
     if (workload != workload_) {
@@ -385,8 +402,9 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     if (graph_) {
         if (auto status = graph_->begin(*image_, style->background); !status) return status;
         const auto& nodes = style->graph->nodes;
+        const auto visible = quads.first(ui.sceneEnd);
         const auto offset = [&](std::uint64_t pass) -> std::size_t {
-            return std::ranges::lower_bound(quads, pass, {}, &Quad::pass) - quads.begin();
+            return std::ranges::lower_bound(visible, pass, {}, &Quad::pass) - visible.begin();
         };
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             const auto& node = nodes[i];
@@ -408,6 +426,22 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     if (!frame.depthRanges.empty()) {
         auto status = prepare(*graph_->depthPipeline(), frame.depthPrograms, frame.depthRanges);
         if (!status) return status;
+    }
+    Fullscreen::Output output{};
+    Pipeline* overlayPipeline{};
+    if (graph_ || post_) {
+        const bool depth = textures->needsVariants() && vulkan::WindowPass::needsDepth(quads, draws.overlays());
+        auto pass = outputPass(depth);
+        if (!pass) return std::unexpected(std::move(pass).error());
+        auto target = (*pass)->output(*image_, display_.views[*image_]);
+        if (!target) return std::unexpected(std::move(target).error());
+        output = *target;
+        overlayPipeline = &(*pass)->pipeline;
+        if (!draws.overlays().empty()) {
+            if (auto status = overlayPipeline->ensureSprites(); !status) return status;
+        }
+        const std::array ranges{Pipeline::DrawRange{ui.first, ui.end}};
+        if (auto status = prepare(*overlayPipeline, frame.overlayPrograms, ranges); !status) return status;
     }
     const auto count = frame.jobs.size();
     const bool direct = count == 1;
@@ -434,6 +468,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
     if (auto status = check(vkBeginCommandBuffer(frame.command, &begin), "Begin primary command buffer"); !status)
         return status;
+    if (profile) frame.timer.begin(gpu_, frame.command, profile);
     if (upload) textures->upload(frame.command);
     const auto background = style ? style->background : FrameStyle{}.background;
     const auto color = clearColor(colorFormat_, background);
@@ -456,14 +491,17 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         }
         vkCmdEndRenderPass(frame.command);
     };
-    const Fullscreen::Overlay overlay{quads.subspan(ui.first, ui.end - ui.first),
-                                      textures->descriptors().subspan(ui.first, ui.end - ui.first)};
+    const auto overlay = [&](VkCommandBuffer cmd, VkExtent2D extent) {
+        if (!draws.overlays().empty())
+            recordDraws(cmd, *overlayPipeline, {extent, {}, {}}, frame.overlayPrograms, source, draws.overlays());
+    };
+    const Fullscreen::Final final{output, overlay};
     if (graph_) {
         const auto& nodes = style->graph->nodes;
         std::size_t scene{};
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             if (nodes[i].kind == GraphKind::Fullscreen) {
-                if (auto status = graph_->fullscreen(frame.command, i, frame.effects, overlay); !status) return status;
+                if (auto status = graph_->fullscreen(frame.command, i, frame.effects, final); !status) return status;
             } else if (nodes[i].kind == GraphKind::Compute) {
                 graph_->dispatch(frame.command, i);
             } else {
@@ -475,9 +513,10 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         execute(frame.scenes.front());
     }
     if (post_) {
-        auto status = post_->record(frame.command, *pipeline_, *image_, *style, frame.effects, overlay);
+        auto status = post_->record(frame.command, *pipeline_, *image_, *style, frame.effects, final);
         if (!status) return status;
     }
+    if (profile) frame.timer.end(frame.command);
     return check(vkEndCommandBuffer(frame.command), "End primary command buffer");
 }
 

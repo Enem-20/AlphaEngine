@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Alpha/Engine/detail/RuntimeServices.hpp>
+#if !ALPHA_PS1
+#include <Alpha/Engine/FrameProfiler.hpp>
+#endif
 
 namespace Alpha::Engine {
 
@@ -15,6 +18,10 @@ class Runtime final {
     using SettingsData = typename Services::SettingsData;
 
     Services services_;
+#if !ALPHA_PS1
+    friend class Alpha::Engine::FrameProfiler;
+    FrameProfiler* profiler_{};
+#endif
     explicit Runtime(Services&& services) noexcept : services_(static_cast<Services&&>(services)) {}
 
 public:
@@ -61,6 +68,10 @@ public:
         return services_.scene().withObjectRollback(&action, [](void* data) { return (*static_cast<F*>(data))(); }, scope);
     }
     [[nodiscard]] auto createObject(Name name) { return services_.scene().createObject(static_cast<Name&&>(name)); }
+    [[nodiscard]] auto createPersistentObject(Name name) {
+        return services_.scene().createObject(static_cast<Name&&>(name), true);
+    }
+    [[nodiscard]] auto ownObjects(auto& journal, unsigned offset) { return services_.scene().ownObjects(journal, offset); }
     auto* findObject(Id id) noexcept { return services_.scene().findObject(id); }
     [[nodiscard]] Status destroyObject(Id id) { return services_.scene().destroyObject(id); }
 
@@ -151,11 +162,22 @@ public:
         return services_.presentation().template useAtlas<T>(path, resources());
     }
 
-    [[nodiscard]] Status tick(float deltaSeconds) { return services_.tick(deltaSeconds); }
+    [[nodiscard]] Status tick(float deltaSeconds) {
+#if !ALPHA_PS1
+        auto zone = FrameProfiler::zone(*this, "Runtime", "Tick");
+#endif
+        return services_.tick(deltaSeconds);
+    }
     [[nodiscard]] Status tick(float deltaSeconds, const RenderFrame& frame) {
+#if !ALPHA_PS1
+        auto zone = FrameProfiler::zone(*this, "Runtime", "Submit frame");
+#endif
         return services_.tick(deltaSeconds, frame);
     }
     template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate) {
+#if !ALPHA_PS1
+        auto zone = FrameProfiler::zone(*this, "Runtime", simulate ? "Tick and present" : "Present");
+#endif
         return services_.tick(dt, simulate, static_cast<F&&>(afterUpdate));
     }
     [[nodiscard]] Status tick(float dt, bool simulate) { return tick(dt, simulate, [] {}); }

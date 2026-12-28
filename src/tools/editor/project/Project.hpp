@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PlayModules.hpp"
+#include "ProjectChanges.hpp"
 #include "SceneHistory.hpp"
 #include <Alpha/Engine/Authoring/SceneFiles.hpp>
 #include <Alpha/Engine/Authoring/PlaySession.hpp>
@@ -135,27 +136,29 @@ class Document {
         std::string initial, saved;
     };
     std::map<std::string, Version> versions_;
-    Status saveOrigins() {
-        std::vector<std::pair<std::string, const std::string*>> pending;
+    Status commitFiles(std::span<const SceneFiles::Write> scenes, ProjectChanges::Progress progress, void* context) {
+        std::vector<ProjectChange> changes;
+        changes.reserve(versions_.size() + scenes.size());
         for (auto& [name, v] : versions_) {
             auto staged = edit.origins.find(name);
             const auto& next = staged == edit.origins.end() ? v.initial : staged->second;
             if (v.saved == next)
                 continue;
-            auto file = originFile(name);
-            std::error_code ec;
-            if (std::filesystem::canonical(file, ec) != file || ec)
-                return fail("Invalid Origin path " + name);
-            auto disk = readDocumentFile(file);
-            if (!disk || *disk != v.saved)
-                return fail("Origin changed on disk: " + name);
-            pending.emplace_back(name, &next);
+            changes.push_back({originFile(name), v.saved, next});
         }
-        for (auto& [name, bytes] : pending) {
-            if (auto result = writeDocumentFile(originFile(name), *bytes); !result)
-                return result;
-            versions_.at(name).saved = *bytes;
+        const auto origins = changes.size();
+        for (const auto& file : scenes) {
+            auto& change = changes.emplace_back();
+            change.path = file.path;
+            if (file.before) change.before = *file.before;
+            else change.kind = ProjectChange::Kind::Create;
+            change.after = file.after;
         }
+        auto root = std::filesystem::absolute(path_).parent_path().lexically_normal();
+        if (auto result = ProjectChanges::commit(root, changes, ProjectChangeDirection::Replace, {}, progress, context);
+            !result) return result;
+        for (auto& change : std::span(changes).first(origins))
+            versions_.at(change.path.lexically_relative(root / "origins").generic_string()).saved = std::move(change.after);
         return {};
     }
     Status syncStamp() {
@@ -180,8 +183,11 @@ class Document {
         const auto relative = entry.lexically_relative(path_.parent_path());
         if (relative.empty()) return false;
         if (*relative.begin() == "scenes") return files_.references(relative.generic_string());
-        if (relative == "origins") return !versions_.empty();
-        return relative.parent_path() == "origins" && versions_.contains(relative.filename().generic_string());
+        if (*relative.begin() != "origins") return false;
+        return std::ranges::any_of(versions_, [&](const auto& version) {
+            auto file = originFile(version.first).lexically_relative(entry);
+            return !file.empty() && *file.begin() != "..";
+        });
     }
     std::filesystem::path originFile(const std::string& name) const {
         return path_.parent_path() / "origins" / name;
@@ -204,6 +210,24 @@ class Document {
         return version.initial;
     }
     const auto& history() const { return history_.tree(); }
+    void visitAssets(auto& visitor) {
+        visitor.state(edit);
+        history_.visitAssets(visitor);
+        visitor.origins(versions_);
+        files_.visitSources([&](auto& index, auto& order) {
+            visitor.savedSource("assets/scenes.json", index);
+            for (auto& ref : order) visitor.reference(ref);
+        }, [&](auto& path, auto& disk, auto& normalized) {
+            const auto file = "assets/" + path;
+            visitor.savedSource(file, disk);
+            visitor.source(file, normalized);
+            visitor.reference(path);
+        });
+    }
+    void assetsRelocated(bool indexChanged) {
+        ++revision_;
+        if (indexChanged) (void)syncStamp();
+    }
     std::uint64_t revision() const { return revision_; }
     void store(std::string label = "Edit scene") {
         ++revision_;
@@ -249,7 +273,7 @@ class Document {
         dirty = false;
         return {};
     }
-    Status save() {
+    Status save(ProjectChanges::Progress progress = nullptr, void* context = nullptr) {
         if (auto result = edit.data.validate(validator(catalog)); !result)
             return result;
         std::error_code ec;
@@ -257,9 +281,8 @@ class Document {
         if (ec || exists != stamp_.has_value() ||
             (exists && (std::filesystem::last_write_time(path_, ec) != *stamp_ || ec)))
             return fail("File changed on disk. Reload before saving.");
-        if (auto result = saveOrigins(); !result)
-            return result;
-        if (auto result = files_.save(path_, edit.data); !result)
+        auto commit = [&](auto writes) { return commitFiles(writes, progress, context); };
+        if (auto result = files_.save(path_, edit.data, commit); !result)
             return result;
         if (auto result = syncStamp(); !result)
             return result;

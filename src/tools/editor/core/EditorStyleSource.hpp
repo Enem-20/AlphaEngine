@@ -1,6 +1,6 @@
 #pragma once
 #include "SourceFiles.hpp"
-#include "../../EditorLayoutSource.hpp"
+#include <Alpha/Engine/Authoring/EditorLayoutSource.hpp>
 #include "PlayModules.hpp"
 
 namespace Editor {
@@ -38,7 +38,7 @@ public:
 
         auto loadLayout = [&](auto document) -> Status {
             if (!document) return fail(document.error());
-            auto code = EditorLayoutSource::compile(*document);
+            auto code = Alpha::Engine::Authoring::EditorLayoutSource::compile(*document);
             if (!code) return fail(code.error());
             return open(*code);
         };

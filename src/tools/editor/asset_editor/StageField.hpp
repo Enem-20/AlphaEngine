@@ -1,6 +1,6 @@
 #pragma once
 #include "TextInput.hpp"
-#include "InspectorDropdown.hpp"
+#include "Dropdown.hpp"
 #include "InspectorNumber.hpp"
 #include <charconv>
 #include <functional>
@@ -17,7 +17,7 @@ class StageField {
     };
 
   private:
-    InspectorDropdown menu_;
+    Dropdown menu_;
     Options options_;
     std::vector<std::string_view> labels_;
     std::string menuLabel_;

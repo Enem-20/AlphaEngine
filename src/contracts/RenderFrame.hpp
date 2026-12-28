@@ -120,11 +120,23 @@ struct DrawCommand {
     unsigned short w{}, h{};
     DrawSurface surface{};
     TriangleUV mapping{};
+#if !ALPHA_PS1 || ALPHA_SCENE_MIXED
+    enum class Layer : unsigned char { Default, Projected, Canvas };
+    Layer layer{};
+#endif
     bool textured() const noexcept { return w != 0; }
 };
 
 #if !ALPHA_PS1
 struct MeshRenderer;
+struct MeshTint;
+struct CameraView;
+struct RenderTexture;
+struct RenderMask;
+namespace Levels {
+struct Primitive3D;
+struct PrimitiveMaterial;
+}
 struct Camera3D;
 struct Drawable;
 struct GraphicsProfile;
@@ -136,7 +148,9 @@ struct RenderObject {
     const Transform* transform;
     ComponentReader components;
     std::tuple<const Rectangle*, const MeshRenderer*, const Camera3D*, const Drawable*,
-               const GraphicsProfile*, const RenderLayer*, const Material*, const VertexAttributes*> inputs;
+               const GraphicsProfile*, const RenderLayer*, const Material*, const VertexAttributes*, const MeshTint*,
+               const CameraView*, const RenderMask*, const RenderTexture*, const Levels::Primitive3D*,
+               const Levels::PrimitiveMaterial*> inputs;
 
     template<class T> const T* get() const noexcept { return std::get<const T*>(inputs); }
 };
@@ -149,11 +163,32 @@ struct RenderFrame {
     std::uint32_t window{};
     const TexturePage* pages{};
     unsigned pageCount{};
-#if !ALPHA_PS1
+#if ALPHA_PS1
+    struct DrawOrder {
+        unsigned canvas{}, scene{}, end{};
+        constexpr bool valid(unsigned count) const noexcept {
+            return canvas <= scene && scene <= end && end <= count;
+        }
+        constexpr unsigned index(unsigned i) const noexcept {
+            if (i < canvas || i >= end) return i;
+            const unsigned offset = i - canvas;
+            return offset < end - scene ? scene + offset : i - (end - scene);
+        }
+    } order{};
+    const DrawCommand& command(unsigned i) const noexcept { return commands[order.index(i)]; }
+#else
     const RenderObject* objects{};
     unsigned objectCount{};
     std::shared_ptr<const void> styles{};
     std::span<const std::shared_ptr<const void>> retained{};
+    struct MeshViewport {
+        float scale{1}, x{}, y{};
+        static MeshViewport fit(float x, float y, float w, float h, float width, float height) {
+            if (w <= 0 || h <= 0 || width <= 0 || height <= 0) return {};
+            return {h / height, (2 * x + w - width) / height, (2 * y + h - height) / height};
+        }
+        bool operator==(const MeshViewport&) const = default;
+    } meshViewport{};
 #endif
     const TexturePage* texture(unsigned index) const noexcept {
         if (!index) return &atlas;

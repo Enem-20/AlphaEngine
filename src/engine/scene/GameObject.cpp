@@ -104,15 +104,18 @@ Object ObjectState::view() noexcept {
     return {id, name.c_str(), &transform, this,
             [](void* context, const char* type, std::size_t size, std::size_t alignment) noexcept {
                 return static_cast<ObjectState*>(context)->getData(type, size, alignment);
-            }, bindings(), groupIndex, findBehaviour,
-            {this, readComponent, components.size(),
-             [](const void* context, std::size_t i, const char** alias) noexcept -> const char* {
-                 const auto& entries = static_cast<const ObjectState*>(context)->components;
-                 if (i >= entries.size()) return nullptr;
-                 const auto& codec = entries[i].descriptor->second;
-                 if (alias) *alias = codec.native ? codec.native->name : nullptr;
-                 return codec.type;
-             }}, active};
+            }, bindings(), groupIndex, findBehaviour, reader(), active};
+}
+
+ComponentReader ObjectState::reader() const noexcept {
+    return {this, readComponent, components.size(),
+        [](const void* context, std::size_t i, const char** alias) noexcept -> const char* {
+            const auto& entries = static_cast<const ObjectState*>(context)->components;
+            if (i >= entries.size()) return nullptr;
+            const auto& codec = entries[i].descriptor->second;
+            if (alias) *alias = codec.native ? codec.native->name : nullptr;
+            return codec.type;
+        }};
 }
 
 std::vector<Data>::iterator ObjectState::lowerBound(std::string_view type) noexcept {
@@ -328,6 +331,7 @@ std::uint64_t GameObject::id() const noexcept { return state_->id; }
 const std::string& GameObject::name() const noexcept { return state_->name; }
 Transform& GameObject::transform() noexcept { return state_->transform; }
 const Transform& GameObject::transform() const noexcept { return state_->transform; }
+ComponentReader GameObject::components() const noexcept { return state_->reader(); }
 bool GameObject::active() const noexcept { return state_->active; }
 void GameObject::setActive(bool active) noexcept {
     if (state_->world.requireOwner()) state_->active = active;

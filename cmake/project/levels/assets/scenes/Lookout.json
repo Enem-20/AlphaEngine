@@ -3,73 +3,120 @@
   "objects": [
     {
       "name": "Main Camera",
-      "role": "Camera",
-      "x": 320,
-      "y": 260,
-      "z": 520,
-      "rx": -23,
-      "ry": 32,
-      "rz": 0,
-      "width": 48,
-      "height": 100,
-      "depth": 100,
-      "color": "#cccccc"
+      "id": 1,
+      "components": [
+        {
+          "type": "Transform3D",
+          "fields": [
+            {"name": "x", "value": 320},
+            {"name": "y", "value": 260},
+            {"name": "z", "value": 520},
+            {"name": "rx", "value": -23},
+            {"name": "ry", "value": 32}
+          ]
+        },
+        {
+          "type": "Camera3D",
+          "fields": [
+            {"name": "verticalFov", "value": 48}
+          ]
+        }
+      ]
     },
     {
       "name": "Platform",
-      "role": "Cube",
-      "x": 0,
-      "y": -82,
-      "z": 0,
-      "rx": 0,
-      "ry": 0,
-      "rz": 0,
-      "width": 450,
-      "height": 20,
-      "depth": 340,
-      "color": "#52798a"
+      "id": 2,
+      "components": [
+        {
+          "type": "Transform3D",
+          "fields": [
+            {"name": "y", "value": -82}
+          ]
+        },
+        {
+          "type": "Primitive3D",
+          "fields": [
+            {"name": "width", "value": 450},
+            {"name": "height", "value": 20},
+            {"name": "color", "value": "#52798a"},
+            {"name": "depth", "value": 340},
+            {"name": "shape", "value": "Cube"}
+          ]
+        }
+      ]
     },
     {
       "name": "Tower",
-      "role": "Cube",
-      "x": -65,
-      "y": 20,
-      "z": -30,
-      "rx": 0,
-      "ry": 0,
-      "rz": 0,
-      "width": 110,
-      "height": 184,
-      "depth": 110,
-      "color": "#ecd9af"
+      "id": 3,
+      "components": [
+        {
+          "type": "Transform3D",
+          "fields": [
+            {"name": "x", "value": -65},
+            {"name": "y", "value": 20},
+            {"name": "z", "value": -30}
+          ]
+        },
+        {
+          "type": "Primitive3D",
+          "fields": [
+            {"name": "width", "value": 110},
+            {"name": "height", "value": 184},
+            {"name": "color", "value": "#ecd9af"},
+            {"name": "depth", "value": 110},
+            {"name": "shape", "value": "Cube"}
+          ]
+        }
+      ]
     },
     {
       "name": "Roof",
-      "role": "Pyramid",
-      "x": -65,
-      "y": 166,
-      "z": -30,
-      "rx": 0,
-      "ry": 0,
-      "rz": 0,
-      "width": 150,
-      "height": 108,
-      "depth": 150,
-      "color": "#df6b42"
+      "id": 4,
+      "components": [
+        {
+          "type": "Transform3D",
+          "fields": [
+            {"name": "x", "value": -65},
+            {"name": "y", "value": 166},
+            {"name": "z", "value": -30}
+          ]
+        },
+        {
+          "type": "Primitive3D",
+          "fields": [
+            {"name": "width", "value": 150},
+            {"name": "height", "value": 108},
+            {"name": "color", "value": "#df6b42"},
+            {"name": "depth", "value": 150},
+            {"name": "shape", "value": "Pyramid"}
+          ]
+        }
+      ]
     },
     {
       "name": "Beacon",
-      "role": "Cube",
-      "x": 100,
-      "y": -28,
-      "z": 60,
-      "rx": 0,
-      "ry": 25,
-      "rz": 0,
-      "width": 88,
-      "height": 88,
-      "depth": 88,
-      "color": "#5dcbb1"
+      "id": 5,
+      "components": [
+        {
+          "type": "Transform3D",
+          "fields": [
+            {"name": "x", "value": 100},
+            {"name": "y", "value": -28},
+            {"name": "z", "value": 60},
+            {"name": "ry", "value": 25}
+          ]
+        },
+        {
+          "type": "Primitive3D",
+          "fields": [
+            {"name": "width", "value": 88},
+            {"name": "height", "value": 88},
+            {"name": "color", "value": "#5dcbb1"},
+            {"name": "depth", "value": 88},
+            {"name": "shape", "value": "Cube"}
+          ]
+        }
+      ]
     }
   ]
 }

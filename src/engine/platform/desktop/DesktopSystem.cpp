@@ -1,10 +1,24 @@
 #include <Alpha/Engine/System.hpp>
 #include <SDL3/SDL.h>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace Alpha::Engine {
+
+Result<std::filesystem::path> userConfigDirectory() {
+#ifdef _WIN32
+    if (auto* path = _wgetenv(L"APPDATA"); path && *path)
+        return std::filesystem::path(path);
+#else
+    if (auto* path = std::getenv("XDG_CONFIG_HOME"); path && *path == '/')
+        return std::filesystem::path(path);
+    if (auto* home = std::getenv("HOME"); home && *home == '/')
+        return std::filesystem::path(home) / ".config";
+#endif
+    return fail("Cannot locate the user configuration directory");
+}
 
 Result<std::filesystem::path> executableDirectory(const char*) {
     const auto* base = SDL_GetBasePath();

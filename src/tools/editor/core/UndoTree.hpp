@@ -56,6 +56,10 @@ template <class Value, unsigned Limit> class UndoTree {
     }
     void markSaved() { saved_ = head_; }
     Value& current() { return nodes_.at(head_).data; }
+    void visitEntries(auto&& visit) {
+        for (auto& [id, node] : nodes_)
+            if (id != root_) visit(node.data);
+    }
     Value& append(std::string label, Value data = {}) {
         auto& parent = nodes_.at(head_);
         parent.preferred = ++next_;

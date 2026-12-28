@@ -16,6 +16,7 @@
 namespace Alpha::Engine {
 
 class GameDevice;
+struct RuntimeProfile;
 
 struct Config {
     std::size_t workers = 0;
@@ -90,6 +91,7 @@ public:
     [[nodiscard]] Status saveSettings() const;
     [[nodiscard]] Status reloadSettings();
     [[nodiscard]] Result<GraphicsInfo> graphicsInfo() const;
+    RuntimeProfile* profile() noexcept;
     [[nodiscard]] Result<GameCapabilities> capabilities() const;
     [[nodiscard]] Status watchModules();
     [[nodiscard]] GameInput input(unsigned port = 0) const noexcept { return desktopInput(windows(), port); }

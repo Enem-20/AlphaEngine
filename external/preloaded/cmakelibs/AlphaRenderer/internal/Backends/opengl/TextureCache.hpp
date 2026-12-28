@@ -48,10 +48,12 @@ private:
         auto node = take(idle_.begin());
         gl.deleteTextures(1, &node.mapped().id);
     }
+    bool expired(Clock::time_point now) const {
+        return !idle_.empty() && (frame_ - idle_.front().frame >= 120 ||
+                                  now - idle_.front().since >= std::chrono::seconds(2));
+    }
     void expire(const auto& gl, Clock::time_point now) {
-        while (!idle_.empty() && (frame_ - idle_.front().frame >= 120 ||
-                                  now - idle_.front().since >= std::chrono::seconds(2)))
-            discard(gl);
+        while (expired(now)) discard(gl);
     }
     void retain(const auto& gl, Images::node_type node, Clock::time_point now) {
         const auto size = node.mapped().bytes();
@@ -116,6 +118,17 @@ public:
             if (std::exchange(it->second.used, false)) ++it;
             else retain(gl, images_.extract(it++), now);
         }
+    }
+
+    Status idle(auto&& withContext, std::optional<Clock::time_point> now = {}) {
+        if (images_.empty() && idle_.empty()) return {};
+        ++frame_;
+        const auto at = now ? *now : Clock::now();
+        if (images_.empty() && !expired(at)) return {};
+        return withContext([&](const auto& gl) {
+            expire(gl, at);
+            while (!images_.empty()) retain(gl, images_.extract(images_.begin()), at);
+        });
     }
 
     void clear(const auto& gl) {

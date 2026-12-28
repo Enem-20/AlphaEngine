@@ -9,7 +9,7 @@ struct SpritePanel {
         int y = box.y + box.h;
         int slots = std::max(1, (box.w - 56) / 60);
         int first = int(e.selected()) / slots * slots;
-        if (!frame.fill(box.x, y, box.w, 72, Palette::inset)) return fail("Cannot draw frame strip");
+        if (!frame.fill(box.x, y, box.w, 72, ui.color(Palette::inset))) return fail("Cannot draw frame strip");
         if (ui.button({box.x + 2, y + 6, 22, 56}, "<", false, first > 0)) e.select(first - 1);
         if (ui.button({box.x + box.w - 24, y + 6, 22, 56}, ">", false, first + slots < int(e.count())))
             e.select(first + slots);
@@ -24,7 +24,7 @@ struct SpritePanel {
             if (!thumb.draw(frame, 0, tile.x + 28, y + 27, cell.w, cell.h, k, 0, 0xffffff))
                 return fail("Cannot preview frame");
             ui.outline(tile, n == e.selected() ? Palette::handle : Palette::button);
-            ui.text({tile.x, y + 46, 56, 20}, std::to_string(n + 1), 0xd8d8d8, true);
+            ui.text({tile.x, y + 46, 56, 20}, std::to_string(n + 1), Palette::secondary, true);
         }
         return {};
     }

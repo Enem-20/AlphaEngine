@@ -3,7 +3,7 @@
 
 #include "ComponentAttachment.hpp"
 #include "MaterialPicker.hpp"
-#include "InspectorDropdown.hpp"
+#include "Dropdown.hpp"
 #include "InspectorField.hpp"
 #include "Surface.hpp"
 #include <cctype>
@@ -17,7 +17,7 @@ class ComponentInspector {
     std::vector<Component> choices_;
     std::string filter_;
     int first_{};
-    InspectorDropdown dropdown_;
+    Dropdown dropdown_;
     std::string openComponent_, openField_;
     std::vector<const ComponentChoice*> options_;
     std::vector<std::string_view> labels_;
@@ -32,8 +32,21 @@ class ComponentInspector {
     void scan() {
         choices_.clear();
         for (const auto& source : sources_)
-            choices_.push_back(source.value);
+            if (!Authoring::SceneSchema::transform(source.value.type) && !Authoring::SceneSchema::renderer(source.value.type))
+                choices_.push_back(source.value);
         namespace fs = std::filesystem;
+        choices_.emplace_back("Rectangle");
+        choices_.emplace_back("Primitive3D");
+        const auto assets = Editor::project.root / "assets";
+        std::error_code error;
+        if (!fs::is_symlink(assets / "models", error)) {
+            for (fs::recursive_directory_iterator i(assets / "models", error), end; !error && i != end; i.increment(error)) {
+                if (i->is_symlink(error) || !i->is_regular_file(error)) continue;
+                auto path = i->path().lexically_relative(assets).generic_string();
+                if (modelPath(path))
+                    choices_.push_back({"MeshRenderer", {{"model", 0, std::move(path)}}});
+            }
+        }
         if (Editor::project.lua) for (auto prefix : {"Lua/", "UI/"}) {
             const auto root = Editor::project.root / folder(prefix);
             std::error_code ec;
@@ -145,7 +158,7 @@ class ComponentInspector {
                     for (auto& field : fields) {
                         auto saved = std::ranges::find(value.fields, field.name, &Property::name);
                         if (saved != value.fields.end())
-                            field.value = saved->value;
+                            field = *saved;
                     }
                     if (!stored) {
                         doc.store("Update component fields");
@@ -203,6 +216,9 @@ class ComponentInspector {
             }
         }
         const int listTop = top + 34;
+        auto hasMaterial = [](const auto& c) {
+            return c.type.starts_with("UI/") || Authoring::SceneSchema::renderer(c.type);
+        };
         if (tab_ == Tab::Add) {
             if (focus == "Search")
                 search(draft);
@@ -213,7 +229,8 @@ class ComponentInspector {
                 createUIRequested = true;
             auto available = [&](const auto& entry) {
                 if (ComponentAttachment::check(doc, *doc.edit.object(), entry) == ComponentAttachment::Check::Forbidden) return false;
-                return matches(entry.type, filter_);
+                return matches(entry.type, filter_) ||
+                       (entry.type == "MeshRenderer" && matches(*entry.fields.front().text, filter_));
             };
             const int count = int(std::ranges::count_if(choices_, available));
             int rows = std::max(1, (ui.height - listTop - 150) / 30);
@@ -227,9 +244,11 @@ class ComponentInspector {
                 int row = index++ - first_;
                 if (row < 0 || row >= rows)
                     continue;
-                bool added = std::ranges::find(entries, entry.type, &Component::type) != entries.end();
+                const bool added = ComponentAttachment::check(doc, *doc.edit.object(), entry) == ComponentAttachment::Check::Duplicate;
+                auto label = entry.type;
+                if (entry.type == "MeshRenderer") label += " / " + entry.fields.front().text->substr(7);
                 Box item{x, listTop + 34 + row * 30, w, 27};
-                if (ui.button(item, entry.type + (added ? "  (added)" : ""), false, edit && !added)) {
+                if (ui.button(item, label + (added ? "  (added)" : ""), false, edit && !added)) {
                     if (auto status = ComponentAttachment::apply(doc, *doc.edit.object(), entry); !status) {
                         attachmentError = status.error();
                         return true;
@@ -238,7 +257,7 @@ class ComponentInspector {
                     focus.clear();
                     first_ = int(entries.size()) * 2;
                     for (const auto& c : entries)
-                        first_ += int(c.fields.size()) + int(c.type.starts_with("UI/"));
+                        first_ += int(c.fields.size()) + int(hasMaterial(c));
                     break;
                 }
             }
@@ -248,14 +267,14 @@ class ComponentInspector {
             ui.text({x, listTop, w, 24}, "No added components", Palette::muted);
         int count = int(entries.size()) * 2;
         for (const auto& c : entries)
-            count += int(c.fields.size()) + int(c.type.starts_with("UI/"));
+            count += int(c.fields.size()) + int(hasMaterial(c));
         int rows = std::max(1, (ui.height - listTop - 75) / 30);
         page(ui, x, listTop, w, count, rows);
         int row = -first_;
         for (auto it = entries.begin(); it != entries.end(); ++it) {
             if (row >= rows)
                 break;
-            const int end = std::min(rows, row + 2 + int(it->fields.size()) + int(it->type.starts_with("UI/")));
+            const int end = std::min(rows, row + 2 + int(it->fields.size()) + int(hasMaterial(*it)));
             if (end > 0) {
                 const int start = std::max(0, row);
                 const bool link = edit && it->type.starts_with("UI/");
@@ -267,7 +286,9 @@ class ComponentInspector {
                 if (edit && it->type.starts_with("UI/")) {
                     if (ui.button({x, y, w - 72, 25}, "View " + it->type)) previewRequested = it->type;
                 }
-                if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit)) {
+                const bool lastLens = it->type == "Camera3D" && doc.edit.object()->parts.legacyCamera == false &&
+                                      !doc.edit.scene().canDetachCamera(doc.edit.index);
+                if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit && !lastLens)) {
                     closeChoices();
                     doc.store("Remove " + it->type);
                     entries.erase(it);
@@ -275,7 +296,7 @@ class ComponentInspector {
                 }
             }
             ++row;
-            if (it->type.starts_with("UI/")) {
+            if (hasMaterial(*it)) {
                 if (row >= 0 && row < rows)
                     materials.field(ui, x, listTop + row * 30, w, it->material, edit, it->type);
                 ++row;
@@ -286,6 +307,21 @@ class ComponentInspector {
                 if (fieldRow < 0 || fieldRow >= rows)
                     continue;
                 const int y = listTop + fieldRow * 30;
+                if (field.text) {
+                    const auto address = InspectorField::component(it->type, field.name);
+                    if (it->type == "Primitive3D" && field.name == "shape") {
+                        ui.text({x, y, 69, 24}, "Shape", Palette::secondary);
+                        if (ui.button({x + 73, y, w - 73, 24}, *field.text, false, edit)) {
+                            doc.store("Change shape");
+                            *field.text = *field.text == "Pyramid" ? "Cube" : "Pyramid";
+                        }
+                        continue;
+                    }
+                    if (live && doc.catalog && doc.catalog->currentText)
+                        input(y, field.name, doc.catalog->currentText(live, *it, field), address);
+                    else input(y, field.name, *field.text, address);
+                    continue;
+                }
                 const auto options = source ? std::ranges::count(source->choices, field.name, &ComponentChoice::field) : 0;
                 const auto value = doc.catalog ? doc.catalog->current(live, *it, field) : field.value;
                 if (!options) {

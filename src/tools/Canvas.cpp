@@ -1,4 +1,4 @@
-#include "EditorLayoutSource.hpp"
+#include <Alpha/Engine/Authoring/EditorLayoutSource.hpp>
 #include "CanvasTemplates.hpp"
 #include <charconv>
 #include <fstream>
@@ -258,7 +258,8 @@ int canvas(std::string_view mode, const char* path) {
         std::cerr << "Unsupported C++ UI logic or format. Only generated headers with literal properties can be converted: " << path << '\n';
         return 1;
     }
-    auto result = mode == "canvas-read" ? Codec{}.serialize(document) : Editor::EditorLayoutSource::compile(document);
+    auto result = mode == "canvas-read" ? Codec{}.serialize(document)
+                                        : Alpha::Engine::Authoring::EditorLayoutSource::compile(document);
     if (!result) {
         std::cerr << result.error() << '\n';
         return 1;

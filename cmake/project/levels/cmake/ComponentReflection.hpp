@@ -1,7 +1,6 @@
 #pragma once
 
-#include "SceneComponents.hpp"
-#include <Alpha/Contracts/Reflection.hpp>
+#include "PropertySchema.hpp"
 #include <string>
 #include <type_traits>
 
@@ -15,6 +14,12 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
+    visit.template operator()<CameraView>("CameraView");
+    visit.template operator()<RenderMask>("RenderMask");
+    visit.template operator()<RenderLayer>("RenderLayer");
+    visit.template operator()<RenderTexture>("RenderTexture");
+#endif
 #if ALPHA_PHYSICS_2D
     visit.template operator()<Components::RigidBody2D>("RigidBody2D");
 #endif
@@ -67,7 +72,7 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
         if constexpr (has_identifier(member) && !is_bit_field(member)) {
             using Field = [:type_of(member):];
             if constexpr (!std::is_const_v<Field> && !std::is_volatile_v<Field>) {
-                if constexpr (std::is_arithmetic_v<Field>)
+                if constexpr (std::is_arithmetic_v<Field> || std::is_enum_v<Field> || textProperty<Field>)
                     visit(propertyName<Path..., member>(), value.[:member:]);
                 else if constexpr (std::is_class_v<Field>) {
                     if constexpr (parent_of(dealias(^^Field)) == ^^Gameplay::Components ||
@@ -83,8 +88,20 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
 #endif
 
 template <class T> void properties(T& value, auto&& visit) {
-    if constexpr (std::is_same_v<T, Camera3D>)
+    if constexpr (std::is_same_v<T, Camera3D>) {
         visit("priority", value.priority);
+        visit("verticalFov", value.verticalFov);
+    } else if constexpr (std::is_same_v<T, CameraView>) {
+        visit("channel", value.channel);
+        visit("mask", value.mask);
+    } else if constexpr (std::is_same_v<T, RenderMask>) {
+        visit("bits", value.bits);
+    } else if constexpr (std::is_same_v<T, RenderLayer>) {
+        visit("name", value.name);
+        visit("visible", value.visible);
+    } else if constexpr (std::is_same_v<T, RenderTexture>) {
+        visit("target", value.target);
+    }
 #if ALPHA_HAS_STATIC_REFLECTION
     else visitProperties(value, visit);
 #else
@@ -119,4 +136,5 @@ template <class T> void properties(T& value, auto&& visit) {
     }
 #endif
 }
+
 }

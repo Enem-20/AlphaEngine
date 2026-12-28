@@ -29,7 +29,7 @@ inline bool sameRasterState(const RasterState& a, const RasterState& b) {
 template<class Image>
 inline bool compatibleSprites(const Quad& a, const Quad& b, Image first, Image second, auto sameShader) {
     if (first != second || a.mesh || b.mesh || a.triangle != b.triangle || a.blend != b.blend ||
-        a.pass != b.pass || a.overlayWindow != b.overlayWindow || !sameRasterState(a.state, b.state)) return false;
+        a.pass != b.pass || a.renderTexture != b.renderTexture || a.overlayWindow != b.overlayWindow || !sameRasterState(a.state, b.state)) return false;
     if (!a.shader || !b.shader) return a.shader == b.shader;
     return sameShader(*a.shader, *b.shader);
 }

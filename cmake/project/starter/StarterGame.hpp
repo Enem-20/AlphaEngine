@@ -22,14 +22,7 @@ struct StarterGame {
     [[no_unique_address]] Alpha::Engine::UI::DefaultHud hud;
 #if ALPHA_GAME_SCENES
     Scenes scenes;
-    [[no_unique_address]] LevelControls controls;
-#if ALPHA_SCENE_SYSTEMS
-    struct Input {
-        Alpha::Engine::GameInput read(Alpha::Engine::Runtime& runtime) { return runtime.input(0); }
-    };
-    static_assert(GameSystems::valid<Scenes, Input>);
-    GameSystems::Pipeline systems;
-#endif
+    StarterSchedule<GameSystems> controls;
 #endif
 
 #if ALPHA_GAME_DIALOGUE
@@ -60,12 +53,7 @@ struct StarterGame {
         if (auto result = scenes.fitCanvas(runtime); !result)
             return result;
 #endif
-        if (auto result = scenes.draw(runtime); !result)
-            return result;
-#if ALPHA_SCENE_SYSTEMS
-        if (auto result = systems.sync(runtime, scenes); !result) return result;
-        if (auto result = systems.draw(runtime, scenes); !result) return result;
-#endif
+        if (auto result = controls.paint(runtime, scenes); !result) return result;
 #endif
 #if ALPHA_GAME_DIALOGUE
         if (dialogue.active()) {
@@ -86,13 +74,7 @@ struct StarterGame {
         font = std::move(*face);
 #endif
 #if ALPHA_GAME_SCENES
-        if (auto result = scenes.start(runtime); !result) return result;
-#if ALPHA_SCENE_SYSTEMS
-        systems.reset();
-        return systems.sync(runtime, scenes);
-#else
-        return {};
-#endif
+        return controls.start(runtime, scenes);
 #else
         return {};
 #endif
@@ -114,16 +96,8 @@ struct StarterGame {
             return runtime.tick(dt, true, [&] { return paint(runtime); });
 #endif
 #if ALPHA_GAME_SCENES
-        if (auto result = scenes.updateSystems(runtime, dt); !result)
-            return result;
         if (auto result = controls.update(runtime, scenes, dt); !result)
             return result;
-#if ALPHA_SCENE_SYSTEMS
-        if (auto result = systems.sync(runtime, scenes); !result) return result;
-        if (auto result = systems.update(runtime, scenes, dt, Input{}.read(runtime)); !result) return result;
-#endif
-#endif
-#if ALPHA_GAME_SCENES
         if (auto result = hud.update(runtime, dt, scenes); !result) return result;
 #else
         if (auto result = hud.update(runtime, dt, nullptr); !result) return result;

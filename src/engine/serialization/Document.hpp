@@ -21,6 +21,12 @@ template<> struct binary::Embedded<Value> {
 
 namespace detail::document {
 
+template<class T>
+concept Mapped = requires(T& target, const T& source, typename T::DocumentForm form) {
+    { source.documentForm() } -> std::same_as<typename T::DocumentForm>;
+    { target.readDocumentForm(std::move(form)) } -> std::same_as<Status>;
+};
+
 using Json::Array;
 using Json::Object;
 
@@ -121,6 +127,8 @@ struct Document {
             auto id = output->edge(input, [&](const auto& item) { return write(item, 3); });
             if (!id) return std::unexpected(std::move(id).error());
             return Value(*id);
+        } else if constexpr (Mapped<T>) {
+            return write(input.documentForm(), depth);
         } else if constexpr (std::same_as<T, Value>) {
             if (auto status = validate(input, depth); !status)
                 return std::unexpected(std::move(status).error());
@@ -274,7 +282,11 @@ struct Document {
     }
 
     template<class T> [[nodiscard]] Status read(const Value& node, T& out, std::size_t depth) {
-        if constexpr (std::same_as<T, Value>) {
+        if constexpr (Mapped<T>) {
+            typename T::DocumentForm form{};
+            if (auto result = read(node, form, depth); !result) return result;
+            return out.readDocumentForm(std::move(form));
+        } else if constexpr (std::same_as<T, Value>) {
             if (auto status = validate(node, depth); !status) return status;
             out = node;
         } else if constexpr (std::same_as<T, std::nullptr_t>) {

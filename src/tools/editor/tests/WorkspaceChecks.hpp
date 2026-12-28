@@ -1,10 +1,21 @@
 #pragma once
 #include "Workspace.hpp"
 #include "AssetRegressionChecks.hpp"
+#include "NestedOriginChecks.hpp"
 #include "MaterialChecks.hpp"
 #include "SelectionChecks.hpp"
 #include "ComponentFileChecks.hpp"
+#include "ProjectAssetChecks.hpp"
+#include "AssetRegistryChecks.hpp"
+#include "AssetRelinkerChecks.hpp"
+#include "AssetMoveChecks.hpp"
+#include "AssetFingerprintChecks.hpp"
+#include "ExternalAssetChecks.hpp"
 #include "WidgetGroupChecks.hpp"
+#include "ThemeChecks.hpp"
+#include "ProfilerChecks.hpp"
+#include "MixedViewChecks.hpp"
+#include "SceneCompositionChecks.hpp"
 #include <thread>
 
 namespace Editor {
@@ -710,7 +721,7 @@ struct WorkspaceChecks {
             return fail("UI member completion failed");
         editor.replaceAll("--[=[example\nui:widget('btn')\n]=]");
         auto position = d.text.find("ui:");
-        if (position == d.text.npos || d.token(position, d.end(position)) != 0x82a579)
+        if (position == d.text.npos || d.token(position, d.end(position)) != Palette::codeComment)
             return fail("Lua block comment highlighting failed");
         key(Alpha::Engine::Key::A, Alpha::Engine::KeyModifier::Control);
         type("ui:mo");
@@ -1001,6 +1012,17 @@ struct WorkspaceChecks {
             local hp=editor:addComponent("Health")
             hp.hp=21
             assert(editor:componentAt(1)=="Health")
+            local pose=editor:componentAt(2)
+            local shape=editor:componentAt(3)
+            assert(editor:object().componentCount==3)
+            assert(editor:component(pose).x==125)
+            local renderer=editor:component(shape)
+            local width=renderer.width
+            editor:removeComponent(shape)
+            assert(not editor:component(shape))
+            renderer=editor:addComponent(shape)
+            renderer.width=width
+            assert(editor:component(shape).width==width)
             assert(editor:fieldAt(hp,1)=="hp")
             assert(editor:object().name=="Test")
             editor:describe("Set up")
@@ -1240,7 +1262,10 @@ struct WorkspaceChecks {
             if (auto result = w.play_.play(w.runtime_, edit.data, edit.page); !result)
                 return result;
             w.play_.view({0, 0, 1280, 800});
+            FrameProfiler profile;
+            profile.record(true);
             for (int step = 0; step < 6; ++step) {
+                auto frame = profile.frame(w.runtime_);
                 w.play_.paused = step == 3 || step == 4;
                 w.play_.step = step == 4;
                 if (auto result = w.play_.tick(w.runtime_); !result)
@@ -1248,6 +1273,8 @@ struct WorkspaceChecks {
             }
             if (auto result = w.play_.stop(w.runtime_); !result)
                 return result;
+            if (profile.history().count != 6 || profile.latest().samples().empty())
+                return fail("Play module did not contribute frame samples");
         }
         return {};
     }
@@ -1260,11 +1287,11 @@ struct WorkspaceChecks {
         Document doc({});
         doc.catalog = &catalog;
         doc.edit.scene().objects = {
-            {.name = "Parent", .role = "Rectangle", .x = 24, .width = 10, .height = 10, .color = "#ffffff",
+            {.name = "Parent", .parts = "Rectangle", .x = 24, .width = 10, .height = 10, .color = "#ffffff",
              .components = {{"CameraFollower", {{"mode", 2}}}}, .id = 1},
-            {.name = "Child", .role = "Rectangle", .x = 48, .width = 10, .height = 10, .color = "#ffffff",
+            {.name = "Child", .parts = "Rectangle", .x = 48, .width = 10, .height = 10, .color = "#ffffff",
              .id = 2, .parent = 1},
-            {.name = "Leaf", .role = "Rectangle", .x = 72, .width = 10, .height = 10, .color = "#ffffff",
+            {.name = "Leaf", .parts = "Rectangle", .x = 72, .width = 10, .height = 10, .color = "#ffffff",
              .id = 3, .parent = 2},
         };
         doc.edit.index = 0;
@@ -1313,11 +1340,11 @@ struct WorkspaceChecks {
         Document doc({});
         auto& scene = doc.edit.scene();
         scene.objects = {
-            {.name = "Parent", .role = "Rectangle", .x = 10, .width = 10, .height = 10, .color = "#ffffff",
+            {.name = "Parent", .parts = "Rectangle", .x = 10, .width = 10, .height = 10, .color = "#ffffff",
              .id = 10},
-            {.name = "Child", .role = "Rectangle", .x = 20, .width = 10, .height = 10, .color = "#ffffff",
+            {.name = "Child", .parts = "Rectangle", .x = 20, .width = 10, .height = 10, .color = "#ffffff",
              .id = 11, .parent = 10},
-            {.name = "Other", .role = "Rectangle", .x = 60, .width = 10, .height = 10, .color = "#ffffff",
+            {.name = "Other", .parts = "Rectangle", .x = 60, .width = 10, .height = 10, .color = "#ffffff",
              .id = 12},
         };
         doc.edit.select({0, 2}, 2, 0);
@@ -1356,15 +1383,30 @@ struct WorkspaceChecks {
         Document cameras({});
         auto& spatial = cameras.edit.scene();
         spatial.objects = {
-            {.name = "Camera A", .role = "Camera", .width = 60, .height = 100, .id = 20},
-            {.name = "Camera B", .role = "Camera", .width = 60, .height = 100, .id = 21},
+            {.name = "Camera A", .parts = "Camera", .width = 60, .height = 100, .color = "#ffffff", .id = 20},
+            {.name = "Camera B", .parts = "Camera", .width = 48, .height = 100, .color = "#ffffff",
+             .components = {{"Camera3D", {{"verticalFov", 72}}}}, .id = 21},
+            {.name = "Mounted", .parts = "Cube", .width = 450, .height = 100, .color = "#ffffff",
+             .components = {{"Camera3D", {{"priority", 4}}}}, .id = 22},
         };
-        cameras.edit.select({0, 1}, 1);
+        cameras.edit.select({0, 1, 2}, 1);
         SceneEdits cameraEdits{cameras};
-        if (cameraEdits.eraseObject())
+        if (spatial.camera() != 2 || cameraEdits.eraseObject())
             return fail("Group delete removed every scene camera");
+        if (!InspectorEdit::apply(cameras, InspectorField::fov(), 80.) ||
+            !std::ranges::all_of(spatial.objects, [](const Object& item) { return item.cameraFov() == 80; }) ||
+            spatial.objects[1].width != 48 || spatial.objects[2].width != 450 ||
+            InspectorEdit::apply(cameras, InspectorField::fov(), 180.))
+            return fail("FOV edit changed shape dimensions or ignored an explicit lens");
+        cameras.undo();
+        auto& lenses = cameras.edit.scene().objects;
+        if (lenses[0].cameraFov() != 60 || lenses[1].cameraFov() != 72 || lenses[2].cameraField("verticalFov"))
+            return fail("Camera undo lost the original lens fields");
+        cameras.edit.select({0, 1}, 0);
+        if (!cameraEdits.eraseObject() || lenses.size() != 1)
+            return fail("Grouped cameras could not be replaced by a mounted lens");
         cameras.edit.select({0}, 0);
-        if (!cameraEdits.eraseObject() || spatial.objects.size() != 1)
+        if (cameraEdits.eraseObject())
             return fail("Group delete did not preserve the last camera rule");
         return {};
     }
@@ -1443,7 +1485,7 @@ struct WorkspaceChecks {
                 tree.draw(ui, 300, 50, nullptr, [](const auto&) { return false; },
                           [](const auto&) { return false; }, [](const auto&) {},
                           [&](Status status) { result = std::move(status); },
-                          [](const auto&, const auto&) -> Status { return {}; },
+                          [](auto& model, FileMoves::Batch moves) { return FileMoves::apply(model, moves); },
                           [](const auto&) -> Status { return {}; }, [&](const auto& paths, auto format) {
                               if (paths.size() == 1 && paths.front() == folder) conversion = format;
                           }, [&](const auto& file, const auto& target) -> Status {
@@ -1719,6 +1761,7 @@ struct WorkspaceChecks {
         return {};
     }
     Status checkProjectPanel() {
+        if (auto status = PreviewRegistryChecks::check(Editor::project.root); !status) return status;
         if (auto status = checkIsolation(); !status) return status;
         const auto path = w.dialogue_.source();
         if (path.empty()) return {};
@@ -2029,6 +2072,7 @@ struct WorkspaceChecks {
         };
         w.ui_.begin(nullptr);
         if (auto status = checkBuildCleanup(file.parent_path() / "hierarchy/cleanup"); !status) return status;
+        if (auto status = checkThemes(w.ui_, file.parent_path() / "hierarchy/settings/theme"); !status) return status;
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
         w.action("Platforms");
@@ -2051,6 +2095,17 @@ struct WorkspaceChecks {
             return status;
         if (auto status = checkSceneFiles(file.parent_path() / "hierarchy" / "merge"); !status)
             return status;
+        if (auto status = checkSceneRollback(file.parent_path() / "hierarchy" / "rollback"); !status) return status;
+        if (auto status = checkAssetReferences(file.parent_path() / "hierarchy" / "references"); !status) return status;
+        if (auto status = checkAssetRegistry(file.parent_path() / "hierarchy" / "registry"); !status) return status;
+        if (auto status = checkAssetRelinker(); !status) return status;
+        if (auto status = checkProfiler(w.runtime_); !status) return status;
+        if (auto status = checkMixedView(w.runtime_, w.ui_); !status) return status;
+        if (auto status = checkSceneComposition(file.parent_path() / "hierarchy/composition"); !status) return status;
+        if (auto status = checkAssetMoves(file.parent_path() / "hierarchy" / "moves"); !status) return status;
+        if (auto status = checkAssetFingerprint(file.parent_path() / "hierarchy" / "fingerprints"); !status) return status;
+        if (auto status = checkExternalAssets(file.parent_path() / "hierarchy" / "external"); !status) return status;
+        if (auto status = checkLiveAssetMoves(file.parent_path() / "hierarchy" / "relocate"); !status) return status;
         if (auto status = checkHierarchy(file.parent_path() / "hierarchy" / "scenes.json"); !status)
             return status;
         if (auto result = checkWorkspace(); !result)
@@ -2074,6 +2129,7 @@ struct WorkspaceChecks {
             return result;
         if (auto s = checkOriginLinks(); !s) return s;
         if (auto s = checkOriginHistory(); !s) return s;
+        if (auto s = checkNestedOrigins(file.parent_path() / "hierarchy/nested-origins"); !s) return s;
         if (auto s = checkPanelOwnership(w.ui_); !s) return s;
         if (auto result = checkTiles(); !result) return result;
         if (auto result = checkSelection(w.ui_); !result) return result;
@@ -2215,6 +2271,14 @@ struct WorkspaceChecks {
         auto* cube = w.play_.object(w.runtime_, 1);
         if (!cube)
             return fail("Missing 3D instance");
+        auto* primitive = cube->getComponent<Levels::Primitive3D>();
+        if (!primitive || primitive->shape != Levels::Primitive3D::Shape::Cube)
+            return fail("Missing live cube geometry");
+        primitive->shape = Levels::Primitive3D::Shape::Pyramid;
+        primitive->color = 0x123abc;
+        LiveInspector live(*w.document_.edit.object(), *cube);
+        if (live.value.legacyRole() != "Pyramid" || live.value.color != "#123abc")
+            return fail("Inspector lost live primitive data");
         if (cube->transform().rotation.y <= 0)
             return fail("Spin component did not run");
         cube->transform().position.x = 2;

@@ -60,7 +60,9 @@ struct JsonLanguage {
                 words_,
                 "scenes objects id parent name role Player Block Exit Camera Cube Pyramid x y z rx ry rz "
                 "width height depth scaleX scaleY scaleZ unitAlias unitScale color material origin "
-                "components type fields value Health PlayerInput player Velocity Spin Camera3D priority");
+                "components type fields value Health PlayerInput player Velocity Spin Camera3D priority "
+                "Transform2D Transform3D MeshRenderer Primitive3D CameraView RenderMask RenderLayer RenderTexture "
+                "channel mask bits visible target shape model");
         else if (path.parent_path().filename() == "ui")
             LanguageData::add(
                 words_, "type children Column Text Button ProgressBar Slider Image id text color onClick "
@@ -93,7 +95,7 @@ struct LuaLanguage {
                 "editing replaceCode log "
                 "fill outline label field button draw header playing paused frame New New2D "
                 "New3D NewChild Unparent Delete DeleteScene "
-                "Duplicate AddComponent TogglePlay Pause Step Play Stop Save EditorUI Scripts "
+                "Duplicate AddComponent TogglePlay Pause Step Play Stop Save EditorUI Theme Scripts "
                 "Project Files Reload UndoScene "
                 "RedoScene SaveScene Preview NewComponent NewScript NewShader NewUI NewMaterial NewDialogue");
         LanguageData::add(

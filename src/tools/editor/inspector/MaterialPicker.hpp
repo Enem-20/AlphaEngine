@@ -35,7 +35,7 @@ class MaterialPicker {
     }
     std::string* target(Object& o) {
         if (component_.empty())
-            return o.role == "Camera" ? nullptr : &o.material;
+            return o.renderable() ? &o.material : nullptr;
         auto it = std::ranges::find(o.components, component_, &Alpha::Engine::Levels::Component::type);
         return it == o.components.end() ? nullptr : &it->material;
     }
@@ -84,7 +84,7 @@ class MaterialPicker {
             close();
             return false;
         }
-        ui.text({x, 148, w - 78, 26}, component_.empty() ? "Material" : "UI Material");
+        ui.text({x, 148, w - 78, 26}, component_.starts_with("UI/") ? "UI Material" : "Material");
         if (ui.button({x + w - 74, 148, 74, 26}, "Cancel")) {
             close();
             return true;

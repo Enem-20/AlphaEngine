@@ -1,0 +1,77 @@
+#pragma once
+
+#include "MeshCache.hpp"
+#include "TextureUpload.hpp"
+
+namespace Alpha::Engine::Render::GL {
+
+class MaterialResources {
+    TextureCache images_;
+    MeshCache meshes_;
+    std::vector<TextureCache::Key> last_;
+    std::vector<GLuint> selected_;
+
+    Status bind(const auto& device, const Quad& quad, ShaderLimits limits, bool shared, bool& uploaded) {
+        auto resolve = [&](std::size_t unit, const Asset<Texture>* asset) -> Status {
+            if ((unit && !asset) || (asset && (!*asset || !asset->version())))
+                return fail("Invalid OpenGL material texture");
+            const TextureCache::Key key{asset ? asset->version() : 0, asset ? quad.filter : MaterialFilter::Nearest};
+            if (!selected_[unit] || key != last_[unit]) {
+                auto image = images_.resolve(device, key, asset ? asset->get() : nullptr, shared, uploaded);
+                if (!image) return std::unexpected(std::move(image).error());
+                selected_[unit] = *image;
+                last_[unit] = key;
+            }
+            return {};
+        };
+        if (auto status = resolve(0, quad.texture); !status) return status;
+        const auto* shader = quad.shader;
+        if (!shader) return {};
+        if (!shader->program || shader->program->samplerCount != shader->textures.size() ||
+            shader->program->wordCount != shader->words.size())
+            return fail("Invalid OpenGL material bindings");
+        if (shader->textures.size() > limits.samplers || shader->words.size() > limits.words)
+            return fail("OpenGL fragment shader exceeds device limits: " + shader->program->path);
+        for (std::size_t j = 0; j < shader->textures.size(); ++j)
+            if (auto status = resolve(j + 1, shader->textures[j]); !status) return status;
+        return {};
+    }
+
+public:
+    Status prepare(const auto& gl, std::span<const Quad> sorted, ShaderLimits limits, bool shared, DrawList& list) {
+        last_.resize(limits.samplers + 1);
+        selected_.assign(last_.size(), 0);
+        bool uploaded = false;
+        const TextureUpload device{gl};
+        Status status;
+        for (std::size_t i = 0; i < sorted.size();) {
+            const auto& quad = sorted[i];
+            MeshCache::Binding binding;
+            if (quad.mesh) {
+                auto mesh = meshes_.resolve(gl, *quad.mesh, limits, uploaded);
+                if (!mesh) {
+                    status = std::unexpected(std::move(mesh).error());
+                    break;
+                }
+                binding = *mesh;
+            }
+            status = bind(device, quad, limits, shared, uploaded);
+            if (!status) break;
+            i = list.append(sorted, i, selected_, binding.mesh, binding.attributes);
+        }
+        images_.collect(gl);
+        meshes_.collect(gl);
+        if (uploaded && shared) gl.finish();
+        if (!status) return status;
+        return gl.checkGL();
+    }
+
+    Status idle(auto&& withContext) { return images_.idle(withContext); }
+
+    void clear(const auto& gl) {
+        images_.clear(gl);
+        meshes_.collect(gl, true);
+    }
+};
+
+}

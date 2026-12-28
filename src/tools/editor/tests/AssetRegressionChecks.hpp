@@ -3,11 +3,22 @@
 
 namespace Editor {
 inline Status checkOriginLinks() {
+    using Property = Alpha::Engine::Levels::Property;
+    const std::vector<Property> fieldsBefore{{"amount", 12.5}, {"guid", 0, "18446744073709551615"},
+                                             {"path", 0, "models/actor.obj"}, {"title", 0, ""}};
+    auto encoded = serialize(fieldsBefore, "json");
+    if (!encoded) return fail(encoded.error());
+    auto restored = deserialize<std::vector<Property>>(*encoded, "json");
+    if (!restored || fieldsBefore != *restored) return fail("Typed component fields lost in scene JSON");
+    auto wide = deserialize<Property>(R"({"name":"id","value":9007199254740993})", "json");
+    if (!wide || wide->text != "9007199254740993") return fail("Large integer lost precision");
+    if (deserialize<Property>(R"({"name":"id","value":{}})", "json"))
+        return fail("Unsupported component value accepted");
     Scene base{"Origin", {}};
     base.append({"Root", "Rectangle", 50, 50, 10, 10, "#ffffff"});
     base.append({"Child", "Rectangle", 60, 60, 10, 10, "#ffffff"}, 0);
     base.append({"Other", "Rectangle", 70, 60, 10, 10, "#ffffff"}, 0);
-    base.objects[1].components.push_back({"Preview", {{"left", 1}, {"right", 2}}});
+    base.objects[1].components.push_back({"Preview", {{"left", 1}, {"right", 2}, {"title", 0, "Base"}}});
     auto local = base;
     const std::string name = "Fixture.origin.json";
     local.objects[0].origin = name;
@@ -22,6 +33,13 @@ inline Status checkOriginLinks() {
     };
     auto original = local;
     {
+        auto edited = base;
+        edited.objects[1].components.back().fields[2].text = "Incoming";
+        local.objects[1].components.back().fields[2].text = "Local";
+        if (auto s = apply(base, edited); !s) return s;
+        if (local.objects[1].components.back().fields[2].text != "Local" ||
+            !local.objects[1].originOverrides.empty()) return fail("Distinct Origin texts treated as equal");
+        local = original;
         auto removed = base;
         removed.objects[1].components.clear();
         local.objects[1].components.clear();
@@ -57,6 +75,7 @@ inline Status checkOriginLinks() {
     auto changed = base;
     changed.objects[1].color = local.objects[1].color = "#123456";
     changed.objects[1].components.back().fields[0].value = local.objects[1].components.back().fields[0].value = 8;
+    changed.objects[1].components.back().fields[2].text = local.objects[1].components.back().fields[2].text = "Local";
     if (auto s = apply(base, changed); !s) return s;
     auto bytes = serialize(local, "json");
     if (!bytes) return fail(bytes.error());
@@ -67,6 +86,7 @@ inline Status checkOriginLinks() {
     reordered.objects[1].color = "#aabbcc";
     reordered.objects[1].components.back().fields[0].value = 9;
     reordered.objects[1].components.back().fields[1].value = 4;
+    reordered.objects[1].components.back().fields[2].text = "Updated";
     std::swap(reordered.objects[1], reordered.objects[2]);
     if (auto s = apply(changed, reordered); !s) return s;
     if (local.objects[1].name != "Other" || local.objects[2].name != "Child" ||
@@ -74,7 +94,8 @@ inline Status checkOriginLinks() {
         return fail("Origin order or detached child changed");
     if (local.objects[2].color != "#123456") return fail("Coincident override lost after reload");
     auto& fields = local.objects[2].components.back().fields;
-    if (fields[0].value != 8 || fields[1].value != 4) return fail("Coincident component override lost");
+    if (fields[0].value != 8 || fields[1].value != 4 || fields[2].text != "Local")
+        return fail("Coincident component override lost");
     auto root = local.duplicate(0);
     if (root < 0 || !local.objects[root + 1].originNode) return fail("Origin clone lost child links");
     return apply(reordered, reordered);

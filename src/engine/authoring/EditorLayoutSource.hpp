@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <string_view>
 
-namespace Editor {
+namespace Alpha::Engine::Authoring {
 class EditorLayoutSource {
     using Value = Alpha::Json::Value;
     using Array = Alpha::Json::Array;

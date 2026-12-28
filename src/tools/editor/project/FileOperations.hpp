@@ -1,6 +1,8 @@
 #pragma once
-#include "ProjectTreeModel.hpp"
+#include "FileMoves.hpp"
+#include <functional>
 #include <set>
+#include <span>
 
 namespace Editor {
 class FileOperations {
@@ -8,7 +10,16 @@ class FileOperations {
     using Row = ProjectTreeModel::Row;
     ProjectTreeModel& model_;
 public:
-    explicit FileOperations(ProjectTreeModel& model) : model_(model) {}
+    using Check = std::function<Status(std::span<const Path>)>;
+    explicit FileOperations(ProjectTreeModel& model, Check check = {}) : model_(model), check_(std::move(check)) {}
+    Status rename(const Path& source, std::string_view name, Path& target, auto&& moved) {
+        auto leaf = ProjectTreeModel::entryName(name);
+        if (!leaf) return fail(leaf.error());
+        FileMoves::Entry entry{source, source.parent_path() / *leaf};
+        if (auto status = moved(model_, FileMoves::Batch(&entry, 1)); !status) return status;
+        target = std::move(entry.second);
+        return {};
+    }
     bool actionable(const std::vector<Path>& paths, auto&& modified) const {
         if (paths.empty())
             return false;
@@ -37,40 +48,16 @@ public:
             report(fail("One or more selected entries cannot be moved there"));
             return false;
         }
-        struct Moved { Path source, target; };
-        std::vector<Moved> completed;
-        auto rollback = [&]() {
-            std::string errors;
-            for (auto it = completed.rbegin(); it != completed.rend(); ++it) {
-                Path restored;
-                if (auto status = model_.move(it->target, it->source.parent_path(), restored); !status) {
-                    if (!errors.empty()) errors += " / ";
-                    errors += status.error();
-                } else if (auto status = moved(it->target, restored); !status) {
-                    if (!errors.empty()) errors += " / ";
-                    errors += status.error();
-                }
-            }
-            return errors;
-        };
-        for (const auto& source : sources) {
-            Path target;
-            if (auto status = model_.move(source, destination, target); !status) {
-                const auto errors = rollback();
-                report(fail(errors.empty() ? status.error() : status.error() + " / Rollback failed: " + errors));
-                return false;
-            }
-            if (auto status = moved(source, target); !status) {
-                completed.push_back({source, target});
-                const auto errors = rollback();
-                report(fail(errors.empty() ? status.error() : status.error() + " / Rollback failed: " + errors));
-                return false;
-            }
-            completed.push_back({source, target});
+        std::vector<FileMoves::Entry> moves;
+        moves.reserve(sources.size());
+        for (const auto& source : sources) moves.emplace_back(source, destination / source.filename());
+        if (auto status = moved(model_, FileMoves::Batch(moves)); !status) {
+            report(std::move(status));
+            return false;
         }
         std::vector<Path> targets;
-        targets.reserve(completed.size());
-        for (auto& entry : completed) targets.push_back(std::move(entry.target));
+        targets.reserve(moves.size());
+        for (auto& entry : moves) targets.push_back(std::move(entry.second));
         accept(std::move(targets));
         return true;
     }
@@ -105,6 +92,8 @@ public:
     void remove(const std::vector<Path>& paths, auto&& protectedEntry, auto&& report, auto&& removed, auto&& erase) {
         if (!actionable(paths, protectedEntry)) {
             report(fail("Save or close documents using selected entries before deleting them"));
+        } else if (auto status = check(paths); !status) {
+            report(std::move(status));
         } else {
             for (const auto& path : paths) {
                 auto row = std::ranges::find(model_.rows(), path, &Row::path);
@@ -124,5 +113,8 @@ public:
             }
         }
     }
+private:
+    Check check_;
+    Status check(std::span<const Path> paths) const { return check_ ? check_(paths) : Status{}; }
 };
 }

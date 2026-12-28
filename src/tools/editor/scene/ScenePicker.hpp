@@ -15,6 +15,7 @@ class ScenePicker {
     int x_{-1}, y_{-1}, hit_{-1};
 
   public:
+    void invalidate() { projection_.width = 0; }
     Status batch(auto&& emit) { return emit(); }
     bool submit(const DrawCommand& triangle) {
         const int index = int(triangle.color) - 1;

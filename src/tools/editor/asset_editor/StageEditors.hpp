@@ -70,7 +70,7 @@ struct MaterialEditor {
     static constexpr bool sceneNavigation = false, usesTiles = true;
 
     static bool accepts(const std::filesystem::path& path, const std::filesystem::path& assets) {
-        return path.extension() == ".mat" && path.parent_path() != assets / "materials/sprites";
+        return path.extension() == ".mat" && !path.lexically_relative(assets).generic_string().starts_with("materials/sprites/");
     }
     const auto& path() const { return stage.path; }
     bool cancel() { return stage.field.cancel(); }

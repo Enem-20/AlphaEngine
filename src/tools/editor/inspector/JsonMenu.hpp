@@ -40,8 +40,8 @@ class JsonMenu {
         return std::string(text.substr(0, n)) + (n < text.size() ? "…" : "");
     }
     static unsigned color(const Item& item) {
-        if (item.kind == Kind::Number) return 0xb8d7ab;
-        return item.kind == Kind::Null ? 0x93bce5 : Palette::text;
+        if (item.kind == Kind::Number) return Palette::codeNumber;
+        return item.kind == Kind::Null ? Palette::codeKeyword : Palette::text;
     }
     void layout(int width) {
         rows_.clear();
@@ -131,9 +131,9 @@ class JsonMenu {
                 ui.fill({left, y + 2, x(std::min(b, to)) - left, 19}, Palette::selection);
             }
             ui.text({box.x + 6, y, box.w - 10, 23}, std::string_view(d.text).substr(from, to - from),
-                    0xeeeeee, false, true);
+                    Palette::text, false, true);
             if ((from < d.cursor || (from == d.cursor && !start)) && d.cursor <= to)
-                ui.fill({x(d.cursor), y + 3, 1, 17}, 0xffffff);
+                ui.fill({x(d.cursor), y + 3, 1, 17}, Palette::text);
             if (to == d.text.size()) break;
             from = to + (d.text[to] == '\n');
         }
@@ -283,8 +283,8 @@ class JsonMenu {
         ui.fill(area, Palette::surface);
         if (!data_.error.empty()) {
             ui.text({area.x + 10, area.y + 6, area.w - 20, 24},
-                    "Invalid JSON. Switch to JSON to fix the source.", 0xfaad91);
-            ui.text({area.x + 10, area.y + 34, area.w - 20, 24}, data_.error, 0xf3c5ad);
+                    "Invalid JSON. Switch to JSON to fix the source.", Palette::error);
+            ui.text({area.x + 10, area.y + 34, area.w - 20, 24}, data_.error, Palette::error);
             return;
         }
         if (reveal_) {
@@ -310,7 +310,7 @@ class JsonMenu {
                 ui.text({x + 7, y, 16, row.h}, field.open ? "-" : "+", Palette::secondary, true);
                 ui.text({x + 28, y, right - x - 62, row.h}, line(field.title, (right - x - 65) / 8),
                         Palette::text);
-                ui.text({right - 36, y, 33, row.h}, field.text, 0xa8b1bc, true);
+                ui.text({right - 36, y, 33, row.h}, field.text, Palette::muted, true);
                 if (click) {
                     field.open = !field.open;
                     width_ = 0;
@@ -323,16 +323,16 @@ class JsonMenu {
             bool wide = it->height > 28;
             ui.text({x + 12, y, wide ? right - x - 14 : splitX - x - 14, 26},
                     line(field.title, ((wide ? right : splitX) - x - 15) / 8),
-                    i == selected_ ? 0xbddfff : 0xbfc5ca);
+                    i == selected_ ? Palette::heading : Palette::secondary);
             int left = wide ? x + 12 : splitX;
             Box value{left, y + (wide ? 25 : 2), right - left, it->height - (wide ? 30 : 5)};
             if (field.kind == Kind::Boolean) {
                 bool on = field.text == "true";
                 Box toggle{left, y + 5, 17, 17};
-                ui.fill(toggle, on ? Palette::focus : Palette::field);
-                ui.outline(toggle, 0x151619);
-                if (on) ui.text(toggle, "x", 0xffffff, true);
-                ui.text({left + 24, y, value.w - 27, 26}, on ? "True" : "False", 0xc8ced5);
+                ui.fill(toggle, on ? Palette::accent : Palette::field);
+                ui.outline(toggle, Palette::border);
+                if (on) ui.text(toggle, "x", Palette::text, true);
+                ui.text({left + 24, y, value.w - 27, 26}, on ? "True" : "False", Palette::text);
                 if (click) {
                     apply(doc, i, on ? "false" : "true");
                     return;
@@ -341,9 +341,9 @@ class JsonMenu {
             }
             bool combo = !data_.choices(field).empty();
             ui.fill(value, Palette::field);
-            ui.outline(value, active ? (issue_.empty() ? 0x6a9ccd : 0xe97863) : 0x161718);
+            ui.outline(value, active ? (issue_.empty() ? Palette::focus : Palette::error) : Palette::border);
             if (combo) {
-                ui.text({right - 23, value.y, 22, 23}, "v", 0xadc1d3, true);
+                ui.text({right - 23, value.y, 22, 23}, "v", Palette::secondary, true);
                 if (i == popup_) dropdown = value;
             }
             if (active)
@@ -377,7 +377,7 @@ class JsonMenu {
         if (total_ > area.h) {
             int h = std::max(14, area.h * area.h / total_);
             ui.fill({area.x + area.w - 5, area.y + (area.h - h) * scroll_ / (total_ - area.h), 4, h},
-                    0x67717b);
+                    Palette::muted);
         }
         if (modal && dropdown.w > 0)
             options(ui, doc, dropdown, area);
@@ -389,7 +389,7 @@ class JsonMenu {
                                             ? std::string_view("Click a field to edit      Ctrl + S   Save")
                                             : status))
                         : std::string_view(issue_);
-        ui.text({area.x + 9, area.y + area.h, area.w - 14, 23}, help, issue_.empty() ? Palette::secondary : 0xf79e89);
+        ui.text({area.x + 9, area.y + area.h, area.w - 14, 23}, help, issue_.empty() ? Palette::secondary : Palette::error);
     }
 };
 }

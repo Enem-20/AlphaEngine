@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/Levels/Components.hpp>
 #include <Alpha/Engine/Camera3D.hpp>
+#include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
 
 namespace Gameplay::Components {

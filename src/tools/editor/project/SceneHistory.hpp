@@ -77,8 +77,10 @@ template <class State, class Item> class SceneHistory {
         std::vector<Change<int>> integers;
         std::vector<Change<float>> scales;
         std::vector<Change<std::string>> strings;
+        std::vector<Change<decltype(Item::parts)>> parts;
         std::vector<Change<decltype(Item::components)>> components;
         std::vector<Change<decltype(Item::originOverrides)>> overrides;
+        std::vector<Change<decltype(Item::originPath)>> paths;
         void swap(State& state) {
             std::swap(page, state.page);
             std::swap(index, state.index);
@@ -93,7 +95,11 @@ template <class State, class Item> class SceneHistory {
                 item.swap(state);
             for (auto& item : strings)
                 item.swap(state);
+            for (auto& item : parts)
+                item.swap(state);
             for (auto& item : overrides)
+                item.swap(state);
+            for (auto& item : paths)
                 item.swap(state);
             for (auto& item : components)
                 item.swap(state);
@@ -124,13 +130,14 @@ template <class State, class Item> class SceneHistory {
                     add(integers, &Item::x, &Item::y, &Item::z, &Item::width, &Item::height, &Item::depth,
                         &Item::rx, &Item::ry, &Item::rz, &Item::parent, &Item::originNode);
                     add(overrides, &Item::originOverrides);
+                    add(paths, &Item::originPath);
                     add(scales, &Item::scaleX, &Item::scaleY, &Item::scaleZ);
-                    add(strings, &Item::material, &Item::color, &Item::name, &Item::origin, &Item::role,
-                        &Item::model);
+                    add(parts, &Item::parts);
+                    add(strings, &Item::material, &Item::color, &Item::name, &Item::origin, &Item::model);
                     auto same = [](const auto& x, const auto& y) {
                         return x.type == y.type && x.material == y.material &&
                                std::ranges::equal(x.fields, y.fields, [](auto& l, auto& r) {
-                                   return l.name == r.name && l.value == r.value;
+                                   return l == r;
                                });
                     };
                     if (!std::ranges::equal(old.components, next.components, same))
@@ -145,6 +152,18 @@ template <class State, class Item> class SceneHistory {
 
   public:
     const auto& tree() const { return tree_; }
+    void visitAssets(auto& visitor) {
+        tree_.visitEntries([&](Entry& entry) {
+            if (auto* state = std::get_if<State>(&entry)) return visitor.state(*state);
+            auto& patch = std::get<Patch>(entry);
+            visitor.origins(patch.origins);
+            for (auto& item : patch.strings)
+                if (item.member == &Item::material || item.member == &Item::model || item.member == &Item::origin)
+                    visitor.reference(item.value);
+            for (auto& item : patch.components) visitor.components(item.value);
+            for (auto& item : patch.overrides) visitor.overrides(item.value);
+        });
+    }
     void reset() { tree_.reset(); }
     void markSaved() { tree_.markSaved(); }
     void store(const State& state, std::string label) { tree_.append(std::move(label), state); }

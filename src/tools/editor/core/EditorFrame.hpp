@@ -4,6 +4,7 @@
 
 #include "ComponentInspector.hpp"
 #include "ScriptInspector.hpp"
+#include <Alpha/Engine/Authoring/PropertyAccess.hpp>
 #include <map>
 
 namespace Editor {
@@ -11,39 +12,7 @@ namespace Editor {
 class EditorFrame {
     using Component = Alpha::Engine::Levels::Component;
     using Property = Alpha::Engine::Levels::Property;
-    struct Query {
-        double& value;
-        bool write;
-        bool* boolean;
-        const char** text;
-        std::size_t* length;
-        template <class T> bool access(T& data, const char* key) {
-            return Alpha::Engine::detail::sceneFields<T, true>(&data, "Editor", key, value, write, boolean,
-                                                               text, length);
-        }
-        bool number(double n, bool flag = false) {
-            if (text || write)
-                return false;
-            if (boolean)
-                *boolean = flag;
-            value = n;
-            return true;
-        }
-        bool string(std::string_view s) {
-            if (write || !text)
-                return false;
-            *text = s.data() ? s.data() : "";
-            *length = s.size();
-            return true;
-        }
-        std::string_view input() const {
-            return text ? std::string_view(*text, *length) : std::string_view{};
-        }
-        bool index(int size, int first = 1) const {
-            return write && !text && (!boolean || !*boolean) && value >= first && value <= size &&
-                   value == int(value);
-        }
-    };
+    using Query = Alpha::Engine::Authoring::PropertyAccess;
     struct Brush {
         float x{}, y{}, w{}, h{};
         int color{-1};
@@ -102,6 +71,23 @@ class EditorFrame {
         }
         return true;
     }
+    bool builtIn(Object& obj, std::string_view type, const char* key, Query q) {
+        const std::string_view field = key;
+        if (field == "material" && Authoring::SceneSchema::renderer(type)) return q.access(obj, key);
+        const char* selected = nullptr;
+        int count{};
+        Object::DocumentForm::visit(obj, type, [&](const char* name, const auto&, auto) {
+            ++count;
+            if (field == name || (field == "fieldName" && count == query_.slot)) selected = name;
+        });
+        if (field == "fieldCount") return q.number(count);
+        if (!selected) return false;
+        if (field == "fieldName") return q.string(selected);
+        if (field != "shape") return q.access(obj, selected);
+        if (q.write && (!q.text || (q.input() != "Cube" && q.input() != "Pyramid"))) return false;
+        if (q.write) obj.parts.shape = q.input();
+        return q.write || q.string(obj.parts.shape);
+    }
     bool object(unsigned index, std::string_view type, const char* key, Query q) {
         if (index >= current().scene().objects.size() || (q.write && play_.playing()))
             return false;
@@ -136,11 +122,19 @@ class EditorFrame {
         }
         auto& obj = (q.write ? change(true) : current()).scene().objects[index];
         if (type == "Object") {
+            if (std::string_view(key) == "role") {
+                if (!q.write) return q.string(obj.legacyRole());
+                return obj.builtIn("Primitive3D") && builtIn(obj, "Primitive3D", "shape", q);
+            }
             if (std::string_view(key) == "componentCount")
-                return q.number(obj.components.size());
-            if (std::string_view(key) == "componentType" && query_.slot > 0 &&
-                unsigned(query_.slot) <= obj.components.size())
-                return q.string(obj.components[query_.slot - 1].type);
+                return q.number(obj.components.size() + 1 + obj.renderable());
+            if (std::string_view(key) == "componentType" && query_.slot > 0) {
+                const auto slot = unsigned(query_.slot - 1);
+                if (slot < obj.components.size()) return q.string(obj.components[slot].type);
+                if (slot == obj.components.size()) return q.string(obj.transformType());
+                if (slot == obj.components.size() + 1 && obj.renderable()) return q.string(obj.rendererName());
+                return false;
+            }
             if (play_.playing() && !q.write) {
                 if (auto* live = play_.object(runtime_, index)) {
                     const auto& transform = live->transform();
@@ -164,10 +158,11 @@ class EditorFrame {
         }
         if (!type.starts_with("C:"))
             return false;
+        if (obj.builtIn(type.substr(2))) return builtIn(obj, type.substr(2), key, q);
         auto it = std::ranges::find(obj.components, type.substr(2), &Component::type);
         if (it == obj.components.end())
             return false;
-        if (std::string_view(key) == "material" && it->type.starts_with("UI/"))
+        if (std::string_view(key) == "material" && (it->type.starts_with("UI/") || Authoring::SceneSchema::renderer(it->type)))
             return q.access(*it, key);
         if (std::string_view(key) == "fieldCount")
             return q.number(it->fields.size());
@@ -175,7 +170,15 @@ class EditorFrame {
             unsigned(query_.slot) <= it->fields.size())
             return q.string(it->fields[query_.slot - 1].name);
         auto field = std::ranges::find(it->fields, std::string_view(key), &Property::name);
-        if (field == it->fields.end() || q.text)
+        if (field == it->fields.end()) return false;
+        if (field->text) {
+            if (!q.text) return false;
+            if (!q.write) return q.string(*field->text);
+            if (q.input().contains('\0')) return false;
+            field->text->assign(q.input());
+            return true;
+        }
+        if (q.text)
             return false;
         if (q.write)
             field->value = q.value;
@@ -185,12 +188,28 @@ class EditorFrame {
         }
         return true;
     }
-    bool componentChange(std::string_view type, bool add) {
+    bool componentChange(std::string_view type, bool add, std::string_view model = {}) {
         if (documentLocked)
             return true;
         if (play_.playing() || query_.index < 1 || unsigned(query_.index) > current().scene().objects.size())
             return false;
-        auto& list = change(true).scene().objects[query_.index - 1].components;
+        auto& obj = change(true).scene().objects[query_.index - 1];
+        if (Authoring::SceneSchema::transform(type)) return add && obj.builtIn(type);
+        if (Authoring::SceneSchema::renderer(type)) {
+            if (obj.builtIn(type)) {
+                if (!add) ComponentAttachment::detachRenderer(obj);
+                return true;
+            }
+            if (type == "Primitive3D" && obj.extraPrimitive()) {
+                if (!add) std::erase_if(obj.components, [](const auto& entry) { return entry.type == "Primitive3D"; });
+                return true;
+            }
+            if (!add) return false;
+            Component entry{std::string(type)};
+            if (type == "MeshRenderer") entry.fields.push_back({"model", 0, std::string(model)});
+            return bool(ComponentAttachment::attach(document_, obj, entry, [] {}));
+        }
+        auto& list = obj.components;
         auto it = std::ranges::find(list, type, &Component::type);
         if (!add) {
             if (it == list.end())
@@ -392,6 +411,7 @@ class EditorFrame {
         if (q.write && q.text && !q.input().contains('\0')) {
             if (key == "emit")
                 return emit(q.input());
+            if (key == "addMesh") return componentChange("MeshRenderer", true, q.input());
             if (key == "add" || key == "remove")
                 return componentChange(q.input(), key == "add");
             if ((key == "command" || key == "open" || key == "log") && requests.size() < 64) {
@@ -478,10 +498,10 @@ class EditorFrame {
             return false;
         if (!type || !std::strcmp(type, "Object"))
             return true;
-        auto& list = current().scene().objects[index].components;
+        const auto& obj = current().scene().objects[index];
         std::string_view name = type;
-        return name.starts_with("C:") &&
-               std::ranges::find(list, name.substr(2), &Component::type) != list.end();
+        return name.starts_with("C:") && (obj.builtIn(name.substr(2)) ||
+               std::ranges::find(obj.components, name.substr(2), &Component::type) != obj.components.end());
     }
     bool field(unsigned id, const char* type, const char* key, double& value, bool write, bool* boolean,
                const char** text, std::size_t* length) {

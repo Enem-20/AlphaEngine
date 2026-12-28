@@ -33,12 +33,28 @@ struct WorkspaceChrome {
         }
     };
 
-    static void statusBar(Surface& ui, Status status, const Navigation& navigation, bool overScene, unsigned dim) {
+    static void statusBar(Surface& ui, Status status, const Navigation& navigation, bool overScene, unsigned dim, int reserve) {
         const int y = ui.height - 22;
         ui.fill({0, y, ui.width, 22}, Palette::field);
-        ui.text({10, y, ui.width - 20, 22}, status.message(), dim);
-        if (!status.playing && ui.width >= 900 && (navigation.moving() || overScene))
-            ui.text({ui.width - 710, y, 705, 22}, status.hint(navigation), dim, true);
+        const int right = ui.width - reserve;
+        ui.text({10, y, right - 20, 22}, status.message(), dim);
+        if (!status.playing && right >= (status.pending ? 1010 : 900) && (navigation.moving() || overScene))
+            ui.text({right - 710, y, 705, 22}, status.hint(navigation), dim, true);
+    }
+
+    static unsigned layoutFill(unsigned color) {
+        switch (color) {
+        case 0x383838: return Palette::panel;
+        case 0x303030: return Palette::background;
+        case 0x404040: return Palette::button;
+        case 0x325c87:
+        case 0x325d89: return Palette::accent;
+        default: return color;
+        }
+    }
+
+    static unsigned layoutText(unsigned color) {
+        return color == 0xd0d0d0 || color == 0xe0e0e0 ? Palette::text : color;
     }
 
     static void controls(Surface& ui, const auto& items) {
@@ -54,11 +70,11 @@ struct WorkspaceChrome {
                     ui.text(b, item.text, item.enabled ? Palette::text : Palette::disabled, true);
                 }
             } else if (item.kind == "Label")
-                ui.text(b, item.text, item.color < 0 ? Palette::text : unsigned(item.color), item.center);
+                ui.text(b, item.text, item.color < 0 ? Palette::text : layoutText(item.color), item.center);
             else if (item.kind == "Fill")
-                ui.fill(b, item.color < 0 ? Palette::background : item.color);
+                ui.fill(b, item.color < 0 ? Palette::background : layoutFill(item.color));
             else if (item.kind == "Outline")
-                ui.outline(b, item.color < 0 ? Palette::border : item.color);
+                ui.outline(b, item.color < 0 ? Palette::border : layoutFill(item.color));
             else if (item.kind == "Divider")
                 ui.fill(b, hover ? Palette::focus : Palette::border);
         }

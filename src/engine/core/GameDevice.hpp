@@ -21,6 +21,9 @@
 namespace Alpha::Engine {
 
 namespace detail { struct GameSession; }
+#if !ALPHA_PS1
+struct RuntimeProfile;
+#endif
 
 struct GameConfig {
     GraphicsOptions graphics{};
@@ -100,6 +103,9 @@ public:
     [[nodiscard]] Status open(const GameConfig& config = {}, const char* executable = nullptr);
     [[nodiscard]] Status tick(float dt, const RenderFrame& frame);
     [[nodiscard]] Result<GraphicsInfo> graphicsInfo() const;
+#if !ALPHA_PS1
+    RuntimeProfile* profile() noexcept;
+#endif
     [[nodiscard]] Result<GameCapabilities> capabilities() const;
 #if ALPHA_PS1
     [[nodiscard]] detail::StaticModules modules() const {

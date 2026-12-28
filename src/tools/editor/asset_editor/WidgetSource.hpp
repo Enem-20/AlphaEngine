@@ -3,6 +3,7 @@
 #include "WidgetGeometry.hpp"
 #include "WidgetFields.hpp"
 #include <Alpha/Engine/Authoring/JsonSource.hpp>
+#include <Alpha/Engine/Authoring/LuaTokens.hpp>
 #include <charconv>
 #include <cmath>
 #include <map>
@@ -181,7 +182,7 @@ class WidgetSource {
                 if (flag) {
                     if (s != "true" && s != "false") return fail("Bound property. Edit in source");
                 } else if (string) {
-                    ::Lua::Tokens literal{s};
+                    Authoring::LuaSource::Tokens literal{s};
                     if ((s.front() != '"' && s.front() != '\'') || !literal.literal() || !literal.input.empty())
                         return fail("Bound property. Edit in source");
                 } else if (!numeric(s, number))

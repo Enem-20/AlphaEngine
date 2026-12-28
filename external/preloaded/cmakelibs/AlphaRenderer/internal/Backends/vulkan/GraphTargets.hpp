@@ -12,6 +12,7 @@ public:
         VkExtent2D extent;
         VkFramebuffer framebuffer;
         VkDescriptorSet albedo;
+        std::span<const VkDescriptorSet> textures{};
     };
 
     GraphTargets(const VulkanDevice&, const Presentation&, Pipeline&);
@@ -26,7 +27,7 @@ public:
     View scene(std::size_t node) const;
     Pipeline* depthPipeline() const { return depthPipeline_.get(); }
     void dispatch(VkCommandBuffer, std::size_t node) const;
-    Status fullscreen(VkCommandBuffer, std::size_t node, Fullscreen::Batch&, Fullscreen::Overlay);
+    Status fullscreen(VkCommandBuffer, std::size_t node, Fullscreen::Batch&, const Fullscreen::Final&);
     void finish() { programs_.finish(); }
 
 private:
@@ -41,7 +42,7 @@ private:
     VkDescriptorSetLayout layout_{};
     VkSampler sampler_{};
     VkDescriptorPool pool_{};
-    VkRenderPass intermediate_{}, final_{};
+    VkRenderPass intermediate_{};
     std::vector<Node> nodes_;
     std::vector<Image> images_;
     std::size_t image_{};

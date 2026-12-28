@@ -180,6 +180,7 @@ public:
     const std::string& name() const noexcept;
     Transform& transform() noexcept;
     const Transform& transform() const noexcept;
+    ComponentReader components() const noexcept;
     bool active() const noexcept;
     void setActive(bool active) noexcept;
 

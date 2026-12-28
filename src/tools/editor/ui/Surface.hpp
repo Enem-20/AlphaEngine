@@ -69,10 +69,10 @@ class Surface {
     }
 
   public:
-    struct Theme {
-        unsigned panel{Palette::panel}, background{Palette::background}, button{Palette::button},
-            accent{Palette::accent}, textColor{Palette::text};
-    } theme;
+    Palette::Colors projectColors{Palette::walnut};
+    const Palette::Colors* preset{};
+    const Palette::Colors& colors() const { return preset ? *preset : projectColors; }
+    unsigned color(unsigned value) const { return colors().resolve(value); }
     PointerState mouse{};
     MouseFrame gestures{};
     int width{}, height{};
@@ -168,28 +168,7 @@ class Surface {
     bool click(Box box) const { return mouse.pressed && hover(box); }
     int horizontal(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.columns : 0; }
     int scroll(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.rows : 0; }
-    void fill(Box area, unsigned color) {
-        switch (color) {
-        case Palette::panel:
-        case 0x383838:
-            color = theme.panel;
-            break;
-        case Palette::background:
-        case 0x303030:
-            color = theme.background;
-            break;
-        case Palette::button:
-        case 0x404040:
-            color = theme.button;
-            break;
-        case Palette::accent:
-        case 0x325c87:
-        case 0x325d89:
-            color = theme.accent;
-            break;
-        }
-        rawFill(area, color);
-    }
+    void fill(Box area, unsigned value) { rawFill(area, color(value)); }
     void rawFill(Box area, unsigned color) {
         if (auto* el = take(area)) {
             el->image->color = color << 8 | 255;
@@ -198,8 +177,9 @@ class Surface {
     }
     Box group(Box area, std::string_view title, int reserve = 0) {
         const UI::Group style{.padding=6, .headerHeight=23, .titleSize=14, .background=0,
-                              .borderColor=(Palette::border << 8) | 255, .headerColor=(theme.background << 8) | 255,
-                              .titleColor=(Palette::heading << 8) | 255};
+                              .borderColor=(color(Palette::border) << 8) | 255,
+                              .headerColor=(color(Palette::background) << 8) | 255,
+                              .titleColor=(color(Palette::heading) << 8) | 255};
         const auto frame = UI::decoration::Frame::layout({area.x, area.y, area.w, area.h}, style, !title.empty());
         frame.draw(style, [&](UI::Pixels r, unsigned color) {
             rawFill({r.x, r.y, r.width, r.height}, color >> 8);
@@ -212,7 +192,7 @@ class Surface {
     }
     void separator(Box box, bool vertical = false, unsigned color = Palette::divider) {
         const auto r = UI::decoration::line({box.x, box.y, box.w, box.h}, {.vertical=vertical});
-        rawFill({r.x, r.y, r.width, r.height}, color);
+        fill({r.x, r.y, r.width, r.height}, color);
     }
     void outline(Box b, unsigned color) {
         fill({b.x, b.y, b.w, 1}, color);
@@ -228,9 +208,7 @@ class Surface {
             el->label->align = center ? "center" : "left";
             el->label->font = font;
             el->label->size = size;
-            if (color == Palette::text || color == 0xd0d0d0 || color == 0xe0e0e0)
-                color = theme.textColor;
-            el->label->color = color << 8 | 255;
+            el->label->color = colors().resolve(color) << 8 | 255;
         }
     }
     void text(Box area, std::string_view text, unsigned color = Palette::text, bool center = false,
@@ -238,11 +216,11 @@ class Surface {
         textWithFont(area, text, color, mono ? "ui/Code.fnt" : "", mono ? 9.f * 36 / 22 : 14, center);
     }
     bool button(Box b, std::string_view title, bool active = false, bool enabled = true) {
-        rawFill(b, active ? Palette::focus : Palette::border);
+        fill(b, active ? Palette::focus : Palette::border);
         if (b.w > 2 && b.h > 2)
-            rawFill({b.x + 1, b.y + 1, b.w - 2, b.h - 2},
-                    active ? theme.accent : hover(b) && enabled ? Palette::hover : theme.button);
-        text(b, title, enabled ? Palette::text : Palette::disabled, true);
+            fill({b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                 active ? Palette::accent : hover(b) && enabled ? Palette::hover : Palette::button);
+        if (!title.empty()) text(b, title, enabled ? Palette::text : Palette::disabled, true);
         return enabled && click(b);
     }
 };

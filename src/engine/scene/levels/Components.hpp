@@ -6,6 +6,8 @@
 #include <limits>
 #include <type_traits>
 #if ALPHA_EDITOR
+#include <Alpha/Json/Json.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 #endif
@@ -19,7 +21,48 @@ using PropertyName = const char*;
 
 struct Property {
     PropertyName name;
-    double value;
+#if ALPHA_EDITOR
+    double value{};
+    std::optional<std::string> text{};
+    const char* literal() const { return text ? text->c_str() : nullptr; }
+    bool operator==(const Property&) const = default;
+    struct DocumentForm {
+        std::string name;
+        Alpha::Json::Value value;
+    };
+    DocumentForm documentForm() const {
+        return {name, text ? Alpha::Json::Value(*text) : Alpha::Json::Value(value)};
+    }
+    Status readDocumentForm(DocumentForm form) {
+        name = std::move(form.name);
+        auto& data = form.value;
+        text.reset();
+        value = 0;
+        if (auto* string = data.getIf<std::string>()) {
+            if (string->contains('\0')) return fail("Invalid component text");
+            text = std::move(*string);
+        } else if (auto* number = data.getIf<double>()) value = *number;
+        else if (auto* flag = data.getIf<bool>()) value = *flag;
+        else if (auto* integer = data.getIf<std::int64_t>()) {
+            if (*integer < -9007199254740991LL || *integer > 9007199254740991LL)
+                text = std::to_string(*integer);
+            else value = double(*integer);
+        } else if (auto* integer = data.getIf<std::uint64_t>()) text = std::to_string(*integer);
+        else return fail("Expected a component scalar");
+        return {};
+    }
+#else
+    bool string{};
+    union {
+        double value;
+        const char* text;
+    };
+    constexpr Property() : name{}, value{} {}
+    constexpr Property(PropertyName key, double number) : name(key), value(number) {}
+    template<std::size_t N>
+    constexpr Property(PropertyName key, const char (&literal)[N]) : name(key), string(true), text(literal) {}
+    constexpr const char* literal() const { return string ? text : nullptr; }
+#endif
     bool matches(const char* key) const {
 #if ALPHA_EDITOR
         return name == key;

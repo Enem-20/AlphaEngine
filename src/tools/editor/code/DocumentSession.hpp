@@ -149,6 +149,24 @@ class DocumentSession {
             file->locales = {};
         }
     }
+    void acceptRelocation(auto&& destination, std::span<const ProjectChange> changes) {
+        for (auto* file : documents()) {
+            auto& doc = file->doc;
+            if (doc.path.empty()) continue;
+            auto target = destination(doc.path);
+            auto changed = std::ranges::find(changes, target, &ProjectChange::path);
+            if (changed == changes.end() && target == doc.path) continue;
+            if (changed == changes.end() && target.extension() == doc.path.extension()) {
+                doc.path = std::move(target);
+            } else {
+                const auto cursor = doc.cursor;
+                doc.install(target, changed == changes.end() ? std::move(doc.text) :
+                            ProjectChanges::normalized(changed->after));
+                doc.move(std::min(cursor, doc.text.size()));
+            }
+            file->locales = {};
+        }
+    }
     Path next(bool reverse) const {
         if (recent_.empty()) return {};
         return (reverse ? recent_.front() : recent_.back()).doc.path;

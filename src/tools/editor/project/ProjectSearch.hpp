@@ -275,7 +275,7 @@ class ProjectFinder {
             const auto& hit = results_.hits[i];
             if (i == index_ || ui.hover(b)) ui.fill(b, i == index_ ? Palette::accent : Palette::hover);
             ui.text({b.x + 6, b.y, b.w - 12, 22}, hit.label, Palette::heading);
-            if (content_) ui.text({b.x + 6, b.y + 21, b.w - 12, 20}, hit.preview, 0xc4c4c4, false, true);
+            if (content_) ui.text({b.x + 6, b.y + 21, b.w - 12, 20}, hit.preview, Palette::secondary, false, true);
             if (ui.click(b)) {
                 index_ = i;
                 accept = !replacing_ || ui.gestures.twice;

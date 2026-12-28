@@ -12,7 +12,7 @@ struct LevelFormat {
     using View = Levels::View;
     using CameraSelection = Levels::CameraSelection;
     using SpriteClip = Levels::SpriteClip;
-    static void assign(int& result, double value) { Levels::assign(result, value); }
+    static bool assign(auto& result, double value) { return Levels::assign(result, value); }
     static bool hierarchyOrder(int n, auto parent, auto& marks, auto& order) {
         return Levels::hierarchyOrder(n, parent, marks, order);
     }

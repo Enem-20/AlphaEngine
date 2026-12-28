@@ -1,5 +1,5 @@
 #pragma once
-#include "../../LuaTokens.hpp"
+#include <Alpha/Engine/Authoring/LuaTokens.hpp>
 #include <Alpha/Engine/Authoring/JsonSource.hpp>
 #include <charconv>
 #include <cmath>
@@ -44,7 +44,7 @@ struct WidgetParser {
         Range span;
     };
     static bool parseLua(const std::string& text_, auto& nodes_) {
-        ::Lua::Tokens stream{text_};
+        Alpha::Engine::Authoring::LuaSource::Tokens stream{text_};
         std::vector<Token> tokens;
         while (stream.skip() && !stream.input.empty()) {
             const auto begin = text_.size() - stream.input.size();

@@ -202,6 +202,18 @@ public:
     }
 };
 
+#if !ALPHA_PS1
+inline bool hasSceneDraws(const auto& scene) noexcept {
+    if constexpr (requires { scene.template has<Rectangle>(); }) {
+        return scene.template has<Rectangle>() || scene.template has<Sprite>() ||
+               scene.template has<Drawable>() || scene.template has<MeshRenderer>() ||
+               scene.template has<Levels::Primitive3D>() || scene.template has<Camera3D>() ||
+               scene.template has<GraphicsProfile>();
+    }
+    return true;
+}
+#endif
+
 template<class Scene, class Storage>
 [[nodiscard]] Status renderScene(Scene& scene, GameFrame& frame, Storage& storage,
                                  GameMeshRenderer* meshes = nullptr, unsigned width = 0, unsigned height = 0,
@@ -211,6 +223,9 @@ template<class Scene, class Storage>
         if (cache) cache->sync(scene.membershipRevision());
     } else cache = nullptr;
     const auto& objects = scene;
+#if ALPHA_SCENE_VIEW_COMPONENTS
+    const FixedCamera camera{scene};
+#endif
 #else
     auto& objects = scene;
 #endif
@@ -218,7 +233,11 @@ template<class Scene, class Storage>
     return frame.batch([&]() -> Status {
         if (meshes) {
             auto project = [&](auto paint) {
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+                return meshes->processView(scene, frame, width, height, .1f, 4096.f, paint, camera);
+#else
                 return meshes->process(scene, frame, width, height, .1f, 4096.f, paint);
+#endif
             };
             auto custom = [&](const auto& object, std::invocable auto&& draw) {
                 return atlas.mesh(storage, object, *meshes, draw);
@@ -235,11 +254,15 @@ template<class Scene, class Storage>
 #endif
             if (!status) return status;
         }
+#if !ALPHA_PS1
+        if (!hasSceneDraws(objects)) return {};
+#endif
         return FrameEncoder::encode(objects, frame, [&](auto& object, const Transform& transform,
                                                       const Rectangle* rectangle, const Sprite* sprite) -> Status {
             const auto* drawable = object.template getComponent<Drawable>();
 #if !ALPHA_PS1
             if (nativeGeometry && (hasGeometry(object) || (!sprite && rectangle) ||
+                                   object.template getComponent<Levels::Primitive3D>() ||
                                    object.template getComponent<Camera3D>() ||
                                    object.template getComponent<GraphicsProfile>() || object.template getComponent<RenderLayer>())) {
                 if (auto status = frame.submitObject(object); !status) return status;
@@ -258,8 +281,21 @@ template<class Scene, class Storage>
 #endif
                 return {};
             }
+#if !ALPHA_PS1
+            if (nativeGeometry && sprite) {
+                const auto first = frame.commandCount();
+                auto status = atlas.paint(storage, object, transform, rectangle, sprite, drawable);
+                if (status) frame.canvasFrom(first, object.components());
+                return status;
+            }
+#endif
             return atlas.paint(storage, object, transform, rectangle, sprite, drawable);
-        }, [&](auto& object, const Rectangle*& out) { return atlas.cachedRectangle(object, out); });
+        }, [&](auto& object, const Rectangle*& out) {
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+            if (!camera.visible(object)) return true;
+#endif
+            return atlas.cachedRectangle(object, out);
+        });
     });
 }
 

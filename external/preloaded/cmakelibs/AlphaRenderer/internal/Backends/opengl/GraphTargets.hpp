@@ -1,6 +1,7 @@
 #pragma once
 
-#include "Programs.hpp"
+#include "../RenderTypes.hpp"
+#include "GLApi.hpp"
 
 namespace Alpha::Engine::Render::GL {
 
@@ -78,10 +79,10 @@ class GraphTargets {
     std::vector<GLuint> shaders_;
     bool sizeWarned_{};
 
-    static void drop(Slot& slot, const auto& gl, bool current = true) {
+    static void drop(Slot& slot, const auto& gl) {
         const auto& fb = gl.framebuffers;
-        if (current && slot.samples) fb.destroy(1, &slot.samples);
-        if (current && slot.output) fb.destroy(1, &slot.output);
+        if (slot.samples) fb.destroy(1, &slot.samples);
+        if (slot.output) fb.destroy(1, &slot.output);
         if (slot.color) fb.deleteStorage(1, &slot.color);
         if (slot.z) fb.deleteStorage(1, &slot.z);
         if (slot.texture) gl.deleteTextures(1, &slot.texture);
@@ -154,8 +155,17 @@ class GraphTargets {
     }
 
 public:
-    void release(const auto& gl, bool current = true) {
-        for (auto& slot : slots_) drop(slot, gl, current);
+    void retire(auto& pending) {
+        for (const auto& slot : slots_) {
+            if (slot.color) pending.renderbuffer(slot.color);
+            if (slot.z) pending.renderbuffer(slot.z);
+            if (slot.texture) pending.deleteTextures(1, &slot.texture);
+        }
+        slots_.clear();
+    }
+
+    void release(const auto& gl) {
+        for (auto& slot : slots_) drop(slot, gl);
         slots_.clear();
     }
 
@@ -177,7 +187,7 @@ public:
                     return fail("Invalid OpenGL graph dependency: " + node.name);
             }
             if (scene) {
-                if (node.inputs.size() > 1) return fail("Expected at most one scene input: " + node.name);
+                if (!node.selectiveTextures && node.inputs.size() > 1) return fail("Expected at most one scene input: " + node.name);
             } else {
                 shaders_[i] = gl.program;
                 if (node.inputs.empty()) return fail("Missing fullscreen input: " + node.name);

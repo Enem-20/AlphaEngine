@@ -119,8 +119,41 @@ inline void frameOwnershipFeatures() {
     CHECK(!rgba.valid());
 }
 
+inline void sightFogSectors() {
+    using namespace Alpha::Engine;
+    struct Box { Point2D low, high; };
+    detail::SightFogSectors sectors;
+    const std::array boxes{
+        Box{{1,-1}, {2,1}}, Box{{-3,-2}, {-1,0}}, Box{{-.25f,1}, {.25f,2}},
+        Box{{-1,-3}, {1,-2}}, Box{{1,1}, {2,2}}, Box{{-4,3}, {-3,4}}
+    };
+    CHECK(sectors.partition(boxes));
+    for (int y = -16; y <= 16; ++y) {
+        for (int x = -16; x <= 16; ++x) {
+            const auto range = sectors.ranges[(x < 0) + 2 * (y < 0)];
+            const bool horizontal = std::abs(x) >= std::abs(y);
+            auto begin = sectors.indices.begin() + (horizontal ? range.start : range.diagonal);
+            auto end = sectors.indices.begin() + (horizontal ? range.diagonal : range.end);
+            for (unsigned i = 0; i < boxes.size(); ++i) {
+                const auto& box = boxes[i];
+                const auto count = std::count(begin, end, i);
+                CHECK(count <= 1);
+                for (int t = 1; t <= 32; ++t) {
+                    const float u = x * t / 32.f, v = y * t / 32.f;
+                    if (u >= box.low.x && u <= box.high.x && v >= box.low.y && v <= box.high.y)
+                        CHECK(count == 1);
+                }
+            }
+        }
+    }
+    CHECK(!sectors.partition(std::vector<Box>(20, {{1,-2},{2,2}})));
+    CHECK(!sectors.partition(std::vector<Box>(64, boxes[0])));
+    CHECK(sectors.partition(boxes));
+}
+
 inline void gpuLightingFeatures() {
     using namespace Alpha::Engine;
+    sightFogSectors();
     struct Provider {
         unsigned revision{};
         mutable unsigned checks{};

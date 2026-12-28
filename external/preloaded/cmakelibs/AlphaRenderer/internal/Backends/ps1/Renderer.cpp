@@ -23,24 +23,28 @@ union Packet { TILE tile; Blit blit; POLY_FT4 sprite; POLY_FT3 textured; POLY_F4
 struct Frame {
     DISPENV display;
     DRAWENV draw;
+    DR_TPAGE_T modes[pages];
     std::uint32_t head;
     Packet packets[maxPrimitives];
 };
 
 Frame frames[2];
-unsigned current, used;
+Frame* current = frames;
+Packet* cursor;
+Packet* limit;
 void* tail;
 
 void begin() {
-    used = 0;
-    frames[current].head = 0x00ffffff;
-    tail = &frames[current].head;
+    cursor = current->packets;
+    limit = cursor + maxPrimitives;
+    current->head = 0x00ffffff;
+    tail = &current->head;
 }
 
 void append(void* item) {
     catPrim(tail, item);
     tail = item;
-    ++used;
+    ++cursor;
 }
 
 bool transfer(unsigned page, const std::uint16_t* pixels, unsigned y, unsigned w, unsigned h) {
@@ -62,8 +66,10 @@ void initializeVideo() {
         frame.draw.tpage = getTPage(2, 1, pageX(0), pageY(0));
         frame.draw.isbg = 1;
         setRGB0(&frame.draw, 0, 0, 0);
+        for (unsigned page = 0; page < pages; ++page)
+            setDrawTPage_T(&frame.modes[page], frame.draw.dfe, frame.draw.dtd, getTPage(2, 1, pageX(page), pageY(page)));
     }
-    current = 0;
+    current = frames;
     for (auto& page : cached) page = {};
     begin();
     SetDispMask(1);
@@ -96,10 +102,10 @@ static bool uploadTexture(unsigned page, const TexturePage& atlas) {
 static bool fillTile(int x, int y, int w, int h, unsigned rgb, bool additive) {
     if (w <= 0 || h <= 0) return false;
     if (x >= width || y >= height || x <= -w || y <= -h) return true;
-    if (used == maxPrimitives) return false;
+    if (cursor == limit) return false;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
-    auto* tile = &frames[current].packets[used].tile;
+    auto* tile = &cursor->tile;
     setTile(tile);
     setSemiTrans(tile, additive);
     setXY0(tile, x, y);
@@ -114,17 +120,16 @@ bool fill(int x, int y, int w, int h, unsigned rgb) {
 }
 
 static bool blitSprite(const DrawCommand& item) {
-    if (used == maxPrimitives) return false;
+    if (cursor == limit) return false;
     const auto* p = item.points;
     const unsigned page = item.surface.page;
     if (item.u + item.w > cached[page].width || item.v + item.h > cached[page].height) return false;
     const bool additive = item.surface.blend == 1;
     const unsigned color = ((item.color >> 1) & 0x7f7f7f) + (item.color & 0x010101);
     const unsigned red = color >> 16, green = color >> 8, blue = color;
-    auto* blit = &frames[current].packets[used].blit;
+    auto* blit = &cursor->blit;
     setlen(blit, sizeof(Blit) / sizeof(std::uint32_t) - 1);
-    const auto& mode = frames[current].draw;
-    setDrawTPage_T(&blit->page, mode.dfe, mode.dtd, getTPage(2, 1, pageX(page), pageY(page)));
+    blit->page = current->modes[page];
     auto* q = &blit->sprite;
     setSprt_T(q);
     setSemiTrans_T(q, additive);
@@ -141,11 +146,11 @@ static bool record(const DrawCommand& item) {
     const auto color = item.color;
     const bool additive = item.surface.blend == 1;
     if (item.textured() && item.mapping.mapped) {
-        if (used == maxPrimitives) return false;
+        if (cursor == limit) return false;
         const unsigned page = item.surface.page;
         const unsigned right = item.u + item.w, bottom = item.v + item.h;
         if (!item.h || right > cached[page].width || bottom > cached[page].height) return false;
-        auto* q = &frames[current].packets[used].textured;
+        auto* q = &cursor->textured;
         const auto& uv = item.mapping.corners;
         static_assert(sizeof(DrawCommand::Point) == 4 && sizeof(POLY_FT3) == 32);
         const auto xy0 = std::bit_cast<unsigned>(p[0]);
@@ -178,8 +183,8 @@ static bool record(const DrawCommand& item) {
                 (p[0].y < 0 && p[1].y < 0 && p[2].y < 0) ||
                 (p[0].y >= height && p[1].y >= height && p[2].y >= height)) return true;
         }
-        if (used == maxPrimitives) return false;
-        auto* q = &frames[current].packets[used].triangle;
+        if (cursor == limit) return false;
+        auto* q = &cursor->triangle;
         setPolyF3(q);
         setSemiTrans(q, additive);
         static_assert(sizeof(DrawCommand::Point) == 4 && sizeof(POLY_F3) == 20);
@@ -205,8 +210,8 @@ static bool record(const DrawCommand& item) {
         (p[0].x >= width && p[1].x >= width && p[2].x >= width && p[3].x >= width) ||
         (p[0].y < 0 && p[1].y < 0 && p[2].y < 0 && p[3].y < 0) ||
         (p[0].y >= height && p[1].y >= height && p[2].y >= height && p[3].y >= height))) return true;
-    if (used == maxPrimitives) return false;
-    auto& packet = frames[current].packets[used];
+    if (cursor == limit) return false;
+    auto& packet = *cursor;
     auto position = [&](auto* q) {
         setXY4(q, p[0].x, p[0].y, p[1].x, p[1].y, p[3].x, p[3].y, p[2].x, p[2].y);
         append(q);
@@ -253,35 +258,42 @@ static bool record(const DrawCommand& original, Camera2D camera) {
 
 Status present(const RenderFrame& frame, unsigned interval, Camera2D camera) {
     if (frame.count && !frame.commands) return fail("Missing draw commands");
+    const auto& order = frame.order;
+    if (!order.valid(frame.count)) return fail("Invalid draw order");
     begin();
     const bool identity = camera == Camera2D{};
     unsigned bound{};
-    for (unsigned i = 0; i < frame.count; ++i) {
-        const auto& command = frame.commands[i];
-        if (command.textured()) {
-            const unsigned page = command.surface.page;
-            if (page >= pages) return fail("PS1 texture page out of range");
-            if (!(bound & (1u << page))) {
-                const auto* texture = frame.texture(page);
-                if (!texture || !texture->valid()) return fail("Missing texture page");
-                auto& old = cached[page];
-                if (*texture != old) {
-                    old = {};
-                    if (!uploadTexture(page, *texture)) return fail("Cannot upload texture page");
-                    old = *texture;
+    struct Range { unsigned first, last; };
+    const Range ranges[]{{0, order.canvas}, {order.scene, order.end},
+                         {order.canvas, order.scene}, {order.end, frame.count}};
+    for (auto [first, last] : ranges) {
+        for (unsigned i = first; i < last; ++i) {
+            const auto& command = frame.commands[i];
+            if (command.textured()) {
+                const unsigned page = command.surface.page;
+                if (page >= pages) return fail("PS1 texture page out of range");
+                if (!(bound & (1u << page))) {
+                    const auto* texture = frame.texture(page);
+                    if (!texture || !texture->valid()) return fail("Missing texture page");
+                    auto& old = cached[page];
+                    if (*texture != old) {
+                        old = {};
+                        if (!uploadTexture(page, *texture)) return fail("Cannot upload texture page");
+                        old = *texture;
+                    }
+                    bound |= 1u << page;
                 }
-                bound |= 1u << page;
             }
+            if (!(identity ? record(command) : record(command, camera))) return fail("Invalid draw command or GPU queue overflow");
         }
-        if (!(identity ? record(command) : record(command, camera))) return fail("Invalid draw command or GPU queue overflow");
     }
     termPrim(tail);
     DrawSync(0);
     if (interval) VSync(interval > 1 ? static_cast<int>(interval) : 0);
-    auto& target = frames[current];
-    PutDispEnv(&frames[current ^ 1].display);
-    if (DrawOTagEnv(&target.head, &target.draw) < 0) return fail("Cannot submit GPU commands");
-    current ^= 1;
+    auto* next = current == frames ? frames + 1 : frames;
+    PutDispEnv(&next->display);
+    if (DrawOTagEnv(&current->head, &current->draw) < 0) return fail("Cannot submit GPU commands");
+    current = next;
     return {};
 }
 }

@@ -11,7 +11,16 @@ float sightFog(float2 uv) {
     float depth = max(abs(delta.x), abs(delta.y));
     float2 inverse = float2(delta.x == 0.0 ? 0.0 : 1.0 / delta.x, delta.y == 0.0 ? 0.0 : 1.0 / delta.y);
     float amount = 0.0;
-    for (int i = 0; i < int(fogSettings.z); ++i) {
+    int first = 0;
+    int last = int(fogSettings.z);
+    if (fogSettings.w > 0.0) {
+        int quadrant = (delta.x < 0.0 ? 1 : 0) + (delta.y < 0.0 ? 2 : 0);
+        float3 ranges = fogBounds[last + quadrant].xyz;
+        float2 span = abs(delta.x) >= abs(delta.y) ? ranges.xy : ranges.yz;
+        first = int(span.x);
+        last = int(span.y);
+    }
+    for (int i = first; i < last; ++i) {
         float2 mask = fogOpacity[i];
         if (mask.x <= amount) continue;
         float4 box = fogBounds[i];

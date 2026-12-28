@@ -240,6 +240,7 @@ if(ALPHA_BUILD_RENDERER)
     target_sources(AlphaDevice PRIVATE src/engine/platform/desktop/DesktopAudio.cpp
         src/engine/platform/desktop/DesktopSystem.cpp
         src/engine/platform/desktop/GameWindows.cpp
+        src/engine/platform/desktop/Gamepad.cpp
         src/engine/platform/desktop/DesktopInput.cpp src/engine/platform/desktop/GameSlot.cpp
         src/engine/platform/desktop/GameAssets.cpp)
     target_link_libraries(AlphaDevice PUBLIC AlphaSDK PRIVATE SDL3::SDL3)

@@ -6,8 +6,9 @@
 namespace Editor {
 struct EditorLayoutVM {
     struct Settings {
-        unsigned panel{Palette::panel}, background{Palette::background}, button{Palette::button},
-            accent{Palette::accent}, textColor{Palette::text};
+        unsigned panel{Palette::walnut[Palette::panel]}, background{Palette::walnut[Palette::background]},
+            button{Palette::walnut[Palette::button]}, accent{Palette::walnut[Palette::accent]},
+            textColor{Palette::walnut[Palette::text]};
         int hierarchyWidth{}, inspectorWidth{}, bottomHeight{};
     };
     struct Control {
@@ -54,19 +55,16 @@ struct EditorLayoutVM {
                 return frame_ && frame_->field(id, type, key, value, write, boolean, text, length);
             if (!n || !type || !key)
                 return false;
-            auto access = [&]<class T>(T& item) {
-                return Alpha::Engine::detail::sceneFields<T, true>(&item, type, key, value, write, boolean,
-                                                                   text, length);
-            };
+            Alpha::Engine::Authoring::PropertyAccess property{value, write, boolean, text, length};
             if (!std::strcmp(type, "RectTransform"))
-                return (!sealed_ || !write) && access(n->position);
+                return (!sealed_ || !write) && property.access(n->position, key);
             if (type != n->kind)
                 return false;
             if (n->kind == "Canvas")
-                return access(settings);
+                return property.access(settings, key);
             if (write && !std::strcmp(key, "clicked"))
                 return false;
-            return access(n->control);
+            return property.access(n->control, key);
         }
 
       public:

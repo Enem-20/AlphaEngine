@@ -47,7 +47,7 @@ class HistoryPanel {
                 continue;
             int top = std::max(0, (i - first_) * 23 + 11);
             int end = std::min(visible * 23, (row.lastChild - first_) * 23 + 11);
-            ui.rawFill({b.x + 14 + row.lane * 16, b.y + top, 1, end - top}, 0x818181);
+            ui.fill({b.x + 14 + row.lane * 16, b.y + top, 1, end - top}, Palette::divider);
         }
         for (int i = first_; i < std::min(count, first_ + visible); ++i) {
             const auto& row = rows_[i];
@@ -56,25 +56,25 @@ class HistoryPanel {
             if (head || ui.hover(line))
                 ui.fill(line, head ? Palette::accent : Palette::hover);
             int x = line.x + 14 + std::min(row.lane, lanes) * 16;
-            unsigned color = saved ? Palette::success : head ? 0xffffff : Palette::muted;
+            unsigned color = saved ? Palette::success : head ? Palette::text : Palette::muted;
             if (row.parent) {
                 bool branch = i > 0 && rows_[i - 1].id != row.parent;
                 if (row.lane <= lanes && (branch || (i > 0 && rows_[i - 1].fork))) {
-                    ui.rawFill({x - 16, line.y - 1, 1, 13}, color);
-                    ui.rawFill({x - 16, line.y + 11, 16, 1}, color);
+                    ui.fill({x - 16, line.y - 1, 1, 13}, color);
+                    ui.fill({x - 16, line.y + 11, 16, 1}, color);
                 } else
-                    ui.rawFill({x, line.y - 1, 1, 12}, color);
+                    ui.fill({x, line.y - 1, 1, 12}, color);
             }
             if (i + 1 < count && rows_[i + 1].parent == row.id)
-                ui.rawFill({x, line.y + 11, 1, 12}, color);
-            ui.rawFill({x - 3, line.y + 8, 7, 7}, color);
+                ui.fill({x, line.y + 11, 1, 12}, color);
+            ui.fill({x - 3, line.y + 8, 7, 7}, color);
             auto name = "#" + std::to_string(row.id);
             if (i && rows_[i - 1].id != row.parent)
                 name += "  from #" + std::to_string(row.parent);
             name += "   ";
             name += row.label;
             ui.text({x + 10, line.y, b.x + b.w - x - (saved ? 75 : 13), 22}, name,
-                    head ? 0xffffff : Palette::text);
+                    Palette::text);
             if (saved)
                 ui.text({b.x + b.w - 58, line.y, 56, 22}, "Saved", Palette::success);
             if (enabled && ui.click(line))
@@ -98,7 +98,7 @@ class HistoryPanel {
             return;
         ui.fill(b, Palette::background);
         if (popup)
-            ui.outline(b, 0x171717);
+            ui.outline(b, Palette::border);
         const int y = b.y + 4;
         if (ui.button({b.x + 5, y, 61, 23}, "Scene", !code_)) {
             code_ = false;

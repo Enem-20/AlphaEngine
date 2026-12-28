@@ -32,16 +32,21 @@ public:
     struct Batch {
         std::vector<std::shared_ptr<Program>> retained;
         std::vector<VkPipeline> draws;
+        std::size_t first{};
+
+        VkPipeline& operator[](std::size_t index) { return draws[index - first]; }
+        VkPipeline operator[](std::size_t index) const { return draws[index - first]; }
     };
     static constexpr std::uint32_t parameterOffset = 80;
     static constexpr std::uint32_t parameterBytes = 48;
 
     explicit Pipeline(VkDevice device) : device_(device) {}
+    static Status colorPass(VkDevice, VkFormat, VkRenderPass&);
     static Status makeLayout(VkDevice, std::span<const VkDescriptorSetLayout>, VkPipelineLayout&);
     Status init(VkFormat format, VkDescriptorSetLayout textures, VkFormat depth,
                 VkSampleCountFlagBits samples, bool offscreen, bool sprites = true);
-    Status makeEffect(VkFormat, VkRenderPass, VkPipelineLayout, std::span<const std::uint32_t>, VkPipeline&,
-                      MaterialBlend = MaterialBlend::Opaque) const;
+    Status ensureSprites();
+    Status makeEffect(VkFormat, VkRenderPass, VkPipelineLayout, std::span<const std::uint32_t>, VkPipeline&) const;
     Status prepare(std::span<const Quad>, const TextureBatch&, Batch&, std::span<const DrawRange> = {});
     ~Pipeline();
     Pipeline(const Pipeline&) = delete;

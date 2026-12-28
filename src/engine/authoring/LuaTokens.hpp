@@ -2,7 +2,7 @@
 #include <string>
 #include <string_view>
 
-namespace Lua {
+namespace Alpha::Engine::Authoring::LuaSource {
 using namespace std::literals;
 constexpr auto letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"sv;
 constexpr auto identifiers = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"sv;

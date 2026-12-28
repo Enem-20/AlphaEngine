@@ -3,6 +3,7 @@
 #include "Pipeline.hpp"
 #include "Presentation.hpp"
 #include "../RenderTypes.hpp"
+#include <functional>
 #include <unordered_map>
 
 namespace Alpha::Engine::Render {
@@ -17,20 +18,21 @@ class Fullscreen final {
     std::array<float, 4> background_{};
 public:
     using Batch = std::vector<std::shared_ptr<Effect>>;
-    struct Overlay {
-        std::span<const Quad> quads;
-        std::span<const VkDescriptorSet> images;
-    };
+    using Overlay = std::function_ref<void(VkCommandBuffer, VkExtent2D)>;
     struct Output {
         VkRenderPass pass;
         VkFormat format;
         VkFramebuffer framebuffer;
         VkExtent2D extent;
         bool present;
+        bool depth{};
+    };
+    struct Final {
+        Output target;
+        Overlay overlay;
     };
 
     explicit Fullscreen(VkDevice device) : device_(device) {}
-    static Status colorPass(VkDevice, VkFormat, bool present, VkRenderPass&);
     static Status framebuffer(VkDevice, VkRenderPass, VkExtent2D, VkImageView, VkFramebuffer&);
     static Status sampler(VkDevice, VkSampler&);
     static Status bind(VkDevice, VkDescriptorPool, VkDescriptorSetLayout, VkSampler,
@@ -55,7 +57,7 @@ public:
     Status init(VkFormat color, VkDescriptorSetLayout textures);
     VkImageView sceneView(std::size_t index) const noexcept;
     Status record(VkCommandBuffer, const Pipeline&, std::size_t index, const FrameStyle&, Fullscreen::Batch&,
-                  Fullscreen::Overlay);
+                  const Fullscreen::Final&);
 
 private:
     const VulkanDevice& gpu_;
@@ -66,7 +68,6 @@ private:
     VkDescriptorPool pool_{};
     VkDescriptorSetLayout layout_{};
     VkRenderPass intermediate_{};
-    VkRenderPass final_{};
     std::vector<Target> targets_;
 
     Status addImage(Target&, std::size_t index);

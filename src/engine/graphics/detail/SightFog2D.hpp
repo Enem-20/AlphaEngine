@@ -132,7 +132,7 @@ class SightFog2D {
             return true;
         const bool recast = dirty_ || eye_ != lastEye_;
         if (recast) updateBlockers();
-        if (runtime && gpu_.prepare(*runtime, camera, eye_, opacity_, softness_, relative_)) {
+        if (runtime && gpu_.prepare(*runtime, camera, eye_, opacity_, softness_, relative_, recast || width_ != 0)) {
             dirty_ = false;
             width_ = 0;
             return gpu_.draw(frame, area);

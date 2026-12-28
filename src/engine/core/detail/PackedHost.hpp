@@ -34,14 +34,19 @@ public:
         RuntimeAccess::Activation activation(session_->access());
         return session_->creations.run(*this, [&] { return run(context); }, scope);
     }
-    [[nodiscard]] Result<GameObject*> createObject(const char* name) {
+    [[nodiscard]] auto ownObjects(CreationScope::Storage& journal, unsigned offset) {
+        return session_->creations.own(journal, offset);
+    }
+    [[nodiscard]] Result<GameObject*> createObject(const char* name, bool persistent = false) {
         if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
-        return session_->creations.create(*this, [&] { return session_->scene().createObject(name); });
+        if (persistent && session_->creations.active()) return fail("Cannot persist objects during scene activation");
+        auto spawn = [&] { return session_->scene().createObject(name); };
+        return persistent ? spawn() : session_->creations.create(*this, spawn);
     }
 #if __has_include(<string>)
-    [[nodiscard]] Result<GameObject*> createObject(const std::string& name) {
+    [[nodiscard]] Result<GameObject*> createObject(const std::string& name, bool persistent = false) {
         if (std::strlen(name.c_str()) != name.size()) return fail("Invalid object name");
-        return createObject(name.c_str());
+        return createObject(name.c_str(), persistent);
     }
 #endif
     GameObject* findObject(unsigned long long id) noexcept {

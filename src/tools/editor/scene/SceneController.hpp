@@ -8,6 +8,7 @@ namespace Editor {
 class SceneController {
     Document& document_;
     Surface& ui_;
+    bool overlayGrid_{};
 
 public:
     SceneView world;
@@ -24,6 +25,7 @@ public:
 
     void copySettings(const SceneController& from) {
         grid = from.grid;
+        overlayGrid_ = from.overlayGrid_;
         snap = from.snap;
         transform.copySettings(from.transform);
     }
@@ -32,12 +34,19 @@ public:
         transform.cancel();
         mouse.cancel();
         navigation = {};
+        canvasView.cancel();
         canvasView.canvas = {};
         world.reset();
     }
 
+    bool spatialNavigation() const {
+        auto& edit = document_.edit;
+        const auto* object = edit.object();
+        return object ? object->spatial() : edit.scene().spatial();
+    }
+
     bool shortcut(auto pressed) {
-        auto spatial = [&] { return document_.edit.scene().spatial(); };
+        auto spatial = [&] { return spatialNavigation(); };
         return SceneShortcuts::handle(pressed, transform, navigation, spatial, snap);
     }
 
@@ -51,6 +60,8 @@ public:
     void controls(Box region, bool spatial, auto dialogueToolbar) {
         const int w = region.w, right = region.x + w + 2, y = region.y + 4;
         const int start = toolbarSpace(w, spatial);
+        auto& showGrid = spatial ? overlayGrid_ : grid;
+        spatial = spatial && spatialNavigation();
         const int space = w - (spatial ? 333 : 313) - start;
         if (space >= 172)
             transform.controls(ui_, region.x + start, y, spatial, snap, space >= 242);
@@ -65,7 +76,7 @@ public:
         const auto& camera = canvasView.canvas;
         const bool centered = camera.zoom == 1 && camera.x == scene.canvasWidth * .5f && camera.y == scene.canvasHeight * .5f;
         if (ui_.button({right - 254, y, 50, 22}, "Fit", centered)) navigation.reset = true;
-        if (ui_.button({right - 202, y, 60, 22}, "Grid", grid)) grid = !grid;
+        if (ui_.button({right - 202, y, 60, 22}, "Grid", showGrid)) showGrid = !showGrid;
         if (ui_.button({right - 140, y, 24, 22}, "-")) transform.adjustSnap(false, -1);
         if (ui_.button({right - 114, y, 80, 22}, "Snap " + transform.snapLabel(false), snap)) snap = !snap;
         if (ui_.button({right - 32, y, 24, 22}, "+")) transform.adjustSnap(false, 1);
@@ -90,17 +101,21 @@ public:
     }
 
     Status drawWorld(Runtime& runtime, Alpha::Engine::Levels::View view, PreviewTiles& tiles,
-                     auto select, auto group, auto material) {
+                     auto select, auto group, auto material, bool& styled, auto sprite) {
         auto& edit = document_.edit;
-        auto& camera = edit.scene().objects[edit.scene().camera()];
-        transform.update(document_, ui_.mouse, snap, area, world.camera().eye(camera));
-        auto status = world.draw(runtime, ui_, view, document_, transform, navigation, tiles, select, group, material);
-        if (ui_.click(area) && !navigation.moving() && world.objectCanTransform() && edit.object() &&
-            !ui_.gestures.twice && !transform.gizmoEnabled()) {
-            transform.selectAxis(0);
-            transform.begin(document_, ui_.mouse.x, ui_.mouse.y);
-        }
-        return status;
+        const auto& scene = edit.scene();
+        const bool spatial = spatialNavigation();
+        if (spatial && transform.dragging())
+            transform.update(document_, ui_.mouse, snap, area, world.camera().eye(scene.objects[scene.camera()]));
+        const Navigation idle{};
+        auto backdrop = [&](bool blocked, auto collect) {
+            return world.draw(runtime, ui_, view, document_, transform, spatial ? navigation : idle, tiles,
+                              select, group, material, blocked, collect);
+        };
+        if (!scene.mixed()) return backdrop(false, [](float, float, float, float, auto) {});
+        return canvasView.draw(runtime.draw(), spatial ? idle : navigation,
+                               {area, area, scale, snap, !spatial && overlayGrid_, false, false, &world.marquee()},
+                               styled, select, group, sprite, material, backdrop);
     }
 
     Status drawCanvas(GameFrame& frame, Box region, bool dialogue, bool& styled,

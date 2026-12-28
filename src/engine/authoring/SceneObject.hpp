@@ -1,5 +1,8 @@
 #pragma once
 
+#include "SceneComposition.hpp"
+
+#include <Alpha/Engine/Camera3D.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -11,7 +14,9 @@ namespace Alpha::Engine::Authoring {
 template<class Layout>
 struct SceneObject {
     using Component = typename Layout::Component;
-    std::string name, role;
+    using Renderer = SceneParts::Renderer;
+    std::string name;
+    SceneParts parts{};
     int x{}, y{}, width{}, height{};
     std::string color;
     int z{}, depth{100}, rx{}, ry{}, rz{};
@@ -23,6 +28,24 @@ struct SceneObject {
     std::string model{};
     int originNode{};
     std::vector<std::string> originOverrides{};
+    std::vector<int> originPath{};
+
+    int originKey(std::size_t depth) const {
+        if (!depth) return originNode;
+        return depth <= originPath.size() ? originPath[originPath.size() - depth] : 0;
+    }
+    void exposeOrigin(std::size_t depth) {
+        if (!depth) return;
+        originNode = originKey(depth);
+        originPath.resize(depth < originPath.size() ? originPath.size() - depth : 0);
+        if (!originNode) originOverrides.clear();
+    }
+    void bindOrigin(const SceneObject& source) {
+        originPath = source.originPath;
+        if (source.originNode) originPath.push_back(source.originNode);
+        originNode = source.id;
+        originOverrides.clear();
+    }
     struct Pose {
         int x, y, z, width, height, depth, rx, ry, rz;
         float scaleX, scaleY, scaleZ;
@@ -42,24 +65,97 @@ struct SceneObject {
         scaleY = value.scaleY;
         scaleZ = value.scaleZ;
     }
-    bool spatial() const { return role == "Model" || role == "Cube" || role == "Camera" || role == "Pyramid"; }
-    int cameraPriority() const {
-        int priority{};
+    using DocumentForm = SceneComposition<Layout>;
+    DocumentForm documentForm() const { return DocumentForm::capture(*this); }
+    Status readDocumentForm(DocumentForm form) {
+        SceneObject next;
+        if (auto status = std::move(form).apply(next); !status) return status;
+        *this = std::move(next);
+        return {};
+    }
+    bool spatial() const { return parts.spatial; }
+    bool renderable() const { return parts.renderer != Renderer::None; }
+    const char* transformType() const { return spatial() ? "Transform3D" : "Transform2D"; }
+    const char* rendererName() const {
+        switch (parts.renderer) {
+            case Renderer::Rectangle: return "Rectangle";
+            case Renderer::Primitive: return "Primitive3D";
+            case Renderer::Mesh: return "MeshRenderer";
+            default: return "";
+        }
+    }
+    std::string rendererType() const { return rendererName(); }
+    std::string_view legacyRole() const {
+        switch (parts.renderer) {
+            case Renderer::Rectangle: return "Rectangle";
+            case Renderer::Primitive: return parts.shape;
+            case Renderer::Mesh: return "Model";
+            default: return parts.legacyCamera ? "Camera" : spatial() ? "Empty3D" : "Empty2D";
+        }
+    }
+    void selectRenderer(std::string_view type) {
+        parts.renderer = type == "Rectangle" ? Renderer::Rectangle : type == "MeshRenderer" ? Renderer::Mesh :
+                         type == "Primitive3D" ? Renderer::Primitive : Renderer::None;
+        parts.shape = "Cube";
+    }
+    const Component* extraPrimitive() const {
+        if (parts.renderer == Renderer::Mesh)
+            for (const auto& c : components)
+                if (c.type == "Primitive3D") return &c;
+        return nullptr;
+    }
+    bool builtIn(std::string_view type) const {
+        return type == transformType() || (renderable() && type == rendererName());
+    }
+    bool hasCamera() const {
+        return parts.legacyCamera || std::ranges::any_of(components, [](const auto& c) { return c.type == "Camera3D"; });
+    }
+    unsigned bits(std::string_view type, std::string_view key, unsigned initial) const {
+        for (const auto& component : components)
+            if (component.type == type)
+                for (const auto& property : component.fields)
+                    if (property.name == key) {
+                        unsigned value{};
+                        return !property.text && Layout::assign(value, property.value) ? value : initial;
+                    }
+        return initial;
+    }
+    unsigned cameraMask() const { return bits("CameraView", "mask", ~0u); }
+    unsigned channel() const { return bits("CameraView", "channel", 0); }
+    unsigned renderMask() const { return bits("RenderLayer", "visible", 1) ? bits("RenderMask", "bits", 1) : 0; }
+    const auto* cameraField(std::string_view name) const {
+        using Field = typename decltype(Component::fields)::value_type;
         for (const auto& component : components)
             if (component.type == "Camera3D")
                 for (const auto& field : component.fields)
-                    if (field.name == "priority") Layout::assign(priority, field.value);
-        return priority;
+                    if (field.name == name) return &field;
+        return static_cast<const Field*>(nullptr);
+    }
+    int cameraPriority() const {
+        int result{};
+        if (const auto* field = cameraField("priority")) Layout::assign(result, field->value);
+        return result;
+    }
+    float cameraFov() const {
+        if (const auto* field = cameraField("verticalFov")) return float(field->value);
+        return parts.legacyCamera ? float(width) : Camera3D{}.verticalFov;
     }
     void setCameraPriority(int priority) {
         auto it = std::ranges::find(components, std::string_view("Camera3D"), &Component::type);
         if (it == components.end())
             components.push_back({"Camera3D", {{"priority", double(priority)}}});
-        else
-            it->fields = {{"priority", double(priority)}};
+        else {
+            for (auto& field : it->fields)
+                if (field.name == "priority") {
+                    field.value = priority;
+                    return;
+                }
+            it->fields.push_back({"priority", double(priority)});
+        }
     }
 
-    unsigned rgb() const {
+    unsigned rgb() const { return parseColor(color); }
+    static unsigned parseColor(std::string_view color) {
         unsigned result{};
         if (color.size() != 7 || color[0] != '#')
             return ~0u;
@@ -71,12 +167,11 @@ struct SceneObject {
     typename Layout::Placement placement() const {
         using Role = typename Layout::Role;
         auto tint = rgb();
-        auto kind = role == "Camera"  ? Role::Camera
-                    : role == "Cube"    ? Role::Cube
-                    : role == "Model"   ? Role::Model
-                    : role == "Pyramid" ? Role::Pyramid
-                                        : Role::Rectangle;
-        return {name.c_str(),
+        auto kind = parts.renderer == Renderer::Mesh ? Role::Model :
+                    parts.renderer == Renderer::Rectangle ? Role::Rectangle :
+                    parts.renderer == Renderer::Primitive ? (parts.shape == "Pyramid" ? Role::Pyramid : Role::Cube) :
+                    parts.legacyCamera ? Role::Camera : spatial() ? Role::Empty3D : Role::Empty2D;
+        typename Layout::Placement result{name.c_str(),
                 kind,
                 float(x),
                 float(y),
@@ -90,6 +185,14 @@ struct SceneObject {
                 material.c_str(),
                 components.data(),
                 unsigned(components.size()), model.empty() ? nullptr : model.c_str()};
+        if (const auto* extra = extraPrimitive()) {
+            ScenePrimitive part;
+            if (DocumentForm::read(part, *extra))
+                result.secondary = {part.parts.shape == "Pyramid" ? Role::Pyramid : Role::Cube,
+                                    {float(part.width), float(part.height), float(part.depth)},
+                                    parseColor(part.color), extra->material.c_str()};
+        }
+        return result;
     }
 };
 }

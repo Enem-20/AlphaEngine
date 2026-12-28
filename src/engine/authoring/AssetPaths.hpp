@@ -14,8 +14,10 @@ inline bool materialPath(std::string_view path) {
 
 inline bool originName(std::string_view key) {
     return key.size() > 12 && key.size() < 96 && key.ends_with(".origin.json") && !key.contains("..") &&
+           !key.starts_with('/') && !key.starts_with("./") && !key.contains("//") && !key.contains("/./") &&
+           !key.ends_with("/.origin.json") &&
            std::ranges::none_of(key, [](unsigned char ch) {
-               return ch < 32 || ch == '/' || ch == '\\' || ch == ':' || ch == ';';
+               return ch < 32 || ch == '\\' || ch == ':' || ch == ';';
            });
 }
 

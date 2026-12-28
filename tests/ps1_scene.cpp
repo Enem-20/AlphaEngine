@@ -12,6 +12,7 @@
 #include <Alpha/Engine/detail/ArchiveStartup.hpp>
 #include <Alpha/Engine/detail/DiscReadWindow.hpp>
 #include <Alpha/Engine/detail/GameArenas.hpp>
+#include <Alpha/Engine/detail/PackedResources.hpp>
 #include <Alpha/Engine/detail/ResourcePool.hpp>
 #include <Alpha/Engine/detail/GlowTexture.hpp>
 #include <array>
@@ -179,6 +180,48 @@ void checkArenas() {
     CHECK(memory.scene.allocate(capacity - 64));
     memory.scene.reset();
     CHECK(memory.pool.available() == capacity);
+}
+
+void checkPackedValueBuffer() {
+    struct Stream {
+        unsigned bytes;
+        bool broken{};
+        unsigned size() const { return bytes; }
+        Result<unsigned> read(void* data, unsigned size) {
+            CHECK(size == bytes && data && !(reinterpret_cast<std::uintptr_t>(data) & 3));
+            if (broken) return fail("Read failed");
+            std::memset(data, 37, size);
+            return size;
+        }
+    } stream{7};
+    auto& arena = detail::resourceArena();
+    auto& pool = detail::gameArenas().pool;
+    const auto initial = arena.used();
+    auto decode = [&](const void* data, unsigned size) -> Status {
+        CHECK(size == stream.bytes && arena.used() > initial);
+        CHECK(arena.used() - initial <= size + 64);
+        if (size) CHECK(static_cast<const unsigned char*>(data)[size - 1] == 37);
+        return {};
+    };
+    MUST(detail::readPackedValue(stream, decode));
+    CHECK(arena.used() == initial);
+    stream = {GameLimits::resourceBytes};
+    MUST(detail::readPackedValue(stream, decode));
+    CHECK(arena.used() == initial);
+    stream = {GameLimits::resourceBytes + 1};
+    CHECK_ERROR(detail::readPackedValue(stream, decode));
+    stream = {16, true};
+    CHECK_ERROR(detail::readPackedValue(stream, decode));
+    CHECK(arena.used() == initial);
+    stream = {128};
+    auto reject = [](const void*, unsigned) -> Status { return fail("Decode failed"); };
+    CHECK_ERROR(detail::readPackedValue(stream, reject));
+    CHECK(arena.used() == initial);
+    auto* guard = arena.allocate(pool.available() - 64);
+    CHECK(guard);
+    CHECK_ERROR(detail::readPackedValue(stream, decode));
+    arena.release(guard);
+    CHECK(arena.used() == initial);
 }
 
 void checkFrameLifetime() {
@@ -550,6 +593,24 @@ void checkReplay() {
     CHECK(frame.frame().count == GameLimits::drawCommands);
 }
 
+void checkDrawOrder() {
+    DrawCommand commands[6]{};
+    for (unsigned i = 0; i < 6; ++i) commands[i].color = i;
+    RenderFrame source{{}, commands, 6};
+    source.order = {1, 4, 5};
+    GameFrame target;
+    target.begin();
+    MUST(target.append(source));
+    constexpr unsigned expected[]{0, 4, 1, 2, 3, 5};
+    for (unsigned i = 0; i < 6; ++i)
+        CHECK(target.frame().commands[i].color == expected[i]);
+    source.order = {3, 2, 5};
+    CHECK_ERROR(target.append(source));
+    source.order = {0, 2, 7};
+    CHECK_ERROR(target.append(source));
+    CHECK(target.frame().count == 6);
+}
+
 void checkProjectedMesh() {
     FixedMeshRenderer<4, 4> renderer;
     ModelVertex vertices[]{{20,20,8192}, {40,20,16384}, {20,40,24576}, {40,40,32767}};
@@ -689,6 +750,33 @@ void checkAnimation() {
 struct Marker { unsigned number{}; };
 struct alignas(16) Payload { std::array<unsigned, 256> values{}; };
 
+void checkRecycledPages() {
+    struct alignas(32) Second { unsigned data[256]; };
+    struct alignas(16) Large { unsigned data[448]; };
+    detail::SceneObjects scene;
+    for (unsigned i = 0; i < GameLimits::objects; ++i) MUST(scene.createObject("page"));
+    auto* first = scene.findObject(1);
+    auto* neighbour = scene.findObject(2);
+    auto* kept = MUST(neighbour->addComponent<Payload>());
+    kept->values.front() = 42;
+    unsigned pages{};
+    for (unsigned i = 1; i <= GameLimits::objects; i += 4) {
+        if (!scene.findObject(i)->addComponent<Payload>()) break;
+        ++pages;
+    }
+    CHECK(pages > 4 && pages * 4 < GameLimits::objects);
+    CHECK_ERROR(first->addComponent<Second>());
+    for (unsigned i = 0; i < pages; ++i) MUST(scene.findObject(i * 4 + 1)->removeComponent<Payload>());
+    for (unsigned i = 0; i < pages - 2; ++i) {
+        auto* next = MUST(scene.findObject(i * 4 + 1)->addComponent<Second>());
+        CHECK(reinterpret_cast<std::uintptr_t>(next) % alignof(Second) == 0);
+    }
+    CHECK(neighbour->getComponent<Payload>() == kept && kept->values.front() == 42);
+    for (unsigned i = 0; i < pages - 2; ++i) MUST(scene.destroyObject(i * 4 + 1));
+    auto* big = MUST(scene.findObject(3)->addComponent<Large>());
+    CHECK(big && neighbour->getComponent<Payload>() == kept && kept->values.front() == 42);
+}
+
 constexpr unsigned count = 421;
 constexpr unsigned sparse[]{420, 4, 3, 16, 15, 417};
 static_assert(!GameLimits::dynamic && GameLimits::objects > count);
@@ -718,11 +806,14 @@ void checkScene(detail::SceneObjects& scene) {
 
 int main() {
     checkArenas();
+    checkPackedValueBuffer();
+    checkRecycledPages();
     checkResourceLists();
     checkDeferredStorage();
     checkCanvasStorage();
     checkFrameLifetime();
     checkReplay();
+    checkDrawOrder();
     checkFontMask();
     checkPaletteRows();
     checkGlowTexture();

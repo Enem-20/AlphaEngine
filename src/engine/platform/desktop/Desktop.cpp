@@ -132,6 +132,9 @@ Status GameDevice::watchModules() {
 
 bool GameDevice::shouldQuit() const { return !runtime_ || runtime_->engine.shouldQuit(); }
 void GameDevice::requestQuit() { if (runtime_) runtime_->engine.requestQuit(); }
+RuntimeProfile* GameDevice::profile() noexcept {
+    return runtime_ ? runtime_->engine.profile() : nullptr;
+}
 Result<GraphicsInfo> GameDevice::graphicsInfo() const {
     if (!runtime_) return fail("Device is not open");
     return runtime_->engine.graphicsInfo();

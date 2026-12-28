@@ -1,5 +1,6 @@
 #pragma once
-#include "ShaderReflection.hpp"
+#include <Alpha/Engine/Authoring/ShaderReflection.hpp>
+#include <Alpha/Engine/SaveFile.hpp>
 #include "ShaderSources.hpp"
 #include <future>
 #include <set>
@@ -14,7 +15,7 @@ class ShaderWatch {
     std::set<std::string> changed_, retry_;
     bool requested_{};
     void track(const std::string& path) {
-        changed_.insert(path.ends_with(".mat") ? path : ShaderReflection::packet(path));
+        changed_.insert(path.ends_with(".mat") ? path : Alpha::Engine::Authoring::ShaderReflection::packet(path));
     }
   public:
     const auto& sources() const { return sources_.materials(); }

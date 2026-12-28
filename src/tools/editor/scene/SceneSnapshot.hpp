@@ -6,8 +6,9 @@
 namespace Editor {
 namespace scene_snapshot {
 inline auto fields(const Object& o) {
-    return std::tie(o.x,o.y,o.z,o.rx,o.ry,o.rz,o.width,o.height,o.depth,o.scaleX,o.scaleY,o.scaleZ,
-                    o.role,o.color,o.material,o.model);
+    return std::tuple_cat(std::tie(o.x,o.y,o.z,o.rx,o.ry,o.rz,o.width,o.height,o.depth,o.scaleX,o.scaleY,o.scaleZ,
+                                  o.parts,o.color,o.material,o.model),
+                          std::tuple{o.renderMask(),o.cameraMask(),o.channel(),o.cameraPriority()});
 }
 inline auto values(const Object& o) {
     return std::apply([](const auto&... fields) { return std::make_tuple(fields...); },fields(o));
@@ -15,6 +16,7 @@ inline auto values(const Object& o) {
 }
 struct SceneSnapshot {
     std::vector<decltype(scene_snapshot::values(std::declval<const Object&>()))> objects;
+    std::vector<std::pair<std::size_t, Object::Component>> primitives;
     std::array<float,6> camera{};
     int width{}, height{}, activeSelection{-1};
     std::vector<int> selection;
@@ -32,9 +34,17 @@ struct SceneSnapshot {
         if (assets != revision || width != box.w || height != box.h || pose(eye) != camera) return false;
         const auto& current = edit.data.scenes[edit.page].objects;
         if (current.size()!=objects.size()) return false;
-        for (std::size_t i=0; i<current.size(); ++i)
+        std::size_t p{};
+        for (std::size_t i=0; i<current.size(); ++i) {
             if (scene_snapshot::fields(current[i]) != objects[i]) return false;
-        return true;
+            if (auto* extra = current[i].extraPrimitive()) {
+                if (p >= primitives.size() || primitives[p].first != i ||
+                    primitives[p].second.fields != extra->fields || primitives[p].second.material != extra->material)
+                    return false;
+                ++p;
+            }
+        }
+        return p == primitives.size();
     }
     void remember(Selection& edit, Box box, Transform eye, std::uint64_t revision, unsigned image) {
         tiles = image;
@@ -48,7 +58,11 @@ struct SceneSnapshot {
         height = box.h;
         camera = pose(eye);
         objects.clear();
-        for (const auto& obj : edit.scene().objects) objects.push_back(scene_snapshot::values(obj));
+        primitives.clear();
+        for (const auto& obj : edit.scene().objects) {
+            if (auto* extra = obj.extraPrimitive()) primitives.emplace_back(objects.size(), *extra);
+            objects.push_back(scene_snapshot::values(obj));
+        }
     }
 };
 }

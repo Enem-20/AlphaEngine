@@ -135,12 +135,13 @@ public:
                 {scene.display(1), scene.display(-100000), scene.display(100000)});
             row(507, "Rotation", InspectorField::rotationX(), InspectorField::rotationY(), InspectorField::rotationZ(),
                 objectData.rx, objectData.ry, objectData.rz, InspectorNumber::integer(-360, 360));
-            if (objectData.role == "Camera") {
+            if (objectData.parts.legacyCamera) {
                 auto* lens = object ? object->getComponent<Camera3D>() : nullptr;
-                numericField(doc, 537, InspectorField::fov(), lens ? lens->verticalFov : objectData.width, InspectorNumber::integer(1, 179));
+                numericField(doc, 537, InspectorField::fov(), lens ? lens->verticalFov : objectData.cameraFov(),
+                             InspectorNumber::integer(1, 179));
                 numericField(doc, 567, InspectorField::priority(), lens ? lens->priority : objectData.cameraPriority(), InspectorNumber::integer());
             } else {
-                row(537, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
+                if (objectData.renderable()) row(537, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
                     scene.display(objectData.width), scene.display(objectData.height), scene.display(objectData.depth),
                     {scene.display(1), scene.display(1), scene.display(10000)});
                 row(567, "Scale", InspectorField::scaleX(), InspectorField::scaleY(), InspectorField::scaleZ(),
@@ -149,13 +150,9 @@ public:
         } else {
             numericField(doc, 430, InspectorField::positionX(), objectData.x, InspectorNumber::integer(0, e.scene().canvasWidth));
             numericField(doc, 460, InspectorField::positionY(), objectData.y, InspectorNumber::integer(0, e.scene().canvasHeight));
-            numericField(doc, 490, InspectorField::width(), objectData.width, InspectorNumber::integer(1, e.scene().canvasWidth));
-            numericField(doc, 520, InspectorField::height(), objectData.height, InspectorNumber::integer(1, e.scene().canvasHeight));
+            if (objectData.renderable()) numericField(doc, 490, InspectorField::width(), objectData.width, InspectorNumber::integer(1, e.scene().canvasWidth));
+            if (objectData.renderable()) numericField(doc, 520, InspectorField::height(), objectData.height, InspectorNumber::integer(1, e.scene().canvasHeight));
             numericField(doc, 550, InspectorField::rotationZ(), objectData.rz, InspectorNumber::integer(-360, 360));
-            const int half = (w - 73) / 2;
-            ui_.text({x, 580, 71, 24}, "Scale", dim);
-            numberBox(doc, InspectorAxes::field(ui_, {x + 73, 580, half - 2, 24}, 0), objectData.scaleX, InspectorField::scaleX(), {.01, .0001, 10000});
-            numberBox(doc, InspectorAxes::field(ui_, {x + 73 + half, 580, half, 24}, 1), objectData.scaleY, InspectorField::scaleY(), {.01, .0001, 10000});
         }
     }
 
@@ -166,7 +163,7 @@ private:
         std::optional<InspectorField::Value> common;
         for (int index : selection.selection()) {
             selection.index = index;
-            auto value = field.read(selection);
+            auto value = field.displayed(selection);
             if (!value) {
                 selection.index = active;
                 issue_ = fail(value.error());
@@ -219,10 +216,14 @@ public:
         const auto indices = selection.selection();
         ui_.text({x, 158, w, 24}, std::to_string(indices.size()) + " objects selected", Palette::heading);
         groupTextField(doc, 188, InspectorField::name());
-        bool allCameras = std::ranges::all_of(indices, [&](int i) { return scene.objects[i].role == "Camera"; });
-        bool anyCamera = std::ranges::any_of(indices, [&](int i) { return scene.objects[i].role == "Camera"; });
+        const bool allCameras = std::ranges::all_of(indices, [&](int i) { return scene.objects[i].hasCamera(); });
+        const bool cameraPreset = std::ranges::any_of(indices, [&](int i) { return !scene.objects[i].renderable(); });
         int y = 218;
-        if (scene.spatial()) {
+        const bool spatial = selection.object()->spatial();
+        if (std::ranges::any_of(indices, [&](int i) { return scene.objects[i].spatial() != spatial; })) {
+            ui_.text({x, y, w, 24}, "Mixed 2D and 3D selection", dim);
+            y += 30;
+        } else if (spatial) {
             const auto unit = [&](int value) { return scene.display(value); };
             const InspectorNumber position{unit(1), unit(-100000), unit(100000)};
             const InspectorNumber size{unit(1), unit(1), unit(100000)};
@@ -241,7 +242,8 @@ public:
             if (allCameras) {
                 groupNumberField(doc, y, InspectorField::fov(), InspectorNumber::integer(1, 179));
                 y += 30;
-            } else if (!anyCamera) {
+            }
+            if (!cameraPreset) {
                 groupNumberField(doc, y, InspectorField::width(), size, true);
                 y += 30;
                 groupNumberField(doc, y, InspectorField::height(), size, true);
@@ -277,11 +279,7 @@ public:
             duplicate();
             return std::exchange(issue_, Status{});
         }
-        const int cameras = int(std::ranges::count(scene.objects, std::string_view("Camera"), &Object::role));
-        const int selectedCameras = int(std::ranges::count_if(indices, [&](int i) {
-            return scene.objects[i].role == "Camera";
-        }));
-        const bool canDelete = edit && !protectedSelection && (!selectedCameras || cameras > selectedCameras);
+        const bool canDelete = edit && !protectedSelection && scene.canErase(indices);
         if (ui_.button({x + half, y, w - half, 25}, "Delete", false, canDelete)) {
             eraseObject();
             return std::exchange(issue_, Status{});

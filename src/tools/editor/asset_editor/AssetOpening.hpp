@@ -38,9 +38,9 @@ struct AssetOpening {
         if (preview && *relative.begin() == "assets" && (draggable || ModelImport::image(path) ||
             (supports && supports(path, root / "assets"))))
             return {Kind::Preview, drag};
-        if (relative.parent_path() == "assets/origins" && originName(path.filename().generic_string()))
-            return {Kind::Origin};
-        if (model) return {Kind::Info, drag, "Drag model onto a 3D scene"};
+        if (originName(path.lexically_relative(root / "assets/origins").generic_string()))
+            return {Kind::Origin, !fromSearch};
+        if (model) return {Kind::Info, drag, "Drag model onto a scene"};
         if (!large && editable(path)) return {Kind::Text, drag};
         if (!large) {
             std::ifstream stream(path, std::ios::binary);

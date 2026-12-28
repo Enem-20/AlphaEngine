@@ -35,7 +35,7 @@ class TransformTool {
         const float depth = -local.z;
         if (depth <= .01f)
             return {0, 0, depth, false};
-        const float focal = view.h / (2 * std::tan(camera.width * rad * .5f));
+        const float focal = view.h / (2 * std::tan(camera.cameraFov() * rad * .5f));
         return {view.x + view.w * .5f + local.x * focal / depth,
                 view.y + view.h * .5f - local.y * focal / depth, depth, true};
     }
@@ -215,6 +215,15 @@ class TransformTool {
         return std::to_string(int(snapMove3D_)) + "m";
     }
     void cancel() { dragging_ = moved_ = false; }
+    static std::vector<int> transformOwners(Links& links, const std::vector<Object>& objects,
+                                            std::vector<int> selected, bool spatial) {
+        std::erase_if(selected, [&](int i) { return objects[i].spatial() != spatial; });
+        for (int i : links.order) {
+            int& parent = links.parents[i];
+            if (parent >= 0 && objects[parent].spatial() != objects[i].spatial()) parent = -1;
+        }
+        return links.branchOwners(selected);
+    }
     void setMode(Mode mode) {
         cancel();
         mode_ = mode;
@@ -245,7 +254,7 @@ class TransformTool {
     }
     void begin(Document& doc, float x, float y, float cx = 0, float cy = 0) {
         auto& e = doc.edit;
-        if (!e.object() || e.object()->role == "Camera") return;
+        if (!e.object() || e.object()->parts.legacyCamera) return;
         page_ = e.page;
         index_ = e.index;
         revision_ = doc.revision();
@@ -262,7 +271,7 @@ class TransformTool {
         Alpha::Engine::Levels::Basis basis(eye.rotation);
         const auto& p = eye.position;
         float d = std::max(.1f, basis.local({p.x - pivot.x, p.y - pivot.y, p.z - pivot.z}).z);
-        float scale = 2 * d * std::tan(camera.width * rad * .5f) / std::max(1, view.h);
+        float scale = 2 * d * std::tan(camera.cameraFov() * rad * .5f) / std::max(1, view.h);
         return basis.shift(p, (x - view.x - view.w * .5f) * scale, (view.y + view.h * .5f - y) * scale, -d);
     }
     void update(Document& doc, const PointerState& mouse, bool snap, Box view, Transform eye = {},
@@ -291,13 +300,7 @@ class TransformTool {
             }
             if (std::ranges::find(selected, index_) == selected.end())
                 selected.push_back(index_);
-            for (int i : selected) {
-                if (scene.objects[i].spatial() != spatial) {
-                    cancel();
-                    return;
-                }
-            }
-            auto owners = links.branchOwners(selected);
+            auto owners = transformOwners(links, scene.objects, std::move(selected), spatial);
             for (int i : links.order) {
                 const int root = owners[i];
                 if (root < 0) continue;
@@ -410,7 +413,7 @@ class TransformTool {
             if (spatial) {
                 if (std::abs(p.x) > 1000 || std::abs(p.y) > 1000 || std::abs(p.z) > 1000)
                     return false;
-                if (object.role == "Camera")
+                if (object.parts.legacyCamera)
                     return true;
                 const float dimensions[] = {object.width * .01f, object.height * .01f,
                                             std::max(1, object.depth) * .01f};
@@ -458,7 +461,7 @@ class TransformTool {
             if (!spatial) {
                 obj.width = std::clamp(int(std::lround(t.scale.x)), 1, 10000);
                 obj.height = std::clamp(int(std::lround(t.scale.y)), 1, 10000);
-            } else if (obj.role != "Camera") {
+            } else if (obj.parts.legacyCamera == false) {
                 obj.scaleX = std::clamp(t.scale.x / (obj.width * .01f), .0001f, 10000.f);
                 obj.scaleY = std::clamp(t.scale.y / (obj.height * .01f), .0001f, 10000.f);
                 obj.scaleZ = std::clamp(t.scale.z / (obj.depth * .01f), .0001f, 10000.f);
@@ -550,6 +553,25 @@ class TransformTool {
 
     static Vec3 centerPosition(const Object& object) {
         return object.placement().transform().position;
+    }
+
+    static Box marker(float x, float y) {
+        return {int(std::lround(x)) - 6, int(std::lround(y)) - 6, 13, 13};
+    }
+    static Box marker(const Object& object, const Transform& eye, const Object& camera, Box frame) {
+        auto point = project(eye, camera, frame, centerPosition(object));
+        if (!point.visible || !frame.contains(point.x, point.y)) return {};
+        return marker(point.x, point.y);
+    }
+    static void drawMarker(Surface& ui, Box area, Box box, bool selected) {
+        if (!box.w) return;
+        unsigned color = selected ? Palette::activeHandle : Palette::handle;
+        auto mark = [&](Box rect) {
+            auto part = clip(rect, area);
+            if (part.w && part.h) ui.fill(part, color);
+        };
+        mark({box.x, box.y + 5, 13, 3});
+        mark({box.x + 5, box.y, 3, 13});
     }
 
     static void draw3D(Surface& ui, Box view, const Object& object, const Transform& eye, const Object& camera,

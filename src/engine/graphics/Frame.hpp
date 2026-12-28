@@ -187,6 +187,9 @@ public:
         command.h = uv.h;
         command.surface = surface;
         command.mapping = {};
+#if !ALPHA_PS1 || ALPHA_SCENE_MIXED
+        command.layer = DrawCommand::Layer::Default;
+#endif
         return true;
     }
     [[nodiscard]] bool fill(int x, int y, int w, int h, unsigned rgb, DrawSurface surface = {}) {

@@ -7,8 +7,16 @@ struct SceneEdits {
     bool protectedSelection() const {
         return rootIndex >= 0 && document_.edit.selected(rootIndex);
     }
-    static Object defaultObject(const Scene& scene, int i) {
-        const bool spatial = scene.spatial();
+    static Object camera() {
+        Object result{"Main Camera", "Empty3D", 320, 260, 100, 100, "#ffffff", 520, 100, -23, 32, 0};
+        result.components.push_back({"Camera3D", {{"verticalFov", 48}, {"priority", 0}}});
+        return result;
+    }
+    static void ensureCamera(Scene& scene) {
+        if (!scene.spatial()) scene.append(camera());
+    }
+    static Object defaultObject(const Scene& scene, int i, std::optional<bool> space = {}) {
+        const bool spatial = space ? *space : scene.spatial();
         if (spatial) return {"Cube " + std::to_string(i), "Cube", 0, 0, 100, 100, "#61b2de"};
         return {"Rectangle " + std::to_string(i + 1),
                 "Rectangle",
@@ -18,19 +26,27 @@ struct SceneEdits {
                 std::min(scene.canvasHeight, 24),
                 "#58cfb2"};
     }
-    int addObject(bool child) {
+    int addObject(bool child, std::optional<bool> empty = {}) {
         auto& edit = document_.edit;
         auto& scene = edit.scene();
         const int parent = child && edit.object() ? edit.index : rootIndex;
-        auto obj = defaultObject(scene, int(scene.objects.size()));
-        if (parent >= 0) {
+        const bool spatial = empty ? *empty : parent >= 0 ? scene.objects[parent].spatial() : scene.spatial();
+        auto obj = defaultObject(scene, int(scene.objects.size()), spatial);
+        if (empty) {
+            obj.name = spatial ? "Entity 3D" : "Entity 2D";
+            obj.selectRenderer("");
+            obj.width = obj.height = spatial ? 100 : 1;
+            obj.color = "#ffffff";
+        }
+        if (parent >= 0 && scene.objects[parent].spatial() == spatial) {
             auto& anchor = scene.objects[parent];
-            obj.x = std::clamp(anchor.x + (scene.spatial() ? 100 : 24), scene.spatial() ? -100000 : 0,
-                               scene.spatial() ? 100000 : scene.canvasWidth);
+            obj.x = std::clamp(anchor.x + (spatial ? 100 : 24), spatial ? -100000 : 0,
+                               spatial ? 100000 : scene.canvasWidth);
             obj.y = anchor.y;
             obj.z = anchor.z;
         }
         document_.store(child ? "New child" : "New object");
+        if (spatial && rootIndex < 0) ensureCamera(scene);
         return scene.append(std::move(obj), parent);
     }
     Result<bool> reparent(int child, int parent) {
@@ -61,14 +77,13 @@ struct SceneEdits {
             if (!links.accepts(child, parent))
                 return fail("Cannot parent an object to itself or its descendant");
         auto next = edit.data;
-        const int parentId = parent < 0 ? 0 : scene.objects[parent].id;
-        for (int child : roots) next.scenes[edit.page].objects[child].parent = parentId;
-        if (auto status = next.validate(validator(document_.catalog)); !status)
+        next.scenes[edit.page].reparent(links, roots, parent);
+        if (auto status = next.validate(validator(document_.catalog), rootIndex < 0); !status)
             return fail(status.error());
         const auto label = roots.size() == 1 ? (parent < 0 ? "Unparent " : "Reparent ") + scene.objects[roots.front()].name
                                              : "Reparent " + std::to_string(roots.size()) + " objects";
         document_.store(label);
-        for (int child : roots) scene.objects[child].parent = parentId;
+        scene = std::move(next.scenes[edit.page]);
         return true;
     }
     bool eraseObject() {
@@ -76,14 +91,7 @@ struct SceneEdits {
         auto& edit = document_.edit;
         auto& scene = edit.scene();
         auto selected = edit.selection();
-        if (selected.empty())
-            return false;
-        const int cameras = int(std::ranges::count(scene.objects, std::string_view("Camera"), &Object::role));
-        const int removedCameras = int(std::ranges::count_if(selected, [&](int i) {
-            return scene.objects[i].role == "Camera";
-        }));
-        if (removedCameras && removedCameras >= cameras)
-            return false;
+        if (selected.empty() || !scene.canErase(selected)) return false;
         document_.store("Delete " + std::to_string(selected.size()) + " objects");
         std::vector<int> ids;
         ids.reserve(selected.size());
@@ -106,9 +114,7 @@ struct SceneEdits {
         while (std::ranges::find(scenes, "Scene " + std::to_string(i), &Scene::name) != scenes.end()) ++i;
         edit.page = int(scenes.size());
         scenes.push_back({"Scene " + std::to_string(i), {}});
-        if (add3d)
-            edit.scene().append(
-                {"Main Camera", "Camera", 320, 260, 48, 100, "#cccccc", 520, 100, -23, 32, 0});
+        if (add3d) ensureCamera(edit.scene());
     }
     bool deleteScene() {
         auto& e = document_.edit;

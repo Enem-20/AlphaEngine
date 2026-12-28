@@ -8,6 +8,7 @@
 #include <Alpha/Engine/GameScene.hpp>
 #include <cstring>
 #if ALPHA_PS1
+#include <Alpha/Engine/detail/ComponentArena.hpp>
 #include <bit>
 #endif
 #include <Alpha/Engine/detail/MaterialClass.hpp>
@@ -51,8 +52,15 @@ struct SceneType {
     ScriptToken& token;
     unsigned key;
     unsigned schema;
+#if ALPHA_PS1
+    SceneColumn* fixed;
+    void** pages;
+    SceneColumn* create() const noexcept;
+    void release(SceneColumn*) const noexcept;
+#else
     SceneColumn* (*create)();
     void (*release)(SceneColumn*);
+#endif
     bool (*reserve)(SceneColumn&, unsigned);
     SceneCell (*at)(const SceneColumn&, unsigned);
     void (*destroy)(void*);
@@ -68,8 +76,7 @@ struct SceneType {
 #if !ALPHA_PS1
     ComponentView attributes{};
 #else
-    unsigned pageShift{};
-    const unsigned char* (*pagePhases)(const SceneColumn&, unsigned){};
+    unsigned pageShift{}, pageBytes{}, phaseOffset{};
 #endif
 
     static const SceneType* find(unsigned key) {
@@ -81,12 +88,34 @@ struct SceneType {
 
 struct SceneColumn {
     const SceneType* type{};
+#if ALPHA_PS1
+    void** pages{};
+#else
     void* storage{};
+#endif
     SceneColumn* next{};
     const void* owner{};
     unsigned count{}, extent{};
 #if ALPHA_PS1
-    GameArena* arena{};
+    ComponentArena* arena{};
+
+    const unsigned char* pagePhases(unsigned index) const noexcept {
+        auto* page = static_cast<const unsigned char*>(pages[index]);
+        return page ? page + type->phaseOffset : nullptr;
+    }
+    void reclaim() noexcept {
+        const auto width = 1u << type->pageShift;
+        for (unsigned base = 0; base < extent; base += width) {
+            const auto slot = base >> type->pageShift;
+            auto* phases = pagePhases(slot);
+            if (!phases) continue;
+            unsigned i = 0;
+            while (i < width && !phases[i]) ++i;
+            if (i < width) continue;
+            arena->release(pages[slot], type->pageBytes);
+            pages[slot] = nullptr;
+        }
+    }
 #endif
 
     SceneCell cell(unsigned index) const noexcept {
@@ -97,7 +126,7 @@ struct SceneColumn {
 #if ALPHA_PS1
         const auto width = 1u << type->pageShift;
         for (unsigned base = 0; base < limit; base += width) {
-            const auto* phases = type->pagePhases(*this, base >> type->pageShift);
+            const auto* phases = pagePhases(base >> type->pageShift);
             if (!phases) continue;
             const auto count = limit - base < width ? limit - base : width;
             for (unsigned offset = 0; offset < count; ++offset) {
@@ -129,7 +158,21 @@ struct SceneColumn {
     }
 };
 
-#if !ALPHA_PS1
+#if ALPHA_PS1
+inline SceneColumn* SceneType::create() const noexcept {
+    if (fixed->type) return nullptr;
+    fixed->type = this;
+    fixed->pages = pages;
+    return fixed;
+}
+
+inline void SceneType::release(SceneColumn* column) const noexcept {
+    const unsigned width = 1u << pageShift;
+    for (unsigned i = 0; i < GameLimits::objects; i += width)
+        pages[i >> pageShift] = nullptr;
+    *column = {};
+}
+#else
 template<class Page>
 class SparseComponentPages {
     GameBuffer<Page*, 0> pages_;
@@ -170,11 +213,14 @@ struct ScenePool {
         [[no_unique_address]] std::conditional_t<FixedScript<T>, SceneScript[width], Empty> scripts{};
     };
 #if ALPHA_PS1
-    Page* pages[(GameLimits::objects + width - 1) / width]{};
+    static_assert(std::is_trivially_destructible_v<Page> && std::is_standard_layout_v<Page>);
+    static constexpr unsigned pageCount = (GameLimits::objects + width - 1) / width;
+    inline static constinit void* pages[pageCount]{};
+    inline static constinit SceneColumn column{};
 #else
     std::conditional_t<ObjectStorage::dynamic, SparseComponentPages<Page>, ScenePages<Page, false>> pages;
-#endif
     SceneColumn column{};
+#endif
 
     static decltype(auto) checkpoint(auto& data) {
         if constexpr (FixedScript<T>) return scripts::checkpoint<FixedScriptContext>(data);
@@ -188,15 +234,13 @@ struct ScenePool {
         else return fixedSchema<State>();
     }();
 
+#if !ALPHA_PS1
     static SceneColumn* create() {
         ScenePool* pool;
-#if !ALPHA_PS1
         if constexpr (ObjectStorage::dynamic) {
             pool = new (std::nothrow) ScenePool{};
             if (!pool) return nullptr;
-        } else
-#endif
-        {
+        } else {
             static ScenePool fixed{};
             if (fixed.column.type) return nullptr;
             pool = &fixed;
@@ -206,30 +250,26 @@ struct ScenePool {
     }
 
     static void release(SceneColumn* column) {
-#if !ALPHA_PS1
         if constexpr (ObjectStorage::dynamic) {
             delete static_cast<ScenePool*>(column->storage);
             return;
         }
-#endif
-#if ALPHA_PS1
-        for (auto& page : static_cast<ScenePool*>(column->storage)->pages) page = nullptr;
-#endif
         *column = {};
     }
+#endif
 
     static bool reserve(SceneColumn& column, unsigned length) {
-        auto& pages = static_cast<ScenePool*>(column.storage)->pages;
 #if ALPHA_PS1
         if (!length) return true;
         if (length > GameLimits::objects) return false;
-        auto& page = pages[(length - 1) / width];
+        auto& page = column.pages[(length - 1) / width];
         if (page) return true;
         auto storage = column.arena->allocate(sizeof(Page), alignof(Page));
         if (!storage) return false;
-        page = ::new (*storage) Page{};
+        page = ::new (storage) Page{};
         return true;
 #else
+        auto& pages = static_cast<ScenePool*>(column.storage)->pages;
         return pages.ensure(length / width + (length % width != 0));
 #endif
     }
@@ -238,7 +278,11 @@ struct ScenePool {
     static Page* address(Page& slot) noexcept { return &slot; }
 
     static SceneCell at(const SceneColumn& column, unsigned index) {
+#if ALPHA_PS1
+        auto* selected = static_cast<Page*>(column.pages[index / width]);
+#else
         auto* selected = address(static_cast<ScenePool*>(column.storage)->pages[index / width]);
+#endif
         if (!selected) return {};
         auto& page = *selected;
         const auto offset = index % width;
@@ -246,13 +290,6 @@ struct ScenePool {
         if constexpr (FixedScript<T>) cell.script = &page.scripts[offset];
         return cell;
     }
-
-#if ALPHA_PS1
-    static const unsigned char* pagePhases(const SceneColumn& column, unsigned index) {
-        const auto* page = static_cast<ScenePool*>(column.storage)->pages[index];
-        return page ? page->phases : nullptr;
-    }
-#endif
 
 #if !ALPHA_PS1
     [[gnu::cold]]
@@ -289,12 +326,18 @@ struct ScenePool {
         SceneType type;
         Registration() noexcept
             : type{SceneType::catalog, scriptToken<T>, fixed_detail::name<T>(), schema,
-                   create, release, reserve, at, [](void* p) { static_cast<T*>(p)->~T(); }, save, restore} {
+#if ALPHA_PS1
+                   &column, pages,
+#else
+                   create, release,
+#endif
+                   reserve, at, [](void* p) { static_cast<T*>(p)->~T(); }, save, restore} {
             type.token.slot = ++SceneType::count;
             SceneType::catalog = &type;
 #if ALPHA_PS1
             type.pageShift = std::countr_zero(width);
-            type.pagePhases = pagePhases;
+            type.pageBytes = sizeof(Page);
+            type.phaseOffset = offsetof(Page, phases);
 #endif
             if constexpr (MaterialClass<T>) type.material = &classMaterial<T>;
 #if ALPHA_HAS_STATIC_REFLECTION

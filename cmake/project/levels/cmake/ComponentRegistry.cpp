@@ -31,13 +31,16 @@ Status configure(const Component& spec, GameObject* object) {
             return;
         known = true;
         T value{};
+        if constexpr (std::is_same_v<T, Camera3D>)
+            if (object)
+                if (auto* lens = object->getComponent<Camera3D>()) value = *lens;
         unsigned matched = 0;
         properties(value, [&](const char* key, auto& field) {
             for (unsigned i = 0; i < spec.size(); ++i) {
                 const auto& entry = spec.fields[i];
                 if (!entry.matches(key))
                     continue;
-                if (assign(field, entry.value))
+                if (setProperty(field, entry))
                     ++matched;
                 break;
             }
@@ -46,13 +49,18 @@ Status configure(const Component& spec, GameObject* object) {
             result = fail("Invalid or duplicate component field");
             return;
         }
-        if (object) {
-            if constexpr (std::is_same_v<T, Camera3D>) {
-                auto* lens = object->getComponent<Camera3D>();
-                if (!lens) result = fail("Camera3D requires a camera object");
-                else lens->priority = value.priority;
+        if constexpr (std::is_same_v<T, Camera3D>) {
+            if (!Camera3D::validFov(value.verticalFov)) {
+                result = fail("FOV must be 1 to 179 degrees");
                 return;
             }
+            if (object)
+                if (auto* lens = object->getComponent<Camera3D>()) {
+                    *lens = value;
+                    return;
+                }
+        }
+        if (object) {
             auto added = object->addComponent(value);
             if (!added) {
                 result = fail(added.error());

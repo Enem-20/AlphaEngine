@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Contracts/Result.hpp>
+#include <cstdint>
 #include <vulkan/vulkan_core.h>
 
 namespace Alpha::Engine::Render {

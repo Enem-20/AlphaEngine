@@ -22,6 +22,59 @@ struct FixedMesh {
 };
 
 namespace detail {
+template<class Scene>
+struct FixedCamera {
+    Camera3D lens{};
+    Transform view{.position = {0, 0, 5}, .rotation = {}};
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+    unsigned mask = ~0u;
+
+    bool visible(const auto& object) const {
+        const RenderMask* layers = nullptr;
+        if constexpr (Scene::template hasComponentType<RenderMask>)
+            layers = object.template getComponent<RenderMask>();
+        return mask & (layers ? layers->bits : 1u);
+    }
+#endif
+
+    explicit FixedCamera(const Scene& scene) {
+        if constexpr (Scene::template hasComponentType<Camera3D>) {
+            unsigned selected = 0;
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+            if constexpr (requires { scene.template has<Camera3D>(); })
+                if (!scene.template has<Camera3D>()) return;
+            bool fallback = false;
+#endif
+            scene.eachObject([&](const auto& object) {
+                if (!object.active()) return;
+                const auto* camera = object.template getComponent<Camera3D>();
+                if (!camera) return;
+                const auto* transform = object.template getComponent<Transform>();
+                if (!transform) return;
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+                const CameraView* settings = nullptr;
+                if constexpr (Scene::template hasComponentType<CameraView>)
+                    settings = object.template getComponent<CameraView>();
+                const bool secondary = settings && settings->channel;
+                if (selected && secondary != fallback) {
+                    if (secondary) return;
+                    selected = 0;
+                }
+#endif
+                if (selected && (camera->priority < lens.priority ||
+                                 (camera->priority == lens.priority && object.id() >= selected))) return;
+                lens = *camera;
+                view = *transform;
+                selected = object.id();
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+                fallback = secondary;
+                mask = settings ? settings->mask : ~0u;
+#endif
+            });
+        }
+    }
+};
+
 #if ALPHA_PS1
 template<unsigned Capacity>
 class MeshFaces {
@@ -372,28 +425,31 @@ public:
     [[nodiscard]] Status process(const Scene& scene, Encoder& encoder,
                                  unsigned width, unsigned height, float nearPlane = .1f, float farPlane = 4096,
                                  Paint paint = nullptr) {
-        Camera3D camera;
-        Transform view{.position={0,0,5}, .rotation={}};
-        if constexpr (Scene::template hasComponentType<Camera3D>) {
-            unsigned selected = 0;
-            scene.eachObject([&](const auto& object) {
-                if (!object.active()) return;
-                const auto* lens = object.template getComponent<Camera3D>();
-                const auto* t = object.template getComponent<Transform>();
-                if (!lens || !t) return;
-                if (!selected || lens->priority > camera.priority ||
-                    (lens->priority == camera.priority && object.id() < selected)) {
-                    camera = *lens;
-                    view = *t;
-                    selected = object.id();
-                }
-            });
-        }
-        auto status = begin(width, height, view, camera, nearPlane, farPlane);
+        return processView(scene, encoder, width, height, nearPlane, farPlane, paint, detail::FixedCamera{scene});
+    }
+
+    template<class Scene, class Encoder, class Paint>
+    [[nodiscard]] Status processView(const Scene& scene, Encoder& encoder, unsigned width, unsigned height,
+                                     float nearPlane, float farPlane, Paint&& paint, const detail::FixedCamera<Scene>& camera) {
+        auto status = begin(width, height, camera.view, camera.lens, nearPlane, farPlane);
         if (!status) return status;
-        if constexpr (requires { scene.drawMeshes(*this, paint); }) status = scene.drawMeshes(*this, paint);
-        else scene.eachObject([&](const auto& object) {
+        if constexpr (requires { scene.drawMeshes(*this, paint); }) {
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+            auto filtered = [&](const auto& object, auto&& draw) -> Status
+                requires (requires { paint(object, draw); } || requires { draw(); }) {
+                if (!camera.visible(object)) return {};
+                if constexpr (std::is_same_v<std::remove_cvref_t<Paint>, std::nullptr_t>) return draw();
+                else return paint(object, draw);
+            };
+            status = scene.drawMeshes(*this, filtered);
+#else
+            status = scene.drawMeshes(*this, paint);
+#endif
+        } else scene.eachObject([&](const auto& object) {
             if (!status || !object.active()) return;
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+            if (!camera.visible(object)) return;
+#endif
             const auto* t = object.template getComponent<Transform>();
             if (!t) return;
             scene.eachType([&]<class T>() {

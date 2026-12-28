@@ -10,6 +10,10 @@ class InspectorField {
     struct ComponentAddress {
         std::string type, field;
         bool cameraPriority{};
+        bool fov() const { return type == "Camera3D" && field == "verticalFov"; }
+        bool primitiveSize() const {
+            return type == "Primitive3D" && (field == "width" || field == "height" || field == "depth");
+        }
     };
     using Target = std::variant<std::string Scene::*, std::string Object::*, int Scene::*,
                                 int Object::*, float Object::*, double Scene::*, ComponentAddress>;
@@ -36,14 +40,19 @@ class InspectorField {
                 auto* object = selection.object();
                 if (!object) return fail("Select an object first");
                 if constexpr (std::is_same_v<Address, ComponentAddress>) {
+                    if (address.fov() && object->parts.legacyCamera && !object->cameraField(address.field))
+                        return Slot{&object->width};
                     auto component = std::ranges::find(object->components, address.type, &Component::type);
                     if (component == object->components.end()) {
                         if (address.cameraPriority) return Slot{Missing::Component};
                         return fail("Component not found");
                     }
                     const auto property = std::ranges::find(component->fields, address.field, &Property::name);
-                    if (property != component->fields.end()) return Slot{&property->value};
-                    if (address.cameraPriority) return Slot{Missing::Property};
+                    if (property != component->fields.end()) {
+                        if (property->text) return Slot{&*property->text};
+                        return Slot{&property->value};
+                    }
+                    if (address.cameraPriority || address.fov()) return Slot{Missing::Property};
                     return fail("Component field not found");
                 } else {
                     return Slot{&(object->*address)};
@@ -60,6 +69,7 @@ class InspectorField {
     static InspectorField canvasHeight() { return InspectorField(&Scene::canvasHeight, "Canvas H"); }
     static InspectorField name() { return InspectorField(&Object::name, "Name"); }
     static InspectorField color() { return InspectorField(&Object::color, "Color"); }
+    static InspectorField model() { return InspectorField(&Object::model, "Model"); }
     static InspectorField unitSize() { return InspectorField(&Scene::unitScale, "Unit size"); }
     static InspectorField positionX() { return InspectorField(&Object::x, "X", Effect::SceneUnits); }
     static InspectorField positionY() { return InspectorField(&Object::y, "Y", Effect::SceneUnits); }
@@ -73,7 +83,7 @@ class InspectorField {
     static InspectorField scaleX() { return InspectorField(&Object::scaleX, "Scale X", Effect::Placement); }
     static InspectorField scaleY() { return InspectorField(&Object::scaleY, "Scale Y", Effect::Placement); }
     static InspectorField scaleZ() { return InspectorField(&Object::scaleZ, "Scale Z", Effect::Placement); }
-    static InspectorField fov() { return InspectorField(&Object::width, "FOV"); }
+    static InspectorField fov() { return InspectorField(ComponentAddress{"Camera3D", "verticalFov"}, "FOV"); }
     static InspectorField priority() { return InspectorField(ComponentAddress{"Camera3D", "priority", true}, "Priority"); }
     static InspectorField component(std::string_view type, std::string_view field) {
         auto label = std::string(type) + "." + std::string(field);
@@ -86,6 +96,17 @@ class InspectorField {
     }
     bool sceneUnits() const { return effect_ == Effect::SceneUnits; }
     bool placement() const { return effect_ != Effect::Value; }
+    Result<Value> displayed(Selection& selection) const {
+        const auto* component = std::get_if<ComponentAddress>(&target_);
+        if (component && component->primitiveSize()) {
+            auto current = read(selection);
+            if (!current) return fail(current.error());
+            return Value{selection.scene().display(int(std::get<double>(*current)))};
+        }
+        if (component && component->fov() && selection.object())
+            return Value{double(selection.object()->cameraFov())};
+        return read(selection);
+    }
     Result<Value> read(Selection& selection) const {
         auto found = slot(selection);
         if (!found) return fail(found.error());
@@ -96,6 +117,13 @@ class InspectorField {
     }
     Result<Value> number(Selection& selection, const Value& current, double value) const {
         if (!std::isfinite(value)) return fail("Expected a number");
+        const auto* component = std::get_if<ComponentAddress>(&target_);
+        if (component && component->fov() && !Camera3D::validFov(value)) return fail("FOV must be 1 to 179 degrees");
+        if (component && component->primitiveSize()) {
+            int stored{};
+            if (!selection.scene().stored(value, stored)) return fail("Value outside scene range");
+            return Value{double(stored)};
+        }
         if (std::holds_alternative<int>(current)) {
             int converted{};
             if (effect_ == Effect::SceneUnits && selection.object()->spatial()) {
@@ -105,7 +133,6 @@ class InspectorField {
             }
             return Value{converted};
         }
-        const auto* component = std::get_if<ComponentAddress>(&target_);
         if (component && component->cameraPriority) {
             int priority{};
             if (!Alpha::Engine::Levels::assign(priority, value)) return fail("Expected an integer in range");

@@ -2,21 +2,32 @@
 
 #include <Alpha/Engine/DialogueView.hpp>
 #include <Alpha/Engine/PanelLayout.hpp>
+#include "PreviewRegistry.hpp"
 #include <optional>
 #include <utility>
 #if ALPHA_GAME_DIALOGUE
 #include <GameDialogue.hpp>
 #endif
 
-#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
+#if defined(ALPHA_EDITOR_PANEL_PREVIEWS)
+#include ALPHA_EDITOR_PANEL_PREVIEWS
+#elif defined(ALPHA_EDITOR_PANEL_PREVIEW)
 #include ALPHA_EDITOR_PANEL_PREVIEW
+#endif
+
+#if !defined(ALPHA_EDITOR_PANEL_PREVIEWS)
+namespace Editor {
+#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
+using PanelPreviews = PreviewRegistry<PanelPreview>;
+#else
+using PanelPreviews = PreviewRegistry<>;
+#endif
+}
 #endif
 
 namespace Editor {
 class GamePreview {
-#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
-    PanelPreview panel_;
-#endif
+    PanelPreviews panels_{ALPHA_PROJECT_ROOT};
     static void configure(auto& panel, PreviewContext& context) {
         if constexpr (requires {
                           panel.describe(context);
@@ -47,6 +58,30 @@ class GamePreview {
     std::filesystem::path path_;
     bool valid_{}, dialogue_{};
 
+    bool load(const std::string& text) {
+        bool loaded{};
+        if (panels_.visit(path_, [&](auto& panel) { loaded = panel.load(text); })) return loaded;
+#if ALPHA_GAME_DIALOGUE
+        if (dialogue_) {
+            using namespace Gameplay::DialogueAssets;
+            if (!sample_.active() && Gameplay::DialogueAssets::load(sample_)) {
+                sample_.start();
+                for (unsigned i = 0; i < preview && sample_.active(); ++i)
+                    sample_.advance();
+            }
+            if (dialogFont_.texture.empty())
+                if (auto face = font()) dialogFont_ = std::move(*face);
+            return sample_.active() && preview_.load(text);
+        }
+#endif
+        if (defaultFont_.texture.empty()) {
+            auto file = readDocumentFile(std::filesystem::path(ALPHA_EDITOR_BUILD) / "bin/assets/ui/FiraSans.fnt");
+            if (file)
+                if (auto face = UI::BitmapFont::parse("ui/FiraSans.fnt", *file)) defaultFont_ = std::move(*face);
+        }
+        return preview_.layout.load(text);
+    }
+
   public:
     static std::filesystem::path dialogueSource() {
 #if ALPHA_GAME_DIALOGUE
@@ -56,20 +91,22 @@ class GamePreview {
 #endif
     }
     static std::filesystem::path source() {
-#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
-        return std::filesystem::path(ALPHA_PROJECT_ROOT) / "assets" / PanelPreview::path;
-#else
-        return dialogueSource();
-#endif
+        auto first = PanelPreviews(ALPHA_PROJECT_ROOT).first();
+        return first.empty() ? dialogueSource() : first;
+    }
+    bool supports(const std::filesystem::path& path) const {
+        return panels_.contains(path) || (!path.empty() && path == dialogueSource());
     }
     bool toolbar(const auto& inspector, Surface& controls, Box area) {
-#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
-        if (inspector.active && inspector.document().path == source()) {
-            panel_.toolbar(controls, area);
-            return true;
-        }
-#endif
-        return false;
+        if (!inspector.active) return false;
+        bool shown{};
+        panels_.visit(inspector.document().path, [&](auto& panel) {
+            if constexpr (requires { panel.toolbar(controls, area); }) {
+                panel.toolbar(controls, area);
+                shown = true;
+            }
+        });
+        return shown;
     }
     bool editing(const auto& inspector) const {
         return inspector.active && inspector.document().path.filename().string().ends_with(".ui.json");
@@ -80,52 +117,21 @@ class GamePreview {
             path_ = doc.path;
             previous_ = doc.text;
             dialogue_ = path_ == dialogueSource();
-            valid_ = false;
-#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
-            if (path_ == source())
-                valid_ = panel_.load(doc.text);
-            else
-#endif
-#if ALPHA_GAME_DIALOGUE
-                if (dialogue_) {
-                using namespace Gameplay::DialogueAssets;
-                if (!sample_.active() && load(sample_)) {
-                    sample_.start();
-                    for (unsigned i = 0; i < preview && sample_.active(); ++i)
-                        sample_.advance();
-                }
-                if (dialogFont_.texture.empty())
-                    if (auto face = font()) dialogFont_ = std::move(*face);
-                valid_ = sample_.active() && preview_.load(doc.text);
-            } else
-#endif
-            {
-                if (defaultFont_.texture.empty()) {
-                    auto file = readDocumentFile(std::filesystem::path(ALPHA_EDITOR_BUILD) /
-                                                 "bin/assets/ui/FiraSans.fnt");
-                    if (file)
-                        if (auto face = UI::BitmapFont::parse("ui/FiraSans.fnt", *file))
-                            defaultFont_ = std::move(*face);
-                }
-                valid_ = preview_.layout.load(doc.text);
-            }
+            valid_ = load(doc.text);
         }
         if (!valid_) {
             controls.text({view.x + 8, view.y + 8, view.w, 23}, "Invalid UI layout or dialogue", Palette::error);
             return;
         }
-#if defined(ALPHA_EDITOR_PANEL_PREVIEW)
-        if (path_ == source()) {
+        if (panels_.visit(path_, [&](auto& panel) {
             std::optional<UI::PanelTrace> trace;
             if (context) {
-                configure(panel_, *context);
+                configure(panel, *context);
                 trace.emplace(*context, !context->focus.empty());
             }
-            if (!panel_.draw(controls, runtime, view))
+            if (!panel.draw(controls, runtime, view))
                 controls.text({view.x + 8, view.y + 8, view.w, 23}, "Panel draw failed", Palette::error);
-            return;
-        }
-#endif
+        })) return;
         UI::WidgetCanvas canvas(runtime.draw(), {view.x, view.y, view.w, view.h},
                                 dialogue_ ? dialogFont_ : defaultFont_);
         if (dialogue_) {

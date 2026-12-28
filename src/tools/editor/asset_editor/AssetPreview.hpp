@@ -55,7 +55,7 @@ class AssetPreview {
         auto ext = AssetImport::extension(file);
         key_ = file.lexically_relative(assets).generic_string();
         if (key_.empty() || key_.starts_with("..")) return fail("Preview requires a project asset");
-        if (ext==".mat" && Path(key_).parent_path()=="materials/sprites") {
+        if (ext==".mat" && key_.starts_with("materials/sprites/")) {
             auto material = runtime.resources().load<Material>(key_);
             if (material && ModelImport::image((**material).texture)) {
                 auto& paint = **material;
@@ -118,7 +118,7 @@ class AssetPreview {
         return mesh_.draw(runtime,box,zoom_,tiles);
     }
     void inspector(Surface& ui, int x, int w, auto&& field, auto&& save, auto&& edit, auto&& slice) {
-        ui.text({x,44,w,26},image_ ? "Texture" : mesh_.library() ? "Material" : "Model",0xffffff);
+        ui.text({x,44,w,26},image_ ? "Texture" : mesh_.library() ? "Material" : "Model",Palette::text);
         ui.text({x,74,w,24},path.filename().string());
         if (!image_) return mesh_.inspector(ui,x,w,edit);
         ui.text({x,100,w,24},std::to_string(sprites.width)+" x "+std::to_string(sprites.height)+" px");

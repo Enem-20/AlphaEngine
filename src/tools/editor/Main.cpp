@@ -6,8 +6,22 @@
 static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>& cleanup) {
     using namespace Alpha::Engine;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    if (!Editor::ProjectBuild{Editor::project}.open(argc,argv)) {
-        std::cerr << "Usage: AlphaEditor <project directory> [options]\nCannot open or build game module\n";
+    if (argc == 3 && std::string_view(argv[1]) == "--sync-assets") {
+        const auto root = Editor::ProjectBuild::projectRoot(argv[2]);
+        if (root.empty()) {
+            std::cerr << "Expected an AlphaEngine project directory\n";
+            return 1;
+        }
+        if (auto result = Editor::ProjectAssets::synchronize(root); !result) {
+            std::cerr << result.error() << '\n';
+            return 1;
+        }
+        std::cout << "Synchronized asset GUIDs and references in " << root << '\n';
+        return 0;
+    }
+    auto assets = [](const auto& root) { return Editor::ProjectAssets::synchronize(root); };
+    if (!Editor::ProjectBuild{Editor::project}.open(argc, argv, assets)) {
+        std::cerr << "Usage: AlphaEditor <project directory> [options] or AlphaEditor --sync-assets <project directory>\nCannot open or build game module\n";
         return 1;
     }
     auto& project = Editor::project;

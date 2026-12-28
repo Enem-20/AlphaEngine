@@ -19,6 +19,12 @@ class OriginStage {
         return status;
     }
     Scene& scene() { return session_.document.edit.scene(); }
+    Status insert(const std::string& asset) {
+        if (dragging() || blocked()) return fail("Finish the current Origin edit first");
+        auto status = session_.insert(asset);
+        objects.edits.hiddenId = session_.cameraId;
+        return status;
+    }
     bool dragging() const { return objects.dragging(); }
     Status undo(bool redo) {
         if (dragging()) return fail("Finish the current edit first");

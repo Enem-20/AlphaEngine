@@ -1,5 +1,7 @@
 #include "ComponentAccess.hpp"
 #include <ComponentReflection.hpp>
+#include <Alpha/Engine/Authoring/PropertyAccess.hpp>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -8,19 +10,39 @@ void describeComponents(std::vector<ComponentSource>& types) {
     Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
         auto& entry = types.emplace_back();
         entry.value.type = name;
-        T defaults{};
-        Gameplay::Layout::properties(defaults, [&](const char* key, auto value) {
-            using Value = decltype(value);
-            using Limits = std::numeric_limits<Value>;
-            entry.value.fields.push_back({key, double(value)});
-            double upper = double((Limits::max)());
-            if constexpr (std::is_integral_v<Value> && sizeof(Value) >= 8)
-                upper = std::nextafter(upper, 0.);
-            entry.numbers.push_back({key, double(Limits::lowest()), upper, std::is_integral_v<Value>});
-        });
         auto choice = [&](const char* field, double value, const char* label) {
-            entry.choices.push_back({field, label, value});
+            auto found = std::ranges::find_if(entry.choices, [&](const auto& item) {
+                return item.field == field && item.value == value;
+            });
+            if (found == entry.choices.end()) entry.choices.push_back({field, label, value});
+            else found->label = label;
         };
+        T defaults{};
+        Gameplay::Layout::properties(defaults, [&]<class Value>(const char* key, Value& value) {
+            using Limits = std::numeric_limits<Value>;
+            if constexpr (Gameplay::Layout::textProperty<Value>) {
+                entry.value.fields.push_back({key, 0, Gameplay::Layout::propertyText(value)});
+            } else if constexpr (std::is_arithmetic_v<Value> || std::is_enum_v<Value>) {
+                entry.value.fields.push_back({key, double(value)});
+#if ALPHA_HAS_STATIC_REFLECTION
+                if constexpr (std::is_enum_v<Value>) {
+                    Alpha::Engine::Authoring::visitEnumerators<Value>([&]<Value item>(const char* label) {
+                        choice(key, double(item), label);
+                    });
+                    return;
+                }
+#endif
+                if constexpr (std::is_same_v<Value, bool>) {
+                    choice(key, 0, "Off");
+                    choice(key, 1, "On");
+                    return;
+                }
+                if (std::is_same_v<T, Alpha::Engine::Camera3D> && std::string_view(key) == "verticalFov")
+                    entry.numbers.push_back({key, 1, 179, false});
+                else
+                    entry.numbers.push_back({key, double(Limits::lowest()), double((Limits::max)()), std::is_integral_v<Value>});
+            }
+        });
         if constexpr (requires { T::editorChoices(choice); }) T::editorChoices(choice);
 #if ALPHA_HAS_STATIC_REFLECTION
         constexpr auto location = std::meta::source_location_of(^^T);
@@ -57,17 +79,31 @@ bool visitProperty(Alpha::Engine::GameObject* live, const PlayApi::Component& co
 double readProperty(Alpha::Engine::GameObject* live, const PlayApi::Component& component,
                     const Alpha::Engine::Levels::Property& property) {
     auto value = property.value;
-    visitProperty(live, component, property, [&](auto data) {
-        value = double(data);
+    visitProperty(live, component, property, [&]<class T>(const T& data) {
+        if constexpr (std::is_enum_v<T> || std::is_arithmetic_v<T>) value = double(data);
         return true;
     });
     return value;
 }
 
+std::string readTextProperty(Alpha::Engine::GameObject* live, const PlayApi::Component& component,
+                             const Alpha::Engine::Levels::Property& property) {
+    std::string value;
+    if (visitProperty(live, component, property, [&]<class T>(const T& data) {
+        if constexpr (Gameplay::Layout::textProperty<T>) {
+            value = Gameplay::Layout::propertyText(data);
+            return true;
+        } else return false;
+    })) return value;
+    return property.text.value_or("");
+}
+
 bool writeProperty(Alpha::Engine::GameObject* live, const PlayApi::Component& component,
                    const Alpha::Engine::Levels::Property& property) {
+    if (component.type == "Camera3D" && property.name == "verticalFov" &&
+        !Alpha::Engine::Camera3D::validFov(property.value)) return false;
     return visitProperty(live, component, property, [&](auto& data) {
-        return Gameplay::Layout::assign(data, property.value);
+        return Gameplay::Layout::setProperty(data, property);
     });
 }
 }

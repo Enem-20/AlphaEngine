@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/MeshTint.hpp>
 #include <Alpha/Engine/detail/SceneMaterials.hpp>
 
 using namespace Alpha::Engine;
@@ -68,6 +69,12 @@ void checkGeometry(auto&& resources) {
         return detail::renderScene(scene, frame, resources, &meshes, 320, 240);
     };
     MUST(object->addComponent(MeshRenderer{ref}));
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0xffffff);
+    MUST(object->addComponent(MeshTint{0x88bbee}));
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0x88bbee);
+    MUST(object->removeComponent<MeshTint>());
     MUST(object->addComponent(material));
     MUST(render());
     CHECK(frame.frame().count == 1);
@@ -105,12 +112,27 @@ void checkNativeGeometry(auto&& resources) {
         return frame.frame();
     };
     auto* model = MUST(scene.createObject("model"));
+    CHECK(!detail::hasSceneDraws(scene) && render(true).objectCount == 0);
+    MUST(model->addComponent<Camera3D>());
+    CHECK(detail::hasSceneDraws(scene) && render(true).objectCount == 1);
+    MUST(model->removeComponent<Camera3D>());
+    MUST(model->addComponent<GraphicsProfile>());
+    CHECK(detail::hasSceneDraws(scene) && render(true).objectCount == 1);
+    MUST(model->removeComponent<GraphicsProfile>());
+    MUST(model->addComponent(GameMesh<3, 3>{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}}));
+    CHECK(!detail::hasSceneDraws(scene) && render(true).count == 1);
+    MUST(model->removeComponent<GameMesh<3, 3>>());
     MUST(model->addComponent(MeshRenderer{{"models/triangle.obj"}}));
     auto* shape = MUST(scene.createObject("shape"));
     MUST(shape->addComponent(Drawable{.shape = "quad"}));
     CHECK(scene.hasMeshes() && !detail::SceneGeometry::present(scene, true));
-    auto native = render(true);
+    RenderFrame native = render(true);
     CHECK(native.objectCount == 2 && native.count == 0);
+    CHECK(!native.objects[0].get<MeshTint>());
+    MUST(model->addComponent(MeshTint{0x88bbee}));
+    native = render(true);
+    CHECK(native.objects[0].get<MeshRenderer>() && native.objects[0].get<MeshTint>() &&
+          native.objects[0].get<MeshTint>()->rgb == 0x88bbee && !native.objects[1].get<MeshTint>());
     MUST(model->addComponent(GameMesh<3, 3>{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}}));
     CHECK(detail::SceneGeometry::present(scene, true));
     auto mixed = render(true);

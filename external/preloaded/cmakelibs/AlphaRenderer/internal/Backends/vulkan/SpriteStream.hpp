@@ -13,30 +13,46 @@ struct DrawRun {
 
 class DrawList {
     std::vector<DrawRun> runs_;
-    std::uint32_t sprites_{}, size_{};
+    std::uint32_t sprites_{}, sceneEnd_{}, size_{};
+    std::size_t sceneRuns_{};
 
-public:
-    Status build(std::span<const Quad> quads, std::span<const VkDescriptorSet> images) {
-        runs_.clear();
-        sprites_ = size_ = 0;
-        if (quads.size() > UINT32_MAX || images.size() != quads.size()) return fail("Invalid Vulkan draw list");
-        size_ = static_cast<std::uint32_t>(quads.size());
-        for (std::uint32_t first = 0; first < quads.size();) {
+    void append(std::span<const Quad> quads, std::span<const VkDescriptorSet> images,
+                std::uint32_t first, std::uint32_t limit) {
+        while (first < limit) {
             const auto& quad = quads[first];
             auto end = first + 1;
             if (!quad.mesh && !quad.shader)
-                while (end < quads.size() && compatibleSprites(quad, quads[end], images[first], images[end])) ++end;
+                while (end < limit && compatibleSprites(quad, quads[end], images[first], images[end])) ++end;
             runs_.push_back({first, sprites_, end - first});
             if (!quad.mesh) sprites_ += end - first;
             first = end;
         }
+    }
+
+public:
+    Status build(std::span<const Quad> quads, std::span<const VkDescriptorSet> images, OverlayRange ui) {
+        runs_.clear();
+        sceneRuns_ = sprites_ = sceneEnd_ = size_ = 0;
+        if (quads.size() > UINT32_MAX || images.size() != quads.size() ||
+            ui.sceneEnd > ui.first || ui.first > ui.end || ui.end > quads.size())
+            return fail("Invalid Vulkan draw list");
+        sceneEnd_ = static_cast<std::uint32_t>(ui.sceneEnd);
+        size_ = static_cast<std::uint32_t>(ui.end);
+        append(quads, images, 0, sceneEnd_);
+        sceneRuns_ = runs_.size();
+        append(quads, images, static_cast<std::uint32_t>(ui.first), size_);
         return {};
     }
+    Status build(std::span<const Quad> quads, std::span<const VkDescriptorSet> images) {
+        return build(quads, images, {quads.size(), quads.size(), quads.size()});
+    }
+    std::span<const DrawRun> overlays() const { return runs().subspan(sceneRuns_); }
     std::uint32_t sprites() const { return sprites_; }
     std::span<const DrawRun> runs() const { return runs_; }
     std::optional<std::size_t> offset(std::size_t first) const {
         if (first == size_) return runs_.size();
         if (!first) return 0;
+        if (first == sceneEnd_) return sceneRuns_;
         const auto it = std::ranges::lower_bound(runs_, first, {}, &DrawRun::first);
         if (it == runs_.end() || it->first != first) return {};
         return it - runs_.begin();
@@ -54,8 +70,9 @@ public:
     explicit SpriteStream(VkDevice device) : buffer_(device) {}
     VkBuffer buffer() const { return buffer_.buffer(); }
     const DrawList& draws() const { return draws_; }
-    Status prepare(VkPhysicalDevice gpu, std::span<const Quad> quads, std::span<const VkDescriptorSet> images) {
-        if (auto status = draws_.build(quads, images); !status) return status;
+    Status prepare(VkPhysicalDevice gpu, std::span<const Quad> quads, std::span<const VkDescriptorSet> images,
+                   OverlayRange ui) {
+        if (auto status = draws_.build(quads, images, ui); !status) return status;
         if (!draws_.sprites()) return {};
         const VkDeviceSize bytes = VkDeviceSize(draws_.sprites()) * sizeof(SpriteInstance);
         if (bytes > SIZE_MAX) return fail("Vulkan sprite buffer overflow");
@@ -66,12 +83,16 @@ public:
             if (auto status = buffer_.reserve(memory, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); !status) return status;
         }
         auto* out = buffer_.data();
-        for (const auto& quad : quads) {
-            if (quad.mesh) continue;
-            const SpriteInstance value(quad);
-            std::memcpy(out, &value, sizeof(value));
-            out += sizeof(value);
-        }
+        const auto pack = [&](std::span<const Quad> visible) {
+            for (const auto& quad : visible) {
+                if (quad.mesh) continue;
+                const SpriteInstance value(quad);
+                std::memcpy(out, &value, sizeof(value));
+                out += sizeof(value);
+            }
+        };
+        pack(quads.first(ui.sceneEnd));
+        pack(quads.subspan(ui.first, ui.end - ui.first));
         return {};
     }
 };

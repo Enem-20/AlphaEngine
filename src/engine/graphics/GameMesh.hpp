@@ -3,6 +3,9 @@
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
+#if !ALPHA_PS1 || ALPHA_SCENE_MESH_TINT
+#include <Alpha/Engine/MeshTint.hpp>
+#endif
 #include <Alpha/Engine/GameLimits.hpp>
 
 namespace Alpha::Engine {
@@ -30,15 +33,19 @@ inline bool hasGeometry(const auto& object) {
 }
 
 inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto& resources) {
-    auto drawModel = [&](const Transform& t, const AssetRef<Model>& ref, bool screen) -> Status {
+    auto drawModel = [&](const Transform& t, const AssetRef<Model>& ref, bool screen, unsigned tint = 0xffffff) -> Status {
         auto asset = ref.load(resources);
         if (!asset) return fail(asset.error());
         const auto& model = **asset;
         return renderer.draw(t, model.vertices.data(), model.vertices.size(),
-                             model.indices.data(), model.indices.size(), 0xffffff, false, screen);
+                             model.indices.data(), model.indices.size(), tint, false, screen);
     };
     if (auto* mesh = object.template getComponent<MeshRenderer>()) {
-        if (auto status = drawModel(object.transform(), mesh->model, false); !status) return status;
+        unsigned tint = 0xffffff;
+#if !ALPHA_PS1 || ALPHA_SCENE_MESH_TINT
+        if (const auto* color = object.template getComponent<MeshTint>()) tint = color->rgb;
+#endif
+        if (auto status = drawModel(object.transform(), mesh->model, false, tint); !status) return status;
     }
     const auto* drawable = object.template getComponent<Drawable>();
     if (!drawable || !isGeometry(*drawable)) return {};

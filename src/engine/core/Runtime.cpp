@@ -95,6 +95,7 @@ World::World(Config options, Jobs pool)
                return path && static_cast<World*>(context)->settings.resourceEnabled(path);
            }}, scene(host.objectGroupCount) {
     host.services = services.reader();
+    host.gpuProfile = &profile.gpu;
 #if ALPHA_HAS_STATIC_REFLECTION
     addBuiltins<^^Alpha::Engine>(codecs);
 #  if ALPHA_BUILTIN_UI
@@ -195,9 +196,10 @@ Status World::runFrame(float dt, FrameUpdate update) {
         std::vector<OverlayQuad>& overlay;
         ~FrameCleanup() { overlay.clear(); }
     } cleanup{overlay};
-    if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt); !status) return status;
+    if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt, profile); !status) return status;
     if (update.after) {
         if (update.simulate) {
+            auto zone = FrameProfiler::zone(profile, "Runtime", "Object scripts");
             auto status = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
                 auto& object = *scene.objects[i]->state_;
                 auto view = object.view();
@@ -209,11 +211,13 @@ Status World::runFrame(float dt, FrameUpdate update) {
         if (auto status = update.after(update.context); !status) return status;
     }
     if (layers) {
+        auto zone = FrameProfiler::zone(profile, "Runtime", "Prepare layers");
         if (auto status = prepareLayers(); !status) return status;
     }
     const auto& processors = scheduler.processors();
     const bool simulate = update.simulate && !update.after;
     if (simulate || !processors.empty()) {
+        auto zone = FrameProfiler::zone(profile, "Runtime", simulate ? "Object update" : "Object processing");
         auto status = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
             auto& object = *scene.objects[i]->state_;
             auto view = object.view();
@@ -224,13 +228,13 @@ Status World::runFrame(float dt, FrameUpdate update) {
         });
         if (!status) return status;
     }
-    if (auto status = scheduler.runPhase(jobs, Phase::AfterUpdate, dt); !status) return status;
+    if (auto status = scheduler.runPhase(jobs, Phase::AfterUpdate, dt, profile); !status) return status;
     return presentFrame(dt);
 }
 
 Status World::presentFrame(float dt) {
     layingOut = true;
-    auto status = scheduler.runPhase(jobs, Phase::Layout, dt);
+    auto status = scheduler.runPhase(jobs, Phase::Layout, dt, profile);
     layingOut = false;
     if (status) {
         auto* extra = host.frame;
@@ -239,7 +243,7 @@ Status World::presentFrame(float dt) {
             frame = layers->frame.frame(extra ? extra->window : 0);
             host.frame = &frame;
         }
-        status = scheduler.runPhase(jobs, Phase::MainThread, dt);
+        status = scheduler.runPhase(jobs, Phase::MainThread, dt, profile);
         host.frame = extra;
     }
     return status;
@@ -339,6 +343,7 @@ Status detail::DesktopScene::registerCodec(detail::ComponentCodec codec) {
 }
 bool detail::DesktopHost::shouldQuit() const noexcept { return world_->quit; }
 void detail::DesktopHost::requestQuit() noexcept { world_->quit = true; }
+RuntimeProfile* detail::DesktopHost::profile() noexcept { return &world_->profile; }
 Result<GraphicsInfo> detail::DesktopHost::graphicsInfo() const {
     return world_->graphics().transform([](const auto& caps) { return caps.graphics; });
 }
@@ -438,10 +443,16 @@ Status detail::DesktopScene::withObjectRollback(void* context, Status (*run)(voi
     return world_->creations.run(*this, [&] { return run(context); }, scope);
 }
 
-Result<GameObject*> detail::DesktopScene::createObject(std::string name) {
+detail::ObjectCreations<std::uint64_t>::Owner detail::DesktopScene::ownObjects(CreationScope::Storage& journal, unsigned offset) {
+    return world_->creations.own(journal, offset);
+}
+
+Result<GameObject*> detail::DesktopScene::createObject(std::string name, bool persistent) {
     if (auto status = world_->requireOwner(); !status)
         return std::unexpected(std::move(status).error());
-    return world_->creations.create(*this, [&] { return world_->scene.create(*world_, std::move(name)); });
+    if (persistent && world_->creations.active()) return fail("Cannot persist objects during scene activation");
+    auto spawn = [&] { return world_->scene.create(*world_, std::move(name)); };
+    return persistent ? spawn() : world_->creations.create(*this, spawn);
 }
 
 GameObject* detail::DesktopScene::findObject(std::uint64_t id) const noexcept {

@@ -10,8 +10,10 @@ foreach(header IN ITEMS
         authoring/DialogueGraphData.hpp
         authoring/DialogueGraphLocales.hpp
         authoring/DialogueProfile.hpp
+        authoring/EditorLayoutSource.hpp
         authoring/JsonSource.hpp
         authoring/LevelFormat.hpp
+        authoring/LuaTokens.hpp
         authoring/MeshPreview.hpp
         authoring/MeshTarget.hpp
         authoring/ModelImport.hpp
@@ -20,11 +22,14 @@ foreach(header IN ITEMS
         authoring/PlaySession.hpp
         authoring/PreviewModel.hpp
         authoring/PreviewTiles.hpp
+        authoring/PropertyAccess.hpp
         authoring/SceneBuild.hpp
         authoring/SceneData.hpp
         authoring/SceneFiles.hpp
         authoring/SceneObject.hpp
+        authoring/SceneComposition.hpp
         authoring/SceneProject.hpp
+        authoring/ShaderReflection.hpp
         authoring/SpriteData.hpp
         authoring/SpriteFiles.hpp
         authoring/SpriteSlicer.hpp)
@@ -34,7 +39,7 @@ endforeach()
 if(ALPHA_BUILD_RENDERER)
     configure_file("core/System.hpp" "${sdk}/System.hpp" COPYONLY)
 endif()
-set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/Camera3D.hpp
+set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/MeshTint.hpp graphics/Camera3D.hpp graphics/Primitive3D.hpp
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS
         core/Export.hpp
@@ -53,11 +58,12 @@ foreach(header IN ITEMS
         graphics/detail/PackedFloat4Block.hpp
         graphics/detail/ShadowBlock2D.hpp
         graphics/detail/GpuSightFog2D.hpp
+        graphics/detail/SightFogSectors.hpp
         graphics/detail/LightExposure2D.hpp
         modules/Module.hpp
         resources/detail/NativeResources.hpp
         resources/detail/AssetReflection.hpp
-        resources/detail/MaterialDocument.hpp
+        resources/MaterialDocument.hpp
         scripting/detail/NativeCall.hpp
         resources/ResourceManager.hpp
         scene/detail/ComponentFields.hpp
