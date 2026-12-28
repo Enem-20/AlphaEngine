@@ -54,6 +54,7 @@ add_test(NAME platform_registry COMMAND "${CMAKE_COMMAND}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/platform_registry/registry.cmake")
 
 if(NOT CMAKE_CROSSCOMPILING AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME windows_ucrt_export COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/ucrt.sh")
     add_test(NAME apt_dependencies COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/apt.cmake")
     add_test(NAME managed_project COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/toolchain_lto/TestManagedProject.cmake")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

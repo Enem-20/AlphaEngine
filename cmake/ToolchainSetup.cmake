@@ -925,23 +925,8 @@ endfunction()
 # ============================================================
 
 function(alpha_windows_prepare_target)
-    alpha_windows_execute("Preparing MinGW-w64 UCRT headers and libraries" [=[
-        set -eo pipefail
-        export PATH=/ucrt64/bin:/usr/bin:$PATH
-        INSTALL_DIR=$(cygpath -u "$ALPHA_GCC_INSTALL_DIR")
-        TARGET_DIR="$INSTALL_DIR/x86_64-w64-mingw32"
-        mkdir -p "$TARGET_DIR/bin" "$INSTALL_DIR/bin"
-        pacman -Qlq mingw-w64-ucrt-x86_64-{headers,crt,winpthreads,windows-default-manifest} |
-            sed -nE 's@^/ucrt64/((include|lib)/.*[^/])$@\1@p' |
-            tar -C /ucrt64 -cf - -T - |
-            tar -C "$TARGET_DIR" -xf -
-        test -f "$TARGET_DIR/include/windows.h"
-        test -f "$TARGET_DIR/lib/crt2.o"
-        for TOOL in as ld ar nm ranlib strip objcopy objdump readelf dlltool windres size strings c++filt addr2line; do
-            cp "/ucrt64/bin/$TOOL.exe" "$INSTALL_DIR/bin/"
-            cp "/ucrt64/bin/$TOOL.exe" "$TARGET_DIR/bin/"
-        done
-    ]=])
+    file(READ "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/WindowsUCRT.sh" script)
+    alpha_windows_execute("Preparing MinGW-w64 UCRT headers and libraries" "${script}")
 endfunction()
 
 # ============================================================
@@ -1085,7 +1070,8 @@ function(alpha_windows_toolchain)
     endif()
 
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/WindowsMSYS.cmake")
-    alpha_windows_msys(msys UCRT64)
+    alpha_windows_msys(msys NATIVE_GCC)
+    alpha_windows_guard_native_msys("${msys}")
     set(ALPHA_MSYS2_BASH "${msys}/usr/bin/bash.exe")
     set(recipes "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/toolchains/GCC/Recipes/Canadian")
     include("${recipes}/Compiler.cmake")
