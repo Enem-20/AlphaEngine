@@ -29,6 +29,17 @@ if(TARGET Alpha::Injection)
 endif()
 
 add_test(NAME windows_host_cache COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/windows.cmake")
+if(CMAKE_HOST_WIN32 AND TARGET AlphaLuaJIT AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(test_luajit_win64 "${PROJECT_SOURCE_DIR}/external/submodules/cmakelibs/LuaJIT/src/luajit.c")
+    target_link_libraries(test_luajit_win64 PRIVATE AlphaLuaJIT)
+    add_test(NAME luajit_win64 COMMAND test_luajit_win64 -E -e [=[
+        assert(jit.os == 'Windows' and jit.arch == 'x64' and jit.status())
+        assert(require('ffi').sizeof('void *') == 8)
+        local total = 0
+        for i = 1, 1000 do total = total + bit.band(i, 1) end
+        assert(total == 500 and require('jit.util').traceinfo(1))
+    ]=])
+endif()
 if(CMAKE_GENERATOR MATCHES "^Ninja")
     get_filename_component(ninja_bin "${CMAKE_MAKE_PROGRAM}" DIRECTORY)
     add_test(NAME clean_cache COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/host_tools/clean_cache.cmake")

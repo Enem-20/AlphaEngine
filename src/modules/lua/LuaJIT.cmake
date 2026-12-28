@@ -1,9 +1,5 @@
-# Build LuaJIT from its upstream Makefile. The generators (minilua, buildvm)
-# run on the host even when the resulting Lua library is for another OS.
 function(alpha_build_luajit source)
     set(build "${PROJECT_BINARY_DIR}/external/LuaJIT")
-    file(MAKE_DIRECTORY "${build}/src")
-    file(GLOB_RECURSE inputs CONFIGURE_DEPENDS "${source}/src/*" "${source}/dynasm/*")
 
     # The submodule's .git file is relative to its checkout, so do not copy
     # it into the build tree. Supply the same version as git archive instead.
@@ -15,7 +11,31 @@ function(alpha_build_luajit source)
     else()
         configure_file("${source}/.relver" "${build}/.relver" COPYONLY)
     endif()
+    install(FILES "${source}/COPYRIGHT" DESTINATION licenses RENAME LuaJIT.txt)
+    if(CMAKE_HOST_WIN32 AND ALPHA_MINGW_X64 AND NOT CMAKE_CROSSCOMPILING)
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LuaJITWindows.cmake")
+        alpha_build_luajit_windows("${source}" "${build}")
+        alpha_luajit_runtime("$<TARGET_FILE:AlphaLuaJITBuild>" "$<TARGET_LINKER_FILE:AlphaLuaJITBuild>")
+    else()
+        alpha_build_luajit_make("${source}" "${build}")
+    endif()
+endfunction()
 
+function(alpha_luajit_runtime dll implib)
+    add_custom_target(AlphaLuaJITRuntime
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${alpha_runtime_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${dll}" "${alpha_runtime_dir}/lua51.dll"
+        DEPENDS AlphaLuaJITBuild VERBATIM)
+    add_dependencies(AlphaLuaJIT AlphaLuaJITRuntime)
+    install(FILES "${dll}" DESTINATION bin)
+    if(NOT ALPHA_DYNAMIC_MODULES)
+        install(FILES "${implib}" DESTINATION lib)
+    endif()
+endfunction()
+
+function(alpha_build_luajit_make source build)
+    file(MAKE_DIRECTORY "${build}/src")
+    file(GLOB_RECURSE inputs CONFIGURE_DEPENDS "${source}/src/*" "${source}/dynasm/*")
     set(env)
     set(args "TARGET_SYS=${CMAKE_SYSTEM_NAME}")
     if(CMAKE_HOST_WIN32)
@@ -48,10 +68,6 @@ function(alpha_build_luajit source)
         list(APPEND args BUILDMODE=dynamic "TARGET_STRIP=\"${CMAKE_STRIP}\" --strip-unneeded" lua51.dll)
         add_library(AlphaLuaJIT SHARED IMPORTED GLOBAL)
         set_target_properties(AlphaLuaJIT PROPERTIES IMPORTED_LOCATION "${dll}" IMPORTED_IMPLIB "${implib}")
-        install(FILES "${dll}" DESTINATION bin)
-        if(NOT ALPHA_DYNAMIC_MODULES)
-            install(FILES "${implib}" DESTINATION lib)
-        endif()
     else()
         set(outputs "${build}/src/libluajit.a")
         set(cflags "-fPIC")
@@ -76,13 +92,9 @@ function(alpha_build_luajit source)
         COMMAND "${CMAKE_COMMAND}" -E env ${env} -- "${ALPHA_LUAJIT_MAKE}" -C "${build}/src" ${args}
         DEPENDS ${inputs} "${build}/.relver" VERBATIM)
     add_custom_target(AlphaLuaJITBuild DEPENDS ${outputs})
-    add_dependencies(AlphaLuaJIT AlphaLuaJITBuild)
     if(ALPHA_MINGW_X64)
-        add_custom_target(AlphaLuaJITRuntime
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${alpha_runtime_dir}"
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${dll}" "${alpha_runtime_dir}/lua51.dll"
-            DEPENDS AlphaLuaJITBuild VERBATIM)
-        add_dependencies(AlphaLuaJIT AlphaLuaJITRuntime)
+        alpha_luajit_runtime("${dll}" "${implib}")
+    else()
+        add_dependencies(AlphaLuaJIT AlphaLuaJITBuild)
     endif()
-    install(FILES "${source}/COPYRIGHT" DESTINATION licenses RENAME LuaJIT.txt)
 endfunction()

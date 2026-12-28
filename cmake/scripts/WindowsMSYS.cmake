@@ -23,8 +23,6 @@ function(alpha_windows_msys output)
         file(LOCK "${root}/pacman.lock" GUARD FUNCTION TIMEOUT 3600)
     endif()
 
-    # LuaJIT requires only MSYS Make and standard shell utilities. Source builds
-    # of GNU toolchains additionally need the native UCRT compiler and headers.
     set(required usr/bin/bash.exe usr/bin/make.exe usr/bin/cygpath.exe)
     set(packages make)
     if(arg_UCRT64)
@@ -61,7 +59,7 @@ function(alpha_windows_msys output)
     # The login shell initializes the official keyring. Core updates may
     # replace the runtime, so continue in a fresh process before installing.
     execute_process(COMMAND ${shell} "exec pacman --noconfirm -Syu" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND ${shell} [=[exec pacman --noconfirm --needed -Syu "$@"]=]
+    execute_process(COMMAND ${shell} [=[exec pacman --noconfirm --needed -Su "$@"]=]
         alpha ${packages} COMMAND_ERROR_IS_FATAL ANY)
     foreach(file IN LISTS required)
         if(NOT EXISTS "${msys}/${file}")
