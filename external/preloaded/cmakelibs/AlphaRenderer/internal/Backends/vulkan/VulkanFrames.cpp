@@ -284,7 +284,8 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
         dirty_ = true;
         return {};
     }
-    bool rebuild = dirty_ || requested_.width != size.width || requested_.height != size.height;
+    const bool resized = requested_.width != size.width || requested_.height != size.height;
+    bool rebuild = dirty_ || resized;
     auto selected = display_.activeMode;
     if (rebuild || mode != requestedMode_) {
         auto choice = display_.choosePresentMode(mode);
@@ -310,6 +311,7 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
     }
     clearTargets();
     if (rebuild) {
+        if (resized) continuousSuboptimal_ = false;
         requested_ = size;
         auto ready = display_.resize(size, selected);
         if (!ready) return std::unexpected(std::move(ready).error());
@@ -597,7 +599,11 @@ Status VulkanFrames::present() {
     const VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &display_.finished[index],
         1, &display_.swapchain, &index, nullptr};
     const auto result = vkQueuePresentKHR(gpu_.presentQueue, &present);
-    dirty_ = dirty_ || result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR;
+    // Some drivers keep reporting SUBOPTIMAL even for a newly created swapchain.
+    // Retry once per uninterrupted run, combining acquire and present for this frame.
+    const bool suboptimal = dirty_ || result == VK_SUBOPTIMAL_KHR;
+    dirty_ = result == VK_ERROR_OUT_OF_DATE_KHR || (suboptimal && !continuousSuboptimal_);
+    continuousSuboptimal_ = suboptimal;
     if (result == VK_ERROR_OUT_OF_DATE_KHR) return {};
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return check(result, "Present frame");
     ++info_.presentedFrames;

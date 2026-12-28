@@ -64,6 +64,7 @@ private:
     PresentMode requestedMode_ = PresentMode::Fifo;
     std::optional<std::uint32_t> image_;
     bool dirty_ = true;
+    bool continuousSuboptimal_ = false;
 
     auto activeFrames() noexcept {
         return std::span{frames_}.first(display_.embedded ? 1u : frames_.size());
