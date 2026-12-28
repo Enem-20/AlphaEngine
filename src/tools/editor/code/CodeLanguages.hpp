@@ -157,6 +157,9 @@ struct CppLanguage {
               "update(Runtime&, Scenes&, float, const Commands&)", "draw(Runtime&, Scenes&)"})
             hints.add(api);
         words_.insert({"Phase", "Resource", "Simulation", "Physics", "Animation", "Rendering", "between"});
+        words_.emplace("template for");
+        for (const auto& entry : ReflectionHelp::entries)
+            if (!entry.key().starts_with("std::meta::access_context::")) words_.emplace(entry.name());
         hints.enableRuntime();
     }
 };

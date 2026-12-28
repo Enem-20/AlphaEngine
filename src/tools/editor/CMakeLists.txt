@@ -15,6 +15,13 @@ alpha_editor_regex(AlphaEditor)
 set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
+    "${editor_sources}/core/HostResources.cpp"
+    "${editor_sources}/code/LspClient.cpp"
+    "${editor_sources}/code/LspProtocol.cpp"
+    "${editor_sources}/code/LspServers.cpp"
+    "${editor_sources}/code/LspTransport.cpp"
+    "${editor_sources}/code/ReflectionCheck.cpp"
+    "${editor_sources}/code/SlangReferences.cpp"
     "${editor_sources}/code/NativeDebugger.cpp"
     "${editor_sources}/panels/ProfilerPanel.cpp"
     "${editor_sources}/panels/TerminalPanel.cpp"
@@ -43,6 +50,13 @@ if(UNIX AND NOT APPLE)
 endif()
 install(FILES "${vterm}/LICENSE" DESTINATION licenses RENAME libvterm.txt)
 target_compile_definitions(AlphaEditor PRIVATE ALPHA_EDITOR=1 ALPHA_GAME_SCENES=1)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_definitions(AlphaEditor PRIVATE ALPHA_EDITOR_GXX="${CMAKE_CXX_COMPILER}")
+endif()
+if(ALPHA_SHADER_TOOLS_DIR)
+    target_compile_definitions(AlphaEditor PRIVATE
+        ALPHA_EDITOR_SLANGD="${ALPHA_SHADER_TOOLS_DIR}/bin/slangd${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
 if(TARGET Alpha::Renderer)
     target_compile_definitions(AlphaEditor PRIVATE
         ALPHA_DEBUG_VULKAN=$<BOOL:$<TARGET_PROPERTY:Alpha::Renderer,ALPHA_VULKAN>>)

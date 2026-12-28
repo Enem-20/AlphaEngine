@@ -19,6 +19,11 @@ template<> struct binary::Embedded<Value> {
     }
 };
 
+#if !ALPHA_HAS_STATIC_REFLECTION && ALPHA_DOCUMENT_FORMATS
+template<class T> [[nodiscard]] Result<Value> toValue(const T& input, std::span<const void* const> excluded = {});
+template<class T> [[nodiscard]] Result<T> fromValue(const Value& value);
+template<class T> [[nodiscard]] Result<std::shared_ptr<T>> fromValueShared(const Value& value);
+#else
 namespace detail::document {
 
 template<class T>
@@ -510,5 +515,6 @@ template<class T> [[nodiscard]] Result<std::shared_ptr<T>> fromValueShared(const
         return std::make_shared<T>(std::move(*item));
     }
 }
+#endif
 
 }

@@ -2,14 +2,22 @@
 #include "CodeDocument.hpp"
 #include "ProjectChanges.hpp"
 #include <Alpha/Engine/Authoring/DialogueGraphLocales.hpp>
+#include <cstdint>
+#include <memory>
 
 namespace Editor {
 using Alpha::Engine::Authoring::DialogueGraphLocales;
 using Alpha::Engine::Authoring::DialogueProfile;
 
 struct OpenFile {
+    struct Identity {};
     CodeDocument doc;
     DialogueGraphLocales locales;
+    std::shared_ptr<Identity> identity;
+    auto pin() {
+        if (!identity) identity = std::make_shared<Identity>();
+        return identity;
+    }
     Status load(const std::filesystem::path& file, bool discard = false) {
         auto revision = doc.history().head();
         auto result = doc.open(file, discard);
@@ -52,6 +60,7 @@ class DocumentSession {
     using Path = std::filesystem::path;
     OpenFile current_;
     std::vector<OpenFile> recent_;
+    std::uint64_t draftsRevision_{1};
     static bool changed(const OpenFile& file) {
         auto& doc = file.doc;
         return doc.history().head() != doc.history().saved() && doc.dirty();
@@ -68,6 +77,21 @@ class DocumentSession {
 
   public:
     auto& current(this auto& self) { return self.current_.doc; }
+    auto draftsRevision() const { return draftsRevision_; }
+    void draftsChanged() { ++draftsRevision_; }
+    void eachDraft(auto&& visit) const {
+        for (const auto& file : recent_)
+            if (changed(file)) visit(file.doc);
+    }
+    void eachOpen(auto&& visit) {
+        if (!current_.doc.path.empty()) visit(current_);
+        for (auto& file : recent_) visit(file);
+    }
+    void keep(OpenFile file) {
+        if (current_.doc.path.empty()) current_ = std::move(file);
+        else recent_.push_back(std::move(file));
+        draftsChanged();
+    }
     const CodeDocument* draft(const Path& path) const {
         if (auto* doc = current_.doc.draft(path)) return doc;
         for (const auto& entry : recent_)
@@ -86,6 +110,7 @@ class DocumentSession {
         return modified(current_) || std::ranges::any_of(recent_, modified);
     }
     Status relocate(const Path& source, const Path& target) {
+        draftsChanged();
         auto opened = documents();
         for (auto* file : opened)
             if (contains(source, file->doc.path) && changed(*file))
@@ -100,6 +125,7 @@ class DocumentSession {
         return {};
     }
     Status forget(const Path& path) {
+        draftsChanged();
         auto opened = documents();
         for (auto* file : opened)
             if (contains(path, file->doc.path) && changed(*file))
@@ -134,6 +160,7 @@ class DocumentSession {
         return {};
     }
     void acceptProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
+        draftsChanged();
         for (auto* file : documents()) {
             auto it = std::ranges::find(changes, file->doc.path, &ProjectChange::path);
             if (it == changes.end()) continue;
@@ -150,6 +177,7 @@ class DocumentSession {
         }
     }
     void acceptRelocation(auto&& destination, std::span<const ProjectChange> changes) {
+        draftsChanged();
         for (auto* file : documents()) {
             auto& doc = file->doc;
             if (doc.path.empty()) continue;
@@ -171,20 +199,33 @@ class DocumentSession {
         if (recent_.empty()) return {};
         return (reverse ? recent_.front() : recent_.back()).doc.path;
     }
-    Status reload() { return current_.load(current_.doc.path, true); }
+    Status reload() {
+        auto status = current_.load(current_.doc.path, true);
+        if (status) draftsChanged();
+        return status;
+    }
     Status open(const Path& file, bool cycle) {
-        if (current_.doc.path.empty() || current_.doc.path == file) return current_.load(file);
+        if (current_.doc.path == file) {
+            auto status = current_.load(file);
+            if (status) draftsChanged();
+            return status;
+        }
         auto it = std::ranges::find_if(recent_, [&](const auto& entry) { return entry.doc.path == file; });
+        if (current_.doc.path.empty() && it == recent_.end()) return current_.load(file);
         OpenFile fresh;
         auto& next = it == recent_.end() ? fresh : *it;
         if (!changed(next)) {
             if (auto result = next.load(file); !result) return result;
         }
         std::swap(current_, next);
-        if (it == recent_.end()) {
+        draftsChanged();
+        if (next.doc.path.empty()) recent_.erase(it);
+        else if (it == recent_.end()) {
             recent_.push_back(std::move(fresh));
             if (recent_.size() > 8) {
-                auto oldest = std::ranges::find_if_not(recent_, changed);
+                auto oldest = std::ranges::find_if(recent_, [](const auto& file) {
+                    return !changed(file) && file.identity.use_count() <= 1;
+                });
                 if (oldest != recent_.end()) recent_.erase(oldest);
             }
         } else if (cycle) std::rotate(recent_.begin(), it, it + 1);
@@ -192,10 +233,12 @@ class DocumentSession {
         return {};
     }
     Status save() {
+        draftsChanged();
         auto docs = documents();
         return DocumentWriter::save(current_, docs);
     }
     Status saveAll(Path& failed) {
+        draftsChanged();
         auto docs = documents();
         for (auto* entry : docs) {
             if (!changed(*entry)) continue;

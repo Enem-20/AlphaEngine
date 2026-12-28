@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CodeHelp.hpp"
 #include "EditorProject.hpp"
 #include <Alpha/Contracts/Reflection.hpp>
 #include <Alpha/Engine/Runtime.hpp>
@@ -23,6 +24,22 @@ class CodeHints {
             CodeHints catalog;
             catalog.loadRuntime();
             return catalog.functions_;
+        }();
+        return api;
+    }
+    static const auto& reflectionApi() {
+        static const auto api = [] {
+            std::map<std::string_view, std::string_view, std::less<>> result;
+            for (const auto& entry : ReflectionHelp::entries) {
+                auto key = entry.key();
+                result.emplace(key, entry.signature);
+                if (!key.starts_with("std::meta::")) continue;
+                key.remove_prefix(5);
+                result.emplace(key, entry.signature);
+                result.emplace(key.substr(6), entry.signature);
+            }
+            result.emplace("template for", ReflectionHelp::expand.signature);
+            return result;
         }();
         return api;
     }
@@ -63,6 +80,30 @@ class CodeHints {
 
   public:
     void enableRuntime() { runtime_ = true; }
+    bool reflectionOperator(std::string_view text) const {
+        return runtime_ && (text.starts_with("^^") || text.starts_with("[:") || text.starts_with(":]"));
+    }
+    std::string_view syntax(std::string_view line) const {
+        if (!runtime_) return {};
+        if (line.ends_with("^^")) return ReflectionHelp::reflect.signature;
+        if (line.ends_with("[:") || line.ends_with(":]")) return ReflectionHelp::splice.signature;
+        if (line.ends_with("template for") || line.ends_with("template for (") || line.ends_with("template for("))
+            return ReflectionHelp::expand.signature;
+        return {};
+    }
+    std::string_view scope(std::string_view text) const {
+        if (!runtime_ || !text.ends_with("::")) return {};
+        constexpr std::string_view names[]{"std::meta::access_context::", "meta::access_context::",
+                                           "access_context::", "std::meta::", "meta::", "std::"};
+        for (auto name : names) {
+            if (!text.ends_with(name)) continue;
+            const auto i = text.size() - name.size();
+            if (i && (text[i-1] == '_' || std::isalnum(static_cast<unsigned char>(text[i-1])))) continue;
+            if (name == "std::") return name;
+            return name.ends_with("access_context::") ? "std::meta::access_context::" : "std::meta::";
+        }
+        return {};
+    }
     void add(std::string_view signature) {
         auto left = signature.find('(');
         auto right = signature.find(')');
@@ -111,10 +152,23 @@ class CodeHints {
     std::string_view signature(std::string_view key) const {
         const auto& catalog = runtime_ && key.starts_with("runtime.") ? runtimeApi() : functions_;
         auto it = catalog.find(key);
-        return it == catalog.end() ? std::string_view{} : it->second;
+        if (it != catalog.end()) return it->second;
+        if (runtime_) {
+            const auto& api = reflectionApi();
+            if (auto found = api.find(key); found != api.end()) return found->second;
+        }
+        return {};
     }
     bool complete(std::string_view owner, std::string_view prefix, auto& choices) const {
         if (owner.empty()) return false;
+        if (runtime_ && owner.ends_with("::")) {
+            for (const auto& entry : ReflectionHelp::entries) {
+                const auto key = entry.key();
+                if (!key.starts_with(owner) || key.size() != owner.size() + entry.name().size()) continue;
+                if (entry.name() != prefix && entry.name().starts_with(prefix)) choices.emplace_back(entry.name());
+            }
+            return owner != "std::" || !choices.empty();
+        }
         const auto& catalog = runtime_ && owner == "runtime." ? runtimeApi() : functions_;
         auto it = catalog.lower_bound(owner);
         if (it == catalog.end() || !it->first.starts_with(owner)) return false;

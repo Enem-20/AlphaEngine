@@ -1,4 +1,5 @@
 include("${CMAKE_CURRENT_LIST_DIR}/LocalSDK.cmake")
 set(ALPHA_EDITOR ON CACHE BOOL "Build the game module")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export editor game compile commands")
 set(ALPHA_LUA_HINTS OFF CACHE BOOL "Generate Lua annotations")
 set(CMAKE_BUILD_TYPE "@CMAKE_BUILD_TYPE@" CACHE STRING "Editor configuration")

@@ -3,7 +3,7 @@
 #include <Alpha/Engine/GameUI.hpp>
 #include <cstring>
 
-#if ALPHA_HAS_STATIC_REFLECTION
+#if ALPHA_HAS_STATIC_REFLECTION || ALPHA_DOCUMENT_FORMATS
 namespace Alpha::Engine::UI {
 
 class WidgetStorage {

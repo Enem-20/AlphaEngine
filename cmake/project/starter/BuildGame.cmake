@@ -151,6 +151,7 @@ if(ALPHA_EDITOR)
     if(COMMAND psn00bsdk_add_cd_image OR NOT TARGET Alpha::UI)
         message(FATAL_ERROR "The scene editor needs the desktop UI module")
     endif()
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
     set(editor_sources "${AlphaEngine_DIR}/project/levels/tools/editor")
     alpha_add_game(${PROJECT_NAME}Play PLAY_MODULE CUSTOM_ENTRY MAIN "${editor_sources}/play/Play.cpp"
         SCRIPTS src/scripts/cpp LUA src/scripts/lua LOADERS src/loaders)
@@ -204,6 +205,22 @@ if(ALPHA_EDITOR)
         ALPHA_EDITOR_BUILD="${CMAKE_BINARY_DIR}")
     include("${CMAKE_CURRENT_LIST_DIR}/PlayReload.cmake")
     alpha_play_reload(${PROJECT_NAME}Play)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(reflection_target "${PROJECT_NAME}Play")
+        string(MAKE_C_IDENTIFIER "${reflection_target}_EXPORTS" reflection_export)
+        set(reflection_options "D${reflection_export}\n")
+        string(APPEND reflection_options "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:DNDEBUG\n>")
+        foreach(flag IN ITEMS -fno-exceptions -fno-rtti)
+            string(APPEND reflection_options "$<$<IN_LIST:${flag},$<TARGET_PROPERTY:${reflection_target},COMPILE_OPTIONS>>:${flag}\n>")
+        endforeach()
+        string(APPEND reflection_options
+            "I$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:${reflection_target},INCLUDE_DIRECTORIES>>,\nI>\n"
+            "D$<JOIN:$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:${reflection_target},COMPILE_DEFINITIONS>>,\nD>\n")
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/alpha-reflection-$<COMPILE_LANGUAGE>"
+             CONTENT "${reflection_options}"
+             CONDITION "$<OR:$<NOT:$<BOOL:${CMAKE_CONFIGURATION_TYPES}>>,$<CONFIG:Release>>"
+             TARGET ${reflection_target})
+    endif()
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/editor.project"
         CONTENT "${PROJECT_NAME}\n$<TARGET_FILE_NAME:${PROJECT_NAME}Play>\n${CMAKE_COMMAND}\n$<BOOL:${ALPHA_GAME_LUA}>\n${ALPHA_ENGINE_ROOT}\n")
     find_program(ALPHA_EDITOR_EXECUTABLE AlphaEditor HINTS "${AlphaEngine_DIR}/../../../bin")

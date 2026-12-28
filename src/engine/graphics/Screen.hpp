@@ -18,6 +18,7 @@ struct Member {
     Status (*click)(void*){};
 };
 
+#if ALPHA_HAS_STATIC_REFLECTION
 template<class T> consteval auto describe() {
     using namespace std::meta;
     static constexpr auto members = std::define_static_array(members_of(^^T, access_context::unprivileged()));
@@ -59,6 +60,7 @@ template<class T> consteval auto describe() {
     }
     return table;
 }
+#endif
 struct Empty {};
 }
 
@@ -81,12 +83,16 @@ template<class Model> class Screen {
     Screen(Page page, Model initial) : page_(std::move(page)), model(std::move(initial)) {}
 public:
     Model model;
+#if ALPHA_HAS_STATIC_REFLECTION
     [[nodiscard]] static Result<Screen> open(Runtime& game, std::string path, Model&& initial) {
         static constexpr auto members = screen::describe<Model>();
         auto page = Page::open(game, std::move(path), std::span(members.entries).first(members.count), &initial);
         if (!page) return std::unexpected(std::move(page).error());
         return Screen(std::move(*page), std::move(initial));
     }
+#else
+    [[nodiscard]] static Result<Screen> open(Runtime& game, std::string path, Model&& initial);
+#endif
     View& view() const { return page_.view(); }
     [[nodiscard]] Status update() { return page_.update(&model); }
     [[nodiscard]] Status show(bool visible) { return view().show(visible); }

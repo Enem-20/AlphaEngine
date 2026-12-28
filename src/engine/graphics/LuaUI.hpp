@@ -3,7 +3,7 @@
 #include <Alpha/Engine/GameLua.hpp>
 #include <Alpha/Engine/WidgetTree.hpp>
 
-#if ALPHA_PORTABLE_LUA && ALPHA_HAS_STATIC_REFLECTION
+#if ALPHA_PORTABLE_LUA && (ALPHA_HAS_STATIC_REFLECTION || ALPHA_DOCUMENT_FORMATS)
 namespace Alpha::Engine::UI {
 
 class LuaScreen {
@@ -28,6 +28,7 @@ public:
         return tree_.setMaterial(source);
     }
 
+#if ALPHA_HAS_STATIC_REFLECTION
     [[nodiscard]] Status open(const char* source, unsigned size, PortableLua::SourcePath path = {}) {
         if (script_.active()) return fail("UI script already open");
         PortableLua::Widgets widgets{
@@ -81,6 +82,9 @@ public:
         if (!result) tree_.clear();
         return result;
     }
+#else
+    [[nodiscard]] Status open(const char* source, unsigned size, PortableLua::SourcePath path = {});
+#endif
 
     template<unsigned N> [[nodiscard]] Status open(const char (&source)[N]) { return open(source, N-1); }
     [[nodiscard]] Status update(float dt) { return script_.update(dt); }

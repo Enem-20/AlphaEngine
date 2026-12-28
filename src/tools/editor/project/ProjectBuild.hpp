@@ -147,6 +147,11 @@ class ProjectBuild {
             !fs::is_regular_file(project.cmake,ec) ||
             (!init.empty() && !fs::equivalent(init,Path(project.sdk)/"lib/cmake/AlphaEngine/EditorBuild.cmake",ec))) {
             if (!configure(preset,init) || !project.readManifest()) return false;
+        } else if (!fs::is_regular_file(build/"compile_commands.json",ec)) {
+            const auto source = root.string(), out = build.string();
+            const char* args[]{project.cmake.c_str(), "-S", source.c_str(), "-B", out.c_str(),
+                               "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", nullptr};
+            if (!run(args) || !project.readManifest()) return false;
         } else if (current(marker)) return true;
         auto dir = build.string();
         const char* compile[]{project.cmake.c_str(),"--build",dir.c_str(),"--target",project.target.c_str(),nullptr};

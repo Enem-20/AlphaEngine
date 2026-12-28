@@ -1,0 +1,38 @@
+#pragma once
+#include "LspServers.hpp"
+#include "LspTypes.hpp"
+#include <memory>
+#include <vector>
+
+namespace Editor {
+// One active language per inspector. No child process or document copies while idle.
+class LspClient {
+    using Path = std::filesystem::path;
+    struct State;
+    std::unique_ptr<State> state_;
+
+  public:
+    struct Reply {
+        LspAction action{};
+        std::vector<CodeSuggestion> choices;
+        std::vector<LspLocation> targets;
+        std::vector<LspEdit> edits;
+        std::string help, error;
+    };
+    LspClient();
+    ~LspClient();
+    void start(LspLanguage language, const Path& root, const Path& build);
+    void stop();
+    bool ready() const;
+    bool failed() const;
+    bool indexing() const;
+    std::string_view status() const;
+    void sync(const Path& file, std::string_view text, bool active, bool saved = false);
+    void retain(const std::vector<Path>& files);
+    void cancel(LspAction action);
+    void invalidate();
+    void request(LspAction action, LspPosition at, std::string name = {});
+    std::optional<Reply> poll();
+    const std::vector<LspIssue>& diagnostics() const;
+};
+}

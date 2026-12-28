@@ -2,7 +2,7 @@
 
 #include <Alpha/Engine/WidgetTree.hpp>
 
-#if ALPHA_HAS_STATIC_REFLECTION && !ALPHA_PS1
+#if (ALPHA_HAS_STATIC_REFLECTION || ALPHA_DOCUMENT_FORMATS) && !ALPHA_PS1
 #include <Alpha/Json/Json.hpp>
 
 namespace Alpha::Engine::UI {

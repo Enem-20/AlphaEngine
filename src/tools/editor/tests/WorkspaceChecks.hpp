@@ -11,6 +11,7 @@
 #include "MaterialChecks.hpp"
 #include "SelectionChecks.hpp"
 #include "ComponentFileChecks.hpp"
+#include "LspEditsChecks.hpp"
 #include "ProjectAssetChecks.hpp"
 #include "AssetRegistryChecks.hpp"
 #include "AssetRelinkerChecks.hpp"
@@ -2162,6 +2163,8 @@ struct WorkspaceChecks {
         if (auto status = checkFileTreeModel(file.parent_path() / "hierarchy" / "file-tree"); !status)
             return status;
         if (auto status = checkComponentCreation(file.parent_path() / "hierarchy/components"); !status)
+            return status;
+        if (auto status = checkLspEdits(file.parent_path() / "hierarchy/lsp-edits"); !status)
             return status;
         if (auto status = ComponentFileChecks::check(file.parent_path() / "hierarchy/component-files"); !status)
             return status;

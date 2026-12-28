@@ -2,7 +2,71 @@
 #include <string_view>
 
 namespace Editor {
+struct ReflectionHelp {
+    struct Entry {
+        std::string_view signature, description;
+        constexpr auto key() const { return signature.substr(0, signature.find_first_of("(<")); }
+        constexpr auto name() const { return key().substr(key().find_last_of(':') + 1); }
+    };
+    static constexpr Entry reflect{"^^T", "Reflect a type or entity into a std::meta::info value."};
+    static constexpr Entry splice{"[: reflection :]", "Splice the reflected entity into this expression or declaration."};
+    static constexpr Entry expand{"template for (constexpr auto item : range)", "Expand the body once for each element at compile time."};
+    static constexpr Entry entries[]{
+        {"std::define_static_array(range)", "Copy the range into static storage and return a span of its elements."},
+        {"std::define_static_object(value)", "Store the value statically and return a pointer to it."},
+        {"std::define_static_string(range)", "Return a pointer to a null-terminated string in static storage."},
+        {"std::meta", "C++26 reflection utilities from the <meta> header."},
+        {"std::meta::access_context", "Choose which declarations are accessible during reflection."},
+        {"std::meta::access_context::current()", "Use the access privileges of this point in the program."},
+        {"std::meta::access_context::unchecked()", "Ignore access control when inspecting members."},
+        {"std::meta::access_context::unprivileged()", "Inspect declarations without special access privileges."},
+        {"std::meta::annotations_of(entity)", "List the annotations attached to the reflected entity."},
+        {"std::meta::annotations_of_with_type(entity, type)", "List annotations matching the reflected type."},
+        {"std::meta::bases_of(type, context)", "List accessible direct base relationships."},
+        {"std::meta::can_substitute(target, arguments)", "Check whether substituting the reflected arguments is valid."},
+        {"std::meta::dealias(entity)", "Follow aliases to the underlying reflected entity."},
+        {"std::meta::display_string_of(entity)", "Get a human-readable representation of a reflection."},
+        {"std::meta::enumerators_of(type)", "List enumerators of the reflected enumeration."},
+        {"std::meta::extract<T>(entity)", "Extract a value of type T from a reflection."},
+        {"std::meta::has_identifier(entity)", "Check that identifier_of can retrieve a name."},
+        {"std::meta::has_template_arguments(entity)", "Check whether the reflection has template arguments."},
+        {"std::meta::identifier_of(entity)", "Get the unqualified identifier. Use has_identifier for anonymous entities."},
+        {"std::meta::info", "The compile-time value type returned by the ^^ reflection operator."},
+        {"std::meta::is_accessible(entity, context)", "Check access to the entity in the given context."},
+        {"std::meta::is_class_type(entity)", "Check whether the reflection represents a class type."},
+        {"std::meta::is_deleted(entity)", "Check whether the reflected function is deleted."},
+        {"std::meta::is_enum_type(entity)", "Check whether the reflection represents an enumeration type."},
+        {"std::meta::is_function(entity)", "Check whether the reflection represents a function."},
+        {"std::meta::is_function_template(entity)", "Check whether the reflection represents a function template."},
+        {"std::meta::is_nonstatic_data_member(entity)", "Check whether the entity is a non-static data member."},
+        {"std::meta::is_public(entity)", "Check whether the entity has public access."},
+        {"std::meta::is_static_member(entity)", "Check whether the entity is a static member."},
+        {"std::meta::is_template(entity)", "Check whether the entity is a template."},
+        {"std::meta::is_type(entity)", "Check whether the reflection represents a type."},
+        {"std::meta::members_of(entity, context)", "List accessible members of a reflected class or namespace."},
+        {"std::meta::nonstatic_data_members_of(type, context)", "List accessible non-static fields in declaration order."},
+        {"std::meta::parameters_of(function)", "List the reflected function parameters."},
+        {"std::meta::parent_of(entity)", "Get the enclosing reflected entity."},
+        {"std::meta::reflect_constant(value)", "Reflect the value of a constant expression."},
+        {"std::meta::reflect_object(object)", "Reflect an object by identity."},
+        {"std::meta::return_type_of(function)", "Get the reflected return type of a function."},
+        {"std::meta::source_location_of(entity)", "Get the source location of a reflected declaration."},
+        {"std::meta::static_data_members_of(type, context)", "List accessible static data members."},
+        {"std::meta::substitute(target, arguments)", "Apply reflected arguments to a template."},
+        {"std::meta::template_arguments_of(entity)", "List the arguments of a reflected specialization."},
+        {"std::meta::template_of(entity)", "Get the template of a reflected specialization."},
+        {"std::meta::type_of(entity)", "Get the reflected type of an entity."}
+    };
+};
+
 inline std::string_view codeHelp(std::string_view signature) {
+    if (signature.empty()) return {};
+    if (signature == ReflectionHelp::reflect.signature) return ReflectionHelp::reflect.description;
+    if (signature == ReflectionHelp::splice.signature) return ReflectionHelp::splice.description;
+    if (signature == ReflectionHelp::expand.signature) return ReflectionHelp::expand.description;
+    if (signature.starts_with("std::"))
+        for (const auto& entry : ReflectionHelp::entries)
+            if (entry.signature == signature) return entry.description;
     struct Entry { std::string_view name, help; };
     static constexpr Entry entries[]{
         {"runtime.draw", "Returns the current frame's draw command buffer."},

@@ -9,6 +9,7 @@
 #include "UndoTree.hpp"
 #include "CodeLanguages.hpp"
 #include "CodeBlocks.hpp"
+#include "LspTypes.hpp"
 #include "WidgetCompletion.hpp"
 
 namespace Editor {
@@ -26,6 +27,7 @@ class CodeDocument {
     mutable CodeBlocks blocks_;
     std::string owner_;
     std::size_t prefix_{};
+    std::vector<CodeSuggestion> semantic_;
     mutable unsigned indexed_{};
     mutable int widest_{};
     mutable std::vector<std::size_t> lines_;
@@ -218,6 +220,7 @@ class CodeDocument {
         cursor = at;
         if (!extend) anchor = at;
         choices.clear();
+        semantic_.clear();
     }
     std::string selection() const {
         return text.substr(std::min(anchor, cursor), std::max(anchor, cursor) - std::min(anchor, cursor));
@@ -257,6 +260,7 @@ class CodeDocument {
     void undo(bool redo = false) { checkout(history_.target(redo)); }
     void suggest(bool force = false) {
         choices.clear();
+        semantic_.clear();
         choice = 0;
         prefix_ = cursor;
         while (prefix_ && word(text[prefix_ - 1])) --prefix_;
@@ -275,6 +279,7 @@ class CodeDocument {
             auto key = source.substr(first, prefix_ - first);
             owner_ = hints_.owner(key, source.substr(0, first), history_.head());
         }
+        if (owner_.empty()) owner_ = hints_.scope(source.substr(0, prefix_));
         if (hints_.complete(owner_, prefix, choices)) return;
         if (!force && prefix.size() < 2) return;
         for (auto it = words_.lower_bound(prefix); it != words_.end() && it->starts_with(prefix); ++it)
@@ -290,8 +295,24 @@ class CodeDocument {
         if (owner.empty()) return {};
         return hints_.signature(std::string(owner) + std::string(key.substr(dot + 1)));
     }
+    void suggestions(std::vector<CodeSuggestion> items) {
+        // Keep SDK-specific completions that the general language server cannot infer.
+        if (items.empty() || choice != 0 || cursor < prefix_ || anchor != cursor) return;
+        std::set<std::string_view> seen;
+        std::vector<std::string> merged;
+        for (const auto& item : items) {
+            merged.push_back(item.text);
+            seen.insert(item.text);
+        }
+        for (auto& item : choices)
+            if (!seen.contains(item)) merged.push_back(std::move(item));
+        choices = std::move(merged);
+        semantic_ = std::move(items);
+    }
     std::string_view hint(int hovered = -1) const {
         if (!choices.empty()) {
+            auto i = std::size_t(hovered < 0 ? choice : hovered);
+            if (i < semantic_.size() && !semantic_[i].detail.empty()) return semantic_[i].detail;
             const auto& candidate = choices[hovered < 0 ? choice : hovered];
             if (!owner_.empty() && !owner_.ends_with('.') && !owner_.ends_with(':'))
                 return WidgetCompletion::hint(owner_, candidate);
@@ -301,6 +322,7 @@ class CodeDocument {
         if (json_) return {};
         const auto start = begin(cursor);
         auto line = std::string_view(text).substr(start, cursor - start);
+        if (auto syntax = hints_.syntax(line); !syntax.empty()) return syntax;
         auto token = cursor;
         while (token > start && (word(text[token - 1]) || text[token - 1] == '.' || text[token - 1] == ':'))
             --token;
@@ -323,6 +345,15 @@ class CodeDocument {
     }
     void accept() {
         if (choices.empty()) return;
+        if (std::size_t(choice) < semantic_.size() && semantic_[choice].range) {
+            const auto bounds = *semantic_[choice].range;
+            auto first = lspOffset(text, bounds.start), last = lspOffset(text, bounds.end);
+            if (!first || !last || *first > cursor || *last < cursor || bounds.start.line != bounds.end.line)
+                return choices.clear();
+            anchor = *first;
+            cursor = *last;
+            return replace(choices[choice]);
+        }
         while (cursor < text.size() && word(text[cursor])) ++cursor;
         anchor = prefix_;
         replace(choices[choice]);
@@ -431,6 +462,11 @@ class CodeDocument {
             }
             if (!json_ && !lua_ && i < stop && std::string_view("uUfFlL").contains(text[i])) ++i;
             return Palette::codeNumber;
+        }
+        if ((first == '^' || first == '[' || first == ':') &&
+            hints_.reflectionOperator(std::string_view(text).substr(start, stop - start))) {
+            i = start + 2;
+            return Palette::codeKeyword;
         }
         if (word(first)) {
             while (i < stop && word(text[i])) ++i;

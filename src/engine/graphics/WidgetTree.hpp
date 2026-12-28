@@ -4,7 +4,7 @@
 #include <Alpha/Engine/WidgetStorage.hpp>
 #include <Alpha/Engine/WidgetStyle.hpp>
 
-#if ALPHA_HAS_STATIC_REFLECTION
+#if ALPHA_HAS_STATIC_REFLECTION || ALPHA_DOCUMENT_FORMATS
 #include <span>
 namespace Alpha::Engine::UI {
 #if ALPHA_PROJECT_PALETTES
@@ -200,10 +200,15 @@ public:
         return field(id, type, key, value, true, &boolean, nullptr, nullptr);
     }
 
+#if ALPHA_HAS_STATIC_REFLECTION
     bool field(unsigned id, const char* type, const char* key, double& value, bool write,
                bool* boolean, const char** text, std::size_t* length) {
         return WidgetProperties::field<WidgetSchema>(storage_, find(id), layout_.root, layout_.column, type, key, value, write, boolean, text, length);
     }
+#else
+    bool field(unsigned id, const char* type, const char* key, double& value, bool write,
+               bool* boolean, const char** text, std::size_t* length);
+#endif
 };
 
 }

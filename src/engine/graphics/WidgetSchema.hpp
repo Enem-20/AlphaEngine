@@ -4,7 +4,7 @@
 #include <cstring>
 #include <vector>
 
-#if ALPHA_HAS_STATIC_REFLECTION
+#if ALPHA_HAS_STATIC_REFLECTION || ALPHA_DOCUMENT_FORMATS
 namespace Alpha::Engine::UI {
 template<class T>
 struct WidgetPolicy {};
@@ -48,10 +48,14 @@ template<> struct WidgetPolicy<Separator> { static constexpr auto prepare = fixe
 struct WidgetSchema {
     struct ColumnStyle {
         float x{}, y{}, width{320}, padding{22}, gap{10};
-        [[=colorField]] std::uint32_t background{0x0b192cf0};
+#if ALPHA_HAS_STATIC_REFLECTION
+        [[=colorField]]
+#endif
+        std::uint32_t background{0x0b192cf0};
         char anchor[12]{"center"};
     };
 
+#if ALPHA_HAS_STATIC_REFLECTION
     template<class T>
     static consteval auto name() {
         if constexpr (std::is_same_v<T, Label>) return std::string_view("Label");
@@ -65,6 +69,9 @@ struct WidgetSchema {
             if (*type != name<T>().front()) return false;
         return !std::strcmp(std::define_static_string(name<T>()), type);
     }
+#else
+    template<class T> static bool matches(const char* type);
+#endif
 
     static bool adaptive(GameCanvas::Object& object) {
         return object.getComponent<Row>() || object.getComponent<Grid>() || object.getComponent<Flow>();
@@ -100,6 +107,7 @@ struct WidgetSchema {
         return found;
     }
 
+#if ALPHA_HAS_STATIC_REFLECTION
     static consteval bool color(std::meta::info field) {
         using namespace std::meta;
         for (auto a : annotations_of(field))
@@ -153,6 +161,7 @@ struct WidgetSchema {
             if (!std::strcmp(key, name)) return true;
         return false;
     }
+#endif
 };
 }
 #endif
