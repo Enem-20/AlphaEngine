@@ -48,10 +48,10 @@ public:
         const auto y = interval(mesh.rowY);
         const auto x = interval(mesh.rowX);
         const float margin = 1.e-5f * (1.f + std::abs(w.center) + w.radius + x.radius + y.radius);
-        const float far = w.center + w.radius + margin;
-        if (far < .05f || std::abs(y.center) - y.radius > far)
+        const float maximumW = w.center + w.radius + margin;
+        if (maximumW < .05f || std::abs(y.center) - y.radius > maximumW)
             return std::numeric_limits<float>::infinity();
-        return std::max(0.f, (std::abs(x.center) - x.radius - margin) / far);
+        return std::max(0.f, (std::abs(x.center) - x.radius - margin) / maximumW);
     }
 };
 
