@@ -55,7 +55,7 @@ class EditorFrame {
         } else {
             if (op != "Hierarchy" && op != "Inspector" && op != "Scene" && op != "Project" &&
                 op != "Console" && op != "Output" && op != "Terminal" && op != "Profiler" && op != "Debug" && op != "StatusBar" &&
-                op != "Toolbar" && op != "History" && op != "MenuBar")
+                op != "Toolbar" && op != "History" && op != "MenuBar" && op != "CodeNavigation")
                 return false;
             if (drawing.panes.contains(op))
                 return false;
@@ -318,14 +318,16 @@ class EditorFrame {
             return q.number(ui_.mouse.down, true);
         if (key == "wheel")
             return q.number(ui_.gestures.wheel);
-        if (key == "fileCount")
-            return q.number(script_.files().size());
-        if (key == "fileAt" && query_.slot > 0 && unsigned(query_.slot) <= script_.files().size()) {
-            temporary_ =
-                script_.files()[query_.slot - 1].lexically_relative(Editor::project.root).generic_string();
+        if (key == "fileCount" || key == "fileAt") {
+            const auto& files = script_.files();
+            drawing.reads.files = script_.filesRevision();
+            if (key == "fileCount") return q.number(files.size());
+            if (query_.slot <= 0 || unsigned(query_.slot) > files.size()) return false;
+            temporary_ = files[query_.slot - 1].lexically_relative(Editor::project.root).generic_string();
             return q.string(temporary_);
         }
         if (key == "file") {
+            drawing.reads.path = script_.document().path;
             temporary_ = script_.document().path.lexically_relative(Editor::project.root).generic_string();
             return q.string(temporary_);
         }
@@ -334,10 +336,14 @@ class EditorFrame {
             requests.emplace_back("replaceCode", q.input());
             return true;
         }
-        if (key == "code")
+        if (key == "code") {
+            drawing.reads.document(script_.document());
             return q.string(script_.document().text);
-        if (key == "unsaved")
-            return q.number(script_.dirty(), true);
+        }
+        if (key == "unsaved") {
+            drawing.reads.unsaved = script_.dirty();
+            return q.number(*drawing.reads.unsaved, true);
+        }
         if (key == "editing")
             return q.number(script_.active, true);
         if (key == "wide")
@@ -381,8 +387,9 @@ class EditorFrame {
                 });
                 return found;
             };
-            return std::string_view(query_.type) == "Code" ? query(script_.document().history())
-                                                           : query(document_.history());
+            if (std::string_view(query_.type) != "Code") return query(document_.history());
+            drawing.reads.document(script_.document());
+            return query(script_.document().history());
         }
         if (key == "checkout" && !play_.playing() && q.index(2147483647) && requests.size() < 64) {
             requests.emplace_back(std::string_view(query_.type) == "Code" ? "codeHistory" : "sceneHistory",
@@ -446,7 +453,7 @@ class EditorFrame {
     struct LayoutKey {
         int w, h, scene, selection;
         unsigned revision;
-        bool code, wide, dirty, grid, snap, building, playing;
+        bool code, wide, grid, snap, building, playing;
         bool operator==(const LayoutKey&) const = default;
     };
     std::optional<LayoutKey> cacheKey() const {
@@ -460,7 +467,6 @@ class EditorFrame {
                          document_.history().head(),
                          script_.active,
                          script_.wide,
-                         script_.dirty(),
                          flags.grid,
                          flags.snap,
                          flags.building,
@@ -473,13 +479,40 @@ class EditorFrame {
         int color;
         bool active, enabled, center;
     };
+    // Only properties actually read while painting a retained layout can invalidate it.
+    struct CodeReads {
+        struct Revision {
+            unsigned head, saved, size;
+        };
+        std::optional<Revision> source;
+        std::optional<std::filesystem::path> path;
+        std::optional<unsigned> files;
+        std::optional<bool> unsaved;
+        void document(const CodeDocument& doc) {
+            if (source) return;
+            path = doc.path;
+            const auto& history = doc.history();
+            source.emplace(history.head(), history.saved(), history.size());
+        }
+        bool matches(const ScriptInspector& script) const {
+            if (unsaved && *unsaved != script.dirty()) return false;
+            if (files && *files != script.filesRevision()) return false;
+            if (path && *path != script.document().path) return false;
+            if (!source) return true;
+            const auto& history = script.document().history();
+            return source->head == history.head() &&
+                   source->saved == history.saved() && source->size == history.size();
+        }
+    };
     struct Drawing {
+        CodeReads reads;
         std::vector<Item> items;
         std::map<std::string, Box, std::less<>> panes;
         bool sceneHeader{true};
         bool terminalDock{};
         std::string dockTab;
     } drawing;
+    bool accepts(const Drawing& cached) const { return cached.reads.matches(script_); }
     bool retain{};
     bool terminalToggle{}, documentLocked{};
     std::string_view dockTab;

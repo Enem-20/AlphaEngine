@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneNavigation.hpp"
+#include "EditorProject.hpp"
 #include "TransformTool.hpp"
 
 namespace Editor {
@@ -57,7 +58,29 @@ struct WorkspaceChrome {
         return color == 0xd0d0d0 || color == 0xe0e0e0 ? Palette::text : color;
     }
 
-    static void controls(Surface& ui, const auto& items) {
+    static void navigation(Surface& ui, Box area, auto& script, bool enabled) {
+        if (area.w < 48 || area.h < 16) return;
+        for (bool forward : {false, true}) {
+            const int step = area.w / 2;
+            Box button{area.x + (forward ? step : 0), area.y, step - 2, area.h};
+            const bool available = enabled && script.canTravel(forward);
+            if (available && ui.hover(button)) {
+                ui.cursor(button, CursorShape::Hand);
+                ui.fill(button, Palette::hover);
+            }
+            const int x = button.x + button.w / 2, y = button.y + button.h / 2;
+            const auto color = available ? Palette::text : Palette::disabled;
+            ui.fill({x - 6, y - 1, 13, 2}, color);
+            for (int i = 1; i <= 5; ++i) {
+                const int edge = x + (forward ? 6 - i : i - 7);
+                ui.fill({edge, y - i - 1, 2, 2}, color);
+                ui.fill({edge, y + i - 1, 2, 2}, color);
+            }
+            if (available && ui.click(button)) script.travel(forward);
+        }
+    }
+
+    static void controls(Surface& ui, const auto& items, Box nav, auto& script, bool enabled) {
         for (const auto& item : items) {
             auto b = item.box;
             const bool hover = ui.hover(b);
@@ -69,15 +92,22 @@ struct WorkspaceChrome {
                     ui.outline(b, hover ? 0xffffff : Palette::border);
                     ui.text(b, item.text, item.enabled ? Palette::text : Palette::disabled, true);
                 }
-            } else if (item.kind == "Label")
+            } else if (item.kind == "Label") {
+                // Older project layouts reserve a single toolbar label for the project title.
+                if (!nav.w && b.y >= 0 && b.y < 38 && b.w >= 140 && item.text == project.name) {
+                    nav = {b.x, b.y, 56, b.h};
+                    b.x += 60;
+                    b.w -= 60;
+                }
                 ui.text(b, item.text, item.color < 0 ? Palette::text : layoutText(item.color), item.center);
-            else if (item.kind == "Fill")
+            } else if (item.kind == "Fill")
                 ui.fill(b, item.color < 0 ? Palette::background : layoutFill(item.color));
             else if (item.kind == "Outline")
                 ui.outline(b, item.color < 0 ? Palette::border : layoutFill(item.color));
             else if (item.kind == "Divider")
                 ui.fill(b, hover ? Palette::focus : Palette::border);
         }
+        navigation(ui, nav, script, enabled);
     }
 };
 }

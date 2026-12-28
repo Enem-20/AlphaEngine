@@ -15,6 +15,7 @@ enum class EditorCommand {
     References,
     RenameSymbol,
     NavigateBack,
+    NavigateForward,
     Find,
     Replace,
     GoToLine,

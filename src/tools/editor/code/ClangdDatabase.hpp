@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../core/FileStamp.hpp"
+#include "../project/AssetFingerprint.hpp"
 #include <Alpha/Json/Json.hpp>
 #include <algorithm>
 #include <atomic>
@@ -13,6 +13,12 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#if defined(_WIN32)
+#include <windef.h>
+#include <winbase.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace Editor {
 class ClangdDatabase {
@@ -24,7 +30,65 @@ class ClangdDatabase {
         ~Staging() {
             std::error_code ec;
             std::filesystem::remove(directory / "compile_commands.json", ec);
+            std::filesystem::remove(directory / "fingerprint", ec);
             std::filesystem::remove(directory, ec);
+        }
+    };
+
+    struct Version {
+        AssetFingerprint file;
+        std::uint64_t changed{};
+
+        static std::uint64_t changeTime(const Path& path) {
+#if defined(_WIN32)
+            auto handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) return 0;
+            FILE_BASIC_INFO info{};
+            const bool ok = GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info));
+            CloseHandle(handle);
+            return ok ? std::uint64_t(info.ChangeTime.QuadPart) : 0;
+#else
+            struct stat info{};
+            if (::lstat(path.c_str(), &info)) return 0;
+#if defined(__APPLE__)
+            const auto time = info.st_ctimespec;
+#else
+            const auto time = info.st_ctim;
+#endif
+            return std::uint64_t(time.tv_sec) * 1000000000 + time.tv_nsec;
+#endif
+        }
+
+        bool unchanged(const Path& path) const {
+            return changed && changed == changeTime(path) && file.current(path);
+        }
+
+        bool read(const Path& path) {
+            changed = changeTime(path);
+            auto fresh = AssetFingerprint::read(path);
+            if (!fresh || changeTime(path) != changed) return false;
+            file = std::move(*fresh);
+            return true;
+        }
+    };
+
+    struct Snapshot {
+        Version source, target;
+
+        std::string key() const {
+            return "1 " + source.file.digest + " " + target.file.digest;
+        }
+        bool matches(const Path& metadata) const {
+            namespace fs = std::filesystem;
+            std::error_code ec;
+            const auto expected = key();
+            if (!fs::is_regular_file(fs::symlink_status(metadata, ec)) ||
+                fs::file_size(metadata, ec) != expected.size() || ec)
+                return false;
+            std::string stored(expected.size(), '\0');
+            return std::ifstream(metadata, std::ios::binary).read(stored.data(), stored.size()) && stored == expected;
         }
     };
 
@@ -117,19 +181,22 @@ class ClangdDatabase {
         return !next() && it == end && !source.bad() && target.good();
     }
 
-    bool update(auto&& stopped) const {
+    bool update(Snapshot& cache, auto&& stopped) const {
         namespace fs = std::filesystem;
         const auto source = build_ / "compile_commands.json";
         const auto target = directory_ / "compile_commands.json";
+        const auto metadata = directory_ / "fingerprint";
         std::error_code ec;
-        if (!fs::is_regular_file(source, ec)) return false;
-        const auto stamp = fileStamp(source, ec);
-        if (ec) return false;
+        if (stopped() || !fs::is_regular_file(fs::symlink_status(source, ec))) return false;
         if (!fs::is_directory(fs::symlink_status(directory_, ec)) && !fs::create_directory(directory_, ec))
             return false;
-        if (fs::is_regular_file(fs::symlink_status(target, ec)) && fileStamp(target, ec) >= stamp && !ec &&
-            fs::file_size(target, ec) > 2 && !ec)
+        if (cache.source.unchanged(source) && cache.target.unchanged(target)) return true;
+        Snapshot next;
+        if (!next.source.read(source) || stopped()) return false;
+        if (next.target.read(target) && next.matches(metadata)) {
+            cache = std::move(next);
             return true;
+        }
         const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
         const auto staging = directory_ / ("pending-" + std::to_string(id));
         if (!fs::create_directory(staging, ec)) return false;
@@ -141,18 +208,27 @@ class ClangdDatabase {
         if (!output) return false;
         const bool converted = convert(input, output, stopped);
         output.close();
-        if (!converted || !output || stopped() || fileStamp(source, ec) != stamp || ec) return false;
+        if (!converted || !output || stopped() || !next.target.read(temporary)) return false;
+        std::ofstream fingerprint(staging / "fingerprint", std::ios::binary);
+        fingerprint << next.key();
+        fingerprint.close();
+        if (!fingerprint || stopped() || !next.source.file.current(source) ||
+            Version::changeTime(source) != next.source.changed) return false;
         fs::rename(temporary, target, ec);
-        return !ec;
+        if (ec) return false;
+        fs::rename(staging / "fingerprint", metadata, ec);
+        next.target.changed = Version::changeTime(target);
+        cache = std::move(next);
+        return true;
     }
 
-    void watch(std::stop_token stop) const {
+    void watch(std::stop_token stop, Snapshot cache) const {
         std::condition_variable_any timer;
         std::mutex mutex;
         std::unique_lock lock(mutex);
         while (!stop.stop_requested()) {
             timer.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
-            if (!stop.stop_requested()) update([&] { return stop.stop_requested(); });
+            if (!stop.stop_requested()) update(cache, [&] { return stop.stop_requested(); });
         }
     }
 
@@ -160,12 +236,15 @@ class ClangdDatabase {
     explicit ClangdDatabase(Path build) : build_(std::move(build)), directory_(build_ / ".alpha-clangd") {}
 
     std::jthread operator()(std::vector<std::string>& arguments, const std::atomic_bool& stopping) const {
-        const bool ready = update([&] { return stopping.load(); });
+        Snapshot cache;
+        const bool ready = update(cache, [&] { return stopping.load(); });
         auto path = (ready ? directory_ : build_).generic_u8string();
         arguments.push_back("--compile-commands-dir=" +
                             std::string(reinterpret_cast<const char*>(path.data()), path.size()));
         if (!ready || stopping.load()) return {};
-        return std::jthread([database = *this](std::stop_token stop) { database.watch(stop); });
+        return std::jthread([database = *this, cache = std::move(cache)](std::stop_token stop) mutable {
+            database.watch(stop, std::move(cache));
+        });
     }
 };
 }

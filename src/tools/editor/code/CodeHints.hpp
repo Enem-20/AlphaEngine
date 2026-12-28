@@ -2,6 +2,7 @@
 
 #include "CodeHelp.hpp"
 #include "CodeMethods.hpp"
+#include "CodeBlocks.hpp"
 #include "EditorProject.hpp"
 #include <Alpha/Contracts/Reflection.hpp>
 #include <Alpha/Engine/Runtime.hpp>
@@ -83,16 +84,15 @@ class CodeHints {
 
   public:
     void enableRuntime() { runtime_ = true; }
-    void enableLua(std::string_view source) {
-        lua_ = true;
-        luaDeclarations(source, false);
-    }
-    void luaDeclarations(std::string_view lines, bool remove) {
-        if (!lines.contains("function")) return;
-        CodeMethods::lua(lines, [&](auto name, auto args) {
+    void enableLua() { lua_ = true; }
+    void indexLua(std::string_view source, CodeBlocks& blocks, unsigned revision) {
+        resolvedMethods_.clear();
+        if (!source.contains("function")) return;
+        CodeMethods::lua(source, [&](auto name, auto args) {
+            auto at = std::size_t(name.data() - source.data());
+            if (blocks.color(source, true, revision, at, at + 1)) return;
             CodeMethods::luaSignature(name, args, [&](auto key, auto parameters) {
-                if (remove) resolvedMethods_.erase(std::string(key));
-                else resolvedMethods_[std::string(key)] = std::string(key) + "(" + std::string(parameters) + ")";
+                resolvedMethods_[std::string(key)] = std::string(key) + "(" + std::string(parameters) + ")";
             });
         });
     }
@@ -143,7 +143,8 @@ class CodeHints {
         for (const auto& [key, signature] : functions_) words.insert(key.substr(key.find_last_of(".:") + 1));
         for (const auto& [key, signature] : resolvedMethods_) words.insert(key.substr(key.find_last_of(".:") + 1));
     }
-    std::string_view owner(std::string_view key, std::string_view preceding, unsigned revision, bool pointer = false) const {
+    std::string_view owner(std::string_view key, std::string_view preceding, unsigned revision, bool pointer,
+                           CodeBlocks& blocks, std::string_view source) const {
         if (!runtime_ || !key.ends_with('.') || key == "runtime." || key == "canvas." || key == "tree.") return key;
         if (key == "." && preceding.ends_with("ui()")) return "canvas.";
         if (key.size() < 2) return key;
@@ -152,7 +153,8 @@ class CodeHints {
             resolvedAt_ = preceding.size();
             resolvedRevision_ = revision;
             resolvedMethods_.clear();
-            resolvedOwner_ = CodeMethods::cpp(key, preceding, [&](std::string_view name, std::string_view args,
+            auto context = blocks.cppContext(source, preceding.size(), revision);
+            resolvedOwner_ = CodeMethods::cpp(key, context, [&](std::string_view name, std::string_view args,
                                                                   std::string_view result) {
                 auto member = std::string(key) + std::string(name);
                 auto display = member;

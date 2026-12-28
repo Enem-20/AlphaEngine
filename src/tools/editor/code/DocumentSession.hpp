@@ -1,63 +1,13 @@
 #pragma once
-#include "CodeDocument.hpp"
-#include "ProjectChanges.hpp"
-#include <Alpha/Engine/Authoring/DialogueGraphLocales.hpp>
-#include <cstdint>
-#include <memory>
+
+#include "DocumentWriter.hpp"
+#include "EditorProject.hpp"
+#include "LinkedHistory.hpp"
 
 namespace Editor {
-using Alpha::Engine::Authoring::DialogueGraphLocales;
-using Alpha::Engine::Authoring::DialogueProfile;
-
-struct OpenFile {
-    struct Identity {};
-    CodeDocument doc;
-    DialogueGraphLocales locales;
-    std::shared_ptr<Identity> identity;
-    auto pin() {
-        if (!identity) identity = std::make_shared<Identity>();
-        return identity;
-    }
-    Status load(const std::filesystem::path& file, bool discard = false) {
-        auto revision = doc.history().head();
-        auto result = doc.open(file, discard);
-        if (result && revision != doc.history().head()) locales = {};
-        return result;
-    }
-};
-
-struct DocumentWriter {
-    using Path = std::filesystem::path;
-    static Status save(OpenFile& file, std::span<OpenFile*> opened) {
-        auto& doc = file.doc;
-        if (!DialogueProfile::accepts(doc.path)) return doc.write();
-        auto profile = DialogueProfile::load(doc.path);
-        if (!profile) return fail(profile.error());
-        if (profile->locales.empty()) return doc.write();
-        std::map<Path, OpenFile*> docs{{doc.path, &file}};
-        for (auto* other : opened)
-            if (other->doc.dirty() && std::ranges::contains(profile->locales, other->doc.path))
-                docs[other->doc.path] = other;
-        std::map<Path, DialogueGraphLocales::Translation> translations;
-        for (auto [path, entry] : docs) {
-            auto& text = entry->doc;
-            translations.try_emplace(path, text.original(), text.text, entry->locales, text.history().head(),
-                                     text.history().saved());
-        }
-        return DialogueGraphLocales::save(
-            *profile, translations,
-            [&](const Path& path, const auto& source) { return docs.at(path)->doc.encode(source); },
-            [&](const Path& path, auto bytes) {
-                auto& entry = *docs.at(path);
-                auto revision = entry.doc.history().head();
-                entry.doc.acceptSaved(std::move(bytes));
-                if (revision != entry.doc.history().head()) entry.locales = {};
-            });
-    }
-};
-
 class DocumentSession {
     using Path = std::filesystem::path;
+    LinkedHistory linked_;
     OpenFile current_;
     std::vector<OpenFile> recent_;
     std::uint64_t draftsRevision_{1};
@@ -70,6 +20,24 @@ class DocumentSession {
         for (auto& entry : recent_) result.push_back(&entry);
         return result;
     }
+    Status write(bool all, Path& failed, ProjectChanges::Progress progress = nullptr, void* context = nullptr) {
+        failed.clear();
+        auto docs = documents();
+        LinkedHistory::Batch batch;
+        for (auto* file : docs)
+            if (all ? changed(*file) : file == &current_) batch.files.insert(file);
+        if (batch.files.empty()) return {};
+        failed = current_.doc.path;
+        if (auto status = linked_.expand(batch, docs); !status) return status;
+        DocumentWriter writer(docs, failed);
+        for (auto* file : docs)
+            if (batch.files.contains(file))
+                if (auto status = writer.prepare(file->doc); !status) return status;
+        if (auto status = writer.commit(project.root, progress, context); !status) return status;
+        batch.saved();
+        draftsChanged();
+        return {};
+    }
     static bool contains(const Path& parent, const Path& path) {
         auto relative = path.lexically_relative(parent);
         return !relative.empty() && *relative.begin() != "..";
@@ -79,6 +47,20 @@ class DocumentSession {
     auto& current(this auto& self) { return self.current_.doc; }
     auto draftsRevision() const { return draftsRevision_; }
     void draftsChanged() { ++draftsRevision_; }
+    void record(LinkedHistory::Steps steps) {
+        if (steps.size() > 1) linked_.record(documents(), std::move(steps));
+        draftsChanged();
+    }
+    Status checkout(unsigned id) {
+        if (linked_.empty() || !current_.identity) {
+            current_.doc.checkout(id);
+            return {};
+        }
+        auto peers = linked_.checkout(documents(), id);
+        if (!peers) return fail(peers.error());
+        if (*peers) draftsChanged();
+        return {};
+    }
     void eachDraft(auto&& visit) const {
         for (const auto& file : recent_)
             if (changed(file)) visit(file.doc);
@@ -113,7 +95,7 @@ class DocumentSession {
         draftsChanged();
         auto opened = documents();
         for (auto* file : opened)
-            if (contains(source, file->doc.path) && changed(*file))
+            if (contains(source, file->doc.path) && (changed(*file) || linked_.pending(*file)))
                 return fail("Save or close modified files before moving this entry");
         for (auto* file : opened)
             if (contains(source, file->doc.path)) {
@@ -128,7 +110,7 @@ class DocumentSession {
         draftsChanged();
         auto opened = documents();
         for (auto* file : opened)
-            if (contains(path, file->doc.path) && changed(*file))
+            if (contains(path, file->doc.path) && (changed(*file) || linked_.pending(*file)))
                 return fail("Save or close modified files before deleting this entry");
         if (contains(path, current_.doc.path))
             current_ = {};
@@ -200,9 +182,25 @@ class DocumentSession {
         return (reverse ? recent_.front() : recent_.back()).doc.path;
     }
     Status reload() {
-        auto status = current_.load(current_.doc.path, true);
-        if (status) draftsChanged();
-        return status;
+        auto& doc = current_.doc;
+        if (!current_.identity) {
+            if (auto status = current_.load(doc.path, true); !status) return status;
+        } else {
+            OpenFile incoming;
+            if (auto status = incoming.load(doc.path); !status) return status;
+            const auto saved = doc.history().saved();
+            const bool same = incoming.doc.encode(incoming.doc.original()) == doc.encode(doc.original());
+            if (!saved && linked_.pending(current_))
+                return fail("Cannot discard one file after linked rename history expired");
+            if (saved)
+                if (auto result = linked_.checkout(documents(), saved); !result) return fail(result.error());
+            if (!saved || !same) {
+                incoming.doc.readOnly = doc.readOnly;
+                current_ = std::move(incoming);
+            }
+        }
+        draftsChanged();
+        return {};
     }
     Status open(const Path& file, bool cycle) {
         if (current_.doc.path == file) {
@@ -214,7 +212,7 @@ class DocumentSession {
         if (current_.doc.path.empty() && it == recent_.end()) return current_.load(file);
         OpenFile fresh;
         auto& next = it == recent_.end() ? fresh : *it;
-        if (!changed(next)) {
+        if (!changed(next) && !linked_.pending(next)) {
             if (auto result = next.load(file); !result) return result;
         }
         std::swap(current_, next);
@@ -233,21 +231,11 @@ class DocumentSession {
         return {};
     }
     Status save() {
-        draftsChanged();
-        auto docs = documents();
-        return DocumentWriter::save(current_, docs);
+        Path failed;
+        return write(false, failed);
     }
-    Status saveAll(Path& failed) {
-        draftsChanged();
-        auto docs = documents();
-        for (auto* entry : docs) {
-            if (!changed(*entry)) continue;
-            if (auto status = DocumentWriter::save(*entry, docs); !status) {
-                failed = entry->doc.path;
-                return status;
-            }
-        }
-        return {};
+    Status saveAll(Path& failed, ProjectChanges::Progress progress = nullptr, void* context = nullptr) {
+        return write(true, failed, progress, context);
     }
 };
 }

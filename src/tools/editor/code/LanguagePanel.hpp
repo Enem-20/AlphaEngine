@@ -7,7 +7,6 @@ class LanguagePanel {
     using Key = Alpha::Engine::Key;
     std::optional<CodeDocument> name_;
     std::vector<LspLocation> results_;
-    std::vector<LspLocation> back_;
     std::string original_, requested_, message_;
     int first_{}, left_{};
     static bool identifier(std::string_view name) {
@@ -35,17 +34,6 @@ class LanguagePanel {
     void locations(std::vector<LspLocation> targets) {
         clear();
         results_ = std::move(targets);
-    }
-    void remember(const CodeDocument& d) {
-        if (back_.size() >= 32) back_.erase(back_.begin());
-        auto p = lspPosition(d.text, d.cursor);
-        back_.push_back({d.path, {p, p}});
-    }
-    bool canGoBack() const { return !back_.empty(); }
-    LspLocation back() {
-        auto last = std::move(back_.back());
-        back_.pop_back();
-        return last;
     }
     const std::string& original() const { return original_; }
     const std::string& requested() const { return requested_; }

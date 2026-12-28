@@ -306,10 +306,21 @@ class DialogueGraphLocales {
         DialogueGraphLocales& history;
         unsigned currentRevision, savedRevision;
     };
-    static Status save(const DialogueProfile& profile, const std::map<Path, Translation>& docs,
-                       auto encode, auto accept) {
-        std::map<Path, Draft> drafts;
+    struct Plan {
         std::map<Path, Change> changes;
+        Path driver;
+        unsigned restoreAt{};
+        std::vector<Change> removed;
+        void remember(DialogueGraphLocales& history) {
+            history.restoreAt_ = restoreAt;
+            history.removed_ = std::move(removed);
+        }
+    };
+    static Result<Plan> prepare(const DialogueProfile& profile, const std::map<Path, Translation>& docs,
+                                auto encode) {
+        Plan plan;
+        std::map<Path, Draft> drafts;
+        auto& changes = plan.changes;
         const Path* driver{};
         for (const auto& [path, doc] : docs) {
             auto bytes = read(path);
@@ -362,14 +373,21 @@ class DialogueGraphLocales {
                 }
             }
         }
-        if (auto status = commit(changes); !status) return status;
         if (driver) {
-            auto& history = docs.at(*driver).history;
-            history.restoreAt_ = removed.empty() ? 0 : docs.at(*driver).savedRevision;
-            history.removed_ = std::move(removed);
+            plan.driver = *driver;
+            plan.restoreAt = removed.empty() ? 0 : docs.at(*driver).savedRevision;
+            plan.removed = std::move(removed);
         }
+        return plan;
+    }
+    static Status save(const DialogueProfile& profile, const std::map<Path, Translation>& docs,
+                       auto encode, auto accept) {
+        auto plan = prepare(profile, docs, encode);
+        if (!plan) return fail(plan.error());
+        if (auto status = commit(plan->changes); !status) return status;
+        if (!plan->driver.empty()) plan->remember(docs.at(plan->driver).history);
         for (const auto& [path, doc] : docs)
-            accept(path, std::move(changes.at(path).after));
+            accept(path, std::move(plan->changes.at(path).after));
         return {};
     }
 };

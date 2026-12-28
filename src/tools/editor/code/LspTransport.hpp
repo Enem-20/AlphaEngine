@@ -17,6 +17,9 @@ class LspTransport {
 
   public:
     using Prepare = std::function<std::jthread(std::vector<std::string>&, const std::atomic_bool&)>;
+    using Receive = std::function<bool(std::string)>;
+    static constexpr std::size_t maxQueued = 32 * 1024 * 1024;
+    static constexpr std::size_t maxMessages = 512;
 
     LspTransport();
     LspTransport(const LspTransport&) = delete;
@@ -24,7 +27,8 @@ class LspTransport {
     ~LspTransport();
 
     bool start(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
-               const std::filesystem::path& cwd, LspLaunch launch = LspLaunch::Default, Prepare prepare = {});
+               const std::filesystem::path& cwd, LspLaunch launch = LspLaunch::Default, Prepare prepare = {},
+               Receive receive = {});
     bool send(std::string json);
     bool poll(std::string& json);
     bool running() const;

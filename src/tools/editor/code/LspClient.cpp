@@ -3,6 +3,10 @@
 #include "LspTransport.hpp"
 #include <array>
 #include <chrono>
+#include <deque>
+#include <mutex>
+#include <utility>
+#include <variant>
 
 namespace Editor {
 using namespace Lsp;
@@ -13,64 +17,110 @@ const char* languageId(LspLanguage language) {
     if (language == LspLanguage::Cpp) return "cpp";
     return language == LspLanguage::Lua ? "lua" : "slang";
 }
-}
 
-struct LspClient::State {
-    LspTransport process;
-    LspLanguage language;
-    Path root, build, active;
-    std::string name, status;
-    std::string completionPrefix;
-    std::optional<LspPosition> deferredCompletion;
-    Clock::time_point firstParseUntil{};
-    Codec json;
-    Object settings;
-    Versions versions;
-    std::map<Path, LspPosition> ends;
-    std::vector<LspIssue> diagnostics;
-    std::array<int, methods.size()> pending{};
-    int serial = 1;
-    unsigned version{};
-    bool initialized{}, failed{}, saveText{}, saves{}, incremental{};
-    bool indexing{};
-    Clock::time_point deadline{};
+struct Handshake {
+    bool incremental{}, saves{}, saveText{};
+    std::string error;
+};
+struct Diagnostics {
+    std::filesystem::path file;
+    int stamp;
+    std::vector<LspIssue> entries;
+};
+struct Answer {
+    int id;
+    LspClient::Reply reply;
+};
+using Event = std::variant<std::monostate, Handshake, Diagnostics, Answer, bool, std::string>;
 
-    void fail(std::string message) {
-        const bool starting = !initialized;
-        process.stop();
-        if (starting && process.optimized()) {
-            // No document has been sent yet. Retry this handshake once with the original environment.
-            auto server = lspServer(language, build);
-            server.launch = LspLaunch::Default;
-            connect(server);
-            return;
+class Inbox {
+    struct Packet {
+        std::size_t bytes;
+        Event event;
+    };
+    std::deque<Packet> ready_;
+    std::size_t bytes_{};
+    std::array<int, methods.size()> pending_{};
+    std::string prefix_;
+    Versions versions_;
+    std::mutex lock_;
+
+  public:
+    bool push(std::size_t bytes, Event event) {
+        std::lock_guard guard(lock_);
+        if (auto* answer = std::get_if<Answer>(&event))
+            if (pending_[unsigned(answer->reply.action)] != answer->id) return true;
+        if (ready_.size() >= LspTransport::maxMessages || bytes > LspTransport::maxQueued - bytes_)
+            return false;
+        bytes_ += bytes;
+        ready_.push_back({bytes, std::move(event)});
+        return true;
+    }
+    void reset() {
+        ready_.clear();
+        bytes_ = 0;
+        pending_.fill(0);
+        versions_.clear();
+        prefix_.clear();
+    }
+    void expect(int id, LspAction action, const std::string& prefix, const Versions& versions) {
+        std::lock_guard guard(lock_);
+        pending_[unsigned(action)] = id;
+        if (action == LspAction::Completion) prefix_ = prefix;
+        if (action == LspAction::Rename) versions_ = versions;
+    }
+    int cancel(LspAction action) {
+        std::lock_guard guard(lock_);
+        return std::exchange(pending_[unsigned(action)], 0);
+    }
+    auto cancelAll() {
+        std::lock_guard guard(lock_);
+        return std::exchange(pending_, {});
+    }
+    bool accept(Answer& answer, const Versions& versions) {
+        std::lock_guard guard(lock_);
+        auto& id = pending_[unsigned(answer.reply.action)];
+        if (id != answer.id) return false;
+        id = 0;
+        if (answer.reply.action == LspAction::Rename && versions != versions_) {
+            answer.reply.edits.clear();
+            answer.reply.error = "Documents changed during rename";
         }
-        initialized = false;
-        failed = true;
-        status = name + " / " + message;
-        pending.fill(0);
-        diagnostics.clear();
+        return true;
     }
-    void send(Object data) {
-        if (failed) return;
-        data.emplace("jsonrpc", "2.0");
-        auto encoded = json.serialize(std::move(data));
-        if (!encoded || !process.send(std::move(*encoded))) fail("connection lost");
+    std::optional<Event> pop() {
+        std::lock_guard guard(lock_);
+        if (ready_.empty()) return {};
+        auto packet = std::move(ready_.front());
+        ready_.pop_front();
+        bytes_ -= packet.bytes;
+        return std::move(packet.event);
     }
-    void notify(const char* method, Object params) { send({{"method", method}, {"params", std::move(params)}}); }
-    void connect(const LspServer& server) {
-        name = server.name;
-        status = name + "...";
-        deadline = Clock::now() + std::chrono::seconds(20);
-        if (!process.start(server.executable, server.arguments, root, server.launch, server.prepare))
-            return fail(server.executable.empty() ? "not installed" : "cannot start");
-        auto params = initialize(root);
-        if (language == LspLanguage::Lua) params["initializationOptions"] = Object{{"workspaceTrusted", false}};
-        if (language == LspLanguage::Cpp)
-            params["capabilities"].getIf<Object>()->emplace("window", Object{{"workDoneProgress", true}});
-        send({{"id", 1}, {"method", "initialize"}, {"params", std::move(params)}});
+    int pending(LspAction action) {
+        std::lock_guard guard(lock_);
+        return pending_[unsigned(action)];
     }
-    void serverRequest(const Value& id, std::string_view method, const Value& params) {
+    bool match(int id, LspAction& action, std::string& prefix, Versions& versions) {
+        std::lock_guard guard(lock_);
+        auto it = std::ranges::find(pending_, id);
+        if (it == pending_.end()) return false;
+        action = LspAction(it - pending_.begin());
+        if (action == LspAction::Completion) prefix = prefix_;
+        if (action == LspAction::Rename) versions = versions_;
+        return true;
+    }
+    bool empty() {
+        std::lock_guard guard(lock_);
+        return ready_.empty();
+    }
+};
+
+struct Decoder {
+    Inbox& inbox;
+    const std::filesystem::path& root;
+    const Object& settings;
+
+    Object serverRequest(const Value& id, std::string_view method, const Value& params) const {
         Value value;
         if (method == "workspace/configuration")
             value = configuration(field(params, "items"), settings);
@@ -79,66 +129,76 @@ struct LspClient::State {
         else if (method == "workspace/applyEdit")
             value = Object{{"applied", false}};
         else if (method != "client/registerCapability" && method != "client/unregisterCapability" &&
-                 method != "window/workDoneProgress/create" && method != "window/showMessageRequest") {
-            send({{"id", id}, {"error", Object{{"code", -32601}, {"message", "Unsupported request"}}}});
-            return;
-        }
-        send({{"id", id}, {"result", std::move(value)}});
+                 method != "window/workDoneProgress/create" && method != "window/showMessageRequest")
+            return {{"id", id}, {"error", Object{{"code", -32601}, {"message", "Unsupported request"}}}};
+        return {{"id", id}, {"result", std::move(value)}};
     }
-    std::optional<Reply> receive(const Value& msg) {
+    static Handshake handshake(const Value& result, std::string_view error) {
+        Handshake hello;
+        const auto& caps = field(result, "capabilities");
+        auto encoding = str(field(caps, "positionEncoding"));
+        if (!caps.getIf<Object>())
+            hello.error = error.empty() ? "initialization failed" : std::string(error);
+        else if (!encoding.empty() && encoding != "utf-16")
+            hello.error = "UTF-16 required";
+        const auto& sync = field(caps, "textDocumentSync");
+        hello.incremental = number(sync) == 2 || number(field(sync, "change")) == 2;
+        const auto& save = field(sync, "save");
+        hello.saves = save.getIf<Object>() || save == Value(true);
+        hello.saveText = field(save, "includeText") == Value(true);
+        return hello;
+    }
+
+    bool operator()(std::string_view packet) const {
+        const auto bytes = packet.size();
+        if (bytes >= 64 * 1024) {
+            for (auto action : {LspAction::References, LspAction::Definition}) {
+                int id = inbox.pending(action);
+                if (auto targets = locationBatches(packet, id)) {
+                    LspClient::Reply reply;
+                    reply.action = action;
+                    reply.targets = std::move(*targets);
+                    return inbox.push(bytes, Answer{id, std::move(reply)});
+                }
+            }
+        }
+        auto message = Codec{}.parse(packet);
+        if (!message) return inbox.push(bytes, std::monostate{});
+        const auto& msg = *message;
         const auto& params = field(msg, "params");
         auto method = str(field(msg, "method"));
         if (!method.empty()) {
-            if (auto id = msg.find("id"))
-                serverRequest(*id, method, params);
-            else if (method == "$/progress" && str(field(params, "token")) == "backgroundIndexProgress") {
-                indexing = str(field(field(params, "value"), "kind")) != "end";
-                status = indexing ? name + " / indexing" : name;
-            } else if (method == "textDocument/publishDiagnostics" && !active.empty() &&
-                       Lsp::path(str(field(params, "uri"))) == active) {
-                int stamp = number(field(params, "version"));
-                if (stamp < 0 || stamp == int(versions.at(active))) {
-                    firstParseUntil = {};
-                    diagnostics = issues(field(params, "diagnostics"));
-                }
+            if (auto id = msg.find("id")) {
+                auto response = serverRequest(*id, method, params);
+                response.emplace("jsonrpc", "2.0");
+                auto data = Codec{}.serialize(std::move(response));
+                if (!data) return false;
+                auto size = data->size();
+                return inbox.push(size, std::move(*data));
             }
-            return {};
+            if (method == "$/progress" && str(field(params, "token")) == "backgroundIndexProgress")
+                return inbox.push(bytes, str(field(field(params, "value"), "kind")) != "end");
+            if (method == "textDocument/publishDiagnostics")
+                return inbox.push(bytes, Diagnostics{Lsp::path(str(field(params, "uri"))),
+                                                     number(field(params, "version")),
+                                                     issues(field(params, "diagnostics"))});
+            return true;
         }
         int id = number(field(msg, "id"));
         const auto& result = field(msg, "result");
         auto error = str(field(field(msg, "error"), "message"));
-        if (id == 1 && !initialized) {
-            const auto& caps = field(result, "capabilities");
-            if (!caps.getIf<Object>()) {
-                fail(error.empty() ? "initialization failed" : std::string(error));
-                return {};
-            }
-            auto encoding = str(field(caps, "positionEncoding"));
-            if (!encoding.empty() && encoding != "utf-16") {
-                fail("UTF-16 required");
-                return {};
-            }
-            const auto& sync = field(caps, "textDocumentSync");
-            incremental = number(sync) == 2 || number(field(sync, "change")) == 2;
-            const auto& save = field(sync, "save");
-            saves = save.getIf<Object>() || save == Value(true);
-            saveText = field(save, "includeText") == Value(true);
-            initialized = true;
-            status = name;
-            notify("initialized", {});
-            return {};
-        }
-        auto it = std::ranges::find(pending, id);
-        if (id <= 1 || it == pending.end()) return {};
-        *it = 0;
-        Reply reply;
-        reply.action = LspAction(it - pending.begin());
+        if (id == 1) return inbox.push(bytes, handshake(result, error));
+        if (id <= 1) return true;
+        LspClient::Reply reply;
+        std::string prefix;
+        Versions versions;
+        if (!inbox.match(id, reply.action, prefix, versions)) return true;
         if (msg.find("error"))
             reply.error = error.empty() ? "Request failed" : std::string(error);
         else
             switch (reply.action) {
             case LspAction::Completion:
-                reply.choices = completions(result, completionPrefix);
+                reply.choices = completions(result, prefix);
                 break;
             case LspAction::Hover:
             case LspAction::Signature:
@@ -152,7 +212,97 @@ struct LspClient::State {
                 reply.edits = edits(result, versions);
                 break;
             }
-        return reply;
+        return inbox.push(bytes, Answer{id, std::move(reply)});
+    }
+};
+}
+
+struct LspClient::State {
+    LspLanguage language;
+    Path root, build, active;
+    std::string name, status;
+    std::string completionPrefix;
+    std::optional<LspPosition> deferredCompletion;
+    Clock::time_point firstParseUntil{};
+    Codec json;
+    Object settings;
+    Versions versions;
+    std::map<Path, std::string> previous;
+    std::vector<LspIssue> diagnostics;
+    int serial = 1;
+    unsigned version{};
+    bool initialized{}, failed{}, saveText{}, saves{}, incremental{};
+    bool indexing{};
+    Clock::time_point deadline{};
+    Inbox inbox;
+    LspTransport process;
+
+    void fail(std::string message) {
+        const bool starting = !initialized;
+        process.stop();
+        inbox.reset();
+        if (starting && process.optimized()) {
+            // No document has been sent yet. Retry this handshake once with the original environment.
+            auto server = lspServer(language, build);
+            server.launch = LspLaunch::Default;
+            connect(server);
+            return;
+        }
+        initialized = false;
+        failed = true;
+        status = name + " / " + message;
+        diagnostics.clear();
+    }
+    void send(Object data) {
+        if (failed) return;
+        data.emplace("jsonrpc", "2.0");
+        auto encoded = json.serialize(std::move(data));
+        if (!encoded || !process.send(std::move(*encoded))) fail("connection lost");
+    }
+    void notify(const char* method, Object params) { send({{"method", method}, {"params", std::move(params)}}); }
+    void connect(const LspServer& server) {
+        name = server.name;
+        status = name + "...";
+        deadline = Clock::now() + std::chrono::seconds(20);
+        if (!process.start(server.executable, server.arguments, root, server.launch, server.prepare,
+                           Decoder{inbox, root, settings}))
+            return fail(server.executable.empty() ? "not installed" : "cannot start");
+        auto params = initialize(root);
+        if (language == LspLanguage::Lua) params["initializationOptions"] = Object{{"workspaceTrusted", false}};
+        if (language == LspLanguage::Cpp)
+            params["capabilities"].getIf<Object>()->emplace("window", Object{{"workDoneProgress", true}});
+        send({{"id", 1}, {"method", "initialize"}, {"params", std::move(params)}});
+    }
+    std::optional<Reply> receive(Event event) {
+        if (auto* hello = std::get_if<Handshake>(&event)) {
+            if (initialized) return {};
+            if (!hello->error.empty()) {
+                fail(std::move(hello->error));
+                return {};
+            }
+            incremental = hello->incremental;
+            saves = hello->saves;
+            saveText = hello->saveText;
+            initialized = true;
+            status = name;
+            notify("initialized", {});
+        } else if (auto* report = std::get_if<Diagnostics>(&event)) {
+            if (!active.empty() && report->file == active &&
+                (report->stamp < 0 || report->stamp == int(versions.at(active)))) {
+                firstParseUntil = {};
+                diagnostics = std::move(report->entries);
+            }
+        } else if (auto* progress = std::get_if<bool>(&event)) {
+            indexing = *progress;
+            status = indexing ? name + " / indexing" : name;
+        } else if (auto* response = std::get_if<std::string>(&event)) {
+            if (!process.send(std::move(*response))) fail("connection lost");
+        } else if (auto* answer = std::get_if<Answer>(&event)) {
+            if (inbox.accept(*answer, versions)) return std::move(answer->reply);
+        } else {
+            fail("invalid JSON");
+        }
+        return {};
     }
 };
 
@@ -198,7 +348,7 @@ void LspClient::retain(const std::vector<Path>& files) {
             invalidate();
             s.active.clear();
         }
-        s.ends.erase(item.first);
+        s.previous.erase(item.first);
         s.notify("textDocument/didClose", {{"textDocument", Object{{"uri", uri(item.first)}}}});
         return true;
     });
@@ -222,12 +372,11 @@ void LspClient::sync(const Path& file, std::string_view text, bool active, bool 
         doc["languageId"] = languageId(s.language);
         s.notify("textDocument/didOpen", {{"textDocument", std::move(doc)}});
     } else {
-        Object change{{"text", text}};
-        if (s.incremental) change["range"] = Object{{"start", position({})}, {"end", position(s.ends.at(file))}};
+        auto edit = s.incremental ? Lsp::change(s.previous.at(file), text) : Object{{"text", text}};
         s.notify("textDocument/didChange",
-                 {{"textDocument", std::move(doc)}, {"contentChanges", Array{std::move(change)}}});
+                 {{"textDocument", std::move(doc)}, {"contentChanges", Array{std::move(edit)}}});
     }
-    if (s.incremental) s.ends[file] = lspPosition(text, text.size());
+    if (s.incremental) s.previous[file] = text;
     if (saved && s.saves) {
         Object params{{"textDocument", Object{{"uri", uri(file)}}}};
         if (s.saveText) params["text"] = text;
@@ -238,13 +387,16 @@ void LspClient::cancel(LspAction action) {
     if (!ready()) return;
     auto& s = *state_;
     if (action == LspAction::Completion) s.deferredCompletion.reset();
-    auto& id = s.pending[unsigned(action)];
+    auto id = s.inbox.cancel(action);
     if (id) s.notify("$/cancelRequest", {{"id", id}});
-    id = 0;
 }
 void LspClient::invalidate() {
     if (!state_) return;
-    for (unsigned i = 0; i < methods.size(); ++i) cancel(LspAction(i));
+    if (ready()) {
+        state_->deferredCompletion.reset();
+        for (int id : state_->inbox.cancelAll())
+            if (id) state_->notify("$/cancelRequest", {{"id", id}});
+    }
     state_->diagnostics.clear();
 }
 void LspClient::request(LspAction action, LspPosition at, std::string name) {
@@ -264,26 +416,21 @@ void LspClient::request(LspAction action, LspPosition at, std::string name) {
         params["context"] = Object{{"triggerKind", 1}};
     }
     auto i = unsigned(action);
-    s.pending[i] = ++s.serial;
+    s.inbox.expect(++s.serial, action, s.completionPrefix, s.versions);
     s.send({{"id", s.serial}, {"method", std::string("textDocument/") + methods[i]}, {"params", std::move(params)}});
 }
 std::optional<LspClient::Reply> LspClient::poll() {
     if (!state_ || state_->failed) return {};
     auto& s = *state_;
-    std::string packet;
-    std::size_t bytes{};
-    for (int i = 0; i < 8 && bytes < 256 * 1024 && s.process.poll(packet); ++i) {
-        bytes += packet.size();
-        auto message = s.json.parse(packet);
-        if (!message) {
-            s.fail("invalid JSON");
-            return {};
-        }
-        if (auto reply = s.receive(*message)) return reply;
+    for (int i = 0; i < 8; ++i) {
+        auto event = s.inbox.pop();
+        if (!event) break;
+        if (auto reply = s.receive(std::move(*event))) return reply;
     }
-    if (!s.failed && !s.process.running())
-        s.fail("server exited");
-    else if (!s.initialized && !s.failed && Clock::now() >= s.deadline)
+    if (!s.failed && !s.process.running() && s.inbox.empty()) {
+        auto reason = s.process.error();
+        s.fail(reason.empty() ? "server exited" : std::move(reason));
+    } else if (!s.initialized && !s.failed && Clock::now() >= s.deadline)
         s.fail("connection timed out");
     else if (s.deferredCompletion && Clock::now() >= s.firstParseUntil)
         request(LspAction::Completion, *s.deferredCompletion, std::move(s.completionPrefix));

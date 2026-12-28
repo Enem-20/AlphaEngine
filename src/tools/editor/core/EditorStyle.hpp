@@ -106,7 +106,7 @@ ui:mount(Canvas{
             return false;
         auto* next = candidate_ ? candidate_.get() : layout_.get();
         auto key = frame.cacheKey();
-        if (!candidate_ && key && key == key_ && next->nodes.size() <= 1) {
+        if (!candidate_ && key && key == key_ && next->nodes.size() <= 1 && frame.accepts(cached_)) {
             frame.drawing = std::move(cached_);
             frame.retain = true;
             return true;

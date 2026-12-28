@@ -12,6 +12,8 @@
 #include "ScriptBrowser.hpp"
 #include "LanguagePanel.hpp"
 #include "LspEdits.hpp"
+#include "CodeNavigation.hpp"
+#include "HeaderNavigation.hpp"
 
 namespace Editor {
 class ScriptInspector {
@@ -31,18 +33,25 @@ class ScriptInspector {
     CodeServices services_;
     LanguagePanel language_;
     LspEdits edits_;
-    void navigate(const LspLocation& target, bool remember = true) {
-        if (target.path != doc().path && !ProjectChanges::inside(Editor::project.root, target.path) &&
-            (Editor::project.sdk.empty() || !ProjectChanges::inside(Editor::project.sdk, target.path)))
-            return language_.message("Target outside this project and SDK");
-        if (remember) language_.remember(doc());
-        if (target.path != doc().path) open(target.path);
-        if (doc().path != target.path) return language_.message(info);
+    CodeNavigation navigation_;
+    auto place() const { return CodeNavigation::capture(doc(), viewport_); }
+    void navigate(const LspLocation& target) {
+        auto before = place();
+        if (target.path != doc().path && !load(target.path)) return language_.message(info);
         auto start = lspOffset(doc().text, target.range.start);
         auto end = lspOffset(doc().text, target.range.end);
-        if (!start || !end) return language_.message("Location changed. Search again.");
-        selectText(*start, *end);
+        if (!start || !end) language_.message("Location changed. Search again.");
+        else selectText(*start, *end);
+        navigation_.record(std::move(before), doc());
         search_.close();
+    }
+    void openHeader(IncludeDirective include) {
+        auto file = HeaderNavigation::resolve(doc().path, include);
+        if (file.empty()) {
+            info = "Header not found: " + std::string(include.path);
+            return language_.message(info);
+        }
+        navigate({std::move(file), {}});
     }
     void receive(LspClient::Reply reply) {
         if (!reply.error.empty()) return language_.message(std::move(reply.error));
@@ -51,7 +60,10 @@ class ScriptInspector {
                 std::ranges::any_of(reply.edits, [&](auto& edit) { return edit.text != language_.requested(); }))
                 return language_.message("No safe rename available");
             if (!finishField()) return;
-            auto result = edits_.apply(session_, Editor::project.root, reply.edits, language_.original());
+            auto result = edits_.apply(session_, Editor::project.root, reply.edits, language_.original(),
+                                       [](const Path& path) {
+                                           return HeaderNavigation::access(path) == HeaderNavigation::Access::Editable;
+                                       });
             if (!result) return language_.message(result.error());
             menu_.reveal();
             viewport_.reveal = true;
@@ -63,7 +75,7 @@ class ScriptInspector {
         } else language_.locations(std::move(reply.targets));
     }
     auto actions() const {
-        std::array<Menu::Item, std::size(EditorKeys::editing) + 4> items{};
+        std::array<Menu::Item, std::size(EditorKeys::editing) + 5> items{};
         bool selection = doc().anchor != doc().cursor;
         for (size_t i = 0; i < std::size(EditorKeys::editing); ++i) {
             const auto& action = EditorKeys::editing[i];
@@ -71,15 +83,17 @@ class ScriptInspector {
         }
         auto next = std::size(EditorKeys::editing);
         bool enabled = services_.canNavigate();
-        items[next++] = {"Go to definition", "F12", Cmd::Definition, enabled};
+        items[next++] = {"Go to definition", "F12", Cmd::Definition, enabled || doc().includeAt(doc().cursor).has_value()};
         items[next++] = {"Find references", "Shift+F12", Cmd::References, enabled};
-        items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, enabled};
-        items[next] = {"Go back", "Alt+Left", Cmd::NavigateBack, language_.canGoBack()};
+        items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, enabled && !doc().readOnly};
+        items[next++] = {"Go back", "Alt+Left", Cmd::NavigateBack, canTravel(false)};
+        items[next] = {"Go forward", "Alt+Right", Cmd::NavigateForward, canTravel(true)};
         return items;
     }
     void runAction(Cmd command, Alpha::Engine::Window* window) {
         if (command == Cmd::None) return;
-        viewport_.reveal = true;
+        if (command != Cmd::Definition && command != Cmd::NavigateBack && command != Cmd::NavigateForward)
+            viewport_.reveal = true;
         auto& d = doc();
         switch (command) {
         case Cmd::Find:
@@ -104,6 +118,9 @@ class ScriptInspector {
             d.choices.clear();
             search_.close();
             services_.cancel();
+            if (command == Cmd::Definition)
+                if (auto include = d.includeAt(d.cursor)) return openHeader(*include);
+            if (command == Cmd::RenameSymbol && d.readOnly) return language_.message("Read-only file");
             if (!services_.activate()) return language_.message("Enable LSP for supported files up to 1 MiB");
             if (command == Cmd::RenameSymbol) language_.rename(d);
             else {
@@ -112,7 +129,8 @@ class ScriptInspector {
             }
             break;
         case Cmd::NavigateBack:
-            if (language_.canGoBack()) navigate(language_.back(), false);
+        case Cmd::NavigateForward:
+            travel(command == Cmd::NavigateForward);
             break;
         default:
             if (auto status = TextInput::execute(d, command, window); !status) info = status.error();
@@ -138,12 +156,10 @@ class ScriptInspector {
         bool ctrl = e.mod & Alpha::Engine::KeyModifier::Control, shift = e.mod & Alpha::Engine::KeyModifier::Shift;
         auto& d = doc();
         auto code = e.scancode;
-        viewport_.reveal = true;
         using Key = Alpha::Engine::Key;
         if (code == Key::F12) return runAction(shift ? Cmd::References : Cmd::Definition, window);
+        viewport_.reveal = true;
         if (code == Key::F2) return runAction(Cmd::RenameSymbol, window);
-        if (code == Key::Left && (e.mod & Alpha::Engine::KeyModifier::Alt))
-            return runAction(Cmd::NavigateBack, window);
         if (ctrl && shift && code == Key::Space) return services_.request(LspAction::Signature, d);
         if (ctrl) {
             if (auto command = EditorKeys::edit(code, e.mod); command != Cmd::None) runAction(command, window);
@@ -198,6 +214,8 @@ class ScriptInspector {
         const auto keyCode = event.key.scancode;
         // Pressing Ctrl over a scrolled view must not reveal the off-screen caret.
         if (keyCode >= Key::LeftCtrl && keyCode <= Key::RightSuper) return;
+        if ((keyCode == Key::Left || keyCode == Key::Right) && (event.key.mod & Alpha::Engine::KeyModifier::Alt))
+            return travel(keyCode == Key::Right);
         viewport_.hideSignature = keyCode == Key::Escape;
         if (context_.active()) {
             auto code = event.key.scancode;
@@ -228,10 +246,10 @@ class ScriptInspector {
             else if (ctrl && (code == Alpha::Engine::Key::Z || code == Alpha::Engine::Key::Y) && !menu_.dirty())
                 undo(code == Alpha::Engine::Key::Y || (event.key.mod & Alpha::Engine::KeyModifier::Shift));
             else menu_.input(doc(), event, window);
-        } else if (search_.handle(doc(), event, window)) {
+        } else if (handleSearch(event, window)) {
             viewport_.reveal = true;
         } else if (event.text.empty()) key(event.key, window);
-        else {
+        else if (!doc().readOnly) {
             doc().replace(CodeDocument::normalize(event.text));
             doc().suggest();
             services_.typed(doc(), event.text.back());
@@ -240,21 +258,44 @@ class ScriptInspector {
     }
 
   private:
+    bool handleSearch(const TextInput::Input& event, Alpha::Engine::Window* window) {
+        using Key = Alpha::Engine::Key;
+        const auto key = event.key.scancode;
+        if (key != Key::F3 && !(search_.active() && (key == Key::Enter || key == Key::NumpadEnter)))
+            return search_.handle(doc(), event, window);
+        auto previous = place();
+        const auto version = doc().history().head();
+        if (!search_.handle(doc(), event, window)) return false;
+        if (version == doc().history().head()) navigation_.record(std::move(previous), doc());
+        return true;
+    }
     void show(Status result, std::string success) { info = result ? std::move(success) : result.error(); }
-    void open(Path file, bool cycle = false) {
+    void open(const Path& file, bool cycle = false) {
+        auto previous = place();
+        if (load(file, cycle)) navigation_.record(std::move(previous), doc());
+    }
+    bool load(const Path& file, bool cycle = false) {
+        const auto access = HeaderNavigation::access(file);
+        if (access == HeaderNavigation::Access::Denied && !session_.draft(file)) {
+            info = "File missing or outside the project, SDK and system include directories";
+            return false;
+        }
         context_.close();
-        if (!finishField()) return;
+        if (!finishField()) return false;
         language_.clear();
         services_.cancel();
         if (file == doc().path && dirty()) {
             search_.close();
             active = true;
-            return;
+            return true;
         }
         if (auto status = session_.open(file, cycle); !status) {
             info = status.error();
-            return;
+            return false;
         }
+        if (access != HeaderNavigation::Access::Denied)
+            doc().readOnly = access == HeaderNavigation::Access::ReadOnly;
+        browser_.reveal(doc().path);
         services_.observe(session_);
         search_.close();
         diagnostics_ = {};
@@ -267,11 +308,12 @@ class ScriptInspector {
         menu_.reveal();
         viewport_.reveal = true;
         info = "Ctrl+F Find   Ctrl+H Replace   Ctrl+G Line";
+        return true;
     }
     void discard() {
         if (!discard_) {
             discard_ = true;
-            info = "Discard edits and reload from disk? Click Confirm or press Esc";
+            info = "Discard current edits and revert linked renames? Click Confirm or press Esc";
             return;
         }
         if (auto status = session_.reload(); !status) {
@@ -288,16 +330,34 @@ class ScriptInspector {
   public:
     bool active{}, wide{}, scripts{};
     std::string info;
+    bool canTravel(bool forward) const { return active && navigation_.available(forward); }
+    void travel(bool forward) {
+        if (!canTravel(forward) || !finishField()) return;
+        navigation_.travel(forward, place(), [&](const CodeNavigation::Place& target) {
+            if (target.path != doc().path && !load(target.path)) return false;
+            mode(false);
+            language_.clear();
+            services_.cancel();
+            target.restore(doc(), viewport_);
+            return true;
+        });
+    }
     bool dirty() const { return doc().dirty() || menu_.dirty(); }
     bool modified(const Path& path) const {
         if (!doc().path.empty() && containsPath(path, doc().path) && dirty()) return true;
         return session_.modifiedUnder(path);
     }
     Status fileMoved(const Path& source, const Path& target) {
-        return session_.relocate(source, target);
+        if (auto status = session_.relocate(source, target); !status) return status;
+        navigation_.relocate([&](const Path& path) {
+            if (!containsPath(source, path)) return path;
+            return path == source ? target : target / path.lexically_relative(source);
+        });
+        return {};
     }
     void acceptRelocation(auto&& destination, std::span<const ProjectChange> changes) {
         session_.acceptRelocation(destination, changes);
+        navigation_.relocate(destination);
         menu_.reveal();
         viewport_.reveal = true;
     }
@@ -307,6 +367,7 @@ class ScriptInspector {
             hide();
         if (auto status = session_.forget(path); !status)
             return status;
+        navigation_.relocate([&](const Path& entry) { return containsPath(path, entry) ? Path{} : entry; });
         if (current) {
             active = false;
             search_.close();
@@ -387,9 +448,15 @@ class ScriptInspector {
         viewport_.reveal = true;
     }
     const auto& files() { return browser_.files(); }
+    unsigned filesRevision() const { return browser_.revision(); }
     void debugMarkers(DebugMarkers& markers) { viewport_.markers = &markers; }
     const CodeDocument& document() const { return doc(); }
-    void browse(const Path& file) { open(file); }
+    void browse(const Path& file, std::string_view query = {}, std::size_t offset = 0, SearchOptions options = {}) {
+        auto previous = place();
+        if (!load(file)) return;
+        if (!query.empty()) revealMatch(offset, query, options);
+        navigation_.record(std::move(previous), doc());
+    }
     const auto& sources() const { return session_; }
     auto drafts() const { return session_.drafts(); }
     Status validateProjectChanges(std::span<const ProjectChange> changes, ProjectChangeDirection direction) {
@@ -430,13 +497,13 @@ class ScriptInspector {
     void openSource(const Path& file, unsigned line = 0) {
         scripts = true;
         refresh();
-        open(file);
-        if (active && doc().path == file) {
-            browser_.reveal(file);
-            if (!line) return;
+        auto previous = place();
+        if (!load(file)) return;
+        if (line) {
             doc().move(doc().lineStart(int(std::min<unsigned>(line, doc().lineCount())) - 1));
             viewport_.reveal = true;
         }
+        navigation_.record(std::move(previous), doc());
     }
     void refresh() { browser_.refresh(); }
     void project(Surface& ui, int width, int top) {
@@ -482,6 +549,18 @@ class ScriptInspector {
             !matches("null", Palette::codeKeyword))
             return fail("JSON highlighting failed");
         const auto original = doc().text;
+        mode(true);
+        if (!menu()) return fail("JSON menu could not open");
+        mode(false);
+        if (menu() || doc().text != original || dirty()) return fail("JSON mode switch changed document");
+        CodeDiagnostics diagnostics;
+        doc().move(doc().text.size());
+        doc().replace("\n?");
+        diagnostics.update(doc(), true);
+        if (diagnostics.row() != 1) return fail("JSON diagnostic on wrong line");
+        undo(false);
+        diagnostics.update(doc(), true);
+        if (!diagnostics.message().empty()) return fail("JSON diagnostic survived undo");
         doc().move(2);
         doc().replace("wid");
         auto draft = doc().text;
@@ -507,16 +586,16 @@ class ScriptInspector {
         int w = ui.width - right;
         ui.fill({right, 40, w, ui.height - 63}, Palette::surface);
         ui.text({right + 10, 40, w - 183, 27},
-                "Inspector    /    " + d.path.filename().string() + (dirty() ? " *" : ""));
+                "Inspector    /    " + d.path.filename().string() + (d.readOnly ? "  [read-only]" : dirty() ? " *" : ""));
         if (!menu()) {
             if (ui.button({ui.width - 174, 43, 54, 22}, "Wrap", viewport_.wrap)) viewport_.toggleWrap();
             if (ui.button({ui.width - 116, 43, 44, 22}, "Find")) runAction(Cmd::Find, window);
             if (ui.button({ui.width - 70, 43, 64, 22}, "Replace")) runAction(Cmd::Replace, window);
-            if (ui.mouse.pressed && ui.mouse.y < 67) viewport_.reveal = true;
+            if (ui.click({right, 40, w, 27})) viewport_.reveal = true;
         }
         if (ui.button({right + 6, 71, 56, 23}, "Save", false, dirty())) save();
-        if (ui.button({right + 65, 71, 56, 23}, "Undo")) undo(false);
-        if (ui.button({right + 124, 71, 56, 23}, "Redo")) undo(true);
+        if (ui.button({right + 65, 71, 56, 23}, "Undo", false, !d.readOnly)) undo(false);
+        if (ui.button({right + 124, 71, 56, 23}, "Redo", false, !d.readOnly)) undo(true);
         if (ui.button({right + 183, 71, 65, 23}, dirty() ? (discard_ ? "Confirm" : "Discard") : "Reload")) {
             if (dirty()) discard();
             else open(d.path);
@@ -547,7 +626,15 @@ class ScriptInspector {
                 return;
             }
         }
-        viewport_.draw(ui, d, right, top, info, search_, diagnostics_, context_, services_);
+        std::optional<CodeNavigation::Place> before;
+        if (ui.mouse.pressed && !ui.gestures.control && ui.hover({right, top, w, ui.height - top}))
+            before = place();
+        if (viewport_.draw(ui, d, right, top, info, search_, diagnostics_, context_, services_)) {
+            runAction(Cmd::Definition, window);
+            return;
+        }
+        if (before && (viewport_.reveal || std::abs(before->cursor.line - d.row(d.cursor)) >= 5))
+            navigation_.record(std::move(*before), d);
         if (context_.active())
             runAction(context_.draw(ui, {right, top, w, ui.height - top - 48}, actions(), 258, 88), window);
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include "CodeCall.hpp"
 #include "DocumentSession.hpp"
 #include "EditorProject.hpp"
 #include "LspClient.hpp"
@@ -32,9 +33,10 @@ class CodeServices {
     std::uint64_t drafts_{};
     bool background_{}, saving_{}, reflection_{}, compiling_{}, large_{};
     Clock::time_point syncAt_{never}, checkAt_{never}, hoverAt_{never}, pollAt_{};
-    Clock::time_point projectReady_{};
+    Clock::time_point projectReady_{}, detectAt_{never};
     std::size_t cursor_{}, hovered_{std::string::npos}, hoverEnd_{};
-    std::string hover_, signature_, compilerError_;
+    std::string hover_, compilerError_;
+    CodeCall call_;
     std::vector<LspIssue> checked_;
     struct Query {
         Action action;
@@ -67,7 +69,7 @@ class CodeServices {
         const bool switched = file_ != d.path;
         if (switched) {
             file_ = d.path;
-            language_ = lspLanguage(file_);
+            language_ = d.readOnly && !file_.has_extension() ? LspLanguage::Cpp : lspLanguage(file_);
         }
         large_ = d.text.size() > limit;
         background_ |= switched || drafts_ != session.draftsRevision();
@@ -75,6 +77,7 @@ class CodeServices {
         saving_ = !switched && d.history().saved() != saved_ && d.history().saved() == d.history().head();
         saved_ = d.history().saved();
         head_ = d.history().head();
+        cursor_ = d.cursor;
         ++generation_;
         client_.invalidate();
         checker_.cancel();
@@ -82,22 +85,27 @@ class CodeServices {
         checked_.clear();
         compilerError_.clear();
         compiling_ = false;
-        signature_.clear();
+        if (switched || large_) call_.clear();
+        else call_.update(d, true);
         hover_.clear();
         hovered_ = std::string::npos;
         hoverAt_ = never;
-        if (switched || (query_ && query_->head != head_)) query_.reset();
+        if (switched || (query_ && (query_->head != head_ || query_->cursor != cursor_))) query_.reset();
         if (!query_) interactive_ = false;
-        reflection_ = false;
-        checkAt_ = never;
+        detectAt_ = checkAt_ = never;
         if (mode_ == Mode::Off || large_ || language_ == LspLanguage::None) {
+            reflection_ = false;
             client_.stop();
             return;
         }
         if (enabled()) client_.start(language_, project.root, project.build);
-        reflection_ = language_ == LspLanguage::Cpp && ReflectionCheck::uses(d.text);
-        checkAt_ = reflection_ ? now + std::chrono::milliseconds(600) : never;
         syncAt_ = switched || saving_ ? now : now + std::chrono::milliseconds(155);
+        if (switched) reflection_ = false;
+        // Detect C++ reflection once after a typing burst, before the ordinary server sync.
+        if (language_ == LspLanguage::Cpp) {
+            detectAt_ = syncAt_;
+            checkAt_ = now + std::chrono::milliseconds(600);
+        }
         pollAt_ = now;
     }
     void dispatch(const DocumentSession& session, const Query& query) {
@@ -149,8 +157,9 @@ class CodeServices {
         interactive_ = false;
         language_ = {};
         reflection_ = compiling_ = large_ = false;
+        detectAt_ = checkAt_ = never;
         hover_.clear();
-        signature_.clear();
+        call_.clear();
         checked_.clear();
     }
     bool enabled() const { return mode_ == Mode::On || requested_; }
@@ -190,15 +199,21 @@ class CodeServices {
     }
     const auto& issues() const { return reflection_ ? checked_ : client_.diagnostics(); }
     std::string_view hoverHelp() const { return hover_; }
-    std::string_view signatureHelp() const { return signature_; }
+    std::string_view signatureHelp() const { return call_.help(); }
     void request(Action action, const CodeDocument& d, std::string name = {}) {
         if (!activate()) return;
+        if (action == Action::Signature) {
+            if (call_.ask(d)) client_.cancel(Action::Signature);
+            return;
+        }
         interactive_ = action == Action::Definition || action == Action::References || action == Action::Rename;
         if (interactive_) expire_ = Clock::now() + std::chrono::seconds(60);
         query_ = Query{action, d.cursor, d.history().head(), std::move(name)};
     }
     void typed(const CodeDocument& d, char c) {
-        if (!enabled() || client_.failed()) return;
+        if (client_.failed() || d.text.size() > limit) return;
+        if (!enabled() && (c != '(' || language_ != LspLanguage::Cpp || !canNavigate() ||
+                           !CodeCall::needsServer(d))) return;
         if (c == '(' || c == ',') return request(Action::Signature, d);
         if (c == '.' || c == ':' || c == '>') return request(Action::Completion, d);
         if (CodeDocument::word(c)) {
@@ -211,7 +226,7 @@ class CodeServices {
         client_.cancel(Action::Signature);
         client_.cancel(Action::Hover);
         hoverAt_ = never;
-        signature_.clear();
+        call_.clear();
         hover_.clear();
         query_.reset();
     }
@@ -240,16 +255,20 @@ class CodeServices {
             hover_ = d.signature(hovered_, hoverEnd_);
             hoverEnd_ = 0;
         }
+        if (now >= detectAt_) {
+            detectAt_ = never;
+            reflection_ = ReflectionCheck::uses(d.text);
+            if (!reflection_) checkAt_ = never;
+        }
         if (!enabled() && !reflection_) return {};
         if (cursor_ != d.cursor) {
             cursor_ = d.cursor;
             client_.cancel(Action::Completion);
-            client_.cancel(Action::Signature);
+            if (call_.update(d, false)) client_.cancel(Action::Signature);
             client_.cancel(Action::Definition);
             client_.cancel(Action::References);
             client_.cancel(Action::Rename);
             slang_.cancel();
-            signature_.clear();
             if (query_ && query_->cursor != cursor_) query_.reset();
             if (!query_) interactive_ = false;
         }
@@ -276,7 +295,7 @@ class CodeServices {
                     if (!reply->help.empty()) hover_ = std::move(reply->help);
                     break;
                 case Action::Signature:
-                    signature_ = std::move(reply->help);
+                    call_.receive(std::move(reply->help));
                     break;
                 default:
                     interactive_ = false;
@@ -292,12 +311,13 @@ class CodeServices {
             return failed;
         }
         if (!client_.ready()) return {};
-        if (syncAt_ != never && now < syncAt_ && (!query_ || query_->debounce)) return {};
+        if (syncAt_ != never && now < syncAt_ && !call_.immediate() && (!query_ || query_->debounce)) return {};
         if (syncAt_ != never) {
             synchronize(session);
             // Allow clangd to announce its initial indexing job before a cross-file query.
             projectReady_ = now + std::chrono::milliseconds(350);
         }
+        if (call_.dispatch()) client_.request(Action::Signature, lspPosition(d.text, d.cursor));
         if (query_) {
             if (language_ == LspLanguage::Cpp &&
                 (query_->action == Action::Rename || query_->action == Action::References) &&

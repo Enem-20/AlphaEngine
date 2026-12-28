@@ -7,8 +7,11 @@
 #include <set>
 #include <sstream>
 #include "UndoTree.hpp"
+#include "TextChange.hpp"
 #include "CodeLanguages.hpp"
 #include "CodeBlocks.hpp"
+#include "CodeLines.hpp"
+#include "IncludeDirective.hpp"
 #include "LspTypes.hpp"
 #include "WidgetCompletion.hpp"
 
@@ -16,44 +19,26 @@ namespace Editor {
 using namespace Alpha::Engine;
 
 class CodeDocument {
-    struct Change {
-        std::size_t pos;
-        std::string before, after;
-    };
-    UndoTree<Change, 256> history_;
+    UndoTree<TextChange, 256, 8 * 1024 * 1024> history_;
     std::string original_;
+    mutable unsigned compared_{};
+    mutable bool changed_{};
     std::set<std::string, std::less<>> words_, keywords_;
     CodeHints hints_;
     mutable CodeBlocks blocks_;
     std::string owner_;
     std::size_t prefix_{};
     std::vector<CodeSuggestion> semantic_;
-    mutable unsigned indexed_{};
-    mutable int widest_{};
-    mutable std::vector<std::size_t> lines_;
-    const auto& lines() const {
-        if (indexed_ != history_.head() || lines_.empty()) {
-            lines_.assign(1, 0);
-            widest_ = 0;
-            int width = 0;
-            for (std::size_t i = 0; i < text.size(); ++i) {
-                if (text[i] == '\n') {
-                    lines_.push_back(i + 1);
-                    widest_ = std::max(widest_, width);
-                    width = 0;
-                } else if (!continuation(text[i])) width += text[i] == '\t' ? 4 : 1;
-            }
-            widest_ = std::max(widest_, width);
-            indexed_ = history_.head();
-        }
-        return lines_;
-    }
+    mutable CodeLines index_;
+    CodeLines& lines() const { return index_.ensure(text); }
     bool crlf_{}, bom_{}, lua_{}, json_{};
     static bool continuation(char c) { return (static_cast<unsigned char>(c) & 192) == 128; }
     void dictionary() {
-        EditorLanguages::load({path, words_, hints_, text}, keywords_, lua_, json_);
+        EditorLanguages::load({path, words_, hints_}, keywords_, lua_, json_);
         if (json_) return;
+        if (lua_) hints_.indexLua(text, blocks_, history_.head());
         for (std::size_t i = 0; i < text.size();) {
+            if (lua_ && blocks_.color(text, true, history_.head(), i, text.size())) continue;
             if (!word(text[i])) {
                 ++i;
                 continue;
@@ -72,23 +57,40 @@ class CodeDocument {
         else return {};
         auto first = before.size();
         while (first && word(before[first - 1])) --first;
+        if (lua_) {
+            while (first >= 2 && before[first - 1] == '.' && word(before[first - 2])) {
+                --first;
+                while (first && word(before[first - 1])) --first;
+            }
+        }
         auto key = std::string(before.substr(first)) + (text[at - 1] == ':' ? ':' : '.');
-        return std::string(hints_.owner(key, before.substr(0, first), history_.head(), pointer));
+        return std::string(hints_.owner(key, before.substr(0, first), history_.head(), pointer, blocks_, text));
     }
-    void applyEdit(std::size_t pos, std::size_t length, const std::string& value, unsigned revision) {
+    void replay(const TextChange& change, bool forward, unsigned revision) {
+        change.replay(text, forward, [&](auto pos, auto length, std::string_view value) {
+            applyEdit(pos, length, value, revision);
+        });
+    }
+    void applyEdit(std::size_t pos, std::size_t length, std::string_view value, unsigned revision) {
         auto affected = [&](std::size_t size) {
             auto first = begin(pos);
             return std::string_view(text).substr(first, end(pos + size) - first);
         };
-        if (lua_) hints_.luaDeclarations(affected(length), true);
-        text.replace(pos, length, value);
-        if (lua_) hints_.luaDeclarations(affected(value.size()), false);
-        blocks_.invalidate(text, pos, revision);
+        auto affectsDeclarations = [](std::string_view lines) {
+            return lines.contains("function") || lines.contains("--") ||
+                   lines.find_first_of("[]\\") != lines.npos;
+        };
+        const bool declarations = lua_ && affectsDeclarations(affected(length));
+        index_.replace(text, pos, length, value);
+        blocks_.invalidate(text, pos, revision, lua_);
+        if (declarations || (lua_ && affectsDeclarations(affected(value.size()))))
+            hints_.indexLua(text, blocks_, revision);
         move(pos + value.size());
     }
 
   public:
     std::filesystem::path path;
+    bool readOnly{};
     std::string text;
     std::size_t cursor{}, anchor{};
     std::vector<std::string> choices;
@@ -101,7 +103,15 @@ class CodeDocument {
     const CodeDocument* draft(const std::filesystem::path& file) const {
         return file == path && dirty() ? this : nullptr;
     }
-    bool dirty() const { return text != original_; }
+    bool dirty() const {
+        if (text.size() != original_.size()) return true;
+        // Undo branches and manual reversions may have the same content as the saved file.
+        if (compared_ != history_.head()) {
+            changed_ = text != original_;
+            compared_ = history_.head();
+        }
+        return changed_;
+    }
     std::size_t next(std::size_t i) const {
         if (i >= text.size()) return text.size();
         while (++i < text.size() && continuation(text[i])) {
@@ -116,29 +126,31 @@ class CodeDocument {
     }
     std::size_t begin(std::size_t i) const { return i ? text.rfind('\n', i - 1) + 1 : 0; }
     std::size_t end(std::size_t i) const { return std::min(text.size(), text.find('\n', i)); }
-    int column(std::size_t at) const {
-        int n = 0;
-        for (auto i = begin(at); i < at; i = next(i)) n += text[i] == '\t' ? 4 : 1;
-        return n;
-    }
-    std::size_t atColumn(std::size_t start, int col) const {
-        auto i = start;
-        while (i < text.size() && text[i] != '\n' && col > 0) {
-            col -= text[i] == '\t' ? 4 : 1;
-            i = next(i);
+    std::optional<IncludeDirective> includeAt(std::size_t at) const {
+        if (lua_ || json_ || at >= text.size()) return {};
+        auto first = begin(at);
+        if (first >= 2) {
+            const auto previous = text.find_last_not_of(" \t\r\v\f", first - 2);
+            if (previous != text.npos && text[previous] == '\\') return {};
         }
-        return i;
+        const auto stop = end(at);
+        if (blocks_.color(text, false, history_.head(), first, stop) == Palette::codeString) return {};
+        auto include = IncludeDirective::parse(std::string_view(text).substr(first, stop - first));
+        if (!include) return {};
+        include->begin += first;
+        include->end += first;
+        if (at < include->begin || at >= include->end) return {};
+        return include;
     }
-    int maxColumns() const {
-        lines();
-        return widest_;
+    int column(std::size_t at) const { return lines().column(text, std::min(at, text.size())); }
+    std::size_t atColumn(std::size_t start, int col) const {
+        return lines().atColumn(text, std::min(start, text.size()), col);
     }
-    int lineCount() const { return int(lines().size()); }
-    int row(std::size_t at) const {
-        const auto& index = lines();
-        return int(std::upper_bound(index.begin(), index.end(), at) - index.begin()) - 1;
-    }
-    std::size_t lineStart(int line) const { return lines()[std::clamp(line, 0, lineCount() - 1)]; }
+    int maxColumns() const { return lines().widest(); }
+    int lineCount() const { return lines().size(); }
+    int row(std::size_t at) const { return lines().row(at); }
+    std::size_t lineStart(int n) const { return lines().start(n); }
+    const auto& lastEdit() const { return lines().edit(); }
     std::size_t wordEdge(bool right) const {
         auto at = cursor;
         auto kind = [&](std::size_t i) {
@@ -183,6 +195,7 @@ class CodeDocument {
         move(atColumn(lineStart(row(cursor) + dir), column(cursor)), extend);
     }
     void indent(bool remove) {
+        if (readOnly) return;
         if (!remove && cursor == anchor) {
             replace(std::string(4 - column(cursor) % 4, ' '));
             return;
@@ -218,6 +231,7 @@ class CodeDocument {
         }
     }
     void newline() {
+        if (readOnly) return;
         const auto from = std::min(cursor, anchor), to = std::max(cursor, anchor);
         auto start = begin(from), i = start;
         while (i < from && (text[i] == ' ' || text[i] == '\t')) ++i;
@@ -239,6 +253,8 @@ class CodeDocument {
         move(target);
     }
     void move(std::size_t at, bool extend = false) {
+        at = std::min(at, text.size());
+        while (at && at < text.size() && continuation(text[at])) --at;
         cursor = at;
         if (!extend) anchor = at;
         choices.clear();
@@ -248,6 +264,7 @@ class CodeDocument {
         return text.substr(std::min(anchor, cursor), std::max(anchor, cursor) - std::min(anchor, cursor));
     }
     void replace(std::string value) {
+        if (readOnly) return;
         if (value.empty() && cursor == anchor) return;
         auto pos = std::min(cursor, anchor);
         auto before = selection();
@@ -264,18 +281,22 @@ class CodeDocument {
         if (sample.size() > end) fragment += "...";
         std::string label = before.empty() ? "Insert " : value.empty() ? "Delete " : "Replace with ";
         label += sample == "\n" ? "newline" : "'" + fragment + "'";
-        auto& change = history_.append(std::move(label), Change{pos, std::move(before), std::move(value)});
-        applyEdit(pos, change.before.size(), change.after, history_.head());
+        commit(TextChange{pos, std::move(before), std::move(value)}, std::move(label));
+    }
+    void commit(TextChange change, std::string label) {
+        if (readOnly || change.empty()) return;
+        auto& stored = history_.append(std::move(label), std::move(change));
+        replay(stored, true, history_.head());
     }
     const auto& history() const { return history_; }
     void checkout(unsigned id) {
-        history_.visit(id, [&](const Change& change, bool forward) {
-            const auto& from = forward ? change.before : change.after;
-            const auto& to = forward ? change.after : change.before;
-            applyEdit(change.pos, from.size(), to, id);
-        });
+        if (readOnly) return;
+        history_.visit(id, [&](const TextChange& change, bool forward) { replay(change, forward, id); });
     }
     void undo(bool redo = false) { checkout(history_.target(redo)); }
+    unsigned lexicalColor(std::size_t at) const {
+        return at < text.size() ? blocks_.color(text, lua_, history_.head(), at, at + 1, json_) : 0;
+    }
     void suggest(bool force = false) {
         choices.clear();
         semantic_.clear();
@@ -286,17 +307,20 @@ class CodeDocument {
         if (force) dictionary();
         owner_.clear();
         auto source = std::string_view(text);
-        if (!json_ && cursor) {
-            auto pos = cursor - 1;
-            if (blocks_.color(source, lua_, history_.head(), pos, cursor) == Palette::codeComment) return;
-        }
+        const unsigned color = cursor && !json_ ? lexicalColor(cursor - 1) : 0;
+        if (color == Palette::codeComment) return;
+        if (color == Palette::codeString &&
+            (!prefix_ || (text[prefix_ - 1] != '"' && text[prefix_ - 1] != '\''))) return;
         if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices)) return;
+        if (color == Palette::codeString) return;
         if (!json_) owner_ = memberOwner(prefix_);
         if (owner_.empty()) owner_ = hints_.scope(source.substr(0, prefix_));
         if (hints_.complete(owner_, prefix, choices)) return;
         if (!force && prefix.size() < 2) return;
+        // A global dictionary is not a list of members of an unresolved receiver.
+        if (owner_.ends_with('.') || (owner_.ends_with(':') && !owner_.ends_with("::"))) return;
         for (auto it = words_.lower_bound(prefix); it != words_.end() && it->starts_with(prefix); ++it)
-            if (*it != prefix) choices.push_back(*it);
+            if (*it != prefix && (owner_.empty() || !keywords_.contains(*it))) choices.push_back(*it);
     }
     std::string_view signature(std::size_t start, std::size_t end) const {
         auto source = std::string_view(text);
@@ -335,7 +359,7 @@ class CodeDocument {
             key.append(candidate, 0, lua_ ? candidate.find('(') : candidate.npos);
             return hints_.signature(key);
         }
-        if (json_) return {};
+        if (json_ || (cursor && lexicalColor(cursor - 1))) return {};
         const auto start = begin(cursor);
         auto line = std::string_view(text).substr(start, cursor - start);
         if (auto syntax = hints_.syntax(line); !syntax.empty()) return syntax;
@@ -348,10 +372,12 @@ class CodeDocument {
             auto exact = signature(token, endToken);
             if (!exact.empty()) return exact;
         }
+        if (line.find('(') == line.npos) return {};
         auto paren = cursor;
         unsigned depth{};
         while (paren > start) {
             --paren;
+            if ((text[paren] == '(' || text[paren] == ')') && lexicalColor(paren)) continue;
             if (text[paren] == ')') ++depth;
             else if (text[paren] == '(') {
                 if (!depth) break;
@@ -403,6 +429,7 @@ class CodeDocument {
         lua_ = path.extension() == ".lua";
         json_ = path.extension() == ".json" || path.extension() == ".mat";
         move(0);
+        index_.reset();
         history_.reset();
         blocks_ = {};
         WidgetSymbols::shared().refresh();
@@ -421,15 +448,18 @@ class CodeDocument {
         if (bom_) bytes.erase(0, 3);
         auto saved = normalize(std::move(bytes));
         if (saved != text) {
-            history_.append("Sync file", Change{0, text, saved});
+            history_.append("Sync file", TextChange{0, text, saved});
+            index_.reset();
             text = std::move(saved);
             move(std::min(cursor, text.size()));
         }
         original_ = text;
         history_.markSaved();
+        compared_ = 0;
         dictionary();
     }
     Status write() {
+        if (readOnly) return fail("Read-only file");
         if (path.empty()) return fail("No file selected");
         auto file = readDocumentFile(path);
         if (!file || *file != encode(original_))
@@ -437,43 +467,27 @@ class CodeDocument {
         if (auto result = writeDocumentFile(path, encode(text)); !result) return result;
         original_ = text;
         history_.markSaved();
+        compared_ = 0;
         dictionary();
         return {};
     }
 
   public:
     unsigned token(std::size_t& i, std::size_t stop) const {
-        if (!json_)
-            if (auto color = blocks_.color(text, lua_, history_.head(), i, stop)) return color;
+        if (auto color = blocks_.color(text, lua_, history_.head(), i, stop, json_)) return color;
         auto start = i;
         char first = text[i];
         i = next(i);
-        if (!json_ && (lua_ ? first == '-' : first == '/') && i < stop && text[i] == first) {
-            i = stop;
-            return Palette::codeComment;
-        }
-        if (first == '"' || (!json_ && first == '\'')) {
-            while (i < stop) {
-                char c = text[i++];
-                if (c == first) {
-                    if (json_) {
-                        auto after = text.find_first_not_of(" \t\r\n", i);
-                        if (after != std::string::npos && text[after] == ':') return Palette::codeProperty;
-                    }
-                    break;
-                }
-                if (c == '\\' && i < stop) ++i;
-            }
-            return Palette::codeString;
-        }
         if ((json_ && first == '-') || (first >= '0' && first <= '9')) {
             if (!json_ && first == '0' && i < stop && (text[i] == 'x' || text[i] == 'X')) {
                 ++i;
-                while (i < stop && std::isxdigit(static_cast<unsigned char>(text[i]))) ++i;
+                while (i < stop && (std::isxdigit(static_cast<unsigned char>(text[i])) ||
+                       (!lua_ && text[i] == '\'' && i + 1 < stop && std::isxdigit(static_cast<unsigned char>(text[i+1]))))) ++i;
                 return Palette::codeNumber;
             }
             auto digits = [&] {
-                while (i < stop && text[i] >= '0' && text[i] <= '9') ++i;
+                while (i < stop && (std::isdigit(static_cast<unsigned char>(text[i])) ||
+                       (!json_ && !lua_ && text[i] == '\'' && i + 1 < stop && std::isdigit(static_cast<unsigned char>(text[i+1]))))) ++i;
             };
             digits();
             if (i < stop && text[i] == '.') {

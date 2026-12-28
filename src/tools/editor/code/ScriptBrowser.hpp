@@ -8,9 +8,11 @@ class ScriptBrowser {
     ScrollBar scriptsBar_;
     int page_{};
     std::vector<Path> files_;
+    unsigned revision_{};
     Path root_{Editor::project.root};
 
   public:
+    unsigned revision() const { return revision_; }
     const auto& files() {
         if (files_.empty()) refresh();
         return files_;
@@ -39,6 +41,7 @@ class ScriptBrowser {
                 files_.push_back(path);
         }
         std::ranges::sort(files_);
+        ++revision_;
     }
     void draw(Surface& ui, int width, int top, const Path& current, auto modified, auto open,
               std::string& info) {

@@ -129,8 +129,8 @@ inline Status checkLspEdits(const std::filesystem::path& dir) {
         return fail("Workspace undo overwrote a newer edit in another file");
     if (!session.open(lua, false) || !model.undo(session) || session.drafts() != renamed || !model.undo(session) ||
         session.drafts() != initial || !model.undo(session, true) || !session.open(cpp, false) || !session.save() ||
-        readDocumentFile(lua) != second)
-        return fail("Workspace undo from a peer or single-document save failed");
+        readDocumentFile(lua) != "\xef\xbb\xbflocal longer = 1\r\nlonger()\r\n" || !session.drafts().empty())
+        return fail("Workspace undo from a peer or linked save failed");
     fs::path failed;
     if (!session.saveAll(failed) || !session.drafts().empty() ||
         readDocumentFile(lua) != "\xef\xbb\xbflocal longer = 1\r\nlonger()\r\n" ||
@@ -147,9 +147,11 @@ inline Status checkLspEdits(const std::filesystem::path& dir) {
         session.draft(lua)->text != initial.at(lua) || !session.draft(slang) || session.draft(slang)->text != third ||
         !model.checkout(session, changed) || !session.drafts().empty())
         return fail("A saved workspace rename was lost during history navigation");
-    if (!session.open(lua, false) || !session.reload() || !session.open(cpp, false) || model.undo(session) ||
+    if (!session.open(lua, false) || !session.reload() || !session.open(cpp, false) || !model.undo(session) ||
+        doc.text != initial.at(cpp) || !session.draft(lua) || session.draft(lua)->text != initial.at(lua) ||
+        !session.draft(slang) || session.draft(slang)->text != third || !model.undo(session, true) ||
         !session.drafts().empty())
-        return fail("A discarded peer history allowed partial workspace undo");
+        return fail("Reloading an unchanged peer broke linked undo or redo");
     return {};
 }
 }

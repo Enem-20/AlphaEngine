@@ -74,6 +74,40 @@ int number(const Value& v, int fallback) {
 Object position(LspPosition p) {
     return {{"line", p.line}, {"character", p.character}};
 }
+
+static bool split(std::string_view text, std::size_t at) {
+    return at && at < text.size() &&
+           ((text[at] & 0xc0) == 0x80 || (text[at - 1] == '\r' && text[at] == '\n'));
+}
+Object change(std::string_view previous, std::string_view current) {
+    constexpr std::size_t block = 64;
+    auto shared = std::min(previous.size(), current.size());
+    std::size_t start{};
+    while (shared - start >= block && previous.substr(start, block) == current.substr(start, block))
+        start += block;
+    while (start < shared && previous[start] == current[start]) ++start;
+    while (split(previous, start) || split(current, start)) --start;
+    auto end = previous.size(), next = current.size();
+    while (std::min(end, next) - start >= block &&
+           previous.substr(end - block, block) == current.substr(next - block, block)) {
+        end -= block;
+        next -= block;
+    }
+    while (end > start && next > start && previous[end - 1] == current[next - 1]) {
+        --end;
+        --next;
+    }
+    while (split(previous, end) || split(current, next)) {
+        ++end;
+        ++next;
+    }
+    auto first = lspPosition(previous, start);
+    auto last = lspPosition(previous.substr(start), end - start);
+    if (!last.line) last.character += first.character;
+    last.line += first.line;
+    return {{"range", Object{{"start", position(first)}, {"end", position(last)}}},
+            {"text", current.substr(start, next - start)}};
+}
 static std::optional<LspRange> range(const Value& v) {
     auto read = [](const Value& point) {
         return LspPosition{unsigned(number(field(point, "line"))), unsigned(number(field(point, "character")))};
@@ -139,19 +173,60 @@ std::string help(const Value& result, bool signature) {
     auto& sig = items[std::min<std::size_t>(number(field(result, "activeSignature"), 0), items.size() - 1)];
     return markup(field(sig, "label")) + "\n" + markup(field(sig, "documentation"));
 }
+static void addLocation(std::vector<LspLocation>& out, const Value& item) {
+    bool link = item.find("targetUri");
+    auto at = range(field(item, link ? "targetSelectionRange" : "range"));
+    if (!at) return;
+    auto file = path(str(field(item, link ? "targetUri" : "uri")));
+    if (!file.empty()) out.push_back({std::move(file), *at});
+}
 std::vector<LspLocation> locations(const Value& result) {
     std::vector<LspLocation> out;
-    auto add = [&](const Value& item) {
-        bool link = item.find("targetUri");
-        auto file = path(str(field(item, link ? "targetUri" : "uri")));
-        auto at = range(field(item, link ? "targetSelectionRange" : "range"));
-        if (!file.empty() && at) out.push_back({std::move(file), *at});
-    };
-    if (result.getIf<Object>()) add(result);
-    for (auto& item : list(result)) {
-        if (out.size() == 4096) break;
-        add(item);
+    out.reserve(std::min(list(result).size(), std::size_t{16384}));
+    if (result.getIf<Object>()) addLocation(out, result);
+    for (auto& item : list(result)) addLocation(out, item);
+    return out;
+}
+std::optional<std::vector<LspLocation>> locationBatches(std::string_view packet, int id) {
+    constexpr std::size_t batch = 64 * 1024;
+    if (id <= 1 || packet.size() < batch) return {};
+    auto first = packet.find('['), last = packet.rfind(']');
+    if (first >= 1024 || last == packet.npos || last <= first || packet.size() - last > 1024) return {};
+    std::string envelope(packet.substr(0, first + 1));
+    envelope += packet.substr(last);
+    auto header = Codec{}.parse(envelope);
+    if (!header || number(field(*header, "id")) != id || header->find("method") || header->find("error") ||
+        !field(*header, "result").getIf<Array>())
+        return {};
+
+    std::vector<LspLocation> out;
+    out.reserve(std::min((last - first) / 100, std::size_t{16384}));
+    std::string part;
+    unsigned depth{};
+    bool quoted{};
+    for (auto i = first + 1; i <= last; ++i) {
+        auto c = packet[i];
+        if (quoted) {
+            if (c == '\\') ++i;
+            else if (c == '"') quoted = false;
+        } else if (c == '"') quoted = true;
+        else if (c == '[' || c == '{') {
+            if (++depth + 2 > maxDepth) return {};
+        }
+        else if ((c == ',' && !depth && i - first >= batch) || i == last) {
+            part.assign(1, '[');
+            part.append(packet.substr(first + 1, i - first - 1));
+            part += ']';
+            auto items = Codec{}.parse(part);
+            if (!items || list(*items).empty()) return {};
+            for (const auto& item : list(*items)) addLocation(out, item);
+            first = i;
+        } else if (c == ']' || c == '}') {
+            if (!depth) return {};
+            --depth;
+        }
     }
+    if (first != last || depth || quoted) return {};
     return out;
 }
 std::vector<LspIssue> issues(const Value& result) {

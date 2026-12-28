@@ -78,12 +78,35 @@ class CodeMethods {
                 continue;
             auto before = trim(source.substr(0, at));
             if (last(before) == "Application" || before.ends_with("concept Application = requires(")) return true;
+            if (last(before) == "class" || last(before) == "typename") return false;
             if (last(before) != "using") continue;
             auto definition = source.substr(at + type.size());
             definition = definition.substr(0, definition.find(';'));
             return sceneApplication(trim(definition));
         }
         return false;
+    }
+    // Keep declarations in open scopes. Completed functions, including their
+    // template parameters, cannot supply the type of a later receiver.
+    static std::string visible(View code) {
+        std::string result(code);
+        unsigned depth{};
+        auto end = code.size();
+        for (auto i = end; i--;) {
+            if (code[i] == '}') {
+                if (!depth) end = i + 1;
+                ++depth;
+            } else if (depth && code[i] == '{' && !--depth) {
+                auto first = code.find_last_of("{};", i);
+                first = first == View::npos ? 0 : first + 1;
+                auto head = trim(code.substr(first, i - first));
+                // Preserve variables with braced initializers.
+                if (head.contains(')') || head.starts_with("template") ||
+                    head.starts_with("class ") || head.starts_with("struct ")) i = first;
+                std::fill(result.begin() + i, result.begin() + end, ' ');
+            }
+        }
+        return result;
     }
     static void members(View body, bool visible, auto&& add) {
         unsigned depth{};
@@ -153,11 +176,11 @@ class CodeMethods {
         }
     }
     static View cpp(View key, View source, auto&& add) {
-        if (source.size() > 32768) source.remove_prefix(source.size() - 32768);
-        auto type = typeOf(key.substr(0, key.size() - 1), source);
+        auto context = visible(source);
+        auto type = typeOf(key.substr(0, key.size() - 1), context);
         if (type.empty()) return {};
         if (type == "Runtime") return "runtime.";
-        if (application(type, source)) {
+        if (application(type, context)) {
             add("start", "(Runtime& runtime)", "Status");
             add("frame", "(Runtime& runtime, float dt)", "Status");
             return key;

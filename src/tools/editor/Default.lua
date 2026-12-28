@@ -16,7 +16,8 @@ editor:layout(Column{retain=true,
             active=function() return s.paused end, enabled=function() return s.playing end},
         Button{text="Step", width=60, action="Step", enabled=function() return s.playing end},
         Space{},
-        Label{width=function() return s.width>=900 and 336 or 222 end,
+        CodeNavigation{width=56, visible=function() return s.width>=680 end},
+        Label{width=function() return s.width>=900 and 276 or 162 end,
             visible=function() return s.width>=680 end, center=true, text=function()
             if s.building then return "Building  /  "..s.project end
             if s.playing then return s.sceneName.."  /  Frame "..s.frame end

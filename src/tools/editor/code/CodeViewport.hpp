@@ -1,5 +1,7 @@
 #pragma once
 #include "CodeSearch.hpp"
+#include "CodeLayout.hpp"
+#include <span>
 #include "DebugMarkers.hpp"
 #include "CodeIssues.hpp"
 #include "CodeHelp.hpp"
@@ -50,72 +52,25 @@ class CodeViewport {
             ui.text({box.x + 8, box.y + 5 + i * 20, width - 16, 20}, rows[i], i ? Palette::text : Palette::heading);
     }
     ScrollBar horizontal_, vertical_;
-    struct Row { std::size_t start, stop; int number, column; };
-    std::vector<Row> wrapped_;
-    int wrapWidth_{};
-    unsigned wrapRevision_{};
-    std::filesystem::path wrapPath_;
-    void layout(const CodeDocument& d, int cols) {
-        if (wrapWidth_ == cols && wrapRevision_ == d.history().head() && wrapPath_ == d.path) return;
-        wrapWidth_ = cols;
-        wrapRevision_ = d.history().head();
-        wrapPath_ = d.path;
-        wrapped_.clear();
-        for (int n = 0; n < d.lineCount(); ++n) {
-            auto start = d.lineStart(n), end = d.end(start);
-            int column = 0;
-            do {
-                auto stop = start, space = start;
-                int width = 0, spaceWidth = 0;
-                while (stop < end) {
-                    const int step = d.text[stop] == '\t' ? 4 : 1;
-                    if (width + step > cols) break;
-                    width += step;
-                    const bool separator = d.text[stop] == ' ' || d.text[stop] == '\t';
-                    stop = d.next(stop);
-                    if (separator) { space = stop; spaceWidth = width; }
-                }
-                if (stop < end && space > start) { stop = space; width = spaceWidth; }
-                wrapped_.push_back({start, stop, n, column});
-                column += width;
-                start = stop;
-            } while (start < end);
-        }
-    }
-    Token line(Surface& ui, Box area, std::size_t startOfLine, std::size_t stop, int left, CodeDocument& d) {
+    CodeLayout layout_;
+    using Row = CodeLayout::Row;
+    static Token line(Surface& ui, Box area, Row row, int left, const CodeDocument& d) {
         Token hit;
         const bool inspect = ui.hover(area);
-        auto pos = startOfLine;
-        auto end = d.end(pos);
-        int column = 0;
-        while (pos < stop && (column - left) * 9 < area.w) {
-            const auto token = pos;
-            auto start = pos;
-            auto color = d.token(pos, end);
-            const auto tokenEnd = pos;
-            pos = std::min(pos, stop);
-            int x = area.x + (column - left) * 9;
-            if (d.text[start] == '\t') {
-                column += 4;
-                continue;
-            }
-            auto shown = start;
-            while (start < pos) {
-                if (column < left) shown = d.next(start);
-                start = d.next(start);
-                ++column;
-            }
-            if (shown == pos) continue;
-            x = std::max(x, area.x);
-            if (inspect && CodeDocument::word(d.text[token]) && color != Palette::codeNumber &&
-                color != Palette::codeKeyword && color != Palette::codeComment && color != Palette::codeString) {
-                const int edge = area.x + std::min(area.w, (column - left) * 9);
-                Box bounds{x, area.y, edge - x, area.h};
-                if (ui.hover(bounds)) hit = {token, tokenEnd, bounds};
-            }
-            ui.text({x, area.y, area.x + area.w - x, area.h},
-                    std::string_view(d.text).substr(shown, pos - shown), color, false, true);
-        }
+        CodeLayout::paint(d, row, left, (area.w + 8) / 9,
+            [&](auto token, auto end, int column, int width, auto color) {
+                const int x = area.x + column * 9;
+                const int space = area.x + area.w - x;
+                if (inspect && CodeDocument::word(d.text[token]) && color != Palette::codeNumber &&
+                    color != Palette::codeKeyword && color != Palette::codeComment && color != Palette::codeString) {
+                    Box bounds{x, area.y, std::min(space, width * 9), area.h};
+                    if (ui.hover(bounds)) hit = {token, end, bounds};
+                }
+            },
+            [&](int column, auto shown, auto color) {
+                const int x = area.x + column * 9;
+                ui.text({x, area.y, area.x + area.w - x, area.h}, shown, color, false, true);
+            });
         return hit;
     }
 
@@ -124,25 +79,13 @@ class CodeViewport {
     DebugMarkers* markers{};
     int pageRows{10}, first{}, left{};
     bool drag{}, reveal{}, wrap{}, hideSignature{};
-    void resetWrap() { wrapWidth_ = 0; }
+    void resetWrap() { layout_.reset(); }
     void toggleWrap() { wrap = !wrap; first = left = 0; reveal = true; }
     void vertical(CodeDocument& document, int step, bool extend) {
-        if (!wrap || !wrapWidth_) {
-            document.vertical(step, extend);
-            return;
-        }
-        layout(document, wrapWidth_);
-        const auto current = std::prev(std::ranges::upper_bound(wrapped_, document.cursor, {}, &Row::start));
-        const int next = std::clamp(int(current - wrapped_.begin()) + step, 0, int(wrapped_.size()) - 1);
-        const auto& target = wrapped_[next];
-        const int column = document.column(document.cursor) - current->column;
-        auto position = document.atColumn(target.start, column);
-        if (next + 1 < int(wrapped_.size()) && wrapped_[next + 1].number == target.number &&
-            position >= target.stop)
-            position = document.prev(target.stop);
-        document.move(std::min(position, target.stop), extend);
+        if (wrap && layout_.width()) layout_.vertical(document, step, extend);
+        else document.vertical(step, extend);
     }
-    void draw(Surface& ui, CodeDocument& d, int right, int top, const std::string& info, CodeSearch& search_,
+    bool draw(Surface& ui, CodeDocument& d, int right, int top, const std::string& info, CodeSearch& search_,
               CodeDiagnostics& diagnostics_, ContextMenu<EditorCommand>& context_, CodeServices& service) {
         int w = ui.width - right, h = ui.height - 63;
         top = search_.draw(ui, d, right, top, reveal);
@@ -155,13 +98,13 @@ class CodeViewport {
         const int bottom = ui.height - 48 - list.height;
         int cols = std::max(4, (w - 58) / 9);
         int bar = wrap ? 0 : ScrollBar::thickness + 1;
-        if (wrap) layout(d, cols);
+        const std::span<const Row> wrapped = wrap ? std::span<const Row>(layout_.layout(d, cols)) : std::span<const Row>{};
         auto visual = [&](int n) -> Row {
-            if (wrap) return wrapped_[n];
+            if (wrap) return wrapped[n];
             auto start = d.lineStart(n);
             return {start, d.end(start), n, 0};
         };
-        int lines = wrap ? int(wrapped_.size()) : d.lineCount();
+        int lines = wrap ? int(wrapped.size()) : d.lineCount();
         auto position = [&](int n, int column) {
             if (n >= lines) return d.text.size();
             auto segment = visual(std::max(0, n));
@@ -171,8 +114,8 @@ class CodeViewport {
         int x = right + 48, y = top;
         pageRows = std::max(1, rows - 1);
         int row = d.row(d.cursor), col = d.column(d.cursor);
-        const int cursorRow = wrap ? int(std::ranges::upper_bound(wrapped_, d.cursor, {}, &Row::start) -
-                                          wrapped_.begin()) - 1 : row;
+        const int cursorRow = wrap ? int(std::ranges::upper_bound(wrapped, d.cursor, {}, &Row::start) -
+                                          wrapped.begin()) - 1 : row;
         if (reveal) {
             if (markers && markers->line == row + 1 && markers->current == d.path)
                 first = cursorRow - rows / 2;
@@ -209,13 +152,26 @@ class CodeViewport {
         bool popup = suggestions && cursorRow >= first && cursorRow < first + rows;
         Token token;
         const bool overCode = !context_.active() && ui.hover(page) && !(popup && ui.hover(menu));
-        if (overCode) ui.cursor(page, CursorShape::Text);
+        std::optional<IncludeDirective> include;
+        if (overCode && ui.gestures.control && (!drag || ui.mouse.pressed)) {
+            const int n = first + int(ui.mouse.y - y) / 20;
+            if (n < lines) {
+                const auto segment = visual(n);
+                const auto at = d.atColumn(segment.start, left + int((ui.mouse.x - x) / 9));
+                if (at < segment.stop) include = d.includeAt(at);
+                if (include && ui.mouse.pressed) {
+                    d.move(at);
+                    popup = false;
+                }
+            }
+        }
+        if (overCode) ui.cursor(page, include ? CursorShape::Hand : CursorShape::Text);
         if (ui.mouse.pressed) {
             if (overCode) {
                 search_.close();
                 hideSignature = false;
             }
-            drag = overCode && !(ui.gestures.control && service.canNavigate());
+            drag = overCode && !include && !(ui.gestures.control && service.canNavigate());
         }
         if (!ui.mouse.down && !ui.mouse.pressed) drag = false;
         const bool debug = markers && DebugMarkers::supports(d.path);
@@ -264,8 +220,12 @@ class CodeViewport {
                     : cursorRow == n              ? Palette::text
                                             : Palette::muted,
                     true);
-            const auto hit = line(ui, {x, top, page.w, 20}, d.lineStart(logical), stop, left + column, d);
-            if (overCode && hit.end) token = hit;
+            const auto hit = line(ui, {x, top, page.w, 20}, {pos, stop, logical, column}, left, d);
+            if (include && include->begin < stop && include->end > pos) {
+                const int l = std::clamp(d.column(std::max(pos, include->begin)) - left - column, 0, cols);
+                const int r = std::clamp(d.column(std::min(stop, include->end)) - left - column, 0, cols);
+                ui.fill({x + l * 9, top + 18, (r - l) * 9, 1}, Palette::heading);
+            } else if (overCode && hit.end) token = hit;
             if (!search_.active() && cursorRow == n && cx >= x && cx < x + page.w)
                 ui.fill({cx, top + 1, 1, 18}, Palette::text);
         }
@@ -319,6 +279,7 @@ class CodeViewport {
                     (hint.empty() ? (service.supported() ? std::string(service.status()) + "   F12   Shift+F12   F2" : info)
                                   : std::string(hint.substr(0, hint.find('\n')))),
                 Palette::secondary);
+        return include && ui.mouse.pressed;
     }
 };
 }

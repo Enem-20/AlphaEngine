@@ -41,8 +41,6 @@ namespace Editor {
 namespace {
 using Path = std::filesystem::path;
 constexpr std::size_t maxPacket = 16 * 1024 * 1024;
-constexpr std::size_t maxQueued = 32 * 1024 * 1024;
-constexpr std::size_t maxMessages = 512;
 constexpr std::size_t maxHeader = 8192;
 
 class MessageQueue {
@@ -51,7 +49,8 @@ class MessageQueue {
 
   public:
     bool push(std::string&& json) {
-        if (messages_.size() >= maxMessages || json.size() > maxQueued - bytes_) return false;
+        if (messages_.size() >= LspTransport::maxMessages || json.size() > LspTransport::maxQueued - bytes_)
+            return false;
         bytes_ += json.size();
         messages_.push_back(std::move(json));
         return true;
@@ -413,7 +412,7 @@ struct LspTransport::State {
     std::string failure;
     std::thread worker;
 
-    const char* exchange(Server& server) {
+    const char* exchange(Server& server, const Receive& receive) {
         PacketReader reader;
         std::array<char, 32768> buffer;
         std::string header, json;
@@ -424,7 +423,8 @@ struct LspTransport::State {
             if (count < 0 || (!count && exited))
                 return reader.incomplete() ? "Incomplete LSP packet" : "Language server disconnected";
             if (count) {
-                auto error = reader.accept({buffer.data(), std::size_t(count)}, [this](std::string&& packet) {
+                auto error = reader.accept({buffer.data(), std::size_t(count)}, [&](std::string&& packet) {
+                    if (receive) return receive(std::move(packet));
                     std::lock_guard guard(lock);
                     return incoming.push(std::move(packet));
                 });
@@ -474,15 +474,15 @@ struct LspTransport::State {
     }
 
     void run(const Path& executable, std::vector<std::string> arguments, const Path& cwd, LspLaunch launch,
-             Prepare prepare) {
+             Prepare prepare, Receive receive) {
         const char* error{};
         {
             std::jthread refresh;
             if (prepare && !stopping.load()) refresh = prepare(arguments, stopping);
             if (!stopping.load()) {
                 Server server;
-                error = server.launch(executable, arguments, cwd, launch, optimized) ? exchange(server)
-                                                                                    : "Cannot launch language server";
+                error = server.launch(executable, arguments, cwd, launch, optimized) ? exchange(server, receive)
+                                                                                   : "Cannot launch language server";
             }
         }
         std::lock_guard guard(lock);
@@ -498,7 +498,7 @@ LspTransport::~LspTransport() {
 }
 
 bool LspTransport::start(const Path& executable, const std::vector<std::string>& arguments, const Path& cwd,
-                         LspLaunch launch, Prepare prepare) {
+                         LspLaunch launch, Prepare prepare, Receive receive) {
     auto& state = *state_;
     if (running()) return false;
     if (state.worker.joinable()) state.worker.join();
@@ -516,7 +516,8 @@ bool LspTransport::start(const Path& executable, const std::vector<std::string>&
         state.stopping.store(false);
         state.active.store(true);
     }
-    state.worker = std::thread(&State::run, &state, executable, arguments, cwd, launch, std::move(prepare));
+    state.worker = std::thread(&State::run, &state, executable, arguments, cwd, launch, std::move(prepare),
+                               std::move(receive));
     return true;
 }
 

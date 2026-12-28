@@ -13,6 +13,12 @@
 #include "ComponentFileChecks.hpp"
 #include "LspEditsChecks.hpp"
 #include "CodeHintChecks.hpp"
+#include "CodeUndoChecks.hpp"
+#include "LinkedSaveChecks.hpp"
+#include "CodeLayoutChecks.hpp"
+#include "CodeCallChecks.hpp"
+#include "IncludeDirectiveChecks.hpp"
+#include "CodeNavigationChecks.hpp"
 #include "CodeInteractionChecks.hpp"
 #include "ProjectAssetChecks.hpp"
 #include "AssetRegistryChecks.hpp"
@@ -34,6 +40,7 @@
 #include "DebugToolsChecks.hpp"
 #include "DebugGameViewChecks.hpp"
 #include "ProfilerDockChecks.hpp"
+#include "RetainedCodeChecks.hpp"
 #include "MixedViewChecks.hpp"
 #include "HierarchyChecks.hpp"
 #include "SceneCompositionChecks.hpp"
@@ -2167,6 +2174,12 @@ struct WorkspaceChecks {
         if (auto status = checkComponentCreation(file.parent_path() / "hierarchy/components"); !status)
             return status;
         if (auto status = checkCodeHints(); !status) return status;
+        if (auto status = checkCodeUndo(); !status) return status;
+        if (auto status = checkCodeLayout(); !status) return status;
+        if (auto status = checkLinkedSave(file.parent_path() / "hierarchy"); !status) return status;
+        if (auto status = checkCodeCall(); !status) return status;
+        if (auto status = checkIncludeDirective(); !status) return status;
+        if (auto status = checkCodeNavigation(w.ui_, file.parent_path() / "hierarchy"); !status) return status;
         if (auto status = checkCodeInteractions(w.ui_); !status) return status;
         if (auto status = checkLspEdits(file.parent_path() / "hierarchy/lsp-edits"); !status)
             return status;
@@ -2193,6 +2206,8 @@ struct WorkspaceChecks {
         if (auto status = checkProfilerDock(w.ui_, w.runtime_, file.parent_path() / "hierarchy/editor.dock", [&] {
                 return EditorFrame(w.document_, w.components_, w.script_, w.ui_, w.play_, w.runtime_, nullptr);
             }); !status) return status;
+        if (auto status = checkRetainedCode(w.document_, w.components_, w.play_, w.runtime_, w.modules_,
+                                            file.parent_path() / "hierarchy"); !status) return status;
         if (auto status = checkMixedView(w.runtime_, w.ui_); !status) return status;
         if (auto status = checkHierarchyTree(w.ui_); !status) return status;
         if (auto status = checkSceneComposition(file.parent_path() / "hierarchy/composition"); !status) return status;

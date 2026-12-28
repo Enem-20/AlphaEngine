@@ -25,6 +25,7 @@ class ReflectionCheck {
         std::string error;
     };
     ReflectionCheck();
+    explicit ReflectionCheck(std::filesystem::path compiler);
     ~ReflectionCheck();
     static bool uses(std::string_view text);
     void request(const std::filesystem::path& build, const std::filesystem::path& file, std::string_view text,

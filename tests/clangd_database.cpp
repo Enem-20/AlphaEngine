@@ -55,20 +55,43 @@ int main() {
     CHECK(*(*entries)[1].find("arguments") == Value(Array{"g++", "-DTEST=-freflection", "-Wextra", "-c", "b.cpp"}));
 
     const auto stamp = fs::last_write_time(source);
-    std::ofstream(source) << R"([{"directory":"x","file":"a.cpp","command":"g++ -freflection -DUPDATED a.cpp"}])";
-    fs::last_write_time(source, stamp + 2s);
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (!read(cache).contains("-DUPDATED")) {
-        CHECK(std::chrono::steady_clock::now() < deadline);
-        std::this_thread::sleep_for(20ms);
-    }
+    auto replace = [&](std::string_view flag, fs::file_time_type time) {
+        std::ofstream(source) << R"([{"directory":"x","file":"a.cpp","command":"g++ -freflection -D)"
+                              << flag << R"( a.cpp"}])";
+        fs::last_write_time(source, time);
+    };
+    auto waitFor = [&](std::string_view flag) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!read(cache).contains(flag)) {
+            CHECK(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(20ms);
+        }
+    };
+    replace("UPDATED", stamp + 2s);
+    waitFor("-DUPDATED");
+    const auto same = fs::last_write_time(source);
+    const auto size = fs::file_size(source);
+    replace("CHANGED", same);
+    CHECK(fs::file_size(source) == size);
+    waitFor("-DCHANGED");
+    replace("EARLIER", stamp - 1h);
+    waitFor("-DEARLIER");
     watcher.request_stop();
     watcher.join();
     CHECK(!read(cache).contains("-freflection"));
+    const auto cached = fs::last_write_time(cache);
+    args.clear();
+    CHECK(database(args, stopping).joinable() && fs::last_write_time(cache) == cached);
+    replace("RESTART", fs::last_write_time(source));
+    args.clear();
+    CHECK(database(args, stopping).joinable() && read(cache).contains("-DRESTART"));
+    std::ofstream(cache) << "[{}]";
+    args.clear();
+    CHECK(database(args, stopping).joinable() && read(cache).contains("-DRESTART"));
     std::ofstream(source) << "[";
     fs::last_write_time(source, stamp + 4s);
     args.clear();
     CHECK(!database(args, stopping).joinable() && args.front() == option(build));
-    CHECK(read(cache).contains("-DUPDATED"));
+    CHECK(read(cache).contains("-DRESTART"));
     fs::remove_all(build);
 }

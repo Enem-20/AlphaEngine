@@ -60,6 +60,7 @@ void serveRequests() {
     using namespace Editor::Lsp;
     Codec codec;
     bool parsed{};
+    bool changed{};
     std::size_t length{};
     while (std::scanf("Content-Length: %zu\r\n\r\n", &length) == 1) {
         std::string packet(length, '\0');
@@ -78,6 +79,24 @@ void serveRequests() {
             Array result{Object{{"label", "acceleration"}, {"detail", "float"}}};
             sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"id", field(*msg, "id")},
                                                {"result", std::move(result)}}));
+        } else if (method == "textDocument/didChange") {
+            auto& edits = list(field(field(*msg, "params"), "contentChanges"));
+            CHECK(edits.size() == 1);
+            if (get("ALPHA_TEST_SYNC") == "full") {
+                CHECK(!edits[0].find("range") && str(field(edits[0], "text")) == "😀movement.ab");
+            } else {
+                CHECK(str(field(edits[0], "text")) == "b");
+                auto& range = field(edits[0], "range");
+                CHECK(field(range, "start") == Value(position({0, 12})));
+                CHECK(field(range, "end") == Value(position({0, 13})));
+            }
+            changed = true;
+        } else if (method == "textDocument/references") {
+            CHECK(changed);
+            auto name = uri(fs::current_path() / "example.cpp");
+            Object row{{"uri", name}, {"range", Object{{"start", position({0, 0})}, {"end", position({0, 2})}}}};
+            sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"id", field(*msg, "id")},
+                                               {"result", Array(5000, row)}}));
         }
     }
 }
@@ -96,7 +115,9 @@ int serve(std::string_view arg) {
     else {
         // Simulate a server incompatible with the allocator before the first handshake.
         if (optimized || get("ALPHA_TEST_SERVER_FAIL") == "1") return 1;
-        answer = R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}})";
+        answer = get("ALPHA_TEST_SYNC") == "full"
+                     ? R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1}}})"
+                     : R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"change":2}}}})";
     }
     sendPacket(answer);
     serveRequests();
@@ -168,7 +189,7 @@ int main(int argc, char** argv) {
         });
         CHECK(client.ready() == success);
         if (!success) return;
-        client.sync(root / "example.cpp", "movement.ac", true);
+        client.sync(root / "example.cpp", "😀movement.ac", true);
         client.request(LspAction::Completion, {0, 9});
         client.cancel(LspAction::Completion);
         client.request(LspAction::Completion, {0, 11}, "ac");
@@ -182,7 +203,20 @@ int main(int argc, char** argv) {
             CHECK(reply->choices[0].text == "acceleration" && reply->choices[0].detail == "float");
             return true;
         });
+        client.sync(root / "example.cpp", "😀movement.ab", true);
+        client.request(LspAction::References, {0, 2});
+        waitFor([&] {
+            auto reply = client.poll();
+            CHECK(!client.failed());
+            if (!reply) return false;
+            CHECK(reply->action == LspAction::References && reply->targets.size() == 5000);
+            CHECK(reply->targets.back().range.end == LspPosition{0, 2});
+            return true;
+        });
     };
+    set("ALPHA_TEST_SYNC", "incremental");
+    connect(true);
+    set("ALPHA_TEST_SYNC", "full");
     connect(true);
     set("ALPHA_TEST_SERVER_FAIL", "1");
     connect(false);

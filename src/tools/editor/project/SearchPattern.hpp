@@ -62,14 +62,14 @@ class SearchPattern {
         }
     };
     Result<std::string> expand(std::string_view subject, std::string_view replacement, PCRE2_SIZE offset,
-                               pcre2_match_data* match) const {
+                               uint32_t options, pcre2_match_data* match) const {
         constexpr auto flags = PCRE2_SUBSTITUTE_MATCHED | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY |
                                PCRE2_SUBSTITUTE_OVERFLOW_LENGTH | PCRE2_SUBSTITUTE_UNSET_EMPTY |
                                PCRE2_SUBSTITUTE_EXTENDED | PCRE2_NO_UTF_CHECK;
         std::array<PCRE2_UCHAR, 256> buffer;
         PCRE2_SIZE size = buffer.size();
         auto apply = [&](PCRE2_UCHAR* output) {
-            return pcre2_substitute(code_.get(), bytes(subject), subject.size(), offset, flags, match, nullptr,
+            return pcre2_substitute(code_.get(), bytes(subject), subject.size(), offset, flags | options, match, nullptr,
                                     bytes(replacement), replacement.size(),
                                     output, &size);
         };
@@ -141,7 +141,7 @@ class SearchPattern {
             if (!replacement || !expand_) {
                 if (!match(span, replacement.value_or(""))) break;
             } else {
-                auto text = expand(subject, *replacement, offset, data.get());
+                auto text = expand(subject, *replacement, offset, options, data.get());
                 if (!text) return Alpha::Engine::fail(text.error());
                 if (!match(span, *text)) break;
             }

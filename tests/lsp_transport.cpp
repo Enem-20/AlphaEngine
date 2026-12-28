@@ -85,5 +85,18 @@ int main(int argc, char** argv) {
     if (!stream.start(file / "missing", {}, {}) || !waitFor([&] { return !stream.running(); }) ||
         stream.error().empty())
         return 9;
+    auto caller = std::this_thread::get_id();
+    unsigned count{};
+    auto receive = [&](std::string packet) {
+        if (caller == std::this_thread::get_id() || (count == 0 ? packet != payload : packet != "{}"))
+            return false;
+        ++count;
+        return true;
+    };
+    if (!stream.start(file, {"echo", "one \"argument\" \\"}, file.parent_path(), {}, {}, receive) ||
+        !stream.send(payload) || !waitFor([&] { return !stream.running(); }))
+        return 10;
+    stream.stop();
+    if (count != 2) return 11;
     return 0;
 }

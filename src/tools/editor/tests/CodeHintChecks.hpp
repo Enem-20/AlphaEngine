@@ -65,6 +65,39 @@ inline Status checkCodeHints() {
     type("ui.mo", "sample.lua");
     if (!single("mount", "ui.mount(self, root)") || codeHelp(doc.hint()).empty())
         return fail("Missing Lua UI dot-call help");
+    type("local title = \"ui:mo", "sample.lua");
+    if (!doc.choices.empty() || !doc.hint().empty()) return fail("Lua method suggested in a string");
+    type("--[=[\nfunction svc:start(a) end\n]=]\nsvc:st", "sample.lua");
+    if (!doc.choices.empty()) return fail("Commented Lua method was indexed");
+    doc.move(0);
+    doc.move(5, true);
+    doc.replace("");
+    doc.move(doc.text.size());
+    doc.suggest();
+    if (!single("start", "svc:start(a)")) return fail("Uncommented Lua method not indexed");
+    doc.undo();
+    doc.move(doc.text.size());
+    doc.suggest();
+    if (!doc.choices.empty()) return fail("Undo did not restore Lua lexical state");
+    type("function svc:start(a) end\nfunction svc:start(b,c) end\nsvc:st", "sample.lua");
+    doc.move(doc.text.find("(a)") + 1);
+    doc.replace("z");
+    doc.undo();
+    doc.move(doc.text.size());
+    doc.suggest();
+    if (!single("start", "svc:start(b,c)")) return fail("Undo changed Lua declaration precedence");
+    type("function ui.app:launch(id) end\nui.app:lau", "sample.lua");
+    if (!single("launch", "ui.app:launch(id)")) return fail("Lost nested Lua receiver");
+    type("void f(Runtime& x) { int n = 1'000; // x.dr");
+    if (!doc.choices.empty() || !doc.hint().empty()) return fail("Digit separator consumed a comment");
+    type("void f(Runtime& x) { int n = 0xAB'CD; x.dr");
+    if (doc.choices.empty()) return fail("Hex separator consumed a receiver");
+    type("template<Application T> void game(T& x) {}\ntemplate<class T> void print(T& x) { x.st");
+    if (!doc.choices.empty()) return fail("Application type leaked across template scopes");
+    type("/* template<Application T> */ void test(T x) { x.st");
+    if (!doc.choices.empty()) return fail("Template in a comment changed method resolution");
+    type("void f(Runtime& x) { R\"bad\n(x.dr");
+    if (doc.choices.empty()) return fail("Malformed raw string delimiter crossed a line");
     return {};
 }
 }

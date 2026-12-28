@@ -1,5 +1,6 @@
 #include "Check.hpp"
 #include "../src/tools/editor/code/LspProtocol.hpp"
+#include <array>
 
 namespace {
 using namespace Editor;
@@ -19,6 +20,33 @@ void positions() {
     CHECK(number(-1) == -1 && number("1") == -1 && number(2147483648LL) == -1);
 }
 
+void changes() {
+    auto apply = [](std::string source, const std::string& target) {
+        auto edit = change(source, target);
+        auto byte = [&](const char* key) {
+            auto& point = field(edit.at("range"), key);
+            auto at = lspOffset(source, {unsigned(number(field(point, "line"))),
+                                         unsigned(number(field(point, "character")))});
+            CHECK(at);
+            return *at;
+        };
+        const auto start = byte("start"), end = byte("end");
+        CHECK(start <= end);
+        auto text = str(edit.at("text"));
+        CHECK(source.replace(start, end - start, text) == target);
+        return text.size();
+    };
+    const std::array<std::string, 9> samples{"", "a", "a\n", "\r\n", "a\r\nb", "a\nb", "é🐈\n", "ê🐉\n", "😀я"};
+    for (const auto& from : samples)
+        for (const auto& to : samples)
+            apply(from, to);
+    CHECK(apply("a🐈b", "a🐉b") == 4);
+    CHECK(apply("aÁb", "aāb") == 2);
+    const std::string tail(1024 * 1024, 'a');
+    CHECK(apply("😀\n😀a" + tail, "😀\n😀b" + tail) == 1);
+    CHECK(apply(tail, tail + "x") == 1);
+}
+
 const Object span{{"start", position({1, 2})}, {"end", position({1, 5})}};
 const Object reversed{{"start", position({2, 0})}, {"end", position({1, 0})}};
 
@@ -35,6 +63,22 @@ void navigation(const std::filesystem::path& file) {
     CHECK(links.size() == 1 && links[0].path == file && links[0].range.start == LspPosition{1, 2});
     CHECK(locations(Object{{"uri", name}, {"range", span}}).size() == 1);
     CHECK(locations(Object{{"uri", name}, {"range", Object{{"start", position({0, 0})}}}}).empty());
+
+    Object row{{"uri", name}, {"range", span}, {"extra", Array{Object{{"text", "\"[],\\}["}}}}};
+    auto packet = MUST(Codec{}.serialize(Object{{"jsonrpc", "2.0"}, {"id", 9}, {"result", Array(5000, row)}}));
+    auto streamed = locationBatches(packet, 9);
+    CHECK(streamed && streamed->size() == 5000 && streamed->back().path == file);
+    CHECK(!locationBatches(packet, 8));
+    auto invalid = packet;
+    invalid.insert(invalid.rfind(']'), ",");
+    CHECK(!locationBatches(invalid, 9));
+    invalid = packet;
+    invalid.erase(invalid.rfind('}'));
+    CHECK(!locationBatches(invalid, 9));
+    invalid = packet;
+    invalid[invalid.rfind('{')] = '[';
+    CHECK(!locationBatches(invalid, 9));
+    CHECK(locations(field(MUST(Codec{}.parse(packet)), "result")).size() == 5000);
 }
 
 void hints() {
@@ -96,6 +140,7 @@ void workspaceEdits(const std::filesystem::path& file) {
 int main() {
     const auto file = std::filesystem::current_path() / u8"A #%\u00e9.cpp";
     positions();
+    changes();
     navigation(file);
     hints();
     workspaceEdits(file);

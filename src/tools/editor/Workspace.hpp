@@ -940,17 +940,19 @@ class Workspace {
         ui_.fill({0, 0, ui_.width, 38}, Palette::background);
         if (ui_.width >= 900) ui_.text({6, 6, 110, 26}, "AlphaEngine", Palette::text, true);
         menu_.bar(ui_, {ui_.width >= 900 ? 120 : 6, 6, 222, 26});
-        style_.toolbar(ui_, mid + 105, ui_.width - 150, edit, [&](auto key) { action(key); });
+        style_.toolbar(ui_, mid + 105, ui_.width - 204, edit, [&](auto key) { action(key); });
         const bool toggle = ui_.button({mid - 90, 6, 60, 26}, edit ? "Play" : "Stop", !edit, !edit || !build_.running());
         if (ui_.button({mid - 29, 6, 60, 26}, "Pause", play_.paused && !edit, !edit))
             play_.paused = !play_.paused;
         if (ui_.button({mid + 32, 6, 60, 26}, "Step", false, !edit))
             play_.paused = play_.step = true;
-        if (ui_.width > mid + 320)
+        if (ui_.width > mid + 320) {
+            WorkspaceChrome::navigation(ui_, {ui_.width - 194, 6, 56, 26}, script_, edit);
             ui_.text({ui_.width - 130, 0, 120, 38},
                      !play_.playing() ? Editor::project.name.c_str()
                           : std::string(play_.name()) + "   /   Frame " + std::to_string(play_.frames),
                      dim);
+        }
         if (toggle) dispatch(Cmd::TogglePlay);
     }
 
@@ -1135,8 +1137,7 @@ class Workspace {
         case Kind::Text:
             creator_.active = false;
             inspector_.cancel();
-            script_.browse(path);
-            if (!query.empty() && script_.active && script_.document().path == path) script_.revealMatch(offset, query, options);
+            script_.browse(path, query, offset, options);
             break;
         case Kind::Info: report({},std::move(request.message)); break;
         case Kind::TooLarge: report(fail("File is too large to open"),{}); break;
@@ -2216,7 +2217,8 @@ class Workspace {
         Camera2D camera = embedded ? Camera2D{} : Camera2D{-rendered.area.x / rendered.scale, -rendered.area.y / rendered.scale, rendered.scale};
         themes_.beginFrame();
         if (custom) {
-            WorkspaceChrome::controls(ui_, frame.drawing.items);
+            WorkspaceChrome::controls(ui_, frame.drawing.items, frame.pane("CodeNavigation"), script_,
+                                      !modal && !play_.playing() && !frame.documentLocked);
             auto i = frame.pane("Inspector");
             ui_.region(i, panels_.right, 40, panels_.right + i.w, i.h + 63, [&] { inspector(window); });
             dock_.drawPanes(frame, window, modal);

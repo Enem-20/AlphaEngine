@@ -5,6 +5,20 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp")
+set(editor_system_includes "")
+foreach(directory IN LISTS CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
+    if(IS_ABSOLUTE "${directory}" AND IS_DIRECTORY "${directory}")
+        file(REAL_PATH "${directory}" directory)
+        string(APPEND editor_system_includes "${directory}\n")
+    endif()
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/AlphaEditorSystemIncludes.hpp" CONTENT [=[#pragma once
+#include <string_view>
+namespace Editor {
+inline constexpr std::string_view editorSystemIncludes = R"dirs(@editor_system_includes@)dirs";
+}
+]=] @ONLY)
+target_include_directories(AlphaEditor BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(COMMAND alpha_desktop_parallel_lto)
     alpha_desktop_parallel_lto(AlphaEditor)
 endif()

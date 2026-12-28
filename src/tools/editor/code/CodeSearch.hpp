@@ -15,6 +15,7 @@ class CodeSearch {
     std::optional<SearchSpan> selected_;
     SearchOptions options_, cachedOptions_;
     unsigned revision_{};
+    std::optional<unsigned> replacementRevision_;
     std::size_t origin_{};
     std::string query_, error_;
     bool capped_{};
@@ -64,6 +65,10 @@ class CodeSearch {
         locate(d, back ? std::min(d.cursor, d.anchor) : std::max(d.cursor, d.anchor), back, empty);
     }
     void replace(CodeDocument& d, bool all) {
+        if (d.readOnly) {
+            error_ = "Read-only file";
+            return;
+        }
         refresh(d);
         if (!pattern_ || hits_.empty()) return;
         const SearchSpan selection{std::min(d.cursor, d.anchor), std::max(d.cursor, d.anchor)};
@@ -71,29 +76,27 @@ class CodeSearch {
             locate(d, d.cursor);
             return;
         }
-        std::string result;
-        auto first = d.text.npos, start = std::size_t{}, inserted = std::size_t{};
+        TextChange change;
+        auto first = d.text.npos, inserted = std::size_t{};
         auto status = pattern_->scan(d.text, [&](SearchSpan span, std::string_view value) {
             if (!all && span != selection) return true;
             if (first == d.text.npos) {
-                first = start = span.begin;
+                first = span.begin;
                 inserted = value.size();
             }
-            result.append(d.text, start, span.begin - start);
-            result += value;
-            start = span.end;
-            return all && result.size() <= SearchPattern::maxReplacementBytes;
+            change.add(d.text, span.begin, span.end - span.begin, value);
+            return all && change.after.size() + change.gaps <= SearchPattern::maxReplacementBytes;
         }, {}, replacement_.text);
-        if (!status || result.size() > SearchPattern::maxReplacementBytes) {
+        if (!status || change.after.size() + change.gaps > SearchPattern::maxReplacementBytes) {
             error_ = status ? "Replacement is too large" : status.error();
             return;
         }
         if (first == d.text.npos) return;
-        d.move(first);
-        d.move(start, true);
-        d.replace(std::move(result));
-        if (all) d.move(first + inserted);
-        else locate(d, d.cursor, false, selection.begin == selection.end && replacement_.text.empty());
+        const auto previous = d.history().head();
+        d.commit(std::move(change), all ? "Replace all" : "Replace");
+        if (previous != d.history().head()) replacementRevision_ = d.history().head();
+        d.move(first + inserted);
+        if (!all) locate(d, d.cursor, false, selection.begin == selection.end && replacement_.text.empty());
         refresh(d);
     }
     void findFromOrigin(CodeDocument& d) {
@@ -126,6 +129,7 @@ class CodeSearch {
         return "Enter Next   Shift+Enter Prev   Esc Close";
     }
     void close() {
+        replacementRevision_.reset();
         mode_ = Mode::Closed;
         second_ = false;
         revision_ = 0;
@@ -137,6 +141,7 @@ class CodeSearch {
     }
     bool active() const { return mode_ != Mode::Closed; }
     void open(CodeDocument& d, EditorCommand command) {
+        replacementRevision_.reset();
         d.choices.clear();
         origin_ = std::min(d.anchor, d.cursor);
         const auto selection = SearchSpan{origin_, std::max(d.cursor, d.anchor)};
@@ -173,10 +178,12 @@ class CodeSearch {
             return true;
         }
         if (!active() || (ctrl && key == Alpha::Engine::Key::S)) return false;
-        if (ctrl && (key == Alpha::Engine::Key::Z || key == Alpha::Engine::Key::Y)) {
+        // Only an immediately preceding Replace delegates undo to the document.
+        if (command == EditorCommand::Undo && replacementRevision_ == d.history().head()) {
             close();
             return false;
         }
+        replacementRevision_.reset();
         bool line = mode_ == Mode::Line;
         const bool alt = event.key.mod & Alpha::Engine::KeyModifier::Alt;
         if (key == Alpha::Engine::Key::Escape) close();
