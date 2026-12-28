@@ -106,13 +106,38 @@ void serveRequests() {
             }
         } else if (method == "textDocument/hover") {
             auto file = uri(fs::current_path() / "example.cpp");
-            Object params{{"uri", file}, {"diagnostics", Array{}}, {"version", 1}};
+            Object diagnostic{{"code", "test"}, {"message", "Missing include"},
+                              {"range", Object{{"start", position({0, 2})}, {"end", position({0, 10})}}}};
+            Object params{{"uri", file}, {"diagnostics", Array{diagnostic}}, {"version", 1}};
             sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"},
                                                {"params", std::move(params)}}));
             parsed = true;
         } else if (method == "textDocument/completion") {
             CHECK(parsed);
             Array result{Object{{"label", "acceleration"}, {"detail", "float"}}};
+            sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"id", field(*msg, "id")},
+                                               {"result", std::move(result)}}));
+        } else if (method == "textDocument/inlayHint" || method == "textDocument/codeAction" ||
+                   method == "textDocument/formatting") {
+            const auto& params = field(*msg, "params");
+            CHECK(!params.find("position"));
+            Object edit{{"range", Object{{"start", position({})}, {"end", position({})}}},
+                        {"newText", "#include <movement>\n"}};
+            Array result;
+            if (method == "textDocument/inlayHint") {
+                CHECK(field(field(params, "range"), "end") == Value(position({0, 13})));
+                result.emplace_back(Object{{"position", position({0, 10})}, {"kind", 1}, {"label", ": float"}});
+                sendPacket(R"({"jsonrpc":"2.0","method":"workspace/inlayHint/refresh","id":1002})");
+            } else if (method == "textDocument/codeAction") {
+                const auto& diagnostics = list(field(field(params, "context"), "diagnostics"));
+                CHECK(parsed && diagnostics.size() == 1 && str(field(diagnostics.front(), "code")) == "test");
+                CHECK(field(field(params, "range"), "start") == Value(position({0, 2})));
+                Object changes{{uri(fs::current_path() / "example.cpp"), Array{edit}}};
+                result.emplace_back(Object{{"title", "Add include"}, {"edit", Object{{"changes", changes}}}});
+            } else {
+                CHECK(number(field(field(params, "options"), "tabSize")) == 4);
+                result.push_back(edit);
+            }
             sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"id", field(*msg, "id")},
                                                {"result", std::move(result)}}));
         } else if (method == "textDocument/didChange") {
@@ -152,8 +177,8 @@ int serve(std::string_view arg) {
         // Simulate a server incompatible with the allocator before the first handshake.
         if (optimized || get("ALPHA_TEST_SERVER_FAIL") == "1") return 1;
         answer = get("ALPHA_TEST_SYNC") == "full"
-                     ? R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1,"semanticTokensProvider":{"range":true,"legend":{"tokenTypes":["class","variable"],"tokenModifiers":["readonly"]}}}}})"
-                     : R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"change":2},"semanticTokensProvider":{"full":{"delta":true},"legend":{"tokenTypes":["class","variable"],"tokenModifiers":["readonly"]}}}}})";
+                     ? R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"codeActionProvider":true,"documentFormattingProvider":true,"inlayHintProvider":true,"textDocumentSync":1,"semanticTokensProvider":{"range":true,"legend":{"tokenTypes":["class","variable"],"tokenModifiers":["readonly"]}}}}})"
+                     : R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"codeActionProvider":{},"documentFormattingProvider":{},"inlayHintProvider":{},"textDocumentSync":{"change":2},"semanticTokensProvider":{"full":{"delta":true},"legend":{"tokenTypes":["class","variable"],"tokenModifiers":["readonly"]}}}}})";
     }
     sendPacket(answer);
     serveRequests();
@@ -226,6 +251,9 @@ int main(int argc, char** argv) {
         CHECK(client.ready() == success);
         if (!success) return;
         client.sync(root / "example.cpp", "😀movement.ac", true);
+        for (auto action : {LspAction::Format, LspAction::QuickFix, LspAction::Inlay})
+            CHECK(client.supports(action));
+        client.request(LspAction::QuickFix, {0, 4});
         client.request(LspAction::Completion, {0, 9});
         client.cancel(LspAction::Completion);
         client.request(LspAction::Completion, {0, 11}, "ac");
@@ -239,6 +267,25 @@ int main(int argc, char** argv) {
             CHECK(reply->choices[0].text == "acceleration" && reply->choices[0].detail == "float");
             return true;
         });
+        auto awaitReply = [&](LspAction action) {
+            std::optional<LspClient::Reply> result;
+            waitFor([&] {
+                result = client.poll();
+                CHECK(!client.failed());
+                return bool(result);
+            });
+            CHECK(result->action == action && result->error.empty());
+            return std::move(*result);
+        };
+        auto fixes = awaitReply(LspAction::QuickFix).fixes;
+        CHECK(fixes.size() == 1 && fixes.front().edits.size() == 1 && fixes.front().title == "Add include");
+        client.request(LspAction::Format, {});
+        auto edits = awaitReply(LspAction::Format).edits;
+        CHECK(edits.size() == 1 && edits.front().path == root / "example.cpp");
+        client.request(LspAction::Inlay, {}, {}, {0, 13});
+        auto hints = awaitReply(LspAction::Inlay).hints;
+        CHECK(hints.size() == 1 && hints.front().label == ": float");
+        CHECK(client.takeHintRefresh() && !client.takeHintRefresh());
         waitFor([&] {
             CHECK(!client.poll() && !client.failed());
             client.highlight("😀movement.ac");

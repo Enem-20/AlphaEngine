@@ -184,6 +184,7 @@ Alpha::Json::Object lspSettings(LspLanguage language, const Path& root, const Pa
         std::error_code ec;
         if (std::filesystem::is_directory(build / "lua", ec)) workspace["library"] = Array{utf8(build / "lua")};
         Object lua{{"runtime", Object{{"version", "LuaJIT"}}},
+                   {"hint", Object{{"enable", true}, {"setType", true}, {"paramName", "Disable"}}},
                    {"workspace", std::move(workspace)},
                    {"diagnostics", Object{{"globals", Array{"self", "state", "editor"}}}}};
         return {{"Lua", std::move(lua)}};
@@ -199,7 +200,8 @@ Alpha::Json::Object lspSettings(LspLanguage language, const Path& root, const Pa
     if (game.readManifest() && !game.sdk.empty()) include(Path(game.sdk) / "lib/cmake/AlphaEngine/scripts");
     include(root / "assets/shaders/modules");
     include(root / "assets/shaders");
-    return {{"slang.additionalSearchPaths", std::move(includes)}, {"slang.searchInAllWorkspaceDirectories", false}};
+    return {{"slang.additionalSearchPaths", std::move(includes)}, {"slang.searchInAllWorkspaceDirectories", false},
+            {"slang.inlayHints.deducedTypes", true}, {"slang.inlayHints.parameterNames", false}};
 }
 
 LspServer lspServer(LspLanguage language, const Path& build) {
@@ -208,7 +210,8 @@ LspServer lspServer(LspLanguage language, const Path& build) {
         const auto* setting = std::getenv("ALPHA_CLANGD_JOBS");
         const auto jobs = clangdJobs(setting ? setting : "");
         LspServer server{resolve("ALPHA_CLANGD", "clangd", build),
-                         {"--header-insertion=never", "--completion-style=detailed", "--log=error",
+                         {"--header-insertion=iwyu", "--header-insertion-decorators=0",
+                          "--completion-style=detailed", "--log=error",
                           "-j=" + std::to_string(jobs),
                           "--pch-storage=disk", "--use-dirty-headers", "--enable-config=false", "--background-index"},
                          "clangd (" + std::to_string(jobs) + (jobs == 1 ? " thread)" : " threads)"),

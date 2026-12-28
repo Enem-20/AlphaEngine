@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Editor {
 struct LspPosition {
@@ -62,10 +63,21 @@ struct LspIssue {
     LspRange range;
     std::string message;
     bool warning{};
+    std::string diagnostic{};
 };
 struct CodeSuggestion {
     std::string text, detail;
     std::optional<LspRange> range;
+    std::vector<LspEdit> imports{};
+};
+struct CodeFix {
+    std::string title;
+    std::vector<LspEdit> edits;
+    bool preferred{};
+};
+struct TypeHint {
+    LspPosition at;
+    std::string label;
 };
 enum class SemanticKind : std::uint8_t {
     Namespace, Type, TypeParameter, Parameter, Variable, Property, EnumMember, Function, Method,
@@ -134,5 +146,5 @@ class SemanticView {
             tokens = {current_.after(at), tokens.end()};
     }
 };
-enum class LspAction { Completion, Hover, Signature, Definition, References, Rename, Semantic };
+enum class LspAction { Completion, Hover, Signature, Definition, References, Rename, Semantic, QuickFix, Format, Inlay };
 }

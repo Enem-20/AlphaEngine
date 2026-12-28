@@ -9,7 +9,7 @@ namespace Editor {
 // Ignore methods, nested types and declarations that need a C++ type checker.
 struct ComponentMembers {
     using View = std::string_view;
-    static void each(std::span<const View> body, auto&& declare) {
+    static void each(auto&& body, auto&& declare) {
         bool skip{}, initializer{}, hasType{};
         int braces{}, brackets{}, parens{}, angles{};
         View name;

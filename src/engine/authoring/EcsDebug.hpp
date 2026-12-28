@@ -1,10 +1,18 @@
 #pragma once
 
-#if !ALPHA_PS1 && !ALPHA_PACKED_GAME
+#if !ALPHA_PS1
+#include <string>
+namespace Alpha::Engine::Authoring {
+struct SystemInfo {
+    unsigned index;
+    std::string name, phase;
+    bool enabled, toggleable;
+};
+}
+#if !ALPHA_PACKED_GAME
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Json/Json.hpp>
 #include <charconv>
-#include <string>
 #include <vector>
 
 namespace Alpha::Engine::Authoring {
@@ -22,11 +30,7 @@ struct EcsDebug {
         std::string name;
         std::vector<Field> fields;
     };
-    struct System {
-        unsigned index;
-        std::string name, phase;
-        bool enabled, toggleable;
-    };
+    using System = SystemInfo;
 
     static void systems(auto& game, std::vector<System>& out) {
         out.clear();
@@ -137,4 +141,5 @@ struct EcsDebug {
     }
 };
 }
+#endif
 #endif

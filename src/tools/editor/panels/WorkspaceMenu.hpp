@@ -7,8 +7,8 @@
 namespace Editor {
 class WorkspaceMenu {
     using Menu = ContextMenu<std::string_view>;
-    enum Group { File, Edit, Build, View, Count };
-    static constexpr std::string_view names[]{"File", "Edit", "Build", "View"};
+    enum Group { File, Edit, Build, View, Tools, Count };
+    static constexpr std::string_view names[]{"File", "Edit", "Build", "View", "Tools"};
     Menu menu_;
     Group group_{File};
     Box bar_{};
@@ -27,6 +27,7 @@ class WorkspaceMenu {
   public:
     struct State {
         bool playing, building, canReload, hasFile, extensions;
+        bool live{};
     };
     bool active() const { return menu_.active(); }
     bool visible() const { return bar_.w > 0; }
@@ -98,6 +99,14 @@ class WorkspaceMenu {
                          {"Code Debugger", {}, "CodeDebugger"}, {"Editor UI", "F9", "EditorUI", edit},
                          {"Theme", "F4", "Theme", edit},
                          {"Extensions", "F1", "Extensions", edit && state.extensions}});
+        case Tools: {
+            const bool available = edit && !state.building;
+            return list({{"Shader & Render Graph", {}, "ShaderStudio", available},
+                         {"Animation Timeline", {}, "AnimationStudio", available},
+                         {"Particles", {}, "EffectStudio", available},
+                         {"ECS Graph", {}, "BehaviorStudio", available},
+                         {"Live reload", state.live ? "On" : "Off", "LiveReload", true}});
+        }
         default: return {};
         }
     }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "DocumentSession.hpp"
+#include "IndexedRename.hpp"
+#include "LspEdits.hpp"
 #include "WidgetCompletion.hpp"
 #include <thread>
 
@@ -52,6 +54,28 @@ inline Status checkCrossSymbols(const std::filesystem::path& root) {
     auto definitions = symbols.locations(*title, LspAction::Definition);
     if (lspOffset(ui, definitions.front().range.start) != ui.find("title"))
         return fail("Widget location does not use UTF-16");
+    {
+        auto snapshot = symbols.snapshot();
+        IndexedRename rename;
+        std::vector<LspEdit> edits;
+        if (!snapshot || !rename.prepare(*snapshot, *title, "heading") ||
+            !rename.merge(snapshot.get(), "title", "heading", edits) || edits.size() != 4)
+            return fail("Could not prepare linked widget rename");
+        DocumentSession renamed;
+        LspEdits changes;
+        auto apply = [&] { return changes.apply(renamed, root, edits, "title", nullptr, LspEdits::Operation::Indexed); };
+        if (!renamed.open(script, false) || !apply() || renamed.drafts().size() != 4 ||
+            !renamed.current().text.contains("ui:widget('hud#heading')") ||
+            !renamed.current().text.contains("-- ui:widget('hud#title')") ||
+            !renamed.draft(hud) || !renamed.draft(hud)->text.contains(R"("id":"heading")") ||
+            renamed.draft(root / "assets/ui/menu.ui.json") || !renamed.draft(scene) ||
+            !renamed.draft(scene)->text.contains("hud#heading.Health.hp") || readDocumentFile(hud) != ui)
+            return fail("Widget rename touched the wrong references or wrote before save");
+        if (!changes.undo(renamed) || !renamed.drafts().empty() || !changes.undo(renamed, true) ||
+            !renamed.save() || readDocumentFile(hud) == ui || !changes.undo(renamed) ||
+            !renamed.save() || readDocumentFile(hud) != ui || readDocumentFile(script) != doc.text)
+            return fail("Saving or undoing the linked widget rename failed");
+    }
     auto completes = [&](std::string_view source, std::string_view prefix, std::string_view name, bool json) {
         std::string context;
         std::vector<std::string> choices;
@@ -67,6 +91,41 @@ inline Status checkCrossSymbols(const std::filesystem::path& root) {
         !open(material) || !links("shaders/glow", shader, 2) || !links("brightness", shader, 2) ||
         !open(game) || !links("title", hud, 4) || !links("Health", component, 5))
         return fail("Missing shader, component or screen navigation");
+    {
+        auto index = symbols.snapshot();
+        auto hit = symbols.at(doc, doc.text.find("Health"));
+        if (!index || !hit) return fail("Missing indexed component");
+        auto defs = symbols.locations(*hit, LspAction::Definition);
+        std::vector<LspEdit> edits{{component, defs.at(0).range, "Vitals"}};
+        IndexedRename rename;
+        if (!rename.merge(index.get(), "Health", "Vitals", edits) || edits.size() != 5)
+            return fail("Duplicate or missing native and project references");
+        auto field = symbols.at(doc, doc.text.find("title"));
+        if (!field || IndexedRename{}.prepare(*index, *field, "bad.name"))
+            return fail("An invalid widget identifier was accepted");
+        if (!open(scene)) return fail("Cannot select component field");
+        auto hp = symbols.at(doc, doc.text.find("hp"));
+        if (!hp || IndexedRename{}.prepare(*symbols.snapshot(), *hp, "armor"))
+            return fail("A rename would hide an existing component field");
+        if (!open(material)) return fail("Cannot select shader uniform");
+        auto parameter = symbols.at(doc, doc.text.find("brightness"));
+        IndexedRename shaderRename;
+        if (!parameter || !shaderRename.prepare(*symbols.snapshot(), *parameter, "power") ||
+            !shaderRename.declaration) return fail("Missing shader declaration");
+        auto text = readDocumentFile(shader);
+        if (!text) return fail("Missing shader fixture");
+        auto first = text->rfind("brightness");
+        edits = {{shader, {lspPosition(*text, first), lspPosition(*text, first + 10)}, "power"}};
+        if (shaderRename.merge(symbols.snapshot().get(), "brightness", "power", edits))
+            return fail("Rename without a matching shader declaration was accepted");
+        edits.push_back({shader, shaderRename.declaration->range, "power"});
+        if (!shaderRename.merge(symbols.snapshot().get(), "brightness", "power", edits) || edits.size() != 3 ||
+            !LspEdits{}.apply(session, root, edits, "brightness", nullptr, LspEdits::Operation::Indexed) ||
+            !doc.text.contains(R"("power":1)") || !session.draft(shader) ||
+            !session.draft(shader)->text.contains("return power;") || !LspEdits{}.undo(session) ||
+            !session.drafts().empty() || !open(game))
+            return fail("Shader and material rename could not be undone together");
+    }
     doc.move(doc.text.find("title"));
     doc.move(doc.cursor + 5, true);
     doc.replace("points");

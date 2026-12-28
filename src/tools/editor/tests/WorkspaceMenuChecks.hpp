@@ -28,8 +28,10 @@ inline Status checkWorkspaceMenu(Surface& ui) {
         y += 22;
     }
     click(15, 10);
-    click(206, 10);
+    click(166, 10);
     if (click(210, 42) != "Profiler") return fail("Cannot switch from File to View / Profiler");
+    click(212, 10);
+    if (click(216, 42) != "ShaderStudio") return fail("Cannot open Shader Graph from Tools");
     click(15, 10);
     if (!click(590, 15).empty() || menu.active()) return fail("Cannot dismiss menu");
     ui.begin(nullptr);

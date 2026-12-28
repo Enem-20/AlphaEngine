@@ -84,7 +84,7 @@ struct PlayApi {
     std::string_view reloadKey{};
     std::size_t instanceSize{}, instanceAlignment{};
     void (*rebind)(void*) noexcept{};
-    void (*systems)(void*, std::vector<Alpha::Engine::Authoring::EcsDebug::System>&){};
+    void (*systems)(void*, std::vector<Alpha::Engine::Authoring::SystemInfo>&){};
     bool (*enableSystem)(void*, unsigned, bool){};
     Status (*debugFrame)(void*, Runtime&, float, bool, Alpha::Engine::Authoring::DebugDraw&, const std::function<void()>&){};
     bool customDraw{};

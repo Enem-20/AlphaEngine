@@ -120,7 +120,7 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         profiler_.clear();
     }
     int left = x + 114;
-    if (width < 238 && box.h >= 48) {
+    if (width < 288 && box.h >= 48) {
         left = x;
         y += 23;
     }
@@ -139,6 +139,7 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     tab(View::CPU, "CPU", 38);
     tab(View::GPU, "GPU", 38);
     tab(View::Allocations, "Alloc", 48);
+    tab(View::Sizes, "Sizes", 50);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -164,10 +165,46 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
             line(profiler_.gpuUnavailable() ? "GPU timers unavailable" : "Waiting for a GPU result from the main window", Palette::muted);
             return;
         }
-        std::snprintf(label, sizeof(label), "GPU %.2f ms    p95 %.2f ms    %u samples", gpu[gpu.count - 1], gpu.p95(), gpu.count);
+        std::snprintf(label, sizeof(label), "GPU %.2f ms    p50 %.2f    p95 %.2f    p99 %.2f    %u samples",
+                      gpu[gpu.count - 1], gpu.percentile(50), gpu.p95(), gpu.percentile(99), gpu.count);
         line(label);
+        if (end - y >= 54) {
+            unsigned late60{}, late120{};
+            for (unsigned i = 0; i < gpu.count; ++i) {
+                late60 += gpu[i] > 1000.f/60;
+                late120 += gpu[i] > 1000.f/120;
+            }
+            std::snprintf(label,sizeof(label),"GPU over budget     60 Hz   %u / %u      120 Hz   %u / %u",
+                          late60, gpu.count, late120, gpu.count);
+            line(label, late60 ? Palette::warning : Palette::secondary);
+        }
         line("Main window, delayed GPU results. Excludes swap and present.", Palette::muted);
         if (end - y >= 12) chart(ui, {x, y, width, end - y}, gpu);
+        return;
+    }
+    if (view_ == View::Sizes) {
+#if ALPHA_PROFILE_ALLOCATIONS
+        std::snprintf(label, sizeof(label), "Frame thread     %llu requests    %.2f KiB    Largest %.2f KiB",
+                      static_cast<unsigned long long>(frame.allocations.calls), double(frame.allocations.bytes)/1024,
+                      double(frame.largest)/1024);
+        line(label);
+        constexpr const char* ranges[]{"0 - 64 B", "65 - 256 B", "257 B - 1 KiB", "1 - 4 KiB", "4 - 64 KiB", "> 64 KiB"};
+        static_assert(std::size(ranges) == std::tuple_size_v<decltype(frame.sizes)>);
+        const int rows = std::max(0, (end-y)/22);
+        offset_ = std::clamp(offset_ - ui.scroll(box), 0, std::max(0, int(frame.sizes.size())-rows));
+        for (int i=offset_; i<int(frame.sizes.size()) && i<offset_+rows; ++i) {
+            const auto entry=frame.sizes[i];
+            const double share=double(entry.bytes)/std::max(1.,double(frame.allocations.bytes));
+            ui.fill({x,y,int(width*share),20}, Palette::selection);
+            ui.text({x+4,y,113,20},ranges[i]);
+            std::snprintf(label,sizeof(label),"%llu calls     %.2f KiB     %.1f%%",
+                          static_cast<unsigned long long>(entry.calls),double(entry.bytes)/1024,share*100);
+            ui.text({x+122,y,width-126,20},label);
+            y+=22;
+        }
+#else
+        line("Allocation tracking unavailable on this build", Palette::muted);
+#endif
         return;
     }
     if (view_ == View::Allocations) {

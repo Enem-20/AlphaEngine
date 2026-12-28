@@ -19,6 +19,7 @@
 #include "CodeHighlightChecks.hpp"
 #include "CrossSymbolChecks.hpp"
 #include "SchemaChecks.hpp"
+#include "StudioChecks.hpp"
 #include "CodeCallChecks.hpp"
 #include "IncludeDirectiveChecks.hpp"
 #include "CodeNavigationChecks.hpp"
@@ -2217,6 +2218,7 @@ struct WorkspaceChecks {
         if (auto status = checkSceneComposition(file.parent_path() / "hierarchy/composition"); !status) return status;
         if (auto status = checkAssetMoves(file.parent_path() / "hierarchy" / "moves"); !status) return status;
         if (auto status = checkSchemas(file.parent_path() / "hierarchy" / "schemas"); !status) return status;
+        if (auto status = checkStudios(file.parent_path() / "hierarchy" / "studios"); !status) return status;
         if (auto status = checkCrossSymbols(file.parent_path() / "hierarchy" / "symbols"); !status) return status;
         if (auto status = checkAssetFingerprint(file.parent_path() / "hierarchy" / "fingerprints"); !status) return status;
         if (auto status = checkExternalAssets(file.parent_path() / "hierarchy" / "external"); !status) return status;

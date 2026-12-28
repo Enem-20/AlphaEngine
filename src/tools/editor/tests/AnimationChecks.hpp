@@ -1,0 +1,102 @@
+#pragma once
+#include "AnimationStudio.hpp"
+
+namespace Editor {
+inline Status checkAnimation(const std::filesystem::path& root) {
+    using enum Anim::Channel;
+    auto close = [](float a,float b){return std::abs(a-b) < .0002f;};
+    Anim::Key keys[]{{0,0,Anim::Curve::Step},{1,1,Anim::Curve::Smooth,1}};
+    if (Anim::evaluate(keys,.99f) != 0 || Anim::evaluate(keys,1) != 1)
+        return fail("Incorrect held animation key");
+    keys[0].curve = Anim::Curve::Smooth;
+    if (!close(Anim::evaluate(keys,.25f),.15625f)) return fail("Incorrect smooth interpolation");
+    keys[0].curve = Anim::Curve::Hermite;
+    keys[0].outSlope = 1;
+    if (!close(Anim::evaluate(keys,.25f),.25f)) return fail("Incorrect tangent interpolation");
+
+    constexpr Anim::Rig::Bone joints[]{{"Root"},{"Tip",0,{{1,0,0}}}};
+    const Anim::Rig::Track tracks[]{{0,Roll,keys}};
+    const Anim::Rig::Clip clips[]{{"Rotate",1,true,tracks}};
+    const Anim::Rig rig{false,30,joints,clips,{}};
+    keys[0].curve = Anim::Curve::Linear;
+    keys[1].value = 180;
+    Anim::Pose pose[2];
+    if (!Anim::sample(rig,{},.5f,pose) || !close(pose[1].world.origin.x,0) || !close(pose[1].world.origin.y,1) ||
+        Anim::sample(rig,{},0,std::span(pose).first(1))) return fail("2D animation hierarchy or pose capacity");
+    auto matrix = Anim::Matrix::from({{3,4,5},{0,90,0},{2,1,1}});
+    Vec3 local{}, vertex{};
+    if (!matrix.local({3,4,3},local) || !close(local.x,1) || !close(local.y,0) || !close(local.z,0))
+        return fail("3D animation inverse bind");
+    Anim::Influence skin[]{{0,1,{1,0,0}},{1,1,{1,0,0}}};
+    if (!Anim::skin(pose,skin,vertex) || !close(vertex.x,0) || !close(vertex.y,1.5f))
+        return fail("Weighted skin deformation");
+
+    Anim::Asset asset;
+    asset.bones.push_back({"Root"});
+    asset.clips = {{"Idle",1,true,{{0,X,{{0,0}}},{0,Roll,{{0,350}}}}},
+                   {"Walk",2,false,{{0,X,{{0,8}}},{0,Roll,{{0,10}}}}}};
+    asset.blends = {{"Speed",1,.5f,{{0,{0}},{1,{1}}}},
+                    {"Power",1,.5f,{{0,{0,true}},{1,{1}}}}};
+    if (!Anim::sample(asset,{0,true},.25f,pose) || !close(pose[0].local.position.x,4) ||
+        !close(pose[0].local.rotation.z,360)) return fail("Angle wrap in blend");
+    if (!Anim::sample(asset,{1,true},.25f,pose) || !close(pose[0].world.origin.x,6))
+        return fail("Nested blend weights");
+    float parameters[]{0,1};
+    if (!Anim::sample(asset,{1,true},.25f,pose,parameters) || !close(pose[0].world.origin.x,8))
+        return fail("Runtime blend override");
+    Anim::Player player;
+    if (!player.update(asset,1.5f,pose) || !close(player.time,.5f)) return fail("Animation loop");
+    player.play({1},pose,1);
+    if (!player.update(asset,.5f,pose) || !close(pose[0].world.origin.x,4) ||
+        !player.update(asset,3,pose) || player.playing || !close(pose[0].world.origin.x,8))
+        return fail("Crossfade or end of clip");
+    asset.blends[0].branches.front().target = {0,true};
+    if (Anim::File::encode(asset) || Anim::sample(asset,{0,true},0,pose)) return fail("Cyclic blend tree accepted");
+    if (Anim::File::decode("{}")) return fail("Missing animation sections accepted");
+
+    AnimationDocument document;
+    document.install(AnimationDocument::create(true,true));
+    document.select({1});
+    document.bone = 1;
+    document.channel = Roll;
+    document.seek(.25f);
+    if (!document.set(42) || !document.key()) return fail("Cannot insert key");
+    auto edited = *document.key();
+    edited.time = 0;
+    if (document.changeKey(edited) || !document.key()) return fail("Overlapping key accepted");
+    edited.time = .5f;
+    if (!document.changeKey(edited) || !document.removeKey() || document.key()) return fail("Cannot retime or delete key");
+    document.undo(false);
+    if (!document.key() || !close(document.key()->value,42)) return fail("Animation undo");
+    if (document.removeBone() || document.removeTarget()) return fail("Referenced animation object removed");
+    if (!document.addTree() || !document.tree()) return fail("Cannot create nested tree");
+    std::error_code ec;
+    std::filesystem::create_directories(root,ec);
+    if (ec) return fail("Animation test root");
+    AnimationStorage store(root);
+    if (store.save(document,"../escaped") || !store.save(document,"Sample") || document.dirty())
+        return fail("Animation save or unsafe path accepted");
+    AnimationDocument restored;
+    AnimationStorage reader(root);
+    if (!reader.load(store.path(),restored) || restored.asset().blends.size() != 2 ||
+        !restored.asset().spatial || restored.asset().bones.size() != 3)
+        return fail("Cannot reopen saved animation");
+    auto original = Anim::File::encode(document.asset()), saved = Anim::File::encode(restored.asset());
+    if (!original || !saved || *original != *saved) return fail("Lost animation data");
+    if (!store.header(document.asset(),"Sample") || store.header(document.asset(),"Sample") ||
+        !writeDocumentFile(store.path(),"{}") || store.save(document,"Sample") ||
+        reader.load(store.path(),restored) || restored.asset().blends.size() != 2)
+        return fail("Unsafe export, external overwrite or invalid animation load");
+    restored.select({0});
+    restored.bone = 0;
+    restored.channel = X;
+    for (int i = 0; i < 90; ++i)
+        if (!restored.set(float(i))) return fail("Cannot populate animation history");
+    for (int i = 0; i < 90; ++i) restored.undo(false);
+    if (!restored.key() || restored.key()->value != 9 || !restored.canUndo(true))
+        return fail("Lost oldest reachable pose when trimming animation history");
+    restored.undo(true);
+    if (!restored.key() || restored.key()->value != 10) return fail("Trimmed animation redo");
+    return {};
+}
+}

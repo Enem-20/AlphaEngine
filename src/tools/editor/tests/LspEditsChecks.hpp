@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LspEdits.hpp"
+#include "CodeInlays.hpp"
 
 namespace Editor {
 inline Status checkReflectionHints() {
@@ -46,6 +47,28 @@ inline Status checkReflectionHints() {
     if (doc.text != "/*🐈*/ item.amount") return fail("Bad UTF-16 completion range");
     doc.undo();
     if (doc.text != "/*🐈*/ item.am") return fail("Semantic completion undo failed");
+    type("/*🐈*/ std::vec");
+    doc.suggest(true);
+    CodeSuggestion suggestion{"vector", "Auto import", LspRange{{0, 12}, {0, 15}},
+                              {LspEdit{{}, {}, "#include <vector>\r\n"}}};
+    doc.suggestions({suggestion});
+    doc.accept();
+    if (doc.text != "#include <vector>\n/*🐈*/ std::vector" || doc.cursor != doc.text.size())
+        return fail("Auto import and completion did not preserve UTF-8 offsets");
+    doc.undo();
+    if (doc.text != "/*🐈*/ std::vec") return fail("Auto import was not one undo operation");
+    doc.move(doc.text.size());
+    doc.suggest(true);
+    suggestion.imports.front().range = {{0, 13}, {0, 14}};
+    doc.suggestions({suggestion});
+    doc.accept();
+    if (doc.text != "/*🐈*/ std::vec") return fail("Overlapping import edits partially changed a file");
+    type("/*🐈*/ auto key = 42;");
+    CodeInlays hints;
+    const TypeHint inferred[]{{{0, 15}, ": int"}, {{1, 0}, "invalid"}};
+    hints.receive(doc, inferred);
+    if (hints.line(0) != "key: int" || !hints.line(1).empty())
+        return fail("Inlay hints used the wrong UTF-16 positions");
     for (auto file : {"sample.slang", "sample.lua"}) {
         doc.install(file, "^^");
         doc.move(2);

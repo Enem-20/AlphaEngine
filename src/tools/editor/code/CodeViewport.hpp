@@ -107,8 +107,7 @@ class CodeViewport {
         const std::span<const Row> wrapped = wrap ? std::span<const Row>(layout_.layout(d, cols)) : std::span<const Row>{};
         auto visual = [&](int n) -> Row {
             if (wrap) return wrapped[n];
-            auto start = d.lineStart(n);
-            return {start, d.end(start), n, 0};
+            return {d.lineStart(n), d.lineEnd(n), n, 0};
         };
         int lines = wrap ? int(wrapped.size()) : d.lineCount();
         auto position = [&](int n, int column) {
@@ -148,9 +147,10 @@ class CodeViewport {
         }
         ui.fill({right, y, w, page.h}, Palette::inset);
         vertical_.vertical(ui, {right, y, w, page.h}, rows, lines, first);
-        const auto visibleBegin = visual(first).start;
         const auto last = std::min(lines, first + rows);
-        const auto visibleEnd = visual(last - 1).stop;
+        const auto firstLine = visual(first), lastLine = visual(last - 1);
+        const auto visibleBegin = firstLine.start, visibleEnd = lastLine.stop;
+        auto hints = service.inlays(d, firstLine.number, lastLine.number);
         highlight_.begin(service.semantics(d, visibleBegin, visibleEnd));
         auto& symbols = CrossSymbols::shared();
         auto link = [&](const auto& hit) { highlight_.link(hit.begin, hit.end, hit.definition); };
@@ -245,6 +245,13 @@ class CodeViewport {
                                             : Palette::muted,
                     true);
             const auto hit = line(ui, {x, top, page.w, 20}, {pos, stop, logical, column}, left, d);
+            if (!hints.empty() && hints.front().line == logical &&
+                (stop == d.text.size() || d.text[stop] == '\n')) {
+                const int at = std::max(0, hints.front().column - left - column + 2) * 9;
+                if (at + 27 < page.w)
+                    ui.text({x + at, top, page.w - at, 20}, hints.front().label, Palette::muted);
+                hints = hints.subspan(1);
+            }
             if (linkEnd && linkBegin < stop && linkEnd > pos) {
                 const int l = std::clamp(d.column(std::max(pos, linkBegin)) - left - column, 0, cols);
                 const int r = std::clamp(d.column(std::min(stop, linkEnd)) - left - column, 0, cols);

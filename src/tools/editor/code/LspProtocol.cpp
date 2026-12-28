@@ -122,6 +122,10 @@ Object initialize(const std::filesystem::path& root) {
     const Array formats{"plaintext", "markdown"};
     Object text{{"hover", Object{{"contentFormat", formats}}},
                 {"semanticTokens", SemanticLegend::capabilities()},
+                {"codeAction", Object{{"codeActionLiteralSupport", Object{{"codeActionKind", Object{
+                    {"valueSet", Array{"quickfix"}}}}}}, {"isPreferredSupport", true}}},
+                {"formatting", Object{}},
+                {"inlayHint", Object{}},
                 {"definition", Object{{"linkSupport", true}}},
                 {"completion",
                  Object{{"completionItem", Object{{"snippetSupport", false}, {"documentationFormat", formats}}}}},
@@ -130,6 +134,7 @@ Object initialize(const std::filesystem::path& root) {
     Object caps{{"general", Object{{"positionEncodings", Array{"utf-16"}}}},
                 {"workspace", Object{{"configuration", true},
                                      {"semanticTokens", Object{{"refreshSupport", true}}},
+                                     {"inlayHint", Object{{"refreshSupport", true}}},
                                      {"workspaceFolders", true},
                                      {"workspaceEdit", Object{{"documentChanges", true}}}}},
                 {"textDocument", std::move(text)}};
@@ -234,19 +239,72 @@ std::optional<std::vector<LspLocation>> locationBatches(std::string_view packet,
 }
 std::vector<LspIssue> issues(const Value& result) {
     std::vector<LspIssue> out;
+    std::size_t budget = 128 * 1024;
     for (const auto& item : list(result)) {
         auto at = range(field(item, "range"));
-        if (at) out.push_back({*at, markup(field(item, "message")), number(field(item, "severity"), 1) > 1});
+        if (!at) continue;
+        out.push_back({*at, markup(field(item, "message")), number(field(item, "severity"), 1) > 1});
+        if (budget && (item.find("code") || item.find("data") || item.find("source"))) {
+            if (auto data = Codec{}.serialize(item); data && data->size() <= std::min<std::size_t>(budget, 16384)) {
+                budget -= data->size();
+                out.back().diagnostic = std::move(*data);
+            }
+        }
         if (out.size() == 256) break;
     }
+    return out;
+}
+Object fixContext(LspPosition at, std::span<const LspIssue> issues) {
+    Array diagnostics;
+    auto point = position(at);
+    Object bounds{{"start", point}, {"end", point}};
+    bool exact{};
+    for (const auto& issue : issues) {
+        const auto range = issue.range;
+        if (range.start.line > at.line || range.end.line < at.line) continue;
+        const bool contains = range.start <= at && range.end >= at;
+        if (!contains && exact) continue;
+        if (contains && !exact) {
+            diagnostics.clear();
+            exact = true;
+        }
+        if (diagnostics.size() == 16) continue;
+        Object span{{"start", position(range.start)}, {"end", position(range.end)}};
+        if (diagnostics.empty()) bounds = span;
+        if (!issue.diagnostic.empty()) {
+            if (auto original = Codec{}.parse(issue.diagnostic)) {
+                diagnostics.push_back(std::move(*original));
+                continue;
+            }
+        }
+        diagnostics.emplace_back(Object{{"range", std::move(span)}, {"message", issue.message},
+                                        {"severity", issue.warning ? 2 : 1}});
+    }
+    return {{"range", std::move(bounds)}, {"context", Object{{"diagnostics", std::move(diagnostics)},
+                                                             {"only", Array{"quickfix"}}, {"triggerKind", 1}}}};
+}
+static bool appendEdits(std::vector<LspEdit>& out, const Value& set, const std::filesystem::path& file,
+                        std::size_t limit) {
+    if (!set.getIf<Array>()) return false;
+    for (auto& change : list(set)) {
+        auto at = range(field(change, "range"));
+        auto text = field(change, "newText").getIf<std::string>();
+        if (!at || !text || out.size() >= limit || change.find("annotationId") || text->contains('\0'))
+            return false;
+        out.push_back({file, *at, *text});
+    }
+    return true;
+}
+std::vector<LspEdit> formatting(const Value& result) {
+    std::vector<LspEdit> out;
+    if (!appendEdits(out, result, {}, 16384)) return {};
     return out;
 }
 std::vector<CodeSuggestion> completions(const Value& result, std::string_view prefix) {
     std::vector<CodeSuggestion> out;
     std::set<std::string_view> seen;
     for (const auto& item : list(result.find("items") ? field(result, "items") : result)) {
-        if (number(field(item, "insertTextFormat")) == 2 || !list(field(item, "additionalTextEdits")).empty())
-            continue;
+        if (number(field(item, "insertTextFormat")) == 2) continue;
         const auto& edit = field(item, "textEdit");
         auto text = str(field(edit, "newText"));
         if (text.empty()) text = str(field(item, "insertText"));
@@ -255,11 +313,18 @@ std::vector<CodeSuggestion> completions(const Value& result, std::string_view pr
         if (text.empty() || text.size() > 256 || text.find_first_of("\r\n") != text.npos) continue;
         if (!text.starts_with(prefix) || text == prefix) continue;
         auto bounds = range(field(edit, edit.find("replace") ? "replace" : "range"));
-        if ((item.find("textEdit") && !bounds) || !seen.insert(text).second) continue;
+        if ((item.find("textEdit") && !bounds) || seen.contains(text)) continue;
+        std::vector<LspEdit> imports;
+        if (auto extra = item.find("additionalTextEdits")) {
+            if (!appendEdits(imports, *extra, {}, 32) ||
+                std::ranges::any_of(imports, [](const auto& edit) { return edit.text.size() > 4096; })) continue;
+        }
+        seen.insert(text);
         auto detail = markup(field(item, "detail"));
         auto doc = markup(field(item, "documentation"));
         if (!doc.empty()) detail += "\n" + doc;
-        out.push_back({std::string(text), std::move(detail), bounds});
+        if (!imports.empty()) detail = "Auto import: " + imports.front().text + "\n" + detail;
+        out.push_back({std::string(text), std::move(detail), bounds, std::move(imports)});
         if (out.size() == 192) break;
     }
     return out;
@@ -276,13 +341,7 @@ std::vector<LspEdit> edits(const Value& result, const Versions& versions) {
             auto it = versions.find(file);
             if (it == versions.end() || number(*version) != int(it->second)) return false;
         }
-        for (auto& change : list(set)) {
-            auto at = range(field(change, "range"));
-            auto text = field(change, "newText").getIf<std::string>();
-            if (!at || !text || out.size() >= 16384 || change.find("annotationId")) return false;
-            out.push_back({file, *at, *text});
-        }
-        return true;
+        return appendEdits(out, set, file, 16384);
     };
     if (auto changes = field(result, "changes").getIf<Object>()) {
         if (result.find("documentChanges")) return {};
@@ -294,6 +353,44 @@ std::vector<LspEdit> edits(const Value& result, const Versions& versions) {
             if (group.find("kind") || !append(str(field(doc, "uri")), field(group, "edits"), doc.find("version")))
                 return {};
         }
+    return out;
+}
+std::vector<CodeFix> fixes(const Value& result, const Versions& versions) {
+    std::vector<CodeFix> out;
+    std::size_t total{};
+    for (const auto& item : list(result)) {
+        auto title = str(field(item, "title"));
+        auto kind = str(field(item, "kind"));
+        if (item.find("disabled") || title.empty() || title.size() > 512 ||
+            (!kind.empty() && kind != "quickfix" && !kind.starts_with("quickfix."))) continue;
+        auto changes = edits(field(item, "edit"), versions);
+        if (changes.empty()) continue;
+        if ((total += changes.size()) > 16384) break;
+        out.push_back({std::string(title), std::move(changes), field(item, "isPreferred") == Value(true)});
+        if (out.size() == 32) break;
+    }
+    std::stable_partition(out.begin(), out.end(), [](const auto& fix) { return fix.preferred; });
+    return out;
+}
+std::vector<TypeHint> typeHints(const Value& result) {
+    std::vector<TypeHint> out;
+    for (const auto& item : list(result)) {
+        const auto& pos = field(item, "position");
+        auto line = number(field(pos, "line")), column = number(field(pos, "character"));
+        const auto kind = number(field(item, "kind"), 0);
+        if (line < 0 || column < 0 || (kind && kind != 1)) continue;
+        const auto& label = field(item, "label");
+        std::string text(str(label).substr(0, 257));
+        for (const auto& part : list(label)) {
+            text += str(field(part, "value")).substr(0, 257);
+            if (text.size() > 256) break;
+        }
+        if (text.empty() || text.size() > 256 || text.find_first_of("\r\n\t") != text.npos ||
+            (!kind && !text.starts_with(':') && !text.starts_with("->"))) continue;
+        out.push_back({{unsigned(line), unsigned(column)}, std::move(text)});
+        if (out.size() == 4096) break;
+    }
+    std::ranges::sort(out, {}, &TypeHint::at);
     return out;
 }
 }

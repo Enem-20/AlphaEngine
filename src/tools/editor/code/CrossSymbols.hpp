@@ -100,7 +100,7 @@ class CrossSymbols {
             auto revision = doc.history().head();
             auto old = drafts_.find(doc.path);
             if (doc.text.size() > ProjectFileIndex::maxBytes || bytes + doc.text.size() > 8 * 1024 * 1024) {
-                next.emplace(doc.path, CrossScanner::Draft{revision, {}});
+                next.emplace(doc.path, CrossScanner::Draft{revision, {}, true});
                 return;
             }
             if (old != drafts_.end() && old->second.text && old->second.revision == revision &&
@@ -115,8 +115,24 @@ class CrossSymbols {
         };
         add(session.current());
         session.eachDraft(add);
+        bool same = index_ && published_ + 1 == generation_ && !job_.valid() && !queued_ &&
+                    next.size() == drafts_.size();
+        if (same) {
+            auto old = drafts_.begin();
+            for (auto& [path, draft] : next) {
+                if (old->first != path || draft.text != old->second.text || draft.limited != old->second.limited) {
+                    same = false;
+                    break;
+                }
+                ++old;
+            }
+        }
         drafts_ = std::move(next);
         changed_ = false;
+        if (same && !scan_) {
+            published_ = generation_;
+            return;
+        }
         queued_ = true;
     }
 
@@ -138,6 +154,15 @@ class CrossSymbols {
         ++generation_;
         scan_ = force_ = queued_ = true;
         pump();
+    }
+    void rescan() {
+        if (!select()) return;
+        ++generation_;
+        scan_ = queued_ = true;
+        pump();
+    }
+    Snapshot snapshot() const {
+        return generation_ == published_ ? index_ : nullptr;
     }
     void observe(const auto& session) {
         if (!select()) return;

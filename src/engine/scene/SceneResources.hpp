@@ -72,6 +72,10 @@ using Lifecycle = Signature<Runtime&, Scenes&>;
 template<class Scenes, class Commands>
 using Update = Signature<Runtime&, Scenes&, float, const Commands&>;
 
+// A system which only needs elapsed time has no dependency on the game's input type.
+template<class Scenes>
+using TimedUpdate = Signature<Runtime&, Scenes&, float>;
+
 template<class System, class Scenes, class Commands, class... All>
 consteval bool valid() {
     if constexpr (sizeof...(All) == 0) return valid<System, Scenes, Commands, System>();
@@ -89,7 +93,8 @@ consteval bool valid() {
     if constexpr (H::starts)
         if (!Lifecycle<Scenes>::template accepts<All...>(&System::start)) return false;
     if constexpr (H::updates)
-        if (!Update<Scenes, Commands>::template accepts<All...>(&System::update)) return false;
+        if (!Update<Scenes, Commands>::template accepts<All...>(&System::update) &&
+            !TimedUpdate<Scenes>::template accepts<All...>(&System::update)) return false;
     if constexpr (H::draws)
         if (!Lifecycle<Scenes>::template accepts<All...>(&System::draw)) return false;
     return H::starts || H::updates || H::draws;

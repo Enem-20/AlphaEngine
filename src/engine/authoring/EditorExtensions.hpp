@@ -32,6 +32,32 @@ public:
     void fill(EditorBox box, Tone tone = Tone::Normal) const {
         draw_(host_, Control::Fill, box, {}, tone, false, true);
     }
+    // Composed controls use the same clipped drawing and input contract as panels.
+    bool toggle(EditorBox box, std::string_view title, bool& value, bool enabled = true) const {
+        if (!button(box, title, value, enabled)) return false;
+        value = !value;
+        return true;
+    }
+    void meter(EditorBox box, float fraction, Tone tone = Tone::Success) const {
+        if (box.width <= 0 || box.height <= 0) return;
+        fill(box);
+        if (!(fraction > 0)) return;
+        if (fraction < 1) box.width = int(double(box.width) * fraction);
+        if (box.width) fill(box, tone);
+    }
+    bool choice(EditorBox box, std::span<const std::string_view> labels, unsigned& index) const {
+        if (labels.empty() || box.width <= 0 || box.height <= 0) return false;
+        bool changed = false;
+        for (unsigned i = 0; i < labels.size(); ++i) {
+            const int left = int(i * std::size_t(box.width) / labels.size());
+            const int end = int((i+1) * std::size_t(box.width) / labels.size());
+            if (button({box.x+left, box.y, end-left, box.height}, labels[i], index==i) && i!=index) {
+                index = i;
+                changed = true;
+            }
+        }
+        return changed;
+    }
 };
 
 struct EditorValue {

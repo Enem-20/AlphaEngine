@@ -30,6 +30,9 @@ set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
     "${editor_sources}/core/HostResources.cpp"
+    "${editor_sources}/asset_editor/ShaderStudio.cpp"
+    "${editor_sources}/asset_editor/StudioHost.cpp"
+    "${editor_sources}/tests/StudioChecks.cpp"
     "${editor_sources}/code/LspClient.cpp"
     "${editor_sources}/code/LspProtocol.cpp"
     "${editor_sources}/code/LspServers.cpp"

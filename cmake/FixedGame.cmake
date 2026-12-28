@@ -38,6 +38,7 @@ function(alpha_fixed_headers sdk)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()
     foreach(header IN ITEMS core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
+            graphics/Animation.hpp graphics/Particles.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
             graphics/PlayerInput2D.hpp graphics/Display2D.hpp graphics/DialogueInput.hpp graphics/SpriteBatch2D.hpp graphics/SceneLights2D.hpp graphics/SpriteShadow2D.hpp
             graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp

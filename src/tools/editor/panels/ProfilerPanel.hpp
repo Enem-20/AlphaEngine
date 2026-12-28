@@ -6,7 +6,7 @@
 namespace Editor {
 class ProfilerPanel {
     using Profiler = Alpha::Engine::FrameProfiler;
-    enum class View { CPU, GPU, Allocations };
+    enum class View { CPU, GPU, Allocations, Sizes };
     Profiler profiler_;
     View view_{};
     bool hottest_{};
@@ -17,11 +17,11 @@ class ProfilerPanel {
 
 public:
     std::string_view view() const {
-        return view_ == View::CPU ? "CPU" : view_ == View::GPU ? "GPU" : "Alloc";
+        return view_ == View::CPU ? "CPU" : view_ == View::GPU ? "GPU" : view_ == View::Sizes ? "Sizes" : "Alloc";
     }
     bool hottest() const { return hottest_; }
     void restore(std::string_view view, bool hottest) {
-        view_ = view == "GPU" ? View::GPU : view == "Alloc" ? View::Allocations : View::CPU;
+        view_ = view == "GPU" ? View::GPU : view == "Alloc" ? View::Allocations : view == "Sizes" ? View::Sizes : View::CPU;
         hottest_ = hottest;
         offset_ = 0;
     }

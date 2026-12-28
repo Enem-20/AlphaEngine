@@ -14,13 +14,20 @@ using namespace Lsp;
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::array methods{"completion", "hover", "signatureHelp", "definition", "references", "rename",
-                             "semanticTokens/full"};
+                             "semanticTokens/full", "codeAction", "formatting", "inlayHint"};
+constexpr bool modifies(LspAction action) {
+    return action == LspAction::Rename || action == LspAction::QuickFix || action == LspAction::Format;
+}
 const char* languageId(LspLanguage language) {
     if (language == LspLanguage::Cpp) return "cpp";
     return language == LspLanguage::Lua ? "lua" : "slang";
 }
 
+struct Providers {
+    bool quickFix{}, formatting{}, inlay{};
+};
 struct Handshake {
+    Providers providers;
     bool incremental{}, saves{}, saveText{};
     bool semantic{}, full{};
     std::string error;
@@ -35,7 +42,7 @@ struct Answer {
     LspClient::Reply reply;
     std::vector<SemanticToken> tokens{};
 };
-struct Refresh {};
+struct Refresh { bool hints{}; };
 using Event = std::variant<std::monostate, Handshake, Diagnostics, Answer, bool, std::string, Refresh>;
 
 class Inbox {
@@ -48,7 +55,7 @@ class Inbox {
     std::array<int, methods.size()> pending_{};
     std::string prefix_;
     std::string source_;
-    Versions versions_;
+    std::map<LspAction, Versions> versions_;
     std::mutex lock_;
 
   public:
@@ -74,7 +81,7 @@ class Inbox {
         std::lock_guard guard(lock_);
         pending_[unsigned(action)] = id;
         if (action == LspAction::Completion) prefix_ = prefix;
-        if (action == LspAction::Rename) versions_ = versions;
+        if (modifies(action)) versions_[action] = versions;
     }
     void expectSemantic(int id, std::string source) {
         std::lock_guard guard(lock_);
@@ -89,11 +96,13 @@ class Inbox {
     int cancel(LspAction action) {
         std::lock_guard guard(lock_);
         if (action == LspAction::Semantic) source_.clear();
+        if (modifies(action)) versions_.erase(action);
         return std::exchange(pending_[unsigned(action)], 0);
     }
     auto cancelAll() {
         std::lock_guard guard(lock_);
         source_.clear();
+        versions_.clear();
         return std::exchange(pending_, {});
     }
     bool accept(Answer& answer, const Versions& versions) {
@@ -102,9 +111,13 @@ class Inbox {
         if (id != answer.id) return false;
         id = 0;
         if (answer.reply.action == LspAction::Semantic) source_.clear();
-        if (answer.reply.action == LspAction::Rename && versions != versions_) {
-            answer.reply.edits.clear();
-            answer.reply.error = "Documents changed during rename";
+        if (modifies(answer.reply.action)) {
+            auto expected = versions_.extract(answer.reply.action);
+            if (!expected || versions != expected.mapped()) {
+                answer.reply.edits.clear();
+                answer.reply.fixes.clear();
+                answer.reply.error = "Documents changed during request";
+            }
         }
         return true;
     }
@@ -126,7 +139,7 @@ class Inbox {
         if (it == pending_.end()) return false;
         action = LspAction(it - pending_.begin());
         if (action == LspAction::Completion) prefix = prefix_;
-        if (action == LspAction::Rename) versions = versions_;
+        if (modifies(action)) versions = versions_.at(action);
         return true;
     }
     bool empty() {
@@ -149,7 +162,7 @@ struct Decoder {
             value = initialize(root).at("workspaceFolders");
         else if (method == "workspace/applyEdit")
             value = Object{{"applied", false}};
-        else if (method != "workspace/semanticTokens/refresh" &&
+        else if (method != "workspace/semanticTokens/refresh" && method != "workspace/inlayHint/refresh" &&
                  method != "client/registerCapability" && method != "client/unregisterCapability" &&
                  method != "window/workDoneProgress/create" && method != "window/showMessageRequest")
             return {{"id", id}, {"error", Object{{"code", -32601}, {"message", "Unsupported request"}}}};
@@ -171,6 +184,12 @@ struct Decoder {
         legend = SemanticLegend::parse(field(caps, "semanticTokensProvider"));
         hello.semantic = legend.has_value();
         hello.full = legend && legend->full();
+        auto provides = [&](std::string_view key) {
+            const auto& setting = field(caps, key);
+            return setting.getIf<Object>() || setting == Value(true);
+        };
+        hello.providers = {provides("codeActionProvider"), provides("documentFormattingProvider"),
+                           provides("inlayHintProvider")};
         return hello;
     }
 
@@ -204,6 +223,7 @@ struct Decoder {
         auto method = str(field(msg, "method"));
         if (!method.empty()) {
             if (method == "workspace/semanticTokens/refresh" && !inbox.push(0, Refresh{})) return false;
+            if (method == "workspace/inlayHint/refresh" && !inbox.push(0, Refresh{true})) return false;
             if (auto id = msg.find("id")) {
                 auto response = serverRequest(*id, method, params);
                 response.emplace("jsonrpc", "2.0");
@@ -247,6 +267,16 @@ struct Decoder {
             case LspAction::Rename:
                 reply.edits = edits(result, versions);
                 break;
+            case LspAction::QuickFix:
+                reply.fixes = fixes(result, versions);
+                break;
+            case LspAction::Format:
+                reply.edits = formatting(result);
+                if (reply.edits.empty() && !list(result).empty()) reply.error = "Invalid formatting edits";
+                break;
+            case LspAction::Inlay:
+                reply.hints = typeHints(result);
+                break;
             case LspAction::Semantic:
                 break;
             }
@@ -257,10 +287,11 @@ struct Decoder {
 
 struct LspClient::State {
     LspLanguage language;
+    Providers providers;
     Path root, build, active;
     std::string name, status;
     std::string completionPrefix;
-    std::optional<LspPosition> deferredCompletion;
+    std::optional<LspPosition> deferredCompletion, deferredFix;
     Clock::time_point firstParseUntil{};
     Codec json;
     Object settings;
@@ -274,6 +305,7 @@ struct LspClient::State {
     unsigned version{};
     bool initialized{}, failed{}, saveText{}, saves{}, incremental{};
     bool indexing{};
+    bool refreshHints{};
     Clock::time_point deadline{};
     Inbox inbox;
     LspTransport process;
@@ -323,6 +355,7 @@ struct LspClient::State {
                 return {};
             }
             incremental = hello->incremental;
+            providers = hello->providers;
             saves = hello->saves;
             saveText = hello->saveText;
             semantic = hello->semantic;
@@ -343,10 +376,13 @@ struct LspClient::State {
             if (!process.send(std::move(*response))) fail("connection lost");
         } else if (auto* answer = std::get_if<Answer>(&event)) {
             if (!inbox.accept(*answer, versions)) return {};
+            if (answer->reply.action == LspAction::Format)
+                for (auto& edit : answer->reply.edits) edit.path = active;
             if (answer->reply.action != LspAction::Semantic) return std::move(answer->reply);
             tokens = std::move(answer->tokens);
-        } else if (std::holds_alternative<Refresh>(event)) {
-            if (semantic && !active.empty()) highlightAt = Clock::now() + std::chrono::milliseconds(200);
+        } else if (auto* refresh = std::get_if<Refresh>(&event)) {
+            if (refresh->hints) refreshHints = true;
+            else if (semantic && !active.empty()) highlightAt = Clock::now() + std::chrono::milliseconds(200);
         } else {
             fail("invalid JSON");
         }
@@ -436,6 +472,7 @@ void LspClient::cancel(LspAction action) {
     if (!ready()) return;
     auto& s = *state_;
     if (action == LspAction::Completion) s.deferredCompletion.reset();
+    if (action == LspAction::QuickFix) s.deferredFix.reset();
     auto id = s.inbox.cancel(action);
     if (id) s.notify("$/cancelRequest", {{"id", id}});
 }
@@ -443,6 +480,7 @@ void LspClient::invalidate() {
     if (!state_) return;
     if (ready()) {
         state_->deferredCompletion.reset();
+        state_->deferredFix.reset();
         for (int id : state_->inbox.cancelAll())
             if (id) state_->notify("$/cancelRequest", {{"id", id}});
     }
@@ -450,7 +488,18 @@ void LspClient::invalidate() {
     state_->tokens.reset();
     state_->highlightAt = Clock::time_point::max();
 }
-void LspClient::request(LspAction action, LspPosition at, std::string name) {
+bool LspClient::takeHintRefresh() {
+    return ready() && std::exchange(state_->refreshHints, false);
+}
+bool LspClient::supports(LspAction action) const {
+    if (!ready()) return false;
+    if (action == LspAction::QuickFix) return state_->providers.quickFix;
+    if (action == LspAction::Format) return state_->providers.formatting;
+    if (action == LspAction::Inlay) return state_->providers.inlay;
+    if (action == LspAction::Semantic) return state_->semantic;
+    return true;
+}
+void LspClient::request(LspAction action, LspPosition at, std::string name, LspPosition end) {
     if (!ready() || state_->active.empty() || action == LspAction::Semantic) return;
     cancel(action);
     auto& s = *state_;
@@ -459,7 +508,17 @@ void LspClient::request(LspAction action, LspPosition at, std::string name) {
         s.completionPrefix = std::move(name);
         return;
     }
-    Object params{{"textDocument", Object{{"uri", uri(s.active)}}}, {"position", position(at)}};
+    if (action == LspAction::QuickFix && Clock::now() < s.firstParseUntil) {
+        s.deferredFix = at;
+        return;
+    }
+    Object params{{"textDocument", Object{{"uri", uri(s.active)}}}};
+    if (action == LspAction::QuickFix) params.merge(fixContext(at, s.diagnostics));
+    else if (action == LspAction::Format)
+        params["options"] = Object{{"tabSize", 4}, {"insertSpaces", true}};
+    else if (action == LspAction::Inlay)
+        params["range"] = Object{{"start", position(at)}, {"end", position(end)}};
+    else params["position"] = position(at);
     if (action == LspAction::References) params["context"] = Object{{"includeDeclaration", true}};
     if (action == LspAction::Rename) params["newName"] = std::move(name);
     if (action == LspAction::Completion) {
@@ -503,6 +562,8 @@ std::optional<LspClient::Reply> LspClient::poll() {
         s.fail("connection timed out");
     else if (s.deferredCompletion && Clock::now() >= s.firstParseUntil)
         request(LspAction::Completion, *s.deferredCompletion, std::move(s.completionPrefix));
+    else if (s.deferredFix && Clock::now() >= s.firstParseUntil)
+        request(LspAction::QuickFix, *s.deferredFix);
     return {};
 }
 }

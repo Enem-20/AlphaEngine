@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeCall.hpp"
+#include "CodeInlays.hpp"
 #include "DocumentSession.hpp"
 #include "EditorProject.hpp"
 #include "LspClient.hpp"
@@ -19,6 +20,7 @@ class CodeServices {
 
     LspClient client_;
     LspHighlights highlights_;
+    CodeInlays inlays_;
     ReflectionCheck checker_;
     SlangReferences slang_;
     Path file_;
@@ -85,6 +87,7 @@ class CodeServices {
         cursor_ = d.cursor;
         ++generation_;
         client_.invalidate();
+        inlays_.clear();
         checker_.cancel();
         slang_.cancel();
         checked_.clear();
@@ -155,6 +158,7 @@ class CodeServices {
     void close() {
         client_.stop();
         highlights_.clear();
+        inlays_.clear();
         checker_.cancel();
         slang_.cancel();
         file_.clear();
@@ -176,6 +180,7 @@ class CodeServices {
             changed(session, Clock::now());
     }
     bool canNavigate() const { return mode_ != Mode::Off && !large_ && supported(); }
+    bool permitsLsp() const { return mode_ != Mode::Off; }
     bool activate() {
         if (!canNavigate()) return false;
         if (!enabled() || client_.failed()) {
@@ -204,6 +209,21 @@ class CodeServices {
         return enabled() ? client_.status() : "Local / Ctrl+Space";
     }
     const auto& issues() const { return reflection_ ? checked_ : client_.diagnostics(); }
+    bool hintsEnabled() const {
+        return inlays_.enabled() && enabled() && (!client_.ready() || client_.supports(Action::Inlay));
+    }
+    bool toggleHints() {
+        const bool wasActive = enabled();
+        if (!activate()) return false;
+        if (client_.ready() && !client_.supports(Action::Inlay)) return false;
+        if (wasActive || !inlays_.enabled()) inlays_.toggle(client_);
+        return true;
+    }
+    auto inlays(const CodeDocument& doc, int first, int last) {
+        if (enabled() && syncAt_ == never && head_ == doc.history().head() && file_ == doc.path)
+            inlays_.request(client_, doc, first, last);
+        return inlays_.from(first);
+    }
     SemanticView semantics(const CodeDocument& d, std::size_t begin, std::size_t end) const {
         if (head_ != d.history().head() || file_ != d.path) return {};
         return highlights_.view(begin, end);
@@ -216,7 +236,8 @@ class CodeServices {
             if (call_.ask(d)) client_.cancel(Action::Signature);
             return;
         }
-        interactive_ = action == Action::Definition || action == Action::References || action == Action::Rename;
+        interactive_ = action == Action::Definition || action == Action::References || action == Action::Rename ||
+                       action == Action::Format || action == Action::QuickFix;
         if (interactive_) expire_ = Clock::now() + std::chrono::seconds(60);
         query_ = Query{action, d.cursor, d.history().head(), std::move(name)};
     }
@@ -246,6 +267,8 @@ class CodeServices {
         client_.cancel(Action::Definition);
         client_.cancel(Action::References);
         client_.cancel(Action::Rename);
+        client_.cancel(Action::Format);
+        client_.cancel(Action::QuickFix);
         slang_.cancel();
     }
     void hover(std::size_t at, std::size_t end) {
@@ -278,6 +301,8 @@ class CodeServices {
             client_.cancel(Action::Definition);
             client_.cancel(Action::References);
             client_.cancel(Action::Rename);
+            client_.cancel(Action::Format);
+            client_.cancel(Action::QuickFix);
             slang_.cancel();
             if (query_ && query_->cursor != cursor_) query_.reset();
             if (!query_) interactive_ = false;
@@ -299,7 +324,10 @@ class CodeServices {
             auto reply = client_.poll();
             if (auto fresh = client_.takeSemantics())
                 highlights_.install(std::move(*fresh), d.text.size(), d.lastEdit().sequence);
-            if (client_.failed()) highlights_.clear();
+            if (client_.failed()) {
+                highlights_.clear();
+                inlays_.clear();
+            }
             if (reply) {
                 switch (reply->action) {
                 case Action::Completion:
@@ -310,6 +338,9 @@ class CodeServices {
                     break;
                 case Action::Signature:
                     call_.receive(std::move(reply->help));
+                    break;
+                case Action::Inlay:
+                    inlays_.receive(d, reply->hints);
                     break;
                 default:
                     interactive_ = false;
@@ -333,6 +364,13 @@ class CodeServices {
         }
         if (call_.dispatch()) client_.request(Action::Signature, lspPosition(d.text, d.cursor));
         if (query_) {
+            if (!client_.supports(query_->action)) {
+                LspClient::Reply unsupported;
+                unsupported.action = query_->action;
+                unsupported.error = "Language server does not support this action";
+                cancel();
+                return unsupported;
+            }
             if (language_ == LspLanguage::Cpp &&
                 (query_->action == Action::Rename || query_->action == Action::References) &&
                 (now < projectReady_ || client_.indexing()))

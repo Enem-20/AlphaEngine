@@ -232,6 +232,44 @@ void workspaceEdits(const std::filesystem::path& file) {
               .empty());
     CHECK(edits(Object{{"error", Object{{"code", -32602}, {"message", "Bad params"}}}}, versions).empty());
 }
+
+void actions(const std::filesystem::path& file) {
+    const auto name = uri(file);
+    const Versions versions{{file, 5}};
+    const Object first{{"start", position({})}, {"end", position({})}};
+    const Object header{{"newText", "#include <memory>\n"}, {"range", first}};
+    const Object replacement{{"newText", "unique_ptr"}, {"range", span}};
+    auto complete = [&](Array extra) {
+        return completions(Array{Object{{"label", "unique_ptr"}, {"textEdit", replacement},
+                                        {"additionalTextEdits", std::move(extra)}}});
+    };
+    auto options = complete({header});
+    CHECK(options.size() == 1 && options.front().imports.size() == 1 &&
+          options.front().imports.front().text == "#include <memory>\n" && options.front().detail.contains("Auto import"));
+    CHECK(complete({header, Object{{"range", reversed}, {"newText", "bad"}}}).empty());
+    CHECK(formatting(Array{header, replacement}).size() == 2);
+    CHECK(formatting(Array{header, Object{{"range", first}, {"newText", "x"}, {"annotationId", "1"}}}).empty());
+    const Object edit{{"changes", Object{{name, Array{replacement}}}}};
+    const Object fix{{"title", "Insert type"}, {"kind", "quickfix"}, {"edit", edit}};
+    auto actions = fixes(Array{Object{{"title", "Command"}, {"command", "unsafe"}},
+                               Object{{"title", "Disabled"}, {"disabled", Object{}}, {"edit", edit}},
+                               Object{{"title", "Other"}, {"kind", "refactor"}, {"edit", edit}}, fix,
+                               Object{{"title", "Preferred"}, {"isPreferred", true}, {"edit", edit}}}, versions);
+    CHECK(actions.size() == 2 && actions.front().title == "Preferred" && actions.back().edits.size() == 1);
+    const Object diagnostic{{"range", span}, {"code", 42}, {"source", "example"}, {"message", "test"},
+                            {"data", Object{{"fix", 10}}}};
+    auto context = fixContext({1, 3}, issues(Array{diagnostic}));
+    CHECK(context.at("range") == Value(span) && list(field(context.at("context"), "diagnostics")) == Array{diagnostic});
+    CHECK(list(field(fixContext({}, issues(Array{diagnostic})).at("context"), "diagnostics")).empty());
+    Array labels{Object{{"value", ": "}}, Object{{"value", "int"}}};
+    auto hints = typeHints(Array{Object{{"position", position({2, 3})}, {"label", ": float"}},
+                                 Object{{"position", position({1, 4})}, {"label", labels}, {"kind", 1}},
+                                 Object{{"position", position({})}, {"label", "argument:"}, {"kind", 2}},
+                                 Object{{"position", position({})}, {"label", "foo\n"}, {"kind", 1}},
+                                 Object{{"label", "missing position"}, {"kind", 1}}});
+    CHECK(hints.size() == 2 && hints[0].at == LspPosition{1, 4} && hints[0].label == ": int" &&
+          hints[1].label == ": float");
+}
 }
 
 int main() {
@@ -243,4 +281,5 @@ int main() {
     navigation(file);
     hints();
     workspaceEdits(file);
+    actions(file);
 }

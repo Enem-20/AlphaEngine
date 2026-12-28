@@ -39,6 +39,8 @@
 #include "StageEditors.hpp"
 #include "StageInput.hpp"
 #include "ShaderWatch.hpp"
+#include "StudioHost.hpp"
+#include "LiveReload.hpp"
 #include "SceneEdits.hpp"
 #include "FieldInput.hpp"
 #include <set>
@@ -65,6 +67,8 @@ class Workspace {
     StreamCapture standard_, errors_;
     Build build_{output_};
     ShaderWatch shaders_;
+    StudioHost studio_;
+    LiveReload live_;
     CanvasConversion conversion_;
     TextInput input_;
     DebugTools debug_;
@@ -651,7 +655,7 @@ class Workspace {
                 previewFailed_ = false;
                 stages_.refreshAssets();
             }
-            report(std::move(status), "Shaders and materials reloaded");
+            report(std::move(status), "Resources reloaded");
             return;
         }
         if (build_.standalone()) {
@@ -824,7 +828,26 @@ class Workspace {
             action(key);
         });
     }
+    void openStudio(std::string_view key, const std::filesystem::path& file = {}) {
+        if (assetsBusy()) {
+            report(fail("Finish Play, debugging or the current build first"), {});
+            return;
+        }
+        if (!commit()) return;
+        if (auto s = studio_.open(key, file, components_.sources(), [this](const auto& path) {
+            return script_.modified(path);
+        }); !s) report(std::move(s), {});
+    }
     void action(std::string_view key) {
+        if (key == "LiveReload") {
+            live_.toggle();
+            report({}, live_.enabled() ? "Watching project assets and C++ sources" : "Live reload off");
+            return;
+        }
+        if (StudioHost::handles(key)) {
+            openStudio(key);
+            return;
+        }
         if (debug_.show(key)) {
             dock_.activate("Debug");
             return;
@@ -1127,6 +1150,12 @@ class Workspace {
                                                 !build_.running() && !play_.playing(), AssetStages::supports);
         using Kind=AssetOpening::Kind;
         if (request.kind==Kind::Invalid) { files_.refresh(); return; }
+        if (!fromSearch && !ui_.gestures.shift && request.kind!=Kind::TooLarge) {
+            if (auto key=StudioHost::command(path); !key.empty()) {
+                openStudio(key,path);
+                return;
+            }
+        }
         if (request.kind == Kind::Origin && origin() && ui_.gestures.shift) {
             auto name = path.lexically_relative(Editor::project.root / "assets/origins").generic_string();
             report(origin()->insert(name), "Added nested Origin");
@@ -1885,8 +1914,41 @@ class Workspace {
         debug_.drawMenus(ui_,input);
         inspector_.drawUnits(objectDoc(),input);
     }
+    void reloadChanges() {
+        if (testing_) return;
+        live_.poll(Editor::project.root);
+        if (build_.running() || finder_.writing() || componentFiles_.busy() || conversion_.running()) return;
+        auto& changes = live_.pending();
+        if (!changes.assets.empty()) shaders_.invalidateAssets(changes.assets);
+        if (shaders_.poll(Editor::project.root / "assets")) {
+            if (auto s=build_.reloadAssets(); !s) report(std::move(s), {});
+            return;
+        }
+        if (!changes.code || debug_.code.session.active() || script_.pending() || document_.dirty ||
+            inspector_.editingField() || inspector_.numberDrag.active() || components_.choicesOpen()) return;
+        changes.code = false;
+        if (play_.playing() && catalog_->reloadKey.empty()) {
+            report(fail("C++ changes detected. Stop Play and build the module to apply them."), {});
+            return;
+        }
+        report(build_.start(), "C++ sources changed. Building module");
+    }
     Status drawFrame(Window* window, float dt = 1.f / 60) {
         auto profileFrame = dock_.profile(runtime_);
+        if (studio_.active()) {
+            studio_.draw(ui_, input_.take(window), window, dt, runtime_.draw());
+            auto changes = studio_.changes();
+            if (!changes.empty()) {
+                files_.assetsChanged();
+                stages_.refreshAssets();
+                script_.refreshSymbols();
+                for (const auto& path : changes)
+                    if (auto s = script_.fileRemoved(path); !s) report(std::move(s), {});
+            }
+            if (auto s = input_.listen(studio_.typing(), window); !s) return s;
+            if (auto s = ui_.finish(); !s) return s;
+            return play_.tick(runtime_);
+        }
         debug_.beginFrame();
         inspector_.beginFrame();
         debug_.geometry.clear();
@@ -1973,8 +2035,7 @@ class Workspace {
         if (!testing_ && play_.playing() && !build_.running() && inspector_.activeKey.empty() &&
             !components_.choicesOpen() && !inspector_.numberDrag.active() && modules_.replacementReady())
             replaceCode();
-        if (!testing_ && !build_.running() && !finder_.writing() && shaders_.poll(Editor::project.root / "assets"))
-            if (auto s = build_.reloadAssets(); !s) report(std::move(s), {});
+        reloadChanges();
         if (inspector_.editingField() && ui_.mouse.pressed && !commit()) {
             ui_.mouse = {};
             ui_.gestures = {};
@@ -2325,7 +2386,7 @@ class Workspace {
         }
         const auto command = menu_.draw(ui_, menuOpen ? window : nullptr,
             {play_.playing(), build_.running(), catalog_ && !catalog_->reloadKey.empty(),
-             script_.active, ExtensionPanel::available(objectDoc())});
+             script_.active, ExtensionPanel::available(objectDoc()), live_.enabled()});
         if (!command.empty()) action(command);
         if (reviewing) {
             ui_.mouse = pointer;

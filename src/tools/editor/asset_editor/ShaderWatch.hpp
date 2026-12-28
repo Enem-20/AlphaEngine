@@ -20,6 +20,10 @@ class ShaderWatch {
   public:
     const auto& sources() const { return sources_.materials(); }
     void request() { requested_ = true; }
+    void invalidateAssets(std::set<std::string>& assets) {
+        changed_.merge(assets);
+        assets.clear();
+    }
     bool poll(const std::filesystem::path& root) {
         auto now = Clock::now();
         if (scan_.valid() && scan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {

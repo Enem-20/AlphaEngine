@@ -303,10 +303,18 @@ class SystemPipeline {
                 auto zone = FrameProfiler::zone(runtime, scene_detail::profilePhase(scene_detail::phaseOf<S>()),
                                                 scene_detail::profileName<S>());
 #endif
-                using Access = decltype(scene_detail::Update<Scenes, scene_detail::SystemInput<S, Commands>>::match(&S::update));
-                return Access::call(session_->resources, [&](auto&... data) {
-                    return system.update(runtime, scenes, dt, scene_detail::inputFor<S>(commands), data...);
-                });
+                using Update = scene_detail::Update<Scenes, scene_detail::SystemInput<S, Commands>>;
+                if constexpr (Update::template accepts<Systems...>(&S::update)) {
+                    using Access = decltype(Update::match(&S::update));
+                    return Access::call(session_->resources, [&](auto&... data) {
+                        return system.update(runtime, scenes, dt, scene_detail::inputFor<S>(commands), data...);
+                    });
+                } else {
+                    using Access = decltype(scene_detail::TimedUpdate<Scenes>::match(&S::update));
+                    return Access::call(session_->resources, [&](auto&... data) {
+                        return system.update(runtime, scenes, dt, data...);
+                    });
+                }
             });
         });
         if (!status) return status;

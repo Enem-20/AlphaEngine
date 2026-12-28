@@ -31,7 +31,10 @@ enum class EditorCommand {
     SaveAll,
     Close,
     Cycle,
-    CycleBack
+    CycleBack,
+    QuickFix,
+    FormatDocument,
+    InlayHints
 };
 
 struct EditorKeys {

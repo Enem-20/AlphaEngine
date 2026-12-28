@@ -102,6 +102,14 @@ struct SampleInput {
         return {};
     }
 };
+struct ClockSystem {
+    static constexpr auto phase = Game::Phase::Animation;
+    Status update(Runtime&, Scenes& scenes, float dt) {
+        CHECK(dt == .01f);
+        scenes.calls += "clock ";
+        return {};
+    }
+};
 struct Invalid {
     Status start(Runtime&, Scenes&);
     void update(Runtime&, Scenes&, float, const Input::Command&);
@@ -168,10 +176,10 @@ void defaults(Runtime& game) {
     MUST(app.start(game));
     MUST(app.frame(game, .01f));
     CHECK(app.scenes.calls == "default scene ");
-    Game::SceneApplication<Scenes, Input, CustomPhase, Motion, SampleInput> custom;
+    Game::SceneApplication<Scenes, Input, CustomPhase, Motion, SampleInput, ClockSystem> custom;
     MUST(custom.start(game));
     MUST(custom.frame(game, .01f));
-    CHECK(custom.scenes.calls == "spawn input systems move scene ");
+    CHECK(custom.scenes.calls == "spawn input systems move clock scene ");
 }
 }
 

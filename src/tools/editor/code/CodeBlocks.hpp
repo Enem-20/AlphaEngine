@@ -11,11 +11,13 @@ namespace Editor {
 
 class CodeBlocks {
     struct Span {
-        std::size_t begin, end;
+        unsigned begin, end;
         bool comment;
+        Span(std::size_t start, std::size_t stop, bool isComment)
+            : begin(unsigned(start)), end(unsigned(stop)), comment(isComment) {}
     };
     std::vector<Span> spans_;
-    std::size_t first_{}, scanned_{};
+    std::size_t first_{}, scanned_{}, cursor_{};
     unsigned revision_{};
 
     static bool separator(std::string_view source, std::size_t at) {
@@ -31,6 +33,11 @@ class CodeBlocks {
     void scan(std::string_view source, bool lua, std::size_t until, bool json) {
         auto& i = scanned_;
         while (i < until && i < source.size()) {
+            const auto c = source[i];
+            if (c != '"' && (json || (c != '\'' && (lua ? c != '[' && c != '-' : c != '/' && c != 'R')))) {
+                ++i;
+                continue;
+            }
             const auto start = i;
             auto tail = source.substr(i);
             const bool comment = !json && tail.starts_with(lua ? "--" : "//");
@@ -76,6 +83,7 @@ class CodeBlocks {
                     constexpr std::size_t limit = 4096;
                     if (spans_.size() == limit) {
                         spans_.erase(spans_.begin(), spans_.begin() + limit / 2);
+                        cursor_ = spans_.size();
                         first_ = spans_.front().begin;
                     }
                 }
@@ -102,7 +110,7 @@ public:
         // C++ raw string openers are at most 19 bytes. Lua long brackets can be arbitrary.
         if (!lua && at > 20) from = std::max(from, at - 20);
         while (!spans_.empty() && spans_.back().end >= from) {
-            from = std::min(from, spans_.back().begin);
+            from = std::min<std::size_t>(from, spans_.back().begin);
             spans_.pop_back();
         }
         scanned_ = std::min(scanned_, from);
@@ -116,8 +124,8 @@ public:
         std::string code(source.substr(start, before - start));
         for (auto it = std::ranges::upper_bound(spans_, start, {}, &Span::end);
              it != spans_.end() && it->begin < before; ++it) {
-            auto from = std::max(start, it->begin) - start;
-            auto to = std::min(before, it->end) - start;
+            auto from = std::max<std::size_t>(start, it->begin) - start;
+            auto to = std::min<std::size_t>(before, it->end) - start;
             std::fill(code.begin() + from, code.begin() + to, ' ');
         }
         return code;
@@ -132,15 +140,17 @@ public:
         const auto until = json ? std::min(stop, i + 1) : stop;
         if (scanned_ < until) scan(text, lua, until, json);
         if (spans_.empty() || i >= spans_.back().end) return 0;
-        auto it = std::upper_bound(spans_.begin(), spans_.end(), i,
-            [](std::size_t pos, const Span& span) { return pos < span.end; });
-        if (it == spans_.end() || i < it->begin) return 0;
-        i = std::min(stop, it->end);
+        if (cursor_ < spans_.size() && i >= spans_[cursor_].end) ++cursor_;
+        if (cursor_ >= spans_.size() || i >= spans_[cursor_].end || (cursor_ && i < spans_[cursor_ - 1].end))
+            cursor_ = std::ranges::upper_bound(spans_, i, {}, &Span::end) - spans_.begin();
+        const auto& span = spans_[cursor_];
+        if (i < span.begin) return 0;
+        i = std::min<std::size_t>(stop, span.end);
         if (json) {
-            auto after = text.find_first_not_of(" \t\r\n", it->end);
+            auto after = text.find_first_not_of(" \t\r\n", span.end);
             if (after != text.npos && text[after] == ':') return Palette::codeProperty;
         }
-        return it->comment ? Palette::codeComment : Palette::codeString;
+        return span.comment ? Palette::codeComment : Palette::codeString;
     }
 };
 }

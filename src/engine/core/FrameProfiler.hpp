@@ -35,13 +35,14 @@ public:
             if (count < window) ++count;
         }
         float operator[](unsigned i) const { return times[(next + window - count + i) % window]; }
-        float p95() const {
+        float percentile(unsigned percent) const {
             if (!count) return 0;
             auto sorted = times;
-            auto rank = sorted.begin() + (count * 95 - 1) / 100;
+            auto rank = sorted.begin() + (count * std::clamp(percent, 1u, 100u) - 1) / 100;
             std::nth_element(sorted.begin(), rank, sorted.begin() + count);
             return *rank;
         }
+        float p95() const { return percentile(95); }
     };
     struct Allocations {
         std::uint64_t calls{}, bytes{};
@@ -55,6 +56,9 @@ public:
         Allocations allocations{};
     };
     struct Snapshot {
+        static constexpr std::size_t limits[]{64, 256, 1024, 4096, 65536};
+        std::array<Allocations, std::size(limits)+1> sizes{};
+        std::size_t largest{};
         std::array<Sample, limit> entries{};
         unsigned count{}, dropped{};
         float ms{};
@@ -141,6 +145,8 @@ private:
             next.count = next.dropped = 0;
             next.peakResidentBytes = peak;
             next.allocations = {};
+            next.sizes = {};
+            next.largest = 0;
             if constexpr (requires { runtime.services_.device().profile(); })
                 device_ = runtime.services_.device().profile();
             if (device_) {
@@ -209,9 +215,15 @@ public:
     const History& systemHistory(unsigned index) const { return systemHistory_[index]; }
     static void allocation(std::size_t bytes) noexcept {
         if (!tracking_) return;
-        auto& totals = tracking_->pending().allocations;
+        auto& frame = tracking_->pending();
+        auto& totals = frame.allocations;
         ++totals.calls;
         totals.bytes += bytes;
+        frame.largest = std::max(frame.largest, bytes);
+        unsigned bucket{};
+        while (bucket < std::size(Snapshot::limits) && bytes > Snapshot::limits[bucket]) ++bucket;
+        ++frame.sizes[bucket].calls;
+        frame.sizes[bucket].bytes += bytes;
     }
     const Snapshot& latest() const { return frames_[current_]; }
     [[nodiscard]] auto frame(auto& runtime, std::uint64_t peakResidentBytes = 0) {

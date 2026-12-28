@@ -18,6 +18,8 @@ class LspClient {
         std::vector<LspLocation> targets;
         std::vector<LspEdit> edits;
         std::string help, error;
+        std::vector<CodeFix> fixes;
+        std::vector<TypeHint> hints;
     };
     LspClient();
     ~LspClient();
@@ -31,7 +33,9 @@ class LspClient {
     void retain(const std::vector<Path>& files);
     void cancel(LspAction action);
     void invalidate();
-    void request(LspAction action, LspPosition at, std::string name = {});
+    bool supports(LspAction action) const;
+    bool takeHintRefresh();
+    void request(LspAction action, LspPosition at, std::string name = {}, LspPosition end = {});
     void highlight(std::string_view text);
     std::optional<std::vector<SemanticToken>> takeSemantics();
     std::optional<Reply> poll();

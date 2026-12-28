@@ -13,6 +13,7 @@
 #include "CodeLines.hpp"
 #include "IncludeDirective.hpp"
 #include "LspTypes.hpp"
+#include "LspChange.hpp"
 #include "WidgetCompletion.hpp"
 #include "SchemaCatalog.hpp"
 
@@ -151,6 +152,7 @@ class CodeDocument {
     int lineCount() const { return lines().size(); }
     int row(std::size_t at) const { return lines().row(at); }
     std::size_t lineStart(int n) const { return lines().start(n); }
+    std::size_t lineEnd(int n) const { return lines().end(n); }
     const auto& lastEdit() const { return lines().edit(); }
     std::size_t wordEdge(bool right) const {
         auto at = cursor;
@@ -408,6 +410,27 @@ class CodeDocument {
     }
     void accept() {
         if (choices.empty()) return;
+        if (std::size_t(choice) < semantic_.size() && !semantic_[choice].imports.empty()) {
+            const auto& selected = semantic_[choice];
+            auto bounds = selected.range;
+            if (!bounds) {
+                auto stop = cursor;
+                while (stop < text.size() && word(text[stop])) ++stop;
+                bounds = LspRange{lspPosition(text, prefix_), lspPosition(text, stop)};
+            }
+            auto first = lspOffset(text, bounds->start), last = lspOffset(text, bounds->end);
+            if (!first || !last || *first > cursor || *last < cursor || bounds->start.line != bounds->end.line)
+                return choices.clear();
+            LspEdit main{path, *bounds, selected.text};
+            LspChange::Edits edits;
+            for (const auto& extra : selected.imports) edits.push_back(&extra);
+            edits.push_back(&main);
+            LspChange plan{{}, *last, *last};
+            if (!plan.prepare(text, edits)) return choices.clear();
+            commit(std::move(plan.change), "Complete and import");
+            move(plan.cursor);
+            return;
+        }
         if (std::size_t(choice) < semantic_.size() && semantic_[choice].range) {
             const auto bounds = *semantic_[choice].range;
             auto first = lspOffset(text, bounds.start), last = lspOffset(text, bounds.end);

@@ -1,0 +1,246 @@
+#pragma once
+#include <Alpha/Engine/AnimationFile.hpp>
+#include "UndoTree.hpp"
+#include <memory>
+
+namespace Editor {
+namespace Anim = Alpha::Engine::Animation;
+class AnimationDocument {
+    using Asset = Anim::Asset;
+    using Channel = Anim::Channel;
+    using Status = Alpha::Engine::Status;
+    using Clock = Anim::Player;
+    struct Snapshot {
+        std::shared_ptr<const Asset> before, after;
+        std::size_t retainedBytes() const {
+            const auto& data = *after;
+            std::size_t bytes = data.bones.capacity() * sizeof(Asset::Bone);
+            for (auto& b : data.bones) bytes += b.name.capacity();
+            for (auto& clip : data.clips) {
+                bytes += sizeof(clip) + clip.name.capacity() + clip.tracks.capacity() * sizeof(Asset::Track);
+                for (auto& track : clip.tracks) bytes += track.keys.capacity() * sizeof(Anim::Key);
+            }
+            for (auto& tree : data.blends)
+                bytes += sizeof(tree) + tree.name.capacity() + tree.branches.capacity() * sizeof(Anim::Branch);
+            return bytes;
+        }
+    };
+    UndoTree<Snapshot, 80, 16*1024*1024> history_;
+    std::shared_ptr<const Asset> current_;
+    bool unsaved_{};
+    void sync() {
+        auto& data = asset();
+        if (!data.duration(player.target)) player.target = {};
+        bone = std::min<unsigned>(bone, data.bones.size()-1);
+        branch = tree() ? std::min<unsigned>(branch, blend().branches.size()-1) : 0;
+        player.playing = false;
+        player.transition = 0;
+        pose.resize(data.bones.size());
+        seek(player.time);
+    }
+    static std::string unique(const Asset& data, std::string name, bool bone = false) {
+        Anim::Target target;
+        if (bone ? data.bone(name) < 0 : !data.find(name,target)) return name;
+        for (unsigned i = 2;; ++i) {
+            auto next = name + " " + std::to_string(i);
+            if (bone ? data.bone(next) < 0 : !data.find(next,target)) return next;
+        }
+    }
+    static auto trackAt(auto& clip, unsigned bone, Channel channel) {
+        return std::ranges::find_if(clip.tracks, [=](auto& t) { return t.bone == bone && t.channel == channel; });
+    }
+  public:
+    Clock player;
+    std::vector<Anim::Pose> pose;
+    unsigned bone{}, branch{};
+    Channel channel{Channel::Roll};
+    float fade{.25f};
+    bool rest{};
+    const Asset& asset() const { return *current_; }
+    unsigned revision() const { return history_.head(); }
+    bool dirty() const { return unsaved_ || revision() != history_.saved(); }
+    void saved() { unsaved_ = false; history_.markSaved(); }
+    bool tree() const { return player.target.tree; }
+    const Asset::Clip& clip() { return asset().clips[player.target.index]; }
+    const Asset::Blend& blend() { return asset().blends[player.target.index]; }
+    float duration() { return asset().duration(player.target); }
+    const std::string& name(Anim::Target target) {
+        return target.tree ? asset().blends[target.index].name : asset().clips[target.index].name;
+    }
+    bool canUndo(bool redo) const { return history_.target(redo) != 0; }
+    void undo(bool redo) {
+        if (history_.visit(history_.target(redo),[&](auto& entry,bool forward) {
+            current_ = forward ? entry.after : entry.before;
+        })) sync();
+    }
+    void install(Asset data, bool fresh = false) {
+        history_.reset();
+        current_ = std::make_shared<const Asset>(std::move(data));
+        player = {};
+        bone = branch = 0;
+        channel = Channel::Roll;
+        rest = false;
+        unsaved_ = fresh;
+        sync();
+    }
+    static Asset create(bool example, bool spatial = false) {
+        using enum Channel;
+        Asset data;
+        data.spatial = spatial;
+        data.bones.push_back({"Root"});
+        data.clips.push_back({"Idle",2,true,{}});
+        if (!example) return data;
+        data.bones[0].bind.rotation.z = 90;
+        data.bones.push_back({"Arm",0,{{1,0,0},{0,0,-115}},.85f});
+        data.bones.push_back({"Hand",1,{{.85f,0,0},{0,0,40}},.65f});
+        data.clips[0].tracks = {{0,ScaleX,{{0,1},{1,1.05f},{2,1}}},{1,Roll,{{0,-115},{1,-108},{2,-115}}}};
+        data.clips.push_back({"Wave",2,true,{{1,Roll,{{0,-65},{1,-50},{2,-65}}},
+                                               {2,Roll,{{0,42},{.5f,97},{1,42},{1.5f,97},{2,42}}}}});
+        if (spatial) data.clips.back().tracks.push_back({0,Yaw,{{0,-30},{1,30},{2,-30}}});
+        data.blends.push_back({"Intensity",2,.5f,{{0,{0}},{1,{1}}}});
+        return data;
+    }
+    Status edit(std::string label, auto change) {
+        auto next = std::make_shared<Asset>(asset());
+        change(*next);
+        if (auto status = Anim::File::validate(*next); !status) return status;
+        history_.append(std::move(label),{current_,next});
+        current_ = std::move(next);
+        sync();
+        return {};
+    }
+    void select(Anim::Target target) {
+        if (!(asset().duration(target) > 0)) return;
+        branch = 0;
+        rest = false;
+        if (player.playing) player.play(target,pose,fade);
+        else {
+            player.target = target;
+            seek(0);
+        }
+    }
+    void play() {
+        rest = false;
+        if (!player.playing && player.time >= duration()) seek(0);
+        player.playing = !player.playing;
+    }
+    void seek(float time) {
+        player.time = std::clamp(time,0.f,duration());
+        player.playing = false;
+        player.transition = 0;
+        update(0);
+    }
+    void update(float dt) {
+        if (rest) Anim::bind(asset(),pose);
+        else player.update(asset(),std::max(dt,0.f),pose);
+    }
+    float snap(float time) {
+        return std::clamp(std::round(time * asset().fps) / asset().fps,0.f,duration());
+    }
+    const Asset::Track* track() {
+        if (tree()) return nullptr;
+        auto found = trackAt(clip(),bone,channel);
+        return found == clip().tracks.end() ? nullptr : &*found;
+    }
+    const Anim::Key* key() {
+        auto t = track();
+        if (!t) return nullptr;
+        auto i = std::ranges::lower_bound(t->keys, player.time - 1e-5f, {}, &Anim::Key::time);
+        return i != t->keys.end() && std::abs(i->time-player.time) <= 1e-5f ? &*i : nullptr;
+    }
+    static void put(Asset::Clip& clip, unsigned index, Channel field, float time, float value) {
+        auto it = trackAt(clip,index,field);
+        if (it == clip.tracks.end()) {
+            clip.tracks.push_back({index,field,{{time,value}}});
+            return;
+        }
+        auto& keys = it->keys;
+        auto k = std::ranges::lower_bound(keys,time-1e-5f,{},&Anim::Key::time);
+        if (k != keys.end() && std::abs(k->time-time) <= 1e-5f) k->value = value;
+        else keys.insert(k,{time,value});
+    }
+    Status set(float value) {
+        if (tree() || rest) return Alpha::Engine::fail("Choose a clip before setting keys");
+        return edit("Key", [&](Asset& data) { put(data.clips[player.target.index],bone,channel,player.time,value); });
+    }
+    Status changeKey(Anim::Key edited) {
+        if (!key()) return Alpha::Engine::fail("Select a key");
+        auto status = edit("Edit key", [&](Asset& data) {
+            auto& keys = trackAt(data.clips[player.target.index],bone,channel)->keys;
+            auto i = std::ranges::lower_bound(keys,player.time-1e-5f,{},&Anim::Key::time);
+            *i = edited;
+            std::ranges::sort(keys,{},&Anim::Key::time);
+        });
+        if (status) seek(edited.time);
+        return status;
+    }
+    Status removeKey() {
+        if (!key()) return Alpha::Engine::fail("Select a key");
+        return edit("Delete key",[&](Asset& data) {
+            auto& clip = data.clips[player.target.index];
+            auto t = trackAt(clip,bone,channel);
+            t->keys.erase(std::ranges::lower_bound(t->keys,player.time-1e-5f,{},&Anim::Key::time));
+            if (t->keys.empty()) clip.tracks.erase(t);
+        });
+    }
+    Status addBone(bool child) {
+        auto status = edit("Add bone",[&](Asset& data) {
+            Asset::Bone item{unique(data,"Bone",true)};
+            if (child) {
+                item.parent = int(bone);
+                item.bind.position.x = data.bones[bone].length;
+            }
+            data.bones.push_back(std::move(item));
+        });
+        if (status) bone = unsigned(asset().bones.size()-1);
+        return status;
+    }
+    Status removeBone() {
+        if (asset().bones.size() == 1 || std::ranges::any_of(asset().bones,[&](auto& b){return b.parent == int(bone);}))
+            return Alpha::Engine::fail("Keep one bone and remove or reparent children first");
+        return edit("Delete bone",[&](Asset& data) {
+            data.bones.erase(data.bones.begin()+bone);
+            for (auto& b : data.bones) if (b.parent > int(bone)) --b.parent;
+            for (auto& c : data.clips) {
+                std::erase_if(c.tracks,[&](auto& t){return t.bone == bone;});
+                for (auto& t : c.tracks) if (t.bone > bone) --t.bone;
+            }
+        });
+    }
+    Status addClip(bool copy) {
+        if (copy && tree()) return Alpha::Engine::fail("Select a clip");
+        auto status = edit("New clip",[&](Asset& data){
+            auto item = copy ? clip() : Asset::Clip{"Clip",duration(),true,{}};
+            item.name = unique(data,item.name);
+            data.clips.push_back(std::move(item));
+        });
+        if (status) select({unsigned(asset().clips.size()-1)});
+        return status;
+    }
+    Status addTree() {
+        auto status = edit("New tree",[&](Asset& data){
+            Asset::Blend item{unique(data,"Blend"),duration(),0,{{0,player.target}}};
+            if (data.clips.size() > 1 || tree()) item.branches.push_back({1,{player.target == Anim::Target{} ? 1u : 0u}});
+            data.blends.push_back(std::move(item));
+        });
+        if (status) select({unsigned(asset().blends.size()-1),true});
+        return status;
+    }
+    Status removeTarget() {
+        auto target = player.target;
+        if (!tree() && asset().clips.size() == 1) return Alpha::Engine::fail("Keep at least one clip");
+        for (auto& b : asset().blends)
+            for (auto& child : b.branches)
+                if (child.target == target) return Alpha::Engine::fail("Still used by " + b.name);
+        auto result = edit("Remove motion",[&](Asset& data){
+            if (tree()) data.blends.erase(data.blends.begin()+target.index);
+            else data.clips.erase(data.clips.begin()+target.index);
+            for (auto& b : data.blends)
+                for (auto& child : b.branches)
+                    if (child.target.tree == target.tree && child.target.index > target.index) --child.target.index;
+        });
+        if (result) select({});
+        return result;
+    }
+};
+}

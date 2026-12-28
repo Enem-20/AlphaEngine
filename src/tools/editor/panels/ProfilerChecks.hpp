@@ -20,7 +20,8 @@ inline Alpha::Engine::Status checkProfiler(Alpha::Engine::Runtime& runtime) {
     FrameProfiler::History times;
     if (times.p95() != 0) return fail("Empty profiler history reported a duration");
     for (unsigned i = 1; i <= FrameProfiler::window; ++i) times.push(float(i));
-    if (times.p95() != 114 || times[0] != 1) return fail("Profiler p95 is not the nearest rank");
+    if (times.p95() != 114 || times.percentile(50) != 60 || times.percentile(99) != 119 || times[0] != 1)
+        return fail("Profiler percentile is not the nearest rank");
     times.push(121);
     if (times.count != 120 || times[0] != 2 || times[119] != 121 || times.p95() != 115)
         return fail("Profiler history did not evict the oldest frame");
@@ -48,6 +49,8 @@ inline Alpha::Engine::Status checkProfiler(Alpha::Engine::Runtime& runtime) {
     profiler.record(true);
     capture();
     const auto& result = profiler.latest();
+    if (result.sizes[0].calls < 1 || result.sizes[2].bytes < 512 || result.largest < 512)
+        return fail("Missing allocation sizes");
     if (result.count != 2 || result.dropped || result.peakResidentBytes != 1048576 ||
         std::string_view(result.entries[1].name) != "Movement" || std::string_view(result.entries[1].phase) != "Physics" ||
         result.entries[0].ms < 0 || result.entries[1].ms < 0 ||

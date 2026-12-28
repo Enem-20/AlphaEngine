@@ -6,6 +6,7 @@
 #include "../asset_editor/WidgetParser.hpp"
 #include <algorithm>
 #include <memory>
+#include <ranges>
 #include <tuple>
 #include <vector>
 
@@ -14,7 +15,7 @@ struct SymbolSource {
     using View = std::string_view;
     using Key = std::tuple<View, View, View>;
     struct Hit {
-        std::size_t begin{}, end{};
+        unsigned begin{}, end{};
         bool definition{};
         View kind;
         std::string name, scope;
@@ -25,6 +26,7 @@ struct SymbolSource {
     std::size_t size{};
     std::size_t bytes{};
     unsigned revision{};
+    bool limited{};
     std::weak_ptr<const std::string> draft;
 
     static std::string shaderName(View name) {
@@ -65,9 +67,12 @@ struct SymbolSource {
     }
     void mark(View kind, View token, bool definition = false, View scope = {}, View name = {}) {
         if (token.empty() || token.size() > 1024 || scope.size() > 1024 || token.contains('\n')) return;
-        if (bytes >= 8 * 1024 * 1024) return;
-        const auto start = std::size_t(token.data() - text_.data());
-        hits.push_back({start, start + token.size(), definition, kind,
+        if (bytes >= 8 * 1024 * 1024) {
+            limited = true;
+            return;
+        }
+        const auto start = unsigned(token.data() - text_.data());
+        hits.push_back({start, start + unsigned(token.size()), definition, kind,
                         std::string(name.empty() ? token : name), std::string(scope), {}});
         bytes += sizeof(Hit) + 128 + hits.back().name.capacity() + hits.back().scope.capacity();
     }
@@ -165,8 +170,10 @@ struct SymbolSource {
         for (const auto& node : nodes) mark("Widget", field(node, "id"), true, screen);
         return screen;
     }
-    std::vector<View> tokens(bool lua) const {
-        std::vector<View> result;
+    struct Part { unsigned first, length; };
+    std::vector<Part> tokens(bool lua) const {
+        std::vector<Part> result;
+        result.reserve(text_.size() / 6);
         CodeBlocks blocks;
         for (std::size_t at = 0; at < text_.size();) {
             if (std::isspace(static_cast<unsigned char>(text_[at]))) {
@@ -182,19 +189,20 @@ struct SymbolSource {
                     while (at < text_.size() && word(text_[at])) ++at;
                 } else if (text_.substr(start, 2) == "::" || text_.substr(start, 2) == "->") ++at;
             }
-            result.push_back(text_.substr(start, at - start));
+            result.push_back({unsigned(start), unsigned(at - start)});
         }
         return result;
     }
     void script(View file, bool lua, View local) {
         auto parts = tokens(lua);
-        auto t = [&](std::size_t n) { return n < parts.size() ? parts[n] : View{}; };
+        auto view = [&](Part part) { return View(text_.data() + part.first, part.length); };
+        auto t = [&](std::size_t n) { return n < parts.size() ? view(parts[n]) : View{}; };
         auto member = [&](std::size_t i) { return t(i) == "." || t(i) == ":" || t(i) == "->"; };
         const bool slang = file.ends_with(".slang") || file.ends_with(".slangh");
         View entry, receiver;
         unsigned depth{}, components{};
         for (std::size_t i = 0; i < parts.size(); ++i) {
-            const auto token = parts[i];
+            const auto token = view(parts[i]);
             if (slang) {
                 if (token == "uniform" && t(i + 3) == ";") mark("Shader parameter", t(i + 2), true, file);
                 if ((token == "shade" || token == "main") && t(i + 1) == "(") entry = token;
@@ -213,7 +221,7 @@ struct SymbolSource {
                            t(i - 1) != "enum" &&
                            ((components && depth == components) || (!depth && file.starts_with("src/components/")))) {
                     mark("Component", t(i + 1), true);
-                    auto body = std::span<const View>(parts).subspan(i + (t(i + 2) == "{" ? 3 : 4));
+                    auto body = parts | std::views::drop(i + (t(i + 2) == "{" ? 3 : 4)) | std::views::transform(view);
                     ComponentMembers::each(body, [&](View field) {
                         mark("Component field", field, true, t(i + 1));
                     });
@@ -249,7 +257,7 @@ struct SymbolSource {
                 }
             }
         }
-        if (slang && !parts.empty()) mark("Shader", entry.empty() ? parts.front() : entry, true, {}, file);
+        if (slang && !parts.empty()) mark("Shader", entry.empty() ? view(parts.front()) : entry, true, {}, file);
     }
 
   public:

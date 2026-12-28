@@ -14,37 +14,59 @@ class CrossIndex {
         const Hit* hit;
     };
     std::map<Key, std::vector<Entry>> index_;
-    auto resolve(const Hit& hit) const {
-        if (hit.kind != "Local widget") return index_.find(hit.key());
+    std::map<const SymbolSource*, std::vector<const Key*>> resolved_;
+    auto resolve(this auto& self, const Hit& hit) {
+        if (hit.kind != "Local widget") return self.index_.find(hit.key());
         if (!hit.scope.empty()) {
-            auto local = index_.find(Key{"Widget", hit.scope, hit.name});
-            if (local != index_.end()) return local;
+            auto local = self.index_.find(Key{"Widget", hit.scope, hit.name});
+            if (local != self.index_.end()) return local;
         }
-        return index_.find(Key{"Screen", {}, hit.name});
+        return self.index_.find(Key{"Screen", {}, hit.name});
     }
 
   public:
     using Source = std::shared_ptr<const SymbolSource>;
     using Files = std::map<Path, Source>;
     const Files files;
-    explicit CrossIndex(Files sources) : files(std::move(sources)) {
+    const bool limited;
+    explicit CrossIndex(Files sources, bool partial = false) : files(std::move(sources)), limited(partial) {
         for (const auto& [path, source] : files)
             for (const auto& hit : source->hits)
                 if (hit.definition) index_.try_emplace(hit.key());
-        for (const auto& [path, source] : files)
+        for (const auto& [path, source] : files) {
+            auto* keys = source->hits.size() > 8 ? &resolved_[source.get()] : nullptr;
+            if (keys) keys->reserve(source->hits.size());
             for (const auto& hit : source->hits) {
                 auto symbol = resolve(hit);
-                if (symbol != index_.end()) index_.at(symbol->first).push_back({&path, &hit});
+                if (keys) keys->push_back(symbol == index_.end() ? nullptr : &symbol->first);
+                if (symbol != index_.end()) symbol->second.push_back({&path, &hit});
             }
+        }
     }
     void each(const SymbolSource& source, std::size_t begin, std::size_t end, auto&& visit) const {
         if (end <= begin) return;
         const auto& hits = source.hits;
+        const auto lookup = hits.size() > 8 ? resolved_.find(&source) : resolved_.end();
         for (auto it = std::ranges::upper_bound(hits, begin, {}, &Hit::end);
              it != hits.end() && it->begin < end; ++it) {
+            if (lookup != resolved_.end()) {
+                if (const auto* key = lookup->second[it - hits.begin()]) visit(*it, *key);
+                continue;
+            }
             auto target = resolve(*it);
             if (target != index_.end()) visit(*it, target->first);
         }
+    }
+    bool contains(std::string_view kind, std::string_view scope, std::string_view name) const {
+        return index_.contains(Key{kind, scope, name});
+    }
+    const Hit* declaration(const LspEdit& edit) const {
+        auto file = files.find(edit.path);
+        if (file == files.end()) return nullptr;
+        auto& hits = file->second->hits;
+        auto it = std::ranges::lower_bound(hits, edit.range.start, {}, [](const Hit& hit) { return hit.range.start; });
+        return it != hits.end() && it->definition && it->range.start == edit.range.start &&
+               it->range.end == edit.range.end ? &*it : nullptr;
     }
     std::vector<LspLocation> locations(const Hit& hit, LspAction action) const {
         std::vector<LspLocation> results;
@@ -83,6 +105,7 @@ class CrossScanner {
     ProjectFileIndex listing_;
     std::map<Path, Cached> disk_;
     std::shared_ptr<const CrossIndex> retired_;
+    bool limited_{};
     static constexpr std::size_t budget = 24 * 1024 * 1024;
 
     static auto parse(std::string_view label, const std::string& text, unsigned revision) {
@@ -94,13 +117,17 @@ class CrossScanner {
     void update(const Path& root, bool force, std::stop_token stop) {
         std::map<Path, Cached> files;
         std::size_t used{};
+        limited_ = false;
         if (force) listing_ = {};
         listing_.projectSourcesOnly();
         if (listing_.update(root, stop)) {
             std::string text;
             listing_.each([&](const auto& entry) {
                 if (stop.stop_requested()) return false;
-                if (used >= budget) return false;
+                if (used >= budget) {
+                    limited_ = true;
+                    return false;
+                }
                 if (!SymbolSource::accepts(entry.label)) return true;
                 std::error_code ec;
                 auto stamp = fileStamp(entry.path, ec);
@@ -109,7 +136,7 @@ class CrossScanner {
                 if (ec || bytes > ProjectFileIndex::maxBytes) return true;
                 auto old = disk_.find(entry.path);
                 if (!force && old != disk_.end() && old->second.stamp == stamp && old->second.size == bytes) {
-                    used += old->second.source->bytes;
+                    if (old->second.source) used += old->second.source->bytes;
                     files.insert(disk_.extract(old));
                     return true;
                 }
@@ -121,6 +148,7 @@ class CrossScanner {
                 if (text.starts_with("\xef\xbb\xbf")) text.erase(0, 3);
                 auto source = parse(entry.label, text, 0);
                 used += source->bytes;
+                if (source->hits.empty()) source.reset();
                 files.emplace(entry.path, Cached{stamp, bytes, std::move(source)});
                 return true;
             });
@@ -132,6 +160,7 @@ class CrossScanner {
     struct Draft {
         unsigned revision;
         std::shared_ptr<const std::string> text;
+        bool limited{};
     };
     using Drafts = std::map<Path, Draft>;
     std::shared_ptr<const CrossIndex> build(const Path& root, const Drafts& drafts,
@@ -140,11 +169,14 @@ class CrossScanner {
         retired_.reset();
         if (scan) update(root, force, stop);
         Files files;
-        for (const auto& [path, entry] : disk_) files.emplace(path, entry.source);
+        bool partial = limited_;
+        for (const auto& [path, entry] : disk_)
+            if (entry.source) files.emplace(path, entry.source);
         std::size_t used{};
         for (const auto& [path, draft] : drafts) {
             if (stop.stop_requested()) return {};
             if (!draft.text || used >= budget) {
+                partial |= draft.limited || used >= budget;
                 files.erase(path);
                 continue;
             }
@@ -166,9 +198,10 @@ class CrossScanner {
             }
         }
         if (stop.stop_requested()) return {};
-        if (previous && previous->files == files) return previous;
+        for (const auto& [path, source] : files) partial |= source->limited;
+        if (previous && previous->limited == partial && previous->files == files) return previous;
         retired_ = std::move(previous);
-        return std::make_shared<CrossIndex>(std::move(files));
+        return std::make_shared<CrossIndex>(std::move(files), partial);
     }
 };
 }

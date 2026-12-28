@@ -23,4 +23,8 @@ std::optional<std::vector<LspLocation>> locationBatches(std::string_view packet,
 std::vector<LspIssue> issues(const Value& result);
 std::vector<CodeSuggestion> completions(const Value& result, std::string_view prefix = {});
 std::vector<LspEdit> edits(const Value& result, const Versions& versions);
+std::vector<LspEdit> formatting(const Value& result);
+std::vector<CodeFix> fixes(const Value& result, const Versions& versions);
+std::vector<TypeHint> typeHints(const Value& result);
+Object fixContext(LspPosition at, std::span<const LspIssue> issues);
 }

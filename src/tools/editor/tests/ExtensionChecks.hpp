@@ -5,6 +5,16 @@
 namespace Editor {
 inline Status checkEditorExtensions(Surface& ui) {
     namespace SDK = Alpha::Engine::Authoring;
+    SDK::EditorUI controls(nullptr, [](void*, SDK::EditorUI::Control type, SDK::EditorBox b, std::string_view,
+                                      SDK::EditorUI::Tone, bool, bool enabled) {
+        return type == SDK::EditorUI::Control::Button && b.x == 40 && enabled;
+    }, 80, 80);
+    bool flag{};
+    unsigned index{};
+    constexpr std::string_view choices[]{"A", "B"};
+    if (!controls.choice({0,0,80,22}, choices, index) || index!=1 ||
+        !controls.toggle({40,22,24,22},"Flag",flag) || !flag ||
+        controls.toggle({40,22,24,22},"Flag",flag,false)) return fail("SDK composite controls failed");
     static constexpr SDK::EditorPanel panels[]{
         {"stats", "Stats", [](SDK::EditorContext& editor, SDK::EditorUI& ui) {
             ui.label({0, 0, ui.width, 24}, editor.object);

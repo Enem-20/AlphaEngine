@@ -18,7 +18,7 @@ class CodeLayout {
     std::filesystem::path path_;
 
     static void wrapLine(Rows& rows, const CodeDocument& d, int n, int cols) {
-        auto start = d.lineStart(n), end = d.end(start);
+        auto start = d.lineStart(n), end = d.lineEnd(n);
         int column = 0;
         do {
             auto stop = start, space = start;
@@ -95,10 +95,11 @@ class CodeLayout {
 
     // Split a token at tabs even inside literals and comments. The callback receives
     // the whole token for navigation, and only the visible text for drawing.
+    template<bool skipSpaces = false>
     static void visible(const CodeDocument& d, Row row, int left, int cols, auto&& draw) {
         auto pos = left ? d.atColumn(row.start, left) : row.start;
         if (pos >= row.stop) return;
-        const auto end = d.end(pos);
+        const auto end = d.lineEnd(row.number);
         if (CodeDocument::word(d.text[pos])) {
             // Recover identifiers cut by the viewport without rescanning an unbounded line.
             const auto limit = pos > 256 ? pos - 256 : 0;
@@ -106,6 +107,12 @@ class CodeLayout {
         }
         int column = pos == row.start ? 0 : d.column(pos) - row.column;
         while (pos < row.stop && column < left + cols) {
+            if constexpr (skipSpaces) {
+                if (d.text[pos] == ' ' || d.text[pos] == '\t') {
+                    column += CodeLines::width(d.text[pos++]);
+                    continue;
+                }
+            }
             const auto token = pos;
             const auto color = d.token(pos, end);
             const auto stop = std::min(pos, row.stop);
@@ -133,7 +140,7 @@ class CodeLayout {
         int x{};
         unsigned ink{};
         auto flush = [&] { if (!run.empty()) draw(x, run, ink); };
-        visible(d, row, left, cols,
+        visible<true>(d, row, left, cols,
             [&](auto token, auto end, std::string_view text, int col, int width, unsigned color) {
                 if (text == " ") return;
                 inspect(token, end, col, width, color);

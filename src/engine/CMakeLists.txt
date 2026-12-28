@@ -55,6 +55,8 @@ foreach(header IN ITEMS
         core/HotReload.hpp
         core/ModuleSettings.hpp
         core/detail/SettingsHints.hpp
+        graphics/AnimationFile.hpp
+        graphics/ParticleFile.hpp
         graphics/UILayout.hpp
         graphics/FrameCapture.hpp
         graphics/detail/GpuLight2D.hpp
