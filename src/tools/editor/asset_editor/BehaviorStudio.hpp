@@ -1,6 +1,7 @@
 #pragma once
 #include "BehaviorDebugger.hpp"
 #include "BehaviorGraph.hpp"
+#include "BehaviorInspector.hpp"
 #include "StudioDocument.hpp"
 
 namespace Editor {
@@ -8,6 +9,7 @@ class BehaviorStudio {
     StudioDocument<Behavior::Graph> doc_;
     Behavior::Bindings fields_;
     Behavior::Debugger debug_;
+    Behavior::Inspector inspector_;
     int group_{};
     int selected_{}, output_{-1}, dragging_{-1};
     int panX_{}, panY_{}, dx_{}, dy_{}, first_{};
@@ -71,13 +73,18 @@ class BehaviorStudio {
         for (int i = 0; i < int(nodes.size()); ++i) {
             auto& n = nodes[i];
             auto spec = ops[n.op];
+            auto* sig = external(n.op) ? inspector_.catalog.find(n.op, n.field) : nullptr;
+            if (external(n.op)) spec.pins = sig ? int(sig->args.size()) : 0;
             const int rows = std::max(1, spec.pins) + int(n.op == Repeat);
             Box b{n.x, n.y, width, 60 + (rows - 1) * 22};
             Box title{n.x, n.y, width, 26};
             ui.fill(b, Palette::panel);
             const bool active = sample && sample->hit(i);
             ui.fill(title, active || (!sample && writes(n.op)) ? Palette::graphEntry : Palette::section);
-            ui.text({n.x + 10, n.y, width - 15, 26}, spec.title, sample && !active ? Palette::muted : Palette::heading);
+            std::string caption = spec.title;
+            if ((variable(n.op) || external(n.op)) && !n.field.empty()) caption += "  " + n.field;
+            ui.text({n.x + 10, n.y, active ? 91 : width - 15, 26}, caption,
+                    sample && !active ? Palette::muted : Palette::heading);
             if (active) {
                 char text[32];
                 std::snprintf(text, sizeof text, "= %.8g", sample->values[i]);
@@ -97,13 +104,23 @@ class BehaviorStudio {
             }
             if (!writes(n.op)) {
                 auto port = output(n);
-                ui.fill(port, output_ == i ? Palette::warning : n.op == Function ? Palette::success : Palette::axisZ);
+                auto kind = resultKind(n, fields_, inspector_.catalog);
+                ui.fill(port, output_ == i             ? Palette::warning
+                              : kind == Kind::Function ? Palette::success
+                              : kind == Kind::Boolean  ? Palette::axisY
+                              : kind == Kind::Integer  ? Palette::axisX
+                                                       : Palette::axisZ);
+                if (n.op != Constant && n.op != Integer && !counted(n.op))
+                    ui.text({n.x + width - 81, n.y + 30, 66, 22}, typeName(kind), Palette::muted);
                 if (ui.click(port)) output_ = output_ == i ? -1 : i;
             }
+            if (n.op == Boolean) ui.text({n.x + 14, n.y + 31, 139, 22}, n.number ? "True" : "False");
+            if (external(n.op) && !sig) ui.text({n.x + 14, n.y + 31, 139, 22}, "Select function", Palette::warning);
             if (usesField(n.op))
-                ui.text({n.x + 14, n.y + 31, width - 28, 22}, n.field.empty() ? "Select field" : n.field,
+                ui.text({n.x + 14, n.y + 31, writes(n.op) ? width - 28 : width - 102, 22},
+                        n.field.empty() ? "Select field" : n.field,
                         fields_.contains(n.field) ? Palette::text : Palette::warning);
-            if (n.op == Constant || counted(n.op)) {
+            if (n.op == Constant || n.op == Integer || counted(n.op)) {
                 int top = n.y + 28 + (n.op == Repeat ? 44 : 0);
                 if (ui.click({n.x, top, width - 10, 28})) {
                     scrub_ = true;
@@ -117,10 +134,11 @@ class BehaviorStudio {
                         moved_ = true;
                     }
                     auto distance = ui.mouse.x - start_;
-                    n.number = counted(n.op)
-                                   ? std::clamp(base_ + std::round(distance * (ui.gestures.shift ? 1.f : .2f)), 1.f,
-                                                float(countLimit(n.op)))
-                                   : base_ + distance * (ui.gestures.shift ? .001f : .1f);
+                    n.number =
+                        counted(n.op) ? std::clamp(base_ + std::round(distance * (ui.gestures.shift ? 1.f : .2f)), 1.f,
+                                                   float(countLimit(n.op)))
+                        : n.op == Integer ? std::clamp(base_ + std::round(distance * .2f), -16777216.f, 16777216.f)
+                                          : base_ + distance * (ui.gestures.shift ? .001f : .1f);
                 }
                 char text[48];
                 std::snprintf(text, sizeof text, "%.6g   / drag", double(n.number));
@@ -129,8 +147,10 @@ class BehaviorStudio {
             for (int pin = 0; pin < spec.pins; ++pin) {
                 Box port = input(n, pin);
                 if (ui.click(port) && output_ != i) {
-                    if (output_ >= 0 && functionPin(n.op, pin) != (nodes[output_].op == Function)) {
-                        doc_.error("Function connects to the green pin of Call or Repeat");
+                    if (output_ >= 0 &&
+                        !accepts(n, pin, resultKind(nodes[output_], fields_, inspector_.catalog), inspector_.catalog)) {
+                        doc_.error(std::string("This input expects ") +
+                                   typeName(inputKind(n, pin, inspector_.catalog)));
                         output_ = -1;
                         continue;
                     }
@@ -141,7 +161,12 @@ class BehaviorStudio {
                 ui.fill(port, functionPin(n.op, pin) ? Palette::success
                               : n.inputs[pin] < 0    ? (optionalPin(n.op, pin) ? Palette::muted : Palette::warning)
                                                      : Palette::axisZ);
-                if (!usesField(n.op) || pin != 0) ui.text({port.x + 23, port.y - 3, 195, 22}, spec.labels[pin]);
+                if (!usesField(n.op) || pin != 0) {
+                    std::string text = sig ? sig->args[pin].second : spec.labels[pin];
+                    if (!optionalPin(n.op, pin) || sig)
+                        text += "  " + std::string(typeName(inputKind(n, pin, inspector_.catalog)));
+                    ui.text({port.x + 23, port.y - 3, !writes(n.op) && pin == 0 ? 146 : 215, 22}, text);
+                }
             }
         }
     }
@@ -150,7 +175,9 @@ class BehaviorStudio {
         auto& g = doc_.value;
         ui.fill(area, Palette::panel);
         int x = area.x + 8, y = area.y + 8, w = area.w - 16;
-        if (ui.button({x, y, w, 26}, std::string("Phase    ") + phases[g.phase] + "  >")) {
+        if (g.library())
+            ui.text({x, y, w, 26}, "Subgraph  /  float > float", Palette::heading);
+        else if (ui.button({x, y, w, 26}, std::string("Phase    ") + phases[g.phase] + "  >")) {
             doc_.checkpoint();
             g.phase = (g.phase + 1) % std::size(phases);
         }
@@ -160,6 +187,7 @@ class BehaviorStudio {
         }
         auto& n = g.nodes[selected_];
         ui.text({x, y + 34, w, 24}, ops[n.op].title, Palette::heading);
+        inspector_.draw(ui, doc_, selected_, area, first_);
         if (counted(n.op)) {
             if (ui.button({x, y + 66, 30, 25}, "-", false, n.number > 1)) {
                 doc_.checkpoint();
@@ -207,12 +235,12 @@ class BehaviorStudio {
                 std::span<const ComponentSource> sources, StudioFiles* files = nullptr) {
         doc_.files = files;
         fields_ = Behavior::reflect(sources);
-        if (fields_.empty()) return fail("Build Module with a numeric project component first");
+        inspector_.catalog = Behavior::Catalog::scan(root / "src");
         if (!path.empty() && path.parent_path() != root / "src/systems")
             return fail("ECS graphs belong in src/systems");
         auto result =
             doc_.open(root, path, "src/systems", "Behavior", ".ecs.json", Behavior::Graph::parse, "System.hpp");
-        if (result && path.empty()) {
+        if (result && path.empty() && !fields_.empty()) {
             const auto& key = fields_.begin()->first;
             doc_.value.nodes = {{Behavior::Read, 20, 66, {-1, -1, -1}, key},
                                 {Behavior::Write, 334, 66, {0, -1, -1}, key}};
@@ -233,27 +261,41 @@ class BehaviorStudio {
         if (result) debug_.identify(doc_.file, doc_.value);
         return result;
     }
-    void draw(Surface& ui, Window* window) {
+    bool typing() const { return inspector_.typing(); }
+    void draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float) {
         using namespace Behavior;
+        if (typing()) {
+            inspector_.prompt(ui, doc_, events, window);
+            return;
+        }
         if (!doc_.chrome(ui, window, "ECS Graph", [&] { return save(); }, [&] { reset(); })) return;
         if (ui.width < 790 || ui.height < 360) {
             ui.text({16, 70, 650, 24}, "Enlarge the editor to continue");
             return;
         }
         auto& nodes = doc_.value.nodes;
-        constexpr const char* groups[]{"Values >", "Logic >", "Scene >"};
+        constexpr const char* groups[]{"Values >", "Logic >", "Scene >", "Calls >", "Play >"};
+        constexpr int starts[]{Read, OnStart, Index, Variable, Velocity2D, Count};
         constexpr int perGroup = 8;
         const int step = std::min(90, (ui.width - 218) / perGroup);
         if (ui.button({10, 53, 76, 26}, groups[group_])) group_ = (group_ + 1) % std::size(groups);
-        for (int i = group_ * perGroup; i < std::min(int(Count), (group_ + 1) * perGroup); ++i) {
+        for (int i = starts[group_]; i < starts[group_ + 1]; ++i) {
             auto label = (i == Seconds && step < 85) ? "Delta" : ops[i].title;
-            if (ui.button({90 + i % perGroup * step, 53, step - 4, 26}, label, false, nodes.size() < Graph::limit)) {
+            if (ui.button({90 + (i - starts[group_]) * step, 53, step - 4, 26}, label, false,
+                          nodes.size() < Graph::limit && (!usesField(Op(i)) || !fields_.empty()))) {
                 doc_.checkpoint();
                 if (debug_.visible()) debug_.toggle();
                 reset();
                 selected_ = int(nodes.size());
                 Node node = createNode(Op(i), ui.width - 306, ui.height - 169);
                 if (usesField(node.op)) node.field = fields_.begin()->first;
+                if (variable(node.op)) node.field = "Value";
+                if (external(node.op))
+                    for (const auto& [key, sig] : inspector_.catalog.functions)
+                        if (key.first == node.op && !sig.ambiguous) {
+                            node.field = key.second;
+                            break;
+                        }
                 nodes.push_back(std::move(node));
             }
         }

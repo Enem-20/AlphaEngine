@@ -110,7 +110,10 @@ public:
                 actor.group = a.group;
                 actor.resource = &res;
                 actor.pose.resize(res.source.asset.bones.size());
-                if (!actor.clock.advance(res.source.asset,a,dt,actor.pose)) {
+                Transform placement;
+                if constexpr (requires { objects[i].placement().transform(); })
+                    placement=objects[i].placement().transform();
+                if (!actor.clock.advance(res.source.asset,a,dt,actor.pose,placement)) {
                     error_ = "Check Animator.clip and tree";
                     continue;
                 }

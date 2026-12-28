@@ -1,0 +1,673 @@
+#include "VersionStudio.hpp"
+#include "RevisionJob.hpp"
+#include "LocalArchive.hpp"
+#include "ConnectionWatch.hpp"
+#include "WorkspaceBinding.hpp"
+
+namespace Editor::Vcs {
+namespace {
+using Kind = Request::Kind;
+using Path = std::filesystem::path;
+std::string textPath(const Path& path) {
+    auto data = path.generic_u8string();
+    return {reinterpret_cast<const char*>(data.data()), data.size()};
+}
+std::string shortId(const std::string& rev) {
+    if (rev == "local-add") return "Local add";
+    if (rev == "work") return "Working copy";
+    if (rev == "head") return "Head";
+    if (rev == "have") return "Have";
+    if (rev == "index") return "Index";
+    return rev.substr(0, 12);
+}
+std::string tail(const std::string& path, int width) {
+    size_t n = std::max(5, width / 8);
+    if (path.size() <= n) return path;
+    auto i = path.size() - n + 3;
+    while (i < path.size() && (path[i] & 0xc0) == 0x80)
+        ++i;
+    return "..." + path.substr(i);
+}
+int scroll(Surface& ui, Box area, int& first, int rows, int height) {
+    int visible = std::max(1, area.h / height);
+    first = std::clamp(first + ui.scroll(area) * 3, 0, std::max(0, rows - visible));
+    if (rows > visible) {
+        Box track{area.x + area.w - 9, area.y, 8, area.h};
+        int h = std::clamp(int(float(area.h) * visible / rows), 10, area.h);
+        if (ui.hover(track) && (ui.gestures.held & LeftButton))
+            first = std::clamp(int((ui.mouse.y - track.y - h * .5f) * (rows - visible) / std::max(1, area.h - h)), 0,
+                               rows - visible);
+        ui.fill(track, Palette::inset);
+        ui.fill({track.x, track.y + int(float(first) * (area.h - h) / (rows - visible)), track.w, h}, Palette::muted);
+    }
+    return std::min(rows, first + visible);
+}
+void typeString(std::string& value, const std::vector<TextInput::Input>& events) {
+    for (const auto& event : events) {
+        if (event.key.scancode == Key::Backspace && !value.empty()) {
+            size_t i = value.size() - 1;
+            while (i && (value[i] & 0xc0) == 0x80)
+                --i;
+            value.resize(i);
+        } else if (value.size() + event.text.size() < 512 && event.text.find_first_of("\r\n") == std::string::npos)
+            value += event.text;
+    }
+}
+} // namespace
+
+struct VersionStudio::State {
+    Path root;
+    StudioFiles* files{};
+    Snapshot repo;
+    std::vector<Revision> log;
+    std::vector<size_t> shown;
+    std::unordered_set<std::string> selected;
+    std::string path, from, left, right, message, filter, description, unverified, inspecting;
+    std::unique_ptr<DiffView> comparison;
+    std::optional<Changelist> list;
+    std::optional<Request> confirm;
+    std::optional<size_t> current;
+    RevisionJob job;
+    ConnectionWatch connection;
+    Kind pending{};
+    int top{}, bottom{}, review{};
+    bool active{true}, offline{}, localOriginal{}, locked{}, branches{}, filtering{}, writing{}, danger{}, failed{},
+        closing{};
+    float elapsed{};
+    bool p4() const { return repo.provider == Provider::Perforce; }
+    bool busy() const { return job.running(); }
+    const Change* change() const { return current ? &repo.changes[*current] : nullptr; }
+    bool localAdd() const { return p4() && offline && change() && change()->status == "add"; }
+    void problem(std::string error) {
+        message = std::move(error);
+        failed = true;
+    }
+    void visible() {
+        shown.clear();
+        for (size_t i = 0; i < repo.changes.size(); ++i) {
+            auto& c = repo.changes[i];
+            if (filter.empty() || c.path.contains(filter) || c.changelist.contains(filter)) shown.push_back(i);
+        }
+        top = 0;
+    }
+    void submit(Request request) {
+        if (busy()) return;
+        pending = request.kind;
+        if (pending != Kind::Compare && pending != Kind::History) connection.cancel();
+        elapsed = 0;
+        failed = false;
+        if (pending != Kind::Compare) message.clear();
+        job.submit(root, std::move(request));
+    }
+    void refresh(Provider provider) {
+        if (busy()) return;
+        if (provider != repo.provider) {
+            selected.clear();
+            repo = Snapshot{provider};
+            comparison.reset();
+            list.reset();
+            current.reset();
+            shown.clear();
+            log.clear();
+            offline = false;
+            left.clear();
+        }
+        // The file list is always available first. A slow depot cannot hold it up.
+        submit({.kind = Kind::Refresh, .provider = provider, .offline = provider == Provider::Perforce});
+    }
+    void compare() {
+        if (path.empty() || busy()) return;
+        comparison.reset();
+        localOriginal = false;
+        auto c = change();
+        submit({.kind = Kind::Compare,
+                .provider = repo.provider,
+                .path = path,
+                .from = from,
+                .a = left,
+                .b = right,
+                .offline = offline,
+                .deleted = c && (p4() ? c->status.ends_with("delete") : c->status.contains("D"))});
+    }
+    void select(const std::string& file, bool keep = false) {
+        if (busy()) return;
+        bool same = path == file;
+        path = file;
+        current.reset();
+        from.clear();
+        auto it = std::ranges::find(repo.changes, path, &Change::path);
+        if (it != repo.changes.end()) {
+            current = size_t(it - repo.changes.begin());
+            from = it->from;
+        }
+        const bool wasLocalAdd = left == "local-add" || right == "local-add";
+        if (!keep || left.empty() || !same || localAdd() != wasLocalAdd) {
+            left = localAdd() ? "local-add" : p4() ? "have" : "head";
+            right = "work";
+            if (!p4() && change() && change()->staged && !change()->unstaged) right = "index";
+        }
+        bottom = 0;
+        branches = false;
+        comparison.reset();
+        log.clear();
+        list.reset();
+        if (!path.empty()) submit({.kind = Kind::History, .provider = repo.provider, .path = path, .offline = offline});
+    }
+    void inspect(std::string id) {
+        if (busy()) return;
+        inspecting = id;
+        list.reset();
+        Request request{.kind = Kind::Inspect, .provider = Provider::Perforce};
+        request.list.id = std::move(id);
+        submit(std::move(request));
+    }
+    void receive() {
+        auto done = job.take();
+        if (!done) {
+            done = connection.poll(root, !busy() && !closing && !confirm && !filtering && p4());
+            if (!done) return;
+            if (!done->state) {
+                // Do not replace the visible diff or an actionable error on a retry.
+                if (!failed) message = std::move(done->error);
+                return;
+            }
+            pending = Kind::Probe;
+            failed = false;
+            message.clear();
+        }
+        if (closing) {
+            active = false;
+            return;
+        }
+        if (done->state) {
+            repo = std::move(*done->state);
+            offline = done->offline;
+            locked = false;
+            if (pending == Kind::Probe || pending == Kind::Refresh)
+                retainSelection(selected, repo);
+            else
+                selected.clear();
+            current.reset();
+            if (!list) comparison.reset();
+            auto savedTop = top;
+            visible();
+            if (pending == Kind::Probe) top = savedTop;
+            if (path.empty() && !repo.changes.empty()) path = repo.changes.front().path;
+        }
+        if (done->offline) {
+            offline = true;
+            if (p4()) connection.start(pending == Kind::Refresh);
+        }
+        if (done->refreshNeeded) locked = true;
+        if (!done->warning.empty()) message = std::move(done->warning);
+        if (done->list) {
+            list = std::move(done->list);
+            review = 0;
+            if (!unverified.empty() &&
+                ((pending == Kind::Inspect && inspecting == unverified) || pending == Kind::Publish)) {
+                if (!LocalArchive(root).matchesDelivery(*list)) {
+                    locked = true;
+                    problem("Different Perforce workspace or change. Verify the original server and CL " + unverified);
+                    return;
+                }
+                if (list->submitted || list->shelved) {
+                    if (auto s = LocalArchive(root).recordDelivery(""); s)
+                        unverified.clear();
+                    else
+                        problem(s.error());
+                }
+            }
+        }
+        if (!done->error.empty()) {
+            if (pending == Kind::Apply || pending == Kind::Create || pending == Kind::Publish ||
+                pending == Kind::Refresh)
+                locked = true;
+            if (pending == Kind::Apply || pending == Kind::Create)
+                done->error = std::to_string(done->completed) + " confirmed. Refresh before continuing. " + done->error;
+            if (pending == Kind::Publish) done->error = "Verify CL " + unverified + " before retrying. " + done->error;
+            if (p4() && (locked || pending == Kind::Inspect)) {
+                offline = true;
+                connection.start(pending != Kind::Inspect);
+            }
+            problem(std::move(done->error));
+            if (pending == Kind::History && !closing) compare();
+            return;
+        }
+        if (pending == Kind::History) {
+            log = std::move(done->history);
+            compare();
+        } else if (pending == Kind::Compare) {
+            comparison = std::move(done->comparison);
+            localOriginal = done->localOriginal;
+        } else if (pending == Kind::Refresh || pending == Kind::Apply || pending == Kind::Probe) {
+            auto status = std::move(message);
+            if (!unverified.empty() && p4() && !offline)
+                inspect(unverified);
+            else if (pending == Kind::Probe && list && !list->submitted && !list->shelved)
+                inspect(list->id);
+            else if (pending != Kind::Probe || !list)
+                select(path, true);
+            message = std::move(status);
+        }
+    }
+    void ask(Action action, bool prepare = false) {
+        Request request{.kind = prepare ? Kind::Create : Kind::Apply,
+                        .provider = repo.provider,
+                        .offline = offline,
+                        .action = action};
+        for (const auto& item : repo.changes)
+            if (selected.empty() ? item.path == path : selected.contains(item.path)) request.selected.push_back(item);
+        if (request.selected.empty() && !path.empty() && action == Action::Edit) request.selected.push_back({path});
+        if (request.selected.empty()) return;
+        for (auto& item : request.selected) {
+            if (auto s = files->check(root / revisionPath(item.path)); !s) {
+                problem(s.error());
+                return;
+            }
+            if (prepare && !item.changelist.empty() && item.changelist != "default") {
+                problem("Review the existing numbered changelist separately");
+                return;
+            }
+        }
+        review = 0;
+        writing = prepare;
+        filtering = false;
+        confirm = std::move(request);
+    }
+    void send(Publish action) {
+        Request request{.kind = Kind::Publish, .provider = repo.provider};
+        request.list = *list;
+        request.publish = action;
+        for (size_t i = 0; i < list->paths.size(); ++i) {
+            auto& file = list->paths[i];
+            if (auto s = files->check(root / revisionPath(file)); !s) {
+                problem(s.error());
+                return;
+            }
+            request.selected.push_back({file, i < list->actions.size() ? list->actions[i] : ""});
+        }
+        review = 0;
+        confirm = std::move(request);
+    }
+    void dialog(Surface& ui, const std::vector<TextInput::Input>& events, bool escape) {
+        auto& q = *confirm;
+        auto box = Box{std::max(12, (ui.width - 740) / 2), std::max(10, (ui.height - 440) / 2),
+                       std::min(ui.width - 24, 740), std::min(ui.height - 20, 440)};
+        auto [x, y, w, h] = box;
+        ui.fill(box, Palette::panel);
+        ui.outline(box, Palette::border);
+        std::string title;
+        if (q.kind == Kind::Publish)
+            title = std::string(q.publish == Publish::Submit ? "Submit" : "Shelve") + " CL " + q.list.id;
+        else if (q.kind == Kind::Create)
+            title = "Prepare a numbered changelist";
+        else if (q.action == Action::Edit)
+            title = "Open for edit";
+        else if (q.action == Action::Reconcile)
+            title = "Reconcile selected workspace files";
+        else
+            title = q.action == Action::Stage ? "Stage files" : "Unstage files";
+        ui.text({x + 14, y + 8, w - 28, 28}, title + "    /    " + std::to_string(q.selected.size()) + " files",
+                Palette::heading);
+        if (writing) {
+            typeString(description, events);
+            ui.fill({x + 14, y + 44, w - 28, 30}, Palette::inset);
+            ui.text({x + 22, y + 46, w - 44, 26}, description.empty() ? "Describe this change..." : description,
+                    Palette::text);
+        } else
+            ui.text({x + 14, y + 42, w - 28, 30},
+                    q.kind == Kind::Publish ? q.list.description : "Only the listed paths will be processed.",
+                    Palette::text);
+        Box area{x + 14, y + 82, w - 28, h - 175};
+        int end = scroll(ui, area, review, int(q.selected.size()), 23);
+        for (int i = review; i < end; ++i) {
+            const auto& c = q.selected[i];
+            ui.text({area.x, area.y + (i - review) * 23, area.w - 12, 23}, c.status + "    " + c.path,
+                    c.status == "delete" ? Palette::warning : Palette::text);
+        }
+        ui.text({x + 14, y + h - 86, w - 30, 30},
+                q.kind == Kind::Publish ? "This sends files to Perforce. Check the changelist and the file list."
+                : writing               ? "Reconcile these files and create a pending change. Review before publishing."
+                                        : "Review the selection before confirming.",
+                Palette::warning);
+        if (escape || ui.button({x + w - 262, y + h - 43, 95, 30}, "Cancel")) {
+            confirm.reset();
+            writing = false;
+            return;
+        }
+        if (ui.button({x + w - 158, y + h - 43, 144, 30},
+                      q.kind == Kind::Publish ? (q.publish == Publish::Submit ? "Submit" : "Shelve") : "Confirm", true,
+                      !writing || description.find_first_not_of(" \t") != std::string::npos)) {
+            q.description = description;
+            writing = false;
+            if (q.kind == Kind::Publish) {
+                if (auto s = LocalArchive(root).recordDelivery(q.list.id, &q.list, q.publish); !s) {
+                    confirm.reset();
+                    problem(s.error());
+                    return;
+                }
+                unverified = q.list.id;
+            }
+            submit(std::move(q));
+            confirm.reset();
+        }
+    }
+    void toolbar(Surface& ui, bool escape) {
+        int width = ui.width;
+        ui.fill({0, 0, width, 44}, Palette::panel);
+        ui.text({12, 6, 126, 30}, "Version Control", Palette::heading);
+        if (ui.button({144, 8, 56, 28}, "Git", repo.provider == Provider::Git, !busy())) refresh(Provider::Git);
+        if (ui.button({204, 8, 93, 28}, "Perforce", p4(), !busy())) refresh(Provider::Perforce);
+        if (ui.button({310, 8, 100, 28}, busy() ? "Cancel" : "Refresh")) {
+            if (busy())
+                job.cancel();
+            else
+                refresh(repo.provider);
+        }
+        const int start = 425;
+        const char* state = connection.checking() ? "Checking server  /  " : offline ? "Local  /  " : "";
+        ui.text({start, 7, width - start - 106, 28}, state + repo.branch,
+                offline ? Palette::warning : Palette::text);
+        if (escape || ui.button({width - 91, 8, 82, 28}, "Close")) {
+            connection.cancel();
+            if (busy()) {
+                closing = true;
+                job.cancel();
+            } else
+                active = false;
+        }
+    }
+    void sidebar(Surface& ui, Box area, const std::vector<TextInput::Input>& events) {
+        auto [x, y, w, h] = area;
+        ui.fill(area, Palette::panel);
+        int mid = y + h / 2;
+        Box field{x + 7, y + 6, w - 83, 25};
+        if (ui.mouse.pressed) filtering = ui.hover(field);
+        if (filtering) {
+            auto n = filter.size();
+            typeString(filter, events);
+            if (filter.size() != n) visible();
+        }
+        ui.fill(field, Palette::inset);
+        if (filtering) ui.outline(field, Palette::accent);
+        ui.text({field.x + 5, field.y, field.w - 8, 25}, filter.empty() ? "Filter changes..." : filter,
+                filter.empty() ? Palette::muted : Palette::text);
+        if (ui.button({x + w - 71, y + 6, 64, 25}, selected.empty() ? "All" : "Clear", false, !busy())) {
+            if (!selected.empty())
+                selected.clear();
+            else
+                for (auto i : shown)
+                    selected.insert(repo.changes[i].path);
+        }
+        Box entries{x + 4, y + 37, w - 8, mid - y - 40};
+        auto end = scroll(ui, entries, top, int(shown.size()), 25);
+        if (shown.empty())
+            ui.text({x + 10, y + 41, w - 20, 26}, busy() ? "Reading changes..." : "No matching changes",
+                    Palette::muted);
+        for (int i = top; i < end; ++i) {
+            const auto& c = repo.changes[shown[i]];
+            int row = entries.y + 25 * (i - top);
+            if (ui.button({x + 6, row, 25, 23}, selected.contains(c.path) ? "x" : " ", selected.contains(c.path),
+                          !busy())) {
+                if (!selected.erase(c.path)) selected.insert(c.path);
+            }
+            Box line{x + 35, row, w - 52, 23};
+            if (c.path == path || ui.hover(line)) ui.fill(line, c.path == path ? Palette::selection : Palette::hover);
+            if (!busy() && ui.click(line)) select(c.path);
+            auto tag = c.status;
+            if (!c.changelist.empty()) tag += " " + (c.changelist == "default" ? "*" : c.changelist);
+            ui.text({x + 38, row, p4() ? 86 : 27, 23}, tag,
+                    c.status.contains("delete") || c.status.contains('D') ? Palette::warning : Palette::heading);
+            int lead = p4() ? 126 : 69;
+            ui.text({x + lead, row, w - lead - 18, 23}, tail(c.path, w - lead - 18));
+        }
+        if (ui.button({x + 6, mid + 3, 110, 26}, "History", !branches, !busy())) {
+            branches = false;
+            bottom = 0;
+        }
+        if (ui.button({x + 120, mid + 3, w - 126, 26}, p4() ? "Changelists" : "Branches", branches, !busy())) {
+            branches = true;
+            bottom = 0;
+        }
+        Box records{x + 5, mid + 34, w - 10, h - (mid - y) - 38};
+        auto n = branches ? repo.branches.size() : log.size();
+        if (!n)
+            ui.text({x + 10, records.y, w - 20, 25},
+                    path.empty() ? "Files > right click > Version Control" : "No history available", Palette::muted);
+        int stop = scroll(ui, records, bottom, int(n), 49);
+        for (int i = bottom; i < stop; ++i) {
+            int row = records.y + (i - bottom) * 49;
+            if (branches && p4()) {
+                auto& label = repo.branches[i];
+                if (ui.button({x + 6, row, w - 24, 40}, label, false, !busy() && !offline && label != "CL default")) {
+                    auto space = label.find(' ', 3);
+                    inspect(label.substr(3, space - 3));
+                }
+                continue;
+            }
+            const auto& id = branches ? repo.branches[i] : log[i].id;
+            if (ui.button({x + 6, row, 27, 25}, "A", id == left, !busy() && !path.empty())) {
+                left = id;
+                list.reset();
+                compare();
+            }
+            if (ui.button({x + 36, row, 27, 25}, "B", id == right, !busy() && !path.empty())) {
+                right = id;
+                list.reset();
+                compare();
+            }
+            auto label = branches ? id : shortId(id) + "  " + log[i].author + "  " + log[i].date;
+            ui.text({x + 69, row, w - 90, 25}, label, Palette::heading);
+            if (!branches) ui.text({x + 10, row + 23, w - 26, 22}, log[i].message, Palette::muted);
+        }
+    }
+    void delivery(Surface& ui, Box area) {
+        auto [x, y, w, h] = area;
+        auto& cl = *list;
+        ui.fill(area, Palette::inset);
+        ui.text({x + 14, y + 12, w - 130, 28},
+                "CL " + cl.id + "   /   " + cl.owner + " @ " + cl.client +
+                    (cl.submitted ? "   Submitted"
+                     : cl.shelved ? "   Shelved"
+                                  : "   Pending"),
+                Palette::heading);
+        if (ui.button({x + w - 98, y + 10, 86, 28}, "Back", false, !busy())) {
+            list.reset();
+            select(path, true);
+            return;
+        }
+        ui.text({x + 14, y + 44, w - 28, 30}, cl.description);
+        Box paths{x + 12, y + 85, w - 24, h - 152};
+        int end = scroll(ui, paths, review, int(cl.paths.size()), 25);
+        for (int i = review; i < end; ++i) {
+            Box b{paths.x, paths.y + (i - review) * 25, paths.w - 14, 24};
+            if (ui.hover(b)) ui.fill(b, Palette::hover);
+            ui.text(b, cl.paths[i]);
+            if (ui.click(b) && !busy()) {
+                auto file = cl.paths[i];
+                select(file);
+                return;
+            }
+        }
+        if (!unverified.empty()) {
+            ui.text({x + 12, y + h - 51, w - 188, 38}, "Last delivery needs verification. No automatic retry.",
+                    Palette::warning);
+            if (ui.button({x + w - 176, y + h - 47, 166, 30}, "Acknowledge", false,
+                          !busy() && inspecting == unverified && cl.id == unverified && !offline && !locked)) {
+                if (auto s = LocalArchive(root).recordDelivery(""); s)
+                    unverified.clear();
+                else
+                    problem(s.error());
+            }
+        } else if (cl.shelved || cl.submitted)
+            ui.text({x + 14, y + h - 49, w - 20, 28}, cl.submitted ? "Submitted" : "Shelf exists. Manage it in P4V.",
+                    Palette::success);
+        else {
+            bool ok = !busy() && !locked && !offline;
+            if (ui.button({x + 12, y + h - 47, 120, 30}, "Shelve...", false, ok)) send(Publish::Shelve);
+            if (ui.button({x + 140, y + h - 47, 120, 30}, "Submit...", false, ok)) send(Publish::Submit);
+        }
+    }
+    std::string revisionLabel(const std::string& id) const {
+        return localOriginal && id == "have" ? "Local original" : shortId(id);
+    }
+    void inspector(Surface& ui, GameFrame& frame, Box area) {
+        auto [x, y, w, h] = area;
+        ui.fill({x, y, w, 103}, Palette::panel);
+        if (list) {
+            delivery(ui, area);
+            return;
+        }
+        ui.text({x + 10, y + 2, w - 16, 27},
+                path.empty() ? "Choose a file in Changes or use Files > Version Control" : path, Palette::heading);
+        int pos = x + 8;
+        auto choice = [&](const char* label, std::string a, std::string b, int width) {
+            if (ui.button({pos, y + 32, width, 26}, label, left == a && right == b, !busy() && !path.empty())) {
+                left = a;
+                right = b;
+                compare();
+            }
+            pos += width + 5;
+        };
+        if (p4()) {
+            if (localAdd())
+                choice("New file", "local-add", "work", 117);
+            else
+                choice("Have / Work", "have", "work", 117);
+            choice("Head / Work", "head", "work", 117);
+            choice("Have / Head", "have", "head", 117);
+        } else {
+            choice("Head / Work", "head", "work", 117);
+            choice("Index / Work", "index", "work", 117);
+            choice("Head / Index", "head", "index", 117);
+        }
+        if (ui.button({pos, y + 32, 70, 26}, "Swap", false, !busy() && !path.empty())) {
+            std::swap(left, right);
+            compare();
+        }
+        if (ui.button({pos + 75, y + 32, 78, 26}, "Work B", right == "work", !busy() && !path.empty())) {
+            right = "work";
+            compare();
+        }
+        if (!path.empty())
+            ui.text({x + 10, y + 64, w - 20, 30},
+                    "A   " + revisionLabel(left) + "      B   " + revisionLabel(right) + "      " +
+                        (comparison ? comparison->sizes() : ""),
+                    Palette::text);
+        Box body{x, y + 103, w, h - 146};
+        if (comparison)
+            comparison->draw(ui, frame, body);
+        else {
+            ui.fill(body, Palette::inset);
+            ui.text({x + 12, y + 113, w - 22, 29},
+                    busy()    ? "Loading..."
+                    : offline ? "Local view. Cached revisions only."
+                              : "Select A and B in History to compare revisions",
+                    Palette::muted);
+        }
+        int bar = y + h - 43;
+        ui.fill({x, bar, w, 43}, Palette::panel);
+        int count = int(selected.size());
+        ui.text({x + 8, bar + 7, 146, 28},
+                count ? std::to_string(count) + " selected" : std::to_string(shown.size()) + " changes",
+                Palette::heading);
+        auto c = change();
+        bool ready = !busy() && !locked && unverified.empty() && (c || count);
+        if (p4()) {
+            if (c && !c->changelist.empty() && c->changelist != "default") {
+                if (ui.button({x + 156, bar + 7, 170, 28}, "Review CL " + c->changelist, false, ready && !offline))
+                    inspect(c->changelist);
+            } else if (ui.button({x + 156, bar + 7, 170, 28}, "Prepare change...", false, ready))
+                ask(Action::Reconcile, true);
+            if (c || count) {
+                if (ui.button({x + 332, bar + 7, 122, 28}, "Reconcile...", false, ready && !offline))
+                    ask(Action::Reconcile);
+            } else if (ui.button({x + 332, bar + 7, 122, 28}, "Edit...", false,
+                                 !busy() && !offline && !locked && !path.empty()))
+                ask(Action::Edit);
+        } else {
+            if (ui.button({x + 156, bar + 7, 106, 28}, "Stage...", false, ready && (count || c->unstaged)))
+                ask(Action::Stage);
+            if (ui.button({x + 268, bar + 7, 106, 28}, "Unstage...", false, ready && (count || c->staged)))
+                ask(Action::Unstage);
+        }
+    }
+    void draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float dt, GameFrame& frame) {
+        receive();
+        if (!active) return;
+        bool escape = window && window->isKeyPressed(Key::Escape);
+        if (ui.width < 880 || ui.height < 430) {
+            ui.fill({0, 0, ui.width, ui.height}, Palette::inset);
+            ui.text({15, 50, ui.width - 30, 28}, "Enlarge the window for Version Control", Palette::warning);
+            if (escape || ui.button({10, 8, 80, 28}, "Close")) {
+                job.cancel();
+                closing = true;
+                if (!busy()) active = false;
+            }
+            return;
+        }
+        if (confirm) {
+            ui.fill({0, 0, ui.width, ui.height}, Palette::inset);
+            dialog(ui, events, escape);
+            return;
+        }
+        if (escape && filtering) {
+            filtering = false;
+            escape = false;
+        }
+        toolbar(ui, escape);
+        if (!active) return;
+        int width = std::clamp(ui.width / 4, 294, 430);
+        sidebar(ui, {0, 45, width, ui.height - 82}, events);
+        inspector(ui, frame, {width + 1, 45, ui.width - width - 1, ui.height - 82});
+        int y = ui.height - 36;
+        ui.fill({0, y, ui.width, 36}, Palette::panel);
+        elapsed += dt;
+        std::string info;
+        if (busy())
+            info = (closing                    ? "Stopping"
+                    : pending == Kind::Publish ? "Sending"
+                    : pending == Kind::Apply || pending == Kind::Create
+                        ? "Processing files   " + std::to_string(job.completed()) + " complete"
+                        : "Reading changes") +
+                   std::string("    ") + std::to_string(int(elapsed)) + " s";
+        else if (!message.empty())
+            info = message;
+        else if (!unverified.empty())
+            info = "Checking the last operation on CL " + unverified;
+        else if (offline)
+            info = "Working locally. Server status updates automatically.";
+        else if (p4())
+            info = "Check files, then Prepare change to review before Shelve or Submit. * = default changelist";
+        else
+            info = "Compare two revisions with A and B. Stage and Unstage change the Git index only.";
+        ui.text({10, y + 3, ui.width - 20, 30}, info,
+                failed                           ? Palette::error
+                : offline || !unverified.empty() ? Palette::warning
+                                                 : Palette::text);
+    }
+};
+VersionStudio::VersionStudio() = default;
+VersionStudio::~VersionStudio() = default;
+Status VersionStudio::open(const Path& root, const Path& file, StudioFiles& files) {
+    state_ = std::make_unique<State>();
+    auto& state = *state_;
+    state.root = root;
+    state.files = &files;
+    if (!file.empty()) state.path = textPath(file.lexically_relative(root));
+    state.unverified = LocalArchive(root).delivery();
+    const bool git = state.unverified.empty() && WorkspaceBinding::local(root) == Provider::Git;
+    state.refresh(git ? Provider::Git : Provider::Perforce);
+    return {};
+}
+bool VersionStudio::active() const {
+    return state_ && state_->active;
+}
+bool VersionStudio::typing() const {
+    return active() && (state_->writing || state_->filtering);
+}
+void VersionStudio::draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float dt,
+                         GameFrame& frame) {
+    state_->draw(ui, events, window, dt, frame);
+}
+} // namespace Editor::Vcs

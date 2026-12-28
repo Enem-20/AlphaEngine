@@ -1,0 +1,196 @@
+#include "RevisionJob.hpp"
+#include "LocalArchive.hpp"
+#include "LocalChanges.hpp"
+#include "WorkspaceBinding.hpp"
+
+namespace Editor::Vcs {
+namespace {
+using namespace Alpha::Engine;
+struct Session {
+    const Request& query;
+    std::stop_token stop;
+    Repository repo;
+    LocalArchive archive;
+    Response& output;
+    std::filesystem::path root;
+
+    void remember(Status s) {
+        if (!s) output.warning = "Offline cache unavailable: " + s.error();
+    }
+    Status refresh() {
+        if (query.kind == Request::Kind::Probe) {
+            if (auto s = WorkspaceBinding::verify(root, repo); !s) return s;
+        }
+        if (!query.offline || query.kind != Request::Kind::Refresh) {
+            auto snapshot = repo.status();
+            if (snapshot) {
+                if (snapshot->provider == Provider::Perforce)
+                    remember(LocalChanges(root, archive, stop).connected(*snapshot));
+                output.state = std::move(*snapshot);
+                return {};
+            }
+            if (repo.provider() != Provider::Perforce || stop.stop_requested() || query.kind == Request::Kind::Probe)
+                return fail(snapshot.error());
+            output.warning = snapshot.error();
+        }
+        output.offline = true;
+        auto last = LocalChanges(root, archive, stop).refresh();
+        if (last)
+            output.state = std::move(*last);
+        else
+            return fail(last.error());
+        return {};
+    }
+    Status history() {
+        if (!query.offline) {
+            auto result = repo.history(query.path);
+            if (result) {
+                if (query.provider == Provider::Perforce) remember(archive.store(query.path, *result));
+                output.history = std::move(*result);
+                return {};
+            }
+            if (query.provider != Provider::Perforce || stop.stop_requested()) return fail(result.error());
+            output.warning = result.error();
+        }
+        output.offline = true;
+        output.history = archive.history(query.path);
+        return {};
+    }
+    Result<std::string> revision(const std::string& rev) {
+        if (stop.stop_requested()) return fail("Cancelled");
+        // Absence in the local baseline is distinct from an unavailable depot revision.
+        if (query.provider == Provider::Perforce && query.offline && rev == "local-add") return std::string{};
+        const auto& path = rev == "head" && !query.from.empty() ? query.from : query.path;
+        if (rev == "work") {
+            // Reading a known deletion in offline mode must not query the depot.
+            if (query.deleted || query.offline) {
+                std::error_code ec;
+                if (!std::filesystem::exists(root / revisionPath(path), ec) && !ec) {
+                    if (query.deleted) return std::string{};
+                    return fail("Working file missing. Refresh to review deletion");
+                }
+            }
+            return repo.read(path, rev);
+        }
+        if (query.provider != Provider::Perforce) return repo.read(path, rev);
+        if (!output.offline) {
+            auto bytes = repo.read(path, rev);
+            if (bytes) {
+                remember(archive.store(path, rev, *bytes));
+                return bytes;
+            }
+            if (stop.stop_requested()) return fail("Cancelled");
+            output.offline = true;
+            output.warning = bytes.error();
+        }
+        auto cached = archive.load(path, rev);
+        // This is a local pre-edit copy, never a substitute for a requested
+        // depot revision. Use it only for the default working-copy comparison.
+        if (!cached && rev == "have" && (query.a == "work" || query.b == "work")) {
+            auto original = OfflineEdits::original(root, revisionPath(path));
+            if (original) {
+                output.localOriginal = true;
+                return original;
+            }
+        }
+        return cached;
+    }
+    Status compare() {
+        output.offline = query.offline;
+        auto a = revision(query.a);
+        if (!a) return fail(a.error());
+        auto b = revision(query.b);
+        if (!b) return fail(b.error());
+        if (stop.stop_requested()) return fail("Cancelled");
+        output.comparison = std::make_unique<DiffView>();
+        output.comparison->load(revisionPath(query.path), std::move(*a), std::move(*b));
+        return {};
+    }
+    Status afterWrite() {
+        if (auto s = refresh(); !s) {
+            output.offline = query.provider == Provider::Perforce;
+            output.warning = "Operation confirmed. Refresh status before continuing. " + s.error();
+            output.refreshNeeded = true;
+        }
+        return {};
+    }
+    Status prepareList(std::atomic<size_t>& completed) {
+        if (query.selected.empty() || query.description.empty()) return fail("Select files and describe the change");
+        if (query.offline)
+            if (auto s = WorkspaceBinding::verify(root, repo); !s) return s;
+        auto latest = repo.status();
+        if (!latest) return fail(latest.error());
+        std::vector<const Change*> candidates;
+        std::vector<std::string> paths;
+        for (const auto& old : query.selected) {
+            auto it = std::ranges::find(latest->changes, old.path, &Change::path);
+            if (it == latest->changes.end() || it->status != old.status ||
+                (!old.stamp.empty() && it->stamp != old.stamp) ||
+                (!it->changelist.empty() && it->changelist != "default"))
+                return fail("Change no longer matches the selection. Refresh " + old.path);
+            if (it->changelist.empty()) candidates.push_back(&*it);
+            paths.push_back(it->path);
+        }
+        for (auto* item : candidates) {
+            if (auto s = repo.apply(Action::Reconcile, item->path, item->status, item->stamp); !s)
+                return fail(item->path + "  " + s.error());
+            completed = ++output.completed;
+        }
+        auto result = repo.create(query.description, paths);
+        if (!result) return fail(result.error());
+        output.list = std::move(*result);
+        return afterWrite();
+    }
+    Status execute(std::atomic<size_t>& completed) {
+        switch (query.kind) {
+        case Request::Kind::Probe:
+        case Request::Kind::Refresh:
+            return refresh();
+        case Request::Kind::Compare:
+            return compare();
+        case Request::Kind::History:
+            return history();
+        case Request::Kind::Create:
+            return prepareList(completed);
+        case Request::Kind::Publish:
+        case Request::Kind::Inspect: {
+            bool sending = query.kind == Request::Kind::Publish;
+            auto result = sending ? repo.publish(query.publish, query.list) : repo.inspect(query.list.id);
+            if (!result) return fail(result.error());
+            output.list = std::move(*result);
+            if (sending) return afterWrite();
+            return {};
+        }
+        case Request::Kind::Apply:
+            if (query.offline) return fail("Refresh status before opening files");
+            for (auto& entry : query.selected) {
+                if (stop.stop_requested()) return fail("Cancelled. Refresh to verify completed operations.");
+                auto s = repo.apply(query.action, entry.path, entry.status, entry.stamp);
+                if (!s) return fail(entry.path + "  " + s.error());
+                completed = ++output.completed;
+            }
+            // The only follow-up is a read. Never replay a partial batch.
+            return afterWrite();
+        }
+        return fail("Unknown operation");
+    }
+};
+} // namespace
+void RevisionJob::submit(const std::filesystem::path& root, Request request) {
+    if (running()) return;
+    output_ = {};
+    completed_ = 0;
+    done_ = false;
+    worker_ = std::jthread([this, root, query = std::move(request)](std::stop_token stop) {
+        Session session{query, stop, Repository(root, query.provider, stop), LocalArchive(root), output_, root};
+        auto result = session.execute(completed_);
+        if (!result) output_.error = result.error();
+        done_.store(true, std::memory_order_release);
+    });
+}
+std::optional<Response> RevisionJob::take() {
+    if (!running() || !done_.load(std::memory_order_acquire)) return {};
+    worker_.join();
+    return std::move(output_);
+}
+} // namespace Editor::Vcs

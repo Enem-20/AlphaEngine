@@ -154,6 +154,23 @@ class AnimationPreview {
             }
         }
         unsigned budget = 620;
+        if (!doc.rest && (!asset.feet.empty() || !asset.bodies.empty())) {
+            auto plane=[&](Vec3 p) {
+                doc.ground(p,0,p.y);
+                return project(p);
+            };
+            auto center=doc.pose[doc.bone].world.origin;
+            float half=b.w/(2*step);
+            unsigned guide=240;
+            line(ui,b,plane({center.x-half,0,center.z}),plane({center.x+half,0,center.z}),3,Palette::muted,guide);
+            for (const auto& foot : asset.feet) {
+                Vec3 sole=doc.pose[foot.bone].world.point({asset.bones[foot.bone].length,0,0});
+                auto surface=plane(sole);
+                line(ui,b,tip(foot.bone),surface,2,Palette::secondary,guide);
+                mark(ui,b,surface,9,Palette::success);
+            }
+            for (const auto& body : asset.bodies) mark(ui,b,tip(body.bone),11,Palette::focus);
+        }
         auto paint = [&](unsigned i) {
             auto a = joint(i), end = tip(i);
             auto parent = asset.bones[i].parent;

@@ -317,7 +317,7 @@ class AnimationStudio {
         Box top{0,70,ui.width-panel-2,y-74};
         if (d.machine && states_.graph) states_.diagram(ui,top,d,c);
         else if (auto result = preview_.draw(ui,top,d); !result) c.report(std::move(result));
-        inspector_.draw(ui,{ui.width-panel,70,panel,y-74},d,c);
+        inspector_.draw(ui,{ui.width-panel,70,panel,y-74},d,c,storage_);
         std::string_view tip = d.machine ? "States    First matching transition wins    Start plays the source    Scroll for more" :
             d.tree() ? "Blend Tree    Drag slider to mix    Select an input to change source" :
             "Space   Play     K   Add key     Del   Remove     Double-click track   Key     Ctrl + wheel   Zoom";

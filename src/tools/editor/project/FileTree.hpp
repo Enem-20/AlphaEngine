@@ -187,7 +187,7 @@ class FileTree {
     }
     void draw(Surface& ui, int width, int top, Alpha::Engine::Window* window,
               auto&& modified, auto&& locked, auto&& open, auto&& report, auto&& moved,
-              auto&& removed, auto&& convert, auto&& component) {
+              auto&& removed, auto&& convert, auto&& component, std::function<void(const Path&)> compare = {}) {
         auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
         if (naming()) {
             bool renaming = creating_ == Action::Rename;
@@ -376,6 +376,7 @@ class FileTree {
                        AssetRegistry::managed(file.lexically_relative(model_.root()));
             });
             auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, guid, convert);
+            if (action == Action::Compare && compare && entries.size()==1) { compare(entries.front()); return; }
             if (action == Action::ImportSettings) {
                 const auto file = model_.root()/"import.settings.json";
                 std::error_code ec;

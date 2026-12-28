@@ -46,6 +46,69 @@ class File {
                std::ranges::none_of(s, [](unsigned char c) { return c < 32; }) && names.insert(s).second;
     }
     static bool duration(float t) { return t >= .001f && t <= 3600.f; }
+    static bool integer(const Value& v,int& result) {
+        auto n=v.getIf<std::int64_t>();
+        if (!n || *n < -1 || *n > 256) return false;
+        result=int(*n);
+        return true;
+    }
+    static Status checkEffects(const Asset& asset) {
+        auto valid = [&](const auto& item) {
+            return item.bone<asset.bones.size() && item.weight>=0 && item.weight<=1 &&
+                   item.input>=-1 && item.input<4;
+        };
+        if (asset.layers.size()>maxLayers || asset.feet.size()>maxFeet || asset.bodies.size()>maxBones)
+            return fail("Too many animation layers, feet or bodies");
+        for (auto& item : asset.layers)
+            if (!valid(item) || item.clip>=asset.clips.size()) return fail("Invalid layer clip, weight or input");
+        std::set<unsigned> tips;
+        for (auto& foot : asset.feet)
+            if (!valid(foot) || !tips.insert(foot.bone).second || !foot.chain || foot.chain>16 ||
+                !(foot.reach>0 && foot.reach<=10000) || !(foot.clearance>=0 && foot.clearance<=foot.reach))
+                return fail("Each foot needs a unique tip, 1-16 joints and clearance within reach");
+        int previous=-1;
+        for (auto& body : asset.bodies) {
+            if (!valid(body) || int(body.bone)<=previous || !(body.stiffness>=0 && body.stiffness<=1000) ||
+                !(body.damping>=0 && body.damping<=100) || !(body.radius>=0 && body.radius<=1000))
+                return fail("Check physical bones, parent-first order, stiffness, damping and radius");
+            previous=int(body.bone);
+        }
+        return {};
+    }
+    static bool readEffects(Asset& asset, const Value& doc) {
+        auto read = [&](const char* key,auto& list,unsigned limit,auto fields) {
+            auto* entry=doc.find(key);
+            if (!entry) return true;
+            auto* array=entry->getIf<Array>();
+            if (!array || array->size()>limit) return false;
+            for (const auto& v : *array) {
+                auto& item=list.emplace_back();
+                std::string bone;
+                if (!text(get(v,"bone"),bone) || asset.bone(bone)<0 ||
+                    !integer(get(v,"input"),item.input) || !real(get(v,"weight"),item.weight) ||
+                    !fields(item,v)) return false;
+                item.bone=unsigned(asset.bone(bone));
+            }
+            return true;
+        };
+        return read("layers",asset.layers,maxLayers,[&](Layer& item,const Value& v) {
+            std::string name;
+            Target target;
+            if (!text(get(v,"clip"),name) || !asset.find(name,target) || target.tree ||
+                !flag(get(v,"additive"),item.additive) || !flag(get(v,"children"),item.children)) return false;
+            item.clip=target.index;
+            return true;
+        }) && read("feet",asset.feet,maxFeet,[](Foot& item,const Value& v) {
+            int chain;
+            if (!integer(get(v,"chain"),chain) || chain<1 || !real(get(v,"reach"),item.reach) ||
+                !real(get(v,"clearance"),item.clearance)) return false;
+            item.chain=unsigned(chain);
+            return true;
+        }) && read("bodies",asset.bodies,maxBones,[](Body& item,const Value& v) {
+            return real(get(v,"stiffness"),item.stiffness) && real(get(v,"damping"),item.damping) &&
+                   real(get(v,"radius"),item.radius);
+        });
+    }
     static bool readTrack(const Asset& asset, const Value& v, Asset::Track& track, std::size_t& count) {
         std::string bone, channel;
         auto keys = get(v,"keys").getIf<Array>();
@@ -72,7 +135,7 @@ class File {
 
   public:
     static constexpr unsigned maxBones = 256, maxClips = 128, maxBlends = 32, maxKeys = 65536;
-    static constexpr unsigned maxTransitions = 256, maxInputs = 32;
+    static constexpr unsigned maxTransitions = 256, maxInputs = 32, maxLayers = 32, maxFeet = 16;
 
     static Status validate(const Asset& asset) {
         if (asset.bones.empty() || asset.bones.size() > maxBones || asset.clips.empty() ||
@@ -140,7 +203,7 @@ class File {
             if (edge.trigger == Trigger::Finished && (edge.from.tree || asset.clips[edge.from.index].loop))
                 return fail("Disable Loop before adding a Finished transition");
         }
-        return {};
+        return checkEffects(asset);
     }
 
     static Result<Asset> decode(std::string_view bytes) {
@@ -225,6 +288,7 @@ class File {
                 asset.transitions.push_back(t);
             }
         }
+        if (!readEffects(asset,*doc)) return fail("Invalid animation layer, foot or body");
         if (auto status = validate(asset); !status) return fail(status.error());
         return asset;
     }
@@ -275,6 +339,27 @@ class File {
                     {"threshold",e.threshold},{"fade",e.fade}});
             data.emplace("transitions",std::move(transitions));
         }
+        auto save = [&](const char* key,const auto& list,auto fields) {
+            if (list.empty()) return;
+            Array entries;
+            for (auto& item : list) {
+                auto values=fields(item);
+                values.emplace("bone",asset.bones[item.bone].name);
+                values.emplace("weight",item.weight);
+                values.emplace("input",item.input);
+                entries.emplace_back(std::move(values));
+            }
+            data.emplace(key,std::move(entries));
+        };
+        save("layers",asset.layers,[&](const Layer& l) {
+            return Object{{"clip",asset.clips[l.clip].name},{"additive",l.additive},{"children",l.children}};
+        });
+        save("feet",asset.feet,[](const Foot& f) {
+            return Object{{"chain",f.chain},{"reach",f.reach},{"clearance",f.clearance}};
+        });
+        save("bodies",asset.bodies,[](const Body& b) {
+            return Object{{"stiffness",b.stiffness},{"damping",b.damping},{"radius",b.radius}};
+        });
         return Json::Codec{}.serialize(data);
     }
     static Result<Asset> load(auto& game, const std::string& path) {

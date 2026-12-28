@@ -3,6 +3,7 @@
 #include <Alpha/Engine/SaveFile.hpp>
 #include "../core/FileStamp.hpp"
 #include "../core/Time.hpp"
+#include "../vcs/TreeEdits.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <set>
@@ -23,6 +24,7 @@ class ProjectTreeModel {
     };
 
   private:
+    friend struct FileMoves;
     Path root_;
     std::set<Path> expanded_;
     std::vector<Row> rows_;
@@ -289,10 +291,21 @@ class ProjectTreeModel {
     }
 
     Status relocate(const Path& source, const Path& destination, const Path& leaf, Path& moved) {
+        Vcs::TreeEdits edits(root_);
+        auto status = relocate(source, destination, leaf, moved, &edits);
+        if (status) edits.commit();
+        return status;
+    }
+
+    Status relocate(const Path& source, const Path& destination, const Path& leaf, Path& moved, Vcs::TreeEdits* edits) {
         namespace fs = std::filesystem;
         auto checked = moveTarget(source, destination, leaf);
         if (!checked) return fail(checked.error());
         auto& target = *checked;
+        if (edits && edits->enabled()) {
+            if (auto s = edits->prepare(source, target); !s) return s;
+            if (auto s = moveTarget(source, destination, leaf); !s) return fail(s.error());
+        }
         std::error_code ec;
         fs::rename(source, target, ec);
         if (ec)
@@ -311,8 +324,16 @@ class ProjectTreeModel {
         std::error_code ec;
         if (folder != fs::is_directory(path, ec) || ec)
             return fail("Entry type changed. Refresh and try again");
-        if (!(folder ? fs::remove_all(path, ec) : fs::remove(path, ec)) || ec)
+        Vcs::TreeEdits edits(root_);
+        if (auto s = edits.prepare(path); !s) return s;
+        if (edits.enabled()) {
+            if (auto s = edits.erase(); !s) {
+                refresh();
+                return s;
+            }
+        } else if (!(folder ? fs::remove_all(path, ec) : fs::remove(path, ec)) || ec)
             return fail(ec ? ec.message() : "The entry no longer exists");
+        edits.commit();
         forgetExpanded(path);
         refresh();
         return {};

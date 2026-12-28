@@ -1,5 +1,6 @@
 #include "Pack.hpp"
 #include "DiscLayout.hpp"
+#include "TerrainVersions.hpp"
 #include "DiscLocation.hpp"
 #include <random>
 
@@ -8,7 +9,7 @@ namespace {
 constexpr auto limit = 0x7fffffff / 2048 * 2044;
 std::uintmax_t align4(std::uintmax_t n) { return (n + 3) & ~std::uintmax_t(3); }
 
-std::vector<Entry> collect(const fs::path& root, bool ps1) {
+std::vector<Entry> collect(const fs::path& root, bool ps1, const fs::path& project) {
     context = utf8(root);
     std::vector<Entry> entries;
     if (fs::is_symlink(root)) error("Symlinked asset directory");
@@ -16,6 +17,7 @@ std::vector<Entry> collect(const fs::path& root, bool ps1) {
     std::error_code ec;
     fs::recursive_directory_iterator dir(root, ec);
     if (ec) error(ec.message());
+    const TerrainVersions terrain(root, project);
     std::set<std::string> names;
     for (; dir != fs::recursive_directory_iterator{}; dir.increment(ec)) {
         if (ec) error(ec.message());
@@ -34,6 +36,7 @@ std::vector<Entry> collect(const fs::path& root, bool ps1) {
         if (dir->is_symlink(ec) || ec) error("Symlinked asset");
         if (dir->is_directory(ec)) continue;
         if (!dir->is_regular_file(ec) || name.find_first_of(":\\") != name.npos) error("Unsupported asset path");
+        if (terrain.skip(name)) continue;
         // Keep the logical asset key stable. A graph's PS1 material has no shader or GPU bindings.
         if (name.ends_with(".mat.ps1.json")) continue;
         if (ps1 && ext==".mat") {
@@ -211,17 +214,21 @@ int run(int argc, auto** argv) {
         return 0;
     }
     bool ps1 = false, omit = false;
+    fs::path project;
     std::vector<fs::path> args;
     for (int i = 1; i < argc; ++i) {
         fs::path arg(argv[i]);
-        if (arg == "--ps1")
+        if (arg == "--terrain-project") {
+            if (++i >= argc || !project.empty()) error("Expected one terrain project directory");
+            project = argv[i];
+        } else if (arg == "--ps1")
             ps1 = true;
         else if (arg == "--omit-sources")
             omit = true;
         else
             args.push_back(arg);
     }
-    if (args.size() != 2 && args.size() != 3) error("Usage: AlphaPack ROOT OUTPUT [HEADER] [--ps1] [--omit-sources]");
+    if (args.size() != 2 && args.size() != 3) error("Usage: AlphaPack ROOT OUTPUT [HEADER] [--ps1] [--omit-sources] [--terrain-project ROOT]");
     auto output = destination(args[1]);
     if (args.size() == 3) {
         auto header = destination(args[2]);
@@ -232,7 +239,7 @@ int run(int argc, auto** argv) {
 #endif
         ) error("Archive and header must have different paths");
     }
-    auto entries = collect(args[0], ps1);
+    auto entries = collect(args[0], ps1, project);
     auto header = args.size() == 3 ? bindings(entries) : "";
     if (omit)
         std::erase_if(entries, [](const Entry& e) {

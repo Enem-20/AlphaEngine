@@ -85,6 +85,27 @@ inline Status checkAnimation(const std::filesystem::path& root) {
         return fail("Cannot reopen saved animation");
     auto original = Anim::File::encode(document.asset()), saved = Anim::File::encode(restored.asset());
     if (!original || !saved || *original != *saved) return fail("Lost animation data");
+    {
+        AnimationDocument target;
+        auto data=AnimationDocument::create(true,true);
+        data.layers.push_back({2,1,.5f});
+        data.bodies.push_back({1});
+        data.feet.push_back({2});
+        target.install(std::move(data));
+        auto donor=store.donor("Sample");
+        if (!donor || store.donor("../Sample") || !target.transfer(*donor,0) ||
+            target.asset().clips.size()!=3 || target.player.target.index!=2)
+            return fail("Animation transfer or donor boundaries");
+        target.undo(false);
+        if (target.asset().clips.size()!=2) return fail("Retarget undo");
+        target.undo(true);
+        target.bone=2;
+        if (target.asset().clips.size()!=3 || target.removeBone()) return fail("Retarget redo or dangling foot");
+        target.play();
+        target.update(.016f);
+        if (target.physical.size()!=1 || !target.physical.front().started)
+            return fail("Animation physical preview");
+    }
     if (std::filesystem::exists(root/"src/animations/Sample.hpp") ||
         !writeDocumentFile(store.path(),"{}") || store.save(document,"Sample") ||
         reader.load(store.path(),restored) || restored.asset().blends.size() != 2)

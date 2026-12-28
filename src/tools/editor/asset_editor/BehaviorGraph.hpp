@@ -4,8 +4,9 @@
 
 namespace Editor::Behavior {
 struct Compiler {
-    static Result<std::string> generate(const Graph& graph, const Bindings& fields, const std::string& name) {
-        auto program = Program::compile(graph, fields, name);
+    static Result<std::string> generate(const Graph& graph, const Bindings& fields, const std::string& name,
+                                        const Catalog& catalog = {}) {
+        auto program = Program::compile(graph, fields, name, catalog);
         if (!program) return fail(program.error());
         return Emission{*program}.generate();
     }
@@ -13,12 +14,17 @@ struct Compiler {
         std::string name = path.stem().string();
         if (!name.ends_with(".ecs") || path.extension() != ".json") return fail("Expected a .ecs.json asset");
         name.resize(name.size() - 4);
-        auto bytes = generate(graph, fields, name);
+        auto catalog = Catalog::scan(path.parent_path().parent_path());
+        auto bytes = generate(graph, fields, name, catalog);
         if (!bytes) return fail(bytes.error());
         ProjectChange result;
-        result.path = path.parent_path() / (name + "System.hpp");
+        result.path = path.parent_path() / (name + (graph.library() ? ".graph.hpp" : "System.hpp"));
         result.after = std::move(*bytes);
         std::error_code ec;
+        if (std::filesystem::exists(path.parent_path() / (name + (graph.library() ? "System.hpp" : ".graph.hpp")),
+                                    ec) ||
+            ec)
+            return fail("Create a new graph to switch between system and subgraph");
         if (!std::filesystem::exists(result.path, ec) && !ec)
             result.kind = ProjectChange::Kind::Create;
         else {

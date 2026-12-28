@@ -1,4 +1,5 @@
 #pragma once
+#include "../vcs/OfflineEdits.hpp"
 #include "AnimationDocument.hpp"
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -29,6 +30,26 @@ class AnimationStorage {
     }
   public:
     explicit AnimationStorage(Path root = {}) : root_(std::move(root)) {}
+    std::vector<std::string> rigs() const {
+        std::vector<std::string> names;
+        auto dir=root_/"assets/animations";
+        std::error_code ec;
+        if (std::filesystem::is_symlink(root_/"assets",ec) || ec ||
+            std::filesystem::is_symlink(dir,ec) || ec) return names;
+        for (std::filesystem::directory_iterator it(dir,ec),end; it!=end && !ec; it.increment(ec)) {
+            if (it->is_symlink(ec) || !it->is_regular_file(ec) || !matches(it->path())) continue;
+            auto bytes=it->path().stem().stem().u8string();
+            names.emplace_back(bytes.begin(),bytes.end());
+        }
+        std::ranges::sort(names);
+        return names;
+    }
+    Alpha::Engine::Result<Anim::Asset> donor(const std::string& name) const {
+        AnimationStorage reader(root_);
+        AnimationDocument document;
+        if (auto s=reader.load(file(name),document); !s) return Alpha::Engine::fail(s.error());
+        return document.asset();
+    }
     std::vector<std::string> sources() const {
         std::vector<std::string> result;
         for (auto folder : {"animation-sources","imports","assets"}) {
@@ -93,7 +114,7 @@ class AnimationStorage {
             auto current = readDocumentFile(path_);
             if (!current || *current != original_ || std::filesystem::is_symlink(path_,ec) || ec)
                 return fail("File changed outside the editor. Use Save As");
-            if (auto status = writeDocumentFile(path_,*bytes); !status) return status;
+            if (auto status = Vcs::OfflineEdits::write(path_,*current,*bytes); !status) return status;
         } else {
             if (auto status = ensure(root_,"assets/animations"); !status) return status;
             if (auto status = createDocumentFile(target,*bytes); !status) return status;

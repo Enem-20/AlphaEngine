@@ -136,6 +136,31 @@ class Document {
         std::string initial, saved;
     };
     std::map<std::string, Version> versions_;
+    Status verifyOfflineScenes() {
+        // SceneFiles only writes changed scenes. Refuse a partial save after
+        // external deletion of an untouched file in the open project.
+        if (!stamp_ || !Vcs::OfflineEdits::active()) return {};
+        const auto root = std::filesystem::absolute(path_).parent_path().lexically_normal();
+        Status result{};
+        files_.visitSources([&](const auto& index, const auto& order) {
+            if (!ProjectChanges::inside(root, root / path_.filename())) {
+                result = fail("Scene index missing or invalid. Reload before saving.");
+                return;
+            }
+            auto disk = readDocumentFile(path_);
+            if (!disk || *disk != index) {
+                result = fail("Scene index changed on disk. Reload before saving.");
+                return;
+            }
+            for (const auto& ref : order) {
+                if (!ProjectChanges::inside(root, root / ref)) {
+                    result = fail("Scene file missing or moved. Reload before saving: " + ref);
+                    return;
+                }
+            }
+        }, [](const auto&...) {});
+        return result;
+    }
     Status commitFiles(std::span<const SceneFiles::Write> scenes, ProjectChanges::Progress progress, void* context) {
         std::vector<ProjectChange> changes;
         changes.reserve(versions_.size() + scenes.size());
@@ -281,6 +306,7 @@ class Document {
         if (ec || exists != stamp_.has_value() ||
             (exists && (std::filesystem::last_write_time(path_, ec) != *stamp_ || ec)))
             return fail("File changed on disk. Reload before saving.");
+        if (auto result = verifyOfflineScenes(); !result) return result;
         auto commit = [&](auto writes) { return commitFiles(writes, progress, context); };
         if (auto result = files_.save(path_, edit.data, commit); !result)
             return result;

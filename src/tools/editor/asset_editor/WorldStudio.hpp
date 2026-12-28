@@ -1,4 +1,5 @@
 #pragma once
+#include <Alpha/Engine/Authoring/TerrainScene.hpp>
 #include "Project.hpp"
 #include "WorldMap.hpp"
 
@@ -358,6 +359,7 @@ class WorldStudio {
         auto scene = std::ranges::find(scenes, draft.scene, &Scene::name);
         if (scene == scenes.end()) return fail("World scene is missing. Restore its name or update the world source");
         source_ = Authoring::WorldScene::capture(*scene, draft.flat);
+        if (auto s = Authoring::TerrainScene::prepare(source_, *scene, root / "assets"); !s) return s;
         if (auto s = files_.inspect(root / "assets", *scene); !s) return s;
         limits();
         rebuild();

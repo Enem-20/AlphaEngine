@@ -90,13 +90,17 @@ template <class T> class StudioDocument {
         saved_ = value;
         return {};
     }
+    void notice(std::string text) {
+        message_ = std::move(text);
+        error_ = false;
+    }
     void error(std::string text) {
         message_ = std::move(text);
         error_ = true;
     }
-    bool chrome(Surface& ui, Window* window, std::string_view title, auto&& save, auto&& reset) {
+    bool chrome(Surface& ui, Window* window, std::string_view title, auto&& save, auto&& reset, bool background = true) {
         auto key = [&](Key k) { return window && window->isKeyPressed(k); };
-        ui.fill({0, 0, ui.width, ui.height}, Palette::background);
+        if (background || closing_) ui.fill({0, 0, ui.width, ui.height}, Palette::background);
         ui.fill({0, 0, ui.width, 44}, Palette::panel);
         ui.text({14, 7, 145, 30}, title, Palette::heading);
         const bool close = ui.button({ui.width - 86, 8, 76, 28}, "Close") || key(Key::Escape);

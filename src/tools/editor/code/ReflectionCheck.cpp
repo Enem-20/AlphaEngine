@@ -15,22 +15,7 @@
 #include <utility>
 
 #if defined(ALPHA_EDITOR_GXX)
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <cerrno>
-#include <csignal>
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
+#include "../core/ToolProcess.hpp"
 #endif
 
 namespace Editor {
@@ -46,14 +31,6 @@ struct Request {
 };
 
 #ifdef ALPHA_EDITOR_GXX
-fs::path pathFromUtf8(std::string_view name) {
-    auto text = name;
-    char32_t point{};
-    while (!text.empty())
-        if (!Utf8::next(text, point)) return {};
-    return fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size()));
-}
-
 std::string utf8(const fs::path& path) {
     auto value = path.generic_u8string();
     return {reinterpret_cast<const char*>(value.data()), value.size()};
@@ -112,180 +89,6 @@ bool gameOptions(const fs::path& build, Args& args) {
     }
     return input.eof() && sdk && module;
 }
-
-class CompilerProcess {
-#ifdef _WIN32
-    struct Handle {
-        HANDLE value{};
-        ~Handle() {
-            if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
-        }
-    } process_, job_, pipe_;
-
-    static bool argument(std::wstring& line, const std::string& text) {
-        const auto value = pathFromUtf8(text);
-        if (value.empty()) return false;
-        if (!line.empty()) line += L' ';
-        line += L'"';
-        std::size_t slashes{};
-        for (wchar_t c : value.native()) {
-            if (c == L'\\') {
-                ++slashes;
-                continue;
-            }
-            line.append(c == L'"' ? slashes * 2 + 1 : slashes, L'\\');
-            line += c;
-            slashes = 0;
-        }
-        line.append(slashes * 2, L'\\');
-        line += L'"';
-        return line.size() < 32767;
-    }
-    bool launch(const Args& args) {
-        std::wstring line;
-        for (const auto& arg : args)
-            if (!argument(line, arg)) return false;
-        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-        Handle input{CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
-        Handle writer;
-        if (input.value == INVALID_HANDLE_VALUE || !CreatePipe(&pipe_.value, &writer.value, &security, 65536) ||
-            !SetHandleInformation(pipe_.value, HANDLE_FLAG_INHERIT, 0)) return false;
-        job_.value = CreateJobObjectW(nullptr, nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!job_.value ||
-            !SetInformationJobObject(job_.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-            return false;
-        STARTUPINFOEXW info{};
-        info.StartupInfo.cb = sizeof(info);
-        info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        info.StartupInfo.hStdInput = input.value;
-        info.StartupInfo.hStdOutput = info.StartupInfo.hStdError = writer.value;
-        SIZE_T size{};
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-        std::vector<std::byte> storage(size);
-        info.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (!InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0, &size)) return false;
-        HANDLE handles[]{input.value, writer.value};
-        PROCESS_INFORMATION child{};
-        const bool created =
-            UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
-                                      sizeof(handles), nullptr, nullptr) &&
-            CreateProcessW(pathFromUtf8(args.front()).c_str(), line.data(), nullptr, nullptr, TRUE,
-                           CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                           &info.StartupInfo, &child);
-        DeleteProcThreadAttributeList(info.lpAttributeList);
-        if (!created) return false;
-        process_.value = child.hProcess;
-        Handle thread{child.hThread};
-        if (!AssignProcessToJobObject(job_.value, process_.value) || ResumeThread(thread.value) == DWORD(-1)) {
-            TerminateProcess(process_.value, 1);
-            return false;
-        }
-        return true;
-    }
-    std::size_t read(char* buffer, std::size_t size) const {
-        DWORD available{}, bytes{};
-        if (!PeekNamedPipe(pipe_.value, nullptr, 0, nullptr, &available, nullptr) || !available) return 0;
-        return ReadFile(pipe_.value, buffer, std::min(DWORD(size), available), &bytes, nullptr) ? bytes : 0;
-    }
-    std::optional<int> poll() {
-        if (WaitForSingleObject(process_.value, 4) == WAIT_TIMEOUT) return {};
-        DWORD code{};
-        return GetExitCodeProcess(process_.value, &code) ? int(code) : -1;
-    }
-    void terminate() {
-        TerminateJobObject(job_.value, 1);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-        while (QueryInformationJobObject(job_.value, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) &&
-               info.ActiveProcesses && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-#else
-    struct Descriptor {
-        int fd{-1};
-        ~Descriptor() { if (fd >= 0) ::close(fd); }
-    } pipe_;
-    pid_t child_{};
-
-    bool launch(Args& args) {
-        std::vector<char*> argv;
-        for (auto& arg : args) argv.push_back(arg.data());
-        argv.push_back(nullptr);
-        int descriptors[2];
-#if defined(__linux__)
-        if (::pipe2(descriptors, O_CLOEXEC)) return false;
-#else
-        if (::pipe(descriptors)) return false;
-#endif
-        pipe_.fd = descriptors[0];
-        Descriptor writer{descriptors[1]};
-        if (fcntl(pipe_.fd, F_SETFL, O_NONBLOCK)) return false;
-#if !defined(__linux__)
-        if (fcntl(pipe_.fd, F_SETFD, FD_CLOEXEC) || fcntl(writer.fd, F_SETFD, FD_CLOEXEC)) return false;
-#endif
-        posix_spawn_file_actions_t files{};
-        if (posix_spawn_file_actions_init(&files)) return false;
-        posix_spawnattr_t attributes{};
-        if (posix_spawnattr_init(&attributes)) {
-            posix_spawn_file_actions_destroy(&files);
-            return false;
-        }
-        const bool launched =
-            !posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP) &&
-            !posix_spawnattr_setpgroup(&attributes, 0) &&
-            !posix_spawn_file_actions_adddup2(&files, writer.fd, STDOUT_FILENO) &&
-            !posix_spawn_file_actions_adddup2(&files, writer.fd, STDERR_FILENO) &&
-            !posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0) &&
-            !posix_spawn(&child_, argv.front(), &files, &attributes, argv.data(), environ);
-        posix_spawnattr_destroy(&attributes);
-        posix_spawn_file_actions_destroy(&files);
-        return launched;
-    }
-    std::size_t read(char* buffer, std::size_t size) const {
-        ssize_t n;
-        do n = ::read(pipe_.fd, buffer, size); while (n < 0 && errno == EINTR);
-        return n > 0 ? std::size_t(n) : 0;
-    }
-    std::optional<int> poll() {
-        int status{};
-        const auto pid = ::waitpid(child_, &status, WNOHANG);
-        if (pid == child_) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        if (pid < 0 && errno != EINTR) return -1;
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));
-        return {};
-    }
-    void terminate() {
-        ::kill(-child_, SIGKILL);
-        while (::waitpid(child_, nullptr, 0) == -1 && errno == EINTR) {}
-    }
-#endif
-
-  public:
-    Alpha::Engine::Status run(Args& args, std::string& output, auto&& stopped) {
-        using Alpha::Engine::fail;
-        if (!launch(args)) return fail("Cannot start C++26 compiler");
-        constexpr std::size_t limit = 128 * 1024;
-        char buffer[8192];
-        std::optional<int> code;
-        for (;;) {
-            if (stopped()) {
-                if (!code) terminate();
-                return fail("C++26 check cancelled");
-            }
-            if (const auto n = read(buffer, sizeof(buffer))) {
-                output.append(buffer, std::min(n, limit - output.size()));
-                if (!code || output.size() < limit) continue;
-            }
-            if (code) break;
-            code = poll();
-        }
-        if (*code) return fail("C++26 compiler exited with code " + std::to_string(*code));
-        return {};
-    }
-};
 
 struct Diagnostics {
     std::string bytes;
@@ -353,7 +156,7 @@ Result inspect(const Request& request, [[maybe_unused]] const fs::path& compiler
         args.push_back(utf8(scratch.directory / "input.cpp"));
         if (stopped()) return result;
         Diagnostics output;
-        auto status = CompilerProcess{}.run(args, output.bytes, stopped);
+        auto status = ToolProcess{}.run(args, output.bytes, stopped);
         output.read(result, utf8(scratch.directory / "input.hpp"), status);
     }
 #else

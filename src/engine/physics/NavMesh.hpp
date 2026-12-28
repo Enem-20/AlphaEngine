@@ -85,6 +85,10 @@ class NavMesh {
 
   public:
     explicit NavMesh(std::span<const NavTriangle> triangles) : cells_(triangles) {}
+    bool ground(Vec3 position, float reach, float& height) const {
+        const auto cell = locate(position, reach);
+        return cell != none && cells_[cell].sample(position, height);
+    }
     unsigned locate(Vec3 position, float tolerance = .5f) const {
         unsigned result = none;
         for (unsigned i = 0; i < cells_.size(); ++i) {

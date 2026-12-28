@@ -1,10 +1,13 @@
 #pragma once
 #include "AnimationControls.hpp"
+#include "AnimationDynamics.hpp"
 
 namespace Editor {
 class AnimationInspector {
     using Channel = Anim::Channel;
     int scroll_{};
+    AnimationDynamics dynamics_;
+    int panel_{};
     static constexpr Channel planar[]{Channel::X,Channel::Y,Channel::Roll,Channel::ScaleX,Channel::ScaleY};
     static void curve(Surface& ui, Box b, const Anim::Asset::Track& track, float current, float duration) {
         ui.fill(b,Palette::inset);
@@ -140,12 +143,17 @@ class AnimationInspector {
         if (auto t = d.track()) curve(ui,{10,key ? 314 : 232,w,73},*t,d.player.time,d.duration());
     }
   public:
-    void draw(Surface& ui, Box b, AnimationDocument& d, AnimationControls& c) {
+    void draw(Surface& ui, Box b, AnimationDocument& d, AnimationControls& c, const AnimationStorage& storage) {
         ui.fill(b,Palette::panel);
-        const int height = d.tree() && !d.rest ? 275 : d.rest ? 422 : 405;
+        int chosen=dynamics_.select(ui,{b.x+10,b.y+5,b.w-20,23},c);
+        if (chosen!=panel_) { panel_=chosen; scroll_=0; }
+        b.y+=30;
+        b.h-=30;
+        const int height = panel_ ? dynamics_.height() : d.tree() && !d.rest ? 275 : d.rest ? 422 : 405;
         scroll_ = std::clamp(scroll_+ui.scroll(b)*28,0,std::max(0,height-b.h));
         ui.region(b,0,scroll_,b.w,height,[&] {
             int w = b.w-20;
+            if (panel_) { dynamics_.draw(ui,w,d,c,storage); return; }
             auto target = d.player.target;
             c.field.draw(ui,{10,10,w,24},target.tree ? "Tree" : "Clip",d.name(target),
                          [&d,target](std::string name) {

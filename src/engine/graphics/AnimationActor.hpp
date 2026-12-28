@@ -2,7 +2,11 @@
 #include <Alpha/Engine/Animator.hpp>
 #include <Alpha/Engine/SkinnedMeshRenderer.hpp>
 #include <Alpha/Engine/AnimationSkin.hpp>
+#include <Alpha/Engine/AnimationPhysics.hpp>
 #include <Alpha/Engine/Drawable.hpp>
+#if ALPHA_SCENE_ADVANCED_PHYSICS
+#include <Alpha/Engine/AdvancedPhysics.hpp>
+#endif
 
 namespace Alpha::Engine::Animation {
 struct Part {
@@ -24,23 +28,33 @@ struct Playback {
     Controller controller;
     Target initial{};
     bool started{};
-    bool advance(const auto& rig, const Animator& settings, float dt, std::span<Pose> pose) {
+    material_storage::List<BodyState,256,true> states;
+
+    template<class Ground = GroundPlane>
+    bool advance(const auto& rig, const Animator& settings, float dt, std::span<Pose> pose,
+                 const Transform& world = {}, Ground&& ground = Ground{}) {
         Target target{settings.clip,settings.tree};
         float inputs[32]{settings.input0,settings.input1,settings.input2,settings.input3};
         for (unsigned i=4;i<rig.blends.size() && i<32;++i) inputs[i]=rig.blends[i].value;
         if (!started || initial!=target) {
+            states.clear();
             controller = {};
             initial = target;
             controller.player.target = initial;
             if (!sample(rig,initial,0,pose,inputs)) return false;
-            started = true;
-        }
-        controller.player.speed = settings.speed;
-        if (!settings.playing) {
-            controller.delta = {};
+        } else if (!settings.playing) {
+            controller.delta={};
             return true;
         }
-        return controller.update(rig,dt,pose,inputs);
+        started = true;
+        controller.player.speed = settings.speed;
+        if (settings.playing && !controller.update(rig,dt,pose,inputs)) return false;
+        if (rig.feet.empty() && rig.bodies.empty()) return true;
+        if (states.size()!=rig.bodies.size() && !material_storage::resize(states,rig.bodies.size())) return false;
+        auto frame=Matrix::from(world);
+        frame.origin=frame.point(controller.delta);
+        return physicalPose(rig,pose,frame,inputs,settings.playing ? dt : 0,
+                            {states.data(),states.size()},ground);
     }
     static bool matches(unsigned actor, unsigned group, unsigned object, unsigned link) {
         return link ? link==group : actor==object;
@@ -98,7 +112,8 @@ struct Instance {
     material_storage::List<Pose,256,true> joints;
     std::span<Pose> pose() { return {joints.data(),joints.size()}; }
 
-    Status update(std::span<const Character> catalog, const Animator& settings, Transform& transform, float dt) {
+    Status update(std::span<const Character> catalog, const Animator& settings, Transform& transform,
+                  float dt, auto&& ground) {
         group = settings.group;
         if (!character || character->name != settings.rig) {
             character = nullptr;
@@ -108,7 +123,7 @@ struct Instance {
             if (!material_storage::resize(joints,character->rig.bones.size())) return fail("Animation pose capacity");
             playback = {};
         }
-        if (!playback.advance(character->rig,settings,dt,pose())) return fail("Invalid animation state");
+        if (!playback.advance(character->rig,settings,dt,pose(),transform,ground)) return fail("Invalid animation state");
         if (character->rig.motionRoot >= 0)
             transform.position = Matrix::from(transform).point(playback.controller.delta);
         return {};
@@ -126,6 +141,37 @@ class Actors {
     unsigned revision_{};
 public:
     Status update(auto& runtime, Scenes& scenes, float dt, std::span<const Character> catalog) {
+#if ALPHA_SCENE_ADVANCED_PHYSICS
+        // Query only when an authored chain actually needs a surface. Resolve
+        // mesh handles in the physics adapter, never retain a borrowed model.
+        Status query;
+        auto ground = [&](Vec3 p, float distance, float& y) {
+            using namespace Physics;
+            if (!query) return false;
+            SweepContact hit;
+            bool any=false;
+            p.y+=distance;
+            auto probe=Collider3D::sphere(p,.001f);
+            query=scenes.template each<MeshCollider3D>(runtime,[&](unsigned,auto& obj,const MeshCollider3D& mesh) {
+                any=true;
+                return constraints::geometry(obj,runtime.resources(),[&](const CollisionGeometry& surface)->Status {
+                    hit.include(surface.cast(probe,{0,-2*distance,0},mesh));
+                    return {};
+                });
+            });
+            if (!any) { y=0; return true; }
+            if (!hit) return false;
+            y=p.y-2*distance*hit.fraction-probe.radius;
+            return true;
+        };
+        auto status=update(runtime,scenes,dt,catalog,ground);
+        if (!query) return query;
+        return status;
+#else
+        return update(runtime,scenes,dt,catalog,GroundPlane{});
+#endif
+    }
+    Status update(auto& runtime, Scenes& scenes, float dt, std::span<const Character> catalog, auto&& ground) {
         // The registered pipeline replaces its session on scene changes. Also support direct SDK use.
         if (revision_ != scenes.revision()) {
             revision_ = scenes.revision();
@@ -142,7 +188,7 @@ public:
                 if (!actors_.append({.index=i})) return fail("Animator capacity");
                 state = &actors_.back();
             }
-            return state->update(catalog,settings,obj.transform(),dt);
+            return state->update(catalog,settings,obj.transform(),dt,ground);
         });
         if (!result) return result;
         return scenes.template each<SkinnedMeshRenderer>(runtime,

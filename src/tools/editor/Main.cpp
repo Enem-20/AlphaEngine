@@ -1,4 +1,6 @@
 #include "ProjectBuild.hpp"
+#include "vcs/DiffView.hpp"
+#include "vcs/WorkspaceBinding.hpp"
 #include "tests/WorkspaceChecks.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <iostream>
@@ -6,12 +8,15 @@
 static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>& cleanup) {
     using namespace Alpha::Engine;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (argc >= 2 && std::string_view(argv[1]) == "--diff") return Editor::Vcs::externalDiff(argc, argv);
+    Editor::Vcs::WorkspaceBinding versioning;
     if (argc == 3 && std::string_view(argv[1]) == "--sync-assets") {
         const auto root = Editor::ProjectBuild::projectRoot(argv[2]);
         if (root.empty()) {
             std::cerr << "Expected an AlphaEngine project directory\n";
             return 1;
         }
+        versioning.start(root, false);
         if (auto result = Editor::ProjectAssets::synchronize(root); !result) {
             std::cerr << result.error() << '\n';
             return 1;
@@ -19,7 +24,13 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
         std::cout << "Synchronized asset GUIDs and references in " << root << '\n';
         return 0;
     }
-    auto assets = [](const auto& root) { return Editor::ProjectAssets::synchronize(root); };
+    const bool interactive = std::none_of(argv + 1, argv + argc, [](std::string_view flag) {
+        return flag == "--check-editor" || flag == "--check-scenes" || flag == "--headless";
+    });
+    auto assets = [&](const auto& root) {
+        versioning.start(root, interactive);
+        return Editor::ProjectAssets::synchronize(root);
+    };
     if (!Editor::ProjectBuild{Editor::project}.open(argc, argv, assets)) {
         std::cerr << "Usage: AlphaEditor <project directory> [options] or AlphaEditor --sync-assets <project directory>\nCannot open or build game module\n";
         return 1;

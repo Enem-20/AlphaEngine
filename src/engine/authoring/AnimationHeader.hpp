@@ -107,9 +107,25 @@ struct AnimationHeader {
             }
             out += "inline constexpr A::Part parts[]{\n"+slots+"};\n";
         }
+        auto array = [&](const char* type,const char* key,const auto& items,auto values) -> std::string {
+            if (items.empty()) return "{}";
+            out+="inline constexpr A::"+std::string(type)+" "+key+"[]{\n";
+            for (auto& item : items) out+="{"+n(item.bone)+","+values(item)+"},\n";
+            out+="};\n";
+            return key;
+        };
+        auto layers=array("Layer","layers",a.layers,[&](const auto& l) {
+            return n(l.clip)+","+number(l.weight)+","+n(l.input)+","+n(l.additive)+","+n(l.children);
+        });
+        auto feet=array("Foot","feet",a.feet,[&](const auto& f) {
+            return n(f.chain)+","+number(f.reach)+","+number(f.clearance)+","+number(f.weight)+","+n(f.input);
+        });
+        auto bodies=array("Body","bodies",a.bodies,[&](const auto& b) {
+            return number(b.weight)+","+number(b.stiffness)+","+number(b.damping)+","+number(b.radius)+","+n(b.input);
+        });
         out += "inline constexpr A::Rig rig{"+n(a.spatial)+","+n(a.fps)+",bones,clips,"+
                (blends.empty() ? "{}" : "blends")+","+(a.transitions.empty() ? "{}" : "transitions")+
-               ","+n(a.motionRoot)+"};\n";
+               ","+n(a.motionRoot)+",{},"+layers+","+feet+","+bodies+"};\n";
         if (!parts.empty()) out += "inline constexpr A::Character actor{"+quote(actorKey.empty() ? id : actorKey)+",rig,parts};\n";
         return out+"}\n";
     }

@@ -3,6 +3,8 @@
 #include "SpriteData.hpp"
 #include "AssetPlacement.hpp"
 #include <cmath>
+#include <cstddef>
+#include <type_traits>
 
 namespace Alpha::Engine::Authoring {
 template<class Clip>
@@ -56,8 +58,9 @@ class SpriteFiles {
         saved_[key.generic_string()] = bytes;
         return true;
     }
+    template<class Prepare = std::nullptr_t>
     Result<std::string> save(const Path &assets, const Path &build, auto &&dirty, auto &&invalidate,
-                             const std::string& name, Clip spec, SpriteFrames cells) {
+                             const std::string& name, Clip spec, SpriteFrames cells, Prepare&& prepare = nullptr) {
         if (!spec.count || !spec.frames || !spec.texture || spec.width <= 0 || spec.height <= 0)
             return fail("Invalid sprite clip");
         AssetPlacement placement(assets, build);
@@ -88,6 +91,15 @@ class SpriteFiles {
                 if (auto status = add(meta, Data::encode(spec)); !status) return fail(status.error());
             } else if (std::filesystem::exists(assets / meta, ec) || ec)
                 return fail("Sprite metadata conflict " + meta);
+        }
+        // Prepare replacements only after the entire export was validated.
+        // Build mirrors, new assets and unchanged files need no permission changes.
+        if constexpr (!std::is_null_pointer_v<std::remove_cvref_t<Prepare>>) {
+            for (const auto& [key, bytes] : files) {
+                auto old = saved_.find(key);
+                if (old == saved_.end() || old->second == bytes) continue;
+                if (auto status = prepare(assets / key, old->second); !status) return fail(status.error());
+            }
         }
         if (auto status = placement.install(invalidate, [](const auto &) -> Status { return {}; }); !status)
             return fail(status.error());

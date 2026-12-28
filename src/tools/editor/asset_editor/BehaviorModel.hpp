@@ -37,8 +37,25 @@ enum Op {
     HasField,
     Subtract,
     Less,
+    Variable,
+    Store,
+    Native,
+    Script,
+    Subgraph,
+    ReturnValue,
+    Boolean,
+    Integer,
+    Velocity2D,
+    Velocity3D,
+    Sound,
+    Animate,
+    Visible,
+    Progress,
     Count
 };
+enum class Kind { Number, Integer, Boolean, Function, None };
+inline constexpr const char* kinds[]{"float", "int", "bool", "function", "action"};
+inline constexpr const char* typeName(Kind k) { return kinds[int(k)]; }
 struct Spec {
     const char* title;
     int pins;
@@ -66,15 +83,37 @@ inline constexpr Spec ops[]{{"Read", 0},
                             {"Write at", 3, {"Value", "Index", "When (optional)"}},
                             {"Has at", 1, {"Index"}},
                             {"Subtract", 2},
-                            {"Less", 2}};
+                            {"Less", 2},
+                            {"Get var", 0},
+                            {"Set var", 2, {"Value", "When (optional)"}},
+                            {"C++", 3},
+                            {"Lua", 3},
+                            {"Subgraph", 1, {"Value"}},
+                            {"Return", 1, {"Result"}},
+                            {"Boolean", 0},
+                            {"Integer", 0},
+                            {"Move 2D", 3, {"Velocity X", "Velocity Y", "When (optional)"}},
+                            {"Move 3D", 3, {"Velocity X", "Velocity Y", "Velocity Z"}},
+                            {"Sound", 2, {"Volume 0..2", "When (optional)"}},
+                            {"Animate", 3, {"Clip index", "Speed", "When (optional)"}},
+                            {"Show UI", 2, {"Visible", "When (optional)"}},
+                            {"UI bar", 2, {"Value 0..1", "When (optional)"}}};
 static_assert(std::size(ops) == Count);
-inline constexpr bool writes(Op op) { return op == Write || op == OtherWrite; }
+inline constexpr bool action(Op op) { return op >= Velocity2D && op <= Progress; }
+inline constexpr bool writes(Op op) {
+    return op == Write || op == OtherWrite || op == Store || op == ReturnValue || action(op);
+}
+inline constexpr bool external(Op op) { return op == Native || op == Script || op == Subgraph; }
+inline constexpr bool variable(Op op) { return op == Variable || op == Store; }
 inline constexpr bool peer(Op op) { return op == OtherRead || op == OtherWrite || op == HasField; }
 inline constexpr bool usesField(Op op) { return peer(op) || op == Read || op == Write; }
 inline constexpr bool counted(Op op) { return op == Repeat || op == Every; }
 inline constexpr int countLimit(Op op) { return op == Repeat ? 128 : 65535; }
 inline constexpr bool functionPin(Op op, int pin) { return (op == Call || op == Repeat) && pin == 0; }
-inline constexpr bool optionalPin(Op op, int pin) { return writes(op) && pin == ops[op].pins - 1; }
+inline constexpr bool optionalPin(Op op, int pin) {
+    return op == Native || op == Script ||
+           (writes(op) && op != ReturnValue && op != Velocity3D && pin == ops[op].pins - 1);
+}
 inline constexpr const char* phases[]{"Input", "Simulation", "Physics", "Animation", "Camera", "Rendering"};
 
 struct Node {
@@ -83,6 +122,7 @@ struct Node {
     std::array<int, 3> inputs{-1, -1, -1};
     std::string field;
     float number{1};
+    Kind kind{Kind::Number};
     bool operator==(const Node&) const = default;
 };
 
@@ -91,6 +131,7 @@ struct Graph {
     int phase{1};
     std::vector<Node> nodes;
     bool operator==(const Graph&) const = default;
+    bool library() const { return std::ranges::find(nodes, ReturnValue, &Node::op) != nodes.end(); }
     void erase(int i) {
         nodes.erase(nodes.begin() + i);
         for (auto& n : nodes)
@@ -131,7 +172,7 @@ struct Graph {
         for (int i = 0; i < int(nodes.size()); ++i)
             if (writes(nodes[i].op))
                 if (auto s = visit(visit, i); !s) return fail(s.error());
-        if (sorted.empty()) return fail("Add a Write node");
+        if (sorted.empty()) return fail("Connect a Write, Set var, action or Return");
         if (sorted.size() != nodes.size()) return fail("Connect or delete unused nodes");
         return sorted;
     }
@@ -140,13 +181,12 @@ struct Graph {
         for (const auto& n : nodes) {
             if (n.op < 0 || n.op >= Count || !std::isfinite(n.number)) return fail("Invalid node");
             Alpha::Json::Array inputs;
-            for (int pin : n.inputs) inputs.emplace_back(pin);
-            items.emplace_back(Alpha::Json::Object{{"op", ops[n.op].title},
-                                                   {"x", n.x},
-                                                   {"y", n.y},
-                                                   {"field", n.field},
-                                                   {"number", n.number},
-                                                   {"inputs", std::move(inputs)}});
+            for (int pin : n.inputs)
+                inputs.emplace_back(pin);
+            Alpha::Json::Object record{{"op", ops[n.op].title}, {"x", n.x},           {"y", n.y},
+                                       {"field", n.field},      {"number", n.number}, {"inputs", std::move(inputs)}};
+            if (n.kind != Kind::Number) record.emplace("type", int(n.kind));
+            items.emplace_back(std::move(record));
         }
         return Alpha::Json::Codec{}.serialize(Alpha::Json::Object{{"phase", phase}, {"nodes", std::move(items)}});
     }
@@ -183,6 +223,11 @@ struct Graph {
             if (op == std::end(ops)) return fail("Unknown ECS node");
             n.op = Op(op - ops);
             n.field = *field;
+            if (auto* type = item.find("type")) {
+                auto k = integer(type);
+                if (k < 0 || k > int(Kind::Boolean)) return fail("Invalid graph variable type");
+                n.kind = Kind(k);
+            }
             if (auto* f = value->getIf<double>())
                 n.number = float(*f);
             else if (auto* i = value->getIf<std::int64_t>())

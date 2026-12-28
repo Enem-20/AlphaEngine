@@ -1,0 +1,176 @@
+#pragma once
+#include "AssetFingerprint.hpp"
+#include "Repository.hpp"
+#include <Alpha/Engine/SaveFile.hpp>
+#include <algorithm>
+#include <cstdlib>
+#include <iomanip>
+#include <sstream>
+
+namespace Editor::Vcs {
+// Read-only with respect to the workspace. Only a successful server read
+// publishes a revision. Connection failures can never turn into empty blobs.
+class LocalArchive {
+    using Path = std::filesystem::path;
+    Path directory_;
+    static Path cache() {
+        auto env = [](const char* name) {
+            const char* p = std::getenv(name);
+            return p ? Path(p) : Path{};
+        };
+        auto directory = env("LOCALAPPDATA");
+        if (directory.empty()) directory = env("XDG_CACHE_HOME");
+        if (directory.empty()) {
+            directory = env("HOME");
+            if (!directory.empty()) directory /= ".cache";
+        }
+        return directory;
+    }
+    static std::string id(std::string_view key) { return AssetFingerprint::hash(key); }
+    static constexpr std::uintmax_t limit = 64ull * 1024 * 1024;
+    Result<std::string> read(const std::string& key) const {
+        using namespace Alpha::Engine;
+        if (directory_.empty()) return fail("User cache unavailable");
+        const auto file = directory_ / (id(key) + ".snapshot");
+        std::error_code ec;
+        if (std::filesystem::is_symlink(file, ec) || std::filesystem::file_size(file, ec) > limit + 32 || ec)
+            return fail("This revision has not been downloaded yet.");
+        auto value = readDocumentFile(file);
+        if (!value || value->size() < 32 || value->compare(0, 16, id(key)) ||
+            value->compare(16, 16, id(std::string_view(*value).substr(32))))
+            return fail("Cached revision is incomplete. Waiting for the server.");
+        value->erase(0, 32);
+        return value;
+    }
+    Status publish(const std::string& key, std::string_view bytes) const {
+        using namespace Alpha::Engine;
+        if (directory_.empty() || bytes.size() > limit) return fail("Revision cache unavailable or file too large");
+        std::error_code ec;
+        std::filesystem::create_directories(directory_, ec);
+        if (ec || std::filesystem::is_symlink(directory_, ec) || ec) return fail("Cannot create revision cache");
+        std::filesystem::permissions(directory_, std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace, ec);
+        if (ec) return fail("Cannot restrict revision cache permissions");
+        const auto file = directory_ / (id(key) + ".snapshot");
+        if (std::filesystem::is_symlink(file, ec)) return fail("Unsafe revision cache entry");
+        ec.clear();
+        // Bounded cache. Explicit recovery copies live outside this directory.
+        constexpr std::uintmax_t budget = 256ull * 1024 * 1024;
+        std::uintmax_t used = bytes.size() + 32;
+        struct Entry {
+            Path file;
+            std::filesystem::file_time_type stamp;
+            std::uintmax_t size;
+        };
+        std::vector<Entry> entries;
+        using Iterator = std::filesystem::directory_iterator;
+        for (Iterator it(directory_, ec); !ec && it != Iterator{}; it.increment(ec)) {
+            auto p = it->path();
+            if (p == file || p.extension() != ".snapshot" || p.stem().string().size() != 16 || it->is_symlink(ec) ||
+                !it->is_regular_file(ec))
+                continue;
+            auto size = it->file_size(ec);
+            if (ec) break;
+            used += size;
+            entries.push_back({p, it->last_write_time(ec), size});
+        }
+        if (ec) return fail("Cannot inspect revision cache");
+        std::string value = id(key) + id(bytes);
+        value += bytes;
+        if (auto s = writeDocumentFile(file, value); !s) return s;
+        if (used > budget || entries.size() >= 512) {
+            std::ranges::sort(entries, {}, &Entry::stamp);
+            for (size_t i = 0; i < entries.size() && (used > budget || entries.size() - i >= 512); ++i)
+                if (std::filesystem::remove(entries[i].file, ec)) used -= entries[i].size;
+        }
+        return {};
+    }
+    static std::string key(const std::string& file, const std::string& revision) {
+        return "file/" + revision + "/" + file;
+    }
+
+  public:
+    const Path& folder() const { return directory_; }
+    explicit LocalArchive(const Path& root, Path base = cache()) {
+        if (base.is_absolute()) directory_ = base / "AlphaEngine" / "perforce" / id(root.generic_string());
+    }
+    static std::string identity(const Changelist& list) {
+        auto files = list.paths;
+        std::ranges::sort(files);
+        std::string state = list.server + "\n" + list.owner + "\n" + list.client + "\n" + list.description;
+        for (const auto& file : files)
+            state += "\n" + file;
+        return id(state);
+    }
+    bool matchesDelivery(const Changelist& list) const {
+        auto text = Alpha::Engine::readDocumentFile(directory_ / "delivery");
+        if (!text || !text->ends_with(identity(list))) return false;
+        return (!list.submitted || text->contains(" submit ")) && (!list.shelved || text->contains(" shelve "));
+    }
+    Status recordDelivery(std::string_view id, const Changelist* list = nullptr,
+                          Publish action = Publish::Submit) const {
+        using namespace Alpha::Engine;
+        if (directory_.empty()) return fail("No local delivery journal");
+        auto marker = directory_ / "delivery";
+        if (id.empty()) return writeDocumentFile(marker, "");
+        std::error_code ec;
+        if (!std::filesystem::is_directory(directory_, ec) || ec) return fail("Refresh before publishing");
+        if (!delivery().empty()) return fail("Verify the previous submission first");
+        std::string data(id);
+        if (list) data += (action == Publish::Submit ? " submit " : " shelve ") + identity(*list);
+        return writeDocumentFile(marker, data);
+    }
+    std::string delivery() const {
+        if (directory_.empty()) return {};
+        std::error_code ec;
+        auto marker = directory_ / "delivery";
+        if (std::filesystem::file_size(marker, ec) > 80 || ec) return {};
+        auto value = Alpha::Engine::readDocumentFile(marker);
+        if (!value) return {};
+        auto key = value->substr(0, value->find(' '));
+        return key.find_first_not_of("0123456789") == std::string::npos ? key : std::string{};
+    }
+    Status store(const std::string& file, const std::string& revision, std::string_view data) const {
+        return publish(key(file, revision), data);
+    }
+    Result<std::string> load(const std::string& file, const std::string& revision) const {
+        return read(key(file, revision));
+    }
+    Status store(const Snapshot& info) const {
+        std::ostringstream out;
+        out << std::quoted(info.branch) << '\n';
+        for (const auto& c : info.changes)
+            out << std::quoted(c.path) << ' ' << std::quoted(c.status) << ' ' << std::quoted(c.from) << ' '
+                << std::quoted(c.changelist) << '\n';
+        return publish("pending", out.str());
+    }
+    Result<Snapshot> snapshot() const {
+        auto data = read("pending");
+        if (!data) return Alpha::Engine::fail(data.error());
+        std::istringstream in(*data);
+        Snapshot result{Provider::Perforce};
+        in >> std::quoted(result.branch);
+        Change c;
+        while (in >> std::quoted(c.path) >> std::quoted(c.status) >> std::quoted(c.from) >> std::quoted(c.changelist))
+            result.changes.push_back(c);
+        return result;
+    }
+    Status store(const std::string& path, const std::vector<Revision>& history) const {
+        std::ostringstream out;
+        for (auto& r : history)
+            out << std::quoted(r.id) << ' ' << std::quoted(r.author) << ' ' << std::quoted(r.date) << ' '
+                << std::quoted(r.message) << '\n';
+        return publish("history/" + path, out.str());
+    }
+    std::vector<Revision> history(const std::string& path) const {
+        std::vector<Revision> result;
+        auto data = read("history/" + path);
+        if (!data) return result;
+        std::istringstream in(*data);
+        Revision r;
+        while (in >> std::quoted(r.id) >> std::quoted(r.author) >> std::quoted(r.date) >> std::quoted(r.message))
+            result.push_back(r);
+        return result;
+    }
+};
+} // namespace Editor::Vcs

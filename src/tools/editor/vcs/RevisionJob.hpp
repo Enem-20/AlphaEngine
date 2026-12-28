@@ -1,0 +1,45 @@
+#pragma once
+#include "DiffView.hpp"
+#include "Repository.hpp"
+#include <atomic>
+#include <optional>
+#include <thread>
+
+namespace Editor::Vcs {
+inline std::filesystem::path revisionPath(std::string_view text) {
+    return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+struct Request {
+    enum class Kind { Refresh, Probe, History, Compare, Apply, Inspect, Create, Publish } kind{};
+    Provider provider{};
+    std::string path, from, a, b;
+    bool offline{}, deleted{};
+    Action action{};
+    std::vector<Change> selected;
+    std::string description;
+    Changelist list;
+    Publish publish{};
+};
+struct Response {
+    std::optional<Snapshot> state;
+    std::optional<Changelist> list;
+    std::vector<Revision> history;
+    std::unique_ptr<DiffView> comparison;
+    std::string error, warning;
+    bool offline{}, refreshNeeded{}, localOriginal{};
+    size_t completed{};
+};
+class RevisionJob {
+    Response output_;
+    std::atomic<bool> done_{};
+    std::atomic<size_t> completed_{};
+    std::jthread worker_;
+
+  public:
+    bool running() const { return worker_.joinable(); }
+    size_t completed() const { return completed_.load(); }
+    void cancel() { worker_.request_stop(); }
+    void submit(const std::filesystem::path& root, Request request);
+    std::optional<Response> take();
+};
+} // namespace Editor::Vcs

@@ -1,11 +1,13 @@
 #pragma once
-#include "BehaviorProgram.hpp"
+#include "BehaviorActions.hpp"
+#include "BehaviorCalls.hpp"
 
 namespace Editor::Behavior {
 // Emit only the instructions and state used by this graph. The generated code
 // uses the normal phase scheduler, scene selection and property range checks.
 class Emission {
     const Program& p;
+    bool selected() const { return !p.actors.empty() || !p.sdkActors.empty(); }
     std::string out, commit;
     std::map<std::pair<int, std::string>, int> targets;
     std::string indent{"            "};
@@ -21,6 +23,9 @@ class Emission {
     }
     void setup() {
         std::string tick;
+        for (auto& [key, type] : p.variables)
+            out += "    " + std::string(typeName(type)) + " var_" + key + "{};\n";
+        out += Calls{p}.storage();
         bool first{};
         for (int i : p.order) {
             const Node& n = p.graph.nodes[i];
@@ -41,6 +46,8 @@ class Emission {
         }
         out += "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, "
                "Scenes& scenes, float dt) {\n";
+        if (!selected() && !p.needsScene)
+            out += "        return evaluate(dt);\n    }\n    Alpha::Engine::Status evaluate(float dt) {\n";
         out += tick;
         if (p.peers)
             out += "        auto lookup = [&](auto source) -> "
@@ -51,6 +58,11 @@ class Emission {
                    "            auto* target = scenes.object(runtime, index);\n"
                    "            return target && target->active() ? target : nullptr;\n"
                    "        };\n";
+        if (!selected()) {
+            out += "        constexpr unsigned index = 0;\n";
+            indent = "        ";
+            return;
+        }
         out += "        return selection.each(scenes, runtime, [&](unsigned index, "
                "Alpha::Engine::GameObject& object) -> Alpha::Engine::Status {\n";
     }
@@ -116,10 +128,34 @@ class Emission {
     }
     void emit(int i) {
         const auto& n = p.graph.nodes[i];
+        if (external(n.op)) {
+            line(Calls{p}.call(n, i));
+            if (!p.library) line(mark(i));
+            return;
+        }
+        if (action(n.op) || n.op == Store) {
+            auto command = Actions::forNode(n, i);
+            if (!command.prefix.empty()) line(command.prefix);
+            line(command.prepare);
+            commit += indent + command.apply + "\n";
+            return;
+        }
         std::string a = value(n.inputs[0]), b = value(n.inputs[1]), c = value(n.inputs[2]), v = value(i);
         if (peer(n.op)) peerLookup(i, n);
         std::string expr;
         switch (n.op) {
+        case Boolean:
+            expr = n.number ? "true" : "false";
+            break;
+        case Integer:
+            expr = std::to_string(int(n.number));
+            break;
+        case Variable:
+            expr = "var_" + n.field;
+            break;
+        case ReturnValue:
+            line("return float(" + a + ");");
+            return;
         case Read:
         case OtherRead:
             expr = read(i, n);
@@ -134,13 +170,10 @@ class Emission {
             expr = "dt";
             break;
         case Add:
-            expr = a + " + " + b;
-            break;
         case Subtract:
-            expr = a + " - " + b;
-            break;
         case Multiply:
-            expr = a + " * " + b;
+            expr = "std::common_type_t<float, decltype(" + a + "), decltype(" + b + ")>(" + a + ")" +
+                   (n.op == Add ? " + " : n.op == Subtract ? " - " : " * ") + b;
             break;
         case Greater:
             expr = a + " > " + b;
@@ -193,7 +226,7 @@ class Emission {
             return;
         }
         line("const auto " + v + " = " + expr + ";");
-        line(mark(i));
+        if (!p.library) line(mark(i));
     }
 
   public:
@@ -204,22 +237,47 @@ class Emission {
         out = "#pragma once\n#include <Scenes.hpp>\n#include "
               "<Alpha/Engine/SceneApplication.hpp>\n"
               "#include <Alpha/Engine/BehaviorTrace.hpp>\n#include <type_traits>\n";
-        for (const auto& path : p.headers) out += "#include \"" + path + "\"\n";
+        for (const auto& path : p.headers)
+            out += "#include \"" + path + "\"\n";
+        std::set<std::string> fallbacks;
+        for (auto& n : p.graph.nodes)
+            if (n.op == Script)
+                if (auto* replacement = p.catalog.find(Native, n.field)) fallbacks.insert(replacement->file);
+        if (!fallbacks.empty()) {
+            out += "#if !ALPHA_PORTABLE_LUA\n";
+            for (auto& file : fallbacks)
+                out += "#include \"../graphs/" + file + "\"\n";
+            out += "#endif\n";
+        }
+        if (p.library) {
+            out += "namespace Gameplay::GraphCalls {\ninline float sub_" + p.name + "(float argument) {\n";
+            indent = "    ";
+            for (int i : p.order)
+                emit(i);
+            out += "}\n}\n";
+            return "// Generated ECS graph " + p.name + " " + AssetFingerprint::hash(out) + "\n" + out;
+        }
         out += "\nnamespace Gameplay {\nstruct " + p.name +
                "System {\n"
                "    static constexpr auto phase = Alpha::Engine::Game::Phase::" +
-               phases[p.graph.phase] +
-               ";\n"
-               "    Scenes::Selection<Alpha::Engine::ComponentMatch::All";
-        for (const auto& type : p.actors) out += ", Components::" + type;
-        out += "> selection;\n";
+               phases[p.graph.phase] + ";\n";
+        if (selected()) {
+            out += "    Scenes::Selection<Alpha::Engine::ComponentMatch::All";
+            for (const auto& type : p.actors)
+                out += ", Components::" + type;
+            for (const auto& type : p.sdkActors)
+                out += ", Alpha::Engine::" + type;
+            out += "> selection;\n";
+        }
         setup();
         line("Alpha::Engine::BehaviorTrace trace{0x" + *key + "ULL, index};");
         for (const auto& type : p.actors)
             line("auto& c_" + type + " = *object.getComponent<Components::" + type + ">();");
         for (int i : p.order)
             if (!(p.locals & Program::bit(i))) emit(i);
-        out += commit + "            return {};\n        });\n    }\n};\n}\n";
+        out += commit + indent + "return {};\n";
+        if (selected()) out += "        });\n";
+        out += "    }\n};\n}\n";
         return "// Generated ECS graph " + p.name + " " + AssetFingerprint::hash(out) + "\n" + out;
     }
 };

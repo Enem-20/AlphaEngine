@@ -4,6 +4,7 @@
 #include "Surface.hpp"
 #include "UndoTree.hpp"
 #include "Project.hpp"
+#include "../vcs/OfflineEdits.hpp"
 #include <charconv>
 
 namespace Editor {
@@ -258,8 +259,13 @@ class SpriteEditor {
             cells = std::move(*result);
         }
         if (separate) cells = state().frames;
-        auto result = files_.save(assets, build, dirty, invalidate, name, clip(), std::move(cells));
-        if (result) history_.markSaved();
+        Vcs::OfflineEdits edits;
+        auto result = files_.save(assets, build, dirty, invalidate, name, clip(), std::move(cells),
+                                  [&](const Path& file, std::string_view before) { return edits.prepare(file, before); });
+        if (result) {
+            edits.commit();
+            history_.markSaved();
+        }
         return result;
     }
     static Status check(const Path &folder) {
@@ -370,7 +376,23 @@ class SpriteEditor {
         if (!editor.edit("Width", "7") || save()) return fail("Invalid sprite grid accepted");
         editor.grid = false;
         auto key = save();
-        if (!key || !editor.edit("X", "4") || !save()) return fail("Sprite replacement");
+        if (!key || !editor.edit("X", "4")) return fail("Sprite replacement setup");
+        if (!Vcs::OfflineEdits::active()) {
+            namespace fs = std::filesystem;
+            auto file = folder / "assets" / *key;
+            auto before = readDocumentFile(file);
+            std::error_code ec;
+            const auto mode = fs::status(file, ec).permissions();
+            if (ec || !before) return fail("Sprite permission setup");
+            fs::permissions(file, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                            fs::perm_options::remove, ec);
+            if (ec) return fail("Sprite read-only setup");
+            auto denied = save();
+            fs::permissions(file, mode, fs::perm_options::replace, ec);
+            if (ec || denied || readDocumentFile(file) != before || readDocumentFile(folder / "build" / *key) != before)
+                return fail("Read-only sprite changed a material or its build mirror");
+        }
+        if (!save()) return fail("Sprite replacement");
         if (!writeDocumentFile(folder / "assets" / *key, "external") || save() ||
             readDocumentFile(folder / "assets" / *key).value_or("") != "external")
             return fail("Sprite collision");

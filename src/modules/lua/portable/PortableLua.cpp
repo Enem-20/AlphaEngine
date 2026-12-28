@@ -760,6 +760,34 @@ Status PortableLua::update(float dt) {
     return event(Event::Update, dt);
 }
 
+Result<float> PortableLua::invoke(const char* name, const float* args, unsigned count) {
+    if (!vm_ || !enabled_) return fail("Lua state is inactive");
+    if (!name || !*name || count > 3 || (count && !args)) return fail("Invalid graph call");
+    for (unsigned i = 0; i < count; ++i)
+        if (!__builtin_isfinite(args[i])) return fail("Invalid Lua argument");
+    struct Call { const char* name; const float* args; unsigned count; float result; } call{name,args,count,0};
+    // Protect both the global lookup (which may intern a key) and the call.
+    installHook(vm_);
+    if (lua_cpcall(vm_, [](lua_State* vm) {
+        auto& c = *static_cast<Call*>(lua_touserdata(vm, 1));
+        lua_getglobal(vm, c.name);
+        if (!lua_isfunction(vm, -1)) {
+            lua_pushliteral(vm, "Missing Lua graph function");
+            return lua_error(vm);
+        }
+        for (unsigned i = 0; i < c.count; ++i) lua_pushnumber(vm, c.args[i]);
+        lua_call(vm, int(c.count), 1);
+        if (lua_type(vm, -1) != LUA_TNUMBER) {
+            lua_pushliteral(vm, "Lua graph function must return a number");
+            return lua_error(vm);
+        }
+        c.result = float(lua_tonumber(vm, -1));
+        return 0;
+    }, &call)) return fail(failure().error());
+    if (!__builtin_isfinite(call.result)) return fail("Invalid Lua graph result");
+    return call.result;
+}
+
 Status PortableLua::close() {
     if (!vm_) return {};
     auto status = setEnabled(false);

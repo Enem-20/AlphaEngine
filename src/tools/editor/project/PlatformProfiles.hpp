@@ -1,4 +1,5 @@
 #pragma once
+#include "../vcs/OfflineEdits.hpp"
 
 #include <Alpha/Engine/SaveFile.hpp>
 #include <Alpha/Json/Json.hpp>
@@ -211,7 +212,8 @@ class PlatformProfiles {
         if (!json)
             return fail(json.error());
         json->push_back('\n');
-        if (auto status = writeDocumentFile(file_, *json); !status)
+        if (auto status = original_ ? Vcs::OfflineEdits::write(file_, *original_, *json)
+                                    : createDocumentFile(file_, *json); !status)
             return status;
         original_ = std::move(*json);
         return {};

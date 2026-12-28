@@ -64,7 +64,9 @@ struct ModelImport {
     }
     std::string adjacent(const Path& root, const std::string& name, std::size_t limit) {
         namespace fs = std::filesystem;
-        if (name.empty()) return {};
+        // Empty source paths denote self-contained snapshots (e.g. a VCS
+        // revision). Never resolve their dependencies against the live tree.
+        if (root.empty() || name.empty()) return {};
         dependencies.push_back(root/name);
         std::error_code ec;
         auto path = fs::canonical(root / name, ec);

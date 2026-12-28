@@ -16,6 +16,7 @@
 #include "LspChange.hpp"
 #include "WidgetCompletion.hpp"
 #include "SchemaCatalog.hpp"
+#include "../vcs/OfflineEdits.hpp"
 
 namespace Editor {
 using namespace Alpha::Engine;
@@ -526,7 +527,7 @@ class CodeDocument {
         auto file = readDocumentFile(path);
         if (!file || *file != encode(original_))
             return fail("File changed on disk. Copy your changes before reloading.");
-        if (auto result = writeDocumentFile(path, encode(text)); !result) return result;
+        if (auto result = Vcs::OfflineEdits::write(path,*file,encode(text)); !result) return result;
         original_ = text;
         history_.markSaved();
         compared_ = 0;

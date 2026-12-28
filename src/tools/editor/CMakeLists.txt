@@ -29,6 +29,14 @@ alpha_editor_regex(AlphaEditor)
 set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
+    "${editor_sources}/vcs/RevisionJob.cpp"
+    "${editor_sources}/vcs/VersionStudio.cpp"
+    "${editor_sources}/vcs/LocalChanges.cpp"
+    "${editor_sources}/vcs/Repository.cpp"
+    "${editor_sources}/vcs/ModelDiff.cpp"
+    "${editor_sources}/vcs/ImageDiff.cpp"
+    "${editor_sources}/vcs/TextDiff.cpp"
+    "${editor_sources}/vcs/DiffView.cpp"
     "${editor_sources}/core/HostResources.cpp"
     "${editor_sources}/asset_editor/ShaderStudio.cpp"
     "${editor_sources}/asset_editor/StudioHost.cpp"
@@ -59,6 +67,7 @@ target_include_directories(AlphaEditor PRIVATE
     "${editor_sources}/scene"
     "${editor_sources}/tests"
     "${editor_sources}/ui"
+    "${editor_sources}/vcs"
     "${vterm}/include")
 if(UNIX AND NOT APPLE)
     find_library(alpha_terminal_util util)

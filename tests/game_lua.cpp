@@ -14,6 +14,8 @@ constexpr char source[] = R"(
     end
     function OnDisable() target.rotation.y = 4 end
     function OnDestroy() target.rotation.z = 5 end
+    function Scale(x, y) return x * y end
+    function Bad() return "5" end
 )";
 }
 
@@ -23,6 +25,8 @@ int main() {
     static_assert(!GameLua::available() || (sizeof(GameLua) < GameLimits::luaBytes) == GameLimits::dynamic);
     Transform target{};
     GameLua script;
+    const float args[]{2,3};
+    if (script.invoke("Scale", args, 2)) return 16;
     GameLua::State<128> checkpoint;
     if (script.active() || script.used() || script.update(0) ||
         script.saveState(checkpoint) || script.loadState(checkpoint)) return 1;
@@ -37,6 +41,8 @@ int main() {
     if (!script.open(source, target) || !script.active() ||
         !script.used() || script.used() > script.capacity()) return 5;
     if (target.position.x != 1 || target.position.y != 2 || script.open(source, target)) return 6;
+    if (script.invoke("Missing",args,2) || script.invoke("Scale",nullptr,2) ||
+        script.invoke("Bad",nullptr,0) || script.invoke("Scale",args,2).value_or(0) != 6) return 17;
     if (script.update(-1) || !script.update(.25f) || target.position.z != 3.25f) return 7;
     GameLua::State<4> tiny;
     if (script.saveState(tiny) || !script.saveState(checkpoint) || !checkpoint.size) return 8;

@@ -17,6 +17,9 @@ struct WorldObject {
     Transform pose{}; // Navigation coordinates: Y up, XZ ground plane, full dimensions.
     WalkRole role{WalkRole::Ignore};
     bool fixed{}, persistent{}, focus{}, sphere{}, capsule{};
+    // Optional authored walkable surface, in world space. Its box represents
+    // the streaming extent only, not a horizontal navigation plane.
+    std::vector<std::array<Vec3,3>> triangles;
     Vec3 halfBounds() const {
         Levels::Basis b(pose.rotation);
         auto extent = [&](float a, float c, float d) {
@@ -137,6 +140,37 @@ class WorldBuilder {
     static bool finite(Vec3 v) {
         return std::abs(v.x) <= 1000000 && std::abs(v.y) <= 1000000 && std::abs(v.z) <= 1000000;
     }
+    static Status project(const WorldObject& object, const WorldGrid& grid, WorldSurfaces& surfaces,
+                          float slopeY, unsigned& work) {
+        using namespace Physics::query;
+        for (auto [a,b,c] : object.triangles) {
+            if (!WorldBuilder::finite(a) || !WorldBuilder::finite(b) || !WorldBuilder::finite(c))
+                return fail("Invalid world triangle coordinates");
+            const auto u=sub(b,a), v=sub(c,a);
+            const Vec3 normal{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+            if (!(normal.y>1.e-10f && normal.y>=length(normal)*slopeY)) continue;
+            auto start=grid.at({std::min({a.x,b.x,c.x}),std::min({a.z,b.z,c.z})});
+            auto last=grid.at({std::max({a.x,b.x,c.x}),std::max({a.z,b.z,c.z})});
+            start.x=std::max(start.x,grid.begin.x);
+            start.z=std::max(start.z,grid.begin.z);
+            last.x=std::min(last.x,grid.end.x-1);
+            last.z=std::min(last.z,grid.end.z-1);
+            if (start.x>last.x || start.z>last.z) continue;
+            work+=unsigned((last.x-start.x+1)*(last.z-start.z+1));
+            if (work>8'000'000) return fail("Too many overlapping triangles. Increase Cell");
+            for (int z=start.z;z<=last.z;++z)
+                for (int x=start.x;x<=last.x;++x) {
+                    auto p=grid.center({x,z});
+                    const float dx=p.x-a.x, dz=p.z-a.z;
+                    const float s=(dz*v.x-dx*v.z)/normal.y;
+                    const float t=(dx*u.z-dz*u.x)/normal.y;
+                    if (s < -1.e-5f || t < -1.e-5f || s+t > 1.00001f) continue;
+                    const float y=a.y+u.y*s+v.y*t;
+                    surfaces.add(grid.column({x,z}),y,y,true);
+                }
+        }
+        return {};
+    }
     static Result<WorldGrid> raster(const WorldSource& source, const WorldSettings& s,
                                     const std::vector<Feature>& features) {
         bool floor = false;
@@ -186,6 +220,11 @@ class WorldBuilder {
                 const auto ext = Physics::query::mul(pose.scale, .5f);
                 Levels::Basis basis(pose.rotation);
                 const bool ground = pass == WalkRole::Floor;
+                if (ground && !source.flat && !f.object->triangles.empty()) {
+                    if (auto status=project(*f.object,grid,surfaces,slopeY,work); !status)
+                        return fail(status.error());
+                    continue;
+                }
                 if (ground && basis.up.y < slopeY) continue;
                 const float expand = ground ? 0 : s.radius;
                 auto start = grid.at({p.x - h.x - expand, p.z - h.z - expand});
@@ -301,7 +340,7 @@ class WorldBuilder {
             for (unsigned n : stack) features[n].root = root;
             const auto& f = features[i];
             if (f.object->persistent || f.object->focus || f.rule.residency == Residency::Always ||
-                (f.rule.residency == Residency::Auto && f.role == WalkRole::Floor))
+                (f.rule.residency == Residency::Auto && f.role == WalkRole::Floor && f.object->triangles.empty()))
                 pinned[root - 1] = true;
         }
         for (const auto& f : features) {

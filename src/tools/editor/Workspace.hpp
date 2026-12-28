@@ -1295,7 +1295,8 @@ class Workspace {
                         [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); },
                         [&](const auto& paths, auto format) {
                             report(conversion_.start(output_, paths, format), "Converting UI");
-                        }, [&](const auto& file, const auto& target) { return changeComponent(file, target); });
+                        }, [&](const auto& file, const auto& target) { return changeComponent(file, target); },
+                        [&](const auto& file) { openStudio("VersionStudio", file); });
             return;
         }
         files_.cancel();

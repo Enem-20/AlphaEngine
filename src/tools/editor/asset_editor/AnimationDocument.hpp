@@ -1,6 +1,6 @@
 #pragma once
 #include <Alpha/Engine/AnimationFile.hpp>
-#include <Alpha/Engine/AnimationMotion.hpp>
+#include <Alpha/Engine/AnimationPhysics.hpp>
 #include "UndoTree.hpp"
 #include <memory>
 
@@ -23,7 +23,9 @@ class AnimationDocument {
             }
             for (auto& tree : data.blends)
                 bytes += sizeof(tree) + tree.name.capacity() + tree.branches.capacity() * sizeof(Anim::Branch);
-            return bytes + data.transitions.capacity() * sizeof(Anim::Transition) + data.skinSource.capacity();
+            return bytes + data.transitions.capacity() * sizeof(Anim::Transition) + data.skinSource.capacity()
+                   + data.layers.capacity()*sizeof(Anim::Layer) + data.feet.capacity()*sizeof(Anim::Foot)
+                   + data.bodies.capacity()*sizeof(Anim::Body);
         }
     };
     UndoTree<Snapshot, 80, 16*1024*1024> history_;
@@ -53,6 +55,8 @@ class AnimationDocument {
   public:
     Clock player;
     std::vector<Anim::Pose> pose;
+    std::vector<Anim::BodyState> physical;
+    Anim::GroundPlane ground{};
     unsigned bone{}, branch{};
     Channel channel{Channel::Roll};
     float fade{.25f};
@@ -86,6 +90,7 @@ class AnimationDocument {
         rest = false;
         machine = false;
         inputs = {};
+        ground = {};
         delta = {};
         unsaved_ = fresh;
         sync();
@@ -132,6 +137,7 @@ class AnimationDocument {
         player.playing = !player.playing;
     }
     void seek(float time) {
+        physical.clear();
         player.time = std::clamp(time,0.f,duration());
         player.playing = false;
         player.transition = 0;
@@ -151,7 +157,12 @@ class AnimationDocument {
                     })) Anim::changeState(asset(),player,pose,inputs);
             } else player.playing = false;
         }
-        else player.update(asset(),std::max(dt,0.f),pose);
+        else player.update(asset(),std::max(dt,0.f),pose,
+                           asset().layers.empty() ? std::span<const float>{} : std::span<const float>{inputs});
+        if (rest || (asset().feet.empty() && asset().bodies.empty())) return;
+        physical.resize(asset().bodies.size());
+        if (!Anim::physicalPose(asset(),pose,{},inputs,player.playing ? std::max(dt,0.f) : 0,
+                                physical,ground)) player.playing=false;
     }
     float snap(float time) {
         return std::clamp(std::round(time * asset().fps) / asset().fps,0.f,duration());
@@ -215,18 +226,35 @@ class AnimationDocument {
         return status;
     }
     Status removeBone() {
+        auto used=[&](const auto& item){return item.bone==bone;};
+        if (std::ranges::any_of(asset().layers,used) || std::ranges::any_of(asset().feet,used) ||
+            std::ranges::any_of(asset().bodies,used))
+            return Alpha::Engine::fail("Remove this bone's layer, foot or body first");
         if (asset().motionRoot == int(bone)) return Alpha::Engine::fail("Clear root motion before removing this bone");
         if (asset().bones.size() == 1 || std::ranges::any_of(asset().bones,[&](auto& b){return b.parent == int(bone);}))
             return Alpha::Engine::fail("Keep one bone and remove or reparent children first");
         return edit("Delete bone",[&](Asset& data) {
             if (data.motionRoot > int(bone)) --data.motionRoot;
             data.bones.erase(data.bones.begin()+bone);
+            auto shift=[&](auto& list){ for (auto& item : list) if (item.bone>bone) --item.bone; };
+            shift(data.layers);
+            shift(data.feet);
+            shift(data.bodies);
             for (auto& b : data.bones) if (b.parent > int(bone)) --b.parent;
             for (auto& c : data.clips) {
                 std::erase_if(c.tracks,[&](auto& t){return t.bone == bone;});
                 for (auto& t : c.tracks) if (t.bone > bone) --t.bone;
             }
         });
+    }
+    Status transfer(const Asset& source,unsigned clip,std::span<const Anim::BoneMap> map={}) {
+        Asset::Clip copy;
+        if (!Anim::retargetClip(source,clip,asset(),copy,map))
+            return Alpha::Engine::fail("Map at least one track and check for duplicate targets");
+        copy.name=unique(asset(),source.clips[clip].name);
+        auto status=edit("Retarget clip",[&](Asset& a){a.clips.push_back(std::move(copy));});
+        if (status) select({unsigned(asset().clips.size()-1)});
+        return status;
     }
     Status addClip(bool copy) {
         if (copy && tree()) return Alpha::Engine::fail("Select a clip");
@@ -249,6 +277,8 @@ class AnimationDocument {
     }
     Status removeTarget() {
         auto target = player.target;
+        for (const auto& layer : asset().layers)
+            if (!target.tree && layer.clip==target.index) return Alpha::Engine::fail("Remove the layer first");
         for (auto& edge : asset().transitions)
             if (edge.from == target || edge.to == target) return Alpha::Engine::fail("Remove state transitions first");
         if (!tree() && asset().clips.size() == 1) return Alpha::Engine::fail("Keep at least one clip");
@@ -256,6 +286,8 @@ class AnimationDocument {
             for (auto& child : b.branches)
                 if (child.target == target) return Alpha::Engine::fail("Still used by " + b.name);
         auto result = edit("Remove motion",[&](Asset& data){
+            if (!target.tree)
+                for (auto& layer : data.layers) if (layer.clip>target.index) --layer.clip;
             for (auto& edge : data.transitions)
                 for (auto* end : {&edge.from,&edge.to})
                     if (end->tree == target.tree && end->index > target.index) --end->index;

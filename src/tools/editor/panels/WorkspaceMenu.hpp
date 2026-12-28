@@ -106,7 +106,9 @@ class WorkspaceMenu {
                          {"Particles", {}, "EffectStudio", available},
                          {"ECS Graph", {}, "BehaviorStudio", available},
                          {"World Editor", {}, "WorldStudio", available},
+                         {"Terrain Editor", {}, "TerrainStudio", available},
                          {"Audio Mixer", {}, "AudioStudio", available},
+                         {"Version Control", {}, "VersionStudio", available},
                          {"Live reload", state.live ? "On" : "Off", "LiveReload", true}});
         }
         default: return {};

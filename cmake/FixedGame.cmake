@@ -39,11 +39,11 @@ function(alpha_fixed_headers sdk)
     endforeach()
     foreach(header IN ITEMS core/Basis.hpp core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
             graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/RenderQuality.hpp graphics/LightingFields.hpp
-            graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
+            graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationLayers.hpp graphics/AnimationPhysics.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
             scene/BehaviorTrace.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
             graphics/PlayerInput2D.hpp graphics/Display2D.hpp graphics/DialogueInput.hpp graphics/SpriteBatch2D.hpp graphics/SceneLights2D.hpp graphics/SpriteShadow2D.hpp
-            graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
+            graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/BehaviorCall.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             physics/PhysicsQueries.hpp physics/CharacterController3D.hpp physics/NavMesh.hpp
             physics/AdvancedPhysics.hpp physics/CollisionGeometry.hpp physics/PhysicsJoints.hpp physics/PhysicsComponents.hpp
@@ -92,6 +92,18 @@ function(alpha_pack_assets target output generated)
     if(COMMAND psn00bsdk_add_cd_image)
         if(ALPHA_PS1_COMPACT)
             list(APPEND pack_options --ps1)
+        endif()
+        # The editor keeps immutable terrain versions so Undo remains safe.
+        # Track code references only for projects with multiple generations.
+        if(IS_DIRECTORY "${game_ASSETS}/models/terrain" AND NOT EXISTS "${game_ASSETS}/terrain.keep")
+            file(GLOB terrain_dirs CONFIGURE_DEPENDS "${game_ASSETS}/models/terrain/*_*")
+            list(LENGTH terrain_dirs terrain_count)
+            if(terrain_count GREATER 1)
+                file(GLOB_RECURSE terrain_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/include/*" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*")
+                list(APPEND files ${terrain_inputs})
+                list(APPEND pack_options --terrain-project "${CMAKE_CURRENT_SOURCE_DIR}")
+            endif()
         endif()
         if(ALPHA_PS1_OMIT_SOURCES)
             list(APPEND pack_options --omit-sources)

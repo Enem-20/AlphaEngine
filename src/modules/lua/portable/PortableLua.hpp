@@ -76,6 +76,7 @@ public:
 #endif
     [[nodiscard]] Status setEnabled(bool enabled);
     [[nodiscard]] Status update(float dt);
+    [[nodiscard]] Result<float> invoke(const char* name, const float* args, unsigned count);
     [[nodiscard]] Result<unsigned> saveState(void* bytes, unsigned capacity);
     [[nodiscard]] Status loadState(const void* bytes, unsigned size);
     [[nodiscard]] Status write(FixedArchive<false>&);

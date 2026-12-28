@@ -6,6 +6,40 @@ namespace Editor {
 inline Alpha::Engine::Status checkBehaviorLogic() {
     using namespace Behavior;
     using Trace = Alpha::Engine::BehaviorTrace;
+    Catalog calls;
+    calls.functionsIn(Native, "Level.hpp", "// @graph\ninline float Gain(float x, float y) { return x*y; }\n");
+    calls.functionsIn(Script, "Level.lua", "-- @graph\nfunction Gain(x, y) return x*y end");
+    calls.add(Subgraph, "Half", {"Half.graph.hpp", Kind::Number, {{Kind::Number, "x"}}});
+    Graph child;
+    child.nodes = {{Argument}, {Constant}, {Native, 0, 0, {0, 1, -1}, "Gain"}, {ReturnValue, 0, 0, {2, -1, -1}}};
+    auto exported = Compiler::generate(child, {}, "Half", calls);
+    if (!exported || !exported->contains("inline float sub_Half") || exported->contains("Selection<"))
+        return fail("Invalid subgraph export");
+    child.nodes[2] = {Subgraph, 0, 0, {0, -1, -1}, "Half"};
+    child.erase(1);
+    if (Compiler::generate(child, {}, "Half", calls)) return fail("Recursive subgraph call");
+    Graph actions;
+    actions.nodes = {{Constant},
+                     {Subgraph, 0, 0, {0, -1, -1}, "Half"},
+                     {Script, 0, 0, {0, 1, -1}, "Gain"},
+                     {Boolean},
+                     {Integer},
+                     {Animate, 0, 0, {4, 2, 3}},
+                     {Behavior::Sound, 0, 0, {2, 3, -1}},
+                     {Velocity2D, 0, 0, {1, 2, 3}},
+                     {Visible, 0, 0, {3, -1, -1}, "Hud#title"},
+                     {Store, 0, 0, {4, -1, -1}, "Health", 1, Kind::Integer}};
+    auto generated = Compiler::generate(actions, {}, "Demo", calls);
+    auto encoded = actions.encode();
+    if (!generated || !generated->contains("lua0.invoke") || !generated->contains("::GraphCalls::Gain") ||
+        !generated->contains("Physics::RigidBody2D") || !generated->contains("runtime.ui().widget") ||
+        !generated->contains("int var_Health") || !encoded || Graph::parse(*encoded).value_or(Graph{}) != actions)
+        return fail("Typed graph or Lua fallback generation failed");
+    actions.nodes[9].inputs[0] = 3;
+    if (Compiler::generate(actions, {}, "Demo", calls)) return fail("Boolean wired to integer");
+    actions.nodes[9].inputs[0] = 4;
+    actions.nodes[8].field = "Hud#bad\"key";
+    if (Compiler::generate(actions, {}, "Demo", calls)) return fail("Invalid widget address");
     Bindings fields{{"Actor.hp", {"Actor", "hp", "components/Actor.hpp", true}},
                     {"Peer.energy", {"Peer", "energy", "components/Peer.hpp"}}};
     Graph graph;

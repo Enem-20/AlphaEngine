@@ -93,6 +93,9 @@ public:
     }
 
     [[nodiscard]] Status update(float dt) { return script_.update(dt); }
+    [[nodiscard]] Result<float> invoke(const char* name, const float* args, unsigned count) {
+        return script_.invoke(name, args, count);
+    }
     [[nodiscard]] Status close() {
         auto status = script_.close();
         memory_.release();
@@ -117,6 +120,7 @@ public:
     [[nodiscard]] unsigned used() const noexcept { return 0; }
     [[nodiscard]] Status open(const char*, unsigned, Transform&) { return fail(disabled); }
     [[nodiscard]] Status update(float) { return fail(disabled); }
+    [[nodiscard]] Result<float> invoke(const char*, const float*, unsigned) { return fail(disabled); }
     [[nodiscard]] Status close() { return fail(disabled); }
     [[nodiscard]] Result<unsigned> saveState(void*, unsigned) { return fail(disabled); }
     [[nodiscard]] Status loadState(const void*, unsigned) { return fail(disabled); }

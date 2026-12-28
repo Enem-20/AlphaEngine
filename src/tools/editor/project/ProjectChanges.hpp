@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SearchPattern.hpp"
+#include "../vcs/OfflineEdits.hpp"
 #include <Alpha/Engine/SaveFile.hpp>
 #include <filesystem>
 #include <span>
@@ -116,6 +117,7 @@ struct ProjectChanges {
             update(ProjectChangePhase::Verify, i + 1);
         }
         std::size_t i = 0;
+        Vcs::OfflineEdits offline;
         Status status{};
         update(ProjectChangePhase::Write, 0);
         for (; i < changes.size(); ++i) {
@@ -125,7 +127,8 @@ struct ProjectChanges {
             }
             const auto& change = changes[i];
             if (!change.draft) {
-                status = apply(change, direction);
+                if (!change.creating(direction)) status=offline.prepare(change.path,change.source(direction));
+                if (status) status = apply(change, direction);
                 if (!status) {
                     status.error() += " / " + change.path.filename().string();
                     break;
@@ -145,6 +148,7 @@ struct ProjectChanges {
                 if (progress) progress(context, ProjectChangePhase::Rollback, written - i, written);
             }
         }
+        if (status) offline.commit();
         return status;
     }
 };

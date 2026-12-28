@@ -89,6 +89,29 @@ inline Vec3 euler(const Matrix& m) {
     return {degrees*(cy > 1e-6f ? std::atan2(m.y.z,m.z.z) : std::atan2(-m.z.y,m.y.y)),
             degrees*std::atan2(-m.x.z,cy), cy > 1e-6f ? degrees*std::atan2(m.x.y,m.x.x) : 0.f};
 }
+inline bool aim(Transform& local,Vec3 a,Vec3 b,bool spatial,bool bend=false) {
+    a = unit(a);
+    b = unit(b);
+    if (bend) b = spatial ? unit(cross(a,std::abs(a.x) > .9f ? Vec3{0,1,0} : Vec3{1,0,0})) :
+                               Vec3{-a.y,a.x,0};
+    if (!dot(a,a) || !dot(b,b)) return false;
+    float c = std::clamp(dot(a,b),-1.f,1.f);
+    Vec3 axis = cross(a,b);
+    if (dot(axis,axis) < 1e-12f) {
+        if (c >= 0) return false;
+        axis = spatial ? unit(cross(a,std::abs(a.x) > .9f ? Vec3{0,1,0} : Vec3{1,0,0})) : Vec3{0,0,1};
+        c = -1;
+    } else axis = unit(axis);
+    const float s = std::sqrt(std::max(0.f,1.f-c*c));
+    auto rotate = [&](Vec3 v) {
+        auto t = cross(axis,v);
+        float f = dot(axis,v)*(1-c);
+        return Vec3{v.x*c+t.x*s+axis.x*f, v.y*c+t.y*s+axis.y*f, v.z*c+t.z*s+axis.z*f};
+    };
+    auto m = Matrix::from({{},local.rotation});
+    local.rotation = euler({rotate(m.x),rotate(m.y),rotate(m.z)});
+    return true;
+}
 }
 
 // A bounded CCD solve. The effector is the end of the selected bone on its local +X axis.
@@ -116,27 +139,8 @@ struct IK {
                 // Avoid a stationary straight chain when an in-line target is closer than full reach.
                 const bool bend = n == 0 && !iteration && chain > 1 && parent >= 0 && dot(a,b) > 0 &&
                                   dot(a,a) > dot(b,b) && dot(cross(a,b),cross(a,b)) < 1e-12f;
-                a = unit(a);
-                b = unit(b);
-                if (bend) b = rig.spatial ? unit(cross(a,std::abs(a.x) > .9f ? Vec3{0,1,0} : Vec3{1,0,0})) :
-                                           Vec3{-a.y,a.x,0};
                 joint = parent;
-                if (!dot(a,a) || !dot(b,b)) continue;
-                float c = std::clamp(dot(a,b),-1.f,1.f);
-                Vec3 axis = cross(a,b);
-                if (dot(axis,axis) < 1e-12f) {
-                    if (c >= 0) continue;
-                    axis = rig.spatial ? unit(cross(a,std::abs(a.x) > .9f ? Vec3{0,1,0} : Vec3{1,0,0})) : Vec3{0,0,1};
-                    c = -1;
-                } else axis = unit(axis);
-                const float s = std::sqrt(std::max(0.f,1.f-c*c));
-                auto rotate = [&](Vec3 v) {
-                    auto t = cross(axis,v);
-                    float f = dot(axis,v)*(1-c);
-                    return Vec3{v.x*c+t.x*s+axis.x*f, v.y*c+t.y*s+axis.y*f, v.z*c+t.z*s+axis.z*f};
-                };
-                auto m = Matrix::from({{},local.rotation});
-                local.rotation = euler({rotate(m.x),rotate(m.y),rotate(m.z)});
+                if (!aim(local,a,b,rig.spatial,bend)) continue;
                 if (!compose(rig,pose,root)) return false;
             }
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Contracts/Transform.hpp>
+#include <Alpha/Engine/AnimationLayers.hpp>
 #include <algorithm>
 #include <cmath>
 #include <span>
@@ -25,6 +26,16 @@ struct Branch {
     Target target{};
 };
 enum class Trigger { Above, Below, Finished };
+struct Foot {
+    unsigned bone{}, chain{2};
+    float reach{.45f}, clearance{}, weight{1};
+    int input{-1};
+};
+struct Body {
+    unsigned bone{};
+    float weight{1}, stiffness{12}, damping{3}, radius{.05f};
+    int input{-1};
+};
 struct Transition {
     Target from{}, to{};
     Trigger trigger{};
@@ -65,6 +76,9 @@ struct Library {
     List<Transition> transitions{};
     int motionRoot{-1};
     Name skinSource{};
+    List<Layer> layers{};
+    List<Foot> feet{};
+    List<Body> bodies{};
 
     int bone(std::string_view name) const {
         for (unsigned i = 0; i < bones.size(); ++i)
@@ -274,6 +288,7 @@ inline bool sample(const auto& rig, Target target, float time, std::span<Pose> p
         return true;
     };
     if (!weights(rig, target, parameters, mix) || !(total > 0)) return false;
+    if (!rig.layers.empty() && !applyLayers(rig,time/seconds,pose,parameters)) return false;
     if (fade < 1) {
         float t = std::max(0.f, fade);
         t *= t * (3 - 2 * t);
