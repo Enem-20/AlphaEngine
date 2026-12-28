@@ -77,7 +77,8 @@ struct State {
         auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
         auto* capture = host.frame ? host.frame->capture : nullptr;
         const auto beforeOverlay = capture ? scene.shards.back().quads.size() : 0;
-        auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits());
+        auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits(),
+                                          &meshes.projections(), plan.passes());
         catalog.refresh(host);
         const Selection* choice = nullptr;
         for (const auto& candidate : profiles)

@@ -2,6 +2,7 @@
 #include "ShaderCanvas.hpp"
 #include "ShaderDocument.hpp"
 #include "ShaderPreview.hpp"
+#include "ShaderGpuPreview.hpp"
 #include "EditorProject.hpp"
 #include <charconv>
 #include <deque>
@@ -22,6 +23,9 @@ struct ShaderStudio::State {
     Graph saved;
     Shaders::Canvas canvas;
     std::shared_ptr<Shaders::Preview> preview = std::make_shared<Shaders::Preview>();
+    Shaders::GpuPreview gpu;
+    bool useGpu{true};
+    int map{-1};
     std::deque<Graph> past, future;
     bool changed{}, rebuild{true}, effects{true}, plane{}, open{true}, sliding{};
     int scroll{}, libraryScroll{}, inspectorScroll{}, left{}, slider{-1}, page{};
@@ -135,7 +139,7 @@ struct ShaderStudio::State {
                 message = "Use a path under assets, e.g. textures/oak.png";
                 return;
             }
-            edit([&] { doc.graph.texture = input.text; });
+            edit([&] { (map < 0 ? doc.graph.texture : doc.graph.maps[map]) = input.text; });
         } else if (mode == Mode::Number) {
             float v{};
             auto end = input.text.data() + input.text.size();
@@ -251,14 +255,16 @@ struct ShaderStudio::State {
         }
         ui.text({x + 14, y + h - 67, w - 28, 23}, message, Palette::warning);
     }
-    void update() {
-        if (!rebuild) return;
+    void update(Runtime* runtime) {
+        if (!rebuild && !(runtime && useGpu && (gpu.available() || !gpu.failure().empty()) && gpu.invalidated(*runtime))) return;
+        if (runtime && useGpu) gpu.update(*runtime, doc.graph, plane, effects);
+        else gpu.reset();
         if (preview.use_count() > 1) {
             auto next = std::make_shared<Shaders::Preview>();
             next->revision = preview->revision;
             preview = std::move(next);
         }
-        auto result = preview->update(doc.graph, plane, effects);
+        auto result = gpu.available() ? Status{} : preview->update(doc.graph, plane, effects);
         warning = result ? "" : result.error();
         auto sorted = doc.graph.order(doc.graph.first(Op::Screen)->id);
         order = "Pass order";
@@ -272,6 +278,10 @@ struct ShaderStudio::State {
         rebuild = false;
     }
     void picture(Surface& ui, GameFrame& frame, Box area) {
+        if (gpu.available()) {
+            if (auto s = gpu.draw(frame, area); !s) message = s.error();
+            return;
+        }
         if (!warning.empty() || preview->rgba.empty()) {
             ui.fill(area, Palette::inset);
             ui.text({area.x, area.y + area.h / 2 - 12, area.w, 24}, "Check graph connections", Palette::warning, true);
@@ -339,7 +349,11 @@ struct ShaderStudio::State {
         picture(ui, frame, {px, y, size, size});
         y += size;
         ui.fill({region.x, y, region.w, region.y + region.h - y}, Palette::panel);
-        ui.text({x, y, w, 22}, "CPU preview • sample geometry", Palette::muted, true);
+        if (ui.button({x, y, w, 22}, gpu.available() ? "GPU preview" : useGpu ? "CPU fallback" : "CPU preview", gpu.available())) {
+            useGpu = !useGpu;
+            rebuild = true;
+        }
+        if (!gpu.failure().empty() && ui.hover({x,y,w,22})) message = gpu.failure();
         y += 25;
         constexpr const char* pages[]{"Node", "Object", "Eye"};
         for (int i = 0; i < 3; ++i)
@@ -350,11 +364,11 @@ struct ShaderStudio::State {
         y += 30;
         Box area{x, y, w, region.y + region.h - y - 4};
         auto* node = doc.graph.get(canvas.selected);
-        int content = page == 1 ? 262 : page == 2 ? 154 : 248;
+        int content = page == 1 ? 262 : page == 2 ? 154 : node && node->op == Op::PBR ? 338 : 248;
         inspectorScroll = std::clamp(inspectorScroll + ui.scroll(area) * 23, 0, std::max(0, content - area.h));
         ui.region(area, 0, inspectorScroll, area.w, area.h, [&] {
             if (page) {
-                ui.text({0, 0, w, 23}, page == 1 ? "Axis-aligned world transform" : "Camera position",
+                ui.text({0, 0, w, 23}, page == 1 ? "Preview transform" : "Preview camera",
                         Palette::heading);
                 constexpr const char* props[]{"Offset X", "Offset Y", "Offset Z", "Scale X", "Scale Y", "Scale Z"};
                 for (int i = 0; i < (page == 1 ? 6 : 3); ++i) {
@@ -386,14 +400,26 @@ struct ShaderStudio::State {
                 top += 24;
             }
             if (node->op == Op::Shadow) {
-                ui.text({0, top, w, 22}, "RenderTexture  graphShadow", Palette::warning);
+                ui.text({0, top, w, 22}, "Automatic shadow map", Palette::secondary);
                 top += 24;
             }
+            if (node->op == Op::PBR) {
+                for (unsigned i = 0; i < Graph::MapCount; ++i) {
+                    const auto& path = doc.graph.maps[i];
+                    const std::string title(Graph::mapNames[i]);
+                    if (ui.button({0,top,w,24}, path.empty() ? title + " map..." : title + "  " + std::filesystem::path(path).filename().string())) {
+                        map = int(i);
+                        text(Mode::Texture, title + " map under assets (blank to remove)", path);
+                    }
+                    top += 26;
+                }
+            }
             if (node->op == Op::Texture) {
+                map = -1;
                 if (ui.button({0, top, w, 24}, doc.graph.texture.empty() ? "Set albedo texture" : doc.graph.texture))
                     text(Mode::Texture, "Texture relative to assets", doc.graph.texture);
                 top += 26;
-                ui.text({0, top, w, 22}, "Preview uses a checker.", Palette::muted);
+                ui.text({0, top, w, 22}, gpu.available() ? "GPU samples built assets." : "CPU uses a checker.", Palette::muted);
                 top += 24;
             }
             if (ui.button({0, top + 3, w, 24}, "Remove node", false, !Shaders::terminal(node->op))) remove();
@@ -423,7 +449,7 @@ struct ShaderStudio::State {
             if (n) canvas.focus(*n, board);
         }
     }
-    void draw(Surface& ui, GameFrame& frame) {
+    void draw(Surface& ui, GameFrame& frame, Runtime* runtime) {
         if (mode != Mode::Editor) {
             dialog(ui);
             return;
@@ -461,7 +487,9 @@ struct ShaderStudio::State {
         if (ui.button({327, 36, 60, 25}, "Redo", false, !future.empty())) undo(true);
         if (ui.button({393, 36, 67, 25}, "Reset view")) canvas.reset(canvas.passes);
         if (ui.button({466, 36, 74, 25}, "New", false, !dirty())) choose();
-        ui.text({550, 36, w - 558, 25}, "Output → input   •   Drag nodes or canvas", Palette::muted);
+        if (ui.button({545,36,74,25}, "HDR", doc.graph.hdr))
+            edit([&] { doc.graph.hdr = !doc.graph.hdr; });
+        if (w > 740) ui.text({628, 36, w - 636, 25}, "Output → input   •   Drag nodes or canvas", Palette::muted);
         palette(ui, {0, 68, leftWidth, board.h}, board);
         int selected = canvas.selected;
         canvas.draw(ui, board, doc.graph, message, [&](auto fn) { edit(fn); }, [&] { remember(); });
@@ -469,7 +497,7 @@ struct ShaderStudio::State {
             page = inspectorScroll = 0;
             slider = -1;
         }
-        update();
+        update(runtime);
         inspector(ui, frame, {w - side, 68, side, board.h});
         ui.fill({0, h - 55, w, 55}, Palette::background);
         ui.text({10, h - 54, w - 20, 26}, order, Palette::secondary);
@@ -513,9 +541,9 @@ bool ShaderStudio::typing() const {
     return active() && state_->typing();
 }
 void ShaderStudio::draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float,
-                        GameFrame& frame) {
+                        GameFrame& frame, Runtime* runtime) {
     if (!active()) return;
     state_->keys(events, window);
-    if (active()) state_->draw(ui, frame);
+    if (active()) state_->draw(ui, frame, runtime);
 }
 }

@@ -1,5 +1,6 @@
 #include "DesktopRenderer.hpp"
 #include "WindowSet.hpp"
+#include "MeshBatch.hpp"
 #include "BackendChoice.hpp"
 #include "opengl/OpenGL.hpp"
 #ifdef ALPHA_HAS_VULKAN
@@ -42,9 +43,32 @@ struct DesktopRenderer::Impl {
         shaderLimits = drivers.visit(ShaderLimits{}, [](const auto& driver) { return driver.limits(); });
     }
 
+    float widestTarget(std::span<const WindowView> views, const FrameStyle* style) const {
+        float widest = 0;
+        auto consider = [&](unsigned width, unsigned height) {
+            if (width && height) widest = std::max(widest, float(width) / height);
+        };
+        for (const auto& view : views) {
+            int width{}, height{};
+            if (!view.window || !SDL_GetWindowSizeInPixels(view.window, &width, &height) || width < 1 || height < 1)
+                return std::numeric_limits<float>::max();
+            consider(width, height);
+            if (style && style->graph)
+                for (const auto& node : style->graph->nodes) {
+                    const auto size = node.extent.size(width, height);
+                    consider(size[0], size[1]);
+                }
+        }
+        return widest;
+    }
+
     Status draw(Snapshot& scene, const std::shared_ptr<const FrameStyle>& style) {
         return drivers.visit(Status{}, [&](auto& driver) {
-            return windows.render(driver, scene, style, [&](auto views) { return driver.publish(scene, views); });
+            return windows.render(driver, scene, style, [&](auto views) {
+                if (!scene.meshes.empty() && !scene.recording)
+                    cullMeshes(scene, widestTarget(views, style.get()));
+                return driver.publish(scene, views);
+            });
         });
     }
 };

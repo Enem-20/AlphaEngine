@@ -4,32 +4,7 @@
 namespace Editor::Shaders {
 struct Programs {
     static constexpr Text header = "#include \"AlphaEngine.slangh\"\n";
-    static constexpr Text lighting = R"(
-float3 graphSafe(float3 v) {
-    return v * rsqrt(max(dot(v,v), 1e-10));
-}
-float4 graphBRDF(float4 base, float4 p, float3 n, float3 v, float3 delta) {
-    float3 l = graphSafe(delta);
-    float3 h = graphSafe(v+l);
-    float nl = saturate(dot(n,l));
-    float nv = max(0.001, saturate(dot(n,v)));
-    float nh = saturate(dot(n,h));
-    float vh = saturate(dot(v,h));
-    float r = clamp(p.x,0.045,1.0);
-    float a2 = r*r*r*r;
-    float d = 1.0 + nh*nh*(a2-1.0);
-    float D = a2 / max(3.14159265*d*d,1e-7);
-    float k = (r+1.0)*(r+1.0)/8.0;
-    float G = nl/(nl*(1.0-k)+k) * nv/(nv*(1.0-k)+k);
-    float3 al = pow(max(0.0,base.rgb),2.2);
-    float metal = saturate(p.y);
-    float3 f0 = lerp(float3(0.04,0.04,0.04),al,metal);
-    float3 F = f0 + (1.0-f0)*pow(1.0-vh,5.0);
-    float3 diffuse = al*(1.0-F)*(1.0-metal)/3.14159265;
-    float3 direct = (diffuse + D*G*F/max(4.0*nl*nv,0.0001)) * nl*p.w*36.0/max(dot(delta,delta),0.01);
-    return float4(pow(max(0.0,direct+al*p.z),1.0/2.2),base.a);
-}
-)";
+    static constexpr Text lighting = "#include \"GraphLighting.slangh\"\n";
     static constexpr Text visibility = R"(
 float4 graphShadow(float4 c, float3 delta, float factor, float4 settings) {
     float2 tc = 0.5 + float2(-delta.x,delta.y)*factor/max(delta.z,0.001);
@@ -42,26 +17,58 @@ float4 graphShadow(float4 c, float3 delta, float factor, float4 settings) {
     return float4(c.rgb * (inside ? lerp(1.0,visibility,settings.z) : 1.0), c.a);
 }
 )";
-    static std::string pass(Op kind) {
+    // RGBD encodes bright opaque fragments on the same UNORM targets used by legacy devices.
+    static constexpr Text rgbd = R"(
+float4 graphPack(float4 c) {
+    float peak = max(max(c.r,c.g),max(c.b,1.0));
+    float d = max(1.0, floor(255.0/peak))/255.0;
+    return float4(max(c.rgb,0.0)*d,d);
+}
+float4 graphUnpack(float4 c) {
+    return float4(c.rgb/max(c.a,1.0/255.0),1.0);
+}
+)";
+    static constexpr Text ao = R"(
+    float center = cameraDepth.Sample(uv).r * 32.0;
+    float2 radius = fwidth(uv)*p.x;
+    float occlusion = 0;
+    for(int i = 0; i < 12; ++i) {
+        float angle = float(i)*2.39996323;
+        float2 xy = uv + float2(cos(angle),sin(angle))*radius*sqrt((float(i)+0.5)/12.0);
+        float delta = center-cameraDepth.Sample(saturate(xy)).r*32.0;
+        float weight = smoothstep(p.z,p.z+0.02,delta) * (1.0-smoothstep(p.y*0.25,p.y,abs(delta)));
+        occlusion += weight;
+    }
+    c.rgb *= (center > 0 && center < 31.999) ? saturate(1.0 - p.w*occlusion/12.0) : 1.0;
+)";
+    static std::string pass(Op kind, bool hdr = false) {
         std::string code(header);
         if (kind == Op::Bloom) code += "Sampler2D glow;\n";
+        if (kind == Op::Occlusion) code += "Sampler2D cameraDepth;\n";
+        if (hdr) code += rgbd;
+        code += "float4 imageAt(float2 uv) { return ";
+        code += hdr ? "graphUnpack(albedo.Sample(uv)); }\n" : "albedo.Sample(uv); }\n";
         code += "float4 shade(float2 uv, float4 p) {\n";
         if (kind == Op::Depth)
             return code +
                    "    float z = saturate(1.0 / (32.0 * alphaFragCoord.w));\n    return float4(z,z,z,1.0);\n}\n";
-        code += "    float4 c = albedo.Sample(uv);\n";
+        code += "    float4 c = imageAt(uv);\n";
         switch (kind) {
         case Op::Bright:
             code += "    c.rgb *= smoothstep(p.x,p.x+p.y,max(c.r,max(c.g,c.b)));\n";
             break;
         case Op::Blur:
             code += R"(    float2 d = fwidth(uv)*p.xy;
-    c = 0.375*c + 0.25*(albedo.Sample(uv+d)+albedo.Sample(uv-d))
-        + 0.0625*(albedo.Sample(uv+2.0*d)+albedo.Sample(uv-2.0*d));
+    c = 0.375*c + 0.25*(imageAt(uv+d)+imageAt(uv-d))
+        + 0.0625*(imageAt(uv+2.0*d)+imageAt(uv-2.0*d));
 )";
             break;
         case Op::Bloom:
-            code += "    c.rgb += glow.Sample(uv).rgb*p.x;\n";
+            code += hdr ? "    c.rgb += graphUnpack(glow.Sample(uv)).rgb*p.x;\n"
+                        : "    c.rgb += glow.Sample(uv).rgb*p.x;\n";
+            break;
+        case Op::Occlusion:
+            code += ao;
             break;
         case Op::Exposure:
             code += "    c.rgb *= exp2(p.x);\n";
@@ -81,10 +88,10 @@ float4 graphShadow(float4 c, float3 delta, float factor, float4 settings) {
             break;
         case Op::Antialias:
             code += R"(    float2 d = fwidth(uv);
-    float3 a = albedo.Sample(uv+float2(d.x,0)).rgb;
-    float3 b = albedo.Sample(uv-float2(d.x,0)).rgb;
-    float3 e = albedo.Sample(uv+float2(0,d.y)).rgb;
-    float3 f = albedo.Sample(uv-float2(0,d.y)).rgb;
+    float3 a = imageAt(uv+float2(d.x,0)).rgb;
+    float3 b = imageAt(uv-float2(d.x,0)).rgb;
+    float3 e = imageAt(uv+float2(0,d.y)).rgb;
+    float3 f = imageAt(uv-float2(0,d.y)).rgb;
     float3 l = float3(0.2126,0.7152,0.0722);
     float dx = abs(dot(a-b,l));
     float dy = abs(dot(e-f,l));
@@ -94,9 +101,9 @@ float4 graphShadow(float4 c, float3 delta, float factor, float4 settings) {
         default:
             break;
         }
-        return code + "    return c;\n}\n";
+        return code + (hdr && kind != Op::Screen ? "    return graphPack(c);\n}\n" : "    return c;\n}\n");
     }
-    static std::string expression(const Node& n) {
+    static std::string expression(const Node& n, const Graph& graph, bool shadow) {
         auto a = "v" + std::to_string(n.inputs[0]), b = "v" + std::to_string(n.inputs[1]);
         auto p = "param" + std::to_string(n.id);
         switch (n.op) {
@@ -105,7 +112,7 @@ float4 graphShadow(float4 c, float3 delta, float factor, float4 settings) {
         case Op::Tint:
             return "tint";
         case Op::Texture:
-            return "albedo.Sample(uv)";
+            return shadow ? (graph.texture.empty() ? "float4(1,1,1,1)" : "baseMap.Sample(uv)") : "albedo.Sample(uv)";
         case Op::UV:
             return "float4(uv,0.0,1.0)";
         case Op::Normal:
@@ -125,9 +132,11 @@ float4 graphShadow(float4 c, float3 delta, float factor, float4 settings) {
         case Op::Fresnel:
             return a + "+float4(1,1,1,0)*" + p + ".y*pow(1.0-saturate(dot(N,V))," + p + ".x)";
         case Op::PBR:
-            return "graphBRDF(" + a + "," + p + ",N,V,delta)";
+            return "graphBRDF(" + a + ",float4(" +
+                   (graph.maps[Graph::Roughness].empty() ? p + ".x" : "roughnessMap.Sample(uv).r") + "," +
+                   (graph.maps[Graph::Metallic].empty() ? p + ".y" : "metallicMap.Sample(uv).r") + "," + p + ".zw),N,V,delta)";
         case Op::Shadow:
-            return "graphShadow(" + a + ",delta,graphLight.w," + p + ")";
+            return "sceneInput_graphShadow.x > 0.5 ? graphShadow(" + a + ",delta,graphLight.w," + p + ") : " + a;
         default:
             return a;
         }

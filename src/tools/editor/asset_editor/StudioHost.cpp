@@ -33,7 +33,8 @@ bool StudioHost::handles(std::string_view key) {
 }
 Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
                         std::span<const ComponentSource> sources,
-                        std::function<bool(const std::filesystem::path&)> modified) {
+                        std::function<bool(const std::filesystem::path&)> modified,
+                        std::shared_ptr<const PlayApi> module) {
     if (active()) return fail("Finish the open tool first");
     auto next = std::make_unique<Active>();
     files_.modified = std::move(modified);
@@ -49,9 +50,12 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
             result = animation.open(path);
     } else if (key == "EffectStudio")
         result = next->studio.emplace<EffectStudio>().open(project.root, path, &files_);
-    else if (key == "BehaviorStudio")
-        result = next->studio.emplace<BehaviorStudio>().open(project.root, path, sources, &files_);
-    else if (key == "ShaderStudio") {
+    else if (key == "BehaviorStudio") {
+        auto& behavior = next->studio.emplace<BehaviorStudio>();
+        if (module && module->graphTrace)
+            behavior.trace({module, &module->graphTrace()});
+        result = behavior.open(project.root, path, sources, &files_);
+    } else if (key == "ShaderStudio") {
         auto& shader = next->studio.emplace<ShaderStudio>();
         shader.files(&files_);
         result = shader.open(path);
@@ -73,10 +77,12 @@ bool StudioHost::typing() const {
                            state_->studio);
 }
 void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float dt,
-                      GameFrame& frame) {
+                      GameFrame& frame, Runtime* runtime) {
     const bool keep = std::visit(
         [&](auto& tool) {
-            if constexpr (requires { tool.draw(ui, events, window, dt, frame); })
+            if constexpr (requires { tool.draw(ui, events, window, dt, frame, runtime); })
+                tool.draw(ui, events, window, dt, frame, runtime);
+            else if constexpr (requires { tool.draw(ui, events, window, dt, frame); })
                 tool.draw(ui, events, window, dt, frame);
             else if constexpr (requires { tool.draw(ui, events, window, dt); })
                 tool.draw(ui, events, window, dt);

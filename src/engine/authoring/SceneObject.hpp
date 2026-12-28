@@ -3,6 +3,7 @@
 #include "SceneComposition.hpp"
 
 #include <Alpha/Engine/Camera3D.hpp>
+#include <Alpha/Engine/MeshLod.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -97,6 +98,27 @@ struct SceneObject {
         parts.renderer = type == "Rectangle" ? Renderer::Rectangle : type == "MeshRenderer" ? Renderer::Mesh :
                          type == "Primitive3D" ? Renderer::Primitive : Renderer::None;
         parts.shape = "Cube";
+    }
+    static MeshLevels<std::string> modelLevels(const Component& component) {
+        MeshLevels<std::string> levels;
+        for (const auto& field : component.fields) {
+            if (field.text) {
+                if (field.text->empty()) continue;
+                if (field.name == "medium") levels.medium = &*field.text;
+                if (field.name == "distant") levels.distant = &*field.text;
+            } else {
+                if (field.name == "mediumDistance") levels.mediumDistance = float(field.value);
+                if (field.name == "distantDistance") levels.distantDistance = float(field.value);
+            }
+        }
+        return levels;
+    }
+    const std::string& modelAt(const auto& eye) const {
+        if (parts.renderer == Renderer::Mesh)
+            for (const auto& component : components)
+                if (component.type == "MeshLod")
+                    return modelLevels(component).select(model, placement().transform().position, eye);
+        return model;
     }
     const Component* extraPrimitive() const {
         if (parts.renderer == Renderer::Mesh)

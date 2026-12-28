@@ -15,10 +15,11 @@ class StudioHost {
     static std::string_view command(const std::filesystem::path& file);
     static bool handles(std::string_view command);
     Status open(std::string_view command, const std::filesystem::path& file, std::span<const ComponentSource> types,
-                std::function<bool(const std::filesystem::path&)> modified);
+                std::function<bool(const std::filesystem::path&)> modified,
+                std::shared_ptr<const PlayApi> module = {});
     bool active() const { return bool(state_); }
     auto changes() { return std::exchange(files_.changes, {}); }
     bool typing() const;
-    void draw(Surface&, const std::vector<TextInput::Input>&, Window*, float, GameFrame&);
+    void draw(Surface&, const std::vector<TextInput::Input>&, Window*, float dt, GameFrame& frame, Runtime* runtime = nullptr);
 };
 } // namespace Editor

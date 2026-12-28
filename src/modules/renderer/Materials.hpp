@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RenderTypes.hpp"
+#include "SceneUniforms.hpp"
 #include <Alpha/Engine/Drawable.hpp>
 #include <map>
 #include <string>
@@ -42,6 +43,7 @@ class Materials {
         ShaderPlan plan;
         std::shared_ptr<ShaderPacket> previous;
         std::shared_ptr<ShaderPacket> spare;
+        SceneUniforms scene{nullptr};
         std::string diagnostic;
         std::uint64_t checked{};
         ShaderLimits capabilities{};
@@ -73,7 +75,8 @@ public:
         return {};
     }
     Status apply(std::size_t worker, std::size_t index, Quad&, const Material&, ComponentReader = {}, const VertexAttributes* = nullptr);
-    Status resolve(const MaterialServices&, Snapshot&, bool vulkan = false, ShaderLimits limits = {});
+    Status resolve(const MaterialServices&, Snapshot&, bool vulkan = false, ShaderLimits limits = {},
+                   const SceneProjections* views = nullptr, std::span<const ScenePass> passes = {});
 };
 
 }

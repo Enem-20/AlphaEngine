@@ -50,6 +50,7 @@ foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
     alpha_vulkan_shader("${shader}" "${shader}")
 endforeach()
 alpha_vulkan_shader(quad.vert sprite.vert -DALPHA_SPRITE_INSTANCES=1)
+alpha_vulkan_shader(mesh.vert instances.vert -DALPHA_MESH_INSTANCES=1)
 
 
 target_sources(AlphaRendererCore PRIVATE

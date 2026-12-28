@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Authoring/EditorExtensions.hpp>
 #include <Alpha/Engine/Authoring/EcsDebug.hpp>
 #include <Alpha/Engine/Authoring/DebugDraw.hpp>
+#include <Alpha/Engine/BehaviorTrace.hpp>
 #include <filesystem>
 #include <functional>
 #include <vector>
@@ -60,7 +61,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 18;
+    static constexpr unsigned revision = 19;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -88,6 +89,7 @@ struct PlayApi {
     bool (*enableSystem)(void*, unsigned, bool){};
     Status (*debugFrame)(void*, Runtime&, float, bool, Alpha::Engine::Authoring::DebugDraw&, const std::function<void()>&){};
     bool customDraw{};
+    Alpha::Engine::BehaviorTrace::Recorder& (*graphTrace)() noexcept{};
     Status canReplaceWith(const PlayApi& next) const {
         if (reloadKey.empty() || next.reloadKey.empty() || !next.rebind)
             return Alpha::Engine::fail("C++ hot reload is disabled for this module");

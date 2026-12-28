@@ -17,6 +17,6 @@ class ShaderStudio {
     bool active() const;
     bool dirty() const;
     bool typing() const;
-    void draw(Surface&, const std::vector<TextInput::Input>&, Window*, float dt, GameFrame& frame);
+    void draw(Surface&, const std::vector<TextInput::Input>&, Window*, float dt, GameFrame& frame, Runtime* runtime = nullptr);
 };
 }

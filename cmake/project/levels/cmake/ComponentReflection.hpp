@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PropertySchema.hpp"
+#include <Alpha/Engine/MeshLod.hpp>
 #include <string>
 #include <type_traits>
 
@@ -14,6 +15,9 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if !ALPHA_PS1 || ALPHA_SCENE_MESH_LOD
+    visit.template operator()<MeshLod>("MeshLod");
+#endif
 #if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
     visit.template operator()<CameraView>("CameraView");
     visit.template operator()<RenderMask>("RenderMask");
@@ -91,6 +95,11 @@ template <class T> void properties(T& value, auto&& visit) {
     if constexpr (std::is_same_v<T, Camera3D>) {
         visit("priority", value.priority);
         visit("verticalFov", value.verticalFov);
+    } else if constexpr (std::is_same_v<T, MeshLod>) {
+        visit("medium", value.medium);
+        visit("mediumDistance", value.mediumDistance);
+        visit("distant", value.distant);
+        visit("distantDistance", value.distantDistance);
     } else if constexpr (std::is_same_v<T, CameraView>) {
         visit("channel", value.channel);
         visit("mask", value.mask);

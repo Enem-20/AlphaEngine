@@ -2,6 +2,7 @@
 #include "AnimationStorage.hpp"
 #include "AnimationPreview.hpp"
 #include "AnimationTimeline.hpp"
+#include "AnimationStates.hpp"
 #include "AnimationInspector.hpp"
 #include "EditorProject.hpp"
 #include "StudioFiles.hpp"
@@ -9,11 +10,14 @@
 namespace Editor {
 class AnimationStudio {
     using Path = std::filesystem::path;
-    enum class Pending { None, Close, New, Example, Open };
+    enum class Pending { None, Close, New, Example, Open, Import };
     AnimationDocument document_;
     AnimationStorage storage_;
     AnimationControls controls_;
     AnimationTimeline timeline_;
+    AnimationStates states_;
+    std::string source_;
+    bool importPending_{};
     AnimationPreview preview_;
     AnimationBlendPanel tree_;
     AnimationInspector inspector_;
@@ -28,6 +32,7 @@ class AnimationStudio {
         controls_.field.cancel();
         controls_.message.clear();
         timeline_.reset();
+        states_ = {};
         preview_.reset();
         tree_ = {};
         inspector_ = {};
@@ -50,6 +55,30 @@ class AnimationStudio {
         reset();
         return {};
     }
+    Status importSource() {
+        auto data = storage_.model(source_,document_.asset().fps);
+        if (!data) return fail(data.error());
+        storage_ = AnimationStorage(project.root);
+        auto stem = Path(std::u8string(source_.begin(),source_.end())).stem().u8string();
+        name_.assign(stem.begin(),stem.end());
+        if (storage_.file(name_).empty()) name_ = "Motion";
+        document_.install(std::move(data->asset),true);
+        reset();
+        return {};
+    }
+    void sources(Surface& ui, Box button) {
+        StageField::Options options;
+        for (auto& name : storage_.sources()) options.emplace_back(name,name);
+        if (options.empty()) {
+            controls_.report(fail("Place FBX, glTF or GLB files under animation-sources or assets first"));
+            return;
+        }
+        controls_.field.openMenu(ui,button,"",std::move(options),[this](std::string file)->Status {
+            source_ = std::move(file);
+            importPending_ = true;
+            return {};
+        });
+    }
     void execute(Pending command) {
         pending_ = {};
         if (command == Pending::Close) {
@@ -57,6 +86,8 @@ class AnimationStudio {
             active_ = false;
         } else if (command == Pending::Open) {
             controls_.report(load(storage_.file(name_)));
+        } else if (command == Pending::Import) {
+            controls_.report(importSource(),"Imported. Save to create an animation asset");
         } else fresh(command == Pending::Example);
     }
     void request(Pending command) {
@@ -135,14 +166,14 @@ class AnimationStudio {
         const auto target = header ? project.root/"src/animations"/file.stem().replace_extension(".hpp") : file;
         if (files_)
             if (auto result = files_->check(target); !result) return result;
-        auto status = header ? storage_.header(document_.asset(),name_) : storage_.save(document_,name_,copy);
+        auto status = header ? storage_.header(document_.asset(),name_,files_) : storage_.save(document_,name_,copy);
         if (status && files_) files_->written(target);
         return status;
     }
     void toolbar(Surface& ui) {
         auto& c = controls_;
         auto& d = document_;
-        int w = std::min(245,ui.width-616);
+        int w = std::min(245,ui.width-680);
         int x = 9;
         ui.text({x,5,86,24},dirty() ? "Animation *" : "Animation",Palette::heading);
         x += 91;
@@ -157,6 +188,7 @@ class AnimationStudio {
             return ui.button({x-width-3,6,width,23},label,false,enabled);
         };
         if (button(47,"Open")) request(Pending::Open);
+        if (button(64,"Import")) sources(ui,{x-67,6,64,23});
         if (button(47,"Save")) c.report(save(),"Saved");
         if (button(64,"Save As")) c.report(write(true),"Saved a copy");
         if (button(54,"C++")) c.report(write(false,true),"Exported src/animations/"+name_+".hpp");
@@ -234,13 +266,17 @@ class AnimationStudio {
         c.number(ui,{427,y,48,23},"FPS",float(d.asset().fps),[this](float n) {
             return document_.edit("Frame rate",[&](auto& a){a.fps = unsigned(n);});
         },InspectorNumber::integer(1,240),false);
-        if (d.tree()) ui.text({485,y,140,23},"Blend Tree",Palette::heading);
-        else {
-            if (ui.button({483,y,55,23},"Loop",d.clip().loop))
+        if (ui.button({480,y,63,23},"States",d.machine)) {
+            d.machine = !d.machine;
+            preview_.ik = false;
+        }
+        if (!d.tree() && !d.machine) {
+            if (ui.button({548,y,55,23},"Loop",d.clip().loop))
                 c.report(d.edit("Loop",[&](auto& a){
                     auto& clip = a.clips[d.player.target.index];
                     clip.loop = !clip.loop;
                 }));
+            if (ui.button({608,y,37,23},"IK",preview_.ik,!d.rest)) preview_.ik = !preview_.ik;
             if (ui.button({ui.width-119,y,30,23},"-")) timeline_.zoom(.75f);
             if (ui.button({ui.width-86,y,44,23},"All")) timeline_.reset();
             if (ui.button({ui.width-39,y,30,23},"+")) timeline_.zoom(1.33f);
@@ -249,7 +285,7 @@ class AnimationStudio {
     void layout(Surface& ui, float dt) {
         auto& d = document_;
         auto& c = controls_;
-        if (ui.width < 700 || ui.height < 438) {
+        if (ui.width < 770 || ui.height < 438) {
             ui.text({8,38,ui.width-16,30},"Enlarge the editor to use the timeline",Palette::muted,true);
             if (ui.button({8,8,60,22},"Close")) request(Pending::Close);
             return;
@@ -257,7 +293,7 @@ class AnimationStudio {
         toolbar(ui);
         if (!active_) return;
         playback(ui);
-        if (c.field.active()) d.player.playing = false;
+        if (c.field.active() && !d.machine) d.player.playing = false;
         d.update(dt);
         const int panel = std::clamp(ui.width/4,278,360);
         int y = std::clamp(split_ ? split_ : ui.height * 64 / 100,233,ui.height-164);
@@ -271,11 +307,13 @@ class AnimationStudio {
         ui.cursor(handle,CursorShape::ResizeVertical);
         transport(ui,y+7);
         Box region{0,y+36,ui.width,ui.height-y-61};
-        if (d.tree()) tree_.draw(ui,region,d,c);
+        if (d.machine) states_.draw(ui,region,d,c);
+        else if (d.tree()) tree_.draw(ui,region,d,c);
         else if (auto result = timeline_.draw(ui,region,d); !result) c.report(std::move(result));
         if (auto result = preview_.draw(ui,{0,70,ui.width-panel-2,y-74},d); !result) c.report(std::move(result));
         inspector_.draw(ui,{ui.width-panel,70,panel,y-74},d,c);
-        std::string_view tip = d.tree() ? "Blend Tree    Drag slider to mix    Select an input to change source" :
+        std::string_view tip = d.machine ? "States    First matching transition wins    Start plays the source    Scroll for more" :
+            d.tree() ? "Blend Tree    Drag slider to mix    Select an input to change source" :
             "Space   Play     K   Add key     Del   Remove     Double-click track   Key     Ctrl + wheel   Zoom";
         if (!c.message.empty()) tip = c.message;
         ui.text({10,ui.height-24,ui.width-20,23},tip,c.failed ? Palette::error : Palette::secondary);
@@ -305,6 +343,10 @@ class AnimationStudio {
     }
     void draw(Surface& ui, const auto& input, Window* window, float dt) {
         if (!active_) return;
+        if (importPending_) {
+            importPending_ = false;
+            request(Pending::Import);
+        }
         auto& field = controls_.field;
         field.modifiers(window);
         events(input,window);

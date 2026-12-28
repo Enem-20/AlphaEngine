@@ -52,6 +52,7 @@ class Canvas {
         }
         edit([&] {
             selected = graph.add(op, std::clamp(x, -32768, 32768), std::clamp(y, -32768, 32768));
+            if (selected && (op == Op::Shadow || op == Op::Scene || op == Op::Depth)) graph.connectShadowMap();
             if (wire && selected && !spec(op).ports[0].empty()) (void)graph.link(wire, selected, 0);
             wire = 0;
         });

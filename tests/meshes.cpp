@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "MeshBatch.hpp"
 #include "../src/modules/renderer/Meshes.hpp"
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/MeshTint.hpp>
@@ -313,6 +314,37 @@ int main() {
     geometry.filter(frame);
     auto reset = frame.collect();
     CHECK(reset.size() == 1 && close(reset[0].z, 5));
+    frame.discard();
+    MeshLod lod{.medium={"coarse.obj"}, .distant={"low.obj"}, .mediumDistance=6, .distantDistance=10};
+    CHECK(lod.valid());
+    CHECK(lod.select(mesh.model, Vec3{}, Vec3{5,0,0}).path == "mesh.obj");
+    CHECK(lod.select(mesh.model, Vec3{}, Vec3{6,0,0}).path == "coarse.obj");
+    CHECK(lod.select(mesh.model, Vec3{}, Vec3{0,-6,8}).path == "low.obj");
+    for (unsigned pass : {0u, 3u}) {
+        auto& q = frame.shards[0].quads;
+        geometry.add(0, q.size(), mesh, Transform{}, &lod);
+        q.push_back(Quad{.id=1, .pass=pass});
+    }
+    MUST(geometry.resolve(host, frame, views));
+    CHECK(frame.models.size() == 2);
+    lod.distantDistance = 6;
+    CHECK(!lod.valid());
+    frame.discard();
+    for (Vec3 position : {Vec3{}, Vec3{0,0,8}, Vec3{0,20,0}, Vec3{7,0,0}, Vec3{0,0,5}}) {
+        auto& q = frame.shards[0].quads;
+        geometry.primitive(0, q.size(), "cube", Transform{.position=position});
+        q.push_back(Quad{.id=q.size()+1});
+    }
+    MUST(geometry.resolve(host, frame));
+    cullMeshes(frame, 4.f);
+    auto& visibleItems = frame.shards[0].quads;
+    CHECK(visibleItems.size() == 3 && visibleItems[1].id == 4);
+    cullMeshes(frame, 1.f);
+    CHECK(visibleItems.size() == 2 && visibleItems[0].id == 1 && visibleItems[1].id == 5);
+    CHECK(compatibleMeshes(visibleItems[0], visibleItems[1], 1, 1));
+    CHECK(!compatibleMeshes(visibleItems[0], visibleItems[1], 1, 2));
+    ++visibleItems[1].pass;
+    CHECK(!compatibleMeshes(visibleItems[0], visibleItems[1], 1, 1));
     const auto pyramid = MUST(primitive("pyramid", 0));
     CHECK(pyramid.vertices.size() == 16 && pyramid.indices.size() == 18);
     drawables(host);

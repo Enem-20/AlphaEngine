@@ -42,6 +42,11 @@ inline Status checkSceneComposition(const std::filesystem::path& dir) {
     const int mesh = edits.addObject(false, true);
     if (auto s = Attachment::apply(doc, node(mesh), {"MeshRenderer", {{"model", 0, "models/test.obj"}}}); !s) return s;
     node(mesh).material = "materials/test.mat";
+    node(mesh).components.push_back({"MeshLod", {{"medium", 0, "models/mid.obj"}, {"mediumDistance", 12}}});
+    auto position = node(mesh).placement().transform().position;
+    if (node(mesh).modelAt(position) != node(mesh).model) return fail("LOD changed the near mesh");
+    position.z += 13;
+    if (node(mesh).modelAt(position) != "models/mid.obj") return fail("LOD failed in scene preview");
     node(label).parent = node(solid).id;
     auto previous = selection.scene();
     node(solid).x += 100;
@@ -57,6 +62,7 @@ inline Status checkSceneComposition(const std::filesystem::path& dir) {
     if (!reload) return fail(reload.error());
     auto& copy = reload->scenes.front();
     if (copy.camera() != solid || copy.objects.size() != 4 || copy.objects[solid].cameraFov() != 74.5f ||
+        copy.objects[mesh].modelAt(position) != "models/mid.obj" ||
         copy.objects[mesh].model != node(mesh).model || copy.objects[mesh].material != node(mesh).material ||
         copy.objects[solid].height != 175 || copy.objects[solid].scaleZ != .5f ||
         copy.objects[label].parent != node(solid).id) return fail("Component round trip lost state");

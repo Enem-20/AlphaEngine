@@ -32,6 +32,7 @@ class AnimationPreview {
         return old_+std::remainder((angle(p)-angle(start_))*57.295779513f,360.f);
     }
   public:
+    bool ik{};
     bool dragging() const { return rotating_; }
     void cancel() { rotating_ = false; }
     void reset() { *this = {}; }
@@ -89,6 +90,7 @@ class AnimationPreview {
         if (origin.x >= b.x && origin.x < b.x+b.w) ui.fill({int(origin.x),b.y,1,b.h},Palette::divider);
         if (origin.y >= b.y && origin.y < b.y+b.h) ui.fill({b.x,int(origin.y),b.w,1},Palette::divider);
         Point mouse{ui.mouse.x,ui.mouse.y};
+        if (doc.tree() || doc.rest || doc.machine) ik = false;
         if (ui.click(b)) {
             float best = 10;
             int picked = -1;
@@ -99,7 +101,10 @@ class AnimationPreview {
                     picked = int(i);
                 }
             }
-            if (picked >= 0) {
+            if (ik) {
+                doc.seek(doc.player.time);
+                rotating_ = true;
+            } else if (picked >= 0) {
                 doc.bone = unsigned(picked);
                 doc.channel = Anim::Channel::Roll;
                 doc.seek(doc.player.time);
@@ -109,7 +114,31 @@ class AnimationPreview {
                 rotating_ = (doc.rest || !doc.tree()) && std::hypot(mouse.x-pivot_.x,mouse.y-pivot_.y) > 6;
             }
         }
-        if (rotating_) {
+        if (rotating_ && ik) {
+            const auto index = doc.bone;
+            auto p = view.point(doc.pose[index].world.point({asset.bones[index].length,0,0}));
+            Vec3 goal{};
+            if (!view.local({(mouse.x-origin.x)/step,(origin.y-mouse.y)/step,p.z},goal) ||
+                !Anim::IK{index,2,12,goal}.solve(asset,doc.pose)) {
+                cancel();
+                return fail("Cannot solve IK on a singular pose");
+            }
+            if (!ui.mouse.down || ui.mouse.released) {
+                cancel();
+                return doc.edit("IK target",[&](auto& a) {
+                    int i = int(index);
+                    for (int level=0; level<2 && i>=0; ++level,i=a.bones[i].parent) {
+                        auto& clip = a.clips[doc.player.target.index];
+                        auto r = doc.pose[i].local.rotation;
+                        if (a.spatial) {
+                            doc.put(clip,unsigned(i),Anim::Channel::Pitch,doc.player.time,r.x);
+                            doc.put(clip,unsigned(i),Anim::Channel::Yaw,doc.player.time,r.y);
+                        }
+                        doc.put(clip,unsigned(i),Anim::Channel::Roll,doc.player.time,r.z);
+                    }
+                });
+            }
+        } else if (rotating_) {
             if (ui.mouse.released && ui.mouse.hasEdgePositions) mouse = {ui.mouse.releaseX,ui.mouse.releaseY};
             auto z = angle(mouse);
             if (ui.gestures.shift) z = std::round(z/15)*15;
@@ -148,7 +177,7 @@ class AnimationPreview {
             }
         }
         ui.text({b.x+10,b.y+5,b.w-82,18},asset.bones[doc.bone].name,Palette::heading);
-        ui.text({b.x+10,b.y+b.h-24,b.w-18,18},asset.spatial ?
+        ui.text({b.x+10,b.y+b.h-24,b.w-18,18},ik ? "Drag an IK target    Release to key    Esc cancels" : asset.spatial ?
                 "Drag bone to turn   RMB orbit   MMB pan" : "Drag bone to turn   MMB pan   Wheel zoom",
                 Palette::muted);
         return {};

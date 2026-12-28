@@ -49,6 +49,12 @@ Status configure(const Component& spec, GameObject* object) {
             result = fail("Invalid or duplicate component field");
             return;
         }
+        if constexpr (std::is_same_v<T, MeshLod>) {
+            if (!value.valid()) {
+                result = fail("MeshLod distances must be positive and increase for each assigned level");
+                return;
+            }
+        }
         if constexpr (std::is_same_v<T, Camera3D>) {
             if (!Camera3D::validFov(value.verticalFov)) {
                 result = fail("FOV must be 1 to 179 degrees");

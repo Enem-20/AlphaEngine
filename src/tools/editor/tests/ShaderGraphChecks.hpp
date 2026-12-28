@@ -1,6 +1,7 @@
 #pragma once
 #include "ShaderDocument.hpp"
 #include "ShaderPreview.hpp"
+#include "ShaderGpuPreview.hpp"
 
 namespace Editor {
 inline Alpha::Engine::Status checkShaderGraph(const std::filesystem::path& dir) {
@@ -44,10 +45,41 @@ inline Alpha::Engine::Status checkShaderGraph(const std::filesystem::path& dir) 
     if (!sh || !sh->at("graphics/Wall.json").contains("graphShadow") ||
         !sh->at("shaders/Wall.slang").contains("graphShadow("))
         return fail("Missing depth receiver");
+    {
+        auto mapped = shadow;
+        mapped.maps = {"textures/normal.png", "textures/metal.png", "textures/rough.png"};
+        mapped.texture = "textures/base.png";
+        mapped.get(mapped.first(Op::Color)->id)->op = Op::Texture;
+        mapped.hdr = true;
+        auto out = mapped.first(Op::Screen)->id;
+        auto ao = mapped.add(Op::Occlusion, 350, 160, mapped.get(out)->inputs[0]);
+        if (!mapped.link(ao, out, 0)) return fail("Cannot add occlusion pass");
+        auto saved = Document::encode(mapped, {});
+        if (!saved) return fail(saved.error());
+        auto roundtrip = Document::decode(*saved);
+        if (!roundtrip || roundtrip->graph != mapped) return fail("Lost graph maps or HDR");
+        auto pack = ShaderCompiler::build(mapped,"Mapped");
+        if (!pack) return fail(pack.error());
+        const auto& src = pack->at("shaders/Mapped.slang");
+        if (!src.contains("normalMap.Sample") || !src.contains("roughnessMap.Sample") ||
+            !src.contains("metallicMap.Sample") || !src.contains("baseMap.Sample") ||
+            !src.contains("sceneInput_graphShadow") || !src.contains("graphPack(") ||
+            !pack->at("graphics/Mapped.json").contains("cameraDepth"))
+            return fail("Missing graph map bindings, camera depth or HDR");
+        auto mat = Shaders::PreviewProgram::build(mapped,true,true);
+        if (!mat || mat->texture != mapped.texture || mat->parameters.back().rows.size() != 8 * Graph::limit ||
+            mat->parameters.back().rows[0] != float(Op::Texture))
+            return fail("GPU preview did not encode active nodes or textures");
+        mapped.maps[0] = "../outside.png";
+        if (Document::encode(mapped,{}) || ShaderCompiler::build(mapped,"Unsafe"))
+            return fail("Graph allowed a map outside the project");
+    }
     if (shadow.link(shadow.first(Op::Scene)->id, shadow.first(Op::Scene)->id, 0))
         return fail("Depth link accepted an image");
     shadow.remove(shadow.first(Op::Depth)->id);
     if (ShaderCompiler::build(shadow, "Wall")) return fail("Missing depth pass was silently accepted");
+    shadow.connectShadowMap();
+    if (!ShaderCompiler::build(shadow, "Wall")) return fail("Shadow map was not reconnected");
     graph.remove(base);
     if (ShaderCompiler::build(graph, "Broken") || !Document::encode(graph, {}))
         return fail("Incomplete graph is not draft-only");

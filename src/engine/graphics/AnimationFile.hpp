@@ -72,6 +72,7 @@ class File {
 
   public:
     static constexpr unsigned maxBones = 256, maxClips = 128, maxBlends = 32, maxKeys = 65536;
+    static constexpr unsigned maxTransitions = 256, maxInputs = 32;
 
     static Status validate(const Asset& asset) {
         if (asset.bones.empty() || asset.bones.size() > maxBones || asset.clips.empty() ||
@@ -126,6 +127,18 @@ class File {
                 previous = branch.threshold;
             }
             if (depth[i] > 8) return fail("Blend tree depth exceeds eight levels");
+        }
+        if (asset.motionRoot < -1 || asset.motionRoot >= int(asset.bones.size()))
+            return fail("Select a valid root motion bone");
+        if (asset.skinSource.size() > 1024) return fail("Animation source path too long");
+        if (asset.transitions.size() > maxTransitions) return fail("Too many transitions");
+        for (auto edge : asset.transitions) {
+            if (!asset.duration(edge.from) || !asset.duration(edge.to) || edge.from == edge.to)
+                return fail("Select two different animation states");
+            if (edge.input >= maxInputs || edge.trigger > Trigger::Finished || !number(edge.threshold) ||
+                !(edge.fade >= 0 && edge.fade <= 30)) return fail("Invalid transition condition or fade");
+            if (edge.trigger == Trigger::Finished && (edge.from.tree || asset.clips[edge.from.index].loop))
+                return fail("Disable Loop before adding a Finished transition");
         }
         return {};
     }
@@ -182,6 +195,36 @@ class File {
             }
             asset.blends.push_back(std::move(blend));
         }
+        if (auto root = doc->find("motionRoot")) {
+            std::string id;
+            if (!text(*root,id) || (asset.motionRoot = asset.bone(id)) < 0)
+                return fail("Unknown root motion bone");
+        }
+        if (auto entry = doc->find("skinSource")) {
+            auto path = entry->getIf<std::string>();
+            if (!path) return fail("Invalid skin source");
+            asset.skinSource = *path;
+        }
+        if (auto edges = doc->find("transitions")) {
+            const auto* list = edges->getIf<Array>();
+            if (!list || list->size() > maxTransitions) return fail("Invalid transitions");
+            for (auto& value : *list) {
+                std::string from,to,trigger;
+                auto input = get(value,"input").getIf<std::int64_t>();
+                Transition t;
+                if (!input || *input < 0 || *input >= maxInputs || !text(get(value,"from"),from) ||
+                    !text(get(value,"to"),to) || !text(get(value,"trigger"),trigger) ||
+                    !asset.find(from,t.from) || !asset.find(to,t.to) ||
+                    !real(get(value,"threshold"),t.threshold) || !real(get(value,"fade"),t.fade))
+                    return fail("Invalid animation transition");
+                if (trigger == "above") t.trigger = Trigger::Above;
+                else if (trigger == "below") t.trigger = Trigger::Below;
+                else if (trigger == "finished") t.trigger = Trigger::Finished;
+                else return fail("Unknown animation trigger");
+                t.input = unsigned(*input);
+                asset.transitions.push_back(t);
+            }
+        }
         if (auto status = validate(asset); !status) return fail(status.error());
         return asset;
     }
@@ -217,8 +260,22 @@ class File {
             blends.emplace_back(Object{{"name",blend.name},{"duration",blend.duration},
                                        {"value",blend.value},{"inputs",std::move(inputs)}});
         }
-        return Json::Codec{}.serialize(Object{{"version",1},{"fps",asset.fps},{"spatial",asset.spatial},
-                                             {"bones",std::move(bones)},{"clips",std::move(clips)},{"blends",std::move(blends)}});
+        auto id = [&](Target t) -> const std::string& {
+            return t.tree ? asset.blends[t.index].name : asset.clips[t.index].name;
+        };
+        Object data{{"version",1},{"fps",asset.fps},{"spatial",asset.spatial},
+                    {"bones",std::move(bones)},{"clips",std::move(clips)},{"blends",std::move(blends)}};
+        if (asset.motionRoot >= 0) data.emplace("motionRoot",asset.bones[asset.motionRoot].name);
+        if (!asset.skinSource.empty()) data.emplace("skinSource",asset.skinSource);
+        if (!asset.transitions.empty()) {
+            Array transitions;
+            for (const auto& e : asset.transitions)
+                transitions.emplace_back(Object{{"from",id(e.from)},{"to",id(e.to)},{"input",e.input},
+                    {"trigger",e.trigger == Trigger::Above ? "above" : e.trigger == Trigger::Below ? "below" : "finished"},
+                    {"threshold",e.threshold},{"fade",e.fade}});
+            data.emplace("transitions",std::move(transitions));
+        }
+        return Json::Codec{}.serialize(data);
     }
     static Result<Asset> load(auto& game, const std::string& path) {
         auto source = game.resources().readResource(path);

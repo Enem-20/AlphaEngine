@@ -1,6 +1,7 @@
 #include "StudioChecks.hpp"
 #include "AnimationChecks.hpp"
 #include "BehaviorStudio.hpp"
+#include "BehaviorChecks.hpp"
 #include "EffectStudio.hpp"
 #include "LiveReload.hpp"
 #include "ShaderGraphChecks.hpp"
@@ -134,6 +135,7 @@ Status checkStudios(const std::filesystem::path& root) {
     if (auto s = checkShaderGraph(root / "shaders"); !s) return s;
     if (auto s = effects(root); !s) return s;
     if (auto s = behaviors(root); !s) return s;
+    if (auto s = checkBehaviorLogic(); !s) return s;
     return reload();
 }
 } // namespace Editor

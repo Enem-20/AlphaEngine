@@ -94,8 +94,11 @@ struct SceneDraws {
         };
         if (sources.mesh) {
             const auto* tint = object->template get<MeshTint>();
+            const auto reader = object->components;
+            const auto* lod = reader.find ? static_cast<const MeshLod*>(reader.find(reader.context, MeshLod::type).instance) : nullptr;
+            if (lod && !lod->valid()) return fail("Invalid MeshLod distances");
             auto status = submit(solid(tint ? tint->rgb : 0xffffff), true, nullptr, attributes, [&](auto i) -> Status {
-                meshes.add(worker, i, *sources.mesh, t);
+                meshes.add(worker, i, *sources.mesh, t, lod);
                 return {};
             });
             if (!status) return status;

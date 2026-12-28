@@ -1,0 +1,41 @@
+#pragma once
+
+float3 graphSafe(float3 v) {
+    return v * rsqrt(max(dot(v,v), 1e-10));
+}
+float4 graphBRDF(float4 base, float4 p, float3 n, float3 v, float3 delta) {
+    float3 l = graphSafe(delta);
+    float3 h = graphSafe(v+l);
+    float nl = saturate(dot(n,l));
+    float nv = max(0.001, saturate(dot(n,v)));
+    float nh = saturate(dot(n,h));
+    float vh = saturate(dot(v,h));
+    float r = clamp(p.x,0.045,1.0);
+    float a2 = r*r*r*r;
+    float d = 1.0 + nh*nh*(a2-1.0);
+    float D = a2 / max(3.14159265*d*d,1e-7);
+    float k = (r+1.0)*(r+1.0)/8.0;
+    float G = nl/(nl*(1.0-k)+k) * nv/(nv*(1.0-k)+k);
+    float3 al = pow(max(0.0,base.rgb),2.2);
+    float metal = saturate(p.y);
+    float3 f0 = lerp(float3(0.04,0.04,0.04),al,metal);
+    float3 F = f0 + (1.0-f0)*pow(1.0-vh,5.0);
+    float3 diffuse = al*(1.0-F)*(1.0-metal)/3.14159265;
+    float3 direct = (diffuse + D*G*F/max(4.0*nl*nv,0.0001)) * nl*p.w*36.0/max(dot(delta,delta),0.01);
+    return float4(pow(max(0.0,direct+al*p.z),1.0/2.2),base.a);
+}
+
+// Reconstruct the cotangent frame from screen derivatives. Handle degenerate UVs.
+float3 graphNormal(float3 N, float3 world, float2 uv, float3 sampleValue) {
+    float3 dx = ddx(world), dy = ddy(world);
+    float2 du = ddx(uv), dv = ddy(uv);
+    float det = du.x*dv.y-du.y*dv.x;
+    float3 T = (dx*dv.y - dy*du.y)*sign(det);
+    T -= dot(T,N)*N;
+    if (abs(det) < 1e-14 || dot(T,T) < 1e-24) return N;
+    T = normalize(T);
+    float3 B = cross(N,T);
+    if (dot(B,dy*du.x - dx*dv.x)*det < 0) B = -B;
+    float3 m = 2.0 * sampleValue - 1.0;
+    return graphSafe(m.x*T + m.y*B + N*m.z);
+}

@@ -1,5 +1,6 @@
 #include "Check.hpp"
 #include "../src/modules/renderer/Materials.hpp"
+#include "../src/modules/renderer/SceneUniforms.hpp"
 #include "../src/modules/renderer/FrameOverlay.hpp"
 #include "opengl/TextureCache.hpp"
 #include "opengl/DeferredDeletes.hpp"
@@ -282,7 +283,40 @@ static void spriteRuns() {
     CHECK(list.ranges().size() == 3 && list.ranges().back().end == quads.size());
 }
 
+static void sceneUniforms() {
+    ShaderProgram program;
+    program.fields = {{"sceneWorldX", ShaderKind::Vec4, 0}, {"sceneWorldY", ShaderKind::Vec4, 4},
+                      {"sceneWorldZ", ShaderKind::Vec4, 8}, {"sceneEye", ShaderKind::Vec4, 12},
+                      {"sceneInput_shadow", ShaderKind::Vec4, 16}};
+    SceneUniforms bindings(&program);
+    CHECK(bindings.active());
+    std::array<std::uint32_t,20> storage{};
+    ShaderDraw draw{&program,storage};
+    SceneProjections views;
+    views.viewport = {.scale=.5f, .x=.25f, .y=-.25f};
+    views.main = SceneProjection::from({1, 2, 7}, {}, 90.f);
+    // Object rotated a quarter turn about Z with non-uniform scale and a viewport offset.
+    // rowW[2] contributes to both offset rows as well as the translation.
+    MeshDraw mesh{nullptr, {0,-1.5f,-1,2}, {-1,0,1,-2.5f}, {0,0,-4,6}};
+    Quad quad{.mesh=&mesh};
+    ScenePass pass;
+    pass.textures = {"lighting", "shadow"};
+    bindings.apply(quad,draw,views,{&pass,1});
+    const float expected[]{0,-3,0,2, 2,0,0,4, 0,0,4,1, 1,2,7,0, 1};
+    for (unsigned i=0; i<std::size(expected); ++i)
+        CHECK(std::abs(std::bit_cast<float>(storage[i])-expected[i]) < 1e-5f);
+    CHECK(quad.renderTexture == 1);
+    quad.renderTexture = 0;
+    bindings.apply(quad,draw,views,{&pass,1});
+    CHECK(!quad.renderTexture && !storage[16]);
+    quad.renderTexture = UINT32_MAX;
+    pass.textures.clear();
+    bindings.apply(quad,draw,views,{&pass,1});
+    CHECK(quad.renderTexture == UINT32_MAX && !storage[16]);
+}
+
 int main() {
+    sceneUniforms();
     overlayFills();
     spritePacking();
     spriteUploads();

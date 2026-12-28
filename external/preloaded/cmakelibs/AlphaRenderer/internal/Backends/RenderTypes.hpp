@@ -26,6 +26,7 @@ struct MeshDraw {
     const Asset<Model>* model{};
     std::array<float, 4> rowX{1, 0, 0, 0}, rowY{0, -1, 0, 0}, rowW{0, 0, -1, 5};
     bool screen{};
+    float minimumAspect{};
     const VertexStream* stream{};
 };
 

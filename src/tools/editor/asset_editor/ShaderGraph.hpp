@@ -40,6 +40,7 @@ enum class Op {
     Vignette,
     Tone,
     Antialias,
+    Occlusion,
     Screen
 };
 
@@ -87,6 +88,7 @@ inline constexpr Spec ops[]{
     {"Vignette", {"Image"}, {"Strength", "Inner radius"}, {.48f, .21f}, {}, {1, .66f}},
     {"ACES", {"Image"}, {"Exposure"}, {1}, {.01f}, {8}},
     {"Edge AA", {"Image"}, {"Threshold", "Blend"}, {.13f, .65f}, {.01f, 0}, {1, 1}},
+    {"SSAO", {"Image"}, {"Radius px", "Range", "Bias", "Strength"}, {12, 2, .035f, .8f}, {1,.05f,0,0}, {64,16,.5f,2}},
     {"Screen", {"Image"}}};
 static_assert(std::size(ops) == int(Op::Screen) + 1);
 inline const Spec& spec(Op op) {
@@ -110,6 +112,11 @@ struct Graph {
     static constexpr int limit = 64;
     std::vector<Node> nodes;
     std::string texture;
+    enum Map { Normal, Metallic, Roughness, MapCount };
+    static constexpr std::array<Text, MapCount> samplers{"normalMap", "metallicMap", "roughnessMap"};
+    static constexpr std::array<Text, MapCount> mapNames{"Normal", "Metallic", "Roughness"};
+    std::array<std::string, MapCount> maps;
+    bool hdr{};
     Vector origin{}, scale{1, 1, 1, 1}, eye{0, 0, 5, 1};
     bool operator==(const Graph&) const = default;
     auto* get(this auto& self, int id) {
@@ -126,6 +133,14 @@ struct Graph {
         while (get(id)) ++id;
         nodes.push_back({id, op, x, y, {a, b}, spec(op).defaults});
         return id;
+    }
+    void connectShadowMap() {
+        const auto* scene = first(Op::Scene);
+        if (!scene || scene->inputs[0] || !first(Op::Shadow)) return;
+        const int id = scene->id;
+        const auto* map = first(Op::Depth);
+        const int depth = map ? map->id : add(Op::Depth, scene->x, std::max(-32768, scene->y - 96));
+        if (depth) get(id)->inputs[0] = depth;
     }
     void remove(int id) {
         auto* item = get(id);

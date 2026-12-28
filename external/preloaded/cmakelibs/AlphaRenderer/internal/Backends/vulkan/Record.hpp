@@ -12,11 +12,12 @@ struct DrawSource {
     std::span<const Quad> quads;
     const TextureBatch& textures;
     VkBuffer instances;
+    VkDeviceSize meshOffset{};
 };
 
 inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
                         const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs) {
-    const auto& [window, quads, textures, instances] = source;
+    const auto& [window, quads, textures, instances, meshOffset] = source;
     const auto extent = target.extent;
     const VkViewport viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
     const VkRect2D rect{{0, 0}, extent};
@@ -32,7 +33,7 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
     const auto descriptors = textures.descriptors();
     const float width = static_cast<float>(window.width), height = static_cast<float>(window.height);
     const float scale[]{2.f / width, 2.f / height};
-    bool bound = false;
+    bool bound = false, meshBound = false;
     for (const auto& [i, instance, count] : runs) {
         const auto& quad = quads[i];
         const auto variant = programs.draws.empty() ? pipeline.sprite(std::to_underlying(quad.blend))
@@ -92,6 +93,17 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
                 constexpr VkDeviceSize zero = 0;
                 previousStream = stream;
                 vkCmdBindVertexBuffers(cmd, 1, 1, &previousStream, &zero);
+            }
+            if (instanceMesh(quad)) {
+                if (!meshBound) {
+                    vkCmdBindVertexBuffers(cmd, vulkan::SpriteStream::meshBinding, 1, &instances, &meshOffset);
+                    meshBound = true;
+                }
+                const float aspect = viewport.height / viewport.width;
+                vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(aspect), &aspect);
+                vkCmdDrawIndexed(cmd, model.indexCount, count, 0, 0, instance);
+                needsScale = true;
+                continue;
             }
             const auto values = quad.world() ? meshConstants(quad, viewport.width, viewport.height)
                                              : meshConstants(quad, width, height);

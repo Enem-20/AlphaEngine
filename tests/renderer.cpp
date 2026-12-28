@@ -6,6 +6,7 @@
 #include <Alpha/Contracts/Rectangle.hpp>
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_opengl.h>
@@ -150,6 +151,31 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
             const auto expected = i % w >= 32 && i % w < 96 ? panel : sprite;
             CHECK(unsigned((p[0] << 16) | (p[1] << 8) | p[2]) == expected);
         }
+    }
+    // Interleave instance data with sprite uploads, then change both the
+    // transforms and tints without changing the draw count.
+    auto* left = MUST(runtime.createObject("left"));
+    auto* right = MUST(runtime.createObject("right"));
+    auto* a = MUST(left->addComponent(Levels::Primitive3D{.color=0xff0000}));
+    auto* b = MUST(right->addComponent(Levels::Primitive3D{.color=0x00ff00}));
+    for (unsigned i = 0; i < 10; ++i) {
+        const float side = i & 1 ? -1.f : 1.f;
+        left->transform().position = {-side, 0, 0};
+        right->transform().position = {side, 0, 0};
+        a->color = i % 3 ? 0xff0000 : 0xffff00;
+        encoder.begin({white, 1, 1, 10});
+        CHECK(encoder.fill(0, 0, width, 4, 0x0000ff));
+        MUST(runtime.tick(.01f, encoder.frame()));
+        std::span<const std::uint8_t> pixels;
+        unsigned w{}, h{};
+        CHECK(display.read(pixels, w, h) && w == width && h == height);
+        auto rgb = [&](unsigned x, unsigned y) {
+            const auto* p = pixels.data() + 4 * (y*w + x);
+            return unsigned((p[0] << 16) | (p[1] << 8) | p[2]);
+        };
+        CHECK(rgb(52, 36) == (side > 0 ? a->color : b->color));
+        CHECK(rgb(76, 36) == (side > 0 ? b->color : a->color));
+        CHECK(rgb(63, 1) == 0x0000ff);
     }
 }
 

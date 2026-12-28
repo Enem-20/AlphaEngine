@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/MeshLod.hpp>
 #if !ALPHA_PS1 || ALPHA_SCENE_MESH_TINT
 #include <Alpha/Engine/MeshTint.hpp>
 #endif
@@ -45,7 +46,12 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
 #if !ALPHA_PS1 || ALPHA_SCENE_MESH_TINT
         if (const auto* color = object.template getComponent<MeshTint>()) tint = color->rgb;
 #endif
-        if (auto status = drawModel(object.transform(), mesh->model, false, tint); !status) return status;
+        const auto* model = &mesh->model;
+        if (const auto* lod = object.template getComponent<MeshLod>()) {
+            if (!lod->valid()) return fail("Invalid MeshLod distances");
+            model = &lod->select(mesh->model, object.transform().position, renderer.eye());
+        }
+        if (auto status = drawModel(object.transform(), *model, false, tint); !status) return status;
     }
     const auto* drawable = object.template getComponent<Drawable>();
     if (!drawable || !isGeometry(*drawable)) return {};

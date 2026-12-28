@@ -1,5 +1,7 @@
 #pragma once
 #include "AnimationDocument.hpp"
+#include "StudioFiles.hpp"
+#include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <filesystem>
 #include <charconv>
@@ -19,10 +21,34 @@ struct AnimationHeader {
         }
         return out + "\"";
     }
-    static std::string encode(const Anim::Asset& a, std::string_view id) {
+    static void geometry(std::string& out, const Anim::Skin& skin) {
+        auto n = [](auto value){ return std::to_string(value); };
+        auto vec = [](auto v){ return "{"+number(v.x)+","+number(v.y)+","+number(v.z)+"}"; };
+        out += "inline constexpr A::Joint joints[]{\n";
+        for (auto& joint : skin.joints) {
+            auto& m = joint.inverse;
+            out += "{"+n(joint.bone)+",{"+vec(m.x)+","+vec(m.y)+","+vec(m.z)+","+vec(m.origin)+"}},\n";
+        }
+        out += "};\ninline constexpr A::Weights weights[]{\n";
+        for (auto& weight : skin.weights) {
+            auto j = weight.joints;
+            auto w = weight.values;
+            out += "{{"+n(j[0])+","+n(j[1])+","+n(j[2])+","+n(j[3])+"},{"+
+                   number(w[0])+","+number(w[1])+","+number(w[2])+","+number(w[3])+"}},\n";
+        }
+        out += "};\ninline constexpr Alpha::Engine::ModelVertex vertices[]{\n";
+        for (auto v : skin.vertices)
+            out += "{"+number(v.x)+","+number(v.y)+","+number(v.z)+","+number(v.nx)+","+number(v.ny)+","+
+                   number(v.nz)+","+number(v.u)+","+number(v.v)+"},\n";
+        out += "};\ninline constexpr std::uint32_t indices[]{\n";
+        unsigned i{};
+        for (auto index : skin.indices) out += n(index)+(++i%24 ? "," : ",\n");
+        out += "};\ninline constexpr A::Skin skin{joints,weights,vertices,indices};\n";
+    }
+    static std::string encode(const Anim::Asset& a, std::string_view id, Anim::Skin skin = {}) {
         auto n = [](auto i){ return std::to_string(i); };
         auto v = [](auto p){ return "{"+number(p.x)+","+number(p.y)+","+number(p.z)+"}"; };
-        std::string out = "#pragma once\n#include <Alpha/Engine/Animation.hpp>\nnamespace GameAnimations::Rig_";
+        std::string out = "#pragma once\n#include <Alpha/Engine/AnimationSkin.hpp>\nnamespace GameAnimations::Rig_";
         out += id;
         out += " {\nnamespace A = Alpha::Engine::Animation;\ninline constexpr A::Rig::Bone bones[]{\n";
         for (auto& b : a.bones)
@@ -58,8 +84,18 @@ struct AnimationHeader {
             blends += "{"+quote(b.name)+","+number(b.duration)+","+number(b.value)+",inputs"+n(i)+"},\n";
         }
         if (!blends.empty()) out += "inline constexpr A::Rig::Blend blends[]{\n"+blends+"};\n";
+        if (!a.transitions.empty()) {
+            out += "inline constexpr A::Transition transitions[]{\n";
+            auto target = [&](Anim::Target t) { return "{"+n(t.index)+","+n(t.tree)+"}"; };
+            for (auto e : a.transitions)
+                out += "{"+target(e.from)+","+target(e.to)+",A::Trigger("+n(unsigned(e.trigger))+"),"+
+                    n(e.input)+","+number(e.threshold)+","+number(e.fade)+"},\n";
+            out += "};\n";
+        }
+        if (!skin.vertices.empty()) geometry(out,skin);
         return out+"inline constexpr A::Rig rig{"+n(a.spatial)+","+n(a.fps)+",bones,clips,"+
-               (blends.empty() ? "{}" : "blends")+"};\n}\n";
+               (blends.empty() ? "{}" : "blends")+","+(a.transitions.empty() ? "{}" : "transitions")+
+               ","+n(a.motionRoot)+"};\n}\n";
     }
 };
 
@@ -86,6 +122,34 @@ class AnimationStorage {
     }
   public:
     explicit AnimationStorage(Path root = {}) : root_(std::move(root)) {}
+    std::vector<std::string> sources() const {
+        std::vector<std::string> result;
+        for (auto folder : {"animation-sources","assets"}) {
+            const auto dir = root_/folder;
+            std::error_code error;
+            if (std::filesystem::is_symlink(dir,error) || error) continue;
+            for (std::filesystem::recursive_directory_iterator it(dir,std::filesystem::directory_options::skip_permission_denied,error),end;
+                 it!=end && !error; it.increment(error)) {
+                if (!it->is_regular_file(error) || it->is_symlink(error) ||
+                    !Alpha::Engine::Authoring::AnimationImport::accepts(it->path())) continue;
+                auto bytes = it->path().lexically_relative(root_).generic_u8string();
+                result.emplace_back(bytes.begin(),bytes.end());
+            }
+        }
+        std::ranges::sort(result);
+        return result;
+    }
+    Alpha::Engine::Result<Alpha::Engine::Authoring::AnimationSource> model(std::string_view key, unsigned fps) const {
+        using namespace Alpha::Engine;
+        auto sep = key.find('/');
+        if (sep == key.npos || (key.substr(0,sep)!="animation-sources" && key.substr(0,sep)!="assets"))
+            return fail("Choose a model under animation-sources or assets");
+        auto path = key.substr(sep+1);
+        auto result = Authoring::AnimationImport::load(root_/std::string(key.substr(0,sep)),
+            std::u8string(path.begin(),path.end()),fps);
+        if (result && !result->vertices.empty()) result->asset.skinSource = key;
+        return result;
+    }
     const Path& path() const { return path_; }
     static bool matches(const Path& p) { return p.filename().u8string().ends_with(u8".anim.json"); }
     std::string name() const {
@@ -140,14 +204,34 @@ class AnimationStorage {
         document.saved();
         return {};
     }
-    Status header(const Anim::Asset& asset, const std::string& name) const {
+    Status header(const Anim::Asset& asset, const std::string& name, StudioFiles* files = nullptr) const {
         using namespace Alpha::Engine;
         if (!valid(name) || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != name.npos)
             return fail("For C++ export use letters A-Z, digits or underscores");
         if (auto s = Anim::File::validate(asset); !s) return s;
         if (auto s = ensure(root_,"src/animations"); !s) return s;
-        auto bytes = AnimationHeader::encode(asset,name);
-        return createDocumentFile(root_/"src/animations"/(name+".hpp"),bytes);
+        std::vector<ProjectChange> outputs;
+        auto add = [&](Path path,std::string content) {
+            auto& change = outputs.emplace_back();
+            change.path = std::move(path);
+            change.after = std::move(content);
+            change.kind = ProjectChange::Kind::Create;
+        };
+        auto header = root_/"src/animations"/(name+".hpp");
+        if (asset.skinSource.empty()) add(header,AnimationHeader::encode(asset,name));
+        else {
+            auto source = model(asset.skinSource,asset.fps);
+            if (!source) return fail(source.error());
+            if (source->vertices.empty() || source->asset.bones.size() != asset.bones.size())
+                return fail("Skin or skeleton changed. Reimport before export");
+            for (unsigned i=0;i<asset.bones.size();++i)
+                if (asset.bones[i].name != source->asset.bones[i].name || asset.bones[i].parent != source->asset.bones[i].parent)
+                    return fail("Bone names and parents must match the skin source");
+            if (auto s = ensure(root_,"assets/shaders"); !s) return s;
+            add(header,AnimationHeader::encode(asset,name,source->skin()));
+            add(root_/"assets/shaders"/(name+"_skin.slang"),Authoring::AnimationImport::shader(unsigned(source->joints.size())));
+        }
+        return files ? files->commit(root_,outputs) : ProjectChanges::commit(root_,outputs);
     }
 };
 }

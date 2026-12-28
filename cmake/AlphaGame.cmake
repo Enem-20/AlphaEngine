@@ -442,6 +442,7 @@ function(alpha_deploy_assets target)
         target_compile_definitions(${target}Host PRIVATE ALPHA_PORTABLE_ASSET_ROOT="${asset_root}"
             ALPHA_GAME_SETTINGS="${target}.settings.asav")
     endif()
+    set(editor_shaders "")
     alpha_compile_shaders("${target}" "${game_ASSETS}" "${game_dir}" shader_dir shader_files "${asset_root}")
     file(GLOB_RECURSE materials CONFIGURE_DEPENDS RELATIVE "${game_ASSETS}" "${game_ASSETS}/*.[mM][aA][tT]")
     set(catalog "")
@@ -487,7 +488,7 @@ function(alpha_deploy_assets target)
     add_custom_target(${target}Assets
         COMMAND "${CMAKE_COMMAND}" "-DASSETS=${game_ASSETS}" "-DLUA=${game_LUA}" "-DCOMPONENTS=${component_dir}"
             "-DUI_ASSETS=${ui_assets}" "-DEDITOR_ASSETS=${editor_assets}" "-DPORTABLE=${game_PORTABLE}"
-            "-DSHADERS=${shader_dir}" "-DCATALOG=${index}"
+            "-DSHADERS=${shader_dir}" "-DEDITOR_SHADERS=${editor_shaders}" "-DCATALOG=${index}"
             "-DDEST=$<TARGET_FILE_DIR:${target}>/${asset_root}" "-DMANIFEST=${game_dir}/assets.txt"
             -P "${templates}/game/SyncAssets.cmake"
         DEPENDS ${shader_files}

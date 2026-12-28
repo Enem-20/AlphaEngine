@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../SpriteBatch.hpp"
+#include "../MeshBatch.hpp"
 
 namespace Alpha::Engine::Render::GL {
 
@@ -44,6 +45,11 @@ public:
         if (!item.shader && !item.mesh) {
             while (end < sorted.size() && sorted[end].filter == item.filter &&
                    compatibleSprites(item, sorted[end], item.texture, sorted[end].texture)) ++end;
+        }
+        if (mesh && !attributes && !ranges_.empty() && ranges_.back().mesh == mesh &&
+            !ranges_.back().attributes && compatibleMeshes(sorted[i - 1], item, ranges_.back().albedo, textures[0])) {
+            ranges_.back().end = end;
+            return end;
         }
         auto extra = textures.subspan(1, item.shader ? item.shader->textures.size() : 0);
         auto sameShader = [&](const ShaderDraw& a, const ShaderDraw& b) {

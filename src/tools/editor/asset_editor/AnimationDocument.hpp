@@ -1,5 +1,6 @@
 #pragma once
 #include <Alpha/Engine/AnimationFile.hpp>
+#include <Alpha/Engine/AnimationMotion.hpp>
 #include "UndoTree.hpp"
 #include <memory>
 
@@ -22,7 +23,7 @@ class AnimationDocument {
             }
             for (auto& tree : data.blends)
                 bytes += sizeof(tree) + tree.name.capacity() + tree.branches.capacity() * sizeof(Anim::Branch);
-            return bytes;
+            return bytes + data.transitions.capacity() * sizeof(Anim::Transition) + data.skinSource.capacity();
         }
     };
     UndoTree<Snapshot, 80, 16*1024*1024> history_;
@@ -56,6 +57,9 @@ class AnimationDocument {
     Channel channel{Channel::Roll};
     float fade{.25f};
     bool rest{};
+    bool machine{};
+    std::array<float,Anim::File::maxInputs> inputs{};
+    Alpha::Engine::Vec3 delta{};
     const Asset& asset() const { return *current_; }
     unsigned revision() const { return history_.head(); }
     bool dirty() const { return unsaved_ || revision() != history_.saved(); }
@@ -80,6 +84,9 @@ class AnimationDocument {
         bone = branch = 0;
         channel = Channel::Roll;
         rest = false;
+        machine = false;
+        inputs = {};
+        delta = {};
         unsaved_ = fresh;
         sync();
     }
@@ -131,7 +138,19 @@ class AnimationDocument {
         update(0);
     }
     void update(float dt) {
+        delta = {};
         if (rest) Anim::bind(asset(),pose);
+        else if (machine && player.playing && dt > 0) {
+            Anim::Controller controller{player};
+            if (controller.update(asset(),dt,pose,inputs)) {
+                if (controller.player.target != player.target) branch = 0;
+                player = controller.player;
+                delta = controller.delta;
+                if (!player.playing && std::ranges::any_of(asset().transitions,[&](auto e){
+                        return e.from == player.target && e.trigger == Anim::Trigger::Finished;
+                    })) Anim::changeState(asset(),player,pose,inputs);
+            } else player.playing = false;
+        }
         else player.update(asset(),std::max(dt,0.f),pose);
     }
     float snap(float time) {
@@ -196,9 +215,11 @@ class AnimationDocument {
         return status;
     }
     Status removeBone() {
+        if (asset().motionRoot == int(bone)) return Alpha::Engine::fail("Clear root motion before removing this bone");
         if (asset().bones.size() == 1 || std::ranges::any_of(asset().bones,[&](auto& b){return b.parent == int(bone);}))
             return Alpha::Engine::fail("Keep one bone and remove or reparent children first");
         return edit("Delete bone",[&](Asset& data) {
+            if (data.motionRoot > int(bone)) --data.motionRoot;
             data.bones.erase(data.bones.begin()+bone);
             for (auto& b : data.bones) if (b.parent > int(bone)) --b.parent;
             for (auto& c : data.clips) {
@@ -228,11 +249,16 @@ class AnimationDocument {
     }
     Status removeTarget() {
         auto target = player.target;
+        for (auto& edge : asset().transitions)
+            if (edge.from == target || edge.to == target) return Alpha::Engine::fail("Remove state transitions first");
         if (!tree() && asset().clips.size() == 1) return Alpha::Engine::fail("Keep at least one clip");
         for (auto& b : asset().blends)
             for (auto& child : b.branches)
                 if (child.target == target) return Alpha::Engine::fail("Still used by " + b.name);
         auto result = edit("Remove motion",[&](Asset& data){
+            for (auto& edge : data.transitions)
+                for (auto* end : {&edge.from,&edge.to})
+                    if (end->tree == target.tree && end->index > target.index) --end->index;
             if (tree()) data.blends.erase(data.blends.begin()+target.index);
             else data.clips.erase(data.clips.begin()+target.index);
             for (auto& b : data.blends)

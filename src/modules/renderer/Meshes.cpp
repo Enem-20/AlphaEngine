@@ -9,18 +9,6 @@
 namespace Alpha::Engine::Render {
 namespace {
 
-constexpr float degrees = std::numbers::pi_v<float> / 180.f;
-using Axes = std::array<Vec3, 3>;
-
-Axes rotation(Vec3 euler) {
-    const float x = euler.x * degrees, y = euler.y * degrees, z = euler.z * degrees;
-    const float cx = std::cos(x), cy = std::cos(y), cz = std::cos(z);
-    const float sx = std::sin(x), sy = std::sin(y), sz = std::sin(z);
-    return {Vec3{cz*cy, sz*cy, -sy},
-            Vec3{cz*sy*sx - sz*cx, sz*sy*sx + cz*cx, cy*sx},
-            Vec3{cz*sy*cx + sz*sx, sz*sy*cx - cz*sx, cy*cx}};
-}
-
 float dot(Vec3 a, Vec3 b) {
     return a.x*b.x + a.y*b.y + a.z*b.z;
 }
@@ -87,7 +75,11 @@ Meshes::Group& Meshes::Bin::group(View source) {
     return it->second;
 }
 
-void Meshes::add(std::size_t worker, std::size_t index, const MeshRenderer& mesh, const Transform& transform) {
+void Meshes::add(std::size_t worker, std::size_t index, const MeshRenderer& mesh, const Transform& transform, const MeshLod* lod) {
+    if (lod) {
+        bins_[worker].pending.push_back({{index, transform}, &mesh, lod});
+        return;
+    }
     bins_[worker].group({Kind::File, mesh.model.path}).instances.push_back({index, transform});
 }
 
@@ -129,6 +121,7 @@ Status Meshes::add(std::size_t worker, std::size_t index, std::uint64_t objectId
 Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
     auto status = prepare(services, scene, passes);
     for (auto& bin : bins_) {
+        bin.pending.clear();
         for (auto& [_, group] : bin.models) {
             group.instances.clear();
             group.changed.reset();
@@ -139,11 +132,19 @@ Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<
 
 Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
     const auto* choice = views_.primary();
+    const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
+    const bool hasMeshes = std::ranges::any_of(bins_, [](const Bin& b) { return !b.models.empty() || !b.pending.empty(); });
+    projections_.resolve(views_, passes, choice, hasMeshes, viewport);
     active_.clear();
     batches_.clear();
     std::size_t total = 0;
     for (std::size_t w = 0; w < bins_.size(); ++w) {
         auto& bin = bins_[w];
+        for (const auto& item : bin.pending) {
+            const auto& camera = projections_.camera(scene.shards[w].quads[item.instance.index].pass);
+            const auto& selected = item.lod->select(item.renderer->model, item.instance.transform.position, camera.eye);
+            bin.group({Kind::File, selected.path}).instances.push_back(item.instance);
+        }
         std::erase_if(bin.models, [](const auto& entry) { return entry.second.instances.empty(); });
         for (auto& [key, group] : bin.models) {
             auto it = cache_.try_emplace(key).first;
@@ -160,26 +161,8 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     for (const auto& item : active_) item.slot->second.active = false;
     scene.models.resize(active_.size());
     scene.meshes.resize(total);
-    const auto view = choice ? *choice : SceneViews::Camera{0, {}, Transform{.position = {0, 0, 5}, .rotation = {}}, {}};
-    struct Projection {
-        Axes axes;
-        Vec3 eye;
-        float focal;
-    };
-    auto projectFrom = [](Vec3 position, Vec3 angles, float fov) {
-        const auto focal = fov > 0.f && fov < 180.f ? 1.f / std::tan(fov * degrees * .5f) : 0.f;
-        return Projection{rotation(angles), position, focal};
-    };
-    const auto main = projectFrom(view.transform.position, view.transform.rotation, view.settings.verticalFov);
-    const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
-    std::vector<Projection> cameras;
-    views_.resolve(passes, choice, [&](std::size_t i, const GraphCamera& lens) {
-        if (!total) return;
-        if (cameras.empty()) cameras.resize(passes.size(), main);
-        cameras[i] = projectFrom(lens.position, lens.rotation, lens.verticalFov);
-    });
     if (!total) return {};
-    auto load = [&](std::size_t i) noexcept -> Status {
+    auto loadModel = [&](std::size_t i) noexcept -> Status {
         auto& [key, slot] = *active_[i].slot;
         const auto& path = key.name;
         if (key.kind != Kind::File) {
@@ -219,6 +202,15 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         scene.models[i] = slot.last;
         return {};
     };
+    auto load = [&](std::size_t i) noexcept -> Status {
+        if (auto result = loadModel(i); !result) return result;
+        auto& slot = active_[i].slot->second;
+        if (!slot.boundsVersion || slot.boundsVersion != slot.last.version()) {
+            slot.bounds.update(*slot.last);
+            slot.boundsVersion = slot.last.version();
+        }
+        return {};
+    };
     auto loaded = active_.size() == 1 ? load(0) : services.jobs.parallelFor(active_.size(), load, 1);
     if (!loaded) return loaded;
     auto project = [&](std::size_t i) noexcept -> Status {
@@ -228,7 +220,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         for (const auto& [index, transform, screen] : *batch.instances) {
             auto euler = transform.rotation;
             if (screen) euler.z = -euler.z;
-            const auto axes = rotation(euler);
+            const auto axes = SceneProjection::rotation(euler);
             const auto scale = transform.scale;
             const auto p = transform.position;
             auto& mesh = scene.meshes[out++];
@@ -242,7 +234,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
                 items[index].z = p.z;
                 continue;
             }
-            const auto& [camera, eye, focal] = cameras.empty() ? main : cameras[items[index].pass];
+            const auto& [camera, eye, focal] = projections_.camera(items[index].pass);
             if (focal == 0) return fail("Camera3D verticalFov must be between 0 and 180 degrees");
             const Vec3 delta{p.x - eye.x, p.y - eye.y, p.z - eye.z};
             auto row = [&](Vec3 axis, float factor) {
@@ -259,6 +251,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
             if (!finite(mesh.rowX) || !finite(mesh.rowY) || !finite(mesh.rowW))
                 return fail("Non-finite 3D transform or camera projection");
             items[index].mesh = &mesh;
+            mesh.minimumAspect = active_[batch.model].slot->second.bounds.minimumAspect(mesh);
             items[index].z = mesh.rowW[3];
         }
         return {};

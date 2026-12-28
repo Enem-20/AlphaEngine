@@ -119,14 +119,19 @@ struct ScenePass {
                     current = range.mesh;
                     gl.bindMesh(*current);
                 }
-                const auto values = item.world() ? meshConstants(item, targetWidth, targetHeight)
-                                                 : meshConstants(item, width, height);
-                gl.vertexAttrib4fv(1, values.color.data());
-                gl.vertexAttrib4fv(5, values.rowX.data());
-                gl.vertexAttrib4fv(6, values.rowY.data());
-                gl.vertexAttrib4fv(7, values.rowW.data());
-                gl.vertexAttrib4fv(8, values.uv.data());
-                gl.drawElements(GL_TRIANGLES, current->indexCount, GL_UNSIGNED_INT, nullptr);
+                const auto run = sorted.subspan(first, range.end - first);
+                if (!gl.meshInstances.draw(gl, run, current->indexCount, targetWidth, targetHeight)) {
+                    for (const auto& quad : run) {
+                        const auto values = quad.world() ? meshConstants(quad, targetWidth, targetHeight)
+                                                         : meshConstants(quad, width, height);
+                        gl.vertexAttrib4fv(1, values.color.data());
+                        gl.vertexAttrib4fv(5, values.rowX.data());
+                        gl.vertexAttrib4fv(6, values.rowY.data());
+                        gl.vertexAttrib4fv(7, values.rowW.data());
+                        gl.vertexAttrib4fv(8, values.uv.data());
+                        gl.drawElements(GL_TRIANGLES, current->indexCount, GL_UNSIGNED_INT, nullptr);
+                    }
+                }
                 first = range.end;
                 continue;
             }

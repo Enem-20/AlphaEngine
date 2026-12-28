@@ -22,6 +22,10 @@ foreach(header IN ITEMS
         authoring/MeshPreview.hpp
         authoring/MeshTarget.hpp
         authoring/ModelImport.hpp
+        authoring/AnimationSource.hpp
+        authoring/AnimationImport.hpp
+        authoring/AnimationGLTF.hpp
+        authoring/AnimationFBX.hpp
         authoring/ModelPlacement.hpp
         authoring/Origin.hpp
         authoring/PlaySession.hpp
@@ -44,7 +48,7 @@ endforeach()
 if(ALPHA_BUILD_RENDERER)
     configure_file("core/System.hpp" "${sdk}/System.hpp" COPYONLY)
 endif()
-set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/MeshTint.hpp graphics/Camera3D.hpp graphics/Primitive3D.hpp
+set(component_headers graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/MeshLod.hpp graphics/MeshTint.hpp graphics/Camera3D.hpp graphics/Primitive3D.hpp
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS
         core/Export.hpp

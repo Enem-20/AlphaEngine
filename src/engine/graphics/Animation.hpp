@@ -24,6 +24,13 @@ struct Branch {
     float threshold{};
     Target target{};
 };
+enum class Trigger { Above, Below, Finished };
+struct Transition {
+    Target from{}, to{};
+    Trigger trigger{};
+    unsigned input{};
+    float threshold{}, fade{.2f};
+};
 
 template<class Name, template<class> class List>
 struct Library {
@@ -55,6 +62,9 @@ struct Library {
     List<Bone> bones;
     List<Clip> clips;
     List<Blend> blends;
+    List<Transition> transitions{};
+    int motionRoot{-1};
+    Name skinSource{};
 
     int bone(std::string_view name) const {
         for (unsigned i = 0; i < bones.size(); ++i)

@@ -3,6 +3,14 @@
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 uv;
+#ifdef ALPHA_MESH_INSTANCES
+layout(location=3) in vec4 rowX;
+layout(location=4) in vec4 rowY;
+layout(location=5) in vec4 rowW;
+layout(location=6) in vec4 tint;
+layout(location=7) in vec4 rectangle;
+layout(push_constant) uniform View { float aspect; };
+#else
 layout(push_constant) uniform Mesh {
     vec4 rowX;
     vec4 rowY;
@@ -10,6 +18,7 @@ layout(push_constant) uniform Mesh {
     vec4 color;
     vec4 uvRect;
 } mesh;
+#endif
 
 layout(location = 0) flat out vec4 color;
 layout(location = 1) out vec2 texCoord;
@@ -18,10 +27,17 @@ layout(location = 3) out vec3 alphaPosition;
 
 void main() {
     vec4 p = vec4(position, 1.0);
+#ifdef ALPHA_MESH_INSTANCES
+    float w = dot(rowW, p);
+    gl_Position = vec4(dot(rowX * aspect, p), dot(rowY, p), w - 0.05, w);
+    texCoord = rectangle.xy + vec2(uv.x, 1.0 - uv.y) * rectangle.zw;
+    color = tint;
+#else
     float w = dot(mesh.rowW, p);
     gl_Position = vec4(dot(mesh.rowX, p), dot(mesh.rowY, p), w - 0.05, w);
     texCoord = mesh.uvRect.xy + vec2(uv.x, 1.0 - uv.y) * mesh.uvRect.zw;
     color = mesh.color;
+#endif
     alphaNormal = normal;
     alphaPosition = position;
 }

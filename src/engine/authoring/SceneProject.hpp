@@ -55,6 +55,12 @@ struct SceneProject {
                 if (!materialPath(o.material) || (!o.renderable() && !o.material.empty()))
                     return fail("Invalid material on " + o.name);
                 for (const auto& component : o.components) {
+                    if (component.type == "MeshLod") {
+                        const auto levels = o.modelLevels(component);
+                        if (!levels.valid() || (levels.medium && !modelPath(*levels.medium)) ||
+                            (levels.distant && !modelPath(*levels.distant)))
+                            return fail("Invalid MeshLod distances or model paths on " + o.name);
+                    }
                     if (component.type == "CameraView" || component.type == "RenderMask") {
                         const bool view = component.type == "CameraView";
                         for (const auto& field : component.fields) {

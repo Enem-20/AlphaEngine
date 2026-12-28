@@ -177,9 +177,14 @@ class Preview {
         int target = g.first(Op::Scene) ? g.first(Op::Scene)->id : 0;
         auto& image = images[target];
         image.resize(size * size);
+        auto store = [&](Vector color) {
+            if (!g.hdr)
+                for (auto& value : color) value = sat(value);
+            return color;
+        };
         for (int y = 0; y < size; ++y)
             for (int x = 0; x < size; ++x)
-                image[y * size + x] = surface((x + .5f) / size, (y + .5f) / size, plane, ops, light);
+                image[y * size + x] = store(surface((x + .5f) / size, (y + .5f) / size, plane, ops, light));
         if (effects) {
             std::array<int, Graph::limit + 1> usage{};
             for (int id : *passes)
@@ -196,7 +201,7 @@ class Preview {
                 out.resize(size * size);
                 for (int y = 0; y < size; ++y)
                     for (int x = 0; x < size; ++x)
-                        out[y * size + x] = post(n, images[n.inputs[0]], images[n.inputs[1]], x, y);
+                        out[y * size + x] = store(post(n, images[n.inputs[0]], images[n.inputs[1]], x, y));
                 for (int ref : n.inputs)
                     if (ref && !--usage[ref]) Image{}.swap(images[ref]);
             }

@@ -275,6 +275,8 @@ public:
         if constexpr (Deferred) workspace_.reset();
     }
 
+    Vec3 eye() const noexcept { return eye_; }
+
     [[nodiscard]] Status begin(unsigned width, unsigned height, Transform view = {.position={0,0,5}, .rotation={}},
                                Camera3D lens = {}, float nearPlane = .1f, float farPlane = 4096) {
         count_ = 0;

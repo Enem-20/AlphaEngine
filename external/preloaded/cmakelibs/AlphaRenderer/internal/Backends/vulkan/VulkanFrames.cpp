@@ -381,7 +381,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         return status;
     const auto& draws = frame.sprites.draws();
     const auto runs = draws.runs();
-    const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer()};
+    const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer(), frame.sprites.meshOffset()};
     const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
     const auto workload = adaptive ? std::bit_width(runs.size()) : 0;
     if (workload != workload_) {

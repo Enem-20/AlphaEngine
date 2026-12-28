@@ -24,6 +24,11 @@ struct Document {
         if (auto valid = graph.validate(); !valid) return fail(valid.error());
         if (!Alpha::Engine::MaterialRules::relativePath(graph.texture))
             return fail("Use a relative texture path under assets");
+        Object maps;
+        for (unsigned i = 0; i < Graph::MapCount; ++i) {
+            if (!Alpha::Engine::MaterialRules::relativePath(graph.maps[i])) return fail("Invalid material map path");
+            if (!graph.maps[i].empty()) maps[std::string(Graph::samplers[i])] = graph.maps[i];
+        }
         Array list;
         for (const auto& n : graph.nodes)
             list.emplace_back(Object{{"id", n.id},
@@ -37,6 +42,8 @@ struct Document {
         return Codec{}.serialize(Object{{"version", 1},
                                         {"nodes", std::move(list)},
                                         {"texture", graph.texture},
+                                        {"maps", std::move(maps)},
+                                        {"hdr", graph.hdr},
                                         {"generated", std::move(generated)},
                                         {"origin", values(graph.origin)},
                                         {"scale", values(graph.scale)},
@@ -71,6 +78,20 @@ struct Document {
             auto name = texture->getIf<std::string>();
             if (!name || !Alpha::Engine::MaterialRules::relativePath(*name)) return fail("Invalid albedo asset path");
             g.texture = *name;
+        }
+        if (auto hdr = json->find("hdr")) {
+            auto enabled = hdr->getIf<bool>();
+            if (!enabled) return fail("Invalid HDR setting");
+            g.hdr = *enabled;
+        }
+        if (auto maps = json->find("maps")) {
+            if (!maps->getIf<Object>()) return fail("Expected a set of PBR maps");
+            for (unsigned i = 0; i < Graph::MapCount; ++i)
+                if (auto value = maps->find(Graph::samplers[i])) {
+                    auto path = value->getIf<std::string>();
+                    if (!path || !Alpha::Engine::MaterialRules::relativePath(*path)) return fail("Invalid material map path");
+                    g.maps[i] = *path;
+                }
         }
         if (!vector(json->find("origin"), g.origin) || !vector(json->find("scale"), g.scale) ||
             !vector(json->find("eye"), g.eye))

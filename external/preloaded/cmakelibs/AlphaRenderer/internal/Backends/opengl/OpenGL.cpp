@@ -2,6 +2,7 @@
 #include "GpuTimer.hpp"
 #include "Programs.hpp"
 #include "FrameRenderer.hpp"
+#include "MeshStream.hpp"
 #include "EmbeddedFrame.hpp"
 #include "MaterialResources.hpp"
 #include "../OverlayFills.hpp"
@@ -41,6 +42,7 @@ struct GLWindow {
     SDL_GLContext context{};
     GLuint program{}, indexBuffer{}, vertexBuffer{}, vao{};
     SpriteStream instances;
+    MeshStream meshInstances;
     Programs programs;
     Framebuffers framebuffers;
     FrameRenderer renderer{framebuffers};
@@ -105,6 +107,7 @@ struct GLWindow {
                 renderer.release(*this);
                 programs.clear(programs.destroy);
                 instances.release(*this);
+                meshInstances.release(*this);
                 if (vertexBuffer) deleteBuffers(1, &vertexBuffer);
             }
             SDL_GL_DestroyContext(context);
@@ -118,6 +121,7 @@ struct GLWindow {
             vertexBuffer = 0;
         }
         instances.release(pending);
+        meshInstances.release(pending);
         renderer.retire(pending);
         if (embedded) embedded->retire(pending);
         programs.clear([&](GLuint id) { pending.program(id); });
@@ -327,6 +331,7 @@ struct GLWindow {
         activeTexture(GL_TEXTURE0);
         if (auto status = createBuffers(); !status) return status;
         instances.init(*this);
+        meshInstances.init(*this);
         if (auto status = checkGL(); !status) return status;
         if (embedded) {
             activeMode = PresentMode::Immediate;

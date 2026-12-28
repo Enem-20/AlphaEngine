@@ -1,8 +1,10 @@
 #pragma once
 #include "AnimationStudio.hpp"
+#include "AnimationMotionChecks.hpp"
 
 namespace Editor {
 inline Status checkAnimation(const std::filesystem::path& root) {
+    if (auto status = checkAnimationMotion(root/"Motion"); !status) return status;
     using enum Anim::Channel;
     auto close = [](float a,float b){return std::abs(a-b) < .0002f;};
     Anim::Key keys[]{{0,0,Anim::Curve::Step},{1,1,Anim::Curve::Smooth,1}};

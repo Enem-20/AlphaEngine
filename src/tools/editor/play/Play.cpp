@@ -101,10 +101,11 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
         Editor::PlayDebug<Game>::systems, Editor::PlayDebug<Game>::enableSystem,
         debugFrame<Game>,
 #ifdef ALPHA_EDITOR_DEBUG_DRAW
-        true
+        true,
 #else
-        false
+        false,
 #endif
+        Alpha::Engine::BehaviorTrace::recorder
     };
     return &api;
 }

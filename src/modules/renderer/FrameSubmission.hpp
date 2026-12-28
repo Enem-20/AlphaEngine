@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MeshBatch.hpp"
+
 #include "GraphicsPlan.hpp"
 #include "Materials.hpp"
 #include "SpriteBatch.hpp"
@@ -49,6 +51,9 @@ class FrameSubmission {
         }
         static auto version(const Asset<Texture>* asset) { return asset ? asset->version() : 0; }
         bool same(const Quad& a, const Quad& b) const {
+            if (a.mesh)
+                return (frame.backend == GraphicsBackend::Vulkan || frame.backend == GraphicsBackend::OpenGL33) &&
+                       compatibleMeshes(a, b, version(a.texture), version(b.texture));
             auto shader = [&](const ShaderDraw& first, const ShaderDraw& second) {
                 return frame.backend != GraphicsBackend::Vulkan && first.program->version == second.program->version &&
                        std::ranges::equal(first.words, second.words) &&
@@ -64,7 +69,7 @@ class FrameSubmission {
                 if (first >= endBatch && !q.mesh)
                     endBatch = frame.backend == GraphicsBackend::Vulkan ? last : first + spriteBatchSize;
                 auto end = first + 1;
-                while (end < last && end < endBatch && same(q, scene.sorted[end])) ++end;
+                while (end < last && (q.mesh || end < endBatch) && same(q, scene.sorted[end])) ++end;
                 auto& draw = frame.draws.emplace_back();
                 draw.kind = q.mesh ? Kind::Mesh : q.triangle ? Kind::Triangles : Kind::Sprites;
                 draw.pass = node ? node->name : q.overlayWindow ? "Overlay" : "Scene";
@@ -75,7 +80,7 @@ class FrameSubmission {
                 }
                 draw.target = node ? node->target : "screen";
                 draw.instances = end - first;
-                draw.triangles = q.mesh ? (*q.mesh->model)->indices.size() / 3 : draw.instances * (q.triangle ? 1 : 2);
+                draw.triangles = draw.instances * (q.mesh ? (*q.mesh->model)->indices.size() / 3 : q.triangle ? 1 : 2);
                 draw.blend = q.blend;
                 draw.filter = q.filter;
                 draw.state = q.state;

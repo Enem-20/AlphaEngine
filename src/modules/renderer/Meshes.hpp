@@ -2,9 +2,11 @@
 
 #include "RenderTypes.hpp"
 #include "Primitives.hpp"
-#include "SceneViews.hpp"
+#include "SceneProjection.hpp"
+#include "MeshBounds.hpp"
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/MeshLod.hpp>
 #include <Alpha/Contracts/RenderFrame.hpp>
 #include <map>
 #include <optional>
@@ -26,6 +28,7 @@ struct MeshServices {
 
 class Meshes {
     SceneViews views_;
+    SceneProjections projections_;
     enum class Kind { File, Primitive, Custom };
     template<class Name> struct Source {
         Kind kind;
@@ -45,12 +48,20 @@ class Meshes {
         std::vector<Instance> instances;
         std::optional<MeshData> changed;
     };
+    struct PendingLod {
+        Instance instance;
+        const MeshRenderer* renderer;
+        const MeshLod* lod;
+    };
     struct alignas(64) Bin {
+        std::vector<PendingLod> pending;
         std::map<Key, Group, Less> models;
         Group& group(View source);
     };
     struct ModelSlot {
         Asset<Model> last;
+        MeshBounds bounds;
+        std::uint64_t boundsVersion{};
         std::uint64_t checked{};
         std::string diagnostic;
         std::size_t index{};
@@ -72,6 +83,7 @@ class Meshes {
 
     Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>);
 public:
+    const SceneProjections& projections() const noexcept { return projections_; }
     explicit Meshes(std::size_t workers) : views_(workers), bins_(workers) {}
     void camera(std::size_t worker, std::uint64_t id, const Camera3D& lens, const Transform& transform, CameraView view = {}) {
         views_.submit(worker, {id, lens, transform, view});
@@ -80,7 +92,7 @@ public:
     void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {
         bins_[worker].group({Kind::Primitive, shape, 0}).instances.push_back({index, transform});
     }
-    void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&);
+    void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&, const MeshLod* = nullptr);
     [[nodiscard]] Status add(std::size_t worker, std::size_t index, std::uint64_t objectId,
                              const Drawable&, const Transform&);
     Status resolve(const MeshServices&, Snapshot&, std::span<const ScenePass> = {});

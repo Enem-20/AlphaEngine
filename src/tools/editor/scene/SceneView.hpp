@@ -81,7 +81,7 @@ class SceneView {
                     auto* paint = pick ? nullptr : surface(secondary ? object.extraPrimitive()->material : object.material);
                     if (paint) paintTarget.paints.push_back(paint);
                     if (secondary) return {p.secondary.shape, p.primitiveTransform(), p.secondary.color, paint};
-                    return {p.role, p.transform(), p.rgb(), paint, p.model};
+                    return {p.role, p.transform(), p.rgb(), paint, p.model ? object.modelAt(eye.position).c_str() : nullptr};
                 },
                 target, edit.index, pick, &meshes_, pick ? nullptr : &selection);
         };

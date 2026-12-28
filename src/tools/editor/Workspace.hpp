@@ -836,7 +836,7 @@ class Workspace {
         if (!commit()) return;
         if (auto s = studio_.open(key, file, components_.sources(), [this](const auto& path) {
             return script_.modified(path);
-        }); !s) report(std::move(s), {});
+        }, catalog_); !s) report(std::move(s), {});
     }
     void action(std::string_view key) {
         if (key == "LiveReload") {
@@ -1936,7 +1936,7 @@ class Workspace {
     Status drawFrame(Window* window, float dt = 1.f / 60) {
         auto profileFrame = dock_.profile(runtime_);
         if (studio_.active()) {
-            studio_.draw(ui_, input_.take(window), window, dt, runtime_.draw());
+            studio_.draw(ui_, input_.take(window), window, dt, runtime_.draw(), &runtime_);
             auto changes = studio_.changes();
             if (!changes.empty()) {
                 files_.assetsChanged();

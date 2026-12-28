@@ -38,7 +38,8 @@ function(alpha_fixed_headers sdk)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()
     foreach(header IN ITEMS core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
-            graphics/Animation.hpp graphics/Particles.hpp
+            graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
+            scene/BehaviorTrace.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
             graphics/PlayerInput2D.hpp graphics/Display2D.hpp graphics/DialogueInput.hpp graphics/SpriteBatch2D.hpp graphics/SceneLights2D.hpp graphics/SpriteShadow2D.hpp
             graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
@@ -46,7 +47,7 @@ function(alpha_fixed_headers sdk)
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
             core/Game.hpp core/GameLoop.hpp core/Launch.hpp core/Runtime.hpp core/Shared.hpp core/Settings.hpp scene/GameObject.hpp
-            scripting/Script.hpp graphics/MeshRenderer.hpp graphics/MeshTint.hpp graphics/Panel.hpp graphics/Column.hpp graphics/Screen.hpp graphics/Material.hpp graphics/Drawable.hpp
+            scripting/Script.hpp graphics/MeshRenderer.hpp graphics/MeshLod.hpp graphics/MeshTint.hpp graphics/Panel.hpp graphics/Column.hpp graphics/Screen.hpp graphics/Material.hpp graphics/Drawable.hpp
             core/GameInput.hpp core/GameDevice.hpp core/GameSettings.hpp
             core/GameLimits.hpp scene/GameScene.hpp resources/GameResources.hpp
             graphics/GameUI.hpp graphics/WidgetNames.hpp graphics/WidgetStorage.hpp graphics/WidgetLayoutPolicy.hpp graphics/WidgetSchema.hpp graphics/WidgetTree.hpp graphics/WidgetProperties.hpp graphics/GameHud.hpp graphics/JsonUI.hpp graphics/CanvasExport.hpp graphics/LuaUI.hpp graphics/GameMesh.hpp graphics/GameFrame.hpp graphics/GameWindows.hpp

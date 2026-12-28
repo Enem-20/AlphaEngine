@@ -144,6 +144,10 @@ Status Materials::apply(std::size_t worker, std::size_t index, Quad& quad, const
 }
 
 void Materials::Binding::commit(const std::shared_ptr<ShaderPacket>& packet) {
+    // The reflected names are owned by the immutable program retained by previous.
+    const auto* program = packet ? packet->program.get() : nullptr;
+    if (program != (previous ? previous->program.get() : nullptr))
+        scene = SceneUniforms(program);
     if (previous && previous.use_count() == 1 && packet && previous->program == packet->program) {
         previous->images.clear();
         previous->streams.clear();
@@ -309,7 +313,8 @@ bool Materials::parallelPreparation(std::size_t uses, std::size_t count, const R
     return false;
 }
 
-Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, bool vulkan, ShaderLimits limits) {
+Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, bool vulkan, ShaderLimits limits,
+                          const SceneProjections* views, std::span<const ScenePass> passes) {
     const auto& host = services.resources;
     active_.clear();
     std::size_t materialUses = 0;
@@ -346,6 +351,7 @@ Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, 
         auto& [key, binding] = *active_[i];
         auto& packet = snapshot.shaders[i];
         if (auto result = binding.refresh(host, key, vulkan, limits, bins_, snapshot, packet); !result) return result;
+        const auto& uniforms = binding.scene;
         std::size_t draw = 0;
         auto& texture = snapshot.textures[i];
         texture = binding.texture;
@@ -365,7 +371,9 @@ Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, 
                 if (auto valid = validate(quad.state, limits); !valid) return valid;
                 if (texture) quad.texture = &texture;
                 if (packet) {
-                    quad.shader = &packet->draws[draw++];
+                    auto& entry = packet->draws[draw++];
+                    if (views && uniforms.active()) uniforms.apply(quad, entry, *views, passes);
+                    quad.shader = &entry;
                     if (quad.mesh && !packet->streams.empty()) {
                         auto it = packet->streams.find(quad.id);
                         if (it == packet->streams.end()) return fail("Missing captured vertex stream");

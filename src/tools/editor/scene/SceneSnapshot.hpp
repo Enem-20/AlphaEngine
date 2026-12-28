@@ -5,17 +5,17 @@
 
 namespace Editor {
 namespace scene_snapshot {
-inline auto fields(const Object& o) {
+inline auto fields(const Object& o, const Transform& eye) {
     return std::tuple_cat(std::tie(o.x,o.y,o.z,o.rx,o.ry,o.rz,o.width,o.height,o.depth,o.scaleX,o.scaleY,o.scaleZ,
-                                  o.parts,o.color,o.material,o.model),
+                                  o.parts,o.color,o.material,o.modelAt(eye.position)),
                           std::tuple{o.renderMask(),o.cameraMask(),o.channel(),o.cameraPriority()});
 }
-inline auto values(const Object& o) {
-    return std::apply([](const auto&... fields) { return std::make_tuple(fields...); },fields(o));
+inline auto values(const Object& o, const Transform& eye) {
+    return std::apply([](const auto&... fields) { return std::make_tuple(fields...); },fields(o,eye));
 }
 }
 struct SceneSnapshot {
-    std::vector<decltype(scene_snapshot::values(std::declval<const Object&>()))> objects;
+    std::vector<decltype(scene_snapshot::values(std::declval<const Object&>(), Transform{}))> objects;
     std::vector<std::pair<std::size_t, Object::Component>> primitives;
     std::array<float,6> camera{};
     int width{}, height{}, activeSelection{-1};
@@ -36,7 +36,7 @@ struct SceneSnapshot {
         if (current.size()!=objects.size()) return false;
         std::size_t p{};
         for (std::size_t i=0; i<current.size(); ++i) {
-            if (scene_snapshot::fields(current[i]) != objects[i]) return false;
+            if (scene_snapshot::fields(current[i], eye) != objects[i]) return false;
             if (auto* extra = current[i].extraPrimitive()) {
                 if (p >= primitives.size() || primitives[p].first != i ||
                     primitives[p].second.fields != extra->fields || primitives[p].second.material != extra->material)
@@ -61,7 +61,7 @@ struct SceneSnapshot {
         primitives.clear();
         for (const auto& obj : edit.scene().objects) {
             if (auto* extra = obj.extraPrimitive()) primitives.emplace_back(objects.size(), *extra);
-            objects.push_back(scene_snapshot::values(obj));
+            objects.push_back(scene_snapshot::values(obj, eye));
         }
     }
 };
