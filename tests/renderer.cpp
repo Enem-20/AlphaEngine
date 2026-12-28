@@ -106,6 +106,8 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
         // the layout steady for several frames, then move every boundary.
         const unsigned step = 1u << ((frame / 6) % 4);
         const auto color = [&](unsigned x, unsigned y) {
+            // Change only the last tile after two otherwise identical frames.
+            if (frame % 3 == 2 && x >= width - step && y >= height - step) return 0xffffffu;
             return 0xffu << (8 * ((x / step + y / step + frame / 3) % 3));
         };
         for (unsigned y = 0; y < height; y += step)

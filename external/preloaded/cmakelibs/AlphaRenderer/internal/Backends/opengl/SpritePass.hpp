@@ -12,7 +12,7 @@ struct Vertex {
 
 struct SpriteStaging {
     std::vector<Vertex> vertices;
-    std::vector<SpriteInstance> instances;
+    SpritePacking sprites;
 
     void expand(const auto& gl, std::span<const Quad> batch) {
         vertices.clear();
@@ -35,14 +35,6 @@ struct SpriteStaging {
         gl.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)),
                       vertices.data(), GL_STREAM_DRAW);
     }
-
-    std::span<const SpriteInstance> pack(std::span<const Quad> batch) {
-        instances.clear();
-        instances.reserve(batch.size());
-        for (const auto& item : batch)
-            if (!item.mesh) instances.emplace_back(item);
-        return instances;
-    }
 };
 
 class SpritePass {
@@ -54,7 +46,7 @@ class SpritePass {
 
     void upload(const auto& gl, std::size_t first) {
         auto batch = items_.subspan(first, std::min(batchSize, items_.size() - first));
-        if (stream_) stream_->upload(gl, staging_.pack(batch));
+        if (stream_) stream_->upload(gl, staging_.sprites.pack(batch));
         else staging_.expand(gl, batch);
         end_ = first + batch.size();
         offset_ = 0;

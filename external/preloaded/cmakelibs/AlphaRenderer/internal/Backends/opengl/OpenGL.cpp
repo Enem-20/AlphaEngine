@@ -4,6 +4,7 @@
 #include "FrameRenderer.hpp"
 #include "EmbeddedFrame.hpp"
 #include "MaterialResources.hpp"
+#include "OverlayFills.hpp"
 #include "DeferredDeletes.hpp"
 #include <cstdio>
 
@@ -354,6 +355,7 @@ struct GLWindow {
         auto render = [&](int width, int height) {
             const bool timed = request && timer.begin(profile, request);
             auto status = renderer.draw(*this, host, sorted, list, staging, view, width, height);
+            if (!status) instances.invalidate();
             if (timed) timer.end();
             return status;
         };
@@ -417,6 +419,7 @@ struct OpenGL::Impl {
     std::unique_ptr<GLWindow> main;
     std::map<WindowId, GLWindow> extra;
     SpriteStaging staging;
+    OverlayFills fills;
     MaterialResources resources;
     DrawList list;
     struct Draw {
@@ -564,6 +567,7 @@ Status OpenGL::draw(std::span<Quad> sorted, std::span<const WindowView> views) {
         project |= view.camera != Camera2D{};
     }
     if (draws.empty()) return impl_->idle();
+    impl_->fills.batch(sorted);
     if (project && !sorted.empty()) {
         const auto prepare = [&](std::size_t i) noexcept {
             auto& draw = draws[i];

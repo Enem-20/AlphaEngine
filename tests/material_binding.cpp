@@ -4,6 +4,8 @@
 #include "opengl/TextureCache.hpp"
 #include "opengl/DeferredDeletes.hpp"
 #include "opengl/DrawList.hpp"
+#include "opengl/OverlayFills.hpp"
+#include "opengl/SpritePacking.hpp"
 #include <chrono>
 #include <limits>
 #include <set>
@@ -162,6 +164,70 @@ static void deferredDeletes() {
     pending.flush(gl);
 }
 
+static void overlayFills() {
+    GL::OverlayFills fills;
+    std::array<std::uint8_t, 4 * 3 * 4> pixels{};
+    pixels.fill(255);
+    pixels[3] = 0;
+    const Texture image{4, 3, pixels};
+    auto load = [&](unsigned version) {
+        return MUST(Asset<Texture>::take({Texture::assetType, sizeof(Texture), alignof(Texture), &image, version}));
+    };
+    auto atlas = load(1);
+    std::array<Quad, 4> row{};
+    for (auto& q : row) q.overlayWindow = 1;
+    row.front().texture = row.back().texture = &atlas;
+    row[1].color = {.75f, .5f, .25f, .5f};
+    auto packed = row;
+    fills.batch(packed);
+    CHECK(packed[1].texture == &atlas && packed[2].texture == &atlas);
+    CHECK(packed[1].color == row[1].color && packed[1].uv == std::array{.625f, .5f, 0.f, 0.f});
+    GL::DrawList list;
+    CHECK(list.append(packed, 0, std::array{1u}, nullptr, 0) == packed.size());
+    const auto isolated = [&](auto edit) {
+        auto items = row;
+        edit(items);
+        fills.batch(items);
+        CHECK(!items[1].texture && !items[2].texture);
+    };
+    isolated([](auto& items) { items[0].overlayWindow = 0; });
+    isolated([](auto& items) { items[3].overlayWindow = 2; });
+    isolated([](auto& items) { items[2].renderTexture = 1; });
+    ShaderDraw shader{};
+    isolated([&](auto& items) { items[1].shader = &shader; });
+    isolated([](auto& items) { items[2].blend = MaterialBlend::Additive; });
+    // Reload the same handle without a fully opaque 3x3 patch.
+    pixels.back() = 254;
+    atlas = load(2);
+    isolated([](auto&) {});
+}
+
+static void spritePacking() {
+    GL::SpritePacking packing;
+    MeshDraw mesh{};
+    std::array<Quad, 4> quads{};
+    quads[1].mesh = &mesh;
+    quads[2].triangle = true;
+    quads[3].mesh = &mesh;
+    auto batch = packing.pack(quads);
+    CHECK(batch.revision && batch.instances.size() == 2);
+    const auto first = batch.revision;
+    Asset<Texture> texture;
+    quads[0].texture = &texture;
+    quads[1].color[0] = 1;
+    CHECK(packing.pack(quads).revision == first);
+    // Triangle UVs also occupy the last two position slots.
+    quads[2].coordinates[5] = 255;
+    batch = packing.pack(quads);
+    CHECK(batch.revision != first && batch.instances[1].xy[7] == 1);
+    CHECK(packing.pack(quads).revision == batch.revision);
+    const auto shorter = packing.pack(std::span(quads).first(1));
+    CHECK(shorter.revision != batch.revision && shorter.instances.size() == 1);
+    CHECK(packing.pack(quads).revision != shorter.revision);
+    quads[0].xy[0] = -0.f;
+    CHECK(std::signbit(packing.pack(quads).instances[0].xy[0]));
+}
+
 static void spriteRuns() {
     std::array<Quad, 8> quads{};
     GL::DrawList list;
@@ -191,6 +257,8 @@ static void spriteRuns() {
 }
 
 int main() {
+    overlayFills();
+    spritePacking();
     spriteRuns();
     textureReuse();
     deferredDeletes();
