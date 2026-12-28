@@ -1,5 +1,6 @@
 #include "StudioHost.hpp"
 #include "AnimationStudio.hpp"
+#include "AudioStudio.hpp"
 #include "BehaviorStudio.hpp"
 #include "EditorProject.hpp"
 #include "EffectStudio.hpp"
@@ -13,6 +14,7 @@ struct StudioType {
     std::string_view suffix, key;
 };
 constexpr StudioType types[]{{".anim.json", "AnimationStudio"},
+                             {".mixer.json", "AudioStudio"},
                              {".fx.json", "EffectStudio"},
                              {".ecs.json", "BehaviorStudio"},
                              {".world.json", "WorldStudio"},
@@ -20,7 +22,7 @@ constexpr StudioType types[]{{".anim.json", "AnimationStudio"},
 } // namespace
 
 struct StudioHost::Active {
-    std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio, WorldStudio> studio;
+    std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio, WorldStudio, AudioStudio> studio;
 };
 StudioHost::StudioHost() = default;
 StudioHost::~StudioHost() = default;
@@ -50,7 +52,9 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
             animation.open();
         else
             result = animation.open(path);
-    } else if (key == "EffectStudio")
+    } else if (key == "AudioStudio")
+        result = next->studio.emplace<AudioStudio>().open(project.root, path, &files_);
+    else if (key == "EffectStudio")
         result = next->studio.emplace<EffectStudio>().open(project.root, path, &files_);
     else if (key == "BehaviorStudio") {
         auto& behavior = next->studio.emplace<BehaviorStudio>();

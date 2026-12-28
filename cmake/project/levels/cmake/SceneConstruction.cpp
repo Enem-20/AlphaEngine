@@ -4,17 +4,26 @@
 #endif
 
 namespace Gameplay {
-Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Placement& placement) {
+Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Placement& placement,
+                                             unsigned slot, bool defaults) {
     auto object = runtime.createPersistentObject(placement.name);
     if (!object)
         return Alpha::Engine::fail(object.error());
     const auto id = (*object)->id();
-#if ALPHA_EDITOR
-    ids.push_back(id);
-    ++size;
-#else
-    ids[size++] = id;
+#if ALPHA_WORLD_OBJECTS
+    if (slot != ~0u) {
+        ids[slot] = id;
+        if (!defaults) return {};
+    } else
 #endif
+    {
+#if ALPHA_EDITOR
+        ids.push_back(id);
+        ++size;
+#else
+        ids[size++] = id;
+#endif
+    }
     (*object)->transform() = placement.transform();
     if (placement.role == Layout::Role::Camera) {
         auto lens = (*object)->addComponent(

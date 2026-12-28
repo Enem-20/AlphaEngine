@@ -18,6 +18,8 @@ struct RegionHooks {
     void* context{};
     Status (*enter)(void*, unsigned, std::span<const unsigned char>){};
     void (*leave)(void*, unsigned){};
+    // Failure keeps the region live. A scene shutdown skips this callback.
+    Status (*retire)(void*, unsigned){};
 };
 
 struct StreamUsage {
@@ -60,13 +62,17 @@ template<unsigned N> class RegionSelection {
     Candidate near_[N];
     unsigned count_{};
 public:
-    void update(std::span<const WorldRegion> regions, Vec3 eye, const RegionRecord* records, unsigned budget,
+    void update(std::span<const WorldRegion> regions, std::span<const Vec3> eyes, const RegionRecord* records, unsigned budget,
                 auto resident, const RegionPreparation* preparation = nullptr) {
         count_ = 0;
         auto distance = [&](unsigned i) {
             const auto& region = regions[i];
-            const float x = region.center.x - eye.x, y = region.center.y - eye.y, z = region.center.z - eye.z;
-            const float d = x * x + y * y + z * z;
+            float d = 3.4e38f;
+            for (auto eye : eyes) {
+                const float x = region.center.x - eye.x, y = region.center.y - eye.y, z = region.center.z - eye.z;
+                const float value = x*x + y*y + z*z;
+                if (value < d) d = value;
+            }
             if (d > region.keepRadius * region.keepRadius || (d > region.loadRadius * region.loadRadius && !resident(i)))
                 return -1.f;
             return d;
@@ -138,6 +144,7 @@ class WorldStream {
     const RegionPreparation* preparation_{};
     StreamUsage usage_{};
     Vec3 last_{};
+    unsigned observers_{};
     Slot* pending_{};
     bool dirty_{true}, busy_{}, preparing_{};
 
@@ -164,14 +171,21 @@ class WorldStream {
         --usage_.resident;
         ++usage_.evicted;
     }
-    void select(Vec3 eye) {
+    Status select(std::span<const Vec3> eyes) {
         selected_.update(
-            regions_, eye, records(), usage_.budget - indexBytes(), [&](unsigned id) { return !view(id).empty(); },
+            regions_, eyes, records(), usage_.budget - indexBytes(), [&](unsigned id) { return !view(id).empty(); },
             preparation_);
-        for (auto& slot : slots_)
-            if (&slot != pending_ && slot.index != empty && !selected_.contains(slot.index)) leave(slot);
-        last_ = eye;
+        dirty_ = true;
+        for (auto& slot : slots_) {
+            if (&slot == pending_ || slot.index == empty || selected_.contains(slot.index)) continue;
+            if (hooks_.retire)
+                if (auto s = hooks_.retire(hooks_.context, slot.index); !s) return s;
+            leave(slot);
+        }
+        last_ = eyes.front();
+        observers_ = unsigned(eyes.size());
         dirty_ = false;
+        return {};
     }
     Status complete() {
         auto& slot = *pending_;
@@ -248,10 +262,17 @@ public:
     }
 
     [[nodiscard]] Status update(auto& runtime, Vec3 eye) {
+        return updateViews(runtime, {&eye, 1});
+    }
+    [[nodiscard]] Status updateViews(auto& runtime, std::span<const Vec3> eyes, bool changed = true) {
         if (busy_ || !index_.data) return fail("World stream unavailable");
-        if (!detail::validRegionPoint(eye)) return fail("Invalid streaming position");
+        if (eyes.empty()) return fail("World stream needs an observer");
+        for (auto eye : eyes) if (!detail::validRegionPoint(eye)) return fail("Invalid streaming position");
         UpdateGuard guard(busy_);
-        if (dirty_ || last_.x != eye.x || last_.y != eye.y || last_.z != eye.z) select(eye);
+        const auto eye = eyes.front();
+        if (dirty_ || observers_ != eyes.size() || (eyes.size() > 1 && changed) ||
+            last_.x != eye.x || last_.y != eye.y || last_.z != eye.z)
+            if (auto s = select(eyes); !s) return s;
         if (pending_) {
             if (auto status = complete(); !status || pending_) return status;
         }
@@ -285,6 +306,10 @@ public:
         return {};
     }
 
+    bool pending(unsigned id) const { return pending_ && pending_->index == id; }
+    unsigned bytes(unsigned id) const {
+        return id < regions_.size() && (pending(id) || !view(id).empty()) ? records()[id].allocation() : 0;
+    }
     std::span<const unsigned char> view(unsigned id) const {
         if (id != empty)
             for (const auto& slot : slots_)

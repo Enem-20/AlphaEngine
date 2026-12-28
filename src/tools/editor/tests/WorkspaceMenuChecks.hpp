@@ -31,7 +31,7 @@ inline Status checkWorkspaceMenu(Surface& ui) {
     click(166, 10);
     if (click(210, 42) != "Profiler") return fail("Cannot switch from File to View / Profiler");
     y = 42;
-    for (auto key : {"ShaderStudio", "AnimationStudio", "EffectStudio", "BehaviorStudio", "WorldStudio", "LiveReload"}) {
+    for (auto key : {"ShaderStudio", "AnimationStudio", "EffectStudio", "BehaviorStudio", "WorldStudio", "AudioStudio", "LiveReload"}) {
         click(212, 10);
         if (click(216, y) != key) return fail("Cannot navigate Tools menu to " + std::string(key));
         y += 22;

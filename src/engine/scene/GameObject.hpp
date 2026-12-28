@@ -31,6 +31,7 @@ using gameplay::GameObject;
 namespace Alpha::Json { struct Value; }
 
 namespace Alpha::Engine {
+template<bool Reading> class FixedArchive;
 struct LuaComponent {};
 
 namespace detail {
@@ -182,6 +183,8 @@ public:
     const Transform& transform() const noexcept;
     ComponentReader components() const noexcept;
     bool active() const noexcept;
+    [[nodiscard]] Status captureRegion(FixedArchive<false>& out) const;
+    [[nodiscard]] Status restoreRegion(FixedArchive<true>& in);
     void setActive(bool active) noexcept;
 
     template<class T> [[nodiscard]] Result<T*> addComponent(const T& initial = {}) {

@@ -357,6 +357,11 @@ void selectionContracts() {
 }
 
 void componentProperties() {
+    // The scene inspector visits one named field at a time, while the save
+    // archive builds one schema from all members in a single visit.
+    static_assert(fixedSchema<Physics::ContinuousCollision>() && fixedSchema<Physics::Joint2D>() &&
+                  fixedSchema<Physics::Joint3D>() && fixedSchema<Physics::MeshCollider3D>() &&
+                  fixedSchema<Physics::ConvexCollider3D>() && fixedSchema<AudioSource>());
     using Gameplay::Layout::setProperty;
     using Gameplay::Layout::Property;
     struct Fields {
@@ -371,6 +376,10 @@ void componentProperties() {
     const Property values[]{{"mode", 4}, {"label", "Actor"}, {"mesh", "models/actor.obj"},
                             {"serial", "18446744073709551615"}, {"signedId", "-9223372036854775808"},
                             {"visible", 1}};
+    const Property sound[]{{"clip", "audio/bell.adpcm"}, {"volume", .75}};
+    const Property invalid[]{{"nearDistance", 5}, {"farDistance", 1}};
+    CHECK(Gameplay::Layout::configure({"AudioSource", sound, 2}, nullptr));
+    CHECK(!Gameplay::Layout::configure({"AudioSource", invalid, 2}, nullptr));
     unsigned visited{};
     Gameplay::Layout::properties(fields, [&](const char* name, auto& field) {
         CHECK(visited < std::size(values) && values[visited].matches(name));

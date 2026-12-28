@@ -55,6 +55,18 @@ Status configure(const Component& spec, GameObject* object) {
                 return;
             }
         }
+        if constexpr (requires { Alpha::Engine::audioFields(value, [](auto,auto&){}); }) {
+            if (!value.valid()) {
+                result = fail("Invalid spatial audio parameters. Check volume, pitch, distance, group and wall dimensions");
+                return;
+            }
+        }
+        if constexpr (physicsComponent<T>) {
+            if (!value.valid()) {
+                result = fail("Invalid collider, continuous collision or joint parameters");
+                return;
+            }
+        }
         if constexpr (std::is_same_v<T, Alpha::Engine::Physics::ColliderSize>) {
             if (!value.valid()) {
                 result = fail("ColliderSize dimensions must be nonnegative (0 = inherit)");

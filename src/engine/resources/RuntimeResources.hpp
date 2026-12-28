@@ -11,6 +11,7 @@
 #endif
 
 namespace Alpha::Engine {
+namespace acoustics { struct Library; }
 namespace detail { class WorldReader; template<class> class StreamModels; }
 #if __has_include(<string>)
 struct Resource {
@@ -27,6 +28,7 @@ template<class T> class ValueWatch;
 
 class RuntimeResources {
     friend class detail::WorldReader;
+    friend struct acoustics::Library;
     template<class> friend class Alpha::Engine::detail::StreamModels;
     template<class> friend class ValueWatch;
 #if ALPHA_PACKED_GAME

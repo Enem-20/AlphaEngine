@@ -49,6 +49,8 @@ public:
     unsigned id() const noexcept { return owner_ ? id_ : 0; }
     detail::ScriptText name() const noexcept { return rawName(); }
     bool active() const noexcept { return owner_ && enabled_; }
+    [[nodiscard]] Status captureRegion(GameWriter& out) const;
+    [[nodiscard]] Status restoreRegion(GameReader& in);
     void setActive(bool enabled) noexcept { if (editable()) enabled_ = enabled; }
     Transform& transform() noexcept { return transform_; }
     const Transform& transform() const noexcept { return transform_; }
@@ -559,6 +561,40 @@ inline ComponentReader GameObject::components() const noexcept {
 
 inline bool GameObject::editable() const noexcept {
     return owner_ && (!owner_->access_ || owner_->access_->requireOwner()) && !owner_->running_;
+}
+inline Status GameObject::captureRegion(GameWriter& out) const {
+    if (!editable()) return fail("Cannot stream a busy object");
+    unsigned count{};
+    for (auto* c = owner_->columns_; c; c = c->next)
+        if (c->cell(index())) ++count;
+    if (!out.write(enabled_, transform_, count)) return fail("World object too large");
+    for (auto* c = owner_->columns_; c; c = c->next) {
+        auto cell = c->cell(index());
+        if (!cell) continue;
+        if (cell.script) return fail("A scripted world object must be marked Always");
+        if (!out.write(c->type->key)) return fail("World component too large");
+        if (auto s = c->type->save(out, cell.data); !s) return s;
+    }
+    return {};
+}
+
+inline Status GameObject::restoreRegion(GameReader& in) {
+    unsigned count{};
+    if (!editable() || !in.read(enabled_, transform_, count) || count > detail::SceneType::count)
+        return fail("Invalid world object record");
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned key{};
+        if (!in.read(key)) return fail("Missing world component");
+        auto* type = detail::SceneType::find(key);
+        if (!type || type->event) return fail("Unsupported world component");
+        auto* column = owner_->bind(*type, index() + 1);
+        if (!column) return fail("World component storage exhausted");
+        auto cell = column->cell(index());
+        if (cell) return fail("World restore needs a new object");
+        if (auto s = type->restore(in, cell.data); !s) return s;
+        owner_->activate(*this, *column, cell);
+    }
+    return {};
 }
 inline void* GameObject::component(const detail::ScriptToken& token) const noexcept {
     if (!owner_) return nullptr;

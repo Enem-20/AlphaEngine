@@ -15,6 +15,7 @@ class WorldStudio {
     std::string issue_;
     int route_{}, object_{-1}, point_{-1}, scroll_{}, panelHeight_{};
     bool dragging_{}, moved_{};
+    bool memory_{};
     unsigned desktop_{64 * 1024 * 1024}, ps1_{32768};
     Authoring::WorldBudget pcBudget_{}, discBudget_{};
     Authoring::WorldRoute& route() { return doc_.value.routes[route_]; }
@@ -49,6 +50,7 @@ class WorldStudio {
     }
     void rebuild() {
         dragging_ = false;
+        map_.highlightedRegion.reset();
         point_ = -1;
         route_ = std::min(route_, int(doc_.value.routes.size()) - 1);
         bake_ = Authoring::WorldBuilder::bake(source_, doc_.value.settings);
@@ -64,6 +66,12 @@ class WorldStudio {
     void interact(Surface& ui) {
         if (!bake_) return;
         map_.input(ui, bake_->grid);
+        if (memory_) {
+            if (ui.mouse.inside) map_.highlightedRegion = map_.regionAt(ui, *bake_);
+            map_.draw(ui, doc_.value, source_, *bake_, path_, route_, object_, point_);
+            return;
+        }
+        map_.highlightedRegion.reset();
         if (!(ui.gestures.held & LeftButton)) dragging_ = false;
         if (ui.mouse.inside) {
             if (map_.objects) {
@@ -72,15 +80,16 @@ class WorldStudio {
                 auto cursor = map_.cursor(ui);
                 auto& points = route().points;
                 if (ui.mouse.pressed) {
-                    point_ = map_.pick(ui, route());
+                    point_ = map_.pick(ui, route(), bake_->grid);
                     dragging_ = point_ >= 0;
                     moved_ = false;
                 }
                 if ((ui.mouse.pressed || dragging_) && std::abs(cursor.x) <= 1.e7f && std::abs(cursor.z) <= 1.e7f) {
                     auto& g = bake_->grid;
-                    auto cell = g.at(cursor);
+                    auto cell = map_.cell(g, cursor);
                     if (g.walkable(cell)) {
                         auto p = g.center(cell);
+                        if (!doc_.value.flat) p.y = g.heights[g.index(cell)];
                         if (dragging_ && points[point_] != p) {
                             if (!moved_) doc_.checkpoint();
                             moved_ = true;
@@ -100,6 +109,20 @@ class WorldStudio {
         map_.draw(ui, doc_.value, source_, *bake_, path_, route_, object_, point_);
     }
     void routes(Surface& ui, Window* window, int& y) {
+        if (bake_ && bake_->grid.maxLayers > 1) {
+            auto& grid = bake_->grid;
+            auto layer = map_.layer;
+            if (ui.button({10, y, 30, 24}, "<", false, layer > 0)) --layer;
+            ui.text({46, y, 220, 24}, layer ? "Below top by " + std::to_string(layer) : "Top surface");
+            if (ui.button({276, y, 30, 24}, ">", false, layer + 1 < grid.maxLayers)) ++layer;
+            if (layer != map_.layer) {
+                point_ = -1;
+                dragging_ = false;
+                map_.layer = layer;
+                map_.cache(grid);
+            }
+            y += 28;
+        }
         auto& routes = doc_.value.routes;
         auto change = [&](int i) {
             route_ = i;
@@ -200,7 +223,32 @@ class WorldStudio {
         int y = 8;
         ui.text({10, y, 296, 22}, draft.scene + (draft.flat ? "   /   XY" : "   /   XZ"), Palette::heading);
         y += 30;
-        if (map_.objects)
+        if (memory_) {
+            ui.text({10, y, 296, 22}, "Region estimate  /  bytes", Palette::heading);
+            y += 26;
+            if (bake_ && map_.highlightedRegion && *map_.highlightedRegion < bake_->regions.size()) {
+                auto id = *map_.highlightedRegion;
+                const auto& r = bake_->regions[id];
+                const auto& a = assets_.costs[id];
+                auto row = [&](std::string_view label, std::uint64_t pc, std::uint64_t ps1) {
+                    ui.text({10,y,93,22}, label);
+                    ui.text({106,y,98,22}, std::to_string(pc));
+                    ui.text({208,y,98,22}, std::to_string(ps1));
+                    y += 24;
+                };
+                ui.text({10,y,296,22}, "#" + std::to_string(id) + "    " + std::to_string(r.objects.size()) +
+                    " objects    " + std::to_string(assets_.regions[id].size()) + " assets");
+                y += 25;
+                ui.text({106,y,98,22}, "PC", Palette::heading);
+                ui.text({208,y,98,22}, "PS1", Palette::heading);
+                y += 24;
+                row("Chunk",r.upperBytes(false),r.upperBytes(true));
+                row("Assets",a.ram,a.psRam);
+                row("VRAM",a.vram,a.psVram);
+                ui.text({10,y,296,22}, "Excludes index and ECS state", Palette::muted);
+            } else ui.text({10,y,296,22}, "Hover over a region on the map");
+            y += 29;
+        } else if (map_.objects)
             objects(ui, y);
         else
             routes(ui, window, y);
@@ -272,9 +320,11 @@ class WorldStudio {
         };
         budget("PC RAM (KiB)", s.ram, 1u << 30);
         budget("PC VRAM (KiB)", s.vram, 1u << 30);
+        budget("PC state (KiB)", s.state, 1u << 30);
         largest(assets_.largestRam, assets_.largestVram, s.ram, s.vram);
         budget("PS1 RAM (KiB)", s.psRam, 2u << 20);
         budget("PS1 VRAM (KiB)", s.psVram, 1u << 20);
+        budget("PS1 state (KiB)", s.psState, 2u << 20);
         largest(assets_.largestPsRam, assets_.largestPsVram, s.psRam, s.psVram);
         if (assets_.external)
             ui.text({10, y, 296, 24}, std::to_string(assets_.external) + " external assets", Palette::warning);
@@ -324,20 +374,32 @@ class WorldStudio {
         const int w = ui.width - 322;
         Box area{6, 84, w - 12, ui.height - 148}, side{w, 48, 318, ui.height - 83};
         if (ui.button({8, 51, 60, 26}, "Fit")) map_.fit();
-        if (ui.button({74, 51, 78, 26}, "Routes", !map_.objects)) map_.objects = false;
-        if (ui.button({158, 51, 82, 26}, "Objects", map_.objects)) {
+        if (ui.button({74, 51, 78, 26}, "Routes", !memory_ && !map_.objects)) {
+            memory_ = map_.objects = false;
+            scroll_ = 0;
+        }
+        if (ui.button({158, 51, 82, 26}, "Objects", !memory_ && map_.objects)) {
+            memory_ = false;
+            scroll_ = 0;
             map_.objects = true;
             dragging_ = false;
         }
         if (ui.button({252, 51, 75, 26}, "Mesh", map_.mesh)) map_.mesh = !map_.mesh;
         if (ui.button({332, 51, 90, 26}, "Borders", map_.borders)) map_.borders = !map_.borders;
+        if (ui.button({428, 51, 86, 26}, "Memory", memory_)) {
+            memory_ = !memory_;
+            if (memory_) map_.borders = true;
+            scroll_ = 0;
+            dragging_ = false;
+        }
         ui.fill(area, Palette::inset);
         ui.region(area, 0, 0, area.w, area.h, [&] { interact(ui); });
         ui.fill(side, Palette::panel);
         scroll_ = std::clamp(scroll_ + ui.scroll(side) * 42, 0, std::max(0, panelHeight_ - side.h));
         ui.region(side, 0, scroll_, side.w, side.h, [&] { panel(ui, window); });
         ui.text({8, ui.height - 61, w - 10, 24},
-                issue_.empty() ? (map_.objects ? "Click object    Wheel zoom    Middle pan"
+                issue_.empty() ? (memory_ ? "Hover over a region to inspect memory    Wheel zoom    Middle pan"
+                                          : map_.objects ? "Click object    Wheel zoom    Middle pan"
                                                : "Click to add / drag stops    Del remove    Wheel zoom    Middle pan")
                                : issue_,
                 issue_.empty() ? Palette::secondary : Palette::error);

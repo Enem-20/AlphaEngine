@@ -223,7 +223,12 @@ int main() {
     Events events;
     constexpr static unsigned both[]{0,1}, west[]{0};
     constexpr static RegionAsset keys[]{{"shared.mat", both}, {"west.mat", west}};
-    RegionAssets owner(runtime, keys, events.hooks());
+    auto hooks = events.hooks();
+    hooks.retire = [](void* context, unsigned id) -> Status {
+        if (id == 0 && static_cast<Events*>(context)->reject) return fail("Not ready to retire");
+        return {};
+    };
+    RegionAssets owner(runtime, keys, hooks);
     auto cache = runtime.resources();
     const auto shared = MUST(cache.emplace<unsigned>("shared.mat", 9u));
     const auto unique = MUST(cache.emplace<unsigned>("west.mat", 8u));
@@ -232,6 +237,10 @@ int main() {
     MUST(stream.open(runtime, map, owner.hooks(), 160));
     MUST(settle(stream, runtime, {5,0,0}));
     CHECK(events.mask == 3);
+    events.reject = true;
+    CHECK_ERROR(settle(stream, runtime, {10,0,0}));
+    CHECK(events.mask == 3 && cache.get(unique) && cache.get(shared));
+    events.reject = false;
     MUST(settle(stream, runtime, {10,0,0}));
     CHECK(!cache.get(unique) && cache.get(shared));
     MUST(settle(stream, runtime, {0,0,20}));

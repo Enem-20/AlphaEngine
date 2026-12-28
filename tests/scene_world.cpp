@@ -1,11 +1,34 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Authoring/WorldBuilder.hpp>
 #include <Alpha/Engine/SceneWorld.hpp>
+#include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/MeshTint.hpp>
 #include <cstring>
+#include <optional>
 
 using namespace Alpha::Engine;
 
 namespace {
+void nativeArchive() {
+    auto runtime = MUST(Runtime::create({.workers = 1, .headless = true}));
+    auto* original = MUST(runtime.createObject("arch"));
+    auto id = original->id();
+    original->transform().position.x = 95;
+    original->setActive(false);
+    MUST(original->addComponent(MeshTint{0xabc123}));
+    unsigned char bytes[4096]{};
+    FixedWriter out(bytes, sizeof(bytes), 8);
+    MUST(original->captureRegion(out));
+    auto size = MUST(out.finish());
+    MUST(runtime.destroyObject(id));
+    auto* restored = MUST(runtime.createObject("arch"));
+    FixedReader in(bytes, size, 8);
+    MUST(restored->restoreRegion(in));
+    MUST(in.finish());
+    CHECK(!runtime.findObject(id) && restored->id() != id);
+    CHECK(!restored->active() && restored->transform().position.x == 95);
+    CHECK(restored->getComponent<MeshTint>() && restored->getComponent<MeshTint>()->rgb == 0xabc123);
+}
 constexpr WorldRegion regions[]{{"a", {0, 0, 0}, 4, 6}, {"b", {20, 0, 0}, 4, 6}};
 constexpr unsigned managed[]{101, 303};
 constexpr unsigned offsets[]{0, 1, 2};
@@ -23,7 +46,8 @@ struct Mock {
 };
 struct Reader {
     Status index(Mock& mock, auto entries, auto* records) {
-        for (unsigned i = 0; i < entries.size(); ++i) records[i].bytes = unsigned(mock.files[i].size());
+        for (unsigned i = 0; i < entries.size(); ++i)
+            records[i].bytes = unsigned(mock.files[i].size());
         return {};
     }
     Status begin(Mock& mock, const char* path, const auto&, unsigned char* dest) {
@@ -60,12 +84,109 @@ struct Scenes {
 };
 using Session = SceneWorld<Mock, Scenes, 4, Reader>;
 
-Status tick(Session& s, Mock& mock, Scenes& scenes, const WorldDefinition& def = world) {
+Status tick(auto& s, Mock& mock, auto& scenes, const WorldDefinition& def = world) {
     for (int i = 0; i < 8; ++i) {
         auto status = s.update(mock, scenes, {&def, 1});
         if (!status || !s.usage().pending) return status;
     }
     return fail("World did not settle");
+}
+
+struct Live {
+    struct Item {
+        Transform pose{};
+        unsigned handle{}, health{50};
+        bool enabled{true}, reject{};
+        Transform& transform() { return pose; }
+        bool active() const { return enabled; }
+        void setActive(bool v) { enabled = v; }
+        Status captureRegion(FixedWriter& out) const {
+            if (reject) return fail("Cannot capture");
+            return out.write(pose, health, enabled);
+        }
+        Status restoreRegion(FixedReader& in) { return in.read(pose, health, enabled); }
+    };
+    static constexpr unsigned ids[]{101, 202, 303, 404};
+    unsigned serial{}, reloads{};
+    std::optional<Item> items[4];
+    Live() {
+        items[1].emplace();
+        items[3].emplace().pose.position.x = 20;
+    }
+    unsigned revision() const { return 1; }
+    Scenes::Level currentLevel() { return {"Map", ids, 4}; }
+    int camera(Mock&) { return -1; }
+    Item* object(Mock&, unsigned i) { return items[i] ? &*items[i] : nullptr; }
+    Status spawnWorld(Mock&, unsigned i, bool) {
+        CHECK(!items[i]);
+        items[i].emplace().handle = ++serial;
+        return {};
+    }
+    void restoredWorld(Mock&, unsigned) { ++reloads; }
+    Status releaseWorld(Mock&, unsigned i) {
+        items[i].reset();
+        return {};
+    }
+};
+
+void lifecycle() {
+    Mock mock;
+    Live scene;
+    SceneWorld<Mock, Live, 4, Reader> session;
+    MUST(tick(session, mock, scene));
+    CHECK(scene.items[0] && !scene.items[2] && session.regionUsage(0).objects == 1);
+    auto& first = *scene.items[0];
+    const auto handle = first.handle;
+    first.health = 12;
+    first.enabled = false;
+    first.pose.position.z = 33;
+    scene.items[1]->pose.position.x = 20;
+    first.reject = true;
+    CHECK_ERROR(tick(session, mock, scene));
+    CHECK(scene.items[0] && first.handle == handle && session.regionUsage(0).resident);
+    first.reject = false;
+    MUST(tick(session, mock, scene));
+    auto old = session.regionUsage(0);
+    CHECK(!scene.items[0] && scene.items[2] && !old.resident && !old.chunk && old.state);
+    CHECK(session.objectUsage().saved == old.state && session.regionUsage(1).chunk > 0);
+    scene.items[1]->pose.position.x = 0;
+    MUST(tick(session, mock, scene));
+    auto& returned = *scene.items[0];
+    CHECK(returned.handle != handle && returned.health == 12 && returned.pose.position.z == 33 && !returned.enabled);
+    CHECK(!session.regionUsage(1).state && !session.objectUsage().saved && scene.reloads == 1);
+    scene.items[0].reset();
+    scene.items[1]->pose.position.x = 20;
+    MUST(tick(session, mock, scene));
+    scene.items[1]->pose.position.x = 0;
+    MUST(tick(session, mock, scene));
+    CHECK(!scene.items[0] && session.regionUsage(0).resident && session.regionUsage(0).objects == 0);
+    auto def = world;
+    def.stateBudget = 1;
+    Live limited;
+    SceneWorld<Mock, Live, 4, Reader> small;
+    CHECK_ERROR(tick(small, mock, limited, def));
+    CHECK(!limited.items[0] && !small.usage().resident && !small.objectUsage().bytes);
+}
+
+void observers() {
+    Mock mock;
+    Live scene;
+    SceneWorld<Mock, Live, 4, Reader> session;
+    auto def = world;
+    constexpr unsigned interests[]{202, 404};
+    def.interests = interests;
+    MUST(tick(session, mock, scene, def));
+    CHECK(scene.items[0] && scene.items[2] && session.usage().resident == 2);
+    scene.items[3]->enabled = false;
+    MUST(tick(session, mock, scene, def));
+    CHECK(scene.items[0] && !scene.items[2]);
+    scene.items[1]->enabled = false;
+    MUST(tick(session, mock, scene, def));
+    CHECK(!scene.items[0] && scene.items[2]);
+    constexpr unsigned invalid[]{202, 303};
+    def.interests = invalid;
+    SceneWorld<Mock, Live, 4, Reader> stale;
+    CHECK_ERROR(tick(stale, mock, scene, def));
 }
 
 void bindings() {
@@ -86,6 +207,10 @@ void bindings() {
             ++seen;
         });
         CHECK(seen == 1);
+        Physics::NavTriangle triangles[4];
+        CHECK(MUST(session.navigation()) == 4 && MUST(session.navigation(triangles)) == 4);
+        CHECK_ERROR(session.navigation(std::span(triangles).first(3)));
+        CHECK(triangles[1].adjacent[0] == 2);
         scene.objects[1].pose.position.x = 20;
         MUST(tick(session, mock, scene));
         CHECK(!scene.objects[a].active && scene.objects[1].active && scene.objects[b].active);
@@ -182,6 +307,9 @@ void invalid() {
 }
 } // namespace
 int main() {
+    nativeArchive();
+    lifecycle();
+    observers();
     bindings();
     camera();
     reload();

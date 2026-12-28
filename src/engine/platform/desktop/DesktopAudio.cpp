@@ -22,18 +22,53 @@ struct GameAudio::State {
         int bytes{};
     };
 
-    SDL_AudioDeviceID device{};
-    SDL_AudioStream* streams[voices]{};
+    struct Voice {
+        const std::int16_t* pcm{};
+        unsigned length{}, left{}, right{}, step{};
+        std::uint64_t position{};
+    } active[voices]{};
+    SDL_AudioStream* stream{};
     Clip clips[storage / transferSize];
+
+    // SDL holds the stream lock during this callback. Accumulate in 32 bits and
+    // clip once after mixing, so voice order cannot change the output.
+    static void SDLCALL render(void* data, SDL_AudioStream* stream, int bytes, int) {
+        auto& state = *static_cast<State*>(data);
+        while (bytes > 0) {
+            constexpr unsigned capacity = 256;
+            const unsigned count = std::min(capacity, (unsigned(bytes) + 3) / 4);
+            int sums[capacity * 2]{};
+            for (auto& v : state.active) {
+                if (!v.pcm) continue;
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto index = unsigned(v.position >> 16);
+                    if (index >= v.length) { v.pcm = nullptr; break; }
+                    const auto f = int(v.position & 0xffff);
+                    const auto a = int(v.pcm[index]), b = int(v.pcm[std::min(index + 1, v.length - 1)]);
+                    const int sample = a + int((std::int64_t(b - a) * f) >> 16);
+                    sums[2*i] += (sample * int(v.left)) >> 14;
+                    sums[2*i+1] += (sample * int(v.right)) >> 14;
+                    v.position += v.step;
+                }
+            }
+            std::int16_t output[capacity * 2];
+            for (unsigned i = 0; i < count * 2; ++i)
+                output[i] = std::int16_t(std::clamp(sums[i], -32768, 32767));
+            if (!SDL_PutAudioStreamData(stream, output, int(count * 4))) break;
+            bytes -= int(count * 4);
+        }
+    }
 };
 
 Status GameAudio::activate() {
     auto state = std::unique_ptr<State>(new (std::nothrow) State);
     if (!state) return fail("Audio allocation failed");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return fail(SDL_GetError());
-    state->device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
-    if (!state->device) {
+    const SDL_AudioSpec format{SDL_AUDIO_S16, 2, 44100};
+    state->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, State::render, state.get());
+    if (!state->stream || !SDL_ResumeAudioStreamDevice(state->stream)) {
         auto error = fail(SDL_GetError());
+        if (state->stream) SDL_DestroyAudioStream(state->stream);
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return error;
     }
@@ -64,31 +99,28 @@ Status GameAudio::transfer(const void* adpcm, unsigned, unsigned blocks) {
     return {};
 }
 
-Status GameAudio::trigger(Sound sound, unsigned rate, unsigned volume) {
-    const SDL_AudioSpec format{SDL_AUDIO_S16, 1, static_cast<int>(rate)};
-    auto& stream = state_->streams[voice_];
-    if (!stream) {
-        stream = SDL_CreateAudioStream(&format, &format);
-        if (!stream) return fail(SDL_GetError());
-        if (!SDL_BindAudioStream(state_->device, stream)) {
-            auto error = fail(SDL_GetError());
-            SDL_DestroyAudioStream(stream);
-            stream = nullptr;
-            return error;
-        }
-    } else if (!SDL_ClearAudioStream(stream) || !SDL_SetAudioStreamFormat(stream, &format, nullptr)) {
-        return fail(SDL_GetError());
-    }
+Status GameAudio::trigger(unsigned slot, Sound sound, unsigned rate, unsigned left, unsigned right) {
     const auto& clip = state_->clips[sound.address / transferSize];
-    if (!SDL_SetAudioStreamGain(stream, static_cast<float>(volume) / 0x4000) ||
-        !SDL_PutAudioStreamData(stream, clip.pcm.get(), clip.bytes) ||
-        !SDL_FlushAudioStream(stream)) return fail(SDL_GetError());
+    if (!SDL_LockAudioStream(state_->stream)) return fail(SDL_GetError());
+    state_->active[slot] = {clip.pcm.get(), unsigned(clip.bytes / sizeof(std::int16_t)), left, right,
+                            unsigned(((std::uint64_t(rate) << 16) + 22050) / 44100)};
+    SDL_UnlockAudioStream(state_->stream);
     return {};
+}
+void GameAudio::levels(unsigned slot, unsigned left, unsigned right) {
+    if (!SDL_LockAudioStream(state_->stream)) return;
+    state_->active[slot].left = left;
+    state_->active[slot].right = right;
+    SDL_UnlockAudioStream(state_->stream);
+}
+void GameAudio::release(unsigned slot) {
+    if (!SDL_LockAudioStream(state_->stream)) return;
+    state_->active[slot] = {};
+    SDL_UnlockAudioStream(state_->stream);
 }
 
 void GameAudio::deactivate() {
-    for (auto* stream : state_->streams) if (stream) SDL_DestroyAudioStream(stream);
-    SDL_CloseAudioDevice(state_->device);
+    SDL_DestroyAudioStream(state_->stream);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
     delete state_;
     state_ = nullptr;

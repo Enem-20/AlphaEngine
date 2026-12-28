@@ -9,6 +9,9 @@
 #endif
 #include <cstring>
 #include <utility>
+#if __has_include(<WorldMembership.hpp>)
+#include <WorldMembership.hpp>
+#endif
 #if ALPHA_EDITOR
 #include <vector>
 #else
@@ -171,7 +174,7 @@ class Scenes {
 #if ALPHA_SCENE_UI
         Screens ui;
 #endif
-        Status spawn(Runtime& runtime, const Layout::Placement& placement);
+        Status spawn(Runtime& runtime, const Layout::Placement& placement, unsigned slot = ~0u, bool defaults = true);
 
         Status clear(Runtime& runtime) {
             if (widgets.count)
@@ -206,13 +209,39 @@ public:
     class Pending {
         Runtime& runtime_;
         const Instance& instance_;
+#if ALPHA_WORLD_OBJECTS
+        unsigned count_{};
+        mutable unsigned logical_{}, slot_{};
+#endif
 
     public:
-        Pending(Runtime& runtime, const Instance& instance) : runtime_(runtime), instance_(instance) {}
+        Pending(Runtime& runtime, const Instance& instance) : runtime_(runtime), instance_(instance) {
+#if ALPHA_WORLD_OBJECTS
+            for (unsigned i = 0; i < instance.size; ++i) count_ += bool(instance.ids[i]);
+#endif
+        }
+#if ALPHA_WORLD_OBJECTS
+        // Preparation sees a dense sequence of actual objects even when the
+        // layout reserves holes for regions which haven't been read yet.
+        unsigned size() const { return count_; }
+        const Alpha::Engine::GameObject* object(unsigned index) const {
+            if (index >= count_) return nullptr;
+            if (index < logical_) logical_ = slot_ = 0;
+            while (slot_ < instance_.size) {
+                if (instance_.ids[slot_]) {
+                    if (logical_ == index) return runtime_.findObject(instance_.ids[slot_]);
+                    ++logical_;
+                }
+                ++slot_;
+            }
+            return nullptr;
+        }
+#else
         unsigned size() const { return instance_.size; }
         const Alpha::Engine::GameObject* object(unsigned index) const {
             return index < size() ? runtime_.findObject(instance_.ids[index]) : nullptr;
         }
+#endif
     };
 
     template<Alpha::Engine::ComponentMatch Match, class... Components>
@@ -310,6 +339,34 @@ private:
 #endif
     Layout::View view;
     const Layout::Level& currentLevel() const { return levels_[active_.index]; }
+#if ALPHA_WORLD_OBJECTS
+    // Source IDs and slots survive eviction. Runtime handles never alias a new incarnation.
+    unsigned sourceId(unsigned index) const {
+        auto ids = currentLevel().sourceIds;
+        return index < active_.size && ids ? ids[index] : 0;
+    }
+    Alpha::Engine::GameObject* bySourceId(Runtime& runtime, unsigned id) const {
+        if (id) for (unsigned i = 0; i < active_.size; ++i)
+            if (sourceId(i) == id) return object(runtime, i);
+        return nullptr;
+    }
+    Status spawnWorld(Runtime& runtime, unsigned slot, bool defaults) {
+        if (slot >= active_.size || active_.ids[slot]) return Alpha::Engine::fail("Invalid world spawn slot");
+        auto result = active_.spawn(runtime, currentLevel().objects[slot], slot, defaults);
+        if (result) active_.previous[slot] = object(runtime, slot)->transform();
+        return result;
+    }
+    Status releaseWorld(Runtime& runtime, unsigned slot) {
+        if (slot >= active_.size) return Alpha::Engine::fail("Invalid world release slot");
+        if (auto id = active_.ids[slot]; id && runtime.findObject(id))
+            if (auto s = runtime.destroyObject(id); !s) return s;
+        active_.ids[slot] = {};
+        return {};
+    }
+    void restoredWorld(Runtime& runtime, unsigned slot) {
+        if (auto* restored = object(runtime, slot)) active_.previous[slot] = restored->transform();
+    }
+#endif
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
     const Layout::SpriteClip* spriteClip(unsigned i) const {
         return i<active_.size ? levels_[index()].objects[i].clip : nullptr;
@@ -333,8 +390,14 @@ private:
         };
         if (!physics.reconcile(*membership, objectCount(), find, space, revision_))
             return Alpha::Engine::fail("Cannot register scene rigid bodies");
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        std::span<const unsigned> ids;
+        if (active_.size && currentLevel().sourceIds) ids = {currentLevel().sourceIds, active_.size};
+        return physics.simulate(dt, objectCount(), find, before, runtime, step, pixelsPerUnit, ids, space);
+#else
         physics.advance(dt, find, before, step);
         return {};
+#endif
     }
 #endif
     unsigned revision() const { return revision_; }
@@ -384,6 +447,9 @@ private:
         bool changed = false;
         for (unsigned i = 0; i < active_.branchCount; ++i) {
             auto index = active_.branches[i];
+#if ALPHA_WORLD_OBJECTS
+            if (!active_.ids[index]) continue;
+#endif
             auto* parent = object(runtime, index);
             if (!parent || !Layout::same(active_.previous[index], parent->transform())) {
                 changed = true;
@@ -401,6 +467,9 @@ private:
 #endif
             auto* owner = object(runtime, p);
             if (!owner) {
+#if ALPHA_WORLD_OBJECTS
+                if (!active_.ids[p]) continue;
+#endif
                 ++hierarchyRevision_;
                 active_.parents[i] = -1;
                 continue;
@@ -625,7 +694,20 @@ private:
 
 private:
     Status stage(Runtime& runtime, const Layout::Level& level, Instance& next, BodyBudget& budget) const {
+#if ALPHA_WORLD_OBJECTS
+        Alpha::Engine::WorldMembership membership(Worlds::members(level.name));
+        if (!membership.empty() && !level.sourceIds) return Alpha::Engine::fail("Missing world source IDs");
+#endif
         for (unsigned i = 0; i < level.count; ++i) {
+#if ALPHA_WORLD_OBJECTS
+            if (!membership.empty() && membership.contains(level.sourceIds[i])) {
+#if ALPHA_EDITOR
+                next.ids.push_back({});
+#endif
+                ++next.size;
+                continue;
+            }
+#endif
             if (auto result = next.spawn(runtime, level.objects[i]); !result) {
                 return result;
             }
@@ -662,6 +744,9 @@ private:
 #endif
             for (unsigned i = 0; (hasFlat || hasSolid) && i < next.size; ++i) {
                 const auto& placement = level.objects[i];
+#if ALPHA_WORLD_OBJECTS
+                if (!next.ids[i]) continue;
+#endif
                 if (!needsPhysics(placement.role)) continue;
                 auto* item = runtime.findObject(next.ids[i]);
                 if (!item || !target.append(i, *item, bodySpace(placement.role),
@@ -673,6 +758,9 @@ private:
         Status stage(Alpha::Engine::Physics::PhysicsReplacement& replacement, BodyBudget budget, bool retain) const {
             for (unsigned i = 0; (hasFlat || hasSolid) && i < next.size; ++i) {
                 const auto role = level.objects[i].role;
+#if ALPHA_WORLD_OBJECTS
+                if (!next.ids[i]) continue;
+#endif
                 if (!needsPhysics(role)) continue;
                 const auto* item = runtime.findObject(next.ids[i]);
                 if (!item) {

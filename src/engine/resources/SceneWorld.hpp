@@ -2,6 +2,7 @@
 #include <Alpha/Engine/WorldChunk.hpp>
 #include <Alpha/Engine/WorldStream.hpp>
 #include <Alpha/Engine/WorldAssets.hpp>
+#include <Alpha/Engine/WorldObjects.hpp>
 #include <Alpha/Engine/detail/StreamModels.hpp>
 #include <cstring>
 #if ALPHA_PS1
@@ -22,6 +23,13 @@ struct WorldDefinition {
     unsigned focusId, budget;
     bool flat;
     const WorldAssetPlan* assets{};
+    std::span<const unsigned> interests{};
+    unsigned stateBudget{GameLimits::streamBytes};
+};
+
+struct WorldRegionUsage {
+    unsigned chunk{}, assets{}, vram{}, state{}, objects{};
+    bool pending{}, resident{};
 };
 
 namespace detail {
@@ -31,12 +39,17 @@ class WorldBindings {
                                     std::conditional_t<(GameLimits::objects <= 65536), unsigned short, unsigned>>;
     packed::List<Slot, GameLimits::objects> indices_;
 #else
+    using Slot = unsigned;
     std::vector<unsigned> indices_;
 #endif
   public:
     static constexpr unsigned none = ~0u;
     unsigned focus{none};
     unsigned operator[](unsigned i) const { return indices_[i]; }
+    auto region(const WorldDefinition& world, unsigned id) const {
+        return std::span<const Slot>{indices_.data(), indices_.size()}.subspan(
+            world.offsets[id], world.offsets[id + 1] - world.offsets[id]);
+    }
 
     Status bind(const WorldDefinition& world, const auto& level) {
         if (world.regions.empty() || world.offsets.size() != world.regions.size() + 1 || world.offsets.front() ||
@@ -45,10 +58,11 @@ class WorldBindings {
             return fail("World data does not match scene. Rebuild world");
         for (unsigned i = 1; i < world.offsets.size(); ++i)
             if (world.offsets[i] < world.offsets[i - 1]) return fail("Invalid world offsets");
+        if (world.interests.size() > level.count - world.managed.size()) return fail("Too many world observers");
+        const unsigned total = unsigned(world.managed.size() + world.interests.size());
         focus = none;
 #if ALPHA_PS1
-        if (level.count > GameLimits::objects || !indices_.resize(unsigned(world.managed.size())))
-            return fail("World object budget exceeded");
+        if (level.count > GameLimits::objects || !indices_.resize(total)) return fail("World object budget exceeded");
         for (unsigned i = 0; i < level.count; ++i) {
             if (!level.sourceIds[i]) return fail("Invalid source ID");
             for (unsigned j = 0; j < i; ++j)
@@ -60,7 +74,7 @@ class WorldBindings {
             return none;
         };
 #else
-        indices_.resize(world.managed.size());
+        indices_.resize(total);
         std::unordered_map<unsigned, unsigned> lookup;
         lookup.reserve(level.count);
         for (unsigned i = 0; i < level.count; ++i)
@@ -75,14 +89,17 @@ class WorldBindings {
             focus = resolve(world.focusId);
             if (focus == none) return fail("World focus missing. Rebuild world");
         }
-        for (unsigned i = 0; i < world.managed.size(); ++i) {
-            auto slot = resolve(world.managed[i]);
-            if (slot == none || slot == focus) return fail("World object missing or invalid. Rebuild world");
+        for (unsigned i = 0; i < total; ++i) {
+            const bool managed = i < world.managed.size();
+            auto id = managed ? world.managed[i] : world.interests[i - world.managed.size()];
+            auto slot = resolve(id);
+            if (slot == none || (managed && slot == focus))
+                return fail("World object missing or invalid. Rebuild world");
 #if ALPHA_PS1
             for (unsigned previous = 0; previous < i; ++previous)
                 if (indices_[previous] == slot) return fail("Duplicate world object");
 #else
-            lookup.erase(world.managed[i]);
+            lookup.erase(id);
 #endif
             indices_[i] = slot;
         }
@@ -91,8 +108,8 @@ class WorldBindings {
 };
 } // namespace detail
 
-// One instance per scene session. It never owns GameObjects. Only static entries
-// in the generated manifest participate, so cameras and dynamic actors keep ticking.
+// One session per scene, with region-owned object state. Scenes owns the live
+// objects and provides the lifecycle hooks. Legacy hosts can still toggle activity.
 template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = detail::WorldReader,
           bool WithAssets = requires(RuntimeType& r) { r.resources(); }>
 class SceneWorld {
@@ -101,6 +118,14 @@ class SceneWorld {
     RuntimeType* runtime_{};
     Scenes* scenes_{};
     struct Empty {};
+    static constexpr bool lifecycle = requires(Scenes& scene, RuntimeType& runtime) {
+        scene.spawnWorld(runtime, 0u, true);
+        scene.releaseWorld(runtime, 0u);
+        scene.restoredWorld(runtime, 0u);
+    };
+    [[no_unique_address]] std::conditional_t<lifecycle, detail::WorldObjects, Empty> objects_;
+    detail::RegionBuffer eyes_;
+    unsigned eyeCount_{};
     [[no_unique_address]] std::conditional_t<WithAssets, WorldAssets<Slots, detail::StreamModels<RuntimeType>>, Empty>
         assets_;
     WorldStream<Slots, Reader> stream_;
@@ -120,7 +145,10 @@ class SceneWorld {
             return fail("World chunk has stale membership");
         for (unsigned i = 0; i < chunk->objectCount(); ++i)
             if (world_->managed[start + i] != chunk->object(i)) return fail("World chunk ID mismatch");
-        activate(region, true);
+        if constexpr (lifecycle)
+            return objects_.enter(region, *runtime_, *scenes_, bindings_.region(*world_, region));
+        else
+            activate(region, true);
         return {};
     }
     Status open(RuntimeType& runtime, Scenes& scenes, std::span<const WorldDefinition> catalog) {
@@ -134,11 +162,23 @@ class SceneWorld {
         }
         if (found) {
             if (auto s = bindings_.bind(*found, level); !s) return s;
+            eyes_.clear();
+            eyeCount_ = 0;
+            if (!found->interests.empty() && !eyes_.allocate(unsigned(found->interests.size() * sizeof(Vec3))))
+                return fail("Cannot allocate observer list");
             RegionHooks hooks{this,
                               [](void* p, unsigned i, std::span<const unsigned char> b) {
                                   return static_cast<SceneWorld*>(p)->enter(i, b);
                               },
                               [](void* p, unsigned i) { static_cast<SceneWorld*>(p)->activate(i, false); }};
+            if constexpr (lifecycle) {
+                objects_.clear(found->stateBudget);
+                hooks.leave = nullptr;
+                hooks.retire = [](void* p, unsigned i) {
+                    auto& s = *static_cast<SceneWorld*>(p);
+                    return s.objects_.retire(i, *s.runtime_, *s.scenes_, s.bindings_.region(*s.world_, i));
+                };
+            }
             const RegionPreparation* stage{};
             if (found->assets) {
                 if constexpr (WithAssets) {
@@ -152,7 +192,9 @@ class SceneWorld {
                 return s;
             }
             world_ = found;
-            for (unsigned i = 0; i < found->regions.size(); ++i) activate(i, false);
+            if constexpr (!lifecycle)
+                for (unsigned i = 0; i < found->regions.size(); ++i)
+                    activate(i, false);
         }
         revision_ = scenes.revision();
         ready_ = true;
@@ -175,6 +217,8 @@ class SceneWorld {
             scenes_ = nullptr;
             stream_.close();
             if constexpr (WithAssets) assets_.close();
+            if constexpr (lifecycle) objects_.clear();
+            eyes_.clear();
             world_ = nullptr;
             ready_ = false;
         }
@@ -185,6 +229,26 @@ class SceneWorld {
         }
         if (!world_) return {};
         auto eye = world_->fallback;
+        if (eyes_.data) {
+            auto* eyes = reinterpret_cast<Vec3*>(eyes_.data);
+            bool moved = false;
+            unsigned count = 0;
+            for (unsigned i = 0; i < world_->interests.size(); ++i) {
+                auto* actor = scenes.object(runtime, bindings_[unsigned(world_->managed.size()) + i]);
+                if (!actor) continue;
+                if constexpr (requires { actor->active(); })
+                    if (!actor->active()) continue;
+                auto p = actor->transform().position;
+                if (world_->flat) p.z = 0;
+                if (count >= eyeCount_ || p.x != eyes[count].x || p.y != eyes[count].y || p.z != eyes[count].z)
+                    moved = true;
+                eyes[count++] = p;
+            }
+            if (!count) eyes[count++] = eye;
+            moved |= count != eyeCount_;
+            eyeCount_ = count;
+            return stream_.updateViews(runtime, {eyes, count}, moved);
+        }
         auto focus = bindings_.focus;
         if (focus == detail::WorldBindings::none && !world_->flat) {
             auto camera = scenes.camera(runtime);
@@ -196,11 +260,46 @@ class SceneWorld {
         return stream_.update(runtime, eye);
     }
     StreamUsage usage() const { return world_ ? stream_.usage() : StreamUsage{}; }
+    WorldObjectUsage objectUsage() const {
+        if constexpr (lifecycle) return objects_.usage();
+        return {};
+    }
+    WorldRegionUsage regionUsage(unsigned id) const {
+        if (!world_ || id >= world_->regions.size()) return {};
+        WorldRegionUsage row{};
+        row.pending = stream_.pending(id);
+        row.resident = !stream_.view(id).empty();
+        row.chunk = stream_.bytes(id);
+        if constexpr (lifecycle) row.state = objects_.bytes(id);
+        if constexpr (WithAssets) {
+            auto assets = assets_.regionUsage(id);
+            row.assets = assets.ram;
+            row.vram = assets.vram;
+        }
+        if (row.resident)
+            for (auto slot : bindings_.region(*world_, id))
+                row.objects += scenes_->object(*runtime_, slot) != nullptr;
+        return row;
+    }
     WorldAssetUsage assetUsage() const {
         if constexpr (WithAssets)
             return assets_.usage();
         else
             return {};
+    }
+    // Rebuild only when the resident set changes. An empty span queries the
+    // exact size. The resulting triangles are independent of the stream.
+    Result<unsigned> navigation(std::span<Physics::NavTriangle> output = {}) const {
+        WorldChunk chunks[Slots];
+        unsigned count = 0, total = 0;
+        each([&](unsigned, const WorldChunk& chunk) {
+            chunks[count++] = chunk;
+            total += chunk.triangleCount();
+        });
+        if (output.empty()) return total;
+        if (output.size() < total) return fail("Navigation triangle buffer too small");
+        if (!WorldChunk::stitch({chunks, count}, output)) return fail("Incompatible resident navigation chunks");
+        return total;
     }
     void each(auto&& visit) const {
         stream_.each([&](unsigned id, auto bytes) {

@@ -28,8 +28,11 @@ inline Status checkWorldDependencies(const std::filesystem::path& root, Scene sc
     auto deps = files.partition(bake);
     if (deps.assets.size() != 2 || deps.largestVram != 140 || deps.largestPsVram != 16)
         return fail("Incorrect world mesh or texture budget");
+    bake.interests = {8,9};
     auto manifest = World::Output::manifest("WorldFixture", World::Draft{}, bake, deps);
-    if (!manifest || !manifest->contains("WorldAssetPlan assets") || !manifest->contains("world-test.bmp"))
+    if (!manifest || !manifest->contains("WorldAssetPlan assets") || !manifest->contains("world-test.bmp") ||
+        !manifest->contains("interests[]{8,9,}") || !manifest->contains("stateBudget") ||
+        deps.costs.size() != 1 || deps.costs[0].psVram != 16)
         return fail("Missing generated world dependencies");
     auto persistent = scene.objects.back();
     persistent.id += 1;
@@ -69,6 +72,9 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
     if (auto status = click(735, 410); !status) return status;
     if (auto status = click(258, 20); !status) return status;
     if (auto status = click(338, 20); !status) return status;
+    if (auto status = click(460, 60); !status) return status;
+    if (auto status = click(260, 410); !status) return status;
+    if (auto status = click(460, 60); !status) return status;
     auto header = root / "src/worlds/World1.hpp", map = root / "assets/worlds/World1.world.json",
          chunk = root / "assets/worlds/World1/chunk-0.bin";
     files.modified = [&](const auto& path) { return path == chunk; };
@@ -85,6 +91,13 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
     if (content->routes.front().points.size() != 2 || hashes.size() != 7 ||
         !readDocumentFile(header).value_or("").contains("route1[]"))
         return fail("World route edit or Undo failed");
+    auto elevated = *content;
+    elevated.flat = false;
+    elevated.routes[0].points[1].y = -2.5f;
+    auto encoded = elevated.encode(hashes);
+    if (!encoded) return fail(encoded.error());
+    auto parsed = World::Draft::parse(*encoded, hashes);
+    if (!parsed || parsed->routes != elevated.routes) return fail("World waypoint elevation round trip");
     WorldStudio next;
     if (auto status = next.open(root, {}, doc); !status) return status;
     if (auto status = next.save(); !status) return status;

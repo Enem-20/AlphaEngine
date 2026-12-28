@@ -46,6 +46,7 @@ function(alpha_fixed_headers sdk)
             graphics/PanelCanvas.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             physics/PhysicsQueries.hpp physics/CharacterController3D.hpp physics/NavMesh.hpp
+            physics/AdvancedPhysics.hpp physics/CollisionGeometry.hpp physics/PhysicsJoints.hpp physics/PhysicsComponents.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
             core/Game.hpp core/GameLoop.hpp core/Launch.hpp core/Runtime.hpp core/Shared.hpp core/Settings.hpp scene/GameObject.hpp
@@ -57,6 +58,7 @@ function(alpha_fixed_headers sdk)
             scene/FixedScene.hpp scene/FixedMath.hpp scene/GameMath.hpp scripting/FixedScript.hpp threading/InlineJobs.hpp
             graphics/Camera3D.hpp graphics/Primitive3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/UIGroup.hpp graphics/AdaptiveLayout.hpp graphics/FixedUI.hpp
             graphics/GameMaterial.hpp graphics/FixedAtlas.hpp resources/WorldStream.hpp resources/RegionAssets.hpp
+            resources/WorldObjects.hpp resources/AudioScene.hpp resources/AudioMixer.hpp resources/SpatialAudio.hpp
             resources/WorldChunk.hpp resources/SceneWorld.hpp resources/WorldAssets.hpp
             resources/GameAudio.hpp resources/GameAssets.hpp resources/GameMemory.hpp
             resources/Asset.hpp resources/RuntimeResources.hpp resources/FixedResources.hpp serialization/FixedArchive.hpp serialization/FixedGraph.hpp

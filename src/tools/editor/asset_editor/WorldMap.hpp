@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WorldProject.hpp"
+#include <optional>
 
 namespace Editor::World {
 // Map rendering uses the same public retained UI as the other studios. Merge
@@ -27,17 +28,30 @@ class Map {
 
   public:
     bool mesh{true}, borders{true}, objects{};
+    std::optional<unsigned> highlightedRegion;
+    unsigned layer{};
+    WorldTile cell(const WorldGrid& g, WorldPoint p) const {
+        auto tile = g.at({p.x, p.z});
+        if (const auto count = g.layers(tile)) tile.level = std::min(layer, count - 1);
+        return tile;
+    }
     void fit() { scale_ = 0; }
     void cache(const WorldGrid& g) {
         rows_.clear();
+        layer = std::min(layer, g.maxLayers - 1);
+        auto visibleCell = [&](int x, int z) {
+            WorldTile tile{x, z};
+            if (layer) tile.level = std::min(layer, g.layers(tile) - 1);
+            return g.walkable(tile);
+        };
         for (int z = g.begin.z; z < g.end.z; ++z)
             for (int i = g.begin.x; i < g.end.x;) {
-                if (!g.walkable({i, z})) {
+                if (!visibleCell(i, z)) {
                     ++i;
                     continue;
                 }
                 int first = i++;
-                while (i < g.end.x && g.walkable({i, z})) ++i;
+                while (i < g.end.x && visibleCell(i, z)) ++i;
                 rows_.push_back({first, z, i - first});
             }
     }
@@ -66,9 +80,17 @@ class Map {
     WorldPoint cursor(const Surface& ui) const {
         return {cx_ + (ui.mouse.x - width_ * .5f) / scale_, cz_ + (ui.mouse.y - height_ * .5f) / scale_};
     }
-    int pick(const Surface& ui, const WorldRoute& route) const {
+    std::optional<unsigned> regionAt(const Surface& ui, const WorldBake& bake) const {
+        if (!ui.mouse.inside || !scale_ || !bake.side) return {};
+        auto tile = bake.grid.at(cursor(ui)).chunk(bake.side);
+        auto it = std::ranges::lower_bound(bake.regions, tile, {}, &WorldRegionData::tile);
+        if (it == bake.regions.end() || it->tile != tile) return {};
+        return unsigned(it - bake.regions.begin());
+    }
+    int pick(const Surface& ui, const WorldRoute& route, const WorldGrid& g) const {
         for (int i = int(route.points.size()) - 1; i >= 0; --i) {
             auto p = route.points[i];
+            if (g.walkable(g.at(p)) && g.at(p) != cell(g, p)) continue;
             if (std::abs(ui.mouse.x - x(p.x)) <= 7 && std::abs(ui.mouse.y - y(p.z)) <= 7) return i;
         }
         return -1;
@@ -128,7 +150,11 @@ class Map {
                     limited = true;
                     break;
                 }
-                ui.outline(b, Palette::focus);
+                const auto id = unsigned(&chunk - bake.regions.data());
+                const auto color = highlightedRegion == id ? Palette::warning : Palette::focus;
+                ui.outline(b, color);
+                if (highlightedRegion == id && b.w > 6 && b.h > 6)
+                    ui.outline({b.x + 2, b.y + 2, b.w - 4, b.h - 4}, color);
                 if (b.w >= 105 && b.h >= 45) {
                     ui.text({b.x + 5, b.y + 3, b.w - 10, 20},
                             std::to_string(t.x) + ", " + std::to_string(t.z) + "   " + std::to_string(chunk.bytes()) +
@@ -163,7 +189,12 @@ class Map {
         }
         int i = 0;
         for (auto p : draft.routes[route].points) {
-            auto color = g.walkable(g.at(p)) ? (waypoint == i ? Palette::warning : Palette::text) : Palette::error;
+            const auto tile = g.at(p);
+            if (g.walkable(tile) && tile != cell(g, p)) {
+                ++i;
+                continue;
+            }
+            auto color = g.walkable(tile) ? (waypoint == i ? Palette::warning : Palette::text) : Palette::error;
             ui.fill({x(p.x) - 5, y(p.z) - 5, 11, 11}, color);
             ui.text({x(p.x) + 7, y(p.z) - 15, 35, 20}, std::to_string(++i), color);
         }

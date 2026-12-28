@@ -22,8 +22,11 @@ struct WorldScene {
             const auto body = flat ? "RigidBody2D" : "RigidBody3D";
             const bool rigid = has(body);
             const bool fixed = rigid && object.bits(body, "fixed", 0);
-            const bool focus = has("PlayerInput") || has("CharacterController3D");
-            const bool persistent = object.hasCamera() || focus || (rigid && !fixed);
+            const bool focus = has("PlayerInput") || has("CharacterController3D") || object.hasCamera();
+            const bool scripted = std::ranges::any_of(object.components, [](const auto& part) {
+                return part.type.starts_with("Lua/") || part.type.starts_with("UI/");
+            });
+            const bool persistent = scripted || focus || (rigid && !fixed);
             auto pose = object.placement().transform();
             if (flat) {
                 pose = {{pose.position.x, 0, pose.position.y},

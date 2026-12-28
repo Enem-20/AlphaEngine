@@ -1,12 +1,17 @@
 #pragma once
 
 #include <Alpha/Contracts/Rectangle.hpp>
+#include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Engine/GameObject.hpp>
 #include <cmath>
 #include <type_traits>
+#include <span>
 #include <Alpha/Engine/GameLimits.hpp>
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+#include <Alpha/Engine/AdvancedPhysics.hpp>
+#endif
 #if ALPHA_PORTABLE_2D || ALPHA_PORTABLE_3D
 #include <Alpha/Engine/PortableScene.hpp>
 #endif
@@ -16,6 +21,10 @@
 
 namespace Alpha::Engine::Physics {
 enum class BodySpace { None, Flat, Solid, Automatic };
+
+struct AutomaticBodySpace {
+    constexpr BodySpace operator()(unsigned) const { return BodySpace::Automatic; }
+};
 
 struct BodyRevision {
     enum class Source { None, Automatic, Layout };
@@ -49,6 +58,11 @@ struct BodyRegistration {
         constexpr auto expected = std::is_same_v<Component, RigidBody2D> ? BodySpace::Flat : BodySpace::Solid;
         if (space != BodySpace::Automatic && space != expected) return nullptr;
         auto* body = item.getComponent<Component>();
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        if constexpr (std::is_same_v<Component, RigidBody3D>) {
+            if (body && (item.getComponent<MeshCollider3D>() || item.getComponent<ConvexCollider3D>())) return nullptr;
+        }
+#endif
 #if ALPHA_PHYSICS_2D && ALPHA_PHYSICS_3D
         if (body && space == BodySpace::Automatic) {
             using Other = std::conditional_t<std::is_same_v<Component, RigidBody2D>, RigidBody3D, RigidBody2D>;
@@ -90,6 +104,9 @@ struct BodyRegistration {
 class ScenePhysics {
     float elapsed_{};
     BodyRevision registration_;
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+    AdvancedPhysics extra_;
+#endif
 
     bool hasSolid([[maybe_unused]] unsigned index) const {
 #if ALPHA_PHYSICS_3D
@@ -119,6 +136,9 @@ class ScenePhysics {
     void reset() {
         elapsed_ = 0;
         registration_ = {};
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        extra_.reset();
+#endif
 #if ALPHA_PHYSICS_2D
         flat.reset();
 #endif
@@ -164,6 +184,9 @@ class ScenePhysics {
 #endif
         if (index == ~0u) return false;
         registration_.include(index + 1);
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        extra_.include(item);
+#endif
         auto absent = [] { return false; };
 #if ALPHA_PHYSICS_2D
         if (auto* rb = BodyRegistration::bodyFor<RigidBody2D>(item, space, absent))
@@ -179,7 +202,7 @@ class ScenePhysics {
     bool reconcile(unsigned long long membership, unsigned count, auto&& find) {
         const BodyRevision key{membership, count, 0, BodyRevision::Source::Automatic};
         if (registration_ == key) return true;
-        if (!reconcile(membership, count, find, [](unsigned) { return BodySpace::Automatic; })) return false;
+        if (!reconcile(membership, count, find, AutomaticBodySpace{})) return false;
         registration_ = key;
         return true;
     }
@@ -194,6 +217,11 @@ class ScenePhysics {
 
     bool reconcile(unsigned long long, unsigned count, auto&& find, auto&& space) {
         registration_.include(count);
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        extra_.reset();
+        for (unsigned i = 0; i < count; ++i)
+            if (auto* item = find(i)) extra_.include(*item);
+#endif
         auto isSolid = [&](unsigned i) { return hasSolid(i); };
 #if ALPHA_PHYSICS_2D
         if (!BodyRegistration::reconcileLayer<RigidBody2D>(flat, count, find, space, isSolid)) return false;
@@ -204,7 +232,48 @@ class ScenePhysics {
         return true;
     }
 
-    void advance(float dt, auto&& find, auto&& before, float step = 1.f / 60) {
+    template<class Space = AutomaticBodySpace>
+    [[nodiscard]] Status simulate(float dt, [[maybe_unused]] unsigned count, auto&& find, auto&& before,
+                                  [[maybe_unused]] auto& runtime, float step = 1.f / 60,
+                                  [[maybe_unused]] float units = 1, [[maybe_unused]] std::span<const unsigned> sourceIds = {},
+                                  [[maybe_unused]] Space space = {}) {
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        if (extra_.active()) {
+            // Mirror layer selection for mixed scenes. A dormant component on
+            // the other layer must not act as an obstacle or constrain a body.
+            auto selected = [&](unsigned dimension, unsigned i) -> decltype(find(i)) {
+                const auto expected = dimension == 2 ? BodySpace::Flat : BodySpace::Solid;
+                const auto role = space(i);
+                if (role != BodySpace::Automatic) return role == expected ? find(i) : nullptr;
+                auto* item = find(i);
+#if ALPHA_PHYSICS_2D && ALPHA_PHYSICS_3D
+                if (item && item->template getComponent<RigidBody2D>() && item->template getComponent<RigidBody3D>()) {
+                    const auto registered = hasSolid(i) ? BodySpace::Solid : BodySpace::Flat;
+                    if (registered != expected) return nullptr;
+                }
+#endif
+                return item;
+            };
+            return extra_.withSteps(count, [&]() -> Status {
+                auto resources = runtime.resources();
+                Status status;
+                advance(dt, find, [&](float time) {
+                    before(time);
+                    extra_.capture(find);
+                }, step, [&](float time) {
+                    status = extra_.resolve(selected, resources, time, units, sourceIds);
+                    return bool(status);
+                });
+                return status;
+            });
+        }
+#endif
+        advance(dt, find, before, step);
+        return {};
+    }
+
+    template<class After = std::nullptr_t>
+    void advance(float dt, auto&& find, auto&& before, float step = 1.f / 60, After after = nullptr) {
         if (!(step >= .0001f && step <= 1.f) || !(dt >= 0) || !std::isfinite(dt))
             return;
         elapsed_ += dt < .1f ? dt : .1f;
@@ -217,6 +286,7 @@ class ScenePhysics {
 #if ALPHA_PHYSICS_3D
             solid.tick(decltype(solid)::Time(step), find);
 #endif
+            if constexpr (!std::is_same_v<After, std::nullptr_t>) if (!after(step)) break;
         }
     }
 };

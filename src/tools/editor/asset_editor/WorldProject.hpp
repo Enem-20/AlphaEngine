@@ -25,7 +25,11 @@ struct Draft {
                 Alpha::Json::Object{{"id", int(id)}, {"role", int(rule.role)}, {"residency", int(rule.residency)}});
         for (const auto& route : routes) {
             Array stops;
-            for (auto p : route.points) stops.emplace_back(Alpha::Json::Object{{"x", p.x}, {"z", p.z}});
+            for (auto p : route.points) {
+                Alpha::Json::Object stop{{"x", p.x}, {"z", p.z}};
+                if (p.y != WorldPoint::automatic) stop.emplace("y", p.y);
+                stops.emplace_back(std::move(stop));
+            }
             paths.emplace_back(Alpha::Json::Object{{"closed", route.closed}, {"points", std::move(stops)}});
         }
         for (const auto& hash : hashes) outputs.emplace_back(hash);
@@ -44,6 +48,8 @@ struct Draft {
                                                      {"assetVram", int(settings.vram)},
                                                      {"psAssetRam", int(settings.psRam)},
                                                      {"psAssetVram", int(settings.psVram)},
+                                                     {"stateBytes", int(settings.state)},
+                                                     {"psStateBytes", int(settings.psState)},
                                                      {"rules", std::move(rules)},
                                                      {"routes", std::move(paths)},
                                                      {"outputs", std::move(outputs)}});
@@ -84,6 +90,8 @@ struct Draft {
         if (auto value = doc->find("assetVram")) s.vram = unsigned(integer(value));
         if (auto value = doc->find("psAssetRam")) s.psRam = unsigned(integer(value));
         if (auto value = doc->find("psAssetVram")) s.psVram = unsigned(integer(value));
+        if (auto value = doc->find("stateBytes")) s.state = unsigned(integer(value));
+        if (auto value = doc->find("psStateBytes")) s.psState = unsigned(integer(value));
         auto rules = array(doc->find("rules")), paths = array(doc->find("routes")),
              outputs = array(doc->find("outputs"));
         if (!s.valid() || !rules || !paths || paths->empty() || paths->size() > 32 || !outputs ||
@@ -106,7 +114,10 @@ struct Draft {
             for (auto& point : *pts) {
                 float x = number(point.find("x")), z = number(point.find("z"));
                 if (!(std::abs(x) <= 1.e7f && std::abs(z) <= 1.e7f)) return fail("Invalid waypoint");
-                route.points.push_back({x, z});
+                const auto* level = point.find("y");
+                const float y = level ? number(level) : WorldPoint::automatic;
+                if (level && !(std::abs(y) <= 1.e7f)) return fail("Invalid waypoint elevation");
+                route.points.push_back({x, z, y});
             }
         }
         hashes.clear();
@@ -183,12 +194,21 @@ struct Output {
             return fail("World name must start with A-Z and use a short C++ identifier");
         if (bake.regions.empty()) return fail("Cannot export an empty world");
         std::string out = "// AlphaEngine world v1\n";
-        if (!files.assets.empty()) out += "// AlphaEngine world assets v1\n#include <Alpha/Engine/WorldAssets.hpp>\n";
-        out += "#pragma once\n#include <Alpha/Engine/WorldStream.hpp>\n";
+        out += "// AlphaEngine world interests v1\n";
+        if (!files.assets.empty()) out += "// AlphaEngine world assets v1\n";
+        out += "#pragma once\n#include <Alpha/Engine/WorldAssets.hpp>\n";
         out += "namespace Gameplay::Worlds::" + name + " {\n";
         out += "inline constexpr char scene[] = " + quoted(draft.scene) + ";\n";
         out += "inline constexpr bool flat = " + std::string(draft.flat ? "true" : "false") + ";\n";
         out += "inline constexpr unsigned focusId = " + std::to_string(bake.focusId) + ";\n";
+        if (bake.interests.empty()) out += "inline constexpr std::span<const unsigned> interests{};\n";
+        else {
+            out += "inline constexpr unsigned interests[]{";
+            for (auto id : bake.interests) out += std::to_string(id) + ",";
+            out += "};\n";
+        }
+        out += "inline constexpr unsigned stateBudget = Alpha::Engine::WorldAssetPlan::budget(" +
+               std::to_string(draft.settings.state) + "," + std::to_string(draft.settings.psState) + ");\n";
         out += "inline constexpr Alpha::Engine::Vec3 fallback = " + point(bake.fallback) + ";\n";
         out += "inline constexpr unsigned requested = " + std::to_string(draft.settings.budget) + ";\n";
         out +=

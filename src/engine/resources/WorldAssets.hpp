@@ -226,6 +226,19 @@ template <unsigned Slots, class Loader> class WorldAssets {
     }
     const RegionPreparation* stage() const { return plan_ ? &stage_ : nullptr; }
     WorldAssetUsage usage() const { return plan_ ? usage_ : WorldAssetUsage{}; }
+    // Per-region cost includes shared keys. The session total deduplicates them.
+    WorldAssetUsage regionUsage(unsigned id) const {
+        WorldAssetUsage row{};
+        if (plan_ && id != empty) for (const auto& s : slots_) if (s.id == id) {
+            for (auto key : plan_->region(id).first(s.count)) {
+                row.ram += plan_->assets[key].ram();
+                row.vram += plan_->assets[key].vram();
+            }
+            if (s.loading) row.ram += staging_;
+            break;
+        }
+        return row;
+    }
 };
 
 } // namespace Alpha::Engine

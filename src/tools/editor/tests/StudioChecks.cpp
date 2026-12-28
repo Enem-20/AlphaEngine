@@ -1,5 +1,6 @@
 #include "StudioChecks.hpp"
 #include "AnimationChecks.hpp"
+#include "AudioChecks.hpp"
 #include "BehaviorStudio.hpp"
 #include "BehaviorChecks.hpp"
 #include "EffectStudio.hpp"
@@ -128,12 +129,14 @@ Status reload() {
 } // namespace
 Status checkStudios(const std::filesystem::path& root) {
     if (StudioHost::command("Foo.anim.json") != "AnimationStudio" ||
+        StudioHost::command("main.mixer.json") != "AudioStudio" ||
         StudioHost::command("Foo.shadergraph.json") != "ShaderStudio" ||
         StudioHost::command("Foo.ecs.json") != "BehaviorStudio" ||
         StudioHost::command("Room.world.json") != "WorldStudio" ||
         StudioHost::command("Foo.fx.json") != "EffectStudio" || !StudioHost::command("other.json").empty())
         return fail("Studio file routing mismatch");
     if (auto s = checkAnimation(root / "animation"); !s) return s;
+    if (auto s = checkAudioAssets(root / "audio"); !s) return s;
     if (auto s = checkShaderGraph(root / "shaders"); !s) return s;
     if (auto s = checkWorldEditor(root / "world"); !s) return s;
     if (auto s = effects(root); !s) return s;

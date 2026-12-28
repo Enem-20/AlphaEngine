@@ -56,23 +56,131 @@ template<class Body> void checkBody(bool spatial) {
     CHECK(x == 14);
 }
 
+#if ALPHA_PHYSICS_3D && (!ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS)
+void checkSurfaces() {
+    auto runtime = MUST(Runtime::create({.workers = 1, .headless = true}));
+    ScenePhysics physics;
+    auto* ball = MUST(runtime.createObject("ball"));
+    auto* surface = MUST(runtime.createObject("wall"));
+    MUST(ball->addComponent(RigidBody3D{.sphere=true, .gravity=false}));
+    MUST(ball->addComponent(ContinuousCollision{}));
+    ball->transform().scale = {.4f,.4f,.4f};
+    MUST(surface->addComponent(RigidBody3D{.fixed=true}));
+    surface->transform().scale = {5,5,.1f};
+    unsigned ids[]{73,18};
+    bool swapped{}, unloaded{};
+    auto find = [&](unsigned i){ return i == unsigned(swapped) ? ball : (unloaded ? nullptr : surface); };
+    auto tick = [&] {
+        CHECK(physics.reconcile(MUST(runtime.membershipRevision()),2,find));
+        return physics.simulate(1.f/60,2,find,[](float){},runtime,1.f/60,1,ids);
+    };
+    auto fire = [&] {
+        ball->transform().position = {0,0,.8f};
+        ball->getComponent<RigidBody3D>()->vz = -96;
+        MUST(tick());
+        CHECK(ball->transform().position.z > .19f && ball->transform().position.z < .3f);
+        CHECK(ball->getComponent<RigidBody3D>()->vz > -.01f);
+    };
+    fire();
+    MUST(surface->addComponent(MeshCollider3D{}));
+    CHECK_ERROR(tick()); // no mesh
+    Drawable d;
+    MUST(d.addVertex(-1,-1,0,0,0));
+    MUST(d.addVertex(1,-1,0,1,0));
+    MUST(d.addVertex(0,1,0,0,1));
+    MUST(d.addTriangle(0,1,2));
+    MUST(surface->addComponent(std::move(d)));
+    fire();
+    CHECK(!physics.solid.contains(1)); // no box proxy over triangle gaps
+    MUST(ball->removeComponent<ContinuousCollision>());
+    MUST(surface->removeComponent<MeshCollider3D>());
+    MUST(surface->addComponent(ConvexCollider3D{}));
+    fire();
+    MUST(surface->removeComponent<ConvexCollider3D>());
+    MUST(surface->removeComponent<RigidBody3D>());
+    MUST(ball->addComponent(Joint3D{.kind=Joint3D::Fixed,.connected=18,.targetX=4}));
+    MUST(tick());
+    CHECK(std::abs(ball->transform().position.x - 4) < .001f);
+    swapped = true;
+    std::swap(ids[0],ids[1]);
+    surface->transform().position.x = 2;
+    unloaded = true;
+    MUST(tick());
+    CHECK(std::abs(ball->transform().position.x - 4) < .001f);
+    unloaded = false;
+    MUST(tick());
+    CHECK(std::abs(ball->transform().position.x - 6) < .001f);
+    ball->getComponent<Joint3D>()->connected = 2;
+    CHECK_ERROR(tick());
+}
+#endif
+
+#if ALPHA_PHYSICS_2D && (!ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS)
+void checkFlatConstraints() {
+    auto runtime = MUST(Runtime::create({.workers = 1, .headless = true}));
+    ScenePhysics physics;
+    physics.pixelsPerUnit(16);
+    auto* disk = MUST(runtime.createObject("disk"));
+    auto* wall = MUST(runtime.createObject("wall"));
+    auto find = [&](unsigned i) { return i ? wall : disk; };
+    auto tick = [&] {
+        CHECK(physics.reconcile(MUST(runtime.membershipRevision()),2,find));
+        MUST(physics.simulate(1.f/60,2,find,[](float){},runtime,1.f/60,16));
+    };
+    disk->transform().position = {-12,0,7};
+    MUST(disk->addComponent(RigidBody2D{.circle=true,.gravity=0,.vx=90}));
+    MUST(disk->addComponent(ContinuousCollision{}));
+    MUST(disk->addComponent(ColliderSize{4,4}));
+    MUST(wall->addComponent(RigidBody2D{.fixed=true}));
+    MUST(wall->addComponent(ColliderSize{1,40}));
+    tick();
+    CHECK(disk->transform().position.x < -1.9f);
+    CHECK(disk->transform().position.z == 7);
+    MUST(disk->removeComponent<ContinuousCollision>());
+    MUST(disk->addComponent(Joint2D{.kind=Joint2D::Fixed,.connected=int(wall->id()),.targetX=-4}));
+    tick();
+    CHECK(std::abs(disk->transform().position.x + 4) < .001f);
+    CHECK(disk->transform().position.z == 7);
+}
+#endif
+
 int main() {
+#if ALPHA_PHYSICS_2D && (!ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS)
+    checkFlatConstraints();
+#endif
+#if ALPHA_PHYSICS_3D && (!ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS)
+    checkSurfaces();
+#endif
 #if ALPHA_PHYSICS_2D && ALPHA_PHYSICS_3D
     auto runtime = MUST(Runtime::create({.workers = 1, .headless = true}));
     auto* both = MUST(runtime.createObject("both"));
     MUST(both->addComponent(RigidBody2D{}));
     MUST(both->addComponent(RigidBody3D{}));
     auto find = [&](unsigned) { return both; };
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+    MUST(both->addComponent(Joint2D{.kind=Joint2D::Fixed,.targetX=10}));
+    MUST(both->addComponent(Joint3D{.kind=Joint3D::Fixed,.targetX=20}));
+#endif
     for (auto space : {BodySpace::Flat, BodySpace::Solid, BodySpace::None}) {
         ScenePhysics physics;
         CHECK(physics.append(0, *both, space, 1, 1));
         CHECK(physics.reconcile(1, 1, find, [space](unsigned) { return space; }));
         CHECK(physics.flat.contains(0) == (space == BodySpace::Flat));
         CHECK(physics.solid.contains(0) == (space == BodySpace::Solid));
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        both->transform().position = {};
+        MUST(physics.simulate(1.f/60,1,find,[](float){},runtime,1.f/60,1,{},[space](unsigned){return space;}));
+        const auto target = space == BodySpace::Flat ? 10.f : space == BodySpace::Solid ? 20.f : 0.f;
+        CHECK(std::abs(both->transform().position.x - target) < .001f);
+#endif
         if (space == BodySpace::None) continue;
         CHECK(physics.append(0, *both, space, 1, 1));
         CHECK(!physics.append(0, *both, space == BodySpace::Flat ? BodySpace::Solid : BodySpace::Flat, 1, 1));
         CHECK(physics.reconcile(2, 1, find));
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+        MUST(physics.simulate(1.f/60,1,find,[](float){},runtime));
+        CHECK(std::abs(both->transform().position.x - target) < .001f);
+#endif
         CHECK(physics.flat.contains(0) == (space == BodySpace::Flat));
         CHECK(physics.solid.contains(0) == (space == BodySpace::Solid));
     }

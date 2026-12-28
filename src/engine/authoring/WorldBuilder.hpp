@@ -1,11 +1,10 @@
 #pragma once
 
-#include <Alpha/Engine/WorldChunk.hpp>
+#include <Alpha/Engine/Authoring/WorldNavigation.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
-#include <queue>
 #include <string>
 #include <vector>
 
@@ -43,131 +42,18 @@ struct WorldSettings {
     unsigned side{16}, budget{32768};
     std::map<unsigned, WorldRule> rules;
     unsigned ram{64u << 20}, vram{64u << 20}, psRam{128u << 10}, psVram{256u << 10};
+    unsigned state{8u << 20}, psState{32u << 10};
     bool operator==(const WorldSettings&) const = default;
     bool valid() const {
-        for (auto n : {ram, vram, psRam, psVram})
+        for (auto n : {ram, vram, psRam, psVram, state, psState})
             if (!n || n > 0x40000000u) return false;
-        if (psRam > (2u << 20) || psVram > (1u << 20)) return false;
+        if (psRam > (2u << 20) || psVram > (1u << 20) || psState > (2u << 20)) return false;
         return pitch >= .01f && pitch <= 10000 && radius >= 0 && radius <= 10000 && height >= .01f && height <= 10000 &&
                step >= 0 && step <= 10000 && slope >= 0 && slope <= 85 && margin >= 0 && margin <= 100000 &&
                side >= 2 && side <= 256 && budget >= 64 && budget <= 0x40000000;
     }
     static WorldSettings canvas() {
         return {.pitch = 8, .radius = 2, .height = 1, .step = 0, .slope = 0, .margin = 16};
-    }
-};
-
-struct WorldTile {
-    int x{}, z{};
-    bool operator==(const WorldTile&) const = default;
-    auto operator<=>(const WorldTile&) const = default;
-    static int divide(int n, int d) { return n / d - (n % d < 0); }
-    WorldTile chunk(unsigned n) const { return {divide(x, int(n)), divide(z, int(n))}; }
-};
-struct WorldPoint {
-    float x{}, z{};
-    bool operator==(const WorldPoint&) const = default;
-};
-struct WorldGrid {
-    static constexpr float absent = -1.e20f;
-    WorldTile begin{}, end{}; // end is exclusive
-    float pitch{}, step{};
-    std::vector<float> heights;
-    int width() const { return end.x - begin.x; }
-    bool contains(WorldTile t) const { return t.x >= begin.x && t.z >= begin.z && t.x < end.x && t.z < end.z; }
-    int index(WorldTile t) const { return (t.z - begin.z) * width() + t.x - begin.x; }
-    WorldTile tile(int i) const { return {begin.x + i % width(), begin.z + i / width()}; }
-    WorldTile at(WorldPoint p) const {
-        if (!(pitch >= .01f && std::abs(p.x) <= 1.e7f && std::abs(p.z) <= 1.e7f)) return end;
-        return {int(std::floor(p.x / pitch)), int(std::floor(p.z / pitch))};
-    }
-    WorldPoint center(WorldTile t) const { return {(t.x + .5f) * pitch, (t.z + .5f) * pitch}; }
-    bool walkable(WorldTile t) const { return contains(t) && heights[index(t)] != absent; }
-    Vec3 position(WorldTile t, bool flat) const {
-        const auto p = center(t);
-        return flat ? Vec3{p.x, p.z, 0} : Vec3{p.x, heights[index(t)], p.z};
-    }
-};
-
-struct WorldRoute {
-    std::vector<WorldPoint> points;
-    bool closed{};
-    bool operator==(const WorldRoute&) const = default;
-};
-
-// Search the same four portals per cell as WorldChunk::triangle. During baking
-// all neighbouring chunks are available, so a route can cross seams.
-struct WorldRouter {
-    static Result<std::vector<WorldTile>> find(const WorldGrid& grid, const WorldRoute& route) {
-        std::vector<WorldTile> path;
-        if (route.points.empty()) return path;
-        if (route.points.size() > 128) return fail("At most 128 waypoints per route");
-        const auto start = grid.at(route.points.front());
-        if (!grid.walkable(start)) return fail("Waypoint 1 is outside the walkable area");
-        path.push_back(start);
-        if (route.points.size() == 1) return path;
-        struct Visit {
-            int cost{-1}, parent{}, stamp{};
-        };
-        struct Node {
-            int estimate, cost, index;
-            bool operator<(const Node& b) const {
-                if (estimate != b.estimate) return estimate > b.estimate;
-                if (cost != b.cost) return cost < b.cost;
-                return index > b.index;
-            }
-        };
-        std::vector<Visit> nodes(grid.heights.size());
-        unsigned work = 0;
-        const int count = int(route.points.size());
-        for (int leg = 1; leg < count + int(route.closed); ++leg) {
-            const auto goal = grid.at(route.points[leg % count]);
-            const auto point = std::to_string(leg % count + 1);
-            if (!grid.walkable(goal)) return fail("Waypoint " + point + " is outside the walkable area");
-            const int from = grid.index(path.back()), to = grid.index(goal);
-            if (from == to) continue;
-            std::priority_queue<Node> queue;
-            queue.push({0, 0, from});
-            nodes[from] = {0, -1, leg};
-            while (!queue.empty()) {
-                if (++work > 2000000) return fail("Route is too complex");
-                const auto current = queue.top();
-                queue.pop();
-                if (current.index == to) break;
-                if (current.cost != nodes[current.index].cost) continue;
-                const auto pos = grid.tile(current.index);
-                for (auto n : {WorldTile{pos.x - 1, pos.z}, WorldTile{pos.x + 1, pos.z}, WorldTile{pos.x, pos.z - 1},
-                               WorldTile{pos.x, pos.z + 1}}) {
-                    if (!grid.walkable(n)) continue;
-                    const int k = grid.index(n);
-                    if (std::abs(grid.heights[current.index] - grid.heights[k]) > grid.step) continue;
-                    const int cost = current.cost + 1;
-                    if (nodes[k].stamp == leg && nodes[k].cost <= cost) continue;
-                    nodes[k] = {cost, current.index, leg};
-                    queue.push({cost + std::abs(n.x - goal.x) + std::abs(n.z - goal.z), cost, k});
-                }
-            }
-            if (nodes[to].stamp != leg) return fail("No walkable route to waypoint " + point);
-            if (path.size() + nodes[to].cost > 100000) return fail("Route is too long");
-            auto begin = path.size();
-            for (int k = to; k != from; k = nodes[k].parent) path.push_back(grid.tile(k));
-            std::reverse(path.begin() + begin, path.end());
-        }
-        return path;
-    }
-    // Preserve turns, step changes and endpoints. Straight runs cost two vertices.
-    static std::vector<Vec3> corners(const WorldGrid& grid, std::span<const WorldTile> path, bool flat) {
-        std::vector<Vec3> points;
-        for (unsigned i = 0; i < path.size(); ++i) {
-            if (i && i + 1 < path.size()) {
-                auto a = path[i - 1], b = path[i], c = path[i + 1];
-                if (a.x + c.x == 2 * b.x && a.z + c.z == 2 * b.z &&
-                    grid.heights[grid.index(a)] + grid.heights[grid.index(c)] == 2 * grid.heights[grid.index(b)])
-                    continue;
-            }
-            points.push_back(grid.position(path[i], flat));
-        }
-        return points;
     }
 };
 
@@ -194,7 +80,8 @@ struct WorldRegionData {
         auto write = [&](unsigned value) {
             for (unsigned shift = 0; shift < 32; shift += 8) result.push_back(char(value >> shift));
         };
-        write(WorldChunk::magic);
+        const bool layered = std::ranges::adjacent_find(cells, {}, &Cell::key) != cells.end();
+        write(layered ? WorldChunk::layeredMagic : WorldChunk::magic);
         write(unsigned(tile.x));
         write(unsigned(tile.z));
         write(settings.side);
@@ -217,8 +104,10 @@ struct WorldBudget {
     bool fitsPeak() const { return peak <= budget; }
 };
 struct WorldBake {
+    unsigned side{};
     WorldGrid grid;
     unsigned focusId{}, walkable{}, managed{};
+    std::vector<unsigned> interests;
     Vec3 fallback{};
     std::vector<WorldRegionData> regions;
     WorldBudget forecast(unsigned budget, bool disc) const {
@@ -284,7 +173,9 @@ class WorldBuilder {
         grid.end = {int(std::ceil(x1 / s.pitch)), int(std::ceil(z1 / s.pitch))};
         const auto count = static_cast<long long>(grid.width()) * (grid.end.z - grid.begin.z);
         if (count <= 0 || count > limit) return fail("Map exceeds 262144 cells. Increase Cell");
-        grid.heights.resize(count, floor ? WorldGrid::absent : 0);
+        WorldSurfaces surfaces;
+        if (!floor)
+            for (int col = 0; col < count; ++col) surfaces.add(col, 0, 0, true);
         const float slopeY = std::cos(s.slope * Levels::Basis::rad);
         unsigned work{};
         for (auto pass : {WalkRole::Floor, WalkRole::Wall})
@@ -309,16 +200,16 @@ class WorldBuilder {
                 const auto extent = [&](Vec3 axis) { return .5f * s.pitch * (std::abs(axis.x) + std::abs(axis.z)); };
                 for (int z = start.z; z <= last.z; ++z)
                     for (int x = start.x; x <= last.x; ++x) {
-                        auto& height = grid.heights[grid.index({x, z})];
+                        const int column = grid.column({x, z});
                         auto point = grid.center({x, z});
                         const float dx = point.x - p.x, dz = point.z - p.z;
                         if (ground) {
                             const float y = (ext.y - basis.up.x * dx - basis.up.z * dz) / basis.up.y;
                             const auto local = basis.local({dx, y, dz});
                             if (std::abs(local.x) <= ext.x && std::abs(local.z) <= ext.z)
-                                height = std::max(height, source.flat ? 0.f : p.y + y);
-                        } else if (height != WorldGrid::absent &&
-                                   (source.flat || (p.y + h.y > height + .0001f && p.y - h.y < height + s.height))) {
+                                surfaces.add(column, source.flat ? 0.f : p.y + y,
+                                             source.flat ? 0.f : p.y + y - 2 * ext.y / basis.up.y, true);
+                        } else {
                             if (std::abs(basis.up.y) > .9999f) {
                                 const auto local = basis.local({dx, 0, dz});
                                 const float gapX = std::abs(local.x) - extent(basis.right);
@@ -334,10 +225,13 @@ class WorldBuilder {
                                 } else if (gapX >= ext.x + s.radius || gapZ >= ext.z + s.radius)
                                     continue;
                             }
-                            height = WorldGrid::absent;
+                            surfaces.add(column, source.flat ? 1.f : p.y + h.y - .0001f,
+                                         source.flat ? 0.f : p.y - h.y, false);
                         }
                     }
             }
+        if (!surfaces.resolve(grid, int(count), s.height, limit))
+            return fail("Map exceeds 262144 navigation surfaces. Increase Cell");
         return grid;
     }
 
@@ -347,6 +241,7 @@ class WorldBuilder {
         std::vector<Feature> features;
         std::map<unsigned, unsigned> byId;
         WorldBake output;
+        output.side = s.side;
         for (const auto& o : source.objects) {
             if (!o.id || o.id > 0x7fffffff || !byId.emplace(o.id, unsigned(features.size())).second)
                 return fail("Invalid or duplicate scene ID");
@@ -357,7 +252,10 @@ class WorldBuilder {
             const WorldRule rule = it != s.rules.end() ? it->second : WorldRule{};
             const auto role = rule.role != WalkRole::Auto ? rule.role : o.role;
             features.push_back({&o, o.halfBounds(), role, rule});
-            if (o.focus && !output.focusId) output.focusId = o.id;
+            if (o.focus) {
+                if (!output.focusId) output.focusId = o.id;
+                output.interests.push_back(o.id);
+            }
         }
         auto built = raster(source, s, features);
         if (!built) return fail(built.error());

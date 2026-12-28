@@ -57,7 +57,11 @@ public:
             [](void* p, unsigned id, std::span<const unsigned char> bytes) {
                 return static_cast<RegionAssets*>(p)->enter(id, bytes);
             },
-            [](void* p, unsigned id) { static_cast<RegionAssets*>(p)->leave(id); }};
+            [](void* p, unsigned id) { static_cast<RegionAssets*>(p)->leave(id); },
+            [](void* p, unsigned id) -> Status {
+                auto& next = static_cast<RegionAssets*>(p)->next_;
+                return next.retire ? next.retire(next.context, id) : Status{};
+            }};
     }
 };
 

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PropertySchema.hpp"
+#include <Alpha/Engine/AudioScene.hpp>
+#include <Alpha/Engine/PhysicsComponents.hpp>
 #include <Alpha/Engine/CharacterController3D.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
 #include <Alpha/Engine/RenderQuality.hpp>
@@ -20,6 +22,24 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if !ALPHA_PS1 || ALPHA_SCENE_AUDIO
+    visit.template operator()<Alpha::Engine::AudioSource>("AudioSource");
+    visit.template operator()<Alpha::Engine::AudioListener>("AudioListener");
+    visit.template operator()<Alpha::Engine::AudioWall>("AudioWall");
+#endif
+#if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+    visit.template operator()<Alpha::Engine::Physics::ContinuousCollision>("ContinuousCollision");
+#endif
+#if ALPHA_PHYSICS_2D
+    visit.template operator()<Alpha::Engine::Physics::Joint2D>("Joint2D");
+#endif
+#if ALPHA_PHYSICS_3D
+    visit.template operator()<Alpha::Engine::Physics::MeshCollider3D>("MeshCollider3D");
+    visit.template operator()<Alpha::Engine::Physics::ConvexCollider3D>("ConvexCollider3D");
+    visit.template operator()<Alpha::Engine::Physics::Joint3D>("Joint3D");
+#endif
+#endif
 #if !ALPHA_PS1 || ALPHA_SCENE_QUALITY
     visit.template operator()<Alpha::Engine::RenderQuality>("RenderQuality");
 #endif
@@ -114,9 +134,21 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
 }
 #endif
 
+template<class T>
+inline constexpr bool physicsComponent =
+    std::is_same_v<T, Alpha::Engine::Physics::ContinuousCollision> ||
+    std::is_same_v<T, Alpha::Engine::Physics::Joint2D> ||
+    std::is_same_v<T, Alpha::Engine::Physics::Joint3D> ||
+    std::is_same_v<T, Alpha::Engine::Physics::MeshCollider3D> ||
+    std::is_same_v<T, Alpha::Engine::Physics::ConvexCollider3D>;
+
 template <class T> void properties(T& value, auto&& visit) {
     if constexpr (requires { Alpha::Engine::lightFields(value,visit); }) {
         Alpha::Engine::lightFields(value,visit);
+    } else if constexpr (requires { Alpha::Engine::audioFields(value,visit); }) {
+        Alpha::Engine::audioFields(value,visit);
+    } else if constexpr (physicsComponent<T>) {
+        T::editorFields(value,visit);
     } else if constexpr (std::is_same_v<T, Alpha::Engine::RenderQuality>) {
         visit("perPixel", value.perPixel);
         visit("bloom", value.bloom);

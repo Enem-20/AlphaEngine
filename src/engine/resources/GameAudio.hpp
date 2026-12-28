@@ -18,8 +18,12 @@ namespace detail {
 #endif
 
 struct Sound {
-    unsigned address{};
+    unsigned address{}, samples{};
     explicit operator bool() const noexcept { return address != 0; }
+};
+struct AudioVoice {
+    unsigned ticket{};
+    explicit operator bool() const noexcept { return ticket != 0; }
 };
 
 class GameAudio {
@@ -27,8 +31,36 @@ class GameAudio {
     friend class GameDevice;
     static constexpr unsigned firstSample = 0x1040, storage = 0x80000, transferSize = 64;
     static constexpr unsigned voices = 24;
+#if !ALPHA_PS1
     struct State;
     State* state_{};
+#endif
+public:
+    // The runtime or a scene can be destroyed first. Intrusive observers keep
+    // this allocation-free, including builds which never open a spatial scene.
+    class Lease {
+        friend class GameAudio;
+        GameAudio* device_{};
+        Lease* next_{};
+    public:
+        Lease() = default;
+        Lease(const Lease&) = delete;
+        Lease& operator=(const Lease&) = delete;
+        ~Lease() { reset(); }
+        void reset(GameAudio* audio = nullptr) {
+            if (device_ == audio) return;
+            if (device_) {
+                auto** p = &device_->leases_;
+                while (*p != this) p = &(*p)->next_;
+                *p = next_;
+            }
+            device_ = audio;
+            if (audio) { next_ = audio->leases_; audio->leases_ = this; }
+        }
+        GameAudio* get() const noexcept { return device_; }
+    };
+private:
+    Lease* leases_{};
     unsigned starts_[storage / transferSize / 32]{};
     unsigned next_{}, voice_{};
     bool silent_{}, retired_{};
@@ -39,7 +71,9 @@ class GameAudio {
 
     [[nodiscard]] Status activate();
     [[nodiscard]] Status transfer(const void* adpcm, unsigned bytes, unsigned blocks);
-    [[nodiscard]] Status trigger(Sound sound, unsigned rate, unsigned volume);
+    [[nodiscard]] Status trigger(unsigned slot, Sound sound, unsigned rate, unsigned left, unsigned right);
+    void levels(unsigned slot, unsigned left, unsigned right);
+    void release(unsigned slot);
     void deactivate();
     void retire() {
         close();
@@ -63,7 +97,7 @@ public:
 #endif
         silent_ = silent;
         next_ = firstSample;
-        voice_ = 0;
+        voice_ += voices; // Invalidate all outstanding handles on reopen.
         for (auto& bits : starts_) bits = 0;
         return {};
     }
@@ -95,26 +129,47 @@ public:
         }
         const unsigned index = next_ / transferSize;
         starts_[index / 32] |= 1u << (index % 32);
-        const Sound sound{next_};
+        const Sound sound{next_, blocks * 28};
         next_ += bytes;
         return sound;
     }
 
-    [[nodiscard]] Status play(Sound sound, unsigned rate, unsigned volume = 0x2000) {
+    // Monotonic tickets keep a stolen slot safe without a per-voice ownership table.
+    [[nodiscard]] Result<AudioVoice> start(Sound sound, unsigned rate, unsigned left, unsigned right) {
         const unsigned index = sound.address / transferSize;
         if (sound.address >= next_ || sound.address % transferSize ||
             !(starts_[index / 32] & (1u << (index % 32))))
             return fail("Invalid sound handle");
-        if (rate < 11 || rate >= 4 * 44100 || volume > 0x3fff)
+        if (rate < 11 || rate >= 4 * 44100 || left > 0x3fff || right > 0x3fff)
             return fail("Invalid sound rate or volume");
+        unsigned ticket = voice_ + 1;
+        if (!ticket) ticket = voices;
         if (!silent_) {
-            if (auto status = trigger(sound, rate, volume); !status) return status;
+            if (auto status = trigger(ticket % voices, sound, rate, left, right); !status) return fail(status.error());
         }
-        voice_ = (voice_ + 1) % voices;
+        voice_ = ticket;
+        return AudioVoice{ticket};
+    }
+    [[nodiscard]] bool owns(AudioVoice voice) const noexcept {
+        return next_ && voice && voice_ - voice.ticket < voices;
+    }
+    bool mix(AudioVoice voice, unsigned left, unsigned right) {
+        if (!owns(voice) || left > 0x3fff || right > 0x3fff) return false;
+        if (!silent_) levels(voice.ticket % voices, left, right);
+        return true;
+    }
+    void stop(AudioVoice& voice) {
+        if (owns(voice) && !silent_) release(voice.ticket % voices);
+        voice = {};
+    }
+    [[nodiscard]] Status play(Sound sound, unsigned rate, unsigned volume = 0x2000) {
+        auto result = start(sound, rate, volume, volume);
+        if (!result) return fail(result.error());
         return {};
     }
 
     void close() {
+        while (leases_) leases_->reset();
         if (next_ && !silent_) deactivate();
 #if !ALPHA_PS1
         deferred_ = false;

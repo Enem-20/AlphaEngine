@@ -4,7 +4,9 @@
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Authoring;
 namespace {
-auto bytes(const std::string& s) { return std::span(reinterpret_cast<const unsigned char*>(s.data()), s.size()); }
+auto bytes(const std::string& s) {
+    return std::span(reinterpret_cast<const unsigned char*>(s.data()), s.size());
+}
 WorldObject item(unsigned id, Vec3 p, Vec3 size, WalkRole role) {
     return {.id = id, .pose = {.position = p, .scale = size}, .role = role};
 }
@@ -20,7 +22,8 @@ void route() {
     CHECK(!built.grid.walkable({0, 0}) && built.grid.walkable({2, 2}));
     auto route = MUST(WorldRouter::find(built.grid, {{{-6, 0}, {6, 0}}}));
     CHECK(route.size() > 13 && route.front().x == -6 && route.back().x == 6);
-    for (auto t : route) CHECK(built.grid.walkable(t));
+    for (auto t : route)
+        CHECK(built.grid.walkable(t));
     auto corners = WorldRouter::corners(built.grid, route, false);
     CHECK(corners.size() >= 4 && corners.size() < route.size());
     shape.objects[1].pose.scale.z = 8;
@@ -88,10 +91,91 @@ void elevation() {
     CHECK(built.grid.position({-2, 0}, false).y == 0 && built.grid.position({2, 0}, false).y == 1);
     CHECK(built.regions.front().tile.x == -1 && built.regions.front().tile.z == -1);
 }
+void bridge() {
+    WorldSettings config{.pitch = 1, .radius = 0, .side = 4};
+    WorldSource world{.name = "Bridge"};
+    world.objects = {item(1, {4, -.5f, 2}, {8, 1, 4}, WalkRole::Floor),
+                     item(2, {4, 2.75f, 2}, {8, .5f, 2}, WalkRole::Floor)};
+    auto bake = MUST(WorldBuilder::bake(world, config));
+    const auto& g = bake.grid;
+    CHECK(bake.walkable == 48 && g.maxLayers == 2);
+    const WorldRoute low{{{.5f, 1.5f, 0}, {7.5f, 1.5f, 0}}}, high{{{.5f, 1.5f, 3}, {7.5f, 1.5f, 3}}};
+    auto under = MUST(WorldRouter::find(g, low));
+    auto over = MUST(WorldRouter::find(g, high));
+    CHECK(under.size() == 8 && under.front().level == 1 && over.front().level == 0);
+    CHECK_ERROR(WorldRouter::find(g, {{low.points[0], high.points[1]}}));
+    CHECK_ERROR(WorldRouter::find(g, {{{.5f, 1.5f, 1.5f}}}));
+    CHECK(g.at({1, 1}) == over[1]);
+    for (int i = 0; i < int(g.heights.size()); ++i)
+        CHECK(g.index(g.tile(i)) == i);
+    auto left = bake.regions[0].encode(0, config);
+    auto right = bake.regions[1].encode(1, config);
+    WorldChunk chunks[]{MUST(WorldChunk::open(bytes(right))), MUST(WorldChunk::open(bytes(left)))};
+    Physics::NavTriangle triangles[96];
+    CHECK(!WorldChunk::stitch(chunks, std::span(triangles).first(95)));
+    CHECK(WorldChunk::stitch(chunks, triangles));
+    for (unsigned i = 0; i < 96; ++i)
+        for (unsigned neighbor : triangles[i].adjacent)
+            if (neighbor != Physics::NavTriangle::none) {
+                CHECK(neighbor < 96 && triangles[i].vertices[0].y == triangles[neighbor].vertices[0].y);
+                CHECK(std::ranges::find(triangles[neighbor].adjacent, i) != std::end(triangles[neighbor].adjacent));
+            }
+    Physics::NavMesh mesh(triangles);
+    Physics::NavVisit scratch[96];
+    Vec3 points[192];
+    Vec3 a{.5f, 0, 1.5f}, b{7.5f, 0, 1.5f};
+    auto straight = mesh.findPath(a, b, scratch, points);
+    CHECK(straight);
+    auto open = [](Vec3 a, Vec3 b) { return a.z < 1 || a.z > 2 || (a.x < 4) == (b.x < 4); };
+    auto detour = mesh.findPath(a, b, scratch, points, open);
+    CHECK(detour && detour.size > straight.size);
+    CHECK(MUST(WorldRouter::find(g, low, open)).size() > under.size());
+    a.y = 3;
+    CHECK(!mesh.findPath(a, b, scratch, points));
+    b.y = 3;
+    CHECK(mesh.findPath(a, b, scratch, points));
+    chunks[1] = chunks[0];
+    CHECK(!WorldChunk::stitch(chunks, triangles));
+    left[3] = '1';
+    CHECK_ERROR(WorldChunk::open(bytes(left)));
+    left[3] = '2';
+    left.replace(WorldChunk::headerBytes + 5 * 8, 8, left, WorldChunk::headerBytes + 4 * 8, 8);
+    CHECK_ERROR(WorldChunk::open(bytes(left)));
+    world.objects.push_back(item(3, {3.5f, 4, 2}, {1, 2, 2}, WalkRole::Wall));
+    auto sealed = MUST(WorldBuilder::bake(world, config));
+    CHECK_ERROR(WorldRouter::find(sealed.grid, high));
+    CHECK(MUST(WorldRouter::find(sealed.grid, low)).size() == 8);
+    config.height = 2.6f;
+    auto tall = MUST(WorldBuilder::bake(world, config));
+    CHECK(tall.grid.maxLayers == 1 && tall.grid.offsets.empty());
+    CHECK_ERROR(WorldRouter::find(tall.grid, low));
+}
+void staircase() {
+    WorldSettings config{.pitch = 1, .radius = 0, .step = .25f, .side = 2};
+    WorldSource world{};
+    for (unsigned i = 0; i < 4; ++i)
+        world.objects.push_back(item(i + 1, {i + .5f, .25f * i - .125f, .5f}, {1, .25f, 1}, WalkRole::Floor));
+    auto bake = MUST(WorldBuilder::bake(world, config));
+    const WorldRoute climb{{{.5f, .5f, 0}, {3.5f, .5f, .75f}}};
+    CHECK(MUST(WorldRouter::find(bake.grid, climb)).size() == 4);
+    auto first = bake.regions[0].encode(0, config), second = bake.regions[1].encode(1, config);
+    CHECK(first[3] == '1' && first.size() == WorldChunk::headerBytes + 16);
+    WorldChunk parts[]{MUST(WorldChunk::open(bytes(first))), MUST(WorldChunk::open(bytes(second)))};
+    Physics::NavTriangle triangles[8];
+    CHECK(WorldChunk::stitch(parts, triangles));
+    Physics::NavVisit scratch[8];
+    Vec3 path[16];
+    CHECK(Physics::NavMesh(triangles).findPath({.5f, 0, .5f}, {3.5f, .75f, .5f}, scratch, path));
+    config.step = .24f;
+    auto steep = MUST(WorldBuilder::bake(world, config));
+    CHECK_ERROR(WorldRouter::find(steep.grid, climb));
+}
 } // namespace
 int main() {
     route();
     packed();
     elevation();
+    bridge();
+    staircase();
     return 0;
 }

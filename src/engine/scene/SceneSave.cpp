@@ -1,5 +1,6 @@
 #include "core/World.hpp"
 #include <Alpha/Engine/detail/SceneArchive.hpp>
+#include <Alpha/Engine/FixedArchive.hpp>
 
 #include <algorithm>
 #include <functional>
@@ -275,6 +276,32 @@ struct SceneDocument {
 };
 #endif
 
+}
+
+Status GameObject::captureRegion(FixedArchive<false>& out) const {
+    if (auto s = state_->world.requireOwner(); !s) return s;
+    if (!state_->behaviours.empty()) return fail("A scripted world object must be marked Always");
+    ObjectRecord<std::string> record{};
+    if (auto s = capture(*state_, record); !s) return s;
+    record.id = 0; // The stable key is the scene ID, not this incarnation's runtime handle.
+    auto data = serialize(record);
+    if (!data) return fail(data.error());
+    if (data->size() > ~0u || !out.write(unsigned(data->size()))) return fail("World object too large");
+    return out.writeBytes(data->data(), unsigned(data->size()));
+}
+
+Status GameObject::restoreRegion(FixedArchive<true>& in) {
+    if (auto s = state_->world.requireOwner(); !s) return s;
+    unsigned size{};
+    if (!state_->components.empty() || !state_->behaviours.empty() || !in.read(size))
+        return fail("World restore needs a new object");
+    auto data = in.readBytes(size);
+    if (!data) return fail(data.error());
+    auto record = deserialize<ObjectRecord<std::string>>(
+        std::string_view(reinterpret_cast<const char*>(*data), size));
+    if (!record || record->name != state_->name || !record->behaviours.empty())
+        return fail("Invalid world object record");
+    return restoreData(state_->world, *state_, *record);
 }
 
 Status detail::World::resolveComponent(std::string_view type) {

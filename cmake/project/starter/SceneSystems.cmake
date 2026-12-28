@@ -58,6 +58,8 @@ function(alpha_scene_systems root output optional result implementations)
     file(GLOB worlds CONFIGURE_DEPENDS RELATIVE "${root}" "${root}/worlds/*.hpp")
     set(stream_assets false)
     set(definitions "")
+    set(world_headers "")
+    set(membership "")
     foreach(header IN LISTS worlds)
         cmake_path(GET header STEM LAST_ONLY id)
         if(NOT id MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
@@ -68,15 +70,27 @@ function(alpha_scene_systems root output optional result implementations)
         if(marker)
             string(APPEND includes "#include \"${header}\"\n")
             set(ns "Worlds::${id}::")
+            string(APPEND world_headers "#include \"${header}\"\n")
+            string(APPEND membership "    if (!std::strcmp(scene, ${ns}scene)) return ${ns}managed;\n")
             file(STRINGS "${root}/${header}" asset_marker LIMIT_INPUT 96 REGEX "^// AlphaEngine world assets v1$")
-            set(plan "")
+            set(plan ",nullptr")
             if(asset_marker)
                 set(plan ",&${ns}assets")
                 set(stream_assets true)
             endif()
+            file(STRINGS "${root}/${header}" observer_marker LIMIT_INPUT 160 REGEX "^// AlphaEngine world interests v1$")
+            if(observer_marker)
+                string(APPEND plan ",${ns}interests,${ns}stateBudget")
+            endif()
             string(APPEND definitions "            {${ns}scene,${ns}regions,${ns}managed,${ns}offsets,${ns}fallback,${ns}focusId,${ns}budget,${ns}flat${plan}},\n")
         endif()
     endforeach()
+    set(membership_header "#pragma once\n")
+    if(membership)
+        string(APPEND membership_header "#define ALPHA_WORLD_OBJECTS 1\n#include <Alpha/Engine/WorldObjects.hpp>\n${world_headers}"
+            "namespace Gameplay::Worlds {\ninline std::span<const unsigned> members(const char* scene) {\n${membership}    return {};\n}\n}\n")
+    endif()
+    file(CONFIGURE OUTPUT "${output}/WorldMembership.hpp" CONTENT "${membership_header}" @ONLY)
     if(definitions)
         set(ALPHA_GAME_WORLDS ON PARENT_SCOPE)
         string(APPEND includes "#include <Scenes.hpp>\n#include <Alpha/Engine/SceneWorld.hpp>\nnamespace Gameplay {\n"
@@ -90,10 +104,42 @@ function(alpha_scene_systems root output optional result implementations)
     endif()
     list(JOIN systems ", " types)
     list(LENGTH systems count)
+    file(GLOB audio_mixer CONFIGURE_DEPENDS "${root}/../assets/audio/main.mix")
+    set(with_mixer false)
+    if(audio_mixer)
+        set(with_mixer true)
+    endif()
+    set(audio_types "${types}")
+    if(audio_types)
+        string(APPEND audio_types ", ")
+    endif()
+    string(APPEND audio_types "SpatialAudioSystem")
+    math(EXPR audio_count "${count}+1")
+    set(registry "
+#if ALPHA_SCENE_AUDIO || ALPHA_EDITOR
+#include <Scenes.hpp>
+#include <Alpha/Engine/SpatialAudio.hpp>
+#define ALPHA_SCENE_SYSTEMS ${audio_count}
+namespace Gameplay {
+struct SpatialAudioSystem {
+    static constexpr auto phase = Alpha::Engine::Game::Phase::Rendering;
+    Alpha::Engine::SpatialAudio<Scenes,${with_mixer}> audio;
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {
+        return audio.update(runtime,scenes,dt);
+    }
+};
+using GameSystems = Alpha::Engine::Game::SystemRegistry<${audio_types}>;
+}
+#else
+#define ALPHA_SCENE_SYSTEMS ${count}
+namespace Gameplay {
+using GameSystems = Alpha::Engine::Game::SystemRegistry<${types}>;
+}
+#endif")
     set(${result} "${count}" PARENT_SCOPE)
     set(${implementations} "${files}" PARENT_SCOPE)
     file(CONFIGURE OUTPUT "${output}/GameSystems.hpp" CONTENT
-        "#pragma once\n#define ALPHA_SCENE_SYSTEMS ${count}\n#include <Alpha/Engine/SceneApplication.hpp>\n${includes}\nnamespace Gameplay {\nusing GameSystems = Alpha::Engine::Game::SystemRegistry<${types}>;\n}\n" @ONLY)
+        "#pragma once\n#include <Alpha/Engine/SceneApplication.hpp>\n${includes}\n${registry}\n" @ONLY)
 endfunction()
 
 function(alpha_attach_game_sources target)

@@ -17,6 +17,10 @@ struct WorldDependencies {
     };
     std::vector<Asset> assets;
     std::vector<std::vector<unsigned>> regions;
+    struct Cost {
+        std::uint64_t ram{}, vram{}, psRam{}, psVram{};
+    };
+    std::vector<Cost> costs;
     std::uint64_t largestRam{}, largestVram{}, largestPsRam{}, largestPsVram{};
     unsigned external{};
 };
@@ -153,17 +157,18 @@ class WorldFiles {
         for (const auto& keys : output.regions) {
             std::uint64_t ram = 0, vram = 0, ps = 0, psVideo = 0, transfer = 0;
             for (auto key : keys) {
-                auto asset = output.assets[key];
+                const auto& asset = output.assets[key];
                 vram += asset.bytes;
                 ps += asset.texture ? asset.bytes / 2 : asset.bytes;
                 psVideo += asset.texture ? asset.bytes / 2 : 0;
                 transfer = std::max(transfer, std::uint64_t(asset.bytes) + 32);
             }
-            ram = vram + transfer + output.assets.size() * 4;
-            ps += ((transfer + 2043 + 2043) / 2044) * 2048 + output.assets.size() * 12;
-            output.largestRam = std::max(output.largestRam, ram);
+            ram = vram + transfer;
+            if (transfer) ps += ((transfer + 2043 + 2043) / 2044) * 2048;
+            output.costs.push_back({ram,vram,ps,psVideo});
+            output.largestRam = std::max(output.largestRam, ram + std::uint64_t(output.assets.size()) * 4);
             output.largestVram = std::max(output.largestVram, vram);
-            output.largestPsRam = std::max(output.largestPsRam, ps);
+            output.largestPsRam = std::max(output.largestPsRam, ps + std::uint64_t(output.assets.size()) * 12);
             output.largestPsVram = std::max(output.largestPsVram, psVideo);
         }
         return output;

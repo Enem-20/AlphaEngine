@@ -22,16 +22,23 @@ Status GameAudio::transfer(const void* adpcm, unsigned bytes, unsigned) {
     return {};
 }
 
-Status GameAudio::trigger(Sound sound, unsigned rate, unsigned volume) {
-    const unsigned mask = 1u << voice_;
+void GameAudio::release(unsigned slot) {
+    const unsigned mask = 1u << slot;
     SPU_KEY_OFF1 = mask & 0xffff;
     SPU_KEY_OFF2 = mask >> 16;
-    SpuSetVoiceStartAddr(voice_, sound.address);
-    SpuSetVoicePitch(voice_, getSPUSampleRate(rate));
-    SPU_CH_VOL_L(voice_) = volume;
-    SPU_CH_VOL_R(voice_) = volume;
-    SPU_CH_ADSR1(voice_) = 0x00ff;
-    SPU_CH_ADSR2(voice_) = 0;
+}
+void GameAudio::levels(unsigned slot, unsigned left, unsigned right) {
+    SPU_CH_VOL_L(slot) = left;
+    SPU_CH_VOL_R(slot) = right;
+}
+Status GameAudio::trigger(unsigned slot, Sound sound, unsigned rate, unsigned left, unsigned right) {
+    const unsigned mask = 1u << slot;
+    release(slot);
+    SpuSetVoiceStartAddr(slot, sound.address);
+    SpuSetVoicePitch(slot, getSPUSampleRate(rate));
+    levels(slot, left, right);
+    SPU_CH_ADSR1(slot) = 0x00ff;
+    SPU_CH_ADSR2(slot) = 0;
     SPU_KEY_ON1 = mask & 0xffff;
     SPU_KEY_ON2 = mask >> 16;
     return {};
