@@ -307,7 +307,7 @@ class WorldStudio {
         ui.fill(area, Palette::inset);
         ui.region(area, 0, 0, area.w, area.h, [&] { interact(ui); });
         ui.fill(side, Palette::panel);
-        scroll_ = std::clamp(scroll_ - ui.scroll(side) * 42, 0, std::max(0, 640 - side.h));
+        scroll_ = std::clamp(scroll_ + ui.scroll(side) * 42, 0, std::max(0, 640 - side.h));
         ui.region(side, 0, scroll_, side.w, side.h, [&] { panel(ui, window); });
         ui.text({8, ui.height - 61, w - 10, 24},
                 issue_.empty() ? (map_.objects ? "Click object    Wheel zoom    Middle pan"

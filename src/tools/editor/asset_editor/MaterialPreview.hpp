@@ -40,7 +40,7 @@ class MaterialPreview {
             return {};
         }
         if (ui.hover(area)) {
-            zoom_ = std::clamp(zoom_ * std::pow(1.12f,float(-ui.scroll(area))),.2f,4.f);
+            if (auto wheel = ui.zoomSteps(area)) zoom_ = std::clamp(zoom_ * std::pow(1.12f, wheel),.2f,4.f);
             if (ui.mouse.pressed) { rotating_ = true; lastX_ = ui.mouse.x; lastY_ = ui.mouse.y; }
         }
         if (!ui.mouse.down) rotating_ = false;

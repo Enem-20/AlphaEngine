@@ -143,7 +143,7 @@ class AnimationInspector {
     void draw(Surface& ui, Box b, AnimationDocument& d, AnimationControls& c) {
         ui.fill(b,Palette::panel);
         const int height = d.tree() && !d.rest ? 275 : d.rest ? 422 : 405;
-        scroll_ = std::clamp(scroll_-ui.scroll(b)*28,0,std::max(0,height-b.h));
+        scroll_ = std::clamp(scroll_+ui.scroll(b)*28,0,std::max(0,height-b.h));
         ui.region(b,0,scroll_,b.w,height,[&] {
             int w = b.w-20;
             auto target = d.player.target;

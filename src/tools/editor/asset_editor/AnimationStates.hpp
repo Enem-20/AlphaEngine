@@ -96,7 +96,7 @@ class AnimationStates {
         ui.text({x+width+7,y+25,320,21},"ID      Condition     Threshold   Fade (s)",Palette::heading);
         ui.text({x+width+332,y+25,width,21},"To",Palette::heading);
         int rows = std::max(1,(b.h-48)/29);
-        scroll_ = std::clamp(scroll_-ui.scroll(b),0,std::max(0,total-rows));
+        scroll_ = std::clamp(scroll_+ui.scroll(b),0,std::max(0,total-rows));
         for (int i=0; i<rows && i+scroll_<int(d.asset().transitions.size()); ++i)
             edge(ui,{x,y+47+i*29,b.w-18,27},d,c,unsigned(i+scroll_));
     }

@@ -144,8 +144,10 @@ class Surface {
         mouse.pressY -= dy;
         mouse.releaseX -= dx;
         mouse.releaseY -= dy;
-        if (!box.contains(gestures.wheelX, gestures.wheelY))
+        if (!box.contains(gestures.wheelX, gestures.wheelY)) {
             gestures.rows = gestures.columns = 0;
+            gestures.wheel = gestures.horizontal = 0;
+        }
         gestures.wheelX -= dx;
         gestures.wheelY -= dy;
         draw();
@@ -187,6 +189,8 @@ class Surface {
     bool click(Box box) const { return mouse.pressed && hover(box); }
     int horizontal(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.columns : 0; }
     int scroll(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.rows : 0; }
+    // Positive wheel input zooms in. List rows use the opposite sign and lose fractional steps.
+    float zoomSteps(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.wheel : 0.f; }
     void fill(Box area, unsigned value) { rawFill(area, color(value)); }
     void rawFill(Box area, unsigned color) {
         if (auto* el = take(area)) {

@@ -98,7 +98,7 @@ class AnimationBlendPanel {
         ui.text({sliderLeft,y+9,100,17},InspectorNumber::text(low,true),Palette::muted);
         ui.text({sliderLeft+span-72,y+9,80,17},InspectorNumber::text(high,true),Palette::muted,true);
         int row = 32, rows = (b.h-57)/row;
-        scroll_ = std::clamp(scroll_-ui.scroll(b),0,std::max(0,int(items.size())-rows));
+        scroll_ = std::clamp(scroll_+ui.scroll(b),0,std::max(0,int(items.size())-rows));
         int offset = int(nearest(items,value));
         const int nodeW = std::clamp(b.w/4,88,180);
         const int x = b.x+nodeW+46, top = b.y+54, mid = top+std::min(rows,int(items.size()))*row/2;

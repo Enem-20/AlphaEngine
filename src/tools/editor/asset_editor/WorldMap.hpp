@@ -55,9 +55,9 @@ class Map {
             cx_ -= ui.gestures.relativeX / scale_;
             cz_ -= ui.gestures.relativeY / scale_;
         }
-        if (auto wheel = ui.scroll({0, 0, width_, height_})) {
+        if (auto wheel = ui.zoomSteps({0, 0, width_, height_})) {
             auto at = cursor(ui);
-            scale_ = std::clamp(scale_ * std::pow(1.18f, float(std::clamp(wheel, -8, 8))), 1.e-6f, 1.e6f);
+            scale_ = std::clamp(scale_ * std::pow(1.18f, std::clamp(wheel, -8.f, 8.f)), 1.e-6f, 1.e6f);
             auto next = cursor(ui);
             cx_ += at.x - next.x;
             cz_ += at.z - next.z;

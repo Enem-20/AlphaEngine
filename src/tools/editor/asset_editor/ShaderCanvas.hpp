@@ -1,6 +1,6 @@
 #pragma once
 #include "ShaderGraph.hpp"
-#include "Surface.hpp"
+#include "GraphViewport.hpp"
 
 namespace Editor::Shaders {
 class Canvas {
@@ -8,7 +8,9 @@ class Canvas {
     static constexpr int header = 26;
     static constexpr int row = 21;
     static int height(Op op) { return header + row * (spec(op).ports[1].empty() ? 1 : 2) + 5; }
-    int panX_{}, panY_{}, startX_{}, startY_{};
+    GraphViewport view_;
+    double startX_{}, startY_{};
+    bool middle_{};
     int drag_{};
     bool moved_{};
     float px_{}, py_{};
@@ -37,13 +39,19 @@ class Canvas {
         *this = {};
         passes = tab;
     }
+    void resetView() {
+        view_ = {};
+        drag_ = 0;
+    }
+    int percent() const { return view_.pixel(100); }
     void focus(const Node& node, Box region) {
         selected = node.id;
-        panX_ = std::max(8, (region.w - width) / 2) - node.x;
-        panY_ = std::max(8, (region.h - height(node.op)) / 2) - node.y;
+        view_.x = region.w * .5 - (node.x + width * .5) * view_.scale;
+        view_.y = region.h * .5 - (node.y + height(node.op) * .5) * view_.scale;
     }
     void insert(Graph& graph, Op op, Box region, auto edit) {
-        int x = std::max(12, (region.w - width) / 2) - panX_, y = std::max(12, region.h / 2 - 24) - panY_;
+        int x = view_.units(region.w * .5 - view_.x) - width / 2;
+        int y = view_.units(region.h * .5 - view_.y) - height(op) / 2;
         while (std::ranges::any_of(graph.nodes, [&](auto& n) {
             return render(n.op) == passes && std::abs(n.x - x) < 20 && std::abs(n.y - y) < 20;
         })) {
@@ -59,18 +67,29 @@ class Canvas {
     }
     void draw(Surface& ui, Box area, Graph& graph, std::string& message, auto edit, auto remember) {
         ui.fill(area, Palette::inset);
-        if (ui.hover(area)) {
-            panX_ = std::clamp(panX_ - ui.horizontal(area) * 36, -32000, 32000);
-            panY_ = std::clamp(panY_ - ui.scroll(area) * 36, -32000, 32000);
-        }
-        if (!ui.mouse.down) drag_ = 0;
+        const auto& input = ui.gestures;
+        const bool pan = (input.pressed & MiddleButton) && ui.hover(area);
+        if (middle_ ? !(input.held & MiddleButton) : !ui.mouse.down) drag_ = 0;
+        if (!drag_) view_.navigate(area, ui);
+        const auto pointerX = ui.mouse.x, pointerY = ui.mouse.y;
+        auto start = [&](int id, double x, double y, bool middle = false) {
+            drag_ = id;
+            middle_ = middle;
+            moved_ = false;
+            startX_ = x;
+            startY_ = y;
+            px_ = pointerX;
+            py_ = pointerY;
+        };
+        if (pan) start(-1, view_.x, view_.y, true);
         if (drag_) {
-            auto x = std::clamp(startX_ + int(ui.mouse.x - px_), -32000, 32000);
-            auto y = std::clamp(startY_ + int(ui.mouse.y - py_), -32000, 32000);
+            const auto dx = ui.mouse.x - px_, dy = ui.mouse.y - py_;
             if (drag_ == -1) {
-                panX_ = x;
-                panY_ = y;
+                view_.x = std::clamp(startX_ + dx, -65536., 65536.);
+                view_.y = std::clamp(startY_ + dy, -65536., 65536.);
             } else if (auto* node = graph.get(drag_)) {
+                const int x = std::clamp(int(startX_) + view_.units(dx), -32768, 32768);
+                const int y = std::clamp(int(startY_) + view_.units(dy), -32768, 32768);
                 if (!moved_ && (x != startX_ || y != startY_)) {
                     remember();
                     moved_ = true;
@@ -79,29 +98,26 @@ class Canvas {
                 node->y = y;
             }
         }
-        int pressX = int(ui.mouse.x), pressY = int(ui.mouse.y);
-        auto start = [&](int id, int x, int y) {
-            drag_ = id;
-            moved_ = false;
-            startX_ = x;
-            startY_ = y;
-            px_ = pressX;
-            py_ = pressY;
-        };
-        ui.region(area, -panX_, -panY_, area.w, area.h, [&] {
-            for (int x = -panX_ - (panX_ > 0 ? 0 : 48); x < area.w - panX_; x += 48)
-                ui.fill({x - x % 48, -panY_, 1, area.h}, Palette::surface);
-            for (int y = -panY_ - (panY_ > 0 ? 0 : 48); y < area.h - panY_; y += 48)
-                ui.fill({-panX_, y - y % 48, area.w, 1}, Palette::surface);
-            auto card = [](const Node& n) { return Box{n.x, n.y, width, height(n.op)}; };
-            auto output = [](const Node& n) { return Box{n.x + width - 14, n.y + 6, 13, 14}; };
-            auto input = [](const Node& n, int i) { return Box{n.x + 1, n.y + header + row * i + 4, 14, 14}; };
+        ui.region(area, 0, 0, area.w, area.h, [&] {
+            const double step = 48 * view_.scale;
+            for (double x = std::fmod(view_.x, step); x < area.w; x += step)
+                ui.fill({int(std::lround(x)), 0, 1, area.h}, Palette::surface);
+            for (double y = std::fmod(view_.y, step); y < area.h; y += step)
+                ui.fill({0, int(std::lround(y)), area.w, 1}, Palette::surface);
+            auto card = [&](const Node& n) { return view_.project({n.x, n.y, width, height(n.op)}); };
+            auto output = [&](const Node& n) { return view_.project({n.x + width - 14, n.y + 6, 13, 14}); };
+            auto input = [&](const Node& n, int i) {
+                return view_.project({n.x + 1, n.y + header + row * i + 4, 14, 14});
+            };
+            auto label = [&](Box b, std::string_view value, unsigned color) {
+                if (view_.scale >= .55) ui.textWithFont(view_.project(b), value, color, "", 14 * view_.scale);
+            };
             auto draw = [&](const Node& n) {
                 auto box = card(n);
                 ui.fill(box, Palette::panel);
                 bool active = n.id == selected;
-                ui.fill({n.x, n.y, width, header}, active ? Palette::accent : Palette::graphEntry);
-                ui.text({n.x + 7, n.y, width - 26, header}, std::string(spec(n.op).name) + " " + std::to_string(n.id),
+                ui.fill(view_.project({n.x, n.y, width, header}), active ? Palette::accent : Palette::graphEntry);
+                label({n.x + 7, n.y, width - 26, header}, std::string(spec(n.op).name) + " " + std::to_string(n.id),
                         Palette::heading);
                 ui.outline(box, active ? Palette::focus : Palette::border);
                 if (!terminal(n.op)) ui.fill(output(n), wire == n.id ? Palette::warning : Palette::axisZ);
@@ -110,14 +126,14 @@ class Canvas {
                     if (title.empty()) break;
                     auto port = input(n, i);
                     ui.fill(port, n.inputs[i] ? Palette::axisZ : Palette::border);
-                    ui.text({port.x + 19, port.y - 4, width - 25, row}, title, Palette::text);
+                    label({n.x + 20, n.y + header + row * i, width - 25, row}, title, Palette::text);
                 }
                 if (spec(n.op).ports[0].empty()) {
                     if (n.op == Op::Color) {
                         auto rgb = [&](int i) { return unsigned(std::clamp(n.values[i], 0.f, 1.f) * 255); };
-                        ui.rawFill({n.x + 6, n.y + header + 4, width - 12, 14}, rgb(0) << 16 | rgb(1) << 8 | rgb(2));
+                        ui.rawFill(view_.project({n.x + 6, n.y + header + 4, width - 12, 14}), rgb(0) << 16 | rgb(1) << 8 | rgb(2));
                     } else
-                        ui.text({n.x + 6, n.y + header, width - 12, row}, render(n.op) ? "Light camera" : "Input",
+                        label({n.x + 6, n.y + header, width - 12, row}, render(n.op) ? "Light camera" : "Input",
                                 Palette::secondary);
                 }
             };
@@ -126,18 +142,18 @@ class Canvas {
                     for (int i = 0; i < 2; ++i)
                         if (auto* parent = graph.get(n.inputs[i])) {
                             auto to = input(n, i), from = output(*parent);
-                            cable(ui, from.x + 7, from.y + 7, to.x + 7, to.y + 7,
+                            cable(ui, from.x + from.w / 2, from.y + from.h / 2, to.x + to.w / 2, to.y + to.h / 2,
                                   n.id == selected || parent->id == selected ? Palette::focus : Palette::axisZ);
                         }
             if (auto* n = graph.get(wire)) {
                 auto from = output(*n);
-                cable(ui, from.x + 7, from.y + 7, int(ui.mouse.x), int(ui.mouse.y), Palette::warning);
+                cable(ui, from.x + from.w / 2, from.y + from.h / 2, int(ui.mouse.x), int(ui.mouse.y), Palette::warning);
             }
             for (auto& n : graph.nodes)
                 if (render(n.op) == passes && selected != n.id) draw(n);
             auto* active = graph.get(selected);
             if (active && render(active->op) == passes) draw(*active);
-            if (!ui.mouse.pressed || !ui.mouse.inside) return;
+            if (pan || !ui.mouse.pressed || !ui.mouse.inside) return;
             auto hit = [&](const Node& n) {
                 if (render(n.op) != passes || !ui.hover(card(n))) return false;
                 selected = n.id;
@@ -164,7 +180,7 @@ class Canvas {
             for (auto it = graph.nodes.rbegin(); it != graph.nodes.rend(); ++it)
                 if (hit(*it)) return;
             wire = selected = 0;
-            start(-1, panX_, panY_);
+            start(-1, view_.x, view_.y);
         });
     }
 };

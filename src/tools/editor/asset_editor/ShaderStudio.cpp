@@ -485,11 +485,12 @@ struct ShaderStudio::State {
         }
         if (ui.button({262, 36, 60, 25}, "Undo", false, !past.empty())) undo(false);
         if (ui.button({327, 36, 60, 25}, "Redo", false, !future.empty())) undo(true);
-        if (ui.button({393, 36, 67, 25}, "Reset view")) canvas.reset(canvas.passes);
+        if (ui.button({393, 36, 67, 25}, "Reset view")) canvas.resetView();
         if (ui.button({466, 36, 74, 25}, "New", false, !dirty())) choose();
         if (ui.button({545,36,74,25}, "HDR", doc.graph.hdr))
             edit([&] { doc.graph.hdr = !doc.graph.hdr; });
-        if (w > 740) ui.text({628, 36, w - 636, 25}, "Output → input   •   Drag nodes or canvas", Palette::muted);
+        if (w > 690) ui.text({628, 36, 57, 25}, std::to_string(canvas.percent()) + "%", Palette::secondary);
+        if (w > 885) ui.text({686, 36, w - 694, 25}, "Wheel   Zoom     MMB   Pan     Output → input", Palette::muted);
         palette(ui, {0, 68, leftWidth, board.h}, board);
         int selected = canvas.selected;
         canvas.draw(ui, board, doc.graph, message, [&](auto fn) { edit(fn); }, [&] { remember(); });

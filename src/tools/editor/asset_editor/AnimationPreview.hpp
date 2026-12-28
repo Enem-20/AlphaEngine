@@ -40,7 +40,7 @@ class AnimationPreview {
     Status draw(Surface& ui, Box b, AnimationDocument& doc) {
         auto& asset = doc.asset();
         if (b.w < 120 || b.h < 95) return {};
-        if (auto wheel = ui.scroll(b)) zoom_ = std::clamp(zoom_*std::pow(1.15f,float(wheel)),1e-6f,1000.f);
+        if (auto wheel = ui.zoomSteps(b)) zoom_ = std::clamp(zoom_*std::pow(1.15f,wheel),1e-6f,1000.f);
         if (ui.hover(b) && !rotating_) {
             if (ui.gestures.held & MiddleButton) {
                 panX_ += ui.gestures.relativeX;

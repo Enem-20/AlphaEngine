@@ -37,17 +37,16 @@ class AnimationTimeline {
         const float duration = d.duration();
         const auto& tracks = d.clip().tracks;
         auto fps = d.asset().fps;
-        const int wheel = ui.scroll(b);
+        const auto wheel = ui.zoomSteps(b);
         if (ui.gestures.control && wheel) {
             const auto ratio = std::clamp((ui.gestures.wheelX-x)/span,0.f,1.f);
             auto under = first_+duration/zoom_*ratio;
-            zoom(wheel > 0 ? 1.25f : .8f);
+            zoom(std::pow(1.25f, wheel));
             first_ = under-duration/zoom_*ratio;
-        } else if (ui.gestures.shift) first_ -= wheel*duration/zoom_*.12f;
-        else scroll_ -= wheel;
+        } else if (!ui.gestures.shift) scroll_ += ui.scroll(b);
         scroll_ = std::clamp(scroll_,0,std::max(0,int(tracks.size())-rows));
         const float visible = duration/zoom_;
-        first_ += ui.horizontal(b)*visible*.12f;
+        if (!ui.gestures.control) first_ += ui.horizontal(b)*visible*.12f;
         if (d.player.playing && (d.player.time < first_ || d.player.time > first_+visible)) first_ = d.player.time;
         first_ = std::clamp(first_,0.f,duration-visible);
         auto pos = [&](float t){ return x+int(std::round((t-first_)*span/visible)); };
