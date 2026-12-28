@@ -24,7 +24,10 @@ source /etc/os-release
     fail 'Ubuntu 24.04 amd64 is required.'
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
+missing=$(bash cmake/host-tools/MissingAptPackages.sh dpkg-query git cmake ca-certificates)
+[[ -n $missing ]] || exit 0
+mapfile -t packages <<< "$missing"
 admin=()
 if (( EUID != 0 )); then admin=(sudo); fi
 "${admin[@]}" apt-get update
-"${admin[@]}" apt-get install -y --no-remove --no-install-recommends git cmake ca-certificates
+"${admin[@]}" apt-get install -y --no-remove --no-install-recommends "${packages[@]}"

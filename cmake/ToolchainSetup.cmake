@@ -560,31 +560,15 @@ function(alpha_apt_dependencies)
             libgmp-dev libmpfr-dev libmpc-dev libisl-dev zlib1g-dev libzstd-dev)
     endif()
 
-    set(MISSING_PACKAGES "")
-
-    foreach(PACKAGE IN LISTS PACKAGES)
-        execute_process(
-            COMMAND
-                "${DPKG_QUERY_EXECUTABLE}"
-                -W
-                "-f=\${Status}"
-                "${PACKAGE}"
-            RESULT_VARIABLE PACKAGE_RESULT
-            OUTPUT_VARIABLE PACKAGE_STATUS
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET
-        )
-
-        if(NOT PACKAGE_RESULT STREQUAL "0"
-            OR NOT PACKAGE_STATUS
-                STREQUAL "install ok installed")
-
-            list(APPEND
-                MISSING_PACKAGES
-                "${PACKAGE}"
-            )
-        endif()
-    endforeach()
+    list(REMOVE_DUPLICATES PACKAGES)
+    execute_process(
+        COMMAND bash "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host-tools/MissingAptPackages.sh"
+            "${DPKG_QUERY_EXECUTABLE}" ${PACKAGES}
+        OUTPUT_VARIABLE missing
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+    string(REPLACE "\n" ";" MISSING_PACKAGES "${missing}")
 
     if(NOT MISSING_PACKAGES)
         message(STATUS
