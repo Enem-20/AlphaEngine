@@ -3,6 +3,7 @@
 #include "VulkanCalls.hpp"
 #include "VulkanFrames.hpp"
 #include "../RendererLogger.hpp"
+#include "../OverlayFills.hpp"
 
 #include <Alpha/ResolverCore/ResolverCore.hpp>
 #include <Vulkan/VulkanResourceLoader.hpp>
@@ -110,6 +111,7 @@ struct VulkanBackend::Impl {
     Output primary;
     std::map<WindowId, std::unique_ptr<Output>> additional;
     Snapshot pending;
+    OverlayFills fills;
     GpuProfile::Request profile;
     std::vector<Output*> views;
     SDL_Thread* thread{};
@@ -179,6 +181,7 @@ struct VulkanBackend::Impl {
             if (!first && output->frames->ready()) first = output;
         }
         if (!first) return {};
+        fills.batch(sorted);
         auto batch = textures.prepare(sorted);
         if (!batch) return std::unexpected(std::move(batch).error());
         const bool single = views.size() == 1;

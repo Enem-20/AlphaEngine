@@ -129,6 +129,28 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
                 CHECK(((p[0] << 16) | (p[1] << 8) | p[2]) == color(x, y));
             }
     }
+    // Hold the draw layout steady across frames, then replace the atlas,
+    // remove its white patch and change only the panel tint.
+    std::array<std::uint16_t, 4 * 3> atlas{};
+    for (unsigned frame = 0; frame < 16; ++frame) {
+        const unsigned sprite = (frame / 4) % 2 ? 0xff0000 : 0x00ff00;
+        const unsigned panel = frame % 4 == 3 ? 0xffff00 : 0x0000ff;
+        atlas.fill(pixel(frame >= 8 ? sprite : 0xffffff));
+        atlas.front() = pixel(sprite);
+        encoder.begin({atlas.data(), 4, 3, 2 + frame / 4});
+        CHECK(encoder.submitScreenQuad({0, 0}, {32, height}, 0xffffff, {0, 0, 1, 1}, {}));
+        CHECK(encoder.fill(32, 0, 64, height, panel));
+        CHECK(encoder.submitScreenQuad({96, 0}, {width, height}, 0xffffff, {0, 0, 1, 1}, {}));
+        MUST(runtime.tick(.01f, encoder.frame()));
+        std::span<const std::uint8_t> pixels;
+        unsigned w{}, h{};
+        CHECK(display.read(pixels, w, h) && w == width && h == height);
+        for (unsigned i = 0; i < w * h; ++i) {
+            const auto* p = pixels.data() + 4 * i;
+            const auto expected = i % w >= 32 && i % w < 96 ? panel : sprite;
+            CHECK(unsigned((p[0] << 16) | (p[1] << 8) | p[2]) == expected);
+        }
+    }
 }
 
 void checkSpriteBatches(Runtime& runtime) {

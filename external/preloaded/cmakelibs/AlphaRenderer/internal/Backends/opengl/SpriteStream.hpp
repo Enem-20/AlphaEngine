@@ -1,6 +1,6 @@
 #pragma once
 
-#include "SpritePacking.hpp"
+#include "../SpritePacking.hpp"
 #include "GLApi.hpp"
 
 namespace Alpha::Engine::Render::GL {
@@ -9,7 +9,7 @@ class SpriteStream {
     PFNGLBINDVERTEXARRAYPROC bindArray_{};
     PFNGLDRAWARRAYSINSTANCEDPROC draw_{};
     GLuint vao_{}, buffer_{};
-    std::uint64_t uploaded_{};
+    SpriteUpload upload_;
 
     static void attributes(const auto& gl, std::size_t first) {
         auto set = [&](GLuint location, std::size_t offset) {
@@ -41,7 +41,7 @@ public:
     }
 
     bool enabled() const { return buffer_ != 0; }
-    void invalidate() { uploaded_ = 0; }
+    void invalidate() { upload_.invalidate(); }
 
     void release(auto& gl) {
         if (buffer_) gl.deleteBuffers(1, &buffer_);
@@ -62,12 +62,10 @@ public:
     }
 
     void upload(const auto& gl, SpritePacking::Batch batch) {
-        if (batch.revision == uploaded_) return;
-        // Replace the entire store. Previously submitted draws can keep their old
-        // storage, and every range is relative to this batch, even on GL 3.3.
-        gl.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(batch.instances.size_bytes()),
-                      batch.instances.data(), GL_STREAM_DRAW);
-        uploaded_ = batch.revision;
+        upload_.update(batch, 0, [&](auto items) {
+            // Replace the whole store so pending draws keep their old storage.
+            gl.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(items.size_bytes()), items.data(), GL_STREAM_DRAW);
+        });
     }
 
     void draw(const auto& gl, bool triangle, std::size_t offset, GLsizei count) const {

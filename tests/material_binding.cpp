@@ -4,8 +4,8 @@
 #include "opengl/TextureCache.hpp"
 #include "opengl/DeferredDeletes.hpp"
 #include "opengl/DrawList.hpp"
-#include "opengl/OverlayFills.hpp"
-#include "opengl/SpritePacking.hpp"
+#include "OverlayFills.hpp"
+#include "SpritePacking.hpp"
 #include <chrono>
 #include <limits>
 #include <set>
@@ -165,7 +165,7 @@ static void deferredDeletes() {
 }
 
 static void overlayFills() {
-    GL::OverlayFills fills;
+    OverlayFills fills;
     std::array<std::uint8_t, 4 * 3 * 4> pixels{};
     pixels.fill(255);
     pixels[3] = 0;
@@ -203,7 +203,7 @@ static void overlayFills() {
 }
 
 static void spritePacking() {
-    GL::SpritePacking packing;
+    SpritePacking packing;
     MeshDraw mesh{};
     std::array<Quad, 4> quads{};
     quads[1].mesh = &mesh;
@@ -226,6 +226,32 @@ static void spritePacking() {
     CHECK(packing.pack(quads).revision != shorter.revision);
     quads[0].xy[0] = -0.f;
     CHECK(std::signbit(packing.pack(quads).instances[0].xy[0]));
+}
+
+static void spriteUploads() {
+    std::array<Quad, 2> quads{};
+    SpritePacking packing;
+    SpriteUpload first, second;
+    unsigned writes{};
+    auto write = [&](auto items) {
+        CHECK(items.size() == 2 && items.back().color == quads.back().color);
+        ++writes;
+    };
+    first.update(packing.pack(quads), 0, write);
+    second.update(packing.pack(quads), 0, write);
+    first.update(packing.pack(quads), 0, write);
+    CHECK(writes == 2);
+    // Scene sprites move the UI portion in only one frame slot.
+    first.update(packing.pack(quads), 64, write);
+    second.update(packing.pack(quads), 0, write);
+    CHECK(writes == 3);
+    quads.back().color[0] = 1;
+    first.update(packing.pack(quads), 64, write);
+    second.update(packing.pack(quads), 0, write);
+    CHECK(writes == 5);
+    first.invalidate();
+    first.update(packing.pack(quads), 64, write);
+    CHECK(writes == 6);
 }
 
 static void spriteRuns() {
@@ -259,6 +285,7 @@ static void spriteRuns() {
 int main() {
     overlayFills();
     spritePacking();
+    spriteUploads();
     spriteRuns();
     textureReuse();
     deferredDeletes();

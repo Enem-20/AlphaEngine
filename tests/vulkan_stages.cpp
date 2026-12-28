@@ -4,6 +4,7 @@
 #include "vulkan/GpuTimer.hpp"
 #include "vulkan/PostProcess.hpp"
 #include "vulkan/Record.hpp"
+#include "vulkan/WindowCommands.hpp"
 #include "vulkan/WindowPass.hpp"
 
 #include <chrono>
@@ -220,7 +221,8 @@ std::shared_ptr<const TextureBatch> drawFrame(const VulkanDevice& gpu, Textures&
     CHECK(programs.draws[2] == programs.draws[3]);
 
     vulkan::SpriteStream sprites(gpu.device);
-    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), {quads.size(), quads.size(), quads.size()}));
+    SpritePacking packing;
+    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), {quads.size(), quads.size(), quads.size()}, packing));
     const auto runs = sprites.draws().runs();
     CHECK(runs.size() == 12 && runs[10].count == 2 && runs[11].count == 2 && runs[11].instance == 2);
     const auto captured = capture(gpu, target.image, [&](VkCommandBuffer primary, auto allocate) {
@@ -322,7 +324,8 @@ void fullscreenOverlay(const VulkanDevice& gpu, bool masked) {
     const auto ui = OverlayRange::select(std::span<const Quad>(quads), 2, [](const Quad& q) { return q.overlayWindow; });
     CHECK(ui.first == 2 && ui.end == quads.size() - 1);
     vulkan::SpriteStream sprites(device);
-    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), ui));
+    SpritePacking packing;
+    MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), ui, packing));
     const auto& draws = sprites.draws();
     const auto runs = draws.overlays();
     CHECK(runs.size() == ui.end - ui.first && draws.sprites() == runs.size() + 1);
@@ -367,6 +370,59 @@ void fullscreenOverlay(const VulkanDevice& gpu, bool masked) {
         pixel(46, 92, {0, 64, 96, 255});
     }
     target.destroy(device);
+}
+
+void windowCommands(const VulkanDevice& gpu) {
+    Textures textures(gpu);
+    MUST(textures.init());
+    vulkan::WindowCommands cache;
+    vulkan::SpriteStream stream(gpu.device);
+    SpritePacking packing;
+    std::vector<Quad> quads(2);
+    for (auto& quad : quads) quad.overlayWindow = 1;
+    std::array<float, 4> background{};
+    const auto plan = [&](unsigned image = 0, bool simple = true) {
+        const auto batch = MUST(textures.prepare(quads));
+        MUST(stream.prepare(gpu.physical, quads, batch->descriptors(), {0, 0, quads.size()}, packing));
+        return cache.select(simple, quads, stream, *batch, background, 2, image);
+    };
+    CHECK(!plan().reusable); // Initial texture transfer.
+    CHECK(plan().reset);
+    VkCommandPool pool{};
+    const VkCommandPoolCreateInfo create{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, 0, gpu.family};
+    CHECK(vkCreateCommandPool(gpu.device, &create, nullptr, &pool) == VK_SUCCESS);
+    VkCommandBuffer commands[2]{};
+    const VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+                                                pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 2};
+    CHECK(vkAllocateCommandBuffers(gpu.device, &allocate, commands) == VK_SUCCESS);
+    cache.store(0, commands[0]);
+    const auto other = plan(1);
+    CHECK(!other.reset && !other.recorded); // New framebuffer, same pool.
+    cache.store(1, commands[1]);
+    quads[1].color[2] = 1;
+    CHECK(plan().recorded == commands[0]);
+    CHECK(plan(1).recorded == commands[1]);
+    quads[1].triangle = true;
+    const auto changed = plan();
+    CHECK(changed.reset && !changed.recorded && !plan(1).recorded);
+    vkDestroyCommandPool(gpu.device, pool, nullptr);
+    quads[0].filter = MaterialFilter::Nearest;
+    CHECK(plan().reset);
+    quads[0].blend = MaterialBlend::Additive;
+    CHECK(plan().reset);
+    background[0] = 1;
+    CHECK(plan().reset);
+    quads.resize(10, quads[0]);
+    CHECK(plan().reset);
+    CHECK(!plan().reset);
+    CHECK(!plan(0, false).reusable);
+    CHECK(plan().reset);
+    quads[0].state.stencil = Compare::Always;
+    CHECK(!plan().reusable);
+    quads[0].state = {};
+    CHECK(plan().reset);
+    cache.clear();
+    CHECK(plan().reset);
 }
 
 void drawBoundaries() {
@@ -521,6 +577,7 @@ int main() {
     {
         VulkanDevice gpu;
         open(instance, gpu);
+        windowCommands(gpu);
         fullscreenOverlay(gpu, false);
         fullscreenOverlay(gpu, true);
         reuse(gpu);

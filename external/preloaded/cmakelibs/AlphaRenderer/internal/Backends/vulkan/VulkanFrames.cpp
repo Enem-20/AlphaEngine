@@ -4,6 +4,7 @@
 #include <chrono>
 #include <bit>
 #include "Record.hpp"
+#include "WindowCommands.hpp"
 #include "WindowPass.hpp"
 #include "VulkanCheck.hpp"
 
@@ -68,6 +69,7 @@ struct VulkanFrames::Frame {
     vulkan::SpriteStream sprites;
     vulkan::GpuTimer timer;
     Commands primary;
+    vulkan::WindowCommands cached;
     std::vector<std::unique_ptr<Commands>> pools;
     std::vector<unsigned char> recordingWorkers;
     std::vector<VkCommandBuffer> secondary;
@@ -150,7 +152,7 @@ struct VulkanFrames::Frame {
             overlayPrograms.retained.clear();
             effects.clear();
         }
-        if (auto status = primary.reset(); !status) return status;
+        // Primary buffers may be reusable. Decide after preparing this frame.
         for (auto& pool : pools) {
             if (!pool) continue;
             if (auto status = pool->reset(); !status) return status;
@@ -188,6 +190,7 @@ VulkanFrames::~VulkanFrames() {
 }
 
 void VulkanFrames::clearTargets() noexcept {
+    for (auto& frame : frames_) if (frame) frame->cached.clear();
     for (auto& target : targets_) {
         vkDestroyFramebuffer(gpu_.device, target.framebuffer, nullptr);
         target.depth.destroy(gpu_.device);
@@ -374,7 +377,8 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     frame.depthRanges.clear();
 
     const auto ui = OverlayRange::select(quads, window, [](const Quad& quad) { return quad.overlayWindow; });
-    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors(), ui); !status) return status;
+    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors(), ui, overlayPacking_); !status)
+        return status;
     const auto& draws = frame.sprites.draws();
     const auto runs = draws.runs();
     const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer()};
@@ -404,6 +408,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
                                 depth ? &frame.depthPrograms : &frame.programs, frame.jobs.size(), 0, depth});
         return addRange(first, end);
     };
+    const bool plainWindow = !graph_ && !post_ && !profile;
     if (graph_) {
         if (auto status = graph_->begin(*image_, style->background); !status) return status;
         const auto& nodes = style->graph->nodes;
@@ -419,8 +424,11 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
                 return fail("Invalid Vulkan graph draw range");
         }
     } else {
-        if (!addScene({display_.extent, targets_[*image_].framebuffer, {}}, false, 0, ui.sceneEnd) ||
-            (!post_ && ui.first != ui.end && !addRange(ui.first, ui.end)))
+        // Preserve independent scene/overlay recording for custom pipelines,
+        // GPU timestamps and passes that perform resource transfers.
+        const bool contiguous = plainWindow && ui.first == ui.sceneEnd && vulkan::WindowCommands::simplePass(*textures);
+        if (!addScene({display_.extent, targets_[*image_].framebuffer, {}}, false, 0, contiguous ? ui.end : ui.sceneEnd) ||
+            (!post_ && !contiguous && ui.first != ui.end && !addRange(ui.first, ui.end)))
             return fail("Invalid Vulkan window draw range");
     }
     const auto prepare = [&](Pipeline& pipeline, Pipeline::Batch& batch, const auto& ranges) -> Status {
@@ -466,16 +474,26 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     info_.peakRecordingWorkers = std::max(info_.peakRecordingWorkers, static_cast<std::uint32_t>(workers));
     info_.peakCommandBuffers = std::max(info_.peakCommandBuffers, static_cast<std::uint32_t>(count));
 
+    const auto background = style ? style->background : FrameStyle{}.background;
+    const auto plan = frame.cached.select(direct && plainWindow, quads, frame.sprites, *textures,
+                                          background, targets_.size(), *image_);
+    if (plan.recorded) {
+        frame.command = plan.recorded;
+        return {};
+    }
+    if (plan.reset) {
+        if (auto status = frame.primary.reset(); !status) return status;
+    }
+
     auto command = frame.primary.take(VK_COMMAND_BUFFER_LEVEL_PRIMARY);
     if (!command) return std::unexpected(std::move(command).error());
     frame.command = *command;
-    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
-        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+    const VkCommandBufferUsageFlags flags = plan.reusable ? 0 : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, flags, nullptr};
     if (auto status = check(vkBeginCommandBuffer(frame.command, &begin), "Begin primary command buffer"); !status)
         return status;
     if (profile) frame.timer.begin(gpu_, frame.command, profile);
     if (upload) textures->upload(frame.command);
-    const auto background = style ? style->background : FrameStyle{}.background;
     const auto color = clearColor(colorFormat_, background);
     const auto execute = [&](const Frame::Scene& scene) {
         VkClearValue values[]{color, {}};
@@ -523,7 +541,9 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     }
     if (profile) frame.timer.end(frame.command);
     if (display_.embedded) display_.embedded->record(frame.command);
-    return check(vkEndCommandBuffer(frame.command), "End primary command buffer");
+    if (auto status = check(vkEndCommandBuffer(frame.command), "End primary command buffer"); !status) return status;
+    if (plan.reusable) frame.cached.store(*image_, frame.command);
+    return {};
 }
 
 Status VulkanFrames::submit(Frame& frame, VkSemaphore signal) {

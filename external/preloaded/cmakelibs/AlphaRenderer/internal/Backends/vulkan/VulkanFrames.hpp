@@ -6,6 +6,7 @@
 #include "PostProcess.hpp"
 #include "GraphTargets.hpp"
 #include "../RenderTypes.hpp"
+#include "../SpritePacking.hpp"
 
 #include <Alpha/Contracts/DispatchPolicy.hpp>
 #include <Alpha/Contracts/GpuProfile.hpp>
@@ -45,6 +46,7 @@ private:
     VkDescriptorSetLayout textureLayout_;
     GraphicsInfo info_{GraphicsBackend::Vulkan};
     std::array<std::unique_ptr<Frame>, 2> frames_;
+    SpritePacking overlayPacking_;
     VkSemaphore timeline_{};
     std::uint64_t submitted_{};
     std::unique_ptr<Pipeline> pipeline_;

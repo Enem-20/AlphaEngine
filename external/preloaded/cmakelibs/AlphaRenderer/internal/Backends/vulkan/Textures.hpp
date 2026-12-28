@@ -50,6 +50,8 @@ public:
     TextureBatch& operator=(const TextureBatch&) = delete;
     void upload(VkCommandBuffer command) const;
     std::span<const VkDescriptorSet> descriptors() const { return descriptors_; }
+    std::span<const std::shared_ptr<SampledImage>> images() const { return images_; }
+    bool hasTransfers() const { return !copies_.empty() || !geometryCopies_.empty(); }
     bool needsVariants() const { return needsVariants_; }
     const Samplers& samplers(std::size_t index) const { return samplers_[index]; }
     const MaterialSet& material(std::size_t index) const { return materials_[index]; }

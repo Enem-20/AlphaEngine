@@ -1,10 +1,10 @@
 #pragma once
 
-#include "../SpriteBatch.hpp"
+#include "SpriteBatch.hpp"
 #include <cstring>
 #include <optional>
 
-namespace Alpha::Engine::Render::GL {
+namespace Alpha::Engine::Render {
 
 // A plain tinted UI rectangle can use an opaque white texel from the
 // neighbouring atlas. The existing draw list can then batch backgrounds

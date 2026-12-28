@@ -1,7 +1,7 @@
 #pragma once
 
 #include "MappedBuffer.hpp"
-#include "../SpriteBatch.hpp"
+#include "../SpritePacking.hpp"
 #include <cstring>
 #include <optional>
 
@@ -62,6 +62,8 @@ public:
 class SpriteStream {
     MappedBuffer buffer_;
     DrawList draws_;
+    SpriteUpload upload_;
+    std::uint64_t allocation_{};
 
 public:
     static constexpr std::uint32_t binding = 2;
@@ -69,14 +71,17 @@ public:
 
     explicit SpriteStream(VkDevice device) : buffer_(device) {}
     VkBuffer buffer() const { return buffer_.buffer(); }
+    std::uint64_t allocation() const { return allocation_; }
     const DrawList& draws() const { return draws_; }
     Status prepare(VkPhysicalDevice gpu, std::span<const Quad> quads, std::span<const VkDescriptorSet> images,
-                   OverlayRange ui) {
+                   OverlayRange ui, SpritePacking& packing) {
         if (auto status = draws_.build(quads, images, ui); !status) return status;
         if (!draws_.sprites()) return {};
         const VkDeviceSize bytes = VkDeviceSize(draws_.sprites()) * sizeof(SpriteInstance);
         if (bytes > SIZE_MAX) return fail("Vulkan sprite buffer overflow");
         if (bytes > buffer_.capacity()) {
+            ++allocation_;
+            upload_.invalidate();
             VkPhysicalDeviceMemoryProperties memory{};
             vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
             const auto size = std::min<VkDeviceSize>(SIZE_MAX, std::max(bytes, buffer_.capacity() + buffer_.capacity() / 2));
@@ -92,7 +97,18 @@ public:
             }
         };
         pack(quads.first(ui.sceneEnd));
-        pack(quads.subspan(ui.first, ui.end - ui.first));
+        const auto overlay = quads.subspan(ui.first, ui.end - ui.first);
+        // Scene data can overwrite an earlier overlay. Never read back
+        // write-combined Vulkan memory or keep an unbounded CPU mirror.
+        if (overlay.empty() || overlay.size() > spriteBatchSize) {
+            upload_.invalidate();
+            pack(overlay);
+            return {};
+        }
+        const auto offset = static_cast<std::size_t>(out - buffer_.data());
+        upload_.update(packing.pack(overlay), offset, [&](auto items) {
+            std::memcpy(out, items.data(), items.size_bytes());
+        });
         return {};
     }
 };
