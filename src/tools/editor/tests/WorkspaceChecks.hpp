@@ -2155,6 +2155,15 @@ struct WorkspaceChecks {
         if (auto status = checkInspectorUnits(w.ui_); !status) return status;
         if (auto status = checkEditorExtensions(w.ui_); !status) return status;
         if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
+        const int editMenu = w.ui_.width >= 900 ? 184 : 70;
+        if (auto status = click(editMenu, 19); !status) return status;
+        if (!w.menu_.active()) return fail("Edit menu did not open");
+        if (auto status = click(editMenu, 132); !status) return status;
+        if (w.menu_.active() || !w.history_.open) return fail("History consumed the menu click");
+        if (auto status = w.frame(); !status) return status;
+        if (!w.history_.open) return fail("History closed on release");
+        if (auto status = click(5, 55); !status) return status;
+        if (w.history_.open) return fail("History ignored a new outside click");
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
         if (auto status = checkPlatformModes(w.ui_, file.parent_path() / "hierarchy/platform-modes"); !status) return status;
@@ -2165,6 +2174,10 @@ struct WorkspaceChecks {
             if (!w.buildRequest_ || w.buildRequest_->operation != operation || w.buildRequest_->jobs.empty())
                 return fail("Missing confirmation for selected builds");
             w.buildRequest_->jobs = {{.id = "test", .directory = "build/test"}};
+            w.menu_.beginFrame();
+            if (auto status = click(editMenu, 19); !status) return status;
+            if (!w.menu_.visible() || w.menu_.active() || !w.buildRequest_)
+                return fail("Build confirmation must keep the workspace visible and block background clicks");
             if (auto status = click(870,463); !status) return status;
             if (w.buildRequest_ || w.build_.running() || w.cleanupOnExit_) return fail("Cancel changed builds");
         }

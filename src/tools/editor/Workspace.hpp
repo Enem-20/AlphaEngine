@@ -1996,11 +1996,9 @@ class Workspace {
             if (auto result = ui_.finish(); !result) return result;
             return play_.tick(runtime_);
         }
-        if (ui_.mouse.pressed && ui_.mouse.y > 38) componentFocus_ = false;
-        if (platforms_ || buildRequest_) {
+        if (platforms_) {
             auto events = input_.take(window);
-            if (buildRequest_) confirmBuild(window);
-            else if (!platforms_->draw(ui_, events, window)) {
+            if (!platforms_->draw(ui_, events, window)) {
                 if (platforms_->saved())
                     if (auto result = script_.fileRemoved(Editor::project.root / "game.platforms.json"); !result)
                         report(std::move(result), {});
@@ -2021,6 +2019,18 @@ class Workspace {
             if (auto status = ui_.finish(); !status) return status;
             return play_.tick(runtime_);
         }
+        // Keep drawing the workspace while the confirmation owns input. Only
+        // a dialog present at frame start can receive this frame's events.
+        const bool confirming = buildRequest_.has_value();
+        const auto dialogMouse = ui_.mouse;
+        MouseFrame dialogGestures;
+        if (confirming) {
+            input_.take(window);
+            window = nullptr;
+            ui_.mouse = {};
+            dialogGestures = std::exchange(ui_.gestures, {});
+        }
+        if (ui_.mouse.pressed && ui_.mouse.y > 38) componentFocus_ = false;
         const int page = document_.edit.page;
         const bool wasPlaying = play_.playing();
         if (asset_.slicing()) asset_.sprites.advance(dt);
@@ -2100,7 +2110,7 @@ class Workspace {
             example();
         if (shortcuts && !finder_.active() && window->isKeyPressed(Alpha::Engine::Key::F8))
             history_.toggle(script_.active);
-        bool closingHistory = history_.open;
+        const bool historyAtFrameStart = history_.open;
         if (history_.open && window && window->isKeyPressed(Alpha::Engine::Key::Escape))
             history_.open = false;
         const auto pointer = ui_.mouse;
@@ -2113,7 +2123,7 @@ class Workspace {
             }
         }
         const bool finding = finder_.active();
-        const bool modal = menuOpen || reviewing || history_.open || finding || pickingTheme || extending || pickingList || treeMenu;
+        const bool modal = confirming || menuOpen || reviewing || history_.open || finding || pickingTheme || extending || pickingList || treeMenu;
         if (scrubbing) {
             if (!window || modal || play_.playing() || window->isKeyPressed(Alpha::Engine::Key::Escape)) {
                 inspector_.numberDrag.cancel(objectDoc());
@@ -2146,7 +2156,7 @@ class Workspace {
         const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(Alpha::Engine::Key::Grave) &&
             (window->isKeyDown(Alpha::Engine::Key::LeftCtrl) || window->isKeyDown(Alpha::Engine::Key::RightCtrl));
         dock_.begin(modal, terminalShortcut);
-        bool typing = fileMenu || choosing || scrubbing || terminalShortcut || dock_.focused() || debug_.ecs.typing() || closingHistory;
+        bool typing = fileMenu || choosing || scrubbing || terminalShortcut || dock_.focused() || debug_.ecs.typing() || historyAtFrameStart;
         if (files_.naming() && !modal) {
             typing = true;
             files_.input(events, window, [&](Status status) { report(std::move(status), "File operation complete"); });
@@ -2406,7 +2416,8 @@ class Workspace {
             }, [&](auto changes, auto direction) { return prepareProjectChanges(changes, direction); },
                [&](auto changes, auto direction) { finishProjectChanges(changes, direction); },
                [&] { return script_.drafts(); });
-        } else if (modal && history_.open) {
+        } else if (historyAtFrameStart && history_.open) {
+            // A menu command can open History after input routing. Its click belongs to the menu.
             ui_.mouse = pointer;
             ui_.gestures = gestures;
             int w = std::min(ui_.width - 16, 520), h = std::min(ui_.height - 70, 506);
@@ -2461,6 +2472,11 @@ class Workspace {
                 if (auto status = themes_.draw(ui_, pickingTheme ? window : nullptr); !status)
                     report(std::move(status), {});
             }
+        }
+        if (confirming && buildRequest_) {
+            ui_.mouse = dialogMouse;
+            ui_.gestures = std::move(dialogGestures);
+            confirmBuild(mainWindow);
         }
         const bool numeric = !modal && (inspector_.numberHover || inspector_.numberDrag.active());
         if (auto status = panels_.finishPointer(window, custom, numeric, ui_.cursor()); !status)
