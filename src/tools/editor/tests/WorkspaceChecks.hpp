@@ -1,6 +1,7 @@
 #pragma once
 #include "Workspace.hpp"
 #include "WorkspaceMenuChecks.hpp"
+#include "DropdownChecks.hpp"
 #include "BuildConfirmationChecks.hpp"
 #include "BuildOperationChecks.hpp"
 #include "BuildSelectionChecks.hpp"
@@ -2155,6 +2156,7 @@ struct WorkspaceChecks {
         if (auto status = checkInspectorUnits(w.ui_); !status) return status;
         if (auto status = checkEditorExtensions(w.ui_); !status) return status;
         if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
+        if (auto status = checkDropdown(w.ui_); !status) return status;
         const int editMenu = w.ui_.width >= 900 ? 184 : 70;
         if (auto status = click(editMenu, 19); !status) return status;
         if (!w.menu_.active()) return fail("Edit menu did not open");

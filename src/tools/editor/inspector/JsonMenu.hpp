@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JsonMenuData.hpp"
+#include "DropdownList.hpp"
 #include "Surface.hpp"
 #include "TextInput.hpp"
 
@@ -17,7 +18,9 @@ class JsonMenu {
     CodeDocument draft_;
     std::filesystem::path path_;
     unsigned revision_{};
-    int selected_{-1}, focus_{-1}, popup_{-1}, optionOffset_{}, scroll_{}, total_{}, width_{};
+    int selected_{-1}, focus_{-1}, popup_{-1}, scroll_{}, total_{}, width_{};
+    DropdownList options_;
+    bool confirmOption_{};
     bool reveal_{}, startEditing_{};
     int previous_{-1};
     std::vector<JsonSource::Range> editLines_;
@@ -148,25 +151,25 @@ class JsonMenu {
         int rows = std::min({count, 9, std::max(1, std::max(above, below) / 24)});
         int y = below >= rows * 24 ? box.y + box.h : box.y - rows * 24;
         Box area{box.x, y, box.w, rows * 24};
-        optionOffset_ = std::clamp(optionOffset_ + ui.scroll(area), 0, count - rows);
+        const Box content = options_.draw(ui, area, rows, count);
+        const bool confirm = confirmOption_;
+        confirmOption_ = false;
         for (int n = 0; n < rows; ++n) {
-            int index = optionOffset_ + n;
+            int index = options_.first() + n;
             bool clear = index < nullable;
             auto& value = clear ? empty_ : list[index - nullable];
-            Box b{box.x, y + 24 * n, box.w, 24};
+            Box b{box.x, y + 24 * n, content.w, 24};
             bool current = clear ? field.kind == Kind::Null : field.text == value;
-            ui.fill(b, ui.hover(b) ? Palette::hover : current ? Palette::accent : Palette::button);
+            const bool highlighted = options_.highlighted() == index;
+            ui.fill(b, highlighted ? Palette::hover : current ? Palette::accent : Palette::button);
             ui.text({b.x + 6, b.y, b.w - 18, 24}, clear ? "End" : line(value, (b.w - 23) / 8));
-            if (ui.click(b)) {
+            if (ui.click(b) || (confirm && highlighted)) {
                 apply(doc, popup_, value, clear);
                 return;
             }
         }
         ui.outline(area, Palette::border);
-        if (count > rows)
-            ui.fill({area.x + area.w - 5, y + optionOffset_ * area.h / count, 4, rows * area.h / count},
-                    Palette::secondary);
-        if (ui.mouse.pressed) popup_ = -1;
+        if (ui.mouse.pressed && !options_.dragging()) popup_ = -1;
     }
     static inline const std::string empty_;
     bool apply(CodeDocument& doc, int i, const std::string& text, bool clear = false) {
@@ -254,6 +257,11 @@ class JsonMenu {
         auto code = event.key.scancode;
         if (code == Alpha::Engine::Key::Escape) {
             cancel();
+            return;
+        }
+        if (popup_ >= 0) {
+            options_.key(code);
+            if (code == Alpha::Engine::Key::Enter || code == Alpha::Engine::Key::NumpadEnter) confirmOption_ = true;
             return;
         }
         if (!editing()) return;
@@ -362,7 +370,11 @@ class JsonMenu {
                 selected_ = i;
                 if (combo) {
                     popup_ = i;
-                    optionOffset_ = 0;
+                    confirmOption_ = false;
+                    const auto& list = data_.choices(field);
+                    auto found = std::ranges::find(list, field.text);
+                    options_.open(found == list.end() || field.kind == Kind::Null ? 0 :
+                                  int(found - list.begin()) + int(field.choices == Choices::Next));
                 } else {
                     begin(i);
                     if (previous_ == i && ui.hover(value) && !editLines_.empty()) {

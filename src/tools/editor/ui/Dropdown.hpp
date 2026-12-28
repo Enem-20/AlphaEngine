@@ -1,25 +1,22 @@
 #pragma once
 
-#include "Surface.hpp"
+#include "DropdownList.hpp"
 #include <span>
 
 namespace Editor {
 class Dropdown {
     Box anchor_{};
-    int selected_{}, first_{}, highlighted_{};
-    bool open_{}, keyboard_{};
-    float lastX_{}, lastY_{};
+    DropdownList list_;
+    bool open_{};
 
   public:
-    int highlighted() const { return highlighted_; }
+    int highlighted() const { return list_.highlighted(); }
     bool active() const { return open_; }
     void close() { open_ = false; }
     void place(Box box) { anchor_ = box; }
     void open(Box box, int selected) {
         place(box);
-        keyboard_ = false;
-        highlighted_ = selected_ = selected;
-        first_ = selected;
+        list_.open(selected);
         open_ = true;
     }
     int draw(Surface& ui, std::span<const std::string_view> choices, int current, Window* window) {
@@ -36,36 +33,27 @@ class Dropdown {
             close();
             return -1;
         }
-        const int width = std::clamp(anchor_.w, std::min(145, ui.width - margin * 2), ui.width - margin * 2);
+        const int reserveTrack = rows < count ? ScrollBar::thickness : 0;
+        const int width = std::min(std::max(145, anchor_.w) + reserveTrack, ui.width - margin * 2);
         const Box box{std::clamp(anchor_.x, margin, ui.width - width - margin),
                       down ? anchor_.y + anchor_.h : anchor_.y - rows * row - 2, width, rows * row + 2};
         if (window && window->isKeyPressed(Alpha::Engine::Key::Escape)) {
             close();
             return -1;
         }
-        const int step = window ? int(window->isKeyPressed(Alpha::Engine::Key::Down)) -
-                                      int(window->isKeyPressed(Alpha::Engine::Key::Up)) : 0;
-        if (ui.mouse.x != lastX_ || ui.mouse.y != lastY_ || ui.mouse.pressed || ui.scroll(box))
-            keyboard_ = false;
-        lastX_ = ui.mouse.x;
-        lastY_ = ui.mouse.y;
-        if (step) {
-            keyboard_ = true;
-            selected_ = (selected_ + count + step) % count;
-            first_ = std::clamp(first_, selected_ - rows + 1, selected_);
+        if (window) {
+            using Key = Alpha::Engine::Key;
+            for (auto code : {Key::Up, Key::Down, Key::PageUp, Key::PageDown, Key::Home, Key::End})
+                if (window->isKeyPressed(code)) list_.key(code);
         }
         const bool accept = window && (window->isKeyPressed(Alpha::Engine::Key::Enter) ||
                                        window->isKeyPressed(Alpha::Engine::Key::NumpadEnter));
-        first_ = std::clamp(first_ + ui.scroll(box), 0, count - rows);
         ui.fill(box, Palette::surface);
         ui.outline(box, Palette::divider);
-        highlighted_ = selected_;
-        const bool pointer = !keyboard_ && ui.hover(box);
-        for (int i = first_; i < first_ + rows; ++i) {
-            Box item{box.x + 1, box.y + 1 + (i - first_) * row, box.w - 2, row};
-            if (pointer && ui.hover(item)) highlighted_ = i;
-            if (pointer ? ui.hover(item) : selected_ == i)
-                ui.fill(item, Palette::accent);
+        const Box content = list_.draw(ui, {box.x + 1, box.y + 1, box.w - 2, box.h - 2}, rows, count);
+        for (int i = list_.first(); i < list_.first() + rows; ++i) {
+            Box item{content.x, content.y + (i - list_.first()) * row, content.w, row};
+            if (list_.highlighted() == i) ui.fill(item, Palette::accent);
             if (current == i)
                 ui.text({item.x + 6, item.y, 18, row}, "•", Palette::heading);
             const int reserve = decorate(item, i);
@@ -75,9 +63,9 @@ class Dropdown {
                 return i;
             }
         }
-        if (ui.mouse.pressed || accept)
+        if ((ui.mouse.pressed && !list_.dragging()) || accept)
             close();
-        return accept ? highlighted_ : -1;
+        return accept ? highlighted() : -1;
     }
 };
 }
