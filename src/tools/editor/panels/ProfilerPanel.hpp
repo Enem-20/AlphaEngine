@@ -16,6 +16,16 @@ class ProfilerPanel {
     void systems(Surface& ui, Box box);
 
 public:
+    std::string_view view() const {
+        return view_ == View::CPU ? "CPU" : view_ == View::GPU ? "GPU" : "Alloc";
+    }
+    bool hottest() const { return hottest_; }
+    void restore(std::string_view view, bool hottest) {
+        view_ = view == "GPU" ? View::GPU : view == "Alloc" ? View::Allocations : View::CPU;
+        hottest_ = hottest;
+        offset_ = 0;
+    }
+    bool recording() const { return profiler_.recording(); }
     [[nodiscard]] auto frame(Alpha::Engine::Runtime& runtime) {
         return profiler_.frame(runtime, profiler_.recording() ? peakResidentBytes() : 0);
     }

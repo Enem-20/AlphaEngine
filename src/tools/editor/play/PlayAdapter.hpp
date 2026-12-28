@@ -34,6 +34,10 @@ public:
         return new (std::nothrow) PlayAdapter(levels, count, first);
     }
     static void destroy(void* data) { delete static_cast<PlayAdapter*>(data); }
+    static void rebind(void* data) noexcept {
+        auto& game = instance(data).game_;
+        if constexpr (requires { { game.rebindSystems() } noexcept -> std::same_as<void>; }) game.rebindSystems();
+    }
     static Status start(void* data, Runtime& runtime) { return instance(data).game_.start(runtime); }
     static Status frame(void* data, Runtime& runtime, float dt) { return instance(data).game_.frame(runtime, dt); }
 

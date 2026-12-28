@@ -6,27 +6,19 @@ ui:mount(Canvas{})
 
 editor:layout(Column{retain=true,
     Toolbar{height=38, padding=6, gap=4, background=0x303030,
-        Label{text="AlphaEngine", width=110, center=true},
-        Button{text="Save", width=58, action="Save", enabled=edit},
-        Button{text="Undo", width=50, action="Undo", enabled=edit},
-        Button{text="Redo", width=50, action="Redo", enabled=edit},
-        Button{text="Build Module", width=105, action="Build",
-            enabled=function() return edit() and not s.building end},
-        Button{text="Build Game", width=90, action="BuildGame", enabled=function() return edit() and not s.building end},
-        Button{text="Editor UI", width=82, action="EditorUI", enabled=edit},
-        Button{text="Platforms", width=86, action="Platforms", enabled=function() return edit() and not s.building end},
+        Label{text="AlphaEngine", width=110, center=true, visible=function() return s.width>=900 end},
+        MenuBar{width=222},
         Space{},
         Button{text=function() return s.playing and "Stop" or "Play" end,
             width=60, action="TogglePlay", active=function() return s.playing end,
-            enabled=function() return not s.building end},
+            enabled=function() return s.playing or not s.building end},
         Button{text="Pause", width=60, action="Pause",
             active=function() return s.paused end, enabled=function() return s.playing end},
         Button{text="Step", width=60, action="Step", enabled=function() return s.playing end},
         Space{},
-        Button{text="Focus", width=65, action="Focus", enabled=selected},
-        Button{text="Grid", width=55, action="Grid", active=function() return s.grid end},
-        Button{text="History", width=70, action="History", enabled=edit},
-        Label{width=140, center=true, text=function()
+        Label{width=function() return s.width>=900 and 336 or 222 end,
+            visible=function() return s.width>=680 end, center=true, text=function()
+            if s.building then return "Building  /  "..s.project end
             if s.playing then return s.sceneName.."  /  Frame "..s.frame end
             return s.project
         end}
@@ -42,6 +34,7 @@ editor:layout(Column{retain=true,
                 Console{},
                 Output{},
                 Terminal{},
+                Profiler{},
                 History{},
                 Panel{text="Tools", padding=8, gap=6,
                     Label{height=22, text=function()

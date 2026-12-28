@@ -338,6 +338,12 @@ class SceneApplication {
     }
 
   public:
+#if ALPHA_PLAY_MODULE
+    void rebindSystems() noexcept {
+        if constexpr (requires { scenes.bindSystems(systems_); })
+            systems_.template bind<Settings>(scenes);
+    }
+#endif
     Status start(Runtime& runtime) {
 #if ALPHA_PS1 && ALPHA_PACKED_GAME
         constexpr bool prefetch = detail::needsBufferedArchive<Scenes, Systems...>();

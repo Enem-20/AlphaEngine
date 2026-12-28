@@ -165,6 +165,13 @@ class Surface {
         }
         return box;
     }
+    Box visible(Box box) const {
+        box = absolute(box);
+        const auto clip = local_ ? clip_ : Box{0, 0, width, height};
+        const int left = std::max(box.x, clip.x), top = std::max(box.y, clip.y);
+        return {left, top, std::max(0, std::min(box.x + box.w, clip.x + clip.w) - left),
+                           std::max(0, std::min(box.y + box.h, clip.y + clip.h) - top)};
+    }
     bool click(Box box) const { return mouse.pressed && hover(box); }
     int horizontal(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.columns : 0; }
     int scroll(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.rows : 0; }

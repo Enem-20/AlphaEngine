@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Authoring/LevelFormat.hpp>
+#include <Alpha/Engine/Authoring/EditorExtensions.hpp>
 #include <filesystem>
 #include <vector>
 
@@ -56,7 +57,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 16;
+    static constexpr unsigned revision = 17;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -76,9 +77,22 @@ struct PlayApi {
     std::filesystem::path (*source)();
     bool (*preview)(const std::filesystem::path&,const std::string&, Surface&, Box, Runtime*, PreviewContext*);
     std::string (*currentText)(Alpha::Engine::GameObject*, const Component&, const Alpha::Engine::Levels::Property&){};
+    const Alpha::Engine::Authoring::EditorExtensions* extensions{};
+    std::string_view reloadKey{};
+    std::size_t instanceSize{}, instanceAlignment{};
+    void (*rebind)(void*) noexcept{};
+    Status canReplaceWith(const PlayApi& next) const {
+        if (reloadKey.empty() || next.reloadKey.empty() || !next.rebind)
+            return Alpha::Engine::fail("C++ hot reload is disabled for this module");
+        if (reloadKey != next.reloadKey || !instanceSize || instanceSize != next.instanceSize ||
+            instanceAlignment != next.instanceAlignment)
+            return Alpha::Engine::fail("Game headers or build settings changed. Stop and Play to load the new module");
+        return {};
+    }
     bool compatible() const {
         return version == revision && describe && validate && current && assign && create && destroy && start &&
-               frame && scene && index && object && view && paint && allow;
+               frame && scene && index && object && view && paint && allow &&
+               (!extensions || extensions->valid());
     }
 };
 

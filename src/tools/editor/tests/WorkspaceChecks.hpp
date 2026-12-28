@@ -1,5 +1,11 @@
 #pragma once
 #include "Workspace.hpp"
+#include "WorkspaceMenuChecks.hpp"
+#include "BuildConfirmationChecks.hpp"
+#include "BuildOperationChecks.hpp"
+#include "BuildSelectionChecks.hpp"
+#include "PlayEditsChecks.hpp"
+#include "PlayReloadChecks.hpp"
 #include "AssetRegressionChecks.hpp"
 #include "NestedOriginChecks.hpp"
 #include "MaterialChecks.hpp"
@@ -13,8 +19,13 @@
 #include "ExternalAssetChecks.hpp"
 #include "WidgetGroupChecks.hpp"
 #include "ThemeChecks.hpp"
+#include "FilterChecks.hpp"
+#include "SceneToolbarChecks.hpp"
+#include "ExtensionChecks.hpp"
 #include "ProfilerChecks.hpp"
+#include "ProfilerDockChecks.hpp"
 #include "MixedViewChecks.hpp"
+#include "HierarchyChecks.hpp"
 #include "SceneCompositionChecks.hpp"
 #include <thread>
 
@@ -41,6 +52,7 @@ struct WorkspaceChecks {
         cache(project.build, root);
         cache(outside, root);
         std::ofstream(project.build / "editor.layout") << "layout";
+        std::ofstream(project.build / "editor.dock") << "Profiler GPU 1";
         std::error_code ec;
         fs::create_directory_symlink(outside, root / "build/link", ec);
         fs::create_directory_symlink(outside, game / "inside", ec);
@@ -57,7 +69,8 @@ struct WorkspaceChecks {
             !fs::exists(outside / "output.bin") || !fs::exists(project.build / "output.bin"))
             return fail("Cleanup escaped selection");
         if (!all.scan() || !all.run(log) || fs::exists(project.build / "CMakeCache.txt") ||
-            !fs::exists(project.build / "editor.layout")) return fail("Module cleanup lost layout or retained cache");
+            !fs::exists(project.build / "editor.layout") || !fs::exists(project.build / "editor.dock"))
+            return fail("Module cleanup lost layout or retained cache");
         return {};
     }
 
@@ -309,12 +322,12 @@ struct WorkspaceChecks {
             return fail("Origin group duplication");
         key(Key::Delete);
         if (edit.scene().objects.size() != count) return fail("Origin group deletion");
-        w.addObject();
+        key(Key::Insert);
         if (!edit.object() || edit.object()->parent != edit.scene().objects[0].id)
             return fail("New Origin object escaped root");
         w.reparent(edit.index, 1);
         if (edit.object()->parent != edit.scene().objects[1].id) return fail("Origin reparent");
-        w.reparent(edit.index, -1);
+        key(Key::U, true);
         if (edit.object()->parent != edit.scene().objects[0].id) return fail("Origin detach");
         w.dropAsset(Editor::project.root / "assets/materials/example.mat", true, 0, 0);
         if (edit.object()->material != "materials/example.mat") return fail("Origin material drop");
@@ -585,6 +598,15 @@ struct WorkspaceChecks {
             if (doc.history().head() != editedHead || doc.edit.scene().objects[1].color != "#aabbcc")
                 return fail("Origin redo lost override");
             if (!editor.sync(doc) || doc.edit.object()->color != "#123456") return fail("Origin edit redo");
+            const auto originSize = editor.scene().objects.size();
+            w.hierarchyAction(HierarchyMenu::Action::Empty2D);
+            if (!editor.sync(doc) || editor.scene().objects.size() != originSize + 1 ||
+                editor.scene().objects.back().parent != editor.scene().objects.front().id)
+                return fail("Hierarchy creation in Origin");
+            if (!editor.undo(false) || doc.history().head() != editedHead || editor.scene().objects.size() != originSize)
+                return fail("Origin hierarchy Undo");
+            if (!editor.undo(true) || editor.scene().objects.size() != originSize + 1 || !editor.undo(false))
+                return fail("Origin hierarchy Redo");
             {
                 auto base = editor.scene();
                 auto& obj = base.objects[1];
@@ -1467,6 +1489,7 @@ struct WorkspaceChecks {
         if (auto status = writeDocumentFile(folder / "existing.txt", "keep"); !status) return status;
         if (auto status = writeDocumentFile(root / "a.txt", "first"); !status) return status;
         if (auto status = writeDocumentFile(root / "b.txt", "second"); !status) return status;
+        if (auto status = writeDocumentFile(root / ".hidden", "hidden"); !status) return status;
         if (auto status = writeDocumentFile(external, "external"); !status) return status;
         FileTree tree(root);
         const auto game = root / "Game";
@@ -1474,10 +1497,10 @@ struct WorkspaceChecks {
         Status result;
         std::string conversion;
         auto& ui = w.ui_;
-        auto frame = [&](int y, int button = 0, bool control = false) {
+        auto frame = [&](int y, int button = 0, bool control = false, float x = 120.f) {
             tree.beginFrame();
             ui.begin(nullptr);
-            ui.mouse = {.x = button == RightButton ? 110.f : 120.f, .y = float(y), .down = button == LeftButton,
+            ui.mouse = {.x = button == RightButton ? 110.f : x, .y = float(y), .down = button == LeftButton,
                         .pressed = button == LeftButton, .released = button == 0, .inside = true};
             ui.gestures.pressed = button;
             ui.gestures.control = control;
@@ -1500,6 +1523,19 @@ struct WorkspaceChecks {
             frame(y, LeftButton, control);
             frame(y);
         };
+        auto visibility = [&](int y, bool all) {
+            frame(460, LeftButton, false, 200);
+            if (!tree.filtering() || !tree.capturing()) return false;
+            ui.mouse.y = float(y);
+            tree.drawFilters(ui, nullptr);
+            frame(460);
+            const auto hidden = std::ranges::any_of(tree.model().rows(), [](const auto& row) {
+                return row.name == ".hidden";
+            });
+            return !tree.filtering() && tree.model().all() == all && hidden == all;
+        };
+        if (!visibility(508, true) || !visibility(110, true) || !visibility(484, false))
+            return fail("File visibility menu failed in a clipped project panel");
         frame(160, RightButton);
         click(160 + 3 + 7 * 22 + 10);
         click(327 + 3 + 22 + 10);
@@ -2072,9 +2108,26 @@ struct WorkspaceChecks {
         };
         w.ui_.begin(nullptr);
         if (auto status = checkBuildCleanup(file.parent_path() / "hierarchy/cleanup"); !status) return status;
+        if (auto status = checkBuildSelection(file.parent_path() / "hierarchy/build-selection"); !status) return status;
+        if (auto status = checkBuildOperations(file.parent_path() / "hierarchy/build-operations"); !status) return status;
+        if (auto status = checkBuildConfirmation(w.ui_); !status) return status;
         if (auto status = checkThemes(w.ui_, file.parent_path() / "hierarchy/settings/theme"); !status) return status;
+        if (auto status = checkConsoleFilters(w.ui_); !status) return status;
+        if (auto status = checkSceneToolbar(w.ui_); !status) return status;
+        if (auto status = checkEditorExtensions(w.ui_); !status) return status;
+        if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
+        for (auto [key, operation] : {std::pair{"Clean", BuildOperation::Clean},
+                                      std::pair{"Rebuild", BuildOperation::Rebuild},
+                                      std::pair{"ResetCMake", BuildOperation::Reconfigure}}) {
+            w.action(key);
+            if (!w.buildRequest_ || w.buildRequest_->operation != operation || w.buildRequest_->jobs.empty())
+                return fail("Missing confirmation for selected builds");
+            w.buildRequest_->jobs = {{.id = "test", .directory = "build/test"}};
+            if (auto status = click(870,463); !status) return status;
+            if (w.buildRequest_ || w.build_.running() || w.cleanupOnExit_) return fail("Cancel changed builds");
+        }
         w.action("Platforms");
         if (!w.platforms_) return fail("Platform menu missing");
         if (auto status = click(410,24); !status) return status;
@@ -2100,7 +2153,11 @@ struct WorkspaceChecks {
         if (auto status = checkAssetRegistry(file.parent_path() / "hierarchy" / "registry"); !status) return status;
         if (auto status = checkAssetRelinker(); !status) return status;
         if (auto status = checkProfiler(w.runtime_); !status) return status;
+        if (auto status = checkProfilerDock(w.ui_, w.runtime_, file.parent_path() / "hierarchy/editor.dock", [&] {
+                return EditorFrame(w.document_, w.components_, w.script_, w.ui_, w.play_, w.runtime_, nullptr);
+            }); !status) return status;
         if (auto status = checkMixedView(w.runtime_, w.ui_); !status) return status;
+        if (auto status = checkHierarchyTree(w.ui_); !status) return status;
         if (auto status = checkSceneComposition(file.parent_path() / "hierarchy/composition"); !status) return status;
         if (auto status = checkAssetMoves(file.parent_path() / "hierarchy" / "moves"); !status) return status;
         if (auto status = checkAssetFingerprint(file.parent_path() / "hierarchy" / "fingerprints"); !status) return status;
@@ -2187,6 +2244,11 @@ struct WorkspaceChecks {
             return result;
         if (auto result = click(w.ui_.width - 64, 225); !result)
             return result;
+        const auto previousRevision = w.document_.revision();
+        w.inspector_.draft = "invalid";
+        if (w.commit() || !w.inspector_.invalid() || w.inspector_.draft != "invalid" ||
+            w.document_.revision() != previousRevision || !w.inspector_.reason().contains("number"))
+            return fail("Invalid inspector input was lost or stored");
         w.inspector_.draft = "75";
         w.commit();
         if (w.error_)
@@ -2236,9 +2298,43 @@ struct WorkspaceChecks {
             return result;
         if (w.play_.frames != 2)
             return fail("Step failed");
+        if (auto result = checkPlayEdits(*w.document_.catalog); !result) return result;
+        w.select(0);
+        w.componentView_ = true;
+        if (auto result = click(w.ui_.width - 64, 225); !result) return result;
+        if (w.inspector_.activeKey != "Health.hp") return fail("Play component input unavailable");
+        w.inspector_.draft = "oops";
+        if (w.commit() || hp() != 7 || !w.inspector_.invalid() || w.inspector_.playEdits.pending())
+            return fail("Invalid Play input changed live state");
+        w.keyboard(keys);
+        if (!w.inspector_.activeKey.empty() || w.inspector_.invalid() || hp() != 7)
+            return fail("Escape did not cancel invalid Play input");
+        if (auto result = click(w.ui_.width - 64, 225); !result) return result;
+        w.inspector_.draft = "53";
+        w.commit();
+        if (hp() != 53) return fail("Inspector did not write the live component");
+        std::weak_ptr<const PlayApi> retired;
+        if (auto status = checkPlayReload(w.play_, w.runtime_, w.document_, w.catalog_, retired); !status)
+            return status;
+        if (hp() != 53 || (!w.catalog_->reloadKey.empty() && retired.expired()))
+            return fail("Lost a live edit or released code during Play");
+        const int rotation = w.document_.edit.object()->rz;
+        w.applyField(InspectorField::rotationZ(), rotation == 12 ? 13 : 12);
+        if (!w.document_.catalog->assign(block, health, {"hp", 9})) return fail("Cannot simulate gameplay");
         keys = {Alpha::Engine::Key::P, true};
         w.keyboard(keys);
         if (w.play_.playing()) return fail("Ctrl+P did not stop Play");
+        if (!retired.expired()) return fail("Retained an unused Play module after Stop");
+        auto storedHp = [&] { return w.document_.edit.scene().objects.front().components.front().fields.front().value; };
+        if (w.inspector_.playEdits.changes().size() != 2 || storedHp() != 75)
+            return fail("Stop automatically saved live values");
+        const int top = (w.ui_.height - 506) / 2;
+        if (auto result = click(w.ui_.width / 2, top + 104); !result) return result;
+        if (auto result = click(w.ui_.width / 2 + 210, top + 482); !result) return result;
+        if (w.inspector_.playEdits.pending() || storedHp() != 53 || w.document_.edit.scene().objects.front().rz != rotation)
+            return fail("Cannot selectively apply Inspector changes after Stop");
+        w.document_.undo();
+        if (storedHp() != 75) return fail("Cannot undo applied Play changes");
         if (auto result = clickToolbar(playStop, true); !result)
             return result;
         if (w.play_.paused || w.play_.frames != 1)

@@ -58,6 +58,28 @@ class StyleDraft {
     const Object& entries(bool palette) const {
         return *root_.at(palette ? "palettes" : "roles").getIf<Object>();
     }
+    Status validateName(bool palette, std::string_view key, bool adding) const {
+        if (!Sheet::identifier(key)) return fail("Use letters A-Z, a-z, digits 0-9 or underscores.");
+        if (adding && entries(palette).contains(key)) return fail("Name already in use. Choose a unique name.");
+        if (palette && (!Sheet::available(key) || key == name()))
+            return fail("Reserved palette name. Choose a new name distinct from the sheet and built-in themes.");
+        return {};
+    }
+    static Result<unsigned> channel(std::string_view value) {
+        unsigned n{};
+        const auto result = std::from_chars(value.data(), value.data() + value.size(), n);
+        if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || n > 255)
+            return fail("Use a whole number from 0 to 255.");
+        return n;
+    }
+    static Status color(bool palette, std::string_view value) {
+        if (value.empty() && !palette) return {};
+        std::uint32_t rgba{};
+        if (!UI::parseColor(value.data(), value.size(), rgba) || (palette && value.size() != 7))
+            return fail(palette ? "Use #RRGGBB, for example #3894ef." :
+                                  "Use #RRGGBB or #RRGGBBAA, for example #3894efff.");
+        return {};
+    }
     Fields fields(bool palette, const std::string& key) const {
         Fields values;
         const auto& list = entries(palette);
@@ -66,15 +88,13 @@ class StyleDraft {
         return values;
     }
     Result<std::string> update(bool palette, const std::string& key, const Fields& fields, bool adding = false) const {
-        if (!Sheet::identifier(key)) return fail("Use letters, digits or underscores");
-        if (adding && entries(palette).contains(key)) return fail("Name already in use");
-        if (palette && (!Sheet::available(key) || key == name())) return fail("Choose a unique palette name");
+        if (auto status = validateName(palette, key, adding); !status) return fail(status.error());
         auto next = root_;
         auto& list = *next.at(palette ? "palettes" : "roles").getIf<Object>();
         Object values;
         for (auto& [k, v] : fields)
             if (!v.empty()) values[k] = v;
-        if (values.empty()) return fail("Keep at least one color");
+        if (values.empty()) return fail("Keep at least one role color. Use #RRGGBB or #RRGGBBAA.");
         list[key] = std::move(values);
         return format(next);
     }

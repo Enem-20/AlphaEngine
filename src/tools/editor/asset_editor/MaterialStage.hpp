@@ -87,7 +87,8 @@ class MaterialStage {
             if (y < 0) return;
             field.draw(ui,{x,y,w,23},name,model_.value(name,false,fallback),
                 [this,name](std::string v) { return update(model_.edit(name,std::move(v))); },
-                StageField::Type::Text,options);
+                StageField::Type::Text,options,true,nullptr,
+                [name](std::string_view value) { return MaterialDraft::validate(name,value); });
         };
         property("shader");
         property("texture");
@@ -110,7 +111,8 @@ class MaterialStage {
             if (f.kind == Kind::Bool) options = {{"Auto",""},{"On","true"},{"Off","false"}};
             field.draw(ui,{x,y,w-32,23},std::move(label),v,
                        [this,f](std::string value) { return update(model_.edit(f.name,std::move(value),&f)); },
-                       StageField::Type::Text,options,false);
+                       StageField::Type::Text,options,false,nullptr,
+                       [f](std::string_view value) { return MaterialDraft::validate(f.name,value,&f); });
         }
         for (const auto& key : model_.orphaned) {
             int y = rows.next();

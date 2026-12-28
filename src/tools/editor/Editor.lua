@@ -118,6 +118,19 @@ function editor:field(id,x,y,w,h,value)
 end
 function editor:layout(tree)
     assert(type(tree)=="table" and not root,"Expected one editor layout")
+    local dock,profiler,terminal
+    local function scan(n,depth)
+        assert(depth<32,"Invalid editor layout")
+        if n.kind=="Profiler" then profiler=true end
+        if n.kind=="Terminal" then terminal=true end
+        for i=1,#n do
+            if n.kind=="Tabs" and n[i].kind=="Console" then dock=n end
+            scan(n[i],depth+1)
+        end
+    end
+    scan(tree,1)
+    if dock and not terminal then dock[#dock+1]={kind="Terminal"} end
+    if dock and not profiler then dock[#dock+1]={kind="Profiler"} end
     root=tree
 end
 
@@ -128,6 +141,7 @@ local function bound(n,minimum,maximum)
 end
 local function visible(n) return resolve(n.visible)~=false end
 local function title(n) return resolve(n.text) or n.kind end
+local shortTab={Console="Con",Output="Out",Terminal="Term",Profiler="Prof",History="Hist"}
 local function extent(n,horizontal)
     if horizontal then return n.dragWidth or resolve(n.width) end
     return n.dragHeight or resolve(n.height)
@@ -193,30 +207,43 @@ paint=function(n,x,y,w,h,depth)
     elseif kind=="Tabs" then
         local left=x
         local current=n.active or 1
-        local console,terminal
+        local console,terminal,requested
+        local total=0
+        local saved=api.dockTab
         for i=1,#n do
             local c=n[i]
-            if c.kind=="Console" and visible(c) then console=i end
-            if c.kind=="Terminal" and visible(c) then terminal=i end
+            c.show=visible(c)
+            if c.show then
+                if c.kind=="Console" then console=i end
+                if c.kind=="Terminal" then terminal=i end
+                if c.kind==saved then requested=i end
+                total=total+(c.tabWidth or 85)+2
+            end
         end
+        if console and requested and (not n.active or api.dockRequested) then current=requested end
         if terminal then
             api.terminalDock=true
             if api.terminalToggle then
                 current=current==terminal and (console or current) or terminal
-                n.active=current
             end
         end
-        if not n[current] or not visible(n[current]) then current=0 end
+        local factor=total>w and w/total or 1
+        if not n[current] or not n[current].show then current=0 end
         for i=1,#n do
             local c=n[i]
-            if visible(c) then
+            if c.show then
                 if current==0 then current=i end
-                local span=c.tabWidth or 85
-                if editor:button(left,y,span,24,title(c),current==i) then current=i n.active=i end
-                left=left+span+2
+                local span=((c.tabWidth or 85)+2)*factor
+                local caption=span<63 and not c.text and shortTab[c.kind] or title(c)
+                if editor:button(left,y,span-2,24,caption,current==i) then current=i end
+                left=left+span
             end
         end
-        if current>0 then paint(n[current],x,y+26,w,h-26,depth+1) end
+        if current>0 then
+            n.active=current
+            if console then api.dockTab=n[current].kind end
+            paint(n[current],x,y+26,w,h-26,depth+1)
+        end
     elseif kind=="Button" then
         if editor:button(x,y,w,h,title(n),resolve(n.active),resolve(n.enabled),resolve(n.color)) then
             if n.action then editor:run(n.action) end

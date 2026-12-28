@@ -3,7 +3,9 @@
 #include "ComponentInspector.hpp"
 #include "InspectorBody.hpp"
 #include "InspectorNumberDrag.hpp"
+#include "PlayEditDialog.hpp"
 #include "PanelLayout.hpp"
+#include "FieldError.hpp"
 
 namespace Editor {
 class InspectorController {
@@ -15,6 +17,9 @@ class InspectorController {
     InspectorBody body_;
     std::string originalKey, originalDraft;
     std::optional<InspectorField> focused;
+    std::string rejected_, reason_;
+    Box invalidBox_{};
+    std::optional<InspectorNumber> range_;
     static constexpr unsigned border = Palette::border, dim = Palette::muted, focusBorder = Palette::focus;
 
 public:
@@ -23,33 +28,55 @@ public:
         : ui_(ui), play_(play), components_(components), panels_(panels) {}
 
     std::string activeKey, draft;
-    bool canvasSelected{};
+    bool selectedText{};
     InspectorNumberDrag numberDrag;
+    PlayEdits playEdits;
+    PlayEditDialog playDialog{components_};
     bool numberHover{};
     void resetScroll() { body_.reset(); }
     void body(int x, int w, int bottom, auto draw) {
         body_.draw(ui_, x, w, bottom, draw);
     }
 
-    void commit(Document& doc, auto apply, auto external) {
-        if (activeKey.empty()) return;
-        auto key = std::exchange(activeKey, {});
-        auto field = std::exchange(focused, {});
-        canvasSelected = false;
-        if (key == std::exchange(originalKey, {}) && draft == originalDraft) return;
-        if (key == "Canvas W" || key == "Canvas H") {
-            const auto& scene = doc.edit.scene();
-            const auto size = key == "Canvas W" ? scene.canvasWidth : scene.canvasHeight;
-            if (draft.empty() || draft == std::to_string(size)) return;
+    bool editingField() const { return focused && activeKey == focused->label(); }
+    bool invalid() const { return editingField() && !reason_.empty() && rejected_ == draft; }
+    const std::string& reason() const { return reason_; }
+    void drawError(int labelLeft) {
+        if (invalid()) FieldError::draw(ui_, invalidBox_, reason_, labelLeft);
+        invalidBox_ = {};
+    }
+    void cancel() {
+        activeKey.clear();
+        focused.reset();
+        originalKey.clear();
+        range_.reset();
+        reason_.clear();
+        selectedText = false;
+        invalidBox_ = {};
+    }
+    bool commit(Document& doc, auto apply, auto external) {
+        if (activeKey.empty()) return true;
+        if (activeKey != originalKey || draft != originalDraft) {
+            if (editingField()) {
+                if (auto status = apply(*focused, draft); !status) {
+                    rejected_ = draft;
+                    reason_ = focused->hint(doc.edit.scene());
+                    if (reason_.empty()) {
+                        reason_ = status.error();
+                        if (range_) reason_ += ". " + range_->hint();
+                    }
+                    return false;
+                }
+            } else external(activeKey, draft);
         }
-        if (field && field->label() == key) apply(*field, draft);
-        else external(key, draft);
+        cancel();
+        return true;
     }
 
     Box fieldBox(int y, std::string_view title) {
-        int offset = title.contains('.') ? std::clamp(int(title.size()) * 8 + 20, 85,
-                                                      std::max(85, ui_.width - panels_.right - 88))
-                                         : 85;
+        const int available = ui_.width - panels_.right;
+        const int limit = title.contains('.') ? available - 88 : available / 2;
+        const int offset = std::clamp(int(title.size()) * 8 + 20, 85, std::max(85, limit));
         ui_.text({panels_.right + 12, y, offset - 15, 24}, title, dim);
         return {panels_.right + offset, y, ui_.width - panels_.right - offset - 13, 24};
     }
@@ -58,26 +85,29 @@ public:
     }
     void textField(int y, InspectorField field, const std::string& value) {
         const auto input = fieldBox(y, field.label());
-        drawField(input, value, field.label());
-        if (!play_.playing() && ui_.click(input)) focusField(field, value);
+        const bool enabled = !play_.playing() || field.liveEditable();
+        drawField(input, value, field.label(), false, enabled);
+        if (enabled && ui_.click(input)) focusField(field, value);
     }
     void focusField(const InspectorField& field, const std::string& value) {
         focusField(field.label(), value);
         focused = field;
     }
     void focusField(const std::string& key, const std::string& value) {
-        focused.reset();
+        cancel();
         activeKey = key;
-        canvasSelected = key == "Canvas W" || key == "Canvas H";
+        selectedText = key == "Canvas W" || key == "Canvas H";
         draft = value;
         originalKey = key;
         originalDraft = value;
     }
-    void drawField(Box input, const std::string& value, const std::string& key, bool hovered = false) {
-        bool selected = canvasSelected && key == activeKey && (key == "Canvas W" || key == "Canvas H");
+    void drawField(Box input, const std::string& value, const std::string& key, bool hovered = false, bool enabled = true) {
+        if (key == activeKey && invalid()) invalidBox_ = ui_.visible(input);
+        bool selected = selectedText && key == activeKey;
         ui_.fill(input, selected ? Palette::accent : hovered ? Palette::background : Palette::field);
         ui_.outline(input, key == activeKey || numberDrag.editing(key) ? focusBorder : border);
-        ui_.text({input.x + 6, input.y, input.w - 10, 24}, key == activeKey ? draft + "|" : value);
+        ui_.text({input.x + 6, input.y, input.w - 10, 24}, key == activeKey ? draft + "|" : value,
+                 enabled ? Palette::text : Palette::disabled);
     }
     void editBox(Box input, const std::string& value, const std::string& key) {
         drawField(input, value, key);
@@ -85,13 +115,16 @@ public:
     }
     void numberBox(Document& doc, Box input, double value, InspectorField field, InspectorNumber number) {
         const auto& key = field.label();
-        const bool hover = !play_.playing() && !components_.choicesOpen() && !numberDrag.active() && ui_.hover(input);
-        const auto label = InspectorNumber::text(value);
+        const bool enabled = !play_.playing() || (doc.edit.selectedIds.size() <= 1 && field.liveEditable());
+        const bool hover = enabled && !components_.choicesOpen() && !numberDrag.active() && ui_.hover(input);
+        const auto label = InspectorNumber::text(value, play_.playing() && !number.integral);
         numberHover |= hover && activeKey != key;
-        drawField(input, label, key, hover);
+        drawField(input, label, key, hover, enabled);
+        if (key == activeKey) range_ = number;
         if (!hover || !ui_.click(input)) return;
-        if (!ui_.mouse.down) {
+        if (play_.playing() || !ui_.mouse.down) {
             focusField(field, label);
+            range_ = number;
         } else {
             const auto box = ui_.absolute(input);
             auto mouse = ui_.mouse;
@@ -205,8 +238,10 @@ private:
             }
         }
         drawField(input, "<mixed>", field.label());
-        if (!play_.playing() && ui_.click(input))
+        if (!play_.playing() && ui_.click(input)) {
             focusField(field, "");
+            range_ = number;
+        }
     }
 
 public:

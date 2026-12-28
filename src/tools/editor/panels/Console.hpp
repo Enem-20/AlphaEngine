@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Output.hpp"
+#include "ConsoleFilters.hpp"
 #include "Surface.hpp"
 #include "TextInput.hpp"
 #include "../core/Ascii.hpp"
@@ -13,17 +14,19 @@ class ConsolePanel {
         unsigned start, end;
     };
     struct View {
+        ConsoleFilters filters;
         std::deque<Row> rows;
         unsigned revision{};
         unsigned long long first{}, last{}, selection{};
-        int columns{}, tableCapacity{}, offset{}, source{}, severity{};
+        int columns{}, tableCapacity{}, offset{};
         std::string search;
+        explicit View(bool output) : filters(output) {}
         void reset() {
             columns = 0;
             offset = 0;
             selection = 0;
         }
-    } transcript_, log_;
+    } transcript_{false}, log_{true};
     Output& output_;
     enum Focus { None, Command, Filter } focus_{};
     CodeDocument command_, filter_;
@@ -48,7 +51,7 @@ class ConsolePanel {
         }
         return i;
     }
-    void update(View& view, bool output, int columns, int tableCapacity) {
+    void update(View& view, int columns, int tableCapacity) {
         const auto& lines = output_.lines;
         const bool resized = view.columns != columns || view.tableCapacity != tableCapacity;
         if (!resized && view.revision == output_.revision)
@@ -71,10 +74,7 @@ class ConsolePanel {
         for (auto index = view.last ? view.last - first + 1 : 0; index < lines.size(); ++index) {
             const auto& l = lines[index];
             view.last = l.id;
-            if ((!output && l.source == Output::Build) || (view.source && l.source + 1 != view.source) ||
-                l.level < view.severity)
-                continue;
-            if (!view.search.empty() && !asciiCaseContains(l.text, view.search))
+            if (!view.filters.accepts(l) || (!view.search.empty() && !asciiCaseContains(l.text, view.search)))
                 continue;
             for (unsigned pos = 0; pos < l.text.size();) {
                 unsigned end = nextBreak(l.text, pos, l.tableColumns ? tableCapacity : columns);
@@ -154,8 +154,15 @@ class ConsolePanel {
 
   public:
     explicit ConsolePanel(Output& output) : output_(output) {}
+    bool filtering() const { return log_.filters.active() || transcript_.filters.active(); }
+    void drawFilters(Surface& ui, Window* window) {
+        for (auto* view : {&log_, &transcript_})
+            if (view->filters.draw(ui, window)) view->reset();
+    }
     bool focused() const { return focus_ != None; }
     void begin(bool cancel) {
+        log_.filters.beginFrame();
+        transcript_.filters.beginFrame();
         visible_ = false;
         if (cancel)
             focus_ = None;
@@ -205,19 +212,13 @@ class ConsolePanel {
         const int label = wide ? 124 : 66;
         bool copying = false;
         std::string command;
+        if (output || h >= 73) {
+            v.filters.buttons(ui, b);
+            top += 27;
+        }
         if (output) {
-            constexpr const char* levels[]{"All levels", "Warn +", "Errors"};
-            if (ui.button({x + 2, y + 1, 74, 24}, v.source ? Output::names[v.source - 1] : "All",
-                          v.source != 0)) {
-                v.source = (v.source + 1) % 5;
-                v.reset();
-            }
-            if (w >= 240 && ui.button({x + 78, y + 1, 78, 24}, levels[v.severity], v.severity != 0)) {
-                v.severity = (v.severity + 1) % 3;
-                v.reset();
-            }
             if (w >= 360)
-                input(ui, {x + 160, y + 1, w - 282, 24}, Filter);
+                input(ui, {x + 188, y + 1, w - 310, 24}, Filter);
             if (v.search != filter_.text) {
                 v.search = filter_.text;
                 v.reset();
@@ -225,7 +226,6 @@ class ConsolePanel {
             copying = w >= 360 && ui.button({x + w - 119, y + 1, 56, 24}, "Copy", v.selection != 0);
             if (ui.button({x + w - 61, y + 1, 59, 24}, "Clear"))
                 output_.clear();
-            top += 27;
         } else {
             bottom -= 28;
             ui.text({x + 3, bottom, 20, 26}, ">", Palette::heading, true, true);
@@ -237,7 +237,7 @@ class ConsolePanel {
             }
         }
         const int rows = (bottom - top) / 18;
-        update(v, output, std::max(5, (w - label - 9) / 9), std::max(5, (w - 24) / 7));
+        update(v, std::max(5, (w - label - 9) / 9), std::max(5, (w - 24) / 7));
         if (copying) copy(v, window);
         if (!rows)
             return command;

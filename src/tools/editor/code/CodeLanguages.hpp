@@ -81,8 +81,8 @@ struct LuaLanguage {
                 words_,
                 "Panel panel background accent textColor button hierarchyWidth inspectorWidth "
                 "bottomHeight action Focus Fit Grid Snap Create Build Undo Redo "
-                "editor layout Draw Toolbar StatusBar Hierarchy Project Scene Inspector Console "
-                "Output print "
+                "editor layout Draw Toolbar MenuBar StatusBar Hierarchy Project Scene Inspector Console "
+                "Output Terminal Profiler dockTab print "
                 "History Row Column "
                 "Tabs Custom Field Space Panel describe history checkout historyId savedId head "
                 "selection selected "

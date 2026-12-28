@@ -197,12 +197,11 @@ class ComponentInspector {
         }
     }
     bool draw(Surface& ui, Document& doc, int x, int w, int top, GameObject* live, std::string& focus,
-              std::string& draft, auto&& input, auto&& numeric) {
+              std::string& draft, auto&& input, auto&& numeric, auto&& custom) {
         auto& entries = doc.edit.object()->components;
         const bool edit = !live;
-        if (!edit) closeChoices();
         ui.separator({x - 7, top - 3, w + 14, 3});
-        ui.text({x, top, w - 140, 26}, "Components", Palette::heading);
+        ui.text({x, top, w - 140, 26}, live ? "Live components" : "Components", Palette::heading);
         if (ui.button({x + w - 134, top + 1, 134, 24}, tab_ == Tab::Add ? "Cancel" : "+ Add Component",
                       tab_ == Tab::Add, edit)) {
             if (tab_ == Tab::Add) {
@@ -307,6 +306,7 @@ class ComponentInspector {
                 if (fieldRow < 0 || fieldRow >= rows)
                     continue;
                 const int y = listTop + fieldRow * 30;
+                if (edit && custom({x, y, w, 24}, it->type, field.name)) continue;
                 if (field.text) {
                     const auto address = InspectorField::component(it->type, field.name);
                     if (it->type == "Primitive3D" && field.name == "shape") {
@@ -334,21 +334,23 @@ class ComponentInspector {
                     continue;
                 }
                 const bool expanded = choicesOpen() && openComponent_ == it->type && openField_ == field.name;
+                const bool canChoose = edit || (doc.catalog && doc.catalog->assign &&
+                                                InspectorField::component(it->type, field.name).liveEditable());
                 const auto selected = std::ranges::find_if(source->choices, [&](const auto& choice) {
                     return choice.field == field.name && choice.value == value;
                 });
                 auto label = selected == source->choices.end() ? number(value) : selected->label;
                 const Box box{x + 73, y, w - 73, 24};
                 ui.text({x, y, 69, 24}, field.name, Palette::secondary);
-                ui.fill(box, expanded ? Palette::accent : ui.hover(box) && edit ? Palette::button : Palette::field);
+                ui.fill(box, expanded ? Palette::accent : ui.hover(box) && canChoose ? Palette::button : Palette::field);
                 ui.outline(box, expanded ? Palette::focus : Palette::border);
-                ui.text({box.x + 6, y, box.w - 29, 24}, label, edit ? Palette::text : Palette::disabled);
+                ui.text({box.x + 6, y, box.w - 29, 24}, label, canChoose ? Palette::text : Palette::disabled);
                 for (int i = 0; i < 4; ++i)
-                    ui.fill({x + w - 17 + i, y + 10 + i, 8 - i * 2, 1}, edit ? Palette::text : Palette::disabled);
+                    ui.fill({x + w - 17 + i, y + 10 + i, 8 - i * 2, 1}, canChoose ? Palette::text : Palette::disabled);
                 if (expanded) {
                     anchored_ = true;
                     dropdown_.place(ui.absolute(box));
-                } else if (edit && ui.click(box)) {
+                } else if (canChoose && ui.click(box)) {
                     focus.clear();
                     openComponent_ = it->type;
                     openField_ = field.name;

@@ -36,22 +36,6 @@ class SceneView {
         snapshot_ = {};
         meshes_ = {};
     }
-    void controls(Surface& ui, int x, Navigation& nav, int y = 44) {
-        if (ui.button({x, y, 58, 22}, "Camera", !camera_.detached())) nav.reset = true;
-        auto turn = [&](int left, int width, const char* label, float dx, float dy) {
-            if (ui.button({x + left, y, width, 22}, label)) {
-                nav.mode = Navigation::Orbit;
-                nav.dx = dx;
-                nav.dy = dy;
-            }
-        };
-        turn(59, 33, "<", 60, 0);
-        turn(93, 33, ">", -60, 0);
-        turn(127, 36, "Up", 0, 40);
-        turn(164, 48, "Down", 0, -40);
-        if (ui.button({x + 213, y, 26, 22}, "-")) nav = {.mode = Navigation::Dolly, .dx = -40};
-        if (ui.button({x + 240, y, 26, 22}, "+")) nav = {.mode = Navigation::Dolly, .dx = 40};
-    }
     Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Document& document,
                 TransformTool& transform, const Navigation& nav, PreviewTiles& tiles, auto&& select,
                 auto&& selectGroup, auto&& surface, bool blocked, auto&& collectOverlay) {

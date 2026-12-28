@@ -14,10 +14,20 @@ struct InspectorNumber {
                                    double max = std::numeric_limits<int>::max()) {
         return {.25, min, max, true};
     }
-    static std::string text(double value) {
+    static std::string text(double value, bool compact = false) {
         char buffer[48];
+        if (compact && std::abs(value) <= std::numeric_limits<float>::max() && double(float(value)) == value) {
+            const auto result = std::to_chars(buffer, buffer + sizeof(buffer), float(value));
+            return {buffer, result.ptr};
+        }
         const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::general, 15);
         return {buffer, result.ptr};
+    }
+    std::string hint() const {
+        const std::string kind = integral ? "Whole number" : "Number";
+        if (minimum == -std::numeric_limits<double>::max() && maximum == std::numeric_limits<double>::max())
+            return kind + " required";
+        return kind + " from " + text(minimum) + " to " + text(maximum);
     }
 };
 

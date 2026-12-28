@@ -198,33 +198,25 @@ end)", &first);
             return fail("Invalid editor panel accepted");
         return {};
     }
-    bool hasTabs() const {
-        return enabled() && layout_ &&
-               std::ranges::any_of(layout_->nodes, [](const auto& node) { return node.kind == "Panel"; });
+    int panelCount() const {
+        if (!enabled() || !layout_) return 0;
+        return int(std::ranges::count_if(layout_->nodes, [](const Node& node) { return node.kind == "Panel"; }));
     }
-    bool tabs(Surface& ui, Box box, bool edit, auto&& command) {
+    bool customTab() const { return tab_ && enabled(); }
+    void clearTab() { tab_ = 0; }
+    bool tabs(Surface& ui, Box box, bool edit, auto&& command, auto&& tab) {
         if (!layout_ || !enabled())
             return false;
         const auto x = box.x, y = box.y;
-        int left = x + 89;
-        bool any = false;
         for (unsigned i = 0; i < layout_->nodes.size(); ++i) {
             auto& node = layout_->nodes[i];
             if (node.kind != "Panel")
                 continue;
-            if (left + 91 > x + box.w - 78)
-                break;
-            any = true;
-            if (ui.button({left, y + 2, 89, 22}, node.control.text, tab_ == i + 1)) {
+            if (tab(node.control.text, tab_ == i + 1)) {
                 tab_ = i + 1;
                 scroll_ = 0;
             }
-            left += 91;
         }
-        if (!any)
-            tab_ = 0;
-        else if (ui.button({x + 3, y + 2, 84, 22}, "Console", !tab_))
-            tab_ = 0;
         if (!tab_)
             return false;
         const auto count =

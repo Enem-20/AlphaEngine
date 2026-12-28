@@ -14,6 +14,7 @@ class Build {
     std::future<Status> pending_;
     enum class Target { Module, Game, Assets, Clean };
     Target target_{Target::Module};
+    BuildOperation operation_{BuildOperation::Build};
 
     static void collectOutput(void* context, std::string_view text) {
         static_cast<Output::Stream*>(context)->append(text.data(), text.size());
@@ -28,20 +29,27 @@ class Build {
         return status;
     }
 
-    Status launch(Target target) {
+    Status launch(Target target, BuildOperation operation = BuildOperation::Build,
+                  std::vector<GameBuildPlan::Job> jobs = {}) {
         if (running()) return Alpha::Engine::fail("Build in progress");
         target_ = target;
+        operation_ = operation;
         const auto& project = Editor::project;
         auto name = target == Target::Game ? project.name : project.target;
         if (target == Target::Assets) name += "Assets";
+        else if (operation != BuildOperation::Build) output_.post(Output::Build, std::string(buildTitle(operation)) + " / " + name);
         else output_.post(Output::Build, "Building " + name);
-        pending_ = std::async(std::launch::async, [this, project, target, name = std::move(name)]() -> Status {
+        pending_ = std::async(std::launch::async, [this, project, target, name = std::move(name),
+                                                  operation, jobs = std::move(jobs)]() -> Status {
             if (target == Target::Game) {
-                PlatformProfiles profiles;
                 working_.clear();
+                GameBuild builder(output_, working_);
+                auto execute = [&](const auto& args) { return run(args); };
+                if (operation != BuildOperation::Build) return builder.run(project, jobs, operation, execute);
+                PlatformProfiles profiles;
                 if (auto status = profiles.open(project.root, project.build); !status) return status;
                 GameBuildPlan plan(project, profiles);
-                return GameBuild(output_, working_).run(project, profiles, plan, [&](const auto& args) { return run(args); });
+                return builder.run(project, profiles, plan, execute);
             }
             return run({project.cmake, "--build", project.build.string(), "--target", name});
         });
@@ -53,6 +61,7 @@ class Build {
     bool running() const { return pending_.valid(); }
     bool assetsOnly() const { return target_ == Target::Assets; }
     bool standalone() const { return target_ == Target::Game; }
+    BuildOperation operation() const { return operation_; }
     bool cleaning() const { return target_ == Target::Clean; }
     Status clean(BuildCleanup plan) {
         if (running()) return Alpha::Engine::fail("Build in progress");
@@ -65,6 +74,9 @@ class Build {
     }
     Status reloadAssets() { return launch(Target::Assets); }
     Status start(bool game = false) { return launch(game ? Target::Game : Target::Module); }
+    Status start(BuildOperation operation, std::vector<GameBuildPlan::Job> jobs) {
+        return launch(Target::Game, operation, std::move(jobs));
+    }
     bool ready() {
         return running() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }

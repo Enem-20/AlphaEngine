@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneNavigation.hpp"
+#include "SnapSteps.hpp"
 
 namespace Editor {
 class TransformTool {
@@ -145,20 +146,11 @@ class TransformTool {
         return int(std::remainder(start + std::round(delta / step) * step, 360.f));
     }
 
-    static float adjacent(float value, int direction, std::initializer_list<float> steps) {
-        if (direction > 0) {
-            for (float step : steps)
-                if (step > value + .00001f)
-                    return step;
-        } else {
-            auto it = steps.end();
-            while (it != steps.begin()) {
-                --it;
-                if (*it < value - .00001f)
-                    return *it;
-            }
-        }
-        return value;
+    void snapValue(bool spatial, float value) {
+        if (mode_ == Mode::Rotate) snapRotation_ = int(value);
+        else if (mode_ == Mode::Scale) snapScale_ = value;
+        else if (spatial) snapMove3D_ = value;
+        else snapMove2D_ = value;
     }
 
   public:
@@ -184,35 +176,21 @@ class TransformTool {
         axis_ = 0;
         cancel();
     }
-    void toggleSnap(bool& snap) { snap = !snap; }
-    void adjustSnap(bool spatial, int direction) {
-        if (mode_ == Mode::Move) {
-            if (spatial)
-                snapMove3D_ = adjacent(snapMove3D_, direction, {.01f, .025f, .05f, .1f, .25f, .5f, 1.f, 2.f, 5.f, 10.f});
-            else
-                snapMove2D_ = adjacent(snapMove2D_, direction, {1.f, 2.f, 4.f, 8.f, 16.f, 32.f, 64.f, 128.f});
-        } else if (mode_ == Mode::Rotate) {
-            snapRotation_ = int(adjacent(float(snapRotation_), direction, {1.f, 5.f, 10.f, 15.f, 30.f, 45.f, 90.f}));
-        } else {
-            snapScale_ = adjacent(snapScale_, direction, {.01f, .025f, .05f, .1f, .25f, .5f, 1.f});
-        }
+    SnapSteps snapSteps(bool spatial) const {
+        if (mode_ == Mode::Rotate) return SnapSteps::from<SnapSteps::rotation>(float(snapRotation_));
+        if (mode_ == Mode::Scale) return SnapSteps::from<SnapSteps::scale>(snapScale_);
+        return spatial ? SnapSteps::from<SnapSteps::world>(snapMove3D_) : SnapSteps::from<SnapSteps::canvas>(snapMove2D_);
     }
-    std::string snapLabel(bool spatial) const {
-        if (mode_ == Mode::Rotate)
-            return std::to_string(snapRotation_) + "deg";
-        if (mode_ == Mode::Scale)
-            return std::abs(snapScale_ - .025f) < .00001f
-                       ? "2.5%"
-                       : std::to_string(int(std::lround(snapScale_ * 100))) + "%";
-        if (!spatial)
-            return std::to_string(snapMove2D()) + "px";
-        if (std::abs(snapMove3D_ - .025f) < .00001f)
-            return "2.5cm";
-        if (snapMove3D_ < .1f)
-            return std::to_string(int(std::lround(snapMove3D_ * 100))) + "cm";
-        if (snapMove3D_ < 1.f)
-            return std::to_string(int(std::lround(snapMove3D_ * 100))) + "cm";
-        return std::to_string(int(snapMove3D_)) + "m";
+    void chooseSnap(bool spatial, int index) {
+        auto steps = snapSteps(spatial).steps;
+        if (index >= 0 && index < int(steps.size())) snapValue(spatial, steps[index].value);
+    }
+    void adjustSnap(bool spatial, int direction) {
+        chooseSnap(spatial, snapSteps(spatial).index + (direction > 0 ? 1 : -1));
+    }
+    std::string_view snapLabel(bool spatial) const {
+        auto list = snapSteps(spatial);
+        return list.labels[list.index];
     }
     void cancel() { dragging_ = moved_ = false; }
     static std::vector<int> transformOwners(Links& links, const std::vector<Object>& objects,
@@ -239,7 +217,7 @@ class TransformTool {
         if (!dragging_)
             axis_ = value;
     }
-    void controls(Surface& ui, int x, int y, bool spatial, bool& snap, bool includeSettings) {
+    void controls(Surface& ui, int x, int y) {
         if (ui.button({x, y, 38, 22}, "Move", mode_ == Mode::Move))
             setMode(Mode::Move);
         if (ui.button({x + 40, y, 42, 22}, "Rotate", mode_ == Mode::Rotate))
@@ -248,9 +226,6 @@ class TransformTool {
             setMode(Mode::Scale);
         if (ui.button({x + 124, y, 48, 22}, "Gizmo", gizmoEnabled_))
             toggleGizmo();
-        if (spatial && includeSettings &&
-            ui.button({x + 174, y, 68, 22}, "Snap " + snapLabel(spatial), snap))
-            toggleSnap(snap);
     }
     void begin(Document& doc, float x, float y, float cx = 0, float cy = 0) {
         auto& e = doc.edit;

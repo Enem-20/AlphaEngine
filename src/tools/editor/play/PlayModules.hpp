@@ -7,6 +7,8 @@
 #include <atomic>
 #include <memory>
 #include <chrono>
+#include <optional>
+#include <utility>
 
 namespace Editor {
 
@@ -27,6 +29,10 @@ class PlayModules {
 
     Path source_;
     std::shared_ptr<Build> current_;
+    using Stamp = std::filesystem::file_time_type;
+    std::optional<Stamp> observed_, attempted_;
+    unsigned retries_{};
+    std::chrono::steady_clock::time_point pollAt_{};
 
   public:
     PlayModules(Path directory, Path library) : source_(std::move(directory) / library) {}
@@ -36,7 +42,23 @@ class PlayModules {
 
     using Lease = std::shared_ptr<const PlayApi>;
 
+    bool replacementReady() {
+        auto now = std::chrono::steady_clock::now();
+        if (!current_ || current_->api->reloadKey.empty() || now < pollAt_) return false;
+        pollAt_ = now + std::chrono::milliseconds(300);
+        std::error_code ec;
+        auto stamp = std::filesystem::last_write_time(source_, ec);
+        if (ec || current_->stamp == stamp || attempted_ == stamp) {
+            observed_.reset();
+            retries_ = 0;
+            return false;
+        }
+        if (observed_ != stamp) retries_ = 0;
+        return std::exchange(observed_, stamp) == stamp;
+    }
+
     Alpha::Engine::Result<Alpha::Json::Value> editorLayout() const {
+        if (!current_) return Alpha::Engine::fail("No game module loaded");
         auto symbol = current_->library.symbol("alphaEditorLayout");
         if (!symbol) return Alpha::Engine::fail("Build Module to load editor/ui.hpp");
         Alpha::Json::Value document;
@@ -45,6 +67,9 @@ class PlayModules {
     }
 
     Alpha::Engine::Result<Lease> acquire() {
+        return acquire([](const Lease&) -> Alpha::Engine::Status { return {}; });
+    }
+    Alpha::Engine::Result<Lease> acquire(auto&& beforePublish) {
         using Alpha::Engine::fail;
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -53,6 +78,7 @@ class PlayModules {
             return fail(source_.string() + " - " + ec.message());
         if (current_ && current_->stamp == stamp)
             return Lease(current_, current_->api);
+        if (++retries_ >= 3) attempted_ = stamp;
         auto build = std::make_shared<Build>();
         static std::atomic_uint64_t sequence{};
         const auto token = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -70,9 +96,13 @@ class PlayModules {
         if (!symbol) return fail(symbol.error());
         auto entry = reinterpret_cast<Entry>(*symbol);
         auto* api = entry();
+        attempted_ = stamp;
         if (!api || !api->compatible()) return fail("Incompatible game module");
         build->api = api;
+        if (auto status = beforePublish(Lease(build, api)); !status) return fail(status.error());
         current_ = std::move(build);
+        observed_.reset();
+        attempted_.reset();
         return Lease(current_, api);
     }
 

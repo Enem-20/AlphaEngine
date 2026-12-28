@@ -67,7 +67,14 @@ void ProfilerPanel::systems(Surface& ui, Box box) {
     std::snprintf(label, sizeof(label), frame.dropped ? "System (+%u omitted)" : "System", frame.dropped);
     ui.text({name, y, width, 20}, label, Palette::secondary);
     if (wide) ui.text({cols, y, 76, 20}, memory ? "Calls" : "p95 ms", Palette::secondary);
-    ui.text({right - 76, y, 76, 20}, memory ? "Self KiB" : "Self ms", Palette::secondary);
+    const Box sort{right - 76, y, 76, 20};
+    if (ui.click(sort)) {
+        hottest_ = !hottest_;
+        offset_ = 0;
+    }
+    if (ui.hover(sort)) ui.fill(sort, Palette::hover);
+    ui.text(sort, memory ? (hottest_ ? "Self KiB v" : "Self KiB") : (hottest_ ? "Self ms v" : "Self ms"),
+            hottest_ ? Palette::heading : Palette::secondary);
     y += 21;
     std::array<unsigned, Profiler::limit> order;
     std::iota(order.begin(), order.begin() + frame.count, 0u);
@@ -107,35 +114,31 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     ui.fill(box, Palette::background);
     const int x = box.x + 4, width = box.w - 8, end = box.y + box.h;
     int y = box.y + 2;
-    const bool active = profiler_.recording();
-    if (ui.button({x, y, 72, 22}, active ? "Pause" : "Record", active)) profiler_.record(!active);
-    if (ui.button({x + 76, y, 58, 22}, "Clear", false, profiler_.history().count != 0)) {
+    if (ui.button({x, y, 58, 21}, recording() ? "Pause" : "Record", recording())) profiler_.record(!recording());
+    if (ui.button({x + 60, y, 44, 21}, "Clear", false, profiler_.history().count != 0)) {
         offset_ = 0;
         profiler_.clear();
     }
-    int left = x + 140;
-    if (width < 319 && box.h >= 75) {
+    int left = x + 114;
+    if (width < 238 && box.h >= 48) {
         left = x;
-        y += 25;
+        y += 23;
     }
     auto tab = [&](View mode, const char* title, int w) {
         if (left + w > x + width) return;
-        if (ui.button({left, y, w, 22}, title, view_ == mode)) {
+        const Box target{left, y, w, 21};
+        if (ui.click(target)) {
             view_ = mode;
             offset_ = 0;
         }
-        left += w + 4;
+        if (ui.hover(target)) ui.fill(target, Palette::hover);
+        if (view_ == mode) ui.fill({left, y + 19, w, 2}, Palette::accent);
+        ui.text(target, title, view_ == mode ? Palette::heading : Palette::secondary, true);
+        left += w;
     };
-    tab(View::CPU, "CPU", 40);
-    tab(View::GPU, "GPU", 40);
-    tab(View::Allocations, "Alloc", 56);
-    if (view_ != View::GPU && left + 76 <= x + width) {
-        if (ui.button({left, y, 76, 22}, "Heaviest", hottest_)) {
-            hottest_ = !hottest_;
-            offset_ = 0;
-        }
-        left += 80;
-    }
+    tab(View::CPU, "CPU", 38);
+    tab(View::GPU, "GPU", 38);
+    tab(View::Allocations, "Alloc", 48);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -143,13 +146,13 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         std::snprintf(label, sizeof(label), "Peak RSS %.1f MiB", double(frame.peakResidentBytes) / 1048576);
         ui.text({x + width - 157, y, 154, 22}, label, Palette::secondary);
     }
-    y += 26;
+    y += 24;
     auto line = [&](std::string_view text, unsigned color = Palette::heading) {
         if (y + 19 <= end) ui.text({x + 2, y, width - 4, 19}, text, color);
         y += 21;
     };
     if (!profiler_.history().count) {
-        line(active ? "Recording..." : "Record frames. Run Play to inspect game systems.", Palette::muted);
+        line(recording() ? "Recording..." : "Record frames. Run Play to inspect game systems.", Palette::muted);
         return;
     }
     const auto& gpu = profiler_.gpuHistory();

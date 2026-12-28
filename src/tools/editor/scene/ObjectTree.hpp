@@ -15,10 +15,31 @@ class ObjectTree {
     Links links_;
     std::set<int> folded_;
     int page_{-1}, selected_{-1}, drag_{-1}, scroll_{};
+    int visible_{1}, scrollGrab_{-1};
     std::uint64_t revision_{};
     float grabX_{}, grabY_{};
     bool moving_{}, refresh_{true};
     std::uint64_t nextScroll_{};
+    int scrollbar(Surface& ui, int width) {
+        const int total = int(rows_.size());
+        const int overflow = total - visible_;
+        scroll_ = std::clamp(scroll_, 0, std::max(0, overflow));
+        if (overflow <= 0) return width;
+        Box track{width - 10, 96, 10, visible_ * 22};
+        const int height = std::max(16, track.h * visible_ / total);
+        const int range = track.h - height;
+        auto top = [&] { return track.y + scroll_ * range / overflow; };
+        if (ui.click(track)) {
+            const int offset = int(ui.mouse.y) - top();
+            scrollGrab_ = offset >= 0 && offset < height ? offset : height / 2;
+        }
+        if (scrollGrab_ >= 0) {
+            const int delta = std::clamp(int(ui.mouse.y) - track.y - scrollGrab_, 0, range);
+            scroll_ = (delta * overflow + range / 2) / range;
+        }
+        ui.fill({track.x + 2, top(), 6, height}, ui.hover(track) || scrollGrab_ >= 0 ? Palette::accent : Palette::muted);
+        return track.x;
+    }
     void rebuild(const Scene& scene, int hiddenId) {
         refresh_ = false;
         rows_.clear();
@@ -53,6 +74,10 @@ class ObjectTree {
         auto i = std::ranges::find(rows_, edit.index, &Row::index);
         if (rows_.empty()) return -1;
         if (i == rows_.end()) return rows_.front().index;
+        if (key == Alpha::Engine::Key::PageUp || key == Alpha::Engine::Key::PageDown) {
+            const int step = key == Alpha::Engine::Key::PageUp ? -visible_ : visible_;
+            return rows_[std::clamp(int(i - rows_.begin()) + step, 0, int(rows_.size()) - 1)].index;
+        }
         if (key == Alpha::Engine::Key::Up) return i == rows_.begin() ? i->index : std::prev(i)->index;
         if (key == Alpha::Engine::Key::Down) return std::next(i) == rows_.end() ? i->index : std::next(i)->index;
         const auto id = edit.data.scenes[edit.page].objects[i->index].id;
@@ -69,6 +94,7 @@ class ObjectTree {
     }
     void cancel() {
         drag_ = -1;
+        scrollGrab_ = -1;
         moving_ = false;
     }
     void reset() {
@@ -76,7 +102,7 @@ class ObjectTree {
         refresh_ = true;
         page_ = -1;
     }
-    void draw(Surface& ui, int width, int bottom, Document& doc, bool edit, auto&& select, auto&& create,
+    void draw(Surface& ui, int width, int bottom, Document& doc, bool edit, auto&& select, auto&& context,
               auto&& attach, int rootIndex = -1, int hiddenId = -1) {
         auto& scene = doc.edit.scene();
         const int count = int(scene.objects.size());
@@ -88,7 +114,7 @@ class ObjectTree {
             page_ = doc.edit.page;
         }
         bool reveal = changed || selected_ != doc.edit.index;
-        if (changed || !edit)
+        if (changed || (!edit && drag_ >= 0))
             cancel();
         if (changed) {
             if (!links_.resolve(scene.objects))
@@ -103,7 +129,7 @@ class ObjectTree {
         selected_ = doc.edit.index;
         if (refresh_)
             rebuild(scene, hiddenId);
-        const int n = std::max(1, (bottom - 147) / 22);
+        const int n = visible_ = std::max(1, (bottom - 124) / 22);
         if (reveal && selected_ >= 0) {
             auto found = std::ranges::find(rows_, selected_, &Row::index);
             if (found != rows_.end()) {
@@ -112,12 +138,8 @@ class ObjectTree {
             }
         }
         ui.fill({0, 40, width, bottom - 40}, Palette::panel);
-        ui.text({10, 40, width - 124, 26}, "Hierarchy");
-        bool child = ui.button({width - 112, 42, 55, 22}, "+ Child", false, edit && doc.edit.object());
-        if (child || ui.button({width - 56, 42, 51, 22}, "+ New", false, edit)) {
-            create(child);
-            return;
-        }
+        ui.text({10, 40, width - 50, 26}, "Hierarchy");
+        const bool button = ui.button({width - 32, 42, 26, 22}, "+", false, edit);
         Box root{0, 70, width, 25};
         const auto& mouse = ui.mouse;
         scroll_ += ui.scroll({0, 40, width, bottom - 40});
@@ -127,13 +149,15 @@ class ObjectTree {
         if (moving_ && ui.hover({0, 96, width, bottom - 96}) && ticks() >= nextScroll_) {
             if (mouse.y < 108)
                 --scroll_;
-            else if (mouse.y > bottom - 49)
+            else if (mouse.y > bottom - 40)
                 ++scroll_;
             nextScroll_ = ticks() + 120;
         }
-        scroll_ = std::clamp(scroll_, 0, std::max(0, int(rows_.size()) - n));
+        const int rowWidth = scrollbar(ui, width);
+        const bool menu = edit && (ui.gestures.pressed & Editor::RightButton) && ui.hover({0, 70, rowWidth, bottom - 70});
+        int clicked = -1;
         int target = -2;
-        if (moving_ && (ui.hover(root) || ui.hover({0, 96, width, bottom - 145})))
+        if (moving_ && (ui.hover(root) || ui.hover({0, 96, rowWidth, bottom - 124})))
             target = -1;
         ui.fill(root, moving_ && ui.hover(root) ? Palette::accent : Palette::surface);
         ui.text({11, 70, width - 18, 25}, moving_ ? "Move to root" : scene.name, Palette::text);
@@ -144,9 +168,10 @@ class ObjectTree {
         for (int k = scroll_; k < std::min(int(rows_.size()), scroll_ + n); ++k) {
             auto [i, depth, branch] = rows_[k];
             auto& item = scene.objects[i];
-            int indent = std::min(depth * 16, std::max(0, width - 100));
-            Box row{0, 96 + (k - scroll_) * 22, width, 22};
+            int indent = std::min(depth * 16, std::max(0, rowWidth - 100));
+            Box row{0, 96 + (k - scroll_) * 22, rowWidth, 22};
             bool hovered = ui.hover(row);
+            if (hovered) clicked = i;
             if (moving_ && hovered)
                 target = i;
             const bool selected = std::ranges::contains(movingSelection, i);
@@ -158,7 +183,7 @@ class ObjectTree {
             if (branch)
                 ui.text(arrow, folded_.contains(item.id) ? ">" : "v", Palette::secondary, true);
             ui.rawFill({indent + 24, row.y + 6, 10, 10}, item.rgb());
-            ui.text({indent + 41, row.y, width - 45 - indent, 22}, item.name,
+            ui.text({indent + 41, row.y, rowWidth - 45 - indent, 22}, item.name,
                     item.origin.empty() ? Palette::text : Palette::heading);
             if (ui.click(row)) {
                 if (branch && ui.hover(arrow)) {
@@ -168,9 +193,11 @@ class ObjectTree {
                     continue;
                 }
                 std::vector<int> order;
-                order.reserve(rows_.size());
-                for (const auto& visibleRow : rows_)
-                    order.push_back(visibleRow.index);
+                if (ui.gestures.shift) {
+                    order.reserve(rows_.size());
+                    for (const auto& visibleRow : rows_)
+                        order.push_back(visibleRow.index);
+                }
                 select(i, ui.gestures.control, ui.gestures.shift, order);
                 if (edit && i != rootIndex && (rootIndex < 0 || !doc.edit.selected(rootIndex)) && doc.edit.selected(i)) {
                     drag_ = i;
@@ -184,6 +211,13 @@ class ObjectTree {
                     valid &= links_.accepts(rootIndex, i);
                 ui.outline(row, valid ? Palette::handle : Palette::error);
             }
+        }
+        if (button || menu) {
+            cancel();
+            if (menu) select(clicked, false, false, {});
+            const auto point = ui.absolute(button ? Box{std::max(0, width - 212), 66, 0, 0}
+                                                  : Box{int(mouse.x), int(mouse.y), 0, 0});
+            context(point.x, point.y);
         }
         if (moving_) {
             bool valid = target >= -1 && !roots.empty() &&
@@ -199,16 +233,10 @@ class ObjectTree {
                     attach(roots, target);
             }
         } else {
-            if (int(rows_.size()) > n) {
-                if (ui.button({6, bottom - 49, 65, 22}, "Up"))
-                    scroll_ -= n;
-                if (ui.button({74, bottom - 49, 65, 22}, "Down"))
-                    scroll_ += n;
-            }
-            if (width >= 210)
-                ui.text({10, bottom - 25, width - 128, 23}, std::to_string(count - int(hiddenId >= 0)) + " objects", Palette::muted);
-            if (ui.button({width - 122, bottom - 25, 58, 22}, "+ 2D", false, edit)) create(false, false);
-            if (ui.button({width - 61, bottom - 25, 56, 22}, "+ 3D", false, edit)) create(false, true);
+            const bool hint = edit && width >= 195;
+            ui.text({10, bottom - 25, width - (hint ? 100 : 15), 23},
+                    std::to_string(count - int(hiddenId >= 0)) + " objects", Palette::muted);
+            if (hint) ui.text({width - 85, bottom - 25, 80, 23}, "RMB menu", Palette::muted);
         }
         if (mouse.released || (!mouse.down && !mouse.pressed))
             cancel();

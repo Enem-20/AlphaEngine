@@ -6,6 +6,7 @@
 #include "ComponentPatch.hpp"
 
 #include "FileMenu.hpp"
+#include "DropdownButton.hpp"
 #include "ScrollBar.hpp"
 #include "TextInput.hpp"
 #include <algorithm>
@@ -30,6 +31,7 @@ class FileTree {
     enum class Transfer { None, Cut, Copy };
     using Action = FileMenu::Action;
     FileMenu menu_;
+    DropdownButton visibility_;
     Path destination_;
     std::vector<Path> transfer_, pendingDelete_, dragSources_, deleted_;
     Path dragSource_;
@@ -104,8 +106,16 @@ class FileTree {
         : model_(std::move(root)), check_(std::move(check)) {}
     bool active{};
     void beginFrame() {
+        visibility_.beginFrame();
         dropArea_ = {};
         released_.clear();
+    }
+    bool filtering() const { return visibility_.active(); }
+    void drawFilters(Surface& ui, Window* window) {
+        if (int selected = visibility_.draw(ui, window); selected >= 0) {
+            model_.showAll(selected != 0);
+            first_ = 0;
+        }
     }
     const Path& released() const { return released_; }
     bool accepts(float x, float y) const { return dropArea_.contains(x, y); }
@@ -144,10 +154,11 @@ class FileTree {
     }
     void assetsChanged() { changed_ = true; refresh(); }
     bool takeChanges() { return std::exchange(changed_, false); }
-    bool capturing() const { return menu_.active() || !pendingDelete_.empty() || dragging_; }
+    bool capturing() const { return menu_.active() || filtering() || !pendingDelete_.empty() || dragging_; }
     bool naming() const { return creating_ != Action::None; }
     void cancel() {
         menu_.close();
+        visibility_.close();
         creating_ = Action::None;
         submit_ = false;
         renameSource_.clear();
@@ -453,15 +464,18 @@ class FileTree {
             dragSource_.clear();
             dragSources_.clear();
         }
-        if (ui.button({4, bottom, 62, 23}, "Refresh")) {
+        static constexpr std::string_view modes[]{"Project files", "All files"};
+        const int refreshWidth = width >= 214 ? 62 : 54;
+        const int modeWidth = std::clamp(width - refreshWidth - 84, 73, 110);
+        const int copyX = 8 + refreshWidth + modeWidth;
+        if (ui.button({4, bottom, refreshWidth, 23}, "Refresh")) {
             refresh();
             changed_ = true;
         }
-        if (ui.button({68, bottom, 48, 23}, "All", model_.all())) {
-            model_.showAll(!model_.all());
-            first_ = 0;
-        }
-        if (ui.button({118, bottom, width - 122, 23}, "Copy path", false, !selection.selected_.empty())) {
+        visibility_.button(ui, {6 + refreshWidth, bottom, modeWidth, 23}, modes, model_.all(),
+                           modeWidth >= 102 ? "" : model_.all() ? "All" : "Project");
+        if (ui.button({copyX, bottom, width - copyX - 4, 23}, width - copyX >= 74 ? "Copy path" : "Copy",
+                      false, !selection.selected_.empty())) {
             if (!window) report(fail("Clipboard unavailable"));
             else {
                 std::string paths;

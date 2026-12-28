@@ -44,9 +44,9 @@ template<class Command> class ContextMenu {
             return items[selected_].action;
         return {};
     }
-    Command draw(Surface& ui, Box area, std::span<const Item> items) {
+    Command draw(Surface& ui, Box area, std::span<const Item> items, int width = 212, int shortcut = 70) {
         if (!open_) return {};
-        int w = std::min(212, area.w), h = row * int(items.size()) + 6;
+        int w = std::min(width, area.w), h = row * int(items.size()) + 6;
         Box box{std::clamp(x_, area.x, area.x + area.w - w),
                 std::clamp(y_, area.y, area.y + std::max(0, area.h - h)), w, h};
         ui.fill(box, Palette::surface);
@@ -55,8 +55,9 @@ template<class Command> class ContextMenu {
             const auto& item = items[i];
             Box b{box.x + 3, box.y + 3 + i * row, w - 6, row};
             if (item.enabled && (selected_ == i || (selected_ < 0 && ui.hover(b)))) ui.fill(b, Palette::accent);
-            ui.text({b.x + 6, b.y, w - 88, row}, item.title, item.enabled ? Palette::text : Palette::disabled);
-            ui.text({b.x + w - 77, b.y, 70, row}, item.shortcut, item.enabled ? Palette::secondary : Palette::disabled);
+            const int reserve = item.shortcut.empty() ? 0 : shortcut;
+            ui.text({b.x + 6, b.y, w - reserve - 18, row}, item.title, item.enabled ? Palette::text : Palette::disabled);
+            if (reserve) ui.text({b.x + w - reserve - 7, b.y, reserve, row}, item.shortcut, item.enabled ? Palette::secondary : Palette::disabled);
             if (ui.click(b) && item.enabled) {
                 close();
                 return item.action;

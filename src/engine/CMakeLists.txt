@@ -10,6 +10,7 @@ foreach(header IN ITEMS
         authoring/DialogueGraphData.hpp
         authoring/DialogueGraphLocales.hpp
         authoring/DialogueProfile.hpp
+        authoring/EditorExtensions.hpp
         authoring/EditorLayoutSource.hpp
         authoring/JsonSource.hpp
         authoring/LevelFormat.hpp

@@ -92,6 +92,13 @@ struct GameBuildPlan {
         return root / "build" / folder;
     }
 
+    std::vector<Job> selected(const EditorProject& project, const PlatformProfiles& model) const {
+        std::vector<Job> jobs;
+        jobs.reserve(model.builds.size());
+        for (const auto& id : model.builds) jobs.push_back(job(project, model, id));
+        return jobs;
+    }
+
     Job job(const EditorProject& project, const PlatformProfiles& model, const std::string& id) const {
         const auto& base = model.profiles.at(id).base;
         const auto& target = model.targets.at(base);

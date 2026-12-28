@@ -54,8 +54,8 @@ class EditorFrame {
             rows = ui_.scroll(box);
         } else {
             if (op != "Hierarchy" && op != "Inspector" && op != "Scene" && op != "Project" &&
-                op != "Console" && op != "Output" && op != "Terminal" && op != "StatusBar" &&
-                op != "Toolbar" && op != "History")
+                op != "Console" && op != "Output" && op != "Terminal" && op != "Profiler" && op != "StatusBar" &&
+                op != "Toolbar" && op != "History" && op != "MenuBar")
                 return false;
             if (drawing.panes.contains(op))
                 return false;
@@ -231,6 +231,14 @@ class EditorFrame {
         auto& e = current();
         if (key == "terminalToggle" && !q.write)
             return q.number(terminalToggle, true);
+        if (key == "dockTab") {
+            if (!q.write) return q.string(dockTab);
+            if (!q.text || q.input().size() > 64) return false;
+            drawing.dockTab = q.input();
+            return true;
+        }
+        if (key == "dockRequested" && !q.write)
+            return q.number(dockRequested, true);
         if (key == "terminalDock" && q.write && !q.text && q.boolean && *q.boolean) {
             drawing.terminalDock = q.value != 0;
             return true;
@@ -443,7 +451,7 @@ class EditorFrame {
     };
     std::optional<LayoutKey> cacheKey() const {
         if (play_.playing() || ui_.mouse.pressed || ui_.mouse.released || ui_.mouse.down ||
-            ui_.gestures.wheel || terminalToggle || !focus.empty() || !submitted.empty())
+            ui_.gestures.wheel || terminalToggle || dockRequested || !focus.empty() || !submitted.empty())
             return {};
         return LayoutKey{ui_.width,
                          ui_.height,
@@ -470,9 +478,12 @@ class EditorFrame {
         std::map<std::string, Box, std::less<>> panes;
         bool sceneHeader{true};
         bool terminalDock{};
+        std::string dockTab;
     } drawing;
     bool retain{};
     bool terminalToggle{}, documentLocked{};
+    std::string_view dockTab;
+    bool dockRequested{};
     std::vector<std::pair<std::string, std::string>> requests;
     std::string focus, draft, label{"Lua edit"};
     std::string_view message, submitted, answer;

@@ -1,0 +1,82 @@
+#pragma once
+
+#include "SceneController.hpp"
+
+namespace Editor {
+inline Status checkSceneToolbar(Surface& ui) {
+    WorldStepLabels units;
+    if (units.get(1, "")[4] != "0.25" || units.get(1, "m")[4] != "0.25 m" ||
+        units.get(2.5, "ft")[1] != "0.0625 ft" || units.get(2, "ft")[1] != "0.05 ft")
+        return fail("World step labels ignored unit scale or alias");
+    for (bool spatial : {false, true})
+        for (bool title : {false, true})
+            for (int width = 180; width <= 960; ++width) {
+                Box region{78, 50, width, 31};
+                auto bar = SceneToolbar::layout(region, spatial, title);
+                int end = region.x + bar.title;
+                if (!bar.step.w || !bar.snap.w || (!title && (!bar.camera.w || !bar.focus.w)) ||
+                    (width >= 600 && !bar.tools.w) || (title && bar.title < 88))
+                    return fail("Scene toolbar lost controls after resizing");
+                for (auto box : {bar.tools, bar.focus, bar.camera, bar.grid, bar.snap, bar.step}) {
+                    if (!box.w) continue;
+                    if (box.x < end || box.x + box.w > region.x + width)
+                        return fail("Overlapping scene toolbar controls");
+                    end = box.x + box.w;
+                }
+                if (bar.dialogue.w && bar.dialogue.x < bar.focus.x + bar.focus.w)
+                    return fail("Dialogue controls overlap Focus");
+            }
+    Document document("snap.json", true);
+    auto& edit = document.edit;
+    edit.scene().append({"Camera", "Camera", 0, 0, 60, 100, "#ffffff", 500});
+    edit.scene().append({"Cube", "Cube", 0, 0, 100, 100, "#ffffff"});
+    edit.scene().append({"Overlay", "Rectangle", 80, 80, 45, 60, "#ffffff"});
+    SceneController scene(document, ui);
+    using Key = Alpha::Engine::Key;
+    auto key = [&](Key k) { return scene.shortcut([&](Key code) { return code == k; }); };
+    auto click = [&](Box SceneToolbar::*field) {
+        const auto bar = scene.toolbar({30, 80, 600, 31}, true, false);
+        const auto box = bar.*field;
+        ui.begin(nullptr);
+        ui.mouse = {.x = float(box.x + 12), .y = float(box.y + 11), .pressed = true, .inside = true};
+        scene.beginToolbar();
+        scene.controls(bar, [](Box) { return false; });
+        return box;
+    };
+    auto choose = [&](int row) {
+        const auto box = click(&SceneToolbar::step);
+        if (!scene.choosingStep()) return false;
+        ui.mouse.y = float(box.y + box.h + 12 + 24 * row);
+        scene.drawSteps(nullptr);
+        return !scene.choosingStep();
+    };
+    edit.select({2}, 2);
+    if (!choose(6) || scene.transform.snapMove2D() != 64 || scene.snap || !key(Key::LeftBracket) ||
+        scene.transform.snapMove2D() != 32)
+        return fail("Canvas snap steps and shortcuts disagree");
+    click(&SceneToolbar::snap);
+    if (!scene.snap || !key(Key::S) || scene.snap) return fail("Snap should toggle independently of step");
+    edit.select({1}, 1);
+    if (!choose(1) || scene.transform.snapMove3D() != .025f || !key(Key::RightBracket) ||
+        scene.transform.snapMove3D() != .05f || scene.transform.snapMove2D() != 32)
+        return fail("Changing a world step affected canvas snapping");
+    if (!key(Key::E) || !choose(5) || scene.transform.snapLabel(true) != "45deg" ||
+        !key(Key::R) || !choose(1) || scene.transform.snapLabel(true) != "2.5%")
+        return fail("Missing rotation or scale presets");
+    click(&SceneToolbar::camera);
+    click(&SceneToolbar::focus);
+    if (!scene.navigation.reset || !scene.navigation.focus)
+        return fail("Scene camera reset or focus missing");
+    auto gesture = [&](std::uint8_t button, bool alt) {
+        ui.begin(nullptr);
+        ui.mouse = {.x = 160, .y = 140, .inside = true};
+        ui.gestures = {.pressX = 120, .pressY = 120, .pressed = button, .alt = alt};
+        return scene.mouse.read(ui, {0, 0, 320, 240}, true, nullptr, 0).mode;
+    };
+    if (gesture(LeftButton, true) != Navigation::Orbit || gesture(RightButton, true) != Navigation::Dolly ||
+        gesture(RightButton, false) != Navigation::Look || gesture(MiddleButton, false) != Navigation::Pan)
+        return fail("Missing 3D camera gesture");
+    ui.begin(nullptr);
+    return {};
+}
+}

@@ -3,12 +3,18 @@
 #include "SceneView.hpp"
 #include "CanvasView.hpp"
 #include "SceneShortcuts.hpp"
+#include "SceneToolbar.hpp"
+#include "DropdownButton.hpp"
 
 namespace Editor {
 class SceneController {
     Document& document_;
     Surface& ui_;
     bool overlayGrid_{};
+    DropdownButton stepMenu_;
+    WorldStepLabels worldLabels_;
+    bool stepSpatial_{};
+    TransformTool::Mode stepMode_{};
 
 public:
     SceneView world;
@@ -24,6 +30,7 @@ public:
         : document_(document), ui_(ui), canvasView(document, ui, transform) {}
 
     void copySettings(const SceneController& from) {
+        stepMenu_.close();
         grid = from.grid;
         overlayGrid_ = from.overlayGrid_;
         snap = from.snap;
@@ -31,6 +38,7 @@ public:
     }
 
     void reset() {
+        stepMenu_.close();
         transform.cancel();
         mouse.cancel();
         navigation = {};
@@ -50,36 +58,46 @@ public:
         return SceneShortcuts::handle(pressed, transform, navigation, spatial, snap);
     }
 
-    static int toolbarSpace(int width, bool spatial) {
-        const int left = width - (spatial ? 333 : 313);
-        if (left >= (spatial ? 185 : 285) + 172) return spatial ? 185 : 285;
-        if (left >= 185 + 172) return 185;
-        if (left >= 88 + 172) return 88;
-        return left;
+    void beginToolbar() { stepMenu_.beginFrame(); }
+    SceneToolbar toolbar(Box region, bool spatial, bool keepTitle) const {
+        const auto* selected = document_.edit.object();
+        const bool overlay = spatial && selected && !selected->spatial();
+        auto bar = SceneToolbar::layout(region, spatial && !overlay, keepTitle);
+        bar.overlay = overlay;
+        return bar;
     }
-    void controls(Box region, bool spatial, auto dialogueToolbar) {
-        const int w = region.w, right = region.x + w + 2, y = region.y + 4;
-        const int start = toolbarSpace(w, spatial);
-        auto& showGrid = spatial ? overlayGrid_ : grid;
-        spatial = spatial && spatialNavigation();
-        const int space = w - (spatial ? 333 : 313) - start;
-        if (space >= 172)
-            transform.controls(ui_, region.x + start, y, spatial, snap, space >= 242);
-        if (spatial && w >= 360) world.controls(ui_, right - 274, navigation, y);
-        if (w >= (spatial ? 430 : 400)) {
-            const int x = right - (spatial ? 333 : 313);
-            if (ui_.button({x, y, 57, 22}, "Focus", false, document_.edit.object() != nullptr))
-                navigation.focus = true;
+    bool choosingStep() const { return stepMenu_.active(); }
+    void drawSteps(Window* window) {
+        if (auto selected = stepMenu_.draw(ui_, window); selected >= 0)
+            transform.chooseSnap(stepSpatial_, selected);
+    }
+    void controls(const SceneToolbar& bar, auto dialogueToolbar) {
+        if (bar.tools.w) transform.controls(ui_, bar.tools.x, bar.tools.y);
+        if (bar.focus.w && ui_.button(bar.focus, bar.focus.w > 22 ? "Focus" : "F", false, document_.edit.object()))
+            navigation.focus = true;
+        if (bar.dialogue.w && dialogueToolbar(bar.dialogue)) return;
+        if (bar.spatial) {
+            if (bar.camera.w && ui_.button(bar.camera, bar.camera.w >= 58 ? "Camera" : "Cam", !world.camera().detached()))
+                navigation.reset = true;
+        } else {
+            const auto& scene = document_.edit.scene();
+            const auto& camera = canvasView.canvas;
+            const bool fit = camera.zoom == 1 && camera.x == scene.canvasWidth * .5f && camera.y == scene.canvasHeight * .5f;
+            if (bar.camera.w && ui_.button(bar.camera, "Fit", fit)) navigation.reset = true;
+            auto& showGrid = bar.overlay ? overlayGrid_ : grid;
+            if (bar.grid.w && ui_.button(bar.grid, "Grid", showGrid)) showGrid = !showGrid;
         }
-        if (spatial || w < 342 || dialogueToolbar(Box{right - 254, y, 246, 22})) return;
-        const auto& scene = document_.edit.scene();
-        const auto& camera = canvasView.canvas;
-        const bool centered = camera.zoom == 1 && camera.x == scene.canvasWidth * .5f && camera.y == scene.canvasHeight * .5f;
-        if (ui_.button({right - 254, y, 50, 22}, "Fit", centered)) navigation.reset = true;
-        if (ui_.button({right - 202, y, 60, 22}, "Grid", showGrid)) showGrid = !showGrid;
-        if (ui_.button({right - 140, y, 24, 22}, "-")) transform.adjustSnap(false, -1);
-        if (ui_.button({right - 114, y, 80, 22}, "Snap " + transform.snapLabel(false), snap)) snap = !snap;
-        if (ui_.button({right - 32, y, 24, 22}, "+")) transform.adjustSnap(false, 1);
+        if (!bar.step.w) return;
+        if (ui_.button(bar.snap, bar.snap.w > 22 ? "Snap" : "S", snap)) snap = !snap;
+        if (stepSpatial_ != bar.spatial || stepMode_ != transform.mode()) stepMenu_.close();
+        stepSpatial_ = bar.spatial;
+        stepMode_ = transform.mode();
+        auto steps = transform.snapSteps(bar.spatial);
+        if (bar.spatial && stepMode_ == TransformTool::Mode::Move) {
+            const auto& scene = document_.edit.scene();
+            steps.labels = worldLabels_.get(scene.unitScale, scene.unitAlias);
+        }
+        stepMenu_.button(ui_, bar.step, steps.labels, steps.index, {}, false);
     }
 
     Alpha::Engine::Levels::View fit(Box region, const Scene& source, bool letterbox) {

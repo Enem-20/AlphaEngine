@@ -91,6 +91,75 @@ class InspectorField {
     }
 
     const std::string& label() const { return label_; }
+    std::string hint(const Scene& scene) const {
+        if (auto member = std::get_if<std::string Object::*>(&target_)) {
+            if (*member == &Object::color) return "Use #RRGGBB, for example #ff8040";
+            if (*member == &Object::model) return "Use models/name.obj, .fbx or .amesh (up to 95 bytes)";
+            if (*member == &Object::name) return "Name must contain 1 to 31 bytes";
+        }
+        if (std::holds_alternative<std::string Scene::*>(target_)) return "Use a unique scene name of 1 to 31 bytes";
+        if (auto member = std::get_if<int Scene::*>(&target_)) {
+            int min = 1;
+            for (const auto& object : scene.objects) {
+                if (object.spatial()) continue;
+                if (*member == &Scene::canvasWidth) min = std::max({min, object.x, object.width});
+                else min = std::max({min, object.y, object.height});
+            }
+            return "Whole number of at least " + std::to_string(min) + " px to fit this scene";
+        }
+        return {};
+    }
+    const auto* componentAddress() const { return std::get_if<ComponentAddress>(&target_); }
+private:
+    float* transformAxis(Transform& transform) const {
+        if (const auto* key = std::get_if<int Object::*>(&target_)) {
+            if (*key == &Object::x) return &transform.position.x;
+            if (*key == &Object::y) return &transform.position.y;
+            if (*key == &Object::z) return &transform.position.z;
+            if (*key == &Object::rx) return &transform.rotation.x;
+            if (*key == &Object::ry) return &transform.rotation.y;
+            if (*key == &Object::rz) return &transform.rotation.z;
+        }
+        if (const auto* key = std::get_if<float Object::*>(&target_)) {
+            if (*key == &Object::scaleX) return &transform.scale.x;
+            if (*key == &Object::scaleY) return &transform.scale.y;
+            if (*key == &Object::scaleZ) return &transform.scale.z;
+        }
+        return nullptr;
+    }
+public:
+    bool liveEditable() const {
+        if (const auto* address = componentAddress())
+            return address->type != "Primitive3D" && !address->type.starts_with("Lua/") && !address->type.starts_with("UI/");
+        Transform transform;
+        return transformAxis(transform) != nullptr;
+    }
+    Status writeTransform(Transform& live, const Scene& scene, const Object& source, const Value& value) const {
+        auto* axis = transformAxis(live);
+        if (!axis) return fail("Not a transform field");
+        Object next;
+        next.parts = source.parts;
+        next.pose(source.pose());
+        if (const auto* member = std::get_if<int Object::*>(&target_)) {
+            const auto key = *member;
+            const auto n = std::get<int>(value);
+            if (!source.spatial() && key != &Object::x && key != &Object::y && key != &Object::rz)
+                return fail("Unsupported 2D transform axis");
+            if (sceneUnits()) {
+                if (!source.spatial() && (n < 0 || n > (key == &Object::x ? scene.canvasWidth : scene.canvasHeight)))
+                    return fail("Position outside canvas");
+            } else if (n < -360 || n > 360) return fail("Expected -360 to 360 degrees");
+            next.*key = n;
+        } else {
+            const auto n = std::get<float>(value);
+            if (!source.spatial() || source.parts.legacyCamera || n < .0001f || n > 10000.f)
+                return fail("Invalid transform scale");
+            next.*std::get<float Object::*>(target_) = n;
+        }
+        auto transform = next.placement().transform();
+        *axis = *transformAxis(transform);
+        return {};
+    }
     bool sceneField() const {
         return std::visit([]<class Address>(const Address&) { return sceneMember<Address>; }, target_);
     }

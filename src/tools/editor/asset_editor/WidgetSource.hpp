@@ -167,6 +167,57 @@ class WidgetSource {
         double n;
         return numeric(value(i, key), n) ? n : fallback;
     }
+    Status validate(int i, std::string_view key, std::string_view input, int axis = -1) const {
+        if (!valid(i)) return fail("Generated element. Edit its source.");
+        if (WidgetFields::color(key, named_)) {
+            std::uint32_t rgba{};
+            if (!UI::parseColor(input.data(), input.size(), rgba))
+                return fail("Use #RRGGBB or #RRGGBBAA, for example #38a4efff.");
+            return {};
+        }
+        if (WidgetFields::text(key, named_)) {
+            if (input.contains('\0')) return fail("Use text without null characters.");
+            if (named_ && key == "sprite" && !input.empty() &&
+                (!input.starts_with("ui/") || input.contains("..") || input.contains('\\')))
+                return fail("Use a path under ui/ without '..', for example ui/icon.png.");
+            if (key == "title" && kind(i) == "Group" && input.size() >= sizeof(UI::Group::title))
+                return fail("Group titles must fit in " + std::to_string(sizeof(UI::Group::title) - 1) + " UTF-8 bytes.");
+            return {};
+        }
+        if (WidgetFields::flag(key, named_)) {
+            if (input != "true" && input != "false") return fail("Use true or false.");
+            return {};
+        }
+        double n{};
+        const bool number = numeric(input, n);
+        if (named_ && (key == "anchorMin" || key == "anchorMax" || key == "pivot")) {
+            if (!number || n < 0 || n > 1) return fail("Use a number from 0 to 1.");
+            if (key == "pivot" || axis < 0) return {};
+            const bool minimum = key == "anchorMin";
+            auto other = value(i, minimum ? "anchorMax" : "anchorMin", minimum ? "[1,1]" : "[0,0]");
+            const auto comma = other.find(',');
+            if (comma != other.npos && comma > 0 && comma + 1 < other.size()) {
+                auto edge = axis == 0 ? other.substr(1, comma - 1) : other.substr(comma + 1, other.size() - comma - 2);
+                double limit;
+                if (numeric(edge, limit) && (minimum ? n > limit : n < limit))
+                    return fail(minimum ? "Anchor min must be between 0 and anchor max (" + edge + ")." :
+                                          "Anchor max must be between anchor min (" + edge + ") and 1.");
+            }
+            return {};
+        }
+        if (named_ && (key == "fontSize" || key == "titleSize") && (!number || n <= 0 || n > 256))
+            return fail("Use a size greater than 0 and at most 256.");
+        if (named_ && key == "columns" && (!number || n < 0 || n > 16384 || std::floor(n) != n))
+            return fail("Use a whole number from 0 to 16384. Zero selects automatic layout.");
+        if (!number || std::abs(n) > (named_ ? 16384 : 1000000))
+            return fail(named_ ? "Use a number from -16384 to 16384." : "Use a number from -1000000 to 1000000.");
+        if (!named_ && key == "height" && n <= 0) return fail("Use a height greater than 0 and at most 1000000.");
+        if (named_ && key == "minCellWidth" && n <= 0) return fail("Use a width greater than 0 and at most 16384.");
+        if (named_ && axis < 0 && n < 0 && (key == "gap" || key == "padding" || key == "inset" ||
+            key == "thickness" || key == "borderWidth" || key == "headerHeight"))
+            return fail("Use a number from 0 to 16384.");
+        return {};
+    }
     Result<std::string> patch(int i, const Changes& changes) const {
         if (!valid(i)) return fail("Edit generated UI in source");
         auto& n = nodes_[i];
@@ -188,21 +239,15 @@ class WidgetSource {
                 } else if (!numeric(s, number))
                     return fail("Bound property. Edit in source");
             }
-            auto encoded = string ? quote(v) : v;
-            if (flag) {
-                if (v != "true" && v != "false") return fail("Use true or false");
-            } else if (!string) {
-                double number;
-                if (named_ && ((key == "padding" && n.kind != "Group" && !UI::Arrangement::accepts(n.kind)) || key == "position" || key == "sizeDelta" || key == "pivot" ||
-                               key == "anchorMin" || key == "anchorMax")) {
-                    if (!encoded.starts_with('[')) encoded = "[" + v + "]";
-                    auto pair = Alpha::Json::Codec{}.parse(encoded);
-                    if (!pair || !pair->getIf<Alpha::Json::Array>() ||
-                        pair->getIf<Alpha::Json::Array>()->size() != (key == "padding" ? 4u : 2u))
-                        return fail(key == "padding" ? "Expected four offsets" : "Expected two coordinates");
-                } else if (!numeric(v, number) || std::abs(number) > 1000000)
-                    return fail("Invalid number");
-            }
+            auto encoded = string ? quote(named_ && WidgetFields::color(key, true) && v.size() == 7 ? v + "ff" : v) : v;
+            if (named_ && ((key == "padding" && n.kind != "Group" && !UI::Arrangement::accepts(n.kind)) ||
+                           key == "position" || key == "sizeDelta" || key == "pivot" || key == "anchorMin" || key == "anchorMax")) {
+                if (!encoded.starts_with('[')) encoded = "[" + v + "]";
+                auto pair = Alpha::Json::Codec{}.parse(encoded);
+                if (!pair || !pair->getIf<Alpha::Json::Array>() ||
+                    pair->getIf<Alpha::Json::Array>()->size() != (key == "padding" ? 4u : 2u))
+                    return fail(key == "padding" ? "Expected four numeric offsets [L,T,R,B]." : "Expected two coordinates [X,Y].");
+            } else if (auto status = validate(i, key, v); !status) return fail(status.error());
             if (field != n.fields.end())
                 edits.emplace_back(field->second, encoded);
             else {

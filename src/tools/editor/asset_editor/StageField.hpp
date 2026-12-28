@@ -2,6 +2,7 @@
 #include "TextInput.hpp"
 #include "Dropdown.hpp"
 #include "InspectorNumber.hpp"
+#include "FieldError.hpp"
 #include <charconv>
 #include <functional>
 
@@ -11,9 +12,12 @@ class StageField {
     using Options = std::vector<std::pair<std::string, std::string>>;
     enum class Type { Text, Flag, Color, Number };
     using Preview = std::function<Status(std::string)>;
+    using Check = std::function<Status(std::string_view)>;
     struct Actions {
         std::function<Status(std::string)> apply;
         Preview preview;
+        Check check{};
+        InspectorNumber motion{};
     };
 
   private:
@@ -23,6 +27,7 @@ class StageField {
     std::string menuLabel_;
     int selected_{}, highlighted_{};
     Preview preview_;
+    Check check_;
     InspectorMotion motion_;
     double speed_{1};
     bool sliding_{}, moved_{};
@@ -33,9 +38,19 @@ class StageField {
     }
     CodeDocument input_;
     int left_{};
-    Box box_{};
+    Box box_{}, visible_{};
     std::string key_, original_;
     std::function<Status(std::string)> apply_;
+    bool valid() {
+        if (check_ && input_.text != original_) {
+            if (auto status = check_(input_.text); !status) {
+                error = std::move(status).error();
+                return false;
+            }
+        }
+        error.clear();
+        return true;
+    }
 
   public:
     static Options palette(std::string_view value) {
@@ -48,6 +63,8 @@ class StageField {
     }
     void openMenu(Surface& ui, Box box, std::string_view value, Options items, auto apply, Preview preview = {}) {
         if (active()) return;
+        error.clear();
+        visible_ = ui.visible(box);
         selected_ = -1;
         for (int i = 0; i < int(items.size()); ++i)
             if (items[i].second == value) selected_ = i;
@@ -63,6 +80,11 @@ class StageField {
     }
     void modifiers(Window* window) { speed_ = InspectorMotion::speed(window); }
     std::string error;
+    void drawError(Surface& ui, int labelLeft) {
+        if (choosing()) return;
+        auto anchor = std::exchange(visible_, {});
+        if (!error.empty() && anchor.w > 0 && anchor.h > 0) FieldError::draw(ui, anchor, error, labelLeft);
+    }
     bool choosing() const { return menu_.active(); }
     void choices(Surface& ui, Window* window) {
         labels_.clear();
@@ -97,12 +119,19 @@ class StageField {
         menu_.close();
         restore();
         apply_ = {};
+        check_ = {};
         error.clear();
         return true;
     }
     bool finish() {
         if (!active()) return true;
         if (choosing()) return cancel();
+        if (sliding_) {
+            sliding_ = false;
+            input_.anchor = 0;
+            input_.move(input_.text.size(), true);
+        }
+        if (!valid()) return false;
         if (original_ != input_.text) {
             if (auto result = apply_(input_.text); !result) {
                 error = result.error();
@@ -114,25 +143,30 @@ class StageField {
     }
     void handle(const auto& events, auto* window) {
         using Alpha::Engine::Key;
+        if (choosing()) return;
+        const auto before = input_.history().head();
         for (auto& e : events) {
             if (e.key.scancode == Key::Escape) {
                 cancel();
-                break;
+                return;
             }
+            if (sliding_) continue;
             if (e.key.scancode == Key::Enter || e.key.scancode == Key::NumpadEnter) {
                 finish();
-                break;
+                return;
             }
             if (!e.text.empty())
                 TextInput::insert(input_, e.text, true);
             else if (auto result = TextInput::edit(input_, e.key, window, true); !result)
                 error = result.error();
         }
+        if (active() && before != input_.history().head()) valid();
     }
-    template<class PreviewFn = std::nullptr_t>
+    template<class PreviewFn = std::nullptr_t, class CheckFn = std::nullptr_t>
     void draw(Surface& ui, Box b, std::string_view label, std::string_view value, auto apply, Type type = Type::Text,
-              const Options& options = {}, bool showLabel = true, PreviewFn preview = nullptr) {
-        drawBound(ui, b, label, value, [&] { return Actions{std::move(apply), std::move(preview)}; },
+              const Options& options = {}, bool showLabel = true, PreviewFn preview = nullptr, CheckFn check = nullptr,
+              InspectorNumber motion = {}) {
+        drawBound(ui, b, label, value, [&] { return Actions{std::move(apply), std::move(preview), std::move(check), motion}; },
                   type, options, showLabel);
     }
     void drawBound(Surface& ui, Box b, std::string_view label, std::string_view value, auto bind, Type type,
@@ -146,6 +180,7 @@ class StageField {
             if (ui.button(b, enabled ? "On" : "Off", enabled, !active())) {
                 auto status = bind().apply(enabled ? "false" : "true");
                 error = status ? "" : status.error();
+                visible_ = ui.visible(b);
             }
             return;
         }
@@ -183,15 +218,17 @@ class StageField {
             if (type == Type::Number && ui.mouse.down) {
                 double base{};
                 if (!value.empty()) std::from_chars(value.data(), value.data() + value.size(), base);
-                motion_.begin(ui.mouse, base, {});
+                motion_.begin(ui.mouse, base, actions.motion);
                 preview_ = std::move(actions.preview);
                 sliding_ = true;
             }
             apply_ = std::move(actions.apply);
+            check_ = std::move(actions.check);
             error.clear();
         }
         if (active() && !choosing() && label == key_) {
             box_ = ui.absolute(b);
+            visible_ = ui.visible(b);
             if (sliding_) {
                 const float x = ui.mouse.released && ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;
                 const auto number = motion_.update(x, speed_);
@@ -199,12 +236,12 @@ class StageField {
                 if (moved_) {
                     auto text = InspectorNumber::text(number);
                     if (text != input_.text) {
-                        auto status = preview_ ? preview_(text) : Status{};
-                        error = status ? "" : status.error();
-                        if (status) input_.text = std::move(text);
+                        input_.text = std::move(text);
+                        if (valid() && preview_)
+                            if (auto status = preview_(input_.text); !status) error = std::move(status).error();
                     }
                     ui.fill(b, Palette::field);
-                    ui.outline(b, Palette::focus);
+                    ui.outline(b, error.empty() ? Palette::focus : Palette::error);
                     ui.text({b.x + 6, b.y, b.w - 10, b.h}, input_.text);
                     if (!ui.mouse.down || ui.mouse.released) finish();
                     return;
@@ -212,7 +249,7 @@ class StageField {
                 if (!ui.mouse.down || ui.mouse.released) sliding_ = false;
             }
             TextInput::field(ui, b, input_, left_, true, "");
-            ui.outline(b, Palette::focus);
+            ui.outline(b, error.empty() ? Palette::focus : Palette::error);
             if (start) {
                 input_.anchor = 0;
                 input_.move(input_.text.size(), true);

@@ -1,10 +1,12 @@
 #pragma once
 #include "StageEditors.hpp"
 #include "ShaderSources.hpp"
+#include "StageFieldChecks.hpp"
 #include <set>
 
 namespace Editor {
 inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
+    if (auto status = checkStageFields(ui); !status) return status;
     ShaderSources sources;
     ShaderSources::Files files{{"a.slang", {}}, {"b.compute.slang", {}}, {"c.slangh", {}}, {"d.mat", {}}};
     std::set<std::string> changes;

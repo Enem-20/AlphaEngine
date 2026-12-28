@@ -2,6 +2,7 @@
 #include "Palette.hpp"
 #include "EditorFrame.hpp"
 #include "EditorProject.hpp"
+#include <Alpha/Engine/GameLua.hpp>
 
 namespace Editor {
 struct EditorLayoutVM {
@@ -78,8 +79,9 @@ struct EditorLayoutVM {
                 [](unsigned i) -> const char* {
                     constexpr const char* names[]{
                         "Canvas",    "Panel",     "Button",  "Label", "RectTransform", "Toolbar", "History",
-                        "StatusBar", "Hierarchy", "Project", "Scene", "Inspector",     "Console", "Row",
-                        "Column",    "Tabs",      "Custom",  "Space", "Field",         "Output", "Terminal"};
+                        "StatusBar", "Hierarchy", "Project", "Scene", "Inspector",     "Console", "Row", "MenuBar",
+                        "Column",    "Tabs",      "Custom",  "Space", "Field",         "Output", "Terminal",
+                        "Profiler"};
                     return i < std::size(names) ? names[i] : nullptr;
                 },
                 [](void* p) -> unsigned {

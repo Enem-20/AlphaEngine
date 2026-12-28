@@ -177,9 +177,11 @@ class WidgetInspector {
             auto property = [&](Box box, std::string_view label, std::string_view key, const std::string& value,
                                 Type type, const Options& options) {
                 field.drawBound(ui, box, label, value, [&] {
-                    return actions(value, [&model, id, key = std::string(key)](const auto& v) {
+                    auto bound = actions(value, [&model, id, key = std::string(key)](const auto& v) {
                         return model.patch(id, {{key, v}});
                     });
+                    bound.check = [&model, id, key = std::string(key)](auto v) { return model.validate(id, key, v); };
+                    return bound;
                 }, type, options);
             };
             group("Appearance", appearance);
@@ -217,12 +219,14 @@ class WidgetInspector {
                         b = InspectorAxes::field(ui, b, i % 2, axis.name);
                         const auto value = std::string_view(item.value).substr(axis.start, axis.length);
                         field.drawBound(ui, b, axis.label, value, [&] {
-                            return actions(value, [&model, id, key = item.key, array = item.value,
+                            auto bound = actions(value, [&model, id, key = item.key, array = item.value,
                                                    start = axis.start, length = axis.length](const auto& v) {
                                 auto updated = array;
                                 updated.replace(start, length, v);
                                 return model.patch(id, {{key, updated}});
                             });
+                            bound.check = [&model, id, key = item.key, i](auto v) { return model.validate(id, key, v, i); };
+                            return bound;
                         }, Type::Number, {}, false);
                         ++i;
                     }

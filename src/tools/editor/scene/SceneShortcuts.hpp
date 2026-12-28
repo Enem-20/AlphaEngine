@@ -7,7 +7,7 @@ struct SceneShortcuts {
     using Key = Alpha::Engine::Key;
 
     static Key direction(auto pressed) {
-        for (auto key : {Key::Up, Key::Down, Key::Left, Key::Right})
+        for (auto key : {Key::Up, Key::Down, Key::Left, Key::Right, Key::PageUp, Key::PageDown})
             if (pressed(key)) return key;
         return {};
     }

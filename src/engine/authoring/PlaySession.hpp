@@ -4,6 +4,7 @@
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <memory>
+#include <vector>
 
 namespace Alpha::Engine::Authoring {
 template<class Layout, class Modules>
@@ -12,6 +13,7 @@ class PlaySession {
     std::filesystem::path assets_;
     Modules& modules_;
     typename Modules::Lease api_;
+    std::vector<typename Modules::Lease> generationOwners_;
     std::unique_ptr<void, void (*)(void*)> game_{nullptr, [](void*) {}};
     std::string empty_;
     Alpha::Engine::FrameClock clock_;
@@ -25,6 +27,19 @@ class PlaySession {
     int scene() const { return int(api_->index(game_.get())); }
     GameObject* object(Runtime& runtime, unsigned i) const { return api_->object(game_.get(), runtime, i); }
     void view(typename Layout::View value) { api_->view(game_.get(), value); }
+    Status replaceCode(Runtime& runtime, const SceneProject<Layout>& project, const typename Modules::Lease& next) {
+        if (!playing()) return fail("No active Play session");
+        if (!next || !next->compatible()) return fail("Incompatible game module");
+        if (next == api_) return {};
+        if (auto status = api_->canReplaceWith(*next); !status) return status;
+        if (auto status = project.validate(next->validate); !status) return status;
+        if (auto status = runtime.jobs().waitIdle(); !status) return status;
+        generationOwners_.push_back(std::move(api_));
+        api_ = next;
+        api_->rebind(game_.get());
+        clock_.tick(true);
+        return {};
+    }
     Status initialize(Runtime& runtime) {
         auto empty = runtime.serializeGame();
         if (!empty)
@@ -35,21 +50,25 @@ class PlaySession {
     Status play(Runtime& runtime, const SceneProject<Layout>& project, unsigned first) {
         if (playing())
             return fail("Already playing");
-        if (first >= project.scenes.size()) return fail("Invalid start scene");
         auto api = modules_.acquire();
-        if (!api)
-            return fail(api.error());
-        if (auto result = project.validate((*api)->validate); !result)
+        if (!api) return fail(api.error());
+        return play(runtime, project, first, std::move(*api));
+    }
+    Status play(Runtime& runtime, const SceneProject<Layout>& project, unsigned first, typename Modules::Lease api) {
+        if (playing()) return fail("Already playing");
+        if (!api || !api->compatible()) return fail("Incompatible game module");
+        if (first >= project.scenes.size()) return fail("Invalid start scene");
+        if (auto result = project.validate(api->validate); !result)
             return result;
         if (auto status = build_.prepare(project, assets_); !status) return status;
         const auto& levels = build_.levels();
         paused = step = false;
         frames = 0;
-        decltype(game_) instance{(*api)->create(levels.data(), unsigned(levels.size()), first), (*api)->destroy};
+        decltype(game_) instance{api->create(levels.data(), unsigned(levels.size()), first), api->destroy};
         if (!instance)
             return fail("Cannot create game instance");
         if (auto status = runtime.beginGameScope(); !status) return status;
-        api_ = std::move(*api);
+        api_ = std::move(api);
         game_ = std::move(instance);
         auto started = api_->start(game_.get(), runtime);
         if (!started) {
@@ -64,6 +83,7 @@ class PlaySession {
         game_.reset();
         if (auto status = runtime.endGameScope(); !status) return status;
         api_.reset();
+        generationOwners_.clear();
         return {};
     }
     Status tick(Runtime& runtime) {

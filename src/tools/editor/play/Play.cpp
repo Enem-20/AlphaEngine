@@ -4,6 +4,10 @@
 #include "Game.hpp"
 #include "Surface.hpp"
 #include "GamePreview.hpp"
+#ifdef ALPHA_EDITOR_EXTENSIONS
+#include ALPHA_EDITOR_EXTENSIONS
+static_assert(AlphaEditorExtensions::extensions.valid(), "Invalid editor extension descriptors");
+#endif
 #ifdef ALPHA_EDITOR_COMPONENT_FILTER
 #include ALPHA_EDITOR_COMPONENT_FILTER
 #endif
@@ -19,6 +23,12 @@
 extern "C" ALPHA_PLAY_EXPORT void alphaEditorLayout(Alpha::Json::Value& document) {
     document = AlphaEditorLayout::document();
 }
+#endif
+
+#ifdef ALPHA_PLAY_RELOAD
+const char* alphaReloadKey() noexcept;
+#else
+static constexpr const char* alphaReloadKey() noexcept { return ""; }
 #endif
 
 extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
@@ -53,6 +63,12 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
             if (context && !view.supports(path)) return false;
             view.draw(doc, ui, *runtime, area, context);
             return true;
-        }, Editor::readTextProperty};
+        }, Editor::readTextProperty,
+#ifdef ALPHA_EDITOR_EXTENSIONS
+        &AlphaEditorExtensions::extensions,
+#else
+        nullptr,
+#endif
+        alphaReloadKey(), sizeof(Game), alignof(Game), Game::rebind};
     return &api;
 }

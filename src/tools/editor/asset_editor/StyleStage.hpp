@@ -71,12 +71,10 @@ class StyleStage {
             const int offset = 1 + i * 2;
             auto number = std::to_string(hex(std::string_view(original).substr(offset, 2)));
             auto adjust = [this, original, offset](std::string value, bool preview) -> Status {
-                double n{};
-                auto r = std::from_chars(value.data(), value.data() + value.size(), n);
-                if (r.ec != std::errc{} || r.ptr != value.data() + value.size() || !std::isfinite(n))
-                    return fail("Expected 0 - 255");
+                auto n = StyleDraft::channel(value);
+                if (!n) return fail(n.error());
                 char byte[3];
-                std::snprintf(byte, sizeof(byte), "%02x", unsigned(std::round(std::clamp(n, 0., 255.))));
+                std::snprintf(byte, sizeof(byte), "%02x", *n);
                 auto color = original;
                 color.replace(offset, 2, byte);
                 if (!preview) return edit(channel_, color);
@@ -85,7 +83,12 @@ class StyleStage {
             };
             field.draw(ui, {x, box.y + 28 * i, w, 24}, names[i], number,
                        [adjust](auto v) { return adjust(v, false); }, StageField::Type::Number, {}, true,
-                       [adjust](auto v) { return adjust(v, true); });
+                       [adjust](auto v) { return adjust(v, true); },
+                       [](std::string_view value) -> Status {
+                           auto n = StyleDraft::channel(value);
+                           if (!n) return fail(n.error());
+                           return {};
+                       }, InspectorNumber::integer(0, 255));
         }
     }
 
@@ -130,6 +133,8 @@ class StyleStage {
             field.draw(ui, {x, header.y, w, 24}, "Name", newName_, [this](std::string value) -> Status {
                 newName_ = std::move(value);
                 return {};
+            }, StageField::Type::Text, {}, true, nullptr, [this](std::string_view name) {
+                return name.empty() ? Status{} : draft_.validateName(palette_, name, true);
             });
             for (int copy = 0; copy < 2; ++copy)
                 if (ui.button({x + copy * (w / 2), header.y + 28, w / 2 - 3, 24}, copy ? "Duplicate" : "Add",
@@ -158,7 +163,8 @@ class StyleStage {
                            [this, key](std::string v) {
                                if (!palette_ && v.size() == 7) v += "ff";
                                return edit(std::string(key), std::move(v));
-                           }, StageField::Type::Color);
+                           }, StageField::Type::Color, {}, true, nullptr,
+                           [this](std::string_view v) { return StyleDraft::color(palette_, v); });
                 y += 28;
             }
             channels(ui, x, w, 498);

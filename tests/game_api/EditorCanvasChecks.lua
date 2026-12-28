@@ -20,7 +20,8 @@ local function check(path)
         chunk=assert(loadfile(path,"t",env))
     end
     chunk()
-    assert(widgets.TogglePlay.text()=="Play" and widgets.Save.enabled())
+    assert(widgets.TogglePlay.text()=="Play" and widgets.MenuBar.width>0)
+    assert(widgets.Profiler and widgets.AlphaEngine.visible())
     assert(not widgets.Duplicate.enabled() and widgets.Inspector.width()==300)
     state.selection=1
     assert(widgets.Duplicate.enabled())
@@ -31,9 +32,12 @@ local function check(path)
     state.wide=true
     assert(widgets.Inspector.width()==620)
     state.building=true
-    assert(not widgets.Build.enabled() and not widgets.TogglePlay.enabled())
+    assert(not widgets.TogglePlay.enabled())
     state.playing=true
-    assert(widgets.TogglePlay.text()=="Stop" and not widgets.Save.enabled())
+    assert(widgets.TogglePlay.text()=="Stop" and widgets.TogglePlay.enabled())
+    assert(not widgets.Duplicate.enabled())
+    state.width=680
+    assert(not widgets.AlphaEngine.visible())
     state.paused=true
     assert(widgets.Pause.active())
 end
