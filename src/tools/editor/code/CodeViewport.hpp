@@ -162,8 +162,8 @@ class CodeViewport {
         int cx = x + (col - left - visual(cursorRow).column) * 9, cy = y + (cursorRow - first) * 20;
         int suggestions = std::min(6, int(d.choices.size()));
         int start = std::max(0, d.choice - suggestions + 1);
-        Box menu{std::clamp(cx, x, std::max(x, ui.width - 181 - ScrollBar::thickness)), cy + 20, 179,
-                 suggestions * 21};
+        const int menuWidth = std::min(304, page.w);
+        Box menu{std::clamp(cx, x, x + page.w - menuWidth), cy + 20, menuWidth, suggestions * 21};
         if (menu.y + menu.h > y + page.h) menu.y = cy - menu.h;
         bool popup = suggestions && cursorRow >= first && cursorRow < first + rows;
         Token token;
@@ -278,7 +278,10 @@ class CodeViewport {
                 Box b{menu.x, menu.y + 21 * i, menu.w, 21};
                 if (ui.hover(b)) hovered = i + start;
                 if (d.choice == i + start || ui.hover(b)) ui.fill(b, Palette::accent);
-                ui.text({b.x + 6, b.y, b.w - 10, b.h}, d.choices[start + i]);
+                const int kindWidth = std::min(94, b.w / 2);
+                ui.text({b.x + 6, b.y, b.w - kindWidth - 12, b.h}, d.choices[start + i]);
+                ui.text({b.x + b.w - kindWidth, b.y, kindWidth - 4, b.h},
+                        kindName(d.choiceKind(start + i)), Palette::secondary);
                 if (ui.click(b)) {
                     d.choice = start + i;
                     d.accept();
@@ -298,7 +301,8 @@ class CodeViewport {
                 tooltip(ui, page, details(service.hoverHelp()), int(ui.mouse.x), token.box.y);
             else if (!hideSignature && cursorRow >= first && cursorRow < first + rows) {
                 auto text = service.signatureHelp();
-                if (text.empty() && ((d.isJson() && popup) || hint.contains('(') || hint.contains('\n') || !codeHelp(hint).empty())) text = hint;
+                if (text.empty() && ((popup && (d.isJson() || d.hasSuggestionDetail(hovered))) ||
+                                     hint.contains('(') || hint.contains('\n') || !codeHelp(hint).empty())) text = hint;
                 if (popup) {
                     const int above = std::min(cy, menu.y) - page.y;
                     const int below = page.y + page.h - std::max(cy + 20, menu.y + menu.h);

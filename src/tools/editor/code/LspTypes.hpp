@@ -1,4 +1,5 @@
 #pragma once
+#include "CodeKind.hpp"
 
 #include <algorithm>
 #include <compare>
@@ -69,6 +70,7 @@ struct CodeSuggestion {
     std::string text, detail;
     std::optional<LspRange> range;
     std::vector<LspEdit> imports{};
+    CodeKind kind{};
 };
 struct CodeFix {
     std::string title;

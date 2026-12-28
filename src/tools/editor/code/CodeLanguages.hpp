@@ -1,10 +1,11 @@
 #pragma once
 #include "CodeHints.hpp"
+#include "CodeKind.hpp"
 #include <Alpha/Engine/WidgetTree.hpp>
 #include <concepts>
 
 namespace Editor {
-using CodeWords = std::set<std::string, std::less<>>;
+using CodeWords = std::map<std::string, CodeKind, std::less<>>;
 struct LanguageData {
     const std::filesystem::path& path;
     CodeWords& words;
@@ -13,19 +14,20 @@ struct LanguageData {
 #if ALPHA_HAS_STATIC_REFLECTION
         using namespace Alpha::Engine::UI;
         WidgetSchema::eachWidget([&]<class T>(std::string_view name) {
-            target.emplace(name);
+            target.emplace(name, CodeKind::Widget);
             WidgetSchema::fields<T>([&]<std::meta::info field> {
-                target.emplace(std::define_static_string(std::meta::identifier_of(field)));
+                target.emplace(std::define_static_string(std::meta::identifier_of(field)), CodeKind::Property);
             });
         });
 #else
-        add(target, "Column Label Icon wrapText padding gap background anchor");
+        add(target, "Column Label Icon", CodeKind::Widget);
+        add(target, "wrapText padding gap background anchor", CodeKind::Property);
 #endif
-        add(target, "fontSize widget id theme style scope screen attachTo readFrom writeTo");
+        add(target, "fontSize widget id theme style scope screen attachTo readFrom writeTo", CodeKind::Property);
     }
-    static void add(CodeWords& target, const char* source) {
+    static void add(CodeWords& target, const char* source, CodeKind kind = CodeKind::Unknown) {
         std::istringstream stream(source);
-        for (std::string word; stream >> word;) target.insert(word);
+        for (std::string word; stream >> word;) target.try_emplace(std::move(word), kind);
     }
 };
 struct JsonLanguage {
@@ -76,6 +78,9 @@ struct LuaLanguage {
         auto& [path, words_, hints] = data;
         LanguageData::widgets(words_);
         hints.enableLua();
+        LanguageData::add(words_, "math string", CodeKind::Module);
+        LanguageData::add(words_, "self ui", CodeKind::Variable);
+        LanguageData::add(words_, "assert format print OnEnable OnDisable OnDestroy", CodeKind::Function);
         hints.add("ui:widget(id, key)");
         if (path.parent_path().filename() == "editor")
             LanguageData::add(
@@ -123,10 +128,14 @@ struct SlangLanguage {
     static void populate(LanguageData& data) {
         auto& [path, words_, hints] = data;
         LanguageData::add(words_,
-                          "float2 float3 float4 float4x4 half Texture2D SamplerState Sample lerp normalize "
-                          "saturate mul dot shade tint cbuffer ConstantBuffer StructuredBuffer RWStructuredBuffer "
+                          "float2 float3 float4 float4x4 half Texture2D SamplerState "
+                          "ConstantBuffer StructuredBuffer RWStructuredBuffer "
                           "TextureCube Texture2DArray RWTexture2D uint uint2 uint3 uint4 int2 int3 int4 half2 half3 "
-                          "half4 SV_Position SV_Target SV_DispatchThreadID shader vertex fragment compute numthreads");
+                          "half4", CodeKind::Type);
+        LanguageData::add(words_, "SV_Position SV_Target SV_DispatchThreadID shader vertex fragment compute numthreads cbuffer",
+                          CodeKind::Keyword);
+        LanguageData::add(words_, "tint", CodeKind::Parameter);
+        LanguageData::add(words_, "shade", CodeKind::Function);
         hints.add("SampleLevel(sampler, location, level)");
         hints.add("smoothstep(min, max, value)");
         hints.add("reflect(direction, normal)");
@@ -140,9 +149,9 @@ struct CppLanguage {
     static bool accepts(const std::filesystem::path&) { return true; }
     static void populate(LanguageData& data) {
         auto& [path, words_, hints] = data;
-        LanguageData::add(words_,
-                          "Alpha Engine Runtime Status GameObject Transform Game createObject destroyObject "
-                          "getComponent addComponent addBehaviour frame tick UI GameCanvas WidgetTree LuaScreen JsonScreen");
+        LanguageData::add(words_, "Alpha Engine UI", CodeKind::Namespace);
+        LanguageData::add(words_, "Runtime Status GameObject Transform Game GameCanvas WidgetTree LuaScreen JsonScreen", CodeKind::Type);
+        LanguageData::add(words_, "createObject destroyObject getComponent addComponent addBehaviour frame tick", CodeKind::Function);
         LanguageData::widgets(words_);
         for (auto api : {"canvas.widget(screen, key)", "canvas.reparent(child, parent)", "canvas.findObject(id)",
                          "canvas.createObject()", "canvas.destroyObject(id)", "canvas.frame(width, height, keys, painter)",
@@ -157,10 +166,12 @@ struct CppLanguage {
              {"createObject(name)", "getComponent<T>()", "addComponent<T>()", "start(Runtime&, Scenes&)",
               "update(Runtime&, Scenes&, float, const Commands&)", "draw(Runtime&, Scenes&)"})
             hints.add(api);
-        words_.insert({"Phase", "Resource", "Simulation", "Physics", "Animation", "Rendering", "between"});
-        words_.emplace("template for");
+        LanguageData::add(words_, "Phase Resource Simulation Physics Animation Rendering", CodeKind::Type);
+        words_.emplace("between", CodeKind::Function);
+        words_.emplace("template for", CodeKind::Keyword);
         for (const auto& entry : ReflectionHelp::entries)
-            if (!entry.key().starts_with("std::meta::access_context::")) words_.emplace(entry.name());
+            if (!entry.key().starts_with("std::meta::access_context::"))
+                words_.emplace(entry.name(), entry.signature.contains('(') ? CodeKind::Function : CodeKind::Type);
         hints.enableRuntime();
     }
 };
@@ -188,22 +199,22 @@ template<CodeLanguage... Services> struct LanguageRegistry {
                            "reinterpret_cast requires short signed sizeof static_assert static_cast switch this "
                            "throw try typedef typeid typename union virtual volatile wchar_t out in inout uniform "
                            "groupshared interface extension __target_switch";
-        LanguageData::add(keywords_, json_ ? "true false null" : keys);
+        LanguageData::add(keywords_, json_ ? "true false null" : keys, CodeKind::Keyword);
         words_ = keywords_;
         (void)((Services::accepts(ext) && (Services::populate(data), true)) || ...);
         if (json_) return;
-        hints.exportNames(words_);
+        hints.exportNames([&](std::string name) { words_.insert_or_assign(std::move(name), CodeKind::Function); });
 #if ALPHA_HAS_STATIC_REFLECTION
         auto reflect = [&]<class T> {
             using namespace std::meta;
-            words_.emplace(identifier_of(^^T));
+            words_.emplace(identifier_of(^^T), CodeKind::Type);
             static constexpr auto fields =
                 std::define_static_array(nonstatic_data_members_of(^^T, access_context::unprivileged()));
-            template for (constexpr auto member : fields) words_.emplace(identifier_of(member));
+            template for (constexpr auto member : fields) words_.emplace(identifier_of(member), CodeKind::Field);
         };
         [&]<class Canvas> {
             if constexpr (requires { Canvas::eachType(reflect); }) Canvas::eachType(reflect);
-            else LanguageData::add(words_, "Canvas RectTransform Button ProgressBar Slider");
+            else LanguageData::add(words_, "Canvas RectTransform Button ProgressBar Slider", CodeKind::Type);
         }.template operator()<Alpha::Engine::UI::GameCanvas>();
 #endif
     }

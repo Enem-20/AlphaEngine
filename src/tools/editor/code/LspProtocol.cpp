@@ -120,6 +120,11 @@ static std::optional<LspRange> range(const Value& v) {
 
 Object initialize(const std::filesystem::path& root) {
     const Array formats{"plaintext", "markdown"};
+    Array kinds;
+    for (int i = 1; i <= int(CodeKind::TypeParameter); ++i) kinds.emplace_back(i);
+    Object completion{{"completionItem", Object{{"snippetSupport", false}, {"documentationFormat", formats},
+                                                 {"labelDetailsSupport", true}}},
+                      {"completionItemKind", Object{{"valueSet", std::move(kinds)}}}};
     Object text{{"hover", Object{{"contentFormat", formats}}},
                 {"semanticTokens", SemanticLegend::capabilities()},
                 {"codeAction", Object{{"codeActionLiteralSupport", Object{{"codeActionKind", Object{
@@ -127,8 +132,7 @@ Object initialize(const std::filesystem::path& root) {
                 {"formatting", Object{}},
                 {"inlayHint", Object{}},
                 {"definition", Object{{"linkSupport", true}}},
-                {"completion",
-                 Object{{"completionItem", Object{{"snippetSupport", false}, {"documentationFormat", formats}}}}},
+                {"completion", std::move(completion)},
                 {"signatureHelp", Object{{"signatureInformation", Object{{"documentationFormat", formats}}}}},
                 {"publishDiagnostics", Object{{"versionSupport", true}}}};
     Object caps{{"general", Object{{"positionEncodings", Array{"utf-16"}}}},
@@ -321,10 +325,18 @@ std::vector<CodeSuggestion> completions(const Value& result, std::string_view pr
         }
         seen.insert(text);
         auto detail = markup(field(item, "detail"));
+        if (detail.empty()) {
+            const auto& labels = field(item, "labelDetails");
+            detail = markup(field(labels, "detail"));
+            auto description = markup(field(labels, "description"));
+            if (!description.empty() && !detail.empty()) detail += "  ";
+            detail += description;
+        }
         auto doc = markup(field(item, "documentation"));
         if (!doc.empty()) detail += "\n" + doc;
         if (!imports.empty()) detail = "Auto import: " + imports.front().text + "\n" + detail;
-        out.push_back({std::string(text), std::move(detail), bounds, std::move(imports)});
+        out.push_back({std::string(text), std::move(detail), bounds, std::move(imports),
+                       completionKind(number(field(item, "kind"), 0))});
         if (out.size() == 192) break;
     }
     return out;

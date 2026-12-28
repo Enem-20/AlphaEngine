@@ -90,20 +90,25 @@ public:
     }
 
     static bool suggest(View source, View prefix, bool lua, bool json, std::string& context,
-                        std::vector<std::string>& choices, CrossSymbols& index = WidgetSymbols::shared()) {
+                        std::vector<std::string>& choices, CrossSymbols& index = WidgetSymbols::shared(),
+                        CodeKind* kind = nullptr) {
         source = source.substr(source.size() > 4096 ? source.size() - 4096 : 0);
         auto offer = [&](View value) {
             if (value != prefix && value.starts_with(prefix) && !std::ranges::contains(choices, value))
                 choices.emplace_back(value);
         };
         if (!source.empty() && std::string_view("\"'#/:<.").contains(source.back()) &&
-            WidgetSymbols::suggest(index, source, json, offer) && !choices.empty()) return true;
+            WidgetSymbols::suggest(index, source, json, offer, kind) && !choices.empty()) return true;
         if (source.ends_with('"') || source.ends_with('\'')) {
             auto head = trim(source.substr(0, source.size() - 1));
-            if (WidgetSymbols::component(head, json)) index.complete("Component", {}, offer);
+            if (WidgetSymbols::component(head, json)) {
+                if (kind) *kind = CodeKind::Component;
+                index.complete("Component", {}, offer);
+            }
             if (head.ends_with("getComponent(") || head.ends_with("addComponent(") || head.ends_with(".node(") ||
                 (json && head.ends_with(':') && trim(head.substr(0,head.size()-1)).ends_with("\"type\""))) {
                 for (const auto& [name, type] : Schema::widgets()) offer(name);
+                if (kind) *kind = CodeKind::Type;
                 return true;
             }
             if (!choices.empty()) return true;
@@ -115,10 +120,12 @@ public:
                     return true;
                 }
                 if (name == "scope") {
+                    if (kind) *kind = CodeKind::EnumMember;
                     for (auto scope : {"Self","Subtree","Children","Descendants"}) offer(scope);
                     return true;
                 }
                 if (name == "theme" || name == "style") {
+                    if (kind) *kind = CodeKind::Style;
                     offer("Original");
                     if (name == "style") offer("Inherit");
                     for (auto& style : Alpha::Engine::UI::widgetStyles) offer(style.name);
@@ -129,6 +136,7 @@ public:
         auto* type = owner(source, lua, json);
         if (!type) return false;
         context = type->name;
+        if (kind) *kind = CodeKind::Property;
         for (const auto& [name, field] : type->fields) {
             if (!json && (field.kind == Schema::Kind::Children || name == "$schema" || name == "script")) continue;
             if (name == "onClick" && !json && (!lua || source.ends_with('.'))) continue;

@@ -1,4 +1,5 @@
 #pragma once
+#include "CodeKind.hpp"
 
 #include "CrossSymbols.hpp"
 
@@ -46,10 +47,11 @@ class WidgetSymbols {
                source.ends_with("hasComponent(") || source.ends_with("removeComponent(") ||
                source.ends_with("component(") || source.ends_with("componentType(");
     }
-    static bool suggest(CrossSymbols& index, View source, bool json, auto&& offer) {
+    static bool suggest(CrossSymbols& index, View source, bool json, auto&& offer, CodeKind* kind = nullptr) {
         if (source.empty()) return false;
         if (source.ends_with("Components::") || source.ends_with("getComponent<") ||
             source.ends_with("addComponent<") || source.ends_with("removeComponent<")) {
+            if (kind) *kind = CodeKind::Component;
             index.complete("Component", {}, offer);
             return true;
         }
@@ -65,15 +67,18 @@ class WidgetSymbols {
         if (path.ends_with('.') && (name == "readFrom" || name == "writeTo")) {
             path.remove_suffix(1);
             auto first = path.find('.');
+            if (kind) *kind = first == path.npos ? CodeKind::Component : CodeKind::Field;
             if (first == path.npos) index.complete("Component", {}, offer);
             else index.complete("Component field", path.substr(first + 1), offer);
             return true;
         }
         if (path.ends_with('#') && (widget || name == "attachTo" || name == "readFrom" || name == "writeTo")) {
+            if (kind) *kind = CodeKind::Widget;
             index.complete("Widget", path.substr(0, path.size() - 1), offer);
             return true;
         }
         if ((name == "shader" || name == "material") && (path.empty() || path.ends_with('/'))) {
+            if (kind) *kind = CodeKind::File;
             index.complete(name == "shader" ? "Shader" : "Material", {}, [&](View file) {
                 if (file.starts_with(path)) offer(file.substr(path.size()));
             });
@@ -81,6 +86,7 @@ class WidgetSymbols {
         }
         if (!path.empty()) return false;
         if (widget) {
+            if (kind) *kind = CodeKind::Reference;
             auto args = head.substr(call + 7);
             args.remove_prefix(std::min(args.size(), args.find_first_not_of(" \r\n\t")));
             if (args.empty()) {
@@ -93,10 +99,12 @@ class WidgetSymbols {
             return true;
         }
         if (name == "attachTo" || name == "readFrom" || name == "writeTo") {
+            if (kind) *kind = CodeKind::Screen;
             index.complete("Screen", {}, offer);
             return true;
         }
         if (json && name == "parent") {
+            if (kind) *kind = CodeKind::Widget;
             index.local(offer);
             return true;
         }
@@ -108,6 +116,7 @@ class WidgetSymbols {
             const auto start = head.find('"', shader + 8);
             if (start == head.npos) return false;
             auto value = head.substr(start + 1);
+            if (kind) *kind = CodeKind::Parameter;
             index.complete("Shader parameter", SymbolSource::shaderName(value.substr(0, value.find('"'))), offer);
             return true;
         }

@@ -1,4 +1,5 @@
 #pragma once
+#include "CodeKind.hpp"
 
 #include <Alpha/Contracts/Result.hpp>
 #include <filesystem>
@@ -32,7 +33,7 @@ class SchemaCatalog {
     void bind(std::span<const ComponentSource> sources);
     unsigned revision() const;
     bool complete(const Path& path, View beforePrefix, View prefix, std::vector<std::string>& choices,
-                  View suffix = {}) const;
+                  View suffix = {}, CodeKind* kind = nullptr) const;
     View hint(const Path& path, View beforePrefix, View key, View suffix = {}) const;
     std::optional<Issue> validate(const Path& path, View text, const Alpha::Json::Value& parsed) const;
     Alpha::Engine::Status exportTo(const Path& directory) const;

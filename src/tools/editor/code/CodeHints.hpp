@@ -139,9 +139,9 @@ class CodeHints {
             if (line.starts_with("function ")) add(std::string_view(line).substr(9));
     }
 
-    void exportNames(auto& words) const {
-        for (const auto& [key, signature] : functions_) words.insert(key.substr(key.find_last_of(".:") + 1));
-        for (const auto& [key, signature] : resolvedMethods_) words.insert(key.substr(key.find_last_of(".:") + 1));
+    void exportNames(auto&& offer) const {
+        for (const auto& [key, signature] : functions_) offer(key.substr(key.find_last_of(".:") + 1));
+        for (const auto& [key, signature] : resolvedMethods_) offer(key.substr(key.find_last_of(".:") + 1));
     }
     std::string_view owner(std::string_view key, std::string_view preceding, unsigned revision, bool pointer,
                            CodeBlocks& blocks, std::string_view source) const {

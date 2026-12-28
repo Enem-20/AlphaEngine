@@ -13,7 +13,35 @@ inline Status checkCodeHints() {
     auto single = [&](std::string_view name, std::string_view hint) {
         return doc.choices.size() == 1 && doc.choices.front() == name && doc.hint() == hint;
     };
+    auto suggests = [&](std::string_view candidate, CodeKind expected) {
+        auto item = std::ranges::find(doc.choices, candidate);
+        return item != doc.choices.end() && doc.choiceKind(item - doc.choices.begin()) == expected;
+    };
+    type("int distanceLeft = 0; distan");
+    if (!suggests("distanceLeft", CodeKind::Variable)) return fail("Missing variable kind");
+    type("struct Lantern {}; Lant");
+    if (!suggests("Lantern", CodeKind::Struct)) return fail("Missing struct kind");
+    type("local distanceLeft = 0\ndistan", "sample.lua");
+    if (!suggests("distanceLeft", CodeKind::Variable)) return fail("Missing Lua variable kind");
+    type("pri", "sample.lua");
+    if (!suggests("print", CodeKind::Function)) return fail("Missing Lua builtin kind");
+    type("function bag:describe(item) end\nbag:des", "sample.lua");
+    if (!suggests("describe", CodeKind::Method)) return fail("Missing Lua method kind");
+    type("norma", "light.slang");
+    if (!suggests("normalize", CodeKind::Function)) return fail("Missing Slang function kind");
+    type("floa", "light.slang");
+    if (!suggests("float3", CodeKind::Type)) return fail("Missing Slang type kind");
+    type(R"({"type":"Label","te)", "hud.ui.json");
+    if (!suggests("text", CodeKind::Property)) return fail("Missing JSON property kind");
+    type("ret");
+    doc.suggestions({{"retry", "bool", {}, {}, CodeKind::Variable}});
+    if (!suggests("retry", CodeKind::Variable) || !suggests("return", CodeKind::Keyword) ||
+        !doc.hasSuggestionDetail() || doc.hint() != "bool")
+        return fail("Mixed LSP and builtin kinds lost");
+    doc.accept();
+    if (doc.text != "retry") return fail("Inserted completion metadata");
     type("template<Application T> Status run(Runtime& runtime) { T app; app.st");
+    if (!suggests("start", CodeKind::Method)) return fail("Missing application method kind");
     if (!single("start", "app.start(Runtime& runtime) -> Status") || codeHelp(doc.hint()).empty())
         return fail("Missing application startup completion");
     doc.accept();

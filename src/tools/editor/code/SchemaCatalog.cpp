@@ -219,12 +219,12 @@ void SchemaCatalog::bind(std::span<const ComponentSource> sources) {
 unsigned SchemaCatalog::revision() const { return data_->revision; }
 
 bool SchemaCatalog::complete(const Path& path, View before, View prefix, std::vector<std::string>& choices,
-                             View suffix) const {
+                             View suffix, CodeKind* kind) const {
     auto format = Schema::format(path);
     if (format == Schema::Format::Other) return false;
     return Schema::Cursor(before, suffix).offer(format, data_->records(format), [&](View name, View) {
         if (name != prefix && name.starts_with(prefix) && choices.size() < 128) choices.emplace_back(name);
-    });
+    }, kind);
 }
 SchemaCatalog::View SchemaCatalog::hint(const Path& path, View before, View key, View suffix) const {
     auto& cache = data_->hint;

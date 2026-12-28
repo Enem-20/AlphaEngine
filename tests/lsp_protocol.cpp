@@ -195,13 +195,19 @@ void hints() {
     CHECK(help(nullptr, true).empty() && help(nullptr, false).empty());
 
     const Object edit{{"newText", "item"}, {"replace", span}, {"insert", span}};
-    const Array items{Object{{"label", "label"}, {"textEdit", edit}, {"detail", "int"}},
+    const Array items{Object{{"label", "label"}, {"textEdit", edit}, {"detail", "int"}, {"kind", 6}},
                       Object{{"label", "snippet"}, {"insertTextFormat", 2}},
                       Object{{"label", "extra"}, {"additionalTextEdits", Array{edit}}},
                       Object{{"label", "bad"}, {"textEdit", Object{{"range", reversed}}}},
                       Object{{"insertText", "word"}, {"label", "fallback"}}};
     auto choices = completions(Object{{"items", items}});
     CHECK(choices.size() == 2 && choices[0].text == "item" && choices[0].detail == "int");
+    CHECK(choices[0].kind == CodeKind::Variable && choices[1].kind == CodeKind::Unknown);
+    auto fn = completions(Array{Object{{"label", "foo"}, {"kind", 3},
+        {"labelDetails", Object{{"detail", "(float)"}, {"description", "int"}}}},
+        Object{{"label", "other"}, {"kind", 266}}});
+    CHECK(fn.size() == 2 && fn[0].kind == CodeKind::Function && fn[0].text == "foo");
+    CHECK(fn[0].detail == "(float)  int" && fn[1].kind == CodeKind::Unknown);
     CHECK(choices[0].range && choices[0].range->end == LspPosition{1, 5});
     CHECK(choices[1].text == "word" && !choices[1].range);
     Array many(200, Object{{"label", "name"}});

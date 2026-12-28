@@ -25,12 +25,13 @@ class CodeDocument {
     std::string original_;
     mutable unsigned compared_{};
     mutable bool changed_{};
-    std::set<std::string, std::less<>> words_, keywords_;
+    CodeWords words_, keywords_;
     CodeHints hints_;
     mutable CodeBlocks blocks_;
     std::string owner_;
     std::size_t prefix_{};
     std::vector<CodeSuggestion> semantic_;
+    CodeKind contextKind_{};
     mutable CodeLines index_;
     CodeLines& lines() const { return index_.ensure(text); }
     bool crlf_{}, bom_{}, lua_{}, json_{}, schemaChoices_{};
@@ -47,8 +48,10 @@ class CodeDocument {
             }
             auto from = i++;
             while (i < text.size() && word(text[i])) ++i;
-            if (i - from > 1 && !std::isdigit(static_cast<unsigned char>(text[from])))
-                words_.insert(text.substr(from, i - from));
+            if (i - from > 1 && !std::isdigit(static_cast<unsigned char>(text[from]))) {
+                auto entry = words_.try_emplace(text.substr(from, i - from), CodeKind::Unknown).first;
+                if (entry->second == CodeKind::Unknown) entry->second = localKind(text, from, i, lua_);
+            }
         }
     }
     std::string memberOwner(std::size_t at) const {
@@ -305,6 +308,7 @@ class CodeDocument {
         choices.clear();
         semantic_.clear();
         schemaChoices_ = false;
+        contextKind_ = CodeKind::Unknown;
         choice = 0;
         prefix_ = cursor;
         while (prefix_ && word(text[prefix_ - 1])) --prefix_;
@@ -317,20 +321,25 @@ class CodeDocument {
         if (color == Palette::codeString &&
             (!prefix_ || !std::string_view("\"'#/.").contains(text[prefix_ - 1]))) return;
         if (json_ && SchemaCatalog::shared().complete(path, source.substr(0, prefix_), prefix, choices,
-                                                       source.substr(cursor))) {
+                                                       source.substr(cursor), &contextKind_)) {
             schemaChoices_ = true;
             return;
         }
-        if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices)) return;
+        if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices,
+                                      WidgetSymbols::shared(), &contextKind_)) return;
+        contextKind_ = CodeKind::Unknown;
         if (color == Palette::codeString) return;
         if (!json_) owner_ = memberOwner(prefix_);
         if (owner_.empty()) owner_ = hints_.scope(source.substr(0, prefix_));
-        if (hints_.complete(owner_, prefix, choices)) return;
+        if (hints_.complete(owner_, prefix, choices)) {
+            if (!owner_.ends_with("::")) contextKind_ = CodeKind::Method;
+            return;
+        }
         if (!force && prefix.size() < 2) return;
         // A global dictionary is not a list of members of an unresolved receiver.
         if (owner_.ends_with('.') || (owner_.ends_with(':') && !owner_.ends_with("::"))) return;
-        for (auto it = words_.lower_bound(prefix); it != words_.end() && it->starts_with(prefix); ++it)
-            if (*it != prefix && (owner_.empty() || !keywords_.contains(*it))) choices.push_back(*it);
+        for (auto it = words_.lower_bound(prefix); it != words_.end() && it->first.starts_with(prefix); ++it)
+            if (it->first != prefix && (owner_.empty() || !keywords_.contains(it->first))) choices.push_back(it->first);
     }
     std::string_view signature(std::size_t start, std::size_t end) const {
         auto source = std::string_view(text);
@@ -357,6 +366,25 @@ class CodeDocument {
             if (!seen.contains(item)) merged.push_back(std::move(item));
         choices = std::move(merged);
         semantic_ = std::move(items);
+    }
+    CodeKind choiceKind(std::size_t i) const {
+        if (i >= choices.size()) return CodeKind::Unknown;
+        const bool fromServer = i < semantic_.size();
+        if (fromServer && semantic_[i].kind != CodeKind::Unknown) return semantic_[i].kind;
+        auto name = std::string_view(choices[i]);
+        const bool call = name.contains('(');
+        const auto key = name.substr(0, name.find('('));
+        if (contextKind_ != CodeKind::Unknown) return contextKind_;
+        if (auto known = words_.find(key); known != words_.end() && known->second != CodeKind::Unknown)
+            return known->second;
+        if (json_) return CodeKind::Property;
+        if (call || (fromServer && semantic_[i].detail.starts_with("function "))) return CodeKind::Function;
+        if (!owner_.empty() && !owner_.ends_with("::")) return CodeKind::Field;
+        return CodeKind::Unknown;
+    }
+    bool hasSuggestionDetail(int hovered = -1) const {
+        const auto index = std::size_t(hovered < 0 ? choice : hovered);
+        return index < semantic_.size() && !semantic_[index].detail.empty();
     }
     std::string_view hint(int hovered = -1) const {
         if (!choices.empty()) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "CodeKind.hpp"
 #include "SchemaModel.hpp"
 
 namespace Editor::Schema {
@@ -119,13 +120,14 @@ class Cursor {
         }
         before_ = trim(before_);
     }
-    bool offer(Format format, const Records& records, auto&& emit) const {
+    bool offer(Format format, const Records& records, auto&& emit, CodeKind* kind = nullptr) const {
         const auto block = object(before_);
         if (block.empty()) return false;
         const auto outer = before_.substr(0, before_.size() - block.size());
         const auto value = key(before_);
         const bool member = quoted_ && (before_.ends_with('{') || before_.ends_with(','));
         const bool widget = format == Format::Widgets || format == Format::Layout;
+        if (kind) *kind = member ? CodeKind::Property : CodeKind::Value;
         const auto context = parent(outer);
         if (format == Format::Layout && context.empty()) {
             const auto name = key(outer);
@@ -142,6 +144,7 @@ class Cursor {
         if (!widget && !field && context != "components") return false;
         if (widget && context != "children" && !trim(outer).empty()) return false;
         if (value == "type" && quoted_ && !field) {
+            if (kind) *kind = widget ? CodeKind::Widget : CodeKind::Component;
             for (const auto& [name, record] : records) emit(name, record.name);
             return !records.empty();
         }
@@ -164,6 +167,7 @@ class Cursor {
         }
         if (!record) return false;
         if (field && value == "name" && quoted_) {
+            if (kind) *kind = CodeKind::Field;
             for (const auto& [name, spec] : record->fields) emit(name, spec.hint);
             return true;
         }
