@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MeshBounds.hpp"
+#include "MeshPbrPass.hpp"
 #include <Alpha/Engine/Lighting3D.hpp>
 #include <Alpha/Engine/Camera3D.hpp>
 #include <Alpha/Contracts/Material.hpp>
@@ -28,7 +29,9 @@ class MeshLighting {
     std::vector<Pass> passes_;
     std::vector<unsigned> slots_;
     unsigned used_{};
-    bool enabled_{};
+    bool enabled_{}, advanced_{};
+    std::vector<pbr::Pass> advancedPasses_;
+    ProgramPtr perPixel_;
 
     const Surface3D& surface(unsigned worker,std::uint64_t id) const {
         static constexpr Surface3D fallback{};
@@ -46,6 +49,9 @@ public:
         }
         used_=0;
         enabled_=false;
+        if (!advanced_) advancedPasses_.clear();
+        else for (auto& pass:advancedPasses_) pass.clear();
+        advanced_=false;
     }
 
     void collect(unsigned worker,const auto& object,bool geometry) {
@@ -68,7 +74,7 @@ public:
         if (mat) bin.surfaces.push_back({object.id,*mat});
     }
 
-    Status prepare(unsigned count,auto cameraMask,auto forEachMesh) {
+    Status prepare(unsigned count,auto cameraMask,auto forEachMesh,bool perPixel=false) {
         enabled_=std::ranges::any_of(inputs_,[](const auto& b) {
             return !b.lamps.empty() || !b.probes.empty() || !b.surfaces.empty();
         });
@@ -95,13 +101,47 @@ public:
                 for (auto& p:bin.probes)
                     if ((mask&p.mask) && !lights.add(p.pose,p.value)) return fail("Invalid ReflectionProbe3D");
             }
-            if (!lights.castsShadows()) continue;
+            if (perPixel || !lights.castsShadows()) continue;
             bool valid=true;
             forEachMesh([&](unsigned worker,const Quad& item,const Transform& pose,const MeshBounds& box) {
                 if ((item.visibility&mask) && surface(worker,item.id).castShadows)
                     valid &= lights.occluder(unsigned(item.id),pose,box.half(),box.center());
             });
             if (!valid) return fail("Invalid 3D shadow bounds");
+        }
+        return {};
+    }
+
+    // The caller supplies the post-material quads and stable model data. Existing
+    // custom shader receivers keep their own program and can still cast shadows.
+    [[nodiscard]] Status finish(Snapshot& scene,const Host& host,const RenderQuality& quality,auto forEachMesh) {
+        if (!quality.advanced() || (!enabled_ && quality.environment.empty())) return {};
+        if (!quality.valid()) return fail("Invalid RenderQuality for 3D lighting");
+        if (!perPixel_) {
+            const auto version=host.nextResourceVersion?host.nextResourceVersion(host.context):0;
+            if (!version) return fail("Missing per-pixel lighting program version");
+            perPixel_=pbr::makeProgram(version);
+        }
+        advanced_=true;
+        unsigned count{};
+        forEachMesh([&](unsigned worker,Quad& quad,const Transform& pose,const MeshBounds& bounds,
+                        const Model& model,Vec3 eye) {
+            if (!quad.world()) return;
+            if (enabled_ && !(passes_[slots_[quad.pass]].mask & quad.visibility)) return;
+            count=std::max(count,quad.pass+1);
+            if (advancedPasses_.size()<count) advancedPasses_.resize(count);
+            advancedPasses_[quad.pass].record(quad,pose,bounds,model,eye,surface(worker,quad.id));
+        });
+        advancedPasses_.resize(count);
+        if (!count) return {};
+        pbr::Environment environment;
+        if (auto status=environment.load(host.resources(),quality); !status) return status;
+        for (unsigned i=0;i<count;++i) {
+            auto& pass=advancedPasses_[i];
+            if (pass.empty()) continue;
+            const auto mask=enabled_?passes_[slots_[i]].mask:~0u;
+            if (auto status=pass.publish(host,quality,environment,inputs_,mask,perPixel_,scene); !status)
+                return status;
         }
         return {};
     }

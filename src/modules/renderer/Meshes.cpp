@@ -1,4 +1,5 @@
 #include "Meshes.hpp"
+#include "MeshReduction.hpp"
 #include "GraphicsPlan.hpp"
 #include <atomic>
 #include <cmath>
@@ -77,7 +78,7 @@ Meshes::Group& Meshes::Bin::group(View source) {
 
 void Meshes::add(std::size_t worker, std::size_t index, const MeshRenderer& mesh, const Transform& transform, const MeshLod* lod) {
     if (lod) {
-        bins_[worker].pending.push_back({{index, transform}, &mesh, lod});
+        bins_[worker].pending.push_back({{index, transform, false, true}, &mesh, lod});
         return;
     }
     bins_[worker].group({Kind::File, mesh.model.path}).instances.push_back({index, transform});
@@ -119,7 +120,12 @@ Status Meshes::add(std::size_t worker, std::size_t index, std::uint64_t objectId
 }
 
 Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
-    auto status = prepare(services, scene, passes);
+    auto status = prepare(services, scene, passes, {});
+    reset();
+    return status;
+}
+
+void Meshes::reset() {
     lighting_.clear();
     for (auto& bin : bins_) {
         bin.pending.clear();
@@ -128,10 +134,95 @@ Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<
             group.changed.reset();
         }
     }
+}
+
+void Meshes::filter(Snapshot& scene) const {
+    views_.filter(scene);
+    if (!culled_) return;
+    for (auto& shard : scene.shards)
+        std::erase_if(shard.quads, [](const Quad& quad) {
+            return quad.world() && !quad.shader && !std::isfinite(quad.mesh->minimumAspect);
+        });
+}
+
+Status Meshes::optimize(const MeshServices& services, Snapshot& scene, const RenderQuality& q) {
+    if (q.occlusion) {
+        occlusion_.begin();
+        for (const auto& batch : batches_) {
+            const auto& key = active_[batch.model].slot->first;
+            if (key.kind != Kind::Primitive || (key.name != "cube" && key.name != "quad")) continue;
+            for (const auto& instance : *batch.instances) {
+                const auto& quad = scene.shards[batch.worker].quads[instance.index];
+                if (quad.visibility & views_.mask(quad.pass)) occlusion_.occluder(quad, key.name == "quad");
+            }
+        }
+    }
+    for (const auto& batch : batches_) {
+        auto& [key, slot] = *active_[batch.model].slot;
+        const bool simplify = q.autoLod && key.kind != Kind::Custom &&
+                              slot.last->indices.size() >= MeshReduction::minimumIndices;
+        if (!q.occlusion && !simplify) continue;
+        for (const auto& instance : *batch.instances) {
+            auto& quad = scene.shards[batch.worker].quads[instance.index];
+            auto& mesh = *quad.mesh;
+            if (instance.screen || quad.shader || mesh.stream || !(quad.visibility & views_.mask(quad.pass)) ||
+                !std::isfinite(mesh.minimumAspect)) continue;
+            if (q.occlusion && occlusion_.hidden(quad, slot.bounds)) {
+                // Keep the source for shadow casting until lighting is resolved.
+                mesh.minimumAspect = std::numeric_limits<float>::infinity();
+                culled_ = true;
+                continue;
+            }
+            if (!simplify || instance.manualLod) continue;
+            const unsigned level = MeshReduction::level(quad.z, q.lodDistance);
+            if (!level) continue;
+            if (!slot.levels) slot.levels = std::make_unique<Levels>();
+            auto& asset = slot.levels->assets[level-1];
+            auto& attempted = slot.levels->attempted[level-1];
+            if (!attempted) {
+                auto data = MeshReduction::simplify(*slot.last, slot.bounds, level);
+                if (!data.indices.empty()) {
+                    auto result = publish(services, std::move(data));
+                    if (!result) return std::unexpected(std::move(result).error());
+                    asset = std::move(*result);
+                }
+                attempted = true;
+            }
+            if (!asset) continue;
+            // prepare reserved all three levels before projection stored any pointers.
+            const auto index = level * active_.size() + batch.model;
+            if (index >= scene.models.size()) scene.models.resize(index+1);
+            auto& model = scene.models[index];
+            if (!model) model = asset;
+            mesh.model = &model;
+        }
+    }
+    return {};
+}
+
+Status Meshes::finish(const Host& host, Snapshot& scene, const RenderQuality& q, bool accepted) {
+    Status status{};
+    if (accepted && (q.autoLod || q.occlusion)) status = optimize(host, scene, q);
+    if (accepted && status && q.advanced()) {
+        status = lighting_.finish(scene, host, q, [&](auto visit) {
+            for (const auto& batch : batches_) {
+                auto& items = scene.shards[batch.worker].quads;
+                const auto& bounds = active_[batch.model].slot->second.bounds;
+                for (const auto& [index, transform, screen, manualLod] : *batch.instances) {
+                    auto& quad = items[index];
+                    if (screen || !(quad.visibility & views_.mask(quad.pass))) continue;
+                    visit(batch.worker, quad, transform, bounds, **quad.mesh->model, projections_.camera(quad.pass).eye);
+                }
+            }
+        });
+    }
+    reset();
     return status;
 }
 
-Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
+Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes, const RenderQuality& q) {
+    culled_ = false;
+    scene.groupInstances = q.batchInstances;
     const auto* choice = views_.primary();
     const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
     const bool hasMeshes = std::ranges::any_of(bins_, [](const Bin& b) { return !b.models.empty() || !b.pending.empty(); });
@@ -160,6 +251,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     }
     std::erase_if(cache_, [](const auto& entry) { return !entry.second.active; });
     for (const auto& item : active_) item.slot->second.active = false;
+    if (q.autoLod) scene.models.reserve(active_.size() * 3);
     scene.models.resize(active_.size());
     scene.meshes.resize(total);
     scene.irradiance.clear();
@@ -207,7 +299,9 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     auto load = [&](std::size_t i) noexcept -> Status {
         if (auto result = loadModel(i); !result) return result;
         auto& slot = active_[i].slot->second;
+        if (!q.autoLod) slot.levels.reset();
         if (!slot.boundsVersion || slot.boundsVersion != slot.last.version()) {
+            slot.levels.reset();
             slot.bounds.update(*slot.last);
             slot.boundsVersion = slot.last.version();
         }
@@ -219,18 +313,19 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         for (const auto& batch : batches_) {
             const auto& items = scene.shards[batch.worker].quads;
             const auto& bounds = active_[batch.model].slot->second.bounds;
-            for (const auto& [index,transform,screen] : *batch.instances)
+            for (const auto& [index,transform,screen,manualLod] : *batch.instances)
                 if (!screen) visit(batch.worker,items[index],transform,bounds);
         }
     };
-    if (auto status=lighting_.prepare(unsigned(passes.size()),[&](unsigned i){return views_.mask(i);},forEachMesh);
+    if (auto status=lighting_.prepare(unsigned(passes.size()),[&](unsigned i){return views_.mask(i);},forEachMesh,q.advanced());
         !status) return status;
-    if (lighting_.enabled()) scene.irradiance.resize(total);
+    const bool sampleFaces = lighting_.enabled() && !q.advanced();
+    if (sampleFaces) scene.irradiance.resize(total);
     auto project = [&](std::size_t i) noexcept -> Status {
         const auto& batch = batches_[i];
         auto& items = scene.shards[batch.worker].quads;
         auto out = batch.offset;
-        for (const auto& [index, transform, screen] : *batch.instances) {
+        for (const auto& [index, transform, screen, manualLod] : *batch.instances) {
             auto euler = transform.rotation;
             if (screen) euler.z = -euler.z;
             const auto axes = SceneProjection::rotation(euler);
@@ -266,7 +361,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
             items[index].mesh = &mesh;
             mesh.minimumAspect = active_[batch.model].slot->second.bounds.minimumAspect(mesh);
             items[index].z = mesh.rowW[3];
-            if (lighting_.enabled() && std::isfinite(mesh.minimumAspect))
+            if (sampleFaces && std::isfinite(mesh.minimumAspect))
                 lighting_.apply(batch.worker,items[index],transform,eye,
                                 active_[batch.model].slot->second.bounds,scene.irradiance[out-1]);
         }

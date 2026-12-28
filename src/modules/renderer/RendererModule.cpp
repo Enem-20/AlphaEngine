@@ -4,6 +4,7 @@
 #include "api/Renderer.hpp"
 #include "DesktopRenderer.hpp"
 #include "FrameOverlay.hpp"
+#include "FilmPlan.hpp"
 #include "FrameSubmission.hpp"
 #include "Materials.hpp"
 #include "MaterialCatalog.hpp"
@@ -20,15 +21,20 @@ using namespace Alpha::Engine;
 using namespace Alpha::Engine::Render;
 
 struct State {
-    struct alignas(64) Selection {
-        GraphicsProfile profile;
+    template<class Profile> struct Selection {
+        Profile profile;
         std::uint64_t id{};
         bool accepts(std::uint64_t candidate, int priority) const noexcept {
             return !id || priority > profile.priority || (priority == profile.priority && candidate < id);
         }
     };
     const Host& host;
-    std::vector<Selection> profiles;
+    struct alignas(64) Options {
+        Selection<GraphicsProfile> style;
+        Selection<RenderQuality> quality;
+    };
+    std::vector<Options> profiles;
+    FilmPlan film;
     Snapshot scene;
     std::unique_ptr<FrameSubmission> submission;
     FrameOverlay overlay;
@@ -73,24 +79,49 @@ struct State {
 
     Status draw() {
         if (renderer.backend() == GraphicsBackend::None) return {};
-        auto geometry = meshes.resolve(host, scene, plan.passes());
+        const Selection<GraphicsProfile>* choice = nullptr;
+        const Selection<RenderQuality>* quality = nullptr;
+        for (auto& options : profiles) {
+            auto select = [](auto& selected, auto& candidate) {
+                if (candidate.id && (!selected || selected->accepts(candidate.id, candidate.profile.priority)))
+                    selected = &candidate;
+            };
+            select(choice,options.style);
+            select(quality,options.quality);
+        }
+        auto style = choice ? plan.style(choice->profile) : plan.style();
+        RenderQuality q;
+        const bool invalid = quality && !quality->profile.valid();
+        if (quality && !invalid) {
+            q = quality->profile;
+            const auto& caps = renderer.limits();
+            const bool modern = renderer.backend() == GraphicsBackend::OpenGL33 || renderer.usesSpirv();
+            if (!modern || caps.words < pbr::words || caps.samplers < 2) {
+                q.perPixel = false;
+                q.shadowSize = 0;
+                q.environment.clear();
+            }
+            if (!modern || (style && style->graph) || (choice && !choice->profile.postProcessing)) {
+                q.bloom = q.ssao = q.toneMap = false;
+            }
+        }
+        for (auto& options : profiles) options.style.id = options.quality.id = 0;
+        auto geometry = meshes.begin(host, scene, plan.passes(), q);
         auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
         auto* capture = host.frame ? host.frame->capture : nullptr;
         const auto beforeOverlay = capture ? scene.shards.back().quads.size() : 0;
         auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits(),
                                           &meshes.projections(), plan.passes());
         catalog.refresh(host);
-        const Selection* choice = nullptr;
-        for (const auto& candidate : profiles)
-            if (candidate.id && (!choice || choice->accepts(candidate.id, candidate.profile.priority)))
-                choice = &candidate;
-        for (auto& candidate : profiles) candidate.id = 0;
         bool rejected = false;
         for (auto& shard : scene.shards) {
             rejected |= shard.rejected;
             shard.rejected = false;
         }
+        auto shading = meshes.finish(host, scene, q, geometry && frame && resolved && !rejected && !invalid);
+        if (invalid) return fail("Invalid RenderQuality");
         if (!geometry) return geometry;
+        if (!shading) return shading;
         if (!frame) return frame;
         if (!resolved) return resolved;
         if (rejected) {
@@ -100,7 +131,7 @@ struct State {
         const auto overlays = capture ? scene.shards.back().quads.size() - beforeOverlay : 0;
         meshes.filter(scene);
         const bool vk = renderer.usesSpirv();
-        auto style = choice ? plan.style(choice->profile) : plan.style();
+        style = film.compose(host,scene,style,q,meshes.projections().camera(0).focal);
         if (capture) {
             if (!submission || capture->pending()) submission = std::make_unique<FrameSubmission>();
             submission->submit(*capture, scene, style, overlays, plan.passes(), renderer.backend(), materials);
@@ -142,9 +173,17 @@ void gather(State& state, const View* object) noexcept {
         const auto* view = object->template get<CameraView>();
         state.meshes.camera(index, object->id, *camera, t, view ? *view : CameraView{});
     }
-    if (profile && state.profiles[index].accepts(object->id, profile->priority)) {
-        state.profiles[index].profile = *profile;
-        state.profiles[index].id = object->id;
+    auto choose = [&](auto& selection,const auto* value) {
+        if (value && selection.accepts(object->id, value->priority)) {
+            selection.profile = *value;
+            selection.id = object->id;
+        }
+    };
+    choose(state.profiles[index].style,profile);
+    const auto reader = object->components;
+    if (reader.find && reader.count && (reader.count > 1 || !sources)) {
+        auto option = reader.find(reader.context, RenderQuality::type);
+        choose(state.profiles[index].quality,static_cast<const RenderQuality*>(option.instance));
     }
     if (!sources) return;
     auto& shard = state.scene.shards[index];

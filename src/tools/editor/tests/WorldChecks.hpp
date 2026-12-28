@@ -2,6 +2,43 @@
 #include "WorldStudio.hpp"
 
 namespace Editor {
+inline Status checkWorldDependencies(const std::filesystem::path& root, Scene scene) {
+    auto dir = root / "assets";
+    std::filesystem::create_directories(dir);
+    std::string mesh{"AMO1"};
+    mesh.resize(12 + 3 * 32 + 3 * 4);
+    mesh[4] = mesh[8] = 3;
+    mesh[112] = 1;
+    mesh[116] = 2;
+    std::string bmp{"BM"};
+    bmp.resize(32);
+    bmp[18] = 4;
+    bmp[22] = 2;
+    if (!writeDocumentFile(dir / "world-test.amesh", mesh) ||
+        !writeDocumentFile(dir / "world-test.bmp", bmp) ||
+        !writeDocumentFile(dir / "world-test.mat", R"({"texture":"world-test.bmp"})"))
+        return fail("Could not create world asset fixtures");
+    scene.objects.back().model = "world-test.amesh";
+    scene.objects.back().material = "world-test.mat";
+    Authoring::WorldFiles files;
+    Authoring::WorldBake bake;
+    bake.regions.resize(1);
+    bake.regions.front().objects.push_back(scene.objects.back().id);
+    if (auto s = files.inspect(dir, scene); !s) return s;
+    auto deps = files.partition(bake);
+    if (deps.assets.size() != 2 || deps.largestVram != 140 || deps.largestPsVram != 16)
+        return fail("Incorrect world mesh or texture budget");
+    auto manifest = World::Output::manifest("WorldFixture", World::Draft{}, bake, deps);
+    if (!manifest || !manifest->contains("WorldAssetPlan assets") || !manifest->contains("world-test.bmp"))
+        return fail("Missing generated world dependencies");
+    auto persistent = scene.objects.back();
+    persistent.id += 1;
+    scene.objects.push_back(persistent);
+    if (auto s = files.inspect(dir, scene); !s) return s;
+    if (!files.partition(bake).assets.empty()) return fail("Streaming can evict a persistent asset");
+    return {};
+}
+
 inline Status checkWorldEditor(const std::filesystem::path& root) {
     Document doc(root / "assets/scenes.json");
     auto& scene = doc.edit.scene();
@@ -9,6 +46,7 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
     Object wall{"Wall", "Rectangle", 160, 120, 32, 32, "#ffffff"};
     wall.components.push_back({"RigidBody2D", {{"fixed", 1}}});
     scene.append(wall);
+    if (auto s = checkWorldDependencies(root, scene); !s) return s;
     auto source = Authoring::WorldScene::capture(scene, true);
     if (source.objects.size() != 1 || source.objects.front().role != Authoring::WalkRole::Wall)
         return fail("World did not capture fixed body");

@@ -2,6 +2,7 @@
 #include "ShaderDocument.hpp"
 #include "ShaderPreview.hpp"
 #include "ShaderGpuPreview.hpp"
+#include "ShaderExtensionChecks.hpp"
 
 namespace Editor {
 inline Alpha::Engine::Status checkShaderGraph(const std::filesystem::path& dir) {
@@ -135,6 +136,6 @@ inline Alpha::Engine::Status checkShaderGraph(const std::filesystem::path& dir) 
     if (!storage.save(*loaded, "Second")) return fail("Graph Save As failed");
     fs::create_directory_symlink(root / "assets/shaders", root / "link", ec);
     if (!ec && storage.open(root / "link/Wall.shadergraph.json")) return fail("Graph followed a directory link");
-    return {};
+    return checkShaderExtensions(storage,root);
 }
 }

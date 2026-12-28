@@ -64,7 +64,7 @@ struct Framebuffers {
 struct FrameTarget {
     struct Spec {
         GLsizei w{}, h{};
-        bool depth{}, scene{};
+        bool depth{}, scene{}, hdr{};
         bool operator==(const Spec&) const = default;
     };
     Spec spec;
@@ -94,9 +94,9 @@ struct FrameTarget {
 
     static Status allocate(FrameTarget& slot, const auto& gl, GLenum format, bool msaa) {
         const auto& fb = gl.framebuffers;
-        const auto [w, h, depth, scene] = slot.spec;
+        const auto& [w, h, depth, scene, hdr] = slot.spec;
         const std::uint64_t pixels = std::uint64_t(w) * h;
-        slot.bytes = pixels * (format == GL_R16 ? 2 : 4);
+        slot.bytes = pixels * (format == GL_R16 ? 2 : format == GL_RGBA16F ? 8 : 4);
         gl.genTextures(1, &slot.texture);
         gl.bindTexture(GL_TEXTURE_2D, slot.texture);
         gl.texImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -110,7 +110,7 @@ struct FrameTarget {
         fb.bind(GL_FRAMEBUFFER, slot.output);
         fb.attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, slot.texture, 0);
         auto buffer = [&](GLuint& id, GLenum attachment, GLenum internal) {
-            const unsigned pixelBytes = internal == GL_DEPTH_COMPONENT16 || internal == GL_R16 ? 2 : 4;
+            const unsigned pixelBytes = internal == GL_DEPTH_COMPONENT16 || internal == GL_R16 ? 2 : internal == GL_RGBA16F ? 8 : 4;
             slot.bytes += pixels * pixelBytes * (msaa ? gl.msaaSamples : 1u);
             fb.generateStorage(1, &id);
             fb.bindStorage(GL_RENDERBUFFER, id);
@@ -143,8 +143,10 @@ struct FrameTarget {
         const auto& fb = gl.framebuffers;
         const bool msaa = requested.scene && gl.msaaSamples > 1 &&
             gl.msaaSamples <= static_cast<unsigned>(fb.maxSamples);
-        for (const auto format : {GL_R32F, GL_R16, GL_RGBA8}) {
-            if (format != GL_RGBA8 && (!requested.depth || !fb.red || (format == GL_R32F && !fb.floating)))
+        for (const auto format : {GL_RGBA16F, GL_R32F, GL_R16, GL_RGBA8}) {
+            if (format == GL_RGBA16F) {
+                if (!requested.hdr || requested.depth || !fb.floating) continue;
+            } else if (format != GL_RGBA8 && (!requested.depth || !fb.red || (format == GL_R32F && !fb.floating)))
                 continue;
             for (bool multi = msaa;; multi = false) {
                 drop(gl);
@@ -244,7 +246,7 @@ public:
                 return fail("OpenGL graph target exceeds device limits: " + node.name);
             auto& request = requests_[node.slot];
             const Spec spec{static_cast<int>(w), static_cast<int>(h), node.kind == GraphKind::Depth,
-                            scene || request.spec.scene};
+                            scene || request.spec.scene, graph.hdr};
             if (request.producer != UINT32_MAX && (request.spec.w != spec.w || request.spec.h != spec.h ||
                                                    request.spec.depth != spec.depth))
                 return fail("Incompatible OpenGL graph slot: " + node.name);
@@ -279,7 +281,7 @@ public:
         if (node.slot == UINT32_MAX) return;
         const auto& fb = gl.framebuffers;
         const auto& slot = slots_[node.slot];
-        const auto [w, h, depth, scene] = slot.spec;
+        const auto w = slot.spec.w, h = slot.spec.h;
         if (!fb.bind) {
             gl.bindTexture(GL_TEXTURE_2D, slot.texture);
             fb.copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);

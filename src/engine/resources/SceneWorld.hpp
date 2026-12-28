@@ -1,6 +1,8 @@
 #pragma once
 #include <Alpha/Engine/WorldChunk.hpp>
 #include <Alpha/Engine/WorldStream.hpp>
+#include <Alpha/Engine/WorldAssets.hpp>
+#include <Alpha/Engine/detail/StreamModels.hpp>
 #include <cstring>
 #if ALPHA_PS1
 #include <Alpha/Engine/GameList.hpp>
@@ -19,6 +21,7 @@ struct WorldDefinition {
     Vec3 fallback;
     unsigned focusId, budget;
     bool flat;
+    const WorldAssetPlan* assets{};
 };
 
 namespace detail {
@@ -90,11 +93,16 @@ class WorldBindings {
 
 // One instance per scene session. It never owns GameObjects. Only static entries
 // in the generated manifest participate, so cameras and dynamic actors keep ticking.
-template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = detail::WorldReader> class SceneWorld {
+template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = detail::WorldReader,
+          bool WithAssets = requires(RuntimeType& r) { r.resources(); }>
+class SceneWorld {
     const WorldDefinition* world_{};
     detail::WorldBindings bindings_;
     RuntimeType* runtime_{};
     Scenes* scenes_{};
+    struct Empty {};
+    [[no_unique_address]] std::conditional_t<WithAssets, WorldAssets<Slots, detail::StreamModels<RuntimeType>>, Empty>
+        assets_;
     WorldStream<Slots, Reader> stream_;
     unsigned revision_{};
     bool ready_{};
@@ -131,7 +139,18 @@ template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = de
                                   return static_cast<SceneWorld*>(p)->enter(i, b);
                               },
                               [](void* p, unsigned i) { static_cast<SceneWorld*>(p)->activate(i, false); }};
-            if (auto s = stream_.open(runtime, found->regions, hooks, found->budget); !s) return s;
+            const RegionPreparation* stage{};
+            if (found->assets) {
+                if constexpr (WithAssets) {
+                    if (auto s = assets_.open(runtime, *found->assets, unsigned(found->regions.size())); !s) return s;
+                    stage = assets_.stage();
+                } else
+                    return fail("Asset streaming is disabled for this world");
+            }
+            if (auto s = stream_.open(runtime, found->regions, hooks, found->budget, stage); !s) {
+                if constexpr (WithAssets) assets_.close();
+                return s;
+            }
             world_ = found;
             for (unsigned i = 0; i < found->regions.size(); ++i) activate(i, false);
         }
@@ -155,6 +174,7 @@ template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = de
             // without dispatching leave callbacks into the new scene.
             scenes_ = nullptr;
             stream_.close();
+            if constexpr (WithAssets) assets_.close();
             world_ = nullptr;
             ready_ = false;
         }
@@ -176,11 +196,20 @@ template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = de
         return stream_.update(runtime, eye);
     }
     StreamUsage usage() const { return world_ ? stream_.usage() : StreamUsage{}; }
+    WorldAssetUsage assetUsage() const {
+        if constexpr (WithAssets)
+            return assets_.usage();
+        else
+            return {};
+    }
     void each(auto&& visit) const {
         stream_.each([&](unsigned id, auto bytes) {
             if (auto chunk = WorldChunk::open(bytes)) visit(id, *chunk);
         });
     }
 };
+
+template <class RuntimeType, class Scenes, bool WithAssets>
+using WorldSession = SceneWorld<RuntimeType, Scenes, 4, detail::WorldReader, WithAssets>;
 
 } // namespace Alpha::Engine

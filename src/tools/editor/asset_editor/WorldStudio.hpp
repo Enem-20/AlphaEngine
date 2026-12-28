@@ -8,10 +8,12 @@ class WorldStudio {
     World::Hashes hashes_;
     World::Map map_;
     Authoring::WorldSource source_;
+    Authoring::WorldFiles files_;
+    Authoring::WorldDependencies assets_;
     Result<Authoring::WorldBake> bake_;
     std::vector<Vec3> path_;
     std::string issue_;
-    int route_{}, object_{-1}, point_{-1}, scroll_{};
+    int route_{}, object_{-1}, point_{-1}, scroll_{}, panelHeight_{};
     bool dragging_{}, moved_{};
     unsigned desktop_{64 * 1024 * 1024}, ps1_{32768};
     Authoring::WorldBudget pcBudget_{}, discBudget_{};
@@ -54,6 +56,7 @@ class WorldStudio {
             const auto maximum = doc_.value.settings.budget;
             pcBudget_ = bake_->forecast(std::min(maximum, desktop_), false);
             discBudget_ = bake_->forecast(std::min(maximum, ps1_), true);
+            assets_ = files_.partition(*bake_);
             map_.cache(bake_->grid);
         }
         trace();
@@ -231,6 +234,7 @@ class WorldStudio {
         step("Load margin", s.margin, s.pitch, 0, 100000);
         field("Budget (KiB)", s.budget / 1024.f,
               [&](int d) { s.budget = std::clamp(d > 0 ? s.budget * 2 : s.budget / 2, 256u, 1u << 30); });
+        panelHeight_ = y + 8;
         if (!bake_) return;
         ui.text({10, y, 296, 24},
                 std::to_string(bake_->regions.size()) + " chunks    " + std::to_string(bake_->managed) + " objects");
@@ -253,6 +257,28 @@ class WorldStudio {
         forecast("PC", pcBudget_);
         forecast("PS1", discBudget_);
         ui.text({10, y, 296, 24}, "Index + 4 slots. PS1 incl. CD padding", Palette::muted);
+        y += 32;
+        ui.text({10, y, 296, 24}, "Streamed assets (" + std::to_string(assets_.assets.size()) + ")", Palette::heading);
+        y += 24;
+        auto budget = [&](std::string_view name, unsigned& value, unsigned maximum) {
+            field(name, value / 1024.f,
+                  [&](int d) { value = std::clamp(d > 0 ? value * 2 : value / 2, 1024u, maximum); });
+        };
+        auto largest = [&](std::uint64_t ram, std::uint64_t video, unsigned r, unsigned v) {
+            auto kib = [](std::uint64_t n) { return std::to_string((n + 1023) / 1024); };
+            ui.text({10, y, 296, 24}, "Largest (est.)  " + kib(ram) + " / " + kib(video) + " KiB",
+                    ram > r || video > v ? Palette::warning : Palette::muted);
+            y += 26;
+        };
+        budget("PC RAM (KiB)", s.ram, 1u << 30);
+        budget("PC VRAM (KiB)", s.vram, 1u << 30);
+        largest(assets_.largestRam, assets_.largestVram, s.ram, s.vram);
+        budget("PS1 RAM (KiB)", s.psRam, 2u << 20);
+        budget("PS1 VRAM (KiB)", s.psVram, 1u << 20);
+        largest(assets_.largestPsRam, assets_.largestPsVram, s.psRam, s.psVram);
+        if (assets_.external)
+            ui.text({10, y, 296, 24}, std::to_string(assets_.external) + " external assets", Palette::warning);
+        panelHeight_ = y + (assets_.external ? 32 : 8);
     }
 
   public:
@@ -282,6 +308,7 @@ class WorldStudio {
         auto scene = std::ranges::find(scenes, draft.scene, &Scene::name);
         if (scene == scenes.end()) return fail("World scene is missing. Restore its name or update the world source");
         source_ = Authoring::WorldScene::capture(*scene, draft.flat);
+        if (auto s = files_.inspect(root / "assets", *scene); !s) return s;
         limits();
         rebuild();
         return {};
@@ -290,7 +317,7 @@ class WorldStudio {
     Status save() {
         if (!bake_) return fail(bake_.error());
         if (!pcBudget_.fitsOne()) return fail("Increase Budget or use smaller chunks");
-        return World::Output::save(doc_, *bake_, hashes_);
+        return World::Output::save(doc_, *bake_, hashes_, assets_);
     }
     void draw(Surface& ui, Window* window, float) {
         if (!doc_.chrome(ui, window, "World Editor", [&] { return save(); }, [&] { rebuild(); })) return;
@@ -307,7 +334,7 @@ class WorldStudio {
         ui.fill(area, Palette::inset);
         ui.region(area, 0, 0, area.w, area.h, [&] { interact(ui); });
         ui.fill(side, Palette::panel);
-        scroll_ = std::clamp(scroll_ + ui.scroll(side) * 42, 0, std::max(0, 640 - side.h));
+        scroll_ = std::clamp(scroll_ + ui.scroll(side) * 42, 0, std::max(0, panelHeight_ - side.h));
         ui.region(side, 0, scroll_, side.w, side.h, [&] { panel(ui, window); });
         ui.text({8, ui.height - 61, w - 10, 24},
                 issue_.empty() ? (map_.objects ? "Click object    Wheel zoom    Middle pan"

@@ -1,0 +1,181 @@
+#include "Check.hpp"
+#include "../src/modules/renderer/MeshOcclusion.hpp"
+
+using namespace Alpha::Engine;
+using namespace Alpha::Engine::Render;
+
+namespace {
+MeshBounds unit() {
+    constexpr ModelVertex corners[]{{-.5f,-.5f,-.5f},{.5f,.5f,.5f}};
+    MeshBounds box;
+    box.update(Model{corners,{}});
+    return box;
+}
+Quad opaque(MeshDraw& mesh) {
+    return {.color={1,1,1,1},.blend=MaterialBlend::Opaque,.mesh=&mesh};
+}
+MeshDraw wall() {
+    return {.rowX={2,0,0,0},.rowY={0,-2,0,0},.rowW={0,0,-1,3}};
+}
+
+void depthAndCoverage() {
+    MeshOcclusion view;
+    auto front=wall();
+    auto back=MeshDraw{.rowW={0,0,-1,8}};
+    const auto blocker=opaque(front), target=opaque(back);
+    auto bounds=unit();
+    CHECK(!view.hidden(target,bounds));
+    view.occluder(blocker);
+    CHECK(view.hidden(target,bounds));
+    CHECK(!view.hidden(blocker,bounds));
+    back.rowW[3]=4;
+    CHECK(!view.hidden(target,bounds)); // touching the far side of the wall
+    back.rowW[3]=4.001f;
+    CHECK(!view.hidden(target,bounds)); // smaller than the depth precision margin
+    back.rowW[3]=2;
+    CHECK(!view.hidden(target,bounds));
+    back.rowW[3]=8;
+    back.rowX[3]=2.8f;
+    CHECK(!view.hidden(target,bounds)); // only partially covered
+    back.rowX[3]=0;
+    CHECK(view.hidden(target,bounds));
+    view.begin();
+    CHECK(!view.hidden(target,bounds));
+    front.rowW[3]=.54f;
+    view.occluder(blocker);
+    CHECK(!view.hidden(target,bounds)); // near-plane intersection
+    front=wall();
+    front.rowY=front.rowX;
+    view.occluder(blocker);
+    CHECK(!view.hidden(target,bounds));
+    front=wall();
+    front.rowW[2]=0;
+    view.occluder(blocker);
+    CHECK(!view.hidden(target,bounds));
+    view.occluder(blocker,true); // a real unit quad is planar by design
+    CHECK(view.hidden(target,bounds));
+    back.rowW[3]=.5f;
+    CHECK(!view.hidden(target,bounds));
+    back.rowW[3]=8;
+    back.rowY[0]=std::numeric_limits<float>::quiet_NaN();
+    CHECK(!view.hidden(target,bounds));
+    back.rowY[0]=0;
+    bounds.update(Model{});
+    CHECK(!view.hidden(target,bounds));
+}
+
+void exclusions() {
+    MeshOcclusion view;
+    auto front=wall();
+    MeshDraw back{.rowW={0,0,-1,8}};
+    auto a=opaque(front),b=opaque(back);
+    const auto bounds=unit();
+    auto rejected=[&](auto change) {
+        view.begin();
+        MeshDraw copy=front;
+        auto item=opaque(copy);
+        change(item);
+        view.occluder(item);
+        CHECK(!view.hidden(b,bounds));
+        view.begin();
+        view.occluder(a);
+        CHECK(view.hidden(b,bounds));
+        copy=back;
+        item=opaque(copy);
+        change(item);
+        CHECK(!view.hidden(item,bounds));
+    };
+    const ShaderDraw custom{};
+    const VertexStream stream{};
+    rejected([&](Quad& q){q.shader=&custom;});
+    rejected([&](Quad& q){q.mesh->stream=&stream;});
+    rejected([](Quad& q){q.pass=3;});
+    rejected([](Quad& q){q.visibility=3;});
+    rejected([](Quad& q){q.color[3]=.5f;});
+    rejected([](Quad& q){q.state.wireframe=true;});
+    rejected([](Quad& q){q.state.depthWrite=0;});
+    rejected([](Quad& q){q.state.depth=Compare::Off;});
+    rejected([](Quad& q){q.state.stencil=Compare::Equal;});
+    rejected([](Quad& q){q.state.colorMask=3;});
+    rejected([](Quad& q){q.blend=MaterialBlend::Alpha;});
+    rejected([](Quad& q){q.overlayWindow=1;});
+    rejected([](Quad& q){q.mesh->screen=true;});
+    rejected([](Quad& q){q.mesh=nullptr;});
+    view.begin();
+    for (unsigned slot=0;slot<64;++slot) {
+        a.pass=slot;
+        view.occluder(a);
+    }
+    CHECK(view.hidden(b,bounds));
+    b.pass=63;
+    CHECK(!view.hidden(b,bounds)); // views over the memory budget remain visible
+}
+
+void perspectives() {
+    // Compare rasterized rejection against an independent ray / box slab
+    // intersection for every corner of each rejected box.
+    const auto bounds=unit();
+    MeshOcclusion view;
+    MeshDraw back{.rowW={0,0,-1,9}};
+    unsigned hidden{};
+    for (unsigned angle=0;angle<40;++angle) {
+        const float c=std::cos(.15f*angle),s=std::sin(.15f*angle);
+        MeshDraw front{.rowX={2.5f*c,0,.65f*s,.4f},.rowY={0,2,0,-.3f},.rowW={-2.5f*s,0,.65f*c,3}};
+        view.begin();
+        view.occluder(opaque(front));
+        for (int x=-8;x<=8;++x) for (int y=-8;y<=8;++y) {
+            back.rowX[3]=x*.7f;
+            back.rowY[3]=y*.7f;
+            if (!view.hidden(opaque(back),bounds)) continue;
+            ++hidden;
+            for (double w:{8.5,9.5}) for (double i:{-.5,.5}) for (double j:{-.5,.5}) {
+                const auto u=(back.rowX[3]+i)/w,v=(back.rowY[3]+j)/w;
+                double enter=0,leave=w;
+                auto slab=[&](double origin,double ray,double half) {
+                    if (std::abs(ray)<1.e-10) {
+                        CHECK(std::abs(origin)<=half);
+                        return;
+                    }
+                    const auto a=(-half-origin)/ray,b=(half-origin)/ray;
+                    enter=std::max(enter,std::min(a,b));
+                    leave=std::min(leave,std::max(a,b));
+                };
+                slab(3*s-.4*c,c*u-s,1.25);
+                slab(.3,v,1);
+                slab(-.4*s-3*c,s*u+c,.325);
+                CHECK(enter<leave);
+            }
+        }
+    }
+    CHECK(hidden>500);
+}
+
+void silhouette() {
+    MeshOcclusion view;
+    MeshDraw front{.rowX={1.5f,1.5f,0,0},.rowY={-1.5f,1.5f,0,0},.rowW={0,0,-1,3}};
+    MeshDraw back{.rowW={0,0,-1,8}};
+    const auto bounds=unit();
+    view.occluder(opaque(front));
+    CHECK(view.hidden(opaque(back),bounds));
+    back.rowX[3]=back.rowY[3]=3;
+    CHECK(!view.hidden(opaque(back),bounds));
+    // Nearest face is a diamond with |x/w|+|y/w| <= 1.5 / 2.5.
+    // Every corner of every rejected box must be strictly inside that diamond.
+    unsigned hidden{};
+    for (int x=-24;x<=24;++x) for (int y=-24;y<=24;++y) {
+        back.rowX[3]=.25f*x;
+        back.rowY[3]=.25f*y;
+        if (!view.hidden(opaque(back),bounds)) continue;
+        ++hidden;
+        CHECK((std::abs(back.rowX[3])+std::abs(back.rowY[3])+1.f)/7.5f < .6f);
+    }
+    CHECK(hidden>100);
+}
+}
+
+int main() {
+    depthAndCoverage();
+    exclusions();
+    silhouette();
+    perspectives();
+}

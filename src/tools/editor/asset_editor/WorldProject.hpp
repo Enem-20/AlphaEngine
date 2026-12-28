@@ -3,6 +3,7 @@
 #include "AssetFingerprint.hpp"
 #include "StudioDocument.hpp"
 #include <Alpha/Engine/Authoring/WorldScene.hpp>
+#include <Alpha/Engine/Authoring/WorldFiles.hpp>
 #include <Alpha/Json/Json.hpp>
 #include <charconv>
 
@@ -39,6 +40,10 @@ struct Draft {
                                                      {"margin", settings.margin},
                                                      {"side", int(settings.side)},
                                                      {"budget", int(settings.budget)},
+                                                     {"assetRam", int(settings.ram)},
+                                                     {"assetVram", int(settings.vram)},
+                                                     {"psAssetRam", int(settings.psRam)},
+                                                     {"psAssetVram", int(settings.psVram)},
                                                      {"rules", std::move(rules)},
                                                      {"routes", std::move(paths)},
                                                      {"outputs", std::move(outputs)}});
@@ -75,6 +80,10 @@ struct Draft {
         s.margin = number(doc->find("margin"));
         s.side = unsigned(integer(doc->find("side")));
         s.budget = unsigned(integer(doc->find("budget")));
+        if (auto value = doc->find("assetRam")) s.ram = unsigned(integer(value));
+        if (auto value = doc->find("assetVram")) s.vram = unsigned(integer(value));
+        if (auto value = doc->find("psAssetRam")) s.psRam = unsigned(integer(value));
+        if (auto value = doc->find("psAssetVram")) s.psVram = unsigned(integer(value));
         auto rules = array(doc->find("rules")), paths = array(doc->find("routes")),
              outputs = array(doc->find("outputs"));
         if (!s.valid() || !rules || !paths || paths->empty() || paths->size() > 32 || !outputs ||
@@ -166,13 +175,16 @@ struct Output {
     static std::string path(const std::string& name, unsigned i) {
         return "worlds/" + name + "/chunk-" + std::to_string(i) + ".bin";
     }
-    static Result<std::string> manifest(const std::string& name, const Draft& draft, const WorldBake& bake) {
+    static Result<std::string> manifest(const std::string& name, const Draft& draft, const WorldBake& bake,
+                                        const WorldDependencies& files = {}) {
         if (name.empty() || name.size() > 32 || name.front() < 'A' || name.front() > 'Z' ||
             name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != name.npos ||
             name.contains("__"))
             return fail("World name must start with A-Z and use a short C++ identifier");
         if (bake.regions.empty()) return fail("Cannot export an empty world");
-        std::string out = "// AlphaEngine world v1\n#pragma once\n#include <Alpha/Engine/WorldStream.hpp>\n";
+        std::string out = "// AlphaEngine world v1\n";
+        if (!files.assets.empty()) out += "// AlphaEngine world assets v1\n#include <Alpha/Engine/WorldAssets.hpp>\n";
+        out += "#pragma once\n#include <Alpha/Engine/WorldStream.hpp>\n";
         out += "namespace Gameplay::Worlds::" + name + " {\n";
         out += "inline constexpr char scene[] = " + quoted(draft.scene) + ";\n";
         out += "inline constexpr bool flat = " + std::string(draft.flat ? "true" : "false") + ";\n";
@@ -195,6 +207,31 @@ struct Output {
         out += "};\ninline constexpr unsigned offsets[]{" + offsets + "};\n";
         if (count) out += "inline constexpr unsigned ids[]{" + ids + "};\n";
         out += "inline constexpr std::span<const unsigned> managed{" + std::string(count ? "ids" : "") + "};\n";
+        if (!files.assets.empty()) {
+            if (files.regions.size() != bake.regions.size()) return fail("Rebuild world dependencies");
+            out += "inline constexpr Alpha::Engine::WorldAsset resources[]{\n";
+            for (const auto& a : files.assets)
+                out += "    {" + quoted(a.path) +
+                       ",Alpha::Engine::WorldAssetKind::" + (a.texture ? "Texture," : "Model,") +
+                       std::to_string(a.bytes) + "},\n";
+            out += "};\ninline constexpr unsigned keys[]{";
+            std::string ends = "0,";
+            unsigned n{};
+            for (auto& list : files.regions) {
+                for (auto key : list)
+                    out += std::to_string(key) + ",";
+                n += unsigned(list.size());
+                ends += std::to_string(n) + ",";
+            }
+            out += "};\ninline constexpr unsigned ends[]{" + ends + "};\n";
+            const auto& s = draft.settings;
+            out += "inline constexpr Alpha::Engine::WorldAssetPlan assets{resources,keys,ends,\n";
+            auto budget = [](unsigned desktop, unsigned ps1) {
+                return "Alpha::Engine::WorldAssetPlan::budget(" + std::to_string(desktop) + "," + std::to_string(ps1) +
+                       ")";
+            };
+            out += budget(s.ram, s.psRam) + ", " + budget(s.vram, s.psVram) + "};\n";
+        }
         std::string routes;
         unsigned corners = 0;
         for (unsigned i = 0; i < draft.routes.size(); ++i) {
@@ -216,13 +253,15 @@ struct Output {
         out += "inline constexpr std::span<const std::span<const Alpha::Engine::Vec3>> routes{paths};\n}\n";
         return out;
     }
-    static Status save(StudioDocument<Draft>& doc, const WorldBake& bake, Hashes& hashes) {
+    static Status save(StudioDocument<Draft>& doc, const WorldBake& bake, Hashes& hashes,
+                       const WorldDependencies& files = {}) {
         const auto& draft = doc.value;
         const auto& root = doc.root;
         if (doc.file.parent_path() != root / "assets/worlds") return fail("Save world documents under assets/worlds");
         auto name = doc.file.stem().stem().string();
-        auto header = manifest(name, draft, bake);
+        auto header = manifest(name, draft, bake, files);
         if (!header) return fail(header.error());
+        if (header->size() > 4 * 1024 * 1024) return fail("World manifest exceeds 4 MiB");
         Hashes staged;
         std::vector<ProjectChange> writes;
         const unsigned total = unsigned(bake.regions.size()) + 1;

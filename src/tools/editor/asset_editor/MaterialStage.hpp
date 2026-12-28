@@ -66,16 +66,21 @@ class MaterialStage {
             }
         }
     }
-    Path inspector(Surface& ui, int x, int w, bool modified) {
+    Path inspector(Surface& ui, int x, int w, bool modified,auto openGraph) {
         ui.text({x,44,w,24}, modified ? "Material *" : "Material", Palette::heading);
         ui.text({x,72,w,24}, path.filename().string());
-        if (ui.button({x,100,w/2-2,24}, "Source")) return path;
-        if (ui.button({x+w/2+2,100,w/2-2,24}, "Shader", false, !model_.base.shader.empty())) {
+        const int third=w/3;
+        if (ui.button({x,100,third-2,24}, "Source")) return path;
+        if (ui.button({x+third+1,100,third-2,24}, "Shader", false, !model_.base.shader.empty())) {
             auto shader = project.root / "assets" / model_.base.shader;
             if (shader.extension().empty()) shader += ".slang";
             return shader;
         }
-        ui.text({x,128,w,24}, field.error.empty() ? model_.warning : field.error, Palette::error);
+        Box graph{x+third*2+2,100,w-third*2-2,24};
+        if (ui.button(graph,"Graph",false,!modified && !field.active())) openGraph(path);
+        if (modified && ui.hover(graph))
+            ui.text({x,128,w,24},"Save the material first",Palette::warning);
+        else ui.text({x,128,w,24}, field.error.empty() ? model_.warning : field.error, Palette::error);
         constexpr const char* tintScale[] = {"r","g","b","a","scaleU","scaleV"};
         constexpr const char* offsets[] = {"offsetU","offsetV"};
         InspectorRows rows(ui, {x,154,w,ui.height-182}, scroll_, [&] {

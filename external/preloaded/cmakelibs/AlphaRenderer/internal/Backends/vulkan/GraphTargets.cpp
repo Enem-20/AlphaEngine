@@ -96,7 +96,7 @@ GraphTargets::~GraphTargets() {
 
 bool GraphTargets::adopt(const std::shared_ptr<const RenderGraph>& graph) {
     if (graph == graph_) return true;
-    if (graph->nodes.size() != nodes_.size() || graph->slots != graph_->slots) return false;
+    if (graph->hdr != graph_->hdr || graph->nodes.size() != nodes_.size() || graph->slots != graph_->slots) return false;
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         const auto& before = graph_->nodes[i];
         const auto& after = graph->nodes[i];

@@ -6,6 +6,7 @@ foreach(header IN ITEMS
         authoring/AssetImport.hpp
         authoring/AssetInput.hpp
         authoring/AnimationHeader.hpp
+        authoring/WorldFiles.hpp
         authoring/WorldBuilder.hpp
         authoring/WorldScene.hpp
         authoring/SceneLighting.hpp
@@ -44,6 +45,13 @@ foreach(header IN ITEMS
         authoring/SceneObject.hpp
         authoring/SceneComposition.hpp
         authoring/SceneProject.hpp
+        authoring/ShaderGraph.hpp
+        authoring/ShaderPrograms.hpp
+        authoring/ShaderCompiler.hpp
+        authoring/ShaderExpression.hpp
+        authoring/ShaderGraphDocument.hpp
+        authoring/ShaderSubgraphs.hpp
+        authoring/ShaderFallback.hpp
         authoring/ShaderReflection.hpp
         authoring/SpriteData.hpp
         authoring/SpriteFiles.hpp

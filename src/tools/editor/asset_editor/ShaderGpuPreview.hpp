@@ -13,6 +13,11 @@ struct PreviewProgram {
     static_assert(Graph::limit == 64);
 
     static Result<Material> build(const Graph& g, bool plane, bool effects) {
+        if (g.needsExpansion()) {
+            auto flat=Subgraphs::resolve(g);
+            if (!flat) return fail(flat.error());
+            return build(*flat,plane,effects);
+        }
         if (auto valid = g.validate(); !valid) return fail(valid.error());
         auto order = g.order(g.first(Op::Material)->id);
         if (!order) return fail(order.error());

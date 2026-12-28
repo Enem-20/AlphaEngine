@@ -19,7 +19,7 @@ function(alpha_fixed_headers sdk)
     alpha_fixed_fields("${sdk}/detail")
     alpha_mesh_backend("${sdk}/.." "${ALPHA_PLATFORM}")
     foreach(header IN ITEMS core/detail/GameBuffer.hpp resources/detail/GameArenas.hpp resources/detail/ResourcePool.hpp serialization/detail/RecordReflection.hpp
-            resources/detail/WorldReader.hpp resources/detail/DiscTransfer.hpp resources/detail/DiscReadWindow.hpp resources/detail/ArchiveStartup.hpp serialization/detail/FixedSchema.hpp serialization/detail/FieldVisitor.hpp
+            resources/detail/StreamModels.hpp resources/detail/WorldReader.hpp resources/detail/DiscTransfer.hpp resources/detail/DiscReadWindow.hpp resources/detail/ArchiveStartup.hpp serialization/detail/FixedSchema.hpp serialization/detail/FieldVisitor.hpp
             scripting/detail/ScriptReflection.hpp scripting/detail/ScriptFields.hpp scripting/detail/SceneBehaviours.hpp
             graphics/detail/FrameLayers.hpp graphics/detail/DesktopLights2D.hpp graphics/detail/FixedLights2D.hpp
             graphics/detail/SightFog2D.hpp graphics/detail/SpriteShadowCache2D.hpp
@@ -38,7 +38,7 @@ function(alpha_fixed_headers sdk)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()
     foreach(header IN ITEMS core/Basis.hpp core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
-            graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/LightingFields.hpp
+            graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/RenderQuality.hpp graphics/LightingFields.hpp
             graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
             scene/BehaviorTrace.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
@@ -57,7 +57,7 @@ function(alpha_fixed_headers sdk)
             scene/FixedScene.hpp scene/FixedMath.hpp scene/GameMath.hpp scripting/FixedScript.hpp threading/InlineJobs.hpp
             graphics/Camera3D.hpp graphics/Primitive3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/UIGroup.hpp graphics/AdaptiveLayout.hpp graphics/FixedUI.hpp
             graphics/GameMaterial.hpp graphics/FixedAtlas.hpp resources/WorldStream.hpp resources/RegionAssets.hpp
-            resources/WorldChunk.hpp resources/SceneWorld.hpp
+            resources/WorldChunk.hpp resources/SceneWorld.hpp resources/WorldAssets.hpp
             resources/GameAudio.hpp resources/GameAssets.hpp resources/GameMemory.hpp
             resources/Asset.hpp resources/RuntimeResources.hpp resources/FixedResources.hpp serialization/FixedArchive.hpp serialization/FixedGraph.hpp
             serialization/FixedSceneSave.hpp serialization/GameSlot.hpp serialization/GameArchive.hpp)

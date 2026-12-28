@@ -78,7 +78,7 @@ private:
     }
     void clearTargets() noexcept;
     Result<vulkan::WindowPass*> outputPass(bool depth);
-    Status selectAttachments(bool effects);
+    Status selectAttachments(bool effects, bool hdr);
     Status resize(VkExtent2D, PresentMode, const FrameStyle*);
     Status submit(Frame&, VkSemaphore signal);
 };

@@ -196,6 +196,120 @@ void meshLighting(Host host) {
     CHECK(front[4]>shaded[4]);
 }
 
+void groupInstances() {
+    Snapshot frame(2);
+    Asset<Model> models[2];
+    Asset<Texture> textures[2];
+    MeshDraw meshes[]{{.model=&models[0]}, {.model=&models[1]}};
+    auto add = [&](unsigned id, unsigned index, float depth) -> Quad& {
+        return frame.shards[id % 2].quads.emplace_back(
+            Quad{.z=depth, .id=id, .blend=MaterialBlend::Opaque, .mesh=&meshes[index]});
+    };
+    auto checkOrder = [&](std::initializer_list<unsigned> ids) {
+        auto items = frame.collect();
+        CHECK(items.size() == ids.size());
+        unsigned i{};
+        for (auto id : ids) CHECK(items[i++].id == id);
+    };
+    auto run = [&] {
+        add(1, 0, 1);
+        add(2, 1, 2);
+        add(3, 0, 3);
+    };
+    run();
+    checkOrder({1,2,3});
+    frame.groupInstances = true;
+    run();
+    checkOrder({1,3,2});
+    run();
+    add(4, 1, 3);
+    add(5, 0, 4);
+    checkOrder({1,2,3,4,5});
+    add(1, 0, 1);
+    add(2, 1, 2).state.depthWrite = 0;
+    add(3, 0, 3);
+    add(4, 1, 4).pass = 1;
+    add(5, 0, 5).pass = 1;
+    checkOrder({1,2,3,4,5});
+    add(1, 0, 1).texture = &textures[0];
+    add(2, 0, 2).texture = &textures[1];
+    add(3, 0, 3).texture = &textures[0];
+    checkOrder({1,3,2});
+    add(1, 0, 1);
+    add(2, 0, 2).filter = MaterialFilter::Nearest;
+    add(3, 0, 3);
+    checkOrder({1,3,2});
+    frame.discard();
+    CHECK(!frame.groupInstances);
+}
+
+void automaticLod(Host host) {
+    const Drawable sphere{.shape="sphere", .segments=64};
+    auto dense = MUST(primitive("sphere", sphere.segments));
+    Provider provider{.model={dense.vertices, dense.indices}};
+    host.context = &provider;
+    host.jobs.context = &provider;
+    const RenderQuality automatic{.autoLod=true, .lodDistance=8};
+    Meshes geometry(2);
+    Snapshot frame(2), retained(2);
+    auto render = [&](const RenderQuality& quality, float z) {
+        frame.discard();
+        geometry.camera(0, 1, Camera3D{}, Transform{.position={0,0,3}});
+        auto queue = [&](unsigned worker, unsigned id, float depth) {
+            auto& items = frame.shards[worker].quads;
+            MUST(geometry.add(worker, items.size(), id, sphere, Transform{.position={0,0,depth}}));
+            items.push_back(Quad{.id=id});
+        };
+        queue(0, 2, 0);
+        queue(0, 3, z);
+        queue(1, 4, z);
+        MUST(geometry.begin(host, frame, {}, quality));
+        MUST(geometry.finish(host, frame, quality, true));
+    };
+    auto model = [](const Quad& q) -> const Asset<Model>& {
+        CHECK(q.mesh && q.mesh->model && *q.mesh->model);
+        return *q.mesh->model;
+    };
+    render(automatic, -48);
+    const auto& full = model(frame.shards[0].quads[0]);
+    const auto& reduced = model(frame.shards[0].quads[1]);
+    CHECK(full->indices.size() == dense.indices.size());
+    CHECK(!reduced->indices.empty() && reduced->indices.size() < full->indices.size());
+    CHECK(reduced->indices.size() % 3 == 0);
+    for (auto i : reduced->indices) CHECK(i < reduced->vertices.size());
+    CHECK(model(frame.shards[1].quads[0])->vertices.data() == reduced->vertices.data());
+    const auto version = reduced.version();
+    const auto count = reduced->indices.size();
+    std::swap(frame, retained);
+
+    render(automatic, -48);
+    const auto& reused = model(frame.shards[1].quads[0]);
+    CHECK(reused.version() == version && reused->vertices.data() == reduced->vertices.data());
+    render(automatic, -1);
+    CHECK(model(frame.shards[1].quads[0])->indices.size() == dense.indices.size());
+    render({}, -48);
+    CHECK(model(frame.shards[0].quads[1])->indices.size() == dense.indices.size());
+
+    // An explicit MeshLod owns the choice even when its authored model is dense.
+    const MeshRenderer mesh{{"full.obj"}};
+    const MeshLod manual{.distant={"authored.obj"}, .distantDistance=10};
+    host.loadAsset = [](void* p, const char* path, const char* type, AssetView* out, char*, std::size_t) noexcept {
+        auto& data = *static_cast<Provider*>(p);
+        CHECK(std::string_view(path) == "authored.obj");
+        *out = {type, sizeof(Model), alignof(Model), &data.model, data.version};
+        return true;
+    };
+    frame.discard();
+    geometry.add(0, 0, mesh, Transform{.position={0,0,-48}}, &manual);
+    frame.shards[0].quads.push_back(Quad{.id=5});
+    MUST(geometry.begin(host, frame, {}, automatic));
+    MUST(geometry.finish(host, frame, automatic, true));
+    CHECK(model(frame.shards[0].quads[0])->vertices.data() == dense.vertices.data());
+    const auto& prior = model(retained.shards[0].quads[1]);
+    CHECK(prior.version() == version && prior->indices.size() == count);
+    CHECK(full->indices.size() == dense.indices.size());
+}
+
 void invalidDrawables(Host host) {
     Meshes geometry(1);
     Snapshot frame(1);
@@ -387,5 +501,7 @@ int main() {
     CHECK(pyramid.vertices.size() == 16 && pyramid.indices.size() == 18);
     drawables(host);
     meshLighting(host);
+    groupInstances();
+    automaticLod(host);
     invalidDrawables(host);
 }

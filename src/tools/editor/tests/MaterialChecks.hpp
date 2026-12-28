@@ -57,12 +57,22 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
     if (auto s = stage.open(doc,[&](auto& text) { saved = text; }); !s) return s;
     doc.text = R"({"r":0.25})";
     if (auto result = editors.reloadFiles(doc, [](const auto&) { return true; }); !result) return result;
+    std::filesystem::path requested;
+    auto openGraph=[&](const auto& path){requested=path;};
+    for (bool modified : {true,false}) {
+        ui.begin(nullptr);
+        ui.mouse.inside=ui.mouse.pressed=true;
+        ui.mouse.x=1295;
+        ui.mouse.y=112;
+        stage.inspector(ui,1050,300,modified,openGraph);
+        if (modified ? !requested.empty() : requested!=doc.path) return fail("Unsafe material-to-graph transition");
+    }
     ui.begin(nullptr);
     ui.gestures = {.wheelX = 1100, .wheelY = 170, .rows = 3};
     ui.mouse.inside = ui.mouse.pressed = true;
     ui.mouse.x = 1200;
     ui.mouse.y = 154 + 2 * 26 + 10;
-    stage.inspector(ui,1050,300,false);
+    stage.inspector(ui,1050,300,false,openGraph);
     if (!stage.field.choosing()) return fail("Material fields moved while all rows fit");
     stage.field.cancel();
     PreviewTiles tiles;
@@ -79,7 +89,7 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
         stage.field.choices(ui,nullptr);
         if (stage.field.active() || !saved.empty()) return fail("Material shape changed the document");
         ui.mouse = {};
-        stage.inspector(ui,1050,300,false);
+        stage.inspector(ui,1050,300,false,openGraph);
         bool close = false;
         if (auto s = stage.draw(runtime,ui,{230,50,700,500},tiles,false,close,[]{}); !s) return s;
         const auto& frame = runtime.draw().frame();

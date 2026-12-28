@@ -8,6 +8,7 @@
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/Primitive3D.hpp>
+#include <Alpha/Engine/RenderQuality.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_opengl.h>
@@ -90,6 +91,10 @@ void writeGraphics(const std::filesystem::path& root) {
 // Read every pixel, including the first and last ranges of each upload. A
 // successful swap or a correct total sample count can still hide stale UI.
 void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& root, char** argv) {
+    std::array<char,74> cube{'B','M',74,0,0,0, 0,0,0,0,54,0,0,0,
+        40,0,0,0,6,0,0,0,1,0,0,0,1,0,24,0,0,0,0,0,20};
+    cube[54+4*3+1] = char(255);
+    MUST(writeDocumentFile(root / "reflection.bmp", {cube.data(),cube.size()}));
     Authoring::DebugStream display;
     MUST(display.create(Authoring::DebugStream::location()));
     constexpr unsigned width = 128, height = 72;
@@ -206,6 +211,83 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
         }
         CHECK(pixels[4*(w+63)+1]==255);
     }
+
+    // Exercise the native mesh shader and the built-in film graph on an actual
+    // framebuffer. Keep all objects alive while swapping quality profiles.
+    using Preset = RenderQuality::Preset;
+    source->setActive(true);
+    sun->color = 0xff0000;
+    sun->intensity = 5.f;
+    left->transform() = {};
+    right->setActive(false);
+    auto* settings = MUST(runtime.createObject("quality"));
+    auto* quality = MUST(settings->addComponent(RenderQuality{}));
+    struct Sample { unsigned red{}, green{}, blue{}, total{}; };
+    auto capture = [&] {
+        encoder.begin({white,1,1,10});
+        MUST(runtime.tick(.01f,encoder.frame()));
+        std::span<const std::uint8_t> pixels;
+        unsigned w{},h{};
+        CHECK(display.read(pixels,w,h) && w==width && h==height);
+        const auto center = 4*((h/2)*w+w/2);
+        Sample result{pixels[center],pixels[center+1],pixels[center+2]};
+        for (unsigned i=0;i<4*w*h;i+=4) result.total += pixels[i]+pixels[i+1]+pixels[i+2];
+        return result;
+    };
+    const auto basic = capture();
+    *quality = RenderQuality::preset(Preset::Balanced);
+    const auto lit = capture();
+    CHECK(lit.red > lit.blue + 80);
+    quality->exposure = .05f;
+    const auto dim = capture();
+    CHECK(dim.red + 15 < lit.red);
+    *quality = RenderQuality::preset(Preset::High);
+    quality->bloomStrength = 1;
+    const auto glow = capture();
+    quality->bloomStrength = 0;
+    const auto plain = capture();
+    CHECK(glow.total > plain.total + 100);
+    sun->color = 0x0000ff;
+    const auto blue = capture();
+    CHECK(blue.blue > blue.red + 80);
+
+    // A small step between two adjacent front faces must darken the recessed
+    // face when SSAO is enabled, even without light-space shadows.
+    right->setActive(true);
+    right->transform().position = {0,0,-.2f};
+    right->transform().scale = {3,3,1};
+    sun->shadows = false;
+    sun->intensity = .4f;
+    quality->aoStrength = 0;
+    const auto flat = capture();
+    quality->aoStrength = 4;
+    CHECK(capture().total < flat.total);
+
+    // A foreground occluder under an angled sun casts onto the background
+    // cube outside its own screen-space outline.
+    *quality = RenderQuality::preset(Preset::Balanced);
+    right->transform().position.z = -1.5f;
+    source->transform().rotation.y = 35.f;
+    const auto unshadowed = capture();
+    sun->shadows = true;
+    CHECK(capture().total + 100 < unshadowed.total);
+    source->transform().rotation = {};
+
+
+    right->setActive(false);
+    sun->color = 0xff0000;
+    sun->intensity = 5.f;
+    sun->shadows = true;
+    *quality = RenderQuality::preset(Preset::Basic);
+    CHECK(capture().total == basic.total);
+
+    // A tiny horizontal cubemap has a green +Z face and black elsewhere.
+    // A polished surface at the center of the screen must reflect that face.
+    source->setActive(false);
+    MUST(left->addComponent(Surface3D{.metallic=1,.roughness=.08f}));
+    *quality = {.perPixel=true,.environment="reflection.bmp"};
+    const auto reflected = capture();
+    CHECK(reflected.green > reflected.red + 100 && reflected.green > reflected.blue + 100);
 }
 
 void checkSpriteBatches(Runtime& runtime) {

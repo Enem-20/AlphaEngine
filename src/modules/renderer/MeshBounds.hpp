@@ -24,6 +24,7 @@ class MeshBounds {
     }
 
 public:
+    bool valid() const { return valid_; }
     Vec3 center() const { return {axes_[0].center,axes_[1].center,axes_[2].center}; }
     Vec3 half() const { return {axes_[0].radius,axes_[1].radius,axes_[2].radius}; }
 

@@ -4,6 +4,7 @@
 #include "Primitives.hpp"
 #include "SceneProjection.hpp"
 #include "MeshLighting.hpp"
+#include "MeshOcclusion.hpp"
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
@@ -29,6 +30,8 @@ struct MeshServices {
 class Meshes {
     SceneViews views_;
     MeshLighting lighting_;
+    MeshOcclusion occlusion_;
+    bool culled_{};
     SceneProjections projections_;
     enum class Kind { File, Primitive, Custom };
     template<class Name> struct Source {
@@ -44,7 +47,7 @@ class Meshes {
         static View view(const auto& source) { return {source.kind, source.name, source.parameter}; }
         bool operator()(const auto& a, const auto& b) const { return view(a) < view(b); }
     };
-    struct Instance { std::size_t index; Transform transform; bool screen{}; };
+    struct Instance { std::size_t index; Transform transform; bool screen{}, manualLod{}; };
     struct Group {
         std::vector<Instance> instances;
         std::optional<MeshData> changed;
@@ -59,7 +62,12 @@ class Meshes {
         std::map<Key, Group, Less> models;
         Group& group(View source);
     };
+    struct Levels {
+        std::array<Asset<Model>,2> assets;
+        std::array<bool,2> attempted{};
+    };
     struct ModelSlot {
+        std::unique_ptr<Levels> levels;
         Asset<Model> last;
         MeshBounds bounds;
         std::uint64_t boundsVersion{};
@@ -82,7 +90,9 @@ class Meshes {
     std::vector<Active> active_;
     std::vector<Batch> batches_;
 
-    Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>);
+    void reset();
+    Status optimize(const MeshServices&, Snapshot&, const RenderQuality&);
+    Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>, const RenderQuality&);
 public:
     const SceneProjections& projections() const noexcept { return projections_; }
     explicit Meshes(std::size_t workers) : views_(workers), lighting_(workers), bins_(workers) {}
@@ -92,13 +102,18 @@ public:
     void camera(std::size_t worker, std::uint64_t id, const Camera3D& lens, const Transform& transform, CameraView view = {}) {
         views_.submit(worker, {id, lens, transform, view});
     }
-    void filter(Snapshot& scene) const { views_.filter(scene); }
+    void filter(Snapshot& scene) const;
     void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {
         bins_[worker].group({Kind::Primitive, shape, 0}).instances.push_back({index, transform});
     }
     void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&, const MeshLod* = nullptr);
     [[nodiscard]] Status add(std::size_t worker, std::size_t index, std::uint64_t objectId,
                              const Drawable&, const Transform&);
+    // Retain the batch-to-object mapping until material programs have been assigned.
+    Status begin(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes, const RenderQuality& q) {
+        return prepare(services, scene, passes, q);
+    }
+    Status finish(const Host&, Snapshot&, const RenderQuality&, bool accepted);
     Status resolve(const MeshServices&, Snapshot&, std::span<const ScenePass> = {});
 };
 

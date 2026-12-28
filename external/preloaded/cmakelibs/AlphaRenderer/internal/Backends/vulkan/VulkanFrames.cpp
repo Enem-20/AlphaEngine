@@ -222,7 +222,7 @@ Result<vulkan::WindowPass*> VulkanFrames::outputPass(bool depth) {
     return pass.get();
 }
 
-Status VulkanFrames::selectAttachments(bool effects) {
+Status VulkanFrames::selectAttachments(bool effects, bool hdr) {
     const auto supported = [&](VkFormat format, VkImageUsageFlags usage) -> Result<VkSampleCountFlags> {
         VkImageFormatProperties properties{};
         const auto result = vkGetPhysicalDeviceImageFormatProperties(gpu_.physical, format,
@@ -241,7 +241,8 @@ Status VulkanFrames::selectAttachments(bool effects) {
         constexpr auto features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                                   VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
         constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        for (auto format : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
+        for (auto format : {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM}) {
+            if (!hdr && format == VK_FORMAT_R16G16B16A16_SFLOAT) continue;
             VkFormatProperties props{};
             vkGetPhysicalDeviceFormatProperties(gpu_.physical, format, &props);
             if ((props.optimalTilingFeatures & features) != features) continue;
@@ -335,7 +336,7 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
     const auto oldFormat = colorFormat_;
     const auto oldDepth = depthFormat_;
     const auto oldSamples = samples_;
-    if (auto status = selectAttachments(offscreen); !status) return status;
+    if (auto status = selectAttachments(offscreen, graph && style->graph->hdr); !status) return status;
     if (!pipeline_ || reroute || oldFormat != colorFormat_ || oldDepth != depthFormat_ || oldSamples != samples_) {
         pipeline_ = std::make_unique<Pipeline>(gpu_.device);
         auto status = pipeline_->init(colorFormat_, textureLayout_, depthFormat_, samples_, offscreen || display_.embedded);

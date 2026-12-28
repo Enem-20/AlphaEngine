@@ -1,6 +1,6 @@
 #include "ShaderStudio.hpp"
 #include "ShaderCanvas.hpp"
-#include "ShaderDocument.hpp"
+#include "ShaderSession.hpp"
 #include "ShaderPreview.hpp"
 #include "ShaderGpuPreview.hpp"
 #include "EditorProject.hpp"
@@ -17,14 +17,15 @@ using Shaders::Storage;
 struct ShaderStudio::State {
     explicit State(Storage files) : storage(std::move(files)) {}
     Storage storage;
-    enum class Mode { Editor, Library, Close, Activate, Rename, Number, Texture };
+    enum class Mode { Editor, Library, Reference, Close, Activate, Rename, Number, Texture, Formula, Label };
     Mode mode{};
     Document doc;
     Graph saved;
     Shaders::Canvas canvas;
     std::shared_ptr<Shaders::Preview> preview = std::make_shared<Shaders::Preview>();
     Shaders::GpuPreview gpu;
-    bool useGpu{true};
+    Shaders::Session session;
+    bool useGpu{true}, compact{};
     int map{-1};
     std::deque<Graph> past, future;
     bool changed{}, rebuild{true}, effects{true}, plane{}, open{true}, sliding{};
@@ -36,7 +37,10 @@ struct ShaderStudio::State {
     float minimum{}, maximum{};
     Box sliderBox{};
 
-    bool typing() const { return mode == Mode::Rename || mode == Mode::Number || mode == Mode::Texture; }
+    bool typing() const {
+        return mode == Mode::Rename || mode == Mode::Number || mode == Mode::Texture ||
+               mode == Mode::Formula || mode == Mode::Label;
+    }
     bool dirty() const { return changed || filename != doc.name; }
     void remember() {
         if (past.size() >= 64) past.pop_front();
@@ -71,6 +75,8 @@ struct ShaderStudio::State {
     }
     void load(Document file) {
         doc = std::move(file);
+        session.reset();
+        compact = false;
         filename = doc.name;
         if (filename.empty()) {
             auto names = storage.list();
@@ -82,6 +88,7 @@ struct ShaderStudio::State {
         plane = bool(doc.graph.first(Op::Shadow));
         canvas.reset(false);
         if (auto n = doc.graph.first(Op::PBR)) canvas.selected = n->id;
+        else if (auto n = doc.graph.first(Op::Custom)) canvas.selected = n->id;
         past.clear();
         future.clear();
         mode = Mode::Editor;
@@ -101,6 +108,8 @@ struct ShaderStudio::State {
         }
         saved = doc.graph;
         changed = false;
+        session.reset();
+        rebuild = true;
         message = draft ? "Graph draft saved. Outputs unchanged."
                         : "Generated shaders/" + filename + ".slang, materials/" + filename + ".mat and graphics/" +
                               filename + ".json";
@@ -118,6 +127,7 @@ struct ShaderStudio::State {
         input.move(0);
         input.move(input.text.size(), true);
         mode = next;
+        if (mode==Mode::Formula) rebuild=true;
         prompt = std::move(title);
         left = 0;
         message.clear();
@@ -134,6 +144,19 @@ struct ShaderStudio::State {
                 return;
             }
             filename = input.text;
+        } else if (mode==Mode::Formula || mode==Mode::Label) {
+            auto* node=doc.graph.get(canvas.selected);
+            if (!node) return;
+            if (mode==Mode::Formula) {
+                if (auto s=Shaders::Session::syntax(input.text); !s) { message=s.error(); return; }
+                edit([&]{node->expression=input.text;});
+            } else {
+                if (input.text.size()>48 || input.text.find_first_of("\r\n")!=std::string::npos) {
+                    message="Enter up to 48 bytes on one line";
+                    return;
+                }
+                edit([&]{node->label=input.text;});
+            }
         } else if (mode == Mode::Texture) {
             if (!MaterialRules::relativePath(input.text)) {
                 message = "Use a path under assets, e.g. textures/oak.png";
@@ -158,6 +181,7 @@ struct ShaderStudio::State {
             auto key = event.key.scancode;
             bool ctrl = hasModifier(event.key.mod, KeyModifier::Control);
             if (key == Key::Escape) {
+                if (mode==Mode::Formula) rebuild=true;
                 if (mode != Mode::Editor)
                     mode = Mode::Editor;
                 else if (canvas.wire)
@@ -175,6 +199,10 @@ struct ShaderStudio::State {
                     TextInput::insert(input, event.text, true);
                 else
                     (void)TextInput::edit(input, event.key, window, true);
+                if (mode==Mode::Formula) {
+                    rebuild=true;
+                    message.clear();
+                }
                 continue;
             }
             if (mode != Mode::Editor || event.key.repeat) continue;
@@ -189,42 +217,56 @@ struct ShaderStudio::State {
         canvas.wire = canvas.selected = 0;
         slider = -1;
     }
-    void choose() {
+    void choose(bool reference=false) {
         library = storage.list();
-        mode = Mode::Library;
+        if (reference) std::erase(library,filename);
+        mode = reference ? Mode::Reference : Mode::Library;
+        message.clear();
         libraryScroll = 0;
     }
-    void dialog(Surface& ui) {
-        const int w = std::min(540, ui.width - 16), h = std::min(mode == Mode::Library ? 400 : 176, ui.height - 16);
+    void dialog(Surface& ui,GameFrame& frame,Runtime* runtime) {
+        const bool choosing=mode==Mode::Library || mode==Mode::Reference;
+        const int w = std::min(540, ui.width - 16);
+        const int h = std::min(choosing || mode==Mode::Formula ? 400 : 176, ui.height - 16);
         int x = (ui.width - w) / 2, y = (ui.height - h) / 2;
         ui.fill({0, 0, ui.width, ui.height}, Palette::inset);
         ui.fill({x, y, w, h}, Palette::panel);
         ui.outline({x, y, w, h}, Palette::focus);
         ui.text({x + 14, y + 6, w - 28, 26},
                 mode == Mode::Library    ? "Open Shader Graph"
+                : mode == Mode::Reference ? "Use a saved graph as a node"
                 : mode == Mode::Close    ? "Unsaved graph"
                 : mode == Mode::Activate ? "Apply Render Graph"
                                          : prompt,
                 Palette::heading);
         if (ui.button({x + w - 96, y + h - 39, 82, 25}, "Cancel")) {
+            if (mode==Mode::Formula) rebuild=true;
             mode = Mode::Editor;
             return;
         }
-        if (mode == Mode::Library) {
+        if (choosing) {
             Box b{x + 12, y + 38, w - 24, h - 100};
-            int total = int(library.size()) + 3;
+            const char* templates[]{"New    PBR + bloom", "New    Unlit", "New    Shadow receiver",
+                                     "New    Reusable node with inputs A and B"};
+            int presets=mode==Mode::Reference ? 0 : int(std::size(templates));
+            int total = int(library.size()) + presets;
+            if (!total) ui.text({b.x,b.y,b.w,26},"First create a reusable node with New, then save it.",Palette::secondary);
             int count = std::max(1, b.h / 26);
             libraryScroll = std::clamp(libraryScroll + ui.scroll(b), 0, std::max(0, total - count));
             for (int i = libraryScroll; i < std::min(total, libraryScroll + count); ++i) {
-                const char* templates[]{"New    PBR + bloom", "New    Unlit", "New    Shadow receiver"};
-                auto title = i < 3 ? std::string(templates[i]) : library[i - 3] + std::string(Document::extension);
+                auto title = i < presets ? std::string(templates[i]) : library[i - presets] + std::string(Document::extension);
                 if (!ui.button({b.x, b.y + (i - libraryScroll) * 26, b.w, 24}, title)) continue;
-                if (i < 3) {
+                if (mode==Mode::Reference) {
+                    auto* node=doc.graph.get(canvas.selected);
+                    if (!node || node->op!=Op::Subgraph) return;
+                    edit([&] { node->reference=library[i]; });
+                    mode=Mode::Editor;
+                } else if (i < presets) {
                     Document file;
-                    file.graph = i == 2 ? Graph::shadows() : Graph::preset(i == 0);
+                    file.graph = i == 3 ? Graph::function() : i == 2 ? Graph::shadows() : Graph::preset(i == 0);
                     load(std::move(file));
                 } else {
-                    auto file = storage.open(std::filesystem::path("assets") / Document::file(library[i - 3]));
+                    auto file = storage.open(storage.source(library[i-presets]));
                     if (file)
                         load(std::move(*file));
                     else
@@ -251,20 +293,45 @@ struct ShaderStudio::State {
             }
         } else {
             TextInput::field(ui, {x + 14, y + 49, w - 28, 28}, input, left, true, {});
+            if (mode==Mode::Formula) {
+                update(runtime);
+                const int size=std::max(0,std::min(h-161,w/2-22));
+                if (size>0) picture(ui,frame,{x+14,y+88,size,size});
+                constexpr std::string_view help[]{
+                    "A, B     wired inputs","P         four sliders","uv, normal, tint, pi",
+                    ".x .y .z .w or .r .g .b .a","+   -   *   /   ( )","abs  sqrt  sin  cos  frac",
+                    "min  max  pow  dot","saturate  invert  clamp","lerp(A, B, P.x)"};
+                for (int i=0;i<int(std::size(help)) && y+110+24*i<=y+h-69;++i)
+                    ui.text({x+w/2+6,y+86+24*i,w/2-14,22},help[i],Palette::secondary);
+            }
             if (ui.button({x + 14, y + h - 39, 100, 25}, "Set", true)) accept();
         }
-        ui.text({x + 14, y + h - 67, w - 28, 23}, message, Palette::warning);
+        ui.text({x + 14, y + h - 67, w - 28, 23}, mode==Mode::Formula && message.empty() ? warning : message, Palette::warning);
     }
     void update(Runtime* runtime) {
-        if (!rebuild && !(runtime && useGpu && (gpu.available() || !gpu.failure().empty()) && gpu.invalidated(*runtime))) return;
-        if (runtime && useGpu) gpu.update(*runtime, doc.graph, plane, effects);
+        if (!rebuild && !session.changed(storage) &&
+            !(runtime && useGpu && (gpu.available() || !gpu.failure().empty()) && gpu.invalidated(*runtime))) return;
+        Graph temporary;
+        if (mode==Mode::Formula) {
+            temporary=doc.graph;
+            if (auto* n=temporary.get(canvas.selected)) n->expression=input.text;
+        }
+        auto graph=session.material(storage,mode==Mode::Formula ? temporary : doc.graph,filename,compact);
+        if (!graph) {
+            warning=graph.error();
+            order.clear();
+            gpu.reset();
+            rebuild=false;
+            return;
+        }
+        if (runtime && useGpu) gpu.update(*runtime, *graph, plane, effects && !compact);
         else gpu.reset();
         if (preview.use_count() > 1) {
             auto next = std::make_shared<Shaders::Preview>();
             next->revision = preview->revision;
             preview = std::move(next);
         }
-        auto result = gpu.available() ? Status{} : preview->update(doc.graph, plane, effects);
+        auto result = gpu.available() ? Status{} : preview->update(*graph, plane, effects && !compact);
         warning = result ? "" : result.error();
         auto sorted = doc.graph.order(doc.graph.first(Op::Screen)->id);
         order = "Pass order";
@@ -275,6 +342,7 @@ struct ShaderStudio::State {
             }
         } else
             order += "  " + sorted.error();
+        if (compact) order="PS1 preview    Base texture and baked color only";
         rebuild = false;
     }
     void picture(Surface& ui, GameFrame& frame, Box area) {
@@ -339,7 +407,7 @@ struct ShaderStudio::State {
             plane = !plane;
             rebuild = true;
         }
-        if (ui.button({x + w / 2 + 2, y + 4, w / 2 - 2, 23}, "Post FX", effects)) {
+        if (ui.button({x + w / 2 + 2, y + 4, w / 2 - 2, 23}, "Post FX", effects && !compact, !compact)) {
             effects = !effects;
             rebuild = true;
         }
@@ -349,9 +417,13 @@ struct ShaderStudio::State {
         picture(ui, frame, {px, y, size, size});
         y += size;
         ui.fill({region.x, y, region.w, region.y + region.h - y}, Palette::panel);
-        if (ui.button({x, y, w, 22}, gpu.available() ? "GPU preview" : useGpu ? "CPU fallback" : "CPU preview", gpu.available())) {
+        if (ui.button({x, y, w-61, 22}, gpu.available() ? "GPU preview" : useGpu ? "CPU fallback" : "CPU preview", gpu.available())) {
             useGpu = !useGpu;
             rebuild = true;
+        }
+        if (ui.button({x+w-57,y,57,22},"PS1",compact)) {
+            compact=!compact;
+            rebuild=true;
         }
         if (!gpu.failure().empty() && ui.hover({x,y,w,22})) message = gpu.failure();
         y += 25;
@@ -364,7 +436,8 @@ struct ShaderStudio::State {
         y += 30;
         Box area{x, y, w, region.y + region.h - y - 4};
         auto* node = doc.graph.get(canvas.selected);
-        int content = page == 1 ? 262 : page == 2 ? 154 : node && node->op == Op::PBR ? 338 : 248;
+        int content = page == 1 ? 262 : page == 2 ? 154 : node && node->op == Op::PBR ? 352 :
+                      node && node->op==Op::Custom ? 320 : 252;
         inspectorScroll = std::clamp(inspectorScroll + ui.scroll(area) * 23, 0, std::max(0, content - area.h));
         ui.region(area, 0, inspectorScroll, area.w, area.h, [&] {
             if (page) {
@@ -387,8 +460,21 @@ struct ShaderStudio::State {
                 return;
             }
             auto& op = spec(node->op);
-            ui.text({0, 0, w, 22}, std::string(op.name) + " " + std::to_string(node->id), Palette::heading);
+            ui.text({0,0,w-70,22},std::string(op.name)+" "+std::to_string(node->id),Palette::heading);
+            if (ui.button({w-68,0,68,22},"Label")) text(Mode::Label,"Node caption (blank for default)",node->label);
             int top = 26;
+            if (node->op==Op::Custom) {
+                if (ui.button({0,top,w,24},"Edit expression"))
+                    text(Mode::Formula,"Custom expression",node->expression);
+                ui.text({0,top+25,w,23},node->expression,Palette::secondary);
+                top+=54;
+            }
+            if (node->op==Op::Subgraph) {
+                if (ui.button({0,top,w,24},node->reference.empty() ? "Choose graph..." : node->reference))
+                    choose(true);
+                ui.text({0,top+30,w,22},"Unwired inputs use defaults.",Palette::secondary);
+                top+=56;
+            }
             for (int i = 0; i < 4; ++i)
                 if (!op.labels[i].empty()) {
                     control(ui, {0, top, w, 38}, node->id * 4 + i, op.labels[i], node->values[i], op.low[i],
@@ -431,16 +517,19 @@ struct ShaderStudio::State {
         ui.text({x, area.y + 1, w, 24}, canvas.passes ? "Add pass" : "Add node", Palette::heading);
         int top = area.y + 28;
         int first = canvas.passes ? int(Op::Depth) : 0;
-        int last = canvas.passes ? int(Op::Screen) : int(Op::Material);
+        constexpr Op extensions[]{Op::Custom,Op::Subgraph,Op::InputA,Op::InputB};
+        int last = canvas.passes ? int(Op::Screen) : int(Op::Material)+int(std::size(extensions));
         int rows = std::max(1, (area.h - 63) / 26);
         scroll = std::clamp(scroll + ui.scroll(area), 0, std::max(0, last - first - rows));
         for (int i = first + scroll; i < std::min(last, first + scroll + rows); ++i) {
-            Op op = Op(i);
+            // Keep the numeric shader preview ABI independent from the visual palette order.
+            Op op = !canvas.passes && i>=int(Op::Material) ? extensions[i-int(Op::Material)] : Op(i);
             bool unique = op == Op::Depth || op == Op::Scene;
             if (ui.button({x, top, w, 23}, spec(op).name, false,
                           doc.graph.nodes.size() < Graph::limit && (!unique || !doc.graph.first(op)))) {
                 canvas.insert(doc.graph, op, board, [&](auto fn) { edit(fn); });
                 page = 0;
+                if (op==Op::Subgraph) choose(true);
             }
             top += 26;
         }
@@ -451,7 +540,7 @@ struct ShaderStudio::State {
     }
     void draw(Surface& ui, GameFrame& frame, Runtime* runtime) {
         if (mode != Mode::Editor) {
-            dialog(ui);
+            dialog(ui,frame,runtime);
             return;
         }
         if (!ui.mouse.down) slider = -1;
@@ -524,12 +613,16 @@ Status ShaderStudio::open(const std::filesystem::path& file) {
     if (file.empty())
         doc.graph = Graph::preset();
     else {
-        auto loaded = storage.open(file);
+        auto loaded = file.extension()==".mat" ? storage.fromMaterial(file) : storage.open(file);
         if (!loaded) return fail(loaded.error());
         doc = std::move(*loaded);
     }
     state_ = std::make_unique<State>(std::move(storage));
     state_->load(std::move(doc));
+    if (file.extension()==".mat" && state_->doc.original.empty()) {
+        state_->changed=true;
+        state_->message="New graph from material color and texture. Save creates a separate material.";
+    }
     return {};
 }
 bool ShaderStudio::active() const {

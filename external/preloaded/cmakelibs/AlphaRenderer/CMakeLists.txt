@@ -2,6 +2,8 @@ set(backends "${CMAKE_CURRENT_SOURCE_DIR}/internal/Backends")
 add_library(AlphaRendererCore OBJECT
     internal/Backends/DesktopRenderer.cpp
     internal/Backends/Shader.cpp
+    internal/Backends/MeshPbr.cpp
+    internal/Backends/Film.cpp
     internal/Backends/WindowSet.cpp
     internal/Backends/opengl/OpenGL.cpp)
 target_include_directories(AlphaRendererCore PUBLIC "${backends}")
@@ -41,8 +43,13 @@ file(MAKE_DIRECTORY "${shader_dir}")
 function(alpha_vulkan_shader shader output)
     set(source "${backends}/vulkan/shaders/${shader}")
     set(inputs "${source}")
+    if(shader STREQUAL "film.frag")
+        list(APPEND inputs "${backends}/Film.glsl")
+    endif()
     if(shader STREQUAL "mesh.vert")
         list(APPEND inputs "${backends}/MeshIrradiance.glsl")
+    elseif(shader STREQUAL "pbr.frag")
+        list(APPEND inputs "${backends}/MeshPbr.glsl")
     endif()
     add_custom_command(OUTPUT "${shader_dir}/${output}.inc"
         COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -mfmt=c ${ARGN}
@@ -50,8 +57,11 @@ function(alpha_vulkan_shader shader output)
         DEPENDS ${inputs} VERBATIM)
     target_sources(AlphaRendererCore PRIVATE "${shader_dir}/${output}.inc")
 endfunction()
-foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
+foreach(shader IN ITEMS quad.vert quad.frag mesh.vert pbr.frag)
     alpha_vulkan_shader("${shader}" "${shader}")
+endforeach()
+foreach(effect IN ITEMS DEPTH AMBIENT THRESHOLD BLUR RESOLVE COMBINE)
+    alpha_vulkan_shader(film.frag "${effect}.frag" "-DALPHA_${effect}=1")
 endforeach()
 alpha_vulkan_shader(quad.vert sprite.vert -DALPHA_SPRITE_INSTANCES=1)
 alpha_vulkan_shader(mesh.vert instances.vert -DALPHA_MESH_INSTANCES=1)

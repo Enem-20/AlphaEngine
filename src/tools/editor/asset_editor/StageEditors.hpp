@@ -12,10 +12,11 @@
 
 namespace Editor {
 
-template<class Open, class Attach>
+template<class Open, class Attach,class Graph>
 struct StageActions {
     Open open;
     Attach attach;
+    Graph graph;
 };
 
 struct StageInspector {
@@ -82,7 +83,7 @@ struct MaterialEditor {
         stage.hierarchy(ui, width, bottom, sources);
     }
     void inspect(StageInspector panel, Inspector context, auto& actions) {
-        auto file = stage.inspector(panel.ui, panel.x, panel.width, context.script.modified(path()));
+        auto file = stage.inspector(panel.ui, panel.x, panel.width, context.script.modified(path()),actions.graph);
         if (!file.empty()) actions.open(std::move(file));
     }
     Status draw(StageViewport& frame, Viewport context) {

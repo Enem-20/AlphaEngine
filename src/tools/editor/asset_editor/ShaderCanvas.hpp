@@ -117,7 +117,9 @@ class Canvas {
                 ui.fill(box, Palette::panel);
                 bool active = n.id == selected;
                 ui.fill(view_.project({n.x, n.y, width, header}), active ? Palette::accent : Palette::graphEntry);
-                label({n.x + 7, n.y, width - 26, header}, std::string(spec(n.op).name) + " " + std::to_string(n.id),
+                std::string title=n.label.empty() ? (n.op==Op::Subgraph && !n.reference.empty()
+                    ? n.reference : std::string(spec(n.op).name)) : n.label;
+                label({n.x + 7, n.y, width - 26, header}, title + " " + std::to_string(n.id),
                         Palette::heading);
                 ui.outline(box, active ? Palette::focus : Palette::border);
                 if (!terminal(n.op)) ui.fill(output(n), wire == n.id ? Palette::warning : Palette::axisZ);

@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -173,6 +174,7 @@ struct GraphNode {
 struct RenderGraph {
     std::vector<GraphNode> nodes;
     std::uint32_t slots{};
+    bool hdr{};
 
     std::uint32_t inputSlot(const GraphNode& reader, std::size_t index) const noexcept {
         const auto link = reader.link(index);
@@ -230,6 +232,7 @@ struct Snapshot {
     std::vector<std::shared_ptr<ShaderPacket>> shaders;
     std::vector<Quad> sorted;
     std::shared_ptr<const Snapshot> recording;
+    bool groupInstances{};
 
     explicit Snapshot(std::size_t workers) : shards(workers) {}
 
@@ -243,6 +246,7 @@ struct Snapshot {
         irradiance.clear();
         shaders.clear();
         recording.reset();
+        groupInstances = false;
     }
 
     std::span<const Quad> collect() {
@@ -259,6 +263,51 @@ struct Snapshot {
     }
 
 private:
+    static void groupOpaque(std::span<Quad> items) {
+        auto eligible = [](const Quad& q) {
+            return q.world() && q.blend == MaterialBlend::Opaque && q.mesh->model && !q.shader &&
+                   !q.mesh->stream && !q.overlayWindow && q.renderTexture == UINT32_MAX && q.state == RasterState{};
+        };
+        auto same = [](const Quad& a, const Quad& b) {
+            return a.mesh->model == b.mesh->model && a.texture == b.texture && a.filter == b.filter &&
+                   bool(a.mesh->irradiance) == bool(b.mesh->irradiance);
+        };
+        auto order = [](const Quad& a, const Quad& b) {
+            if (a.mesh->model != b.mesh->model) return std::less<>{}(a.mesh->model, b.mesh->model);
+            if (a.texture != b.texture) return std::less<>{}(a.texture, b.texture);
+            if (a.filter != b.filter) return a.filter < b.filter;
+            if (bool(a.mesh->irradiance) != bool(b.mesh->irradiance)) return !a.mesh->irradiance;
+            return a.z != b.z ? a.z < b.z : a.id < b.id;
+        };
+        std::size_t start = 0;
+        auto flush = [&](std::size_t end) {
+            if (end - start > 2 && !std::is_sorted(items.begin() + start, items.begin() + end, order))
+                std::sort(items.begin() + start, items.begin() + end, order);
+            start = end;
+        };
+        for (std::size_t i = 0; i < items.size();) {
+            if (i > start && items[i].pass != items[start].pass) flush(i);
+            if (!eligible(items[i])) {
+                flush(i);
+                start = ++i;
+                continue;
+            }
+            // Distinct materials at identical depth can depend on the original ID order.
+            auto end = i + 1;
+            bool barrier = false;
+            while (end < items.size() && items[end].pass == items[i].pass && items[end].z == items[i].z) {
+                if (!eligible(items[end]) || !same(items[i], items[end])) barrier = true;
+                ++end;
+            }
+            if (barrier) {
+                flush(i);
+                start = end;
+            }
+            i = end;
+        }
+        flush(items.size());
+    }
+
     std::vector<Quad>& ordered() {
         std::size_t size = 0;
         Shard* first = nullptr;
@@ -290,6 +339,7 @@ private:
         };
         if (!std::is_sorted(items.begin(), items.end(), order))
             std::sort(items.begin(), items.end(), order);
+        if (groupInstances) groupOpaque(items);
         return items;
     }
 };

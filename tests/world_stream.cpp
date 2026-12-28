@@ -2,6 +2,7 @@
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/WorldStream.hpp>
 #include <Alpha/Engine/RegionAssets.hpp>
+#include <Alpha/Engine/WorldAssets.hpp>
 #include <fstream>
 #include <thread>
 
@@ -67,6 +68,104 @@ struct Delayed {
     void finish() {}
 };
 
+struct AssetProbe {
+    unsigned loaded{}, released{}, inFlight{}, mask{};
+    bool reject{};
+    struct Loader {
+        AssetProbe* owner{};
+        Status bind(AssetProbe& probe, const WorldAssetPlan&) {
+            owner = &probe;
+            return {};
+        }
+        Status begin(const WorldAsset& asset) {
+            unsigned bit = 1u << (asset.path[0] - 'a');
+            CHECK(!owner->inFlight && !(owner->mask & bit));
+            owner->inFlight = bit;
+            return {};
+        }
+        Result<bool> poll(const WorldAsset&, bool cancelled) {
+            if (owner->reject) return fail("Decoder failed");
+            if (!cancelled) {
+                owner->mask |= owner->inFlight;
+                ++owner->loaded;
+            }
+            owner->inFlight = 0;
+            return true;
+        }
+        void finish() { owner->inFlight = 0; }
+        void close() { CHECK(!owner->inFlight && !owner->mask); }
+        Status release(const WorldAsset& asset) {
+            unsigned bit = 1u << (asset.path[0] - 'a');
+            if (owner->mask & bit) ++owner->released;
+            owner->mask &= ~bit;
+            return {};
+        }
+    };
+};
+
+void budgets() {
+    constexpr WorldAsset files[]{
+        {"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 32}, {"c", WorldAssetKind::Texture, 16}};
+    constexpr unsigned keys[]{0, 1, 0, 2}, offsets[]{0, 2, 4, 4};
+    WorldAssetPlan plan{files, keys, offsets, 80, 64};
+    AssetProbe probe;
+    WorldAssets<2, AssetProbe::Loader> assets;
+    WorldStream<2, Delayed> stream;
+    Events events;
+    auto begin = [&] {
+        MUST(assets.open(probe, plan, 3));
+        MUST(stream.open(probe, map, events.hooks(), 160, assets.stage()));
+    };
+    begin();
+    MUST(settle(stream, probe, {5, 0, 0}));
+    CHECK(events.mask == 3 && probe.mask == 7 && probe.loaded == 3);
+    CHECK(assets.usage().peakRam == 64 && assets.usage().peakVram == 64);
+    MUST(settle(stream, probe, {10, 0, 0}));
+    CHECK(probe.mask == 5 && assets.usage().ram == 32 && probe.released == 1);
+    stream.close();
+    CHECK(!probe.mask && !assets.usage().ram && probe.released == 3);
+    assets.close();
+
+    plan.vramBudget = 48;
+    begin();
+    MUST(settle(stream, probe, {5, 0, 0}));
+    CHECK(events.mask == 1 && probe.mask == 3);
+    MUST(settle(stream, probe, {6, 0, 0}));
+    CHECK(events.mask == 2 && probe.mask == 5);
+    stream.close();
+    assets.close();
+    plan.ramBudget = 48;
+    plan.vramBudget = 80;
+    begin();
+    MUST(settle(stream, probe, {5, 0, 0}));
+    CHECK(events.mask == 1 && probe.mask == 3 && assets.usage().peakRam == 48);
+    MUST(settle(stream, probe, {50, 0, 0}));
+    for (unsigned n = 0; n < 6 && !probe.inFlight; ++n)
+        MUST(stream.update(probe, {}));
+    CHECK(probe.inFlight && !events.mask && stream.view(0).empty());
+    MUST(settle(stream, probe, {50, 0, 0}));
+    CHECK(!probe.inFlight && !probe.mask && !assets.usage().ram && stream.usage().cancelled == 1);
+    probe.reject = true;
+    CHECK_ERROR(settle(stream, probe, {}));
+    CHECK(!events.mask && !assets.usage().ram && !stream.usage().pending);
+    probe.reject = false;
+    events.reject = true;
+    CHECK_ERROR(settle(stream, probe, {}));
+    CHECK(!events.mask && !probe.mask && !assets.usage().ram);
+    for (unsigned n = 0; n < 6 && !probe.inFlight; ++n)
+        MUST(stream.update(probe, {}));
+    CHECK(probe.inFlight);
+    stream.close();
+    CHECK(!probe.inFlight && !assets.usage().ram);
+    assets.close();
+    plan.ramBudget = 47;
+    CHECK_ERROR(assets.open(probe, plan, 3));
+    plan.ramBudget = 80;
+    constexpr unsigned wrong[]{0, 0, 0, 2};
+    plan.indices = wrong;
+    CHECK_ERROR(assets.open(probe, plan, 3));
+}
+
 void simulated() {
     int runtime{};
     Events ev;
@@ -112,6 +211,7 @@ void simulated() {
 }
 
 int main() {
+    budgets();
     simulated();
     const auto root = std::filesystem::absolute("world-test-assets");
     std::filesystem::create_directories(root);

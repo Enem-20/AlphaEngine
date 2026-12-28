@@ -27,12 +27,12 @@ struct MaterialDecoder {
     static unsigned word(const unsigned char* p) { return unsigned(p[0]) | (unsigned(p[1]) << 8); }
     static unsigned dword(const unsigned char* p) { return word(p) | (word(p + 2) << 16); }
 
-    static bool read(GameAssets::Stream& source, void* data, unsigned size) {
+    static bool read(auto& source, void* data, unsigned size) {
         auto received = source.read(data, size);
         return received && *received == size;
     }
 
-    static bool readPixels(GameAssets::Stream& source, Channel* dst, unsigned count, bool legacy) {
+    static bool readPixels(auto& source, Channel* dst, unsigned count, bool legacy) {
 #if ALPHA_PS1
         if (legacy) return read(source, dst, count * 2);
         constexpr unsigned bytes = 4;
@@ -63,7 +63,7 @@ struct MaterialDecoder {
         bool legacy, packed;
     };
 
-    bool indexed(GameAssets::Stream& source, const Layout& info) {
+    bool indexed(auto& source, const Layout& info) {
         Channel palette[256 * channels];
         if (!readPixels(source, palette, info.entries, false)) return false;
         unsigned char indices[256];
@@ -84,7 +84,7 @@ struct MaterialDecoder {
         return true;
     }
 
-    [[nodiscard]] static Result<Layout> header(GameAssets::Stream& stream, unsigned pixels, unsigned colors) {
+    [[nodiscard]] static Result<Layout> header(auto& stream, unsigned pixels, unsigned colors) {
         const auto size = stream.size();
         unsigned char header[20];
         if (!read(stream, header, sizeof(header)) || header[0] != 'A' || header[1] != 'M' ||
@@ -96,7 +96,7 @@ struct MaterialDecoder {
         return Layout{w, h, 0, revision, dword(header + 12), n, header[3] == '1', header[3] == '3'};
     }
 
-    [[nodiscard]] static Status prepare(GameAssets::Stream& stream, Layout& info, unsigned* values) {
+    [[nodiscard]] static Status prepare(auto& stream, Layout& info, unsigned* values) {
         if (info.colors && !read(stream, values, info.colors * 4)) return fail("Cannot read material colors");
         if (!info.legacy) {
             unsigned char length[2];
@@ -110,7 +110,7 @@ struct MaterialDecoder {
         return {};
     }
 
-    [[nodiscard]] Status decode(GameAssets::Stream& stream, unsigned pixels, unsigned colors,
+    [[nodiscard]] Status decode(auto& stream, unsigned pixels, unsigned colors,
                                 Asset<Texture>& image, Asset<Material>& description) {
         auto info = header(stream, pixels, colors);
         if (!info) return fail(info.error());
@@ -173,8 +173,12 @@ public:
     [[nodiscard]] Status load(GameAssets& assets, const auto& path) {
         auto stream = assets.stream(path);
         if (!stream) return fail(stream.error());
+        return decode(*stream);
+    }
+
+    [[nodiscard]] Status decode(auto& stream) {
         detail::MaterialDecoder reader{pixels_, colors_, width_, height_, revision_, tint_, count_};
-        return reader.decode(*stream, PixelCapacity, ColorCapacity, image_, description_);
+        return reader.decode(stream, PixelCapacity, ColorCapacity, image_, description_);
     }
 
     TexturePage texture() const noexcept {

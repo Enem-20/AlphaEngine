@@ -26,6 +26,15 @@ struct StreamUsage {
     unsigned available() const { return budget - used; }
 };
 
+// Optional second stage after a chunk has passed its checksum. prepare() can
+// span many ticks. It must drain an outstanding job when cancellation is set.
+struct RegionPreparation {
+    void* context;
+    bool (*fits)(void*, unsigned, std::span<const unsigned>);
+    Result<bool> (*prepare)(void*, unsigned, bool);
+    void (*rollback)(void*, unsigned);
+};
+
 namespace detail {
 inline bool validRegionPoint(Vec3 p) {
     return p.x >= -1.e18f && p.x <= 1.e18f && p.y >= -1.e18f && p.y <= 1.e18f &&
@@ -52,31 +61,35 @@ template<unsigned N> class RegionSelection {
     unsigned count_{};
 public:
     void update(std::span<const WorldRegion> regions, Vec3 eye, const RegionRecord* records, unsigned budget,
-                auto resident) {
+                auto resident, const RegionPreparation* preparation = nullptr) {
         count_ = 0;
         auto distance = [&](unsigned i) {
             const auto& region = regions[i];
             const float x = region.center.x - eye.x, y = region.center.y - eye.y, z = region.center.z - eye.z;
-            const float d = x*x + y*y + z*z;
-            if (d > region.keepRadius * region.keepRadius ||
-                (d > region.loadRadius * region.loadRadius && !resident(i))) return -1.f;
+            const float d = x * x + y * y + z * z;
+            if (d > region.keepRadius * region.keepRadius || (d > region.loadRadius * region.loadRadius && !resident(i)))
+                return -1.f;
             return d;
         };
         for (unsigned i = 0; i < regions.size(); ++i) {
             const float d = distance(i);
             if (d < 0) continue;
             unsigned pos = count_;
-            while (pos && near_[pos-1].distance > d) {
-                if (pos < N) near_[pos] = near_[pos-1];
+            while (pos && near_[pos - 1].distance > d) {
+                if (pos < N) near_[pos] = near_[pos - 1];
                 --pos;
             }
-            if (pos < N) near_[pos] = {i,d};
+            if (pos < N) near_[pos] = {i, d};
             if (count_ < N) ++count_;
         }
-        unsigned kept{};
+        unsigned kept{}, accepted[N];
+        auto fits = [&](unsigned id) {
+            return !preparation || preparation->fits(preparation->context, id, {accepted, kept});
+        };
         for (unsigned i = 0; i < count_; ++i) {
             const auto bytes = records[near_[i].index].allocation();
-            if (bytes > budget) continue;
+            if (bytes > budget || !fits(near_[i].index)) continue;
+            accepted[kept] = near_[i].index;
             near_[kept++] = near_[i];
             budget -= bytes;
         }
@@ -85,13 +98,14 @@ public:
         // Only rescan under memory pressure. A skipped large neighbour must not
         // starve smaller regions which still fit the remaining slot and budget.
         while (full && count_ < N && budget) {
-            Candidate next{~0u,0};
+            Candidate next{~0u, 0};
             for (unsigned i = 0; i < regions.size(); ++i) {
                 if (records[i].allocation() > budget || contains(i)) continue;
                 const auto d = distance(i);
-                if (d >= 0 && (next.index == ~0u || d < next.distance)) next = {i,d};
+                if (d >= 0 && (next.index == ~0u || d < next.distance) && fits(i)) next = {i, d};
             }
             if (next.index == ~0u) break;
+            accepted[kept++] = next.index;
             near_[count_++] = next;
             budget -= records[next.index].allocation();
         }
@@ -121,10 +135,11 @@ class WorldStream {
     std::span<const WorldRegion> regions_;
     detail::RegionSelection<Slots> selected_;
     RegionHooks hooks_{};
+    const RegionPreparation* preparation_{};
     StreamUsage usage_{};
     Vec3 last_{};
     Slot* pending_{};
-    bool dirty_{true}, busy_{};
+    bool dirty_{true}, busy_{}, preparing_{};
 
     struct UpdateGuard {
         bool& busy;
@@ -144,13 +159,15 @@ class WorldStream {
     }
     void leave(Slot& slot) {
         if (hooks_.leave) hooks_.leave(hooks_.context, slot.index);
+        if (preparation_) preparation_->rollback(preparation_->context, slot.index);
         release(slot);
         --usage_.resident;
         ++usage_.evicted;
     }
     void select(Vec3 eye) {
-        selected_.update(regions_, eye, records(), usage_.budget - indexBytes(),
-                         [&](unsigned id) { return !view(id).empty(); });
+        selected_.update(
+            regions_, eye, records(), usage_.budget - indexBytes(), [&](unsigned id) { return !view(id).empty(); },
+            preparation_);
         for (auto& slot : slots_)
             if (&slot != pending_ && slot.index != empty && !selected_.contains(slot.index)) leave(slot);
         last_ = eye;
@@ -159,20 +176,29 @@ class WorldStream {
     Status complete() {
         auto& slot = *pending_;
         const auto& file = records()[slot.index];
-        auto result = reader_.poll(file, slot.buffer.data);
+        const bool cancelled = !selected_.contains(slot.index);
+        auto result = preparing_ ? Result<bool>{true} : reader_.poll(file, slot.buffer.data);
         if (result && !*result) return {};
         if (!result) reader_.finish();
+        if (result && preparation_ && (preparing_ || !cancelled)) {
+            preparing_ = true;
+            result = preparation_->prepare(preparation_->context, slot.index, cancelled);
+            if (result && !*result) return {};
+            if (!result || cancelled) preparation_->rollback(preparation_->context, slot.index);
+            preparing_ = false;
+        }
         usage_.pending = false;
         pending_ = nullptr;
-        if (!result || !selected_.contains(slot.index)) {
+        if (!result || cancelled) {
             release(slot);
-            if (!result) return fail(result.error());
+            if (!cancelled) return fail(result.error());
             ++usage_.cancelled;
             return {};
         }
         if (hooks_.enter) {
             auto status = hooks_.enter(hooks_.context, slot.index, {slot.buffer.data, file.bytes});
             if (!status) {
+                if (preparation_) preparation_->rollback(preparation_->context, slot.index);
                 release(slot);
                 return status;
             }
@@ -191,9 +217,12 @@ public:
 
     // The manifest, paths and hook context must outlive this session. No file payloads
     // are allocated until update requests them.
-    [[nodiscard]] Status open(auto& runtime, std::span<const WorldRegion> regions,
-                              RegionHooks hooks = {}, unsigned budget = GameLimits::streamBytes) {
+    [[nodiscard]] Status open(auto& runtime, std::span<const WorldRegion> regions, RegionHooks hooks = {},
+                              unsigned budget = GameLimits::streamBytes,
+                              const RegionPreparation* preparation = nullptr) {
         if (busy_ || index_.data) return fail("World stream already open");
+        if (preparation && (!preparation->fits || !preparation->prepare || !preparation->rollback))
+            return fail("Incomplete streaming preparation hooks");
         if (!budget || budget > GameLimits::streamBytes || regions.empty() || regions.size() > budget / sizeof(Record))
             return fail("Invalid world stream budget or region count");
         for (const auto& entry : regions)
@@ -211,6 +240,7 @@ public:
         table.data = nullptr;
         regions_ = regions;
         hooks_ = hooks;
+        preparation_ = preparation;
         usage_ = {.budget = budget};
         addBytes(bytes);
         dirty_ = true;
@@ -271,6 +301,8 @@ public:
         UpdateGuard guard(busy_);
         if (pending_) {
             reader_.finish();
+            if (preparing_) preparation_->rollback(preparation_->context, pending_->index);
+            preparing_ = false;
             release(*pending_);
             pending_ = nullptr;
             usage_.pending = false;
@@ -281,6 +313,7 @@ public:
         usage_.used = 0;
         usage_.pending = false;
         hooks_ = {};
+        preparation_ = nullptr;
         regions_ = {};
     }
 };

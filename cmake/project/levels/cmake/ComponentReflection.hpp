@@ -3,6 +3,7 @@
 #include "PropertySchema.hpp"
 #include <Alpha/Engine/CharacterController3D.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
+#include <Alpha/Engine/RenderQuality.hpp>
 #include <Alpha/Engine/LightingFields.hpp>
 #include <Alpha/Engine/Animator.hpp>
 #include <Alpha/Engine/SkinnedMeshRenderer.hpp>
@@ -19,6 +20,9 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if !ALPHA_PS1 || ALPHA_SCENE_QUALITY
+    visit.template operator()<Alpha::Engine::RenderQuality>("RenderQuality");
+#endif
 #if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
     visit.template operator()<Alpha::Engine::Light3D>("Light3D");
     visit.template operator()<Alpha::Engine::Surface3D>("Surface3D");
@@ -113,6 +117,23 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
 template <class T> void properties(T& value, auto&& visit) {
     if constexpr (requires { Alpha::Engine::lightFields(value,visit); }) {
         Alpha::Engine::lightFields(value,visit);
+    } else if constexpr (std::is_same_v<T, Alpha::Engine::RenderQuality>) {
+        visit("perPixel", value.perPixel);
+        visit("bloom", value.bloom);
+        visit("ssao", value.ssao);
+        visit("toneMap", value.toneMap);
+        visit("occlusion", value.occlusion);
+        visit("autoLod", value.autoLod);
+        visit("batchInstances", value.batchInstances);
+        visit("shadowSize", value.shadowSize);
+        visit("cascades", value.cascades);
+        visit("exposure", value.exposure);
+        visit("bloomThreshold", value.bloomThreshold);
+        visit("bloomStrength", value.bloomStrength);
+        visit("aoStrength", value.aoStrength);
+        visit("lodDistance", value.lodDistance);
+        visit("priority", value.priority);
+        visit("environment", value.environment);
     } else if constexpr (std::is_same_v<T, Camera3D>) {
         visit("priority", value.priority);
         visit("verticalFov", value.verticalFov);

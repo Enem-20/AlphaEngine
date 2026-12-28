@@ -56,6 +56,7 @@ function(alpha_scene_systems root output optional result implementations)
         list(APPEND systems CharacterAnimationSystem)
     endif()
     file(GLOB worlds CONFIGURE_DEPENDS RELATIVE "${root}" "${root}/worlds/*.hpp")
+    set(stream_assets false)
     set(definitions "")
     foreach(header IN LISTS worlds)
         cmake_path(GET header STEM LAST_ONLY id)
@@ -67,7 +68,13 @@ function(alpha_scene_systems root output optional result implementations)
         if(marker)
             string(APPEND includes "#include \"${header}\"\n")
             set(ns "Worlds::${id}::")
-            string(APPEND definitions "            {${ns}scene,${ns}regions,${ns}managed,${ns}offsets,${ns}fallback,${ns}focusId,${ns}budget,${ns}flat},\n")
+            file(STRINGS "${root}/${header}" asset_marker LIMIT_INPUT 96 REGEX "^// AlphaEngine world assets v1$")
+            set(plan "")
+            if(asset_marker)
+                set(plan ",&${ns}assets")
+                set(stream_assets true)
+            endif()
+            string(APPEND definitions "            {${ns}scene,${ns}regions,${ns}managed,${ns}offsets,${ns}fallback,${ns}focusId,${ns}budget,${ns}flat${plan}},\n")
         endif()
     endforeach()
     if(definitions)
@@ -75,7 +82,7 @@ function(alpha_scene_systems root output optional result implementations)
         string(APPEND includes "#include <Scenes.hpp>\n#include <Alpha/Engine/SceneWorld.hpp>\nnamespace Gameplay {\n"
             "struct WorldStreamingSystem {\n"
             "    static constexpr auto phase = Alpha::Engine::Game::Phase::Input;\n"
-            "    Alpha::Engine::SceneWorld<Alpha::Engine::Runtime,Scenes> world;\n"
+            "    Alpha::Engine::WorldSession<Alpha::Engine::Runtime,Scenes,${stream_assets}> world;\n"
             "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float) {\n"
             "        static constexpr Alpha::Engine::WorldDefinition catalog[]{\n${definitions}        };\n"
             "        return world.update(runtime,scenes,catalog);\n    }\n};\n}\n")

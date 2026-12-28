@@ -67,6 +67,12 @@ Status configure(const Component& spec, GameObject* object) {
                 return;
             }
         }
+        if constexpr (std::is_same_v<T, Alpha::Engine::RenderQuality>) {
+            if (!value.valid()) {
+                result = fail("Invalid RenderQuality. Use 0 or a power of two from 32 to 2048 for shadowSize and 1 to 4 cascades");
+                return;
+            }
+        }
         if constexpr (std::is_same_v<T, MeshLod>) {
             if (!value.valid()) {
                 result = fail("MeshLod distances must be positive and increase for each assigned level");

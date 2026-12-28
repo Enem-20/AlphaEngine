@@ -54,9 +54,6 @@ class Preview {
             auto a = sample(0), b = sample(1);
             auto& out = colors[node->id];
             switch (node->op) {
-            case Op::Color:
-                out = p;
-                break;
             case Op::Tint:
                 out = {1, 1, 1, 1};
                 break;
@@ -73,21 +70,6 @@ class Preview {
                 break;
             case Op::Checker:
                 out = ((int(u * p[0]) + int(v * p[0])) & 1) ? b : a;
-                break;
-            case Op::Add:
-                out = add(a, b);
-                break;
-            case Op::Multiply:
-                for (int i = 0; i < 4; ++i) out[i] = a[i] * b[i];
-                break;
-            case Op::Blend:
-                out = mix(a, b, p[0]);
-                break;
-            case Op::Invert:
-                out = {1 - a[0], 1 - a[1], 1 - a[2], a[3]};
-                break;
-            case Op::Clamp:
-                for (int i = 0; i < 4; ++i) out[i] = sat(a[i]);
                 break;
             case Op::Fresnel:
                 out = add(a, {1, 1, 1}, p[1] * std::pow(1 - sat(dot(n, eye)), p[0]));
@@ -106,7 +88,8 @@ class Preview {
             case Op::Material:
                 return a;
             default:
-                return {};
+                out=arithmetic(node->op,a,b,p);
+                break;
             }
         }
         return {};
@@ -165,6 +148,11 @@ class Preview {
     std::vector<std::uint8_t> rgba;
     unsigned revision{};
     Status update(const Graph& g, bool plane, bool effects) {
+        if (g.needsExpansion()) {
+            auto flat=Subgraphs::resolve(g);
+            if (!flat) return fail(flat.error());
+            return update(*flat,plane,effects);
+        }
         if (auto valid = g.validate(); !valid) return valid;
         auto surfaceOrder = g.order(g.first(Op::Material)->id);
         if (!surfaceOrder) return fail(surfaceOrder.error());

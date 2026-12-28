@@ -1,4 +1,7 @@
 #pragma once
+#if !ALPHA_PS1
+#include <Alpha/Engine/RenderQuality.hpp>
+#endif
 
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
@@ -209,7 +212,7 @@ inline bool hasSceneDraws(const auto& scene) noexcept {
                scene.template has<Drawable>() || scene.template has<MeshRenderer>() ||
                scene.template has<Levels::Primitive3D>() || scene.template has<Camera3D>() ||
                scene.template has<Light3D>() || scene.template has<ReflectionProbe3D>() ||
-               scene.template has<GraphicsProfile>();
+               scene.template has<GraphicsProfile>() || scene.template has<RenderQuality>();
     }
     return true;
 }
@@ -297,6 +300,7 @@ template<class Scene, class Storage>
                                    object.template getComponent<Camera3D>() ||
                                    object.template getComponent<Light3D>() ||
                                    object.template getComponent<ReflectionProbe3D>() ||
+                                   object.template getComponent<RenderQuality>() ||
                                    object.template getComponent<GraphicsProfile>() || object.template getComponent<RenderLayer>())) {
                 if (auto status = frame.submitObject(object); !status) return status;
                 if (!sprite) return {};

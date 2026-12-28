@@ -506,8 +506,11 @@ if(ALPHA_DYNAMIC_MODULES)
     endif()
 endif()
 
+alpha_test(mesh_lighting)
+alpha_test(mesh_occlusion)
+target_sources(test_mesh_lighting PRIVATE "${renderer_dir}/MeshPbr.cpp")
 alpha_test(meshes)
-target_sources(test_meshes PRIVATE "${PROJECT_SOURCE_DIR}/src/modules/renderer/Meshes.cpp"
+target_sources(test_meshes PRIVATE "${renderer_dir}/MeshPbr.cpp" "${PROJECT_SOURCE_DIR}/src/modules/renderer/Meshes.cpp"
     "${PROJECT_SOURCE_DIR}/src/modules/renderer/Primitives.cpp")
 alpha_test(primitives)
 target_sources(test_primitives PRIVATE "${PROJECT_SOURCE_DIR}/src/modules/renderer/Primitives.cpp")
@@ -735,7 +738,7 @@ if(ALPHA_BUILD_EXAMPLE)
     endif()
 endif()
 
-foreach(test IN ITEMS pointer meshes material_binding graphics_plan shader_binding quad_geometry)
+foreach(test IN ITEMS pointer meshes mesh_lighting mesh_occlusion material_binding graphics_plan shader_binding quad_geometry)
     if(TARGET test_${test})
         target_include_directories(test_${test} PRIVATE "${renderer_dir}")
     endif()

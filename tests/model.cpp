@@ -1,8 +1,10 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/SceneWorld.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 using namespace Alpha::Engine;
 
@@ -60,6 +62,28 @@ void checkTriangles(const Model& mesh, std::size_t vertices) {
         CHECK((b.x - a.x) * (c.y - a.y) > (b.y - a.y) * (c.x - a.x));
     }
 }
+
+void checkWorldModel(Runtime& runtime, const std::filesystem::path& root) {
+    MUST(writeDocumentFile(root / "region.bin", "level"));
+    constexpr unsigned bytes = 4 * sizeof(ModelVertex) + 6 * sizeof(std::uint32_t);
+    constexpr WorldRegion regions[]{{"region.bin", {}, 1, 2}};
+    constexpr WorldAsset files[]{{"quad.obj", WorldAssetKind::Model, bytes}};
+    constexpr unsigned ids[]{0}, offsets[]{0, 1};
+    const WorldAssetPlan plan{files, ids, offsets, bytes, bytes};
+    WorldAssets<1, detail::StreamModels<Runtime>> assets;
+    WorldStream<1> stream;
+    MUST(assets.open(runtime, plan, 1));
+    MUST(stream.open(runtime, regions, {}, 256, assets.stage()));
+    for (unsigned n = 0; n < 10000 && !stream.usage().resident; ++n) {
+        MUST(stream.update(runtime, {}));
+        std::this_thread::yield();
+    }
+    CHECK(stream.usage().resident && assets.usage().ram == bytes && assets.usage().loads == 1);
+    auto snapshot = MUST(runtime.resources().load<Model>("quad.obj"));
+    MUST(stream.update(runtime, {10, 0, 0}));
+    CHECK(!stream.usage().resident && !assets.usage().ram && assets.usage().releases == 1 && !assets.usage().failures);
+    checkTriangles(*snapshot, 4);
+}
 }
 
 int main(int argc, char** argv) {
@@ -74,6 +98,7 @@ int main(int argc, char** argv) {
     auto runtime = MUST(Runtime::create({.workers = 3, .assetRoot = root, .headless = true}));
     MUST(runtime.loadModule(argv[1]));
     MUST(runtime.loadModule(argv[2]));
+    checkWorldModel(runtime, root);
     auto load = [&](const char* path) { return runtime.resources().load<Model>(path); };
     const auto flat = MUST(load("quad.obj"));
     checkTriangles(*flat, 4);

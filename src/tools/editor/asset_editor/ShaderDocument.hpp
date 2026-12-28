@@ -1,124 +1,16 @@
 #pragma once
+#include <Alpha/Engine/Authoring/ShaderGraphDocument.hpp>
 #include "ShaderCompiler.hpp"
 #include "AssetFingerprint.hpp"
 #include "StudioFiles.hpp"
 #include <filesystem>
+#include <chrono>
 
 namespace Editor::Shaders {
+using Alpha::Engine::Authoring::Shaders::Document;
 namespace fs = std::filesystem;
 using Path = fs::path;
 
-struct Document {
-    static constexpr Text extension = ".shadergraph.json";
-    using Files = ShaderCompiler::Files;
-    std::string name, original;
-    Files hashes;
-    Graph graph;
-    static bool validName(Text name) {
-        return !name.empty() && name.size() <= 48 && std::ranges::all_of(name, [](char c) {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-        });
-    }
-    static std::string file(const std::string& key) { return "shaders/" + key + std::string(extension); }
-    static Result<std::string> encode(const Graph& graph, const Files& hashes) {
-        if (auto valid = graph.validate(); !valid) return fail(valid.error());
-        if (!Alpha::Engine::MaterialRules::relativePath(graph.texture))
-            return fail("Use a relative texture path under assets");
-        Object maps;
-        for (unsigned i = 0; i < Graph::MapCount; ++i) {
-            if (!Alpha::Engine::MaterialRules::relativePath(graph.maps[i])) return fail("Invalid material map path");
-            if (!graph.maps[i].empty()) maps[std::string(Graph::samplers[i])] = graph.maps[i];
-        }
-        Array list;
-        for (const auto& n : graph.nodes)
-            list.emplace_back(Object{{"id", n.id},
-                                     {"op", spec(n.op).name},
-                                     {"x", n.x},
-                                     {"y", n.y},
-                                     {"inputs", Array{n.inputs[0], n.inputs[1]}},
-                                     {"values", values(n.values)}});
-        Object generated;
-        for (const auto& [key, hash] : hashes) generated[key] = hash;
-        return Codec{}.serialize(Object{{"version", 1},
-                                        {"nodes", std::move(list)},
-                                        {"texture", graph.texture},
-                                        {"maps", std::move(maps)},
-                                        {"hdr", graph.hdr},
-                                        {"generated", std::move(generated)},
-                                        {"origin", values(graph.origin)},
-                                        {"scale", values(graph.scale)},
-                                        {"eye", values(graph.eye)}});
-    }
-    static int integer(const Value* v) {
-        auto p = v ? v->getIf<std::int64_t>() : nullptr;
-        return p && *p >= -32768 && *p <= 32768 ? int(*p) : -99999;
-    }
-    static bool vector(const Value* raw, Vector& out) {
-        auto* data = raw ? raw->getIf<Array>() : nullptr;
-        if (!data || data->size() != 4) return false;
-        for (int i = 0; i < 4; ++i) {
-            if (auto p = (*data)[i].getIf<double>(); p && std::abs(*p) <= 10000)
-                out[i] = float(*p);
-            else if (auto n = integer(&(*data)[i]); n != -99999)
-                out[i] = float(n);
-            else
-                return false;
-        }
-        return true;
-    }
-    static Result<Document> decode(std::string data) {
-        auto json = Codec{}.parse(data);
-        if (!json || integer(json->find("version")) != 1) return fail("Unknown Shader Graph format");
-        auto* nodes = json->find("nodes");
-        auto* list = nodes ? nodes->getIf<Array>() : nullptr;
-        if (!list || list->size() > Graph::limit) return fail("Invalid graph size");
-        Document doc;
-        auto& g = doc.graph;
-        if (auto texture = json->find("texture")) {
-            auto name = texture->getIf<std::string>();
-            if (!name || !Alpha::Engine::MaterialRules::relativePath(*name)) return fail("Invalid albedo asset path");
-            g.texture = *name;
-        }
-        if (auto hdr = json->find("hdr")) {
-            auto enabled = hdr->getIf<bool>();
-            if (!enabled) return fail("Invalid HDR setting");
-            g.hdr = *enabled;
-        }
-        if (auto maps = json->find("maps")) {
-            if (!maps->getIf<Object>()) return fail("Expected a set of PBR maps");
-            for (unsigned i = 0; i < Graph::MapCount; ++i)
-                if (auto value = maps->find(Graph::samplers[i])) {
-                    auto path = value->getIf<std::string>();
-                    if (!path || !Alpha::Engine::MaterialRules::relativePath(*path)) return fail("Invalid material map path");
-                    g.maps[i] = *path;
-                }
-        }
-        if (!vector(json->find("origin"), g.origin) || !vector(json->find("scale"), g.scale) ||
-            !vector(json->find("eye"), g.eye))
-            return fail("Missing graph transforms");
-        for (auto& item : *list) {
-            auto* type = item.find("op");
-            auto* ports = item.find("inputs");
-            if (!type || !ports) return fail("Missing graph node properties");
-            auto* inputs = ports->getIf<Array>();
-            auto* key = type->getIf<std::string>();
-            if (!key || !inputs || inputs->size() != 2) return fail("Invalid graph node");
-            auto it = std::ranges::find(ops, *key, &Spec::name);
-            if (it == std::end(ops)) return fail("Unknown node type");
-            Node node{integer(item.find("id")), Op(it - ops), integer(item.find("x")), integer(item.find("y"))};
-            node.inputs = {integer(&inputs->front()), integer(&inputs->back())};
-            if (node.x == -99999 || node.y == -99999 || !vector(item.find("values"), node.values))
-                return fail("Invalid node coordinates or parameters");
-            g.nodes.push_back(node);
-        }
-        if (auto status = g.validate(); !status) return fail(status.error());
-        if (auto hashes = json->find("generated"); hashes && hashes->getIf<Object>())
-            for (const auto& [key, hash] : *hashes->getIf<Object>())
-                if (auto value = hash.getIf<std::string>(); value && value->size() == 16) doc.hashes[key] = *value;
-        doc.original = std::move(data);
-        return doc;
-    }
-};
 
 class Storage {
     Path root_, assets_;
@@ -189,11 +81,54 @@ class Storage {
         if (doc) doc->name = name;
         return doc;
     }
+    Path source(const std::string& name) const { return assets_/Document::file(name); }
+    Result<Graph> graph(const std::string& name) const {
+        auto doc=open(source(name));
+        if (!doc) return fail(doc.error());
+        return std::move(doc->graph);
+    }
+    Result<Document> fromMaterial(const Path& path) const {
+        auto relative=path.lexically_relative(assets_);
+        if (relative.empty() || relative.has_root_path() || *relative.begin()==".." || path.extension()!=".mat")
+            return fail("Choose a project material");
+        auto bytes=read(path);
+        if (!bytes) return fail(bytes.error());
+        auto parsed=Alpha::Engine::MaterialDocument::decode(std::as_bytes(std::span(*bytes)));
+        if (!parsed) return fail(parsed.error());
+        auto& material=**parsed;
+        const Path shader(material.shader);
+        auto key=shader.stem().generic_string();
+        if (shader.parent_path()=="shaders" && Document::validName(key) && !missing(source(key)))
+            return open(source(key));
+        // Seed a new graph without taking ownership of the artist's original material or shader.
+        Document doc;
+        auto base=path.stem().generic_string();
+        if (!Document::validName(base)) base="Surface";
+        base=base.substr(0,34)+"Graph";
+        for (unsigned i=1;i<=1024;++i) {
+            auto name=base+(i==1 ? std::string{} : std::to_string(i));
+            if (missing(source(name)) && missing(assets_/"materials"/(name+".mat")) &&
+                missing(assets_/"shaders"/(name+".slang")) && missing(assets_/"graphics"/(name+".json"))) {
+                doc.name=std::move(name);
+                break;
+            }
+        }
+        if (doc.name.empty()) return fail("Choose a unique graph name");
+        auto& graph=doc.graph;
+        graph=Graph::preset(false);
+        graph.get(graph.first(Op::Color)->id)->values={material.r,material.g,material.b,material.a};
+        if (!material.texture.empty()) {
+            graph.texture=material.texture;
+            graph.get(graph.first(Op::Tint)->id)->op=Op::Texture;
+        }
+        return doc;
+    }
     Status save(Document& doc, const std::string& name, bool draft = false) const {
         if (!Document::validName(name)) return fail("Name needs 1-48 letters, digits, _ or -");
         if (!root_.is_absolute() || !ordinary(root_)) return fail("Invalid project path");
         if (auto s = folder(assets_); !s) return s;
-        auto compiled = draft ? Result<Document::Files>{Document::Files{}} : ShaderCompiler::build(doc.graph, name);
+        auto compiled = draft ? Result<Document::Files>{Document::Files{}} :
+            ShaderCompiler::build(doc.graph,name,[this](const auto& key){return graph(key);});
         if (!compiled) return fail(compiled.error());
         const bool same = name == doc.name && !doc.original.empty();
         auto hashes = same ? doc.hashes : Document::Files{};
@@ -258,6 +193,46 @@ class Storage {
         config.after = std::move(*data);
         changes.push_back(std::move(config));
         return commit(changes);
+    }
+};
+
+// Keep disk reads out of node dragging and slider edits. Saving always re-reads linked documents.
+class Library {
+    using Clock=std::chrono::steady_clock;
+    struct Entry {
+        fs::file_time_type time;
+        Result<Graph> value;
+        bool used{};
+    };
+    std::map<std::string,Entry> graphs_;
+    Clock::time_point next_{};
+    static fs::file_time_type stamp(const Path& path) {
+        std::error_code ec;
+        auto time=fs::last_write_time(path,ec);
+        return ec ? fs::file_time_type::min() : time;
+    }
+public:
+    bool changed(const Storage& storage) {
+        if (graphs_.empty() || Clock::now()<next_) return false;
+        next_=Clock::now()+std::chrono::milliseconds(400);
+        return std::erase_if(graphs_,[&](auto& pair){
+            return pair.second.time!=stamp(storage.source(pair.first));
+        })!=0;
+    }
+    Result<Graph> resolve(const Storage& storage,const Graph& graph,Text name) {
+        for (auto& [_,entry] : graphs_) entry.used=false;
+        auto resolved=Subgraphs::resolve(graph,name,[&](const std::string& key)->Result<std::reference_wrapper<const Graph>>{
+            auto it=graphs_.find(key);
+            if (it==graphs_.end()) {
+                auto time=stamp(storage.source(key));
+                it=graphs_.emplace(key,Entry{time,storage.graph(key)}).first;
+            }
+            it->second.used=true;
+            if (!it->second.value) return fail(it->second.value.error());
+            return std::cref(*it->second.value);
+        });
+        std::erase_if(graphs_,[](auto& item){return !item.second.used;});
+        return resolved;
     }
 };
 }

@@ -60,6 +60,7 @@ class Workspace {
     AssetPreview asset_;
     PreviewTiles tiles_;
     std::filesystem::path pendingPreview_;
+    std::filesystem::path graphMaterial_;
     ScriptInspector script_;
     DialoguePreview dialogue_;
     DialogueGraph graph_;
@@ -1403,6 +1404,10 @@ class Workspace {
                     closeStages();
                     componentView_ = true;
                     components_.reveal(*owner, type);
+                },
+                [&](const auto& path) {
+                    openStudio("ShaderStudio",path);
+                    if (studio_.active()) graphMaterial_=path;
                 }};
             stages_.visitPanel([&]<class T>(T& editor) {
                 editor.inspect(panel, std::get<typename T::Inspector>(contexts), actions);
@@ -1943,9 +1948,12 @@ class Workspace {
                 files_.assetsChanged();
                 stages_.refreshAssets();
                 script_.refreshSymbols();
-                for (const auto& path : changes)
+                for (const auto& path : changes) {
+                    if (!graphMaterial_.empty() && path.extension()==".mat") graphMaterial_=path;
                     if (auto s = script_.fileRemoved(path); !s) report(std::move(s), {});
+                }
             }
+            if (!studio_.active() && !graphMaterial_.empty()) browse(std::exchange(graphMaterial_,{}));
             if (auto s = input_.listen(studio_.typing(), window); !s) return s;
             if (auto s = ui_.finish(); !s) return s;
             return play_.tick(runtime_);

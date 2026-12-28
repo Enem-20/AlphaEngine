@@ -11,7 +11,7 @@
 #endif
 
 namespace Alpha::Engine {
-namespace detail { class WorldReader; }
+namespace detail { class WorldReader; template<class> class StreamModels; }
 #if __has_include(<string>)
 struct Resource {
     std::string bytes;
@@ -27,6 +27,7 @@ template<class T> class ValueWatch;
 
 class RuntimeResources {
     friend class detail::WorldReader;
+    template<class> friend class Alpha::Engine::detail::StreamModels;
     template<class> friend class ValueWatch;
 #if ALPHA_PACKED_GAME
     using Backend = detail::PackedResources;

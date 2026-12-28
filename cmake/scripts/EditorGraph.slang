@@ -87,7 +87,20 @@ float4 shade(float2 uv, float4 tint) {
             float3 x = max(0.0,c.rgb*p.x);
             c.rgb = saturate((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14));
         }
-        if (op >= 14 && previewEye.w < 0.5) c = saturate(c);
+        else if (op == 27) c = p;
+        else if (op == 28) c = a-b;
+        else if (op == 29) c = a*sign(b)/max(abs(b),0.00001);
+        else if (op == 30) c = min(a,b);
+        else if (op == 31) c = max(a,b);
+        else if (op == 32) c = abs(a);
+        else if (op == 33) c = sin(a);
+        else if (op == 34) c = cos(a);
+        else if (op == 35) c = frac(a);
+        else if (op == 36) c = pow(clamp(abs(a),0.00001,100.0),clamp(b,-4.0,4.0));
+        else if (op == 37) c = sqrt(max(a,0.0));
+        else if (op == 38) c = float4(1,1,1,1)*dot(a,b);
+        else if (op == 39) c = p;
+        if (op >= 14 && op <= 26 && previewEye.w < 0.5) c = saturate(c);
         values[int(instruction.w)] = c;
     }
     return float4(values[int(previewInfo.w)].rgb,1);

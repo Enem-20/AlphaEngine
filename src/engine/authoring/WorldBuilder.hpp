@@ -42,8 +42,12 @@ struct WorldSettings {
     float pitch{.5f}, radius{.25f}, height{1.8f}, step{.35f}, slope{45}, margin{1};
     unsigned side{16}, budget{32768};
     std::map<unsigned, WorldRule> rules;
+    unsigned ram{64u << 20}, vram{64u << 20}, psRam{128u << 10}, psVram{256u << 10};
     bool operator==(const WorldSettings&) const = default;
     bool valid() const {
+        for (auto n : {ram, vram, psRam, psVram})
+            if (!n || n > 0x40000000u) return false;
+        if (psRam > (2u << 20) || psVram > (1u << 20)) return false;
         return pitch >= .01f && pitch <= 10000 && radius >= 0 && radius <= 10000 && height >= .01f && height <= 10000 &&
                step >= 0 && step <= 10000 && slope >= 0 && slope <= 85 && margin >= 0 && margin <= 100000 &&
                side >= 2 && side <= 256 && budget >= 64 && budget <= 0x40000000;

@@ -19,7 +19,7 @@ std::vector<Entry> collect(const fs::path& root, bool ps1) {
     std::set<std::string> names;
     for (; dir != fs::recursive_directory_iterator{}; dir.increment(ec)) {
         if (ec) error(ec.message());
-        const auto& file = dir->path();
+        auto file = dir->path();
         auto name = utf8(file.lexically_relative(root));
         context = name;
         auto filename = utf8(file.filename());
@@ -34,7 +34,18 @@ std::vector<Entry> collect(const fs::path& root, bool ps1) {
         if (dir->is_symlink(ec) || ec) error("Symlinked asset");
         if (dir->is_directory(ec)) continue;
         if (!dir->is_regular_file(ec) || name.find_first_of(":\\") != name.npos) error("Unsupported asset path");
-        auto length = dir->file_size(ec);
+        // Keep the logical asset key stable. A graph's PS1 material has no shader or GPU bindings.
+        if (name.ends_with(".mat.ps1.json")) continue;
+        if (ps1 && ext==".mat") {
+            auto fallback=file;
+            fallback+=".ps1.json";
+            auto status=fs::symlink_status(fallback,ec);
+            if (status.type()!=fs::file_type::not_found) {
+                if (ec || !fs::is_regular_file(status)) error("Invalid fixed material fallback");
+                file=std::move(fallback);
+            }
+        }
+        auto length = fs::file_size(file,ec);
         if (ec || length > limit) error("Unsupported asset size");
         auto add = [&](std::string key, std::optional<Bytes> data = {}) {
             if (!names.insert(key).second) error("Duplicate asset " + key);
