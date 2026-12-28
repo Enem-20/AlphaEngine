@@ -19,7 +19,7 @@ set_property(CACHE ALPHA_LTO_OBJECTS PROPERTY STRINGS
     SLIM FAT)
 
 option(ALPHA_GCC_LOW_MEMORY "Reduce GCC memory use for LTO and AlphaPack" ON)
-option(ALPHA_FAST_LINKER "Use LLD for native Linux links without GCC LTO" ON)
+option(ALPHA_FAST_LINKER "Use native Linux LLD without LTO and parallel Windows editor LTO" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/toolchains/GCC/Capabilities.cmake")
 

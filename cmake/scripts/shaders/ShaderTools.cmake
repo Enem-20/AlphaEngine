@@ -4,12 +4,9 @@ if(NOT CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
 endif()
 
 set(ALPHA_SHADER_TOOLS_DIR "${CMAKE_CURRENT_BINARY_DIR}/build/shader-tools" CACHE PATH "Shader tools root")
-include("${CMAKE_CURRENT_LIST_DIR}/../../toolchains/Parallel.cmake")
-if(NOT DEFINED ALPHA_SHADER_TOOLS_JOBS)
-    alpha_tool_jobs(ALPHA_SHADER_TOOLS_JOBS 1536)
-endif()
-if(NOT ALPHA_SHADER_TOOLS_DIR OR NOT ALPHA_SHADER_TOOLS_JOBS MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR "Expected a shader tools directory and a positive job count")
+include("${CMAKE_CURRENT_LIST_DIR}/ShaderJobs.cmake")
+if(NOT ALPHA_SHADER_TOOLS_DIR)
+    message(FATAL_ERROR "Expected a shader tools directory")
 endif()
 cmake_path(ABSOLUTE_PATH ALPHA_SHADER_TOOLS_DIR NORMALIZE OUTPUT_VARIABLE root)
 if(EXISTS "${root}/.git" OR EXISTS "${root}/CMakeLists.txt" OR EXISTS "${root}/CMakeCache.txt")
@@ -71,17 +68,18 @@ alpha_acquire_host_tool(slang_tool slangc PROVIDER PREBUILT PROVIDER_ARGS ${opti
     SHA256 "${hash}")
 if(NOT slang_tool)
     include("${CMAKE_CURRENT_LIST_DIR}/../../host-tools/recipes/Slang.cmake")
+    alpha_shader_jobs(jobs Slang)
     alpha_build_slang(slang_tool "${ALPHA_SHADER_SOURCE_CACHE}" "${root}/host-cache"
-        "${ALPHA_SHADER_HOST_CC}" "${ALPHA_SHADER_HOST_CXX}" "${ALPHA_SHADER_TOOLS_JOBS}")
+        "${ALPHA_SHADER_HOST_CC}" "${ALPHA_SHADER_HOST_CXX}" "${jobs}")
 endif()
 get_filename_component(slang_bin "${slang_tool}" DIRECTORY)
 get_filename_component(slang_root "${slang_bin}" DIRECTORY)
 file(COPY "${slang_root}/" DESTINATION "${root}" PATTERN "ready" EXCLUDE)
 set(tag vulkan-sdk-1.4.321.0)
-fetch(cross.tar.gz "https://codeload.github.com/KhronosGroup/SPIRV-Cross/tar.gz/refs/tags/${tag}"
-    6037555620c27105bf1d4068a6eeb4b0d7953630d556a1ca9799dfe06fd2fb68)
-
-file(ARCHIVE_EXTRACT INPUT "${root}/cross.tar.gz" DESTINATION "${root}")
+set(cross_hash 6037555620c27105bf1d4068a6eeb4b0d7953630d556a1ca9799dfe06fd2fb68)
+fetch(cross.tar.gz "https://codeload.github.com/KhronosGroup/SPIRV-Cross/tar.gz/refs/tags/${tag}" "${cross_hash}")
+include("${CMAKE_CURRENT_LIST_DIR}/SpirvCross.cmake")
+alpha_extract_spirv_cross("${root}" "${tag}" "${cross_hash}")
 execute_process(COMMAND ${launcher} "${root}/bin/slangc${exe}" -version COMMAND_ERROR_IS_FATAL ANY)
 
 # Host compilers must never be inherited from the target toolchain.
@@ -93,19 +91,21 @@ if(NOT ALPHA_SHADER_HOST_CXX)
 endif()
 alpha_register_host_tool(NAME spirv-cross EXECUTABLE spirv-cross
     VERSION_ARGS --revision VERSION_REGEX ".+")
+alpha_shader_jobs(jobs SPIRV-Cross)
 alpha_acquire_host_tool(cross_tool spirv-cross PROVIDER SOURCE PROVIDER_ARGS
     CACHE_ROOT "${root}/host-cache"
     SOURCE_DIR "${root}/SPIRV-Cross-${tag}"
-    SOURCE_ID "sha256:6037555620c27105bf1d4068a6eeb4b0d7953630d556a1ca9799dfe06fd2fb68"
+    SOURCE_ID "sha256:${cross_hash}"
     VERSION "${tag}" ABI "${host_abi}"
     HOST_CC "${ALPHA_SHADER_HOST_CC}" HOST_CXX "${ALPHA_SHADER_HOST_CXX}"
-    JOBS "${ALPHA_SHADER_TOOLS_JOBS}"
+    JOBS "${jobs}"
     CMAKE_ARGS -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_ENABLE_C_API=OFF
         -DSPIRV_CROSS_SKIP_INSTALL=OFF -DSPIRV_CROSS_SHARED=OFF -DSPIRV_CROSS_STATIC=ON)
 file(COPY_FILE "${cross_tool}" "${root}/bin/spirv-cross${exe}" ONLY_IF_DIFFERENT)
 execute_process(COMMAND ${launcher} "${root}/bin/spirv-cross${exe}" --revision COMMAND_ERROR_IS_FATAL ANY)
 set(ALPHA_SHADER_SOURCE_CACHE "${CMAKE_CURRENT_BINARY_DIR}/build/tools/sources" CACHE PATH "Shader source cache")
 include("${CMAKE_CURRENT_LIST_DIR}/../../host-tools/recipes/Shaderc.cmake")
+alpha_shader_jobs(jobs Shaderc)
 alpha_prepare_shaderc("${root}" "${ALPHA_SHADER_SOURCE_CACHE}" "${host_abi}"
-    "${ALPHA_SHADER_HOST_CC}" "${ALPHA_SHADER_HOST_CXX}" "${ALPHA_SHADER_TOOLS_JOBS}")
+    "${ALPHA_SHADER_HOST_CC}" "${ALPHA_SHADER_HOST_CXX}" "${jobs}")
 message(STATUS "Shader tools ready in ${root}/bin")
