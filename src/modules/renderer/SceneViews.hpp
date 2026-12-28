@@ -69,6 +69,9 @@ public:
         }
         for (auto& bin : bins_) bin.cameras.clear();
     }
+    unsigned mask(unsigned slot) const {
+        return filtered_ && slot<masks_.size() ? masks_[slot] : ~0u;
+    }
     void filter(Snapshot& scene) const {
         if (!filtered_) return;
         for (auto& shard : scene.shards) {

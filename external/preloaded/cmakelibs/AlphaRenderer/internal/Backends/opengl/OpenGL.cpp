@@ -326,7 +326,7 @@ struct GLWindow {
             if (!linked) return std::unexpected(std::move(linked).error());
             program = *linked;
         }
-        if (auto status = programs.init(program); !status) return status;
+        if (auto status = programs.init(program, profile); !status) return status;
         programs.use(program);
         activeTexture(GL_TEXTURE0);
         if (auto status = createBuffers(); !status) return status;

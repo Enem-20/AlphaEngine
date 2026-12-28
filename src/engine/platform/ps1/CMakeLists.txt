@@ -88,7 +88,9 @@ install(FILES "${cmake}/scripts/ScriptFile.cpp.in"
     "${cmake}/scripts/PlayStationMeta.cmake" "${cmake}/scripts/PlayStationCompiler.cmake" "${PROJECT_SOURCE_DIR}/tests/ps1_image.cmake"
     "${cmake}/scripts/PlayStationMemory.cmake"
     DESTINATION ${package}/scripts)
+install(FILES "${cmake}/scripts/game/SyncAssets.cmake" DESTINATION ${package}/scripts/game)
 install(FILES "${cmake}/project/starter/BuildGame.cmake" "${cmake}/project/starter/SceneSystems.cmake"
+    "${cmake}/project/starter/AssetPipeline.cmake"
         "${cmake}/project/starter/PlatformProfiles.cmake" "${cmake}/project/starter/PlatformCatalog.json"
         "${cmake}/project/starter/StarterGame.hpp" "${cmake}/project/starter/Hud.cpp" DESTINATION ${package}/project/starter)
 install(DIRECTORY "${cmake}/project/levels/cmake" DESTINATION ${package}/project/levels)

@@ -53,7 +53,9 @@ struct ScenePass {
             const auto index = sorted[range.end - 1].renderTexture;
             bind(0, index < textures.size() ? textures[index] : input ? input : range.albedo);
             auto* linked = range.shader ? gl.programs.binding(range.program) : nullptr;
-            const auto next = linked ? linked->id : gl.program;
+            const auto& quad = sorted[range.end - 1];
+            const bool lit = gl.programs.lighting() && instanceMesh(quad) && quad.mesh->irradiance;
+            const auto next = linked ? linked->id : lit ? gl.programs.lighting() : gl.program;
             if (activeProgram != next) {
                 gl.programs.use(next);
                 activeProgram = next;
@@ -129,6 +131,10 @@ struct ScenePass {
                         gl.vertexAttrib4fv(6, values.rowY.data());
                         gl.vertexAttrib4fv(7, values.rowW.data());
                         gl.vertexAttrib4fv(8, values.uv.data());
+                        if (activeProgram == gl.programs.lighting() && quad.mesh->irradiance) {
+                            gl.vertexAttrib4fv(9, quad.mesh->irradiance->data());
+                            gl.vertexAttrib4fv(10, quad.mesh->irradiance->data()+4);
+                        }
                         gl.drawElements(GL_TRIANGLES, current->indexCount, GL_UNSIGNED_INT, nullptr);
                     }
                 }

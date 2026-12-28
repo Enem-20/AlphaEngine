@@ -3,6 +3,7 @@
 #include "Project.hpp"
 #include "EditorProject.hpp"
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
+#include <Alpha/Engine/Authoring/SceneLighting.hpp>
 #include <Alpha/Engine/Authoring/AnimationPreview.hpp>
 #include <chrono>
 #include "TransformTool.hpp"
@@ -20,6 +21,7 @@ class SceneView {
     GameMeshRenderer meshes_;
     SceneCamera camera_;
     Authoring::AnimationPreview animation_;
+    Authoring::SceneLighting lighting_;
     int animationPage_{-1};
     using Clock = std::chrono::steady_clock;
     Clock::time_point previous_{};
@@ -92,7 +94,10 @@ class SceneView {
         auto eye = update(nav);
         Authoring::MeshTarget<Alpha::Engine::Levels::Target, Box> paintTarget{runtime,meshes_,{runtime.draw(),view},frame,tiles};
         std::vector<int> selection;
-        auto draw = [&](auto& target, bool pick) {
+        auto draw = [&](auto& target, bool pick) -> Status {
+            if (!pick) {
+                if (auto status=lighting_.prepare(scene.objects,mask); !status) return status;
+            }
             return render(
                 runtime, view, eye, Camera3D{fieldOfView_}, unsigned(scene.objects.size()),
                 [&](unsigned i, bool secondary) -> Mesh {
@@ -118,15 +123,19 @@ class SceneView {
                         }
                         unsigned tint = pick ? mesh.object+1 : edit.selected(mesh.object) ? 0xffdfb0 : 0xffffff;
                         const ModelLight light(pose,eye);
+                        const auto settings=lighting_.surface(mesh.object);
+                        const bool lit=!pick && (lighting_.lights.active() || settings.baked || settings.emissive>0);
+                        const auto shade=lighting_.lights.shade(mesh.object+1,pose,eye.position,settings);
                         auto status = renderer.draw(pose,mesh.vertices.data(),mesh.vertices.size(),
                             mesh.indices.data(),mesh.indices.size(),tint,false,false,[&](auto& a,auto& b,auto& c,unsigned base) {
+                                if (lit) return shade(a,b,c,base);
                                 return pick || paint ? base : light(a,b,c,base);
                             });
                         if (paint) renderer.setSurface({},{},0xffffff);
                         if (!status) return status;
                     }
                     return {};
-                });
+                },pick ? nullptr : &lighting_.lights,[&](unsigned i){return lighting_.surface(i);});
         };
         const bool pointing = !blocked && ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));

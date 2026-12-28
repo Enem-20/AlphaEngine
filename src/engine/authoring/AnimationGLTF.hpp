@@ -79,21 +79,41 @@ class AnimationGLTF {
                 auto marker = uri.find(";base64,");
                 if (marker == uri.npos || !base64(uri.substr(marker+8),result,length)) return false;
             } else {
-                if (directory.empty() || uri.size()>512 || uri.find_first_of(":%\\") != uri.npos ||
-                    uri.front() == '/' || uri.find('\0') != uri.npos) return false;
-                auto path = directory;
-                std::error_code ec;
-                for (auto& part : Path(std::u8string(uri.begin(),uri.end()))) {
-                    if (part == "..") return false;
-                    path /= part;
-                    if (std::filesystem::is_symlink(path,ec) || ec) return false;
-                }
-                auto bytes = Data::bytes(path,length);
+                auto bytes = data_.external(directory,uri,true,length);
                 if (!bytes || bytes->size() != length) return false;
                 result = std::move(*bytes);
             }
         }
         return true;
+    }
+    Result<std::string> image(const Path& directory,unsigned id,std::size_t limit) {
+        auto& images=array(root_,"images");
+        if (id>=images.size()) return fail("Invalid glTF image reference");
+        auto& entry=images[id];
+        if (entry.find("uri")) {
+            if (entry.find("bufferView")) return fail("Conflicting glTF image sources");
+            auto uri=text(entry,"uri");
+            if (!uri.starts_with("data:")) return data_.external(directory,uri,true,limit);
+            auto marker=uri.find(";base64,");
+            if (marker==uri.npos) return fail("Expected base64 image URI");
+            auto encoded=uri.substr(marker+8);
+            if (encoded.empty() || encoded.size()%4) return fail("Invalid glTF image encoding");
+            auto size=encoded.size()/4*3-encoded.ends_with('=')-encoded.ends_with("==");
+            std::string bytes;
+            if (size>limit || !base64(encoded,bytes,unsigned(size))) return fail("Invalid or oversized glTF image");
+            return bytes;
+        }
+        auto& views=array(root_,"bufferViews");
+        auto view=number(entry,"bufferView");
+        if (view>=views.size()) return fail("Invalid glTF image view");
+        auto& source=views[view];
+        auto buffer=number(source,"buffer");
+        auto offset=number(source,"byteOffset",0);
+        auto length=number(source,"byteLength");
+        if (buffer>=buffers_.size() || !length || length>limit || offset>buffers_[buffer].size() ||
+            length>buffers_[buffer].size()-offset || source.find("byteStride"))
+            return fail("Invalid glTF image buffer range");
+        return buffers_[buffer].substr(offset,length);
     }
     struct Stream {
         const char* data{};
@@ -292,7 +312,7 @@ class AnimationGLTF {
         }
         return true;
     }
-    bool mesh(const Value& skin,const Value& primitive) {
+    bool mesh(const Value& skin,const Value& primitive,unsigned rigid) {
         Stream bind,position,normal,uv,joint,weight,indices;
         auto& part = data_.parts.emplace_back();
         if (primitive.find("material")) {
@@ -300,9 +320,19 @@ class AnimationGLTF {
             auto id = number(primitive,"material");
             if (id >= materials.size()) return false;
             part.material = text(materials[id],"name").substr(0,96);
+            auto& pbr = field(materials[id],"pbrMetallicRoughness");
+            if (pbr.find("baseColorFactor") && !read(pbr,"baseColorFactor",part.baseColor,4)) return false;
+            if (auto* binding=pbr.find("baseColorTexture")) {
+                auto& textures=array(root_,"textures");
+                auto index=number(*binding,"index");
+                if (index>=textures.size() || number(*binding,"texCoord",0)!=0) return false;
+                part.image=number(textures[index],"source");
+                if (part.image>=array(root_,"images").size()) return false;
+            }
         }
         auto& joints = array(skin,"joints");
-        if (joints.empty() || joints.size()>256 || number(primitive,"mode",4)!=4) return false;
+        if ((rigid==missing && joints.empty()) || joints.size()>256 || number(primitive,"mode",4)!=4) return false;
+        if (rigid!=missing) part.joints.push_back({ids_[rigid],{}});
         if (skin.find("inverseBindMatrices") && (!stream(bind,number(skin,"inverseBindMatrices"),"MAT4") ||
             bind.count < joints.size())) return false;
         for (unsigned i=0;i<joints.size();++i) {
@@ -313,11 +343,11 @@ class AnimationGLTF {
             part.joints.push_back({ids_[node],m});
         }
         auto& attrs = field(primitive,"attributes");
-        if (!stream(position,number(attrs,"POSITION"),"VEC3") || position.count>Data::maxVertices ||
-            !stream(joint,number(attrs,"JOINTS_0"),"VEC4",false) || joint.count!=position.count ||
+        if (!stream(position,number(attrs,"POSITION"),"VEC3") || position.count>Data::maxVertices) return false;
+        if (rigid==missing && (!stream(joint,number(attrs,"JOINTS_0"),"VEC4",false) || joint.count!=position.count ||
             joint.normalized || joint.bytes>2 ||
             !stream(weight,number(attrs,"WEIGHTS_0"),"VEC4",false) || weight.count!=position.count ||
-            (weight.kind!=5126 && !weight.normalized)) return false;
+            (weight.kind!=5126 && !weight.normalized))) return false;
         if (attrs.find("NORMAL") && (!stream(normal,number(attrs,"NORMAL"),"VEC3") || normal.count!=position.count))
             return false;
         if (attrs.find("TEXCOORD_0") && (!stream(uv,number(attrs,"TEXCOORD_0"),"VEC2",false) ||
@@ -329,6 +359,10 @@ class AnimationGLTF {
             Vec3 p=position.vector(i), n=normal.data ? normal.vector(i) : Vec3{0,0,1};
             part.vertices.push_back({p.x,p.y,p.z,n.x,n.y,n.z,uv.data ? uv.value(i) : 0,uv.data ? uv.value(i,1) : 0});
             auto& w=part.weights.emplace_back();
+            if (rigid!=missing) {
+                w.values[0]=1;
+                continue;
+            }
             for (unsigned j=0;j<4;++j) {
                 auto bone = unsigned(joint.value(i,j));
                 if (bone>=joints.size()) return false;
@@ -347,7 +381,8 @@ class AnimationGLTF {
         return true;
     }
   public:
-    static Result<Data> read(std::string_view file, const Path& directory = {}, unsigned fps = 30) {
+    static Result<Data> read(std::string_view file, const Path& directory = {}, unsigned fps = 30,
+                             bool textures=false) {
         if (!fps || fps>240 || file.size()>Data::byteBudget) return fail("Invalid glTF size or frame rate");
         std::string_view binary;
         if (file.starts_with("glTF")) {
@@ -374,15 +409,26 @@ class AnimationGLTF {
         if (!input.clips()) return fail("Unsupported glTF channel, accessor or key count");
         auto& skins = array(input.root_,"skins");
         auto& meshes = array(input.root_,"meshes");
-        for (auto& node : array(input.root_,"nodes")) {
-            if (!node.find("skin")) continue;
+        input.data_.staticMesh=input.data_.asset.clips.empty();
+        auto& nodes = array(input.root_,"nodes");
+        for (unsigned i=0;i<nodes.size();++i) {
+            auto& node = nodes[i];
+            if (!node.find("mesh") && !node.find("skin")) continue;
+            bool skinned=node.find("skin")!=nullptr;
+            if (skinned) input.data_.staticMesh=false;
             auto skin=number(node,"skin"), meshId=number(node,"mesh");
-            if (skin>=skins.size() || meshId>=meshes.size()) return fail("Invalid glTF skin reference");
+            if ((skinned && skin>=skins.size()) || meshId>=meshes.size()) return fail("Invalid glTF skin reference");
             auto& primitives = array(meshes[meshId],"primitives");
             if (primitives.empty()) return fail("Empty glTF skin");
             for (const auto& primitive : primitives)
-                if (!input.mesh(skins[skin],primitive))
-                    return fail("Expected a triangular glTF skin with JOINTS_0 and WEIGHTS_0");
+                if (!input.mesh(skinned ? skins[skin] : field(node,"skin"),primitive,skinned ? missing : i))
+                    return fail("Expected a triangular glTF mesh and valid attributes");
+        }
+        if (textures) {
+            auto loaded=input.data_.loadTextures([&](unsigned id,std::size_t limit){
+                return input.image(directory,id,limit);
+            });
+            if (!loaded) return fail(loaded.error());
         }
         return std::move(input.data_).finish();
     }

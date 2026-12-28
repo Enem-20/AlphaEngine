@@ -3,7 +3,7 @@
 #include "RenderTypes.hpp"
 #include "Primitives.hpp"
 #include "SceneProjection.hpp"
-#include "MeshBounds.hpp"
+#include "MeshLighting.hpp"
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
@@ -28,6 +28,7 @@ struct MeshServices {
 
 class Meshes {
     SceneViews views_;
+    MeshLighting lighting_;
     SceneProjections projections_;
     enum class Kind { File, Primitive, Custom };
     template<class Name> struct Source {
@@ -84,7 +85,10 @@ class Meshes {
     Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>);
 public:
     const SceneProjections& projections() const noexcept { return projections_; }
-    explicit Meshes(std::size_t workers) : views_(workers), bins_(workers) {}
+    explicit Meshes(std::size_t workers) : views_(workers), lighting_(workers), bins_(workers) {}
+    void lighting(std::size_t worker,const auto& object,bool geometry) {
+        lighting_.collect(worker,object,geometry);
+    }
     void camera(std::size_t worker, std::uint64_t id, const Camera3D& lens, const Transform& transform, CameraView view = {}) {
         views_.submit(worker, {id, lens, transform, view});
     }

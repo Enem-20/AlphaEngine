@@ -161,14 +161,13 @@ class AnimationStudio {
                 controls_.report(d.set(Anim::component(d.pose[d.bone].local,d.channel)));
         }
     }
-    Status write(bool copy, bool header = false) {
-        const auto file = copy || header || storage_.path().empty() ? storage_.file(name_) : storage_.path();
+    Status write(bool copy) {
+        const auto file = copy || storage_.path().empty() ? storage_.file(name_) : storage_.path();
         if (file.empty()) return fail("Use a file name without a path");
-        const auto target = header ? project.root/"src/animations"/file.stem().replace_extension(".hpp") : file;
         if (files_)
-            if (auto result = files_->check(target); !result) return result;
-        auto status = header ? storage_.header(document_.asset(),name_,files_,true) : storage_.save(document_,name_,copy);
-        if (status && files_) files_->written(target);
+            if (auto result = files_->check(file); !result) return result;
+        auto status = storage_.save(document_,name_,copy);
+        if (status && files_) files_->written(file);
         return status;
     }
     void toolbar(Surface& ui) {
@@ -192,7 +191,6 @@ class AnimationStudio {
         if (button(64,"Import")) sources(ui,{x-67,6,64,23});
         if (button(47,"Save")) c.report(save(),"Saved");
         if (button(64,"Save As")) c.report(write(true),"Saved a copy");
-        if (button(54,"C++")) c.report(write(false,true),"Exported src/animations/"+name_+".hpp");
         if (button(44,"New")) request(Pending::New);
         if (button(65,"Example")) request(Pending::Example);
         if (button(47,"Undo",d.canUndo(false))) d.undo(false);

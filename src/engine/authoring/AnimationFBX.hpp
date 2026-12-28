@@ -46,7 +46,17 @@ class AnimationFBX {
             if (source.parts.size() >= 1024) return false;
             auto& part = source.parts.emplace_back();
             if (slot.index < mesh.materials.count) {
-                auto name = mesh.materials.data[slot.index]->name;
+                auto& mat = *mesh.materials.data[slot.index];
+                auto name = mat.name;
+                if (mat.pbr.base_color.has_value) {
+                    auto rgb=mat.pbr.base_color.value_vec3;
+                    part.baseColor[0]=float(rgb.x);
+                    part.baseColor[1]=float(rgb.y);
+                    part.baseColor[2]=float(rgb.z);
+                }
+                if (mat.pbr.opacity.has_value) part.baseColor[3]=float(mat.pbr.opacity.value_real);
+                auto* texture=mat.pbr.base_color.texture ? mat.pbr.base_color.texture : mat.fbx.diffuse_color.texture;
+                if (texture) part.image=texture->typed_id;
                 if (name.length) part.material.assign(name.data,std::min<std::size_t>(96,name.length));
             }
             part.joints = result.joints;
@@ -114,7 +124,8 @@ class AnimationFBX {
     }
 
   public:
-    static Result<AnimationSource> read(std::string_view file, unsigned fps = 30) {
+    static Result<AnimationSource> read(std::string_view file, unsigned fps = 30,
+                                        const std::filesystem::path& directory={}, bool textures=false) {
         if (file.size() > AnimationSource::byteBudget || !fps || fps > 240) return fail("Invalid FBX size or frame rate");
         ufbx_load_opts opts{};
         opts.file_format = UFBX_FILE_FORMAT_FBX;
@@ -122,7 +133,7 @@ class AnimationFBX {
         opts.node_depth_limit = 256;
         opts.index_error_handling = UFBX_INDEX_ERROR_HANDLING_ABORT_LOADING;
         opts.generate_missing_normals = true;
-        opts.ignore_embedded = true;
+        opts.ignore_embedded = !textures;
         opts.load_external_files = false;
         opts.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_HELPER_NODES;
         opts.open_file_cb.fn = [](void*,ufbx_stream*,const char*,std::size_t,const ufbx_open_file_info*) { return false; };
@@ -157,6 +168,20 @@ class AnimationFBX {
         for (auto geometry : scene->meshes) {
             if (!geometry->skin_deformers.count) continue;
             if (!mesh(result,*geometry,ids)) return fail("Invalid FBX skin or weights");
+        }
+        if (textures) {
+            auto loaded=result.loadTextures([&](unsigned id,std::size_t limit)->Result<std::string>{
+                if (id>=scene->textures.count) return fail("Invalid FBX texture index");
+                auto& texture=*scene->textures.data[id];
+                if (texture.content.size) {
+                    if (texture.content.size>limit) return fail("Oversized embedded FBX texture");
+                    return std::string(static_cast<const char*>(texture.content.data),texture.content.size);
+                }
+                auto name=texture.relative_filename.length ? texture.relative_filename : texture.filename;
+                if (!name.length) return fail("Missing FBX texture path");
+                return result.external(directory,{name.data,name.length},false,limit);
+            });
+            if (!loaded) return fail(loaded.error());
         }
         return std::move(result).finish();
     }

@@ -9,6 +9,9 @@ layout(location=4) in vec4 rowY;
 layout(location=5) in vec4 rowW;
 layout(location=6) in vec4 tint;
 layout(location=7) in vec4 rectangle;
+layout(location=8) in vec4 lightXY;
+layout(location=9) in vec4 lightZ;
+#include "../../MeshIrradiance.glsl"
 layout(push_constant) uniform View { float aspect; };
 #else
 layout(push_constant) uniform Mesh {
@@ -20,7 +23,11 @@ layout(push_constant) uniform Mesh {
 } mesh;
 #endif
 
+#ifdef ALPHA_MESH_INSTANCES
+layout(location = 0) out vec4 color;
+#else
 layout(location = 0) flat out vec4 color;
+#endif
 layout(location = 1) out vec2 texCoord;
 layout(location = 2) out vec3 alphaNormal;
 layout(location = 3) out vec3 alphaPosition;
@@ -31,7 +38,7 @@ void main() {
     float w = dot(rowW, p);
     gl_Position = vec4(dot(rowX * aspect, p), dot(rowY, p), w - 0.05, w);
     texCoord = rectangle.xy + vec2(uv.x, 1.0 - uv.y) * rectangle.zw;
-    color = tint;
+    color = vec4(meshIrradiance(normal, lightXY, lightZ, tint.rgb), tint.a);
 #else
     float w = dot(mesh.rowW, p);
     gl_Position = vec4(dot(mesh.rowX, p), dot(mesh.rowY, p), w - 0.05, w);

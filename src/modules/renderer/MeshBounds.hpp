@@ -24,6 +24,9 @@ class MeshBounds {
     }
 
 public:
+    Vec3 center() const { return {axes_[0].center,axes_[1].center,axes_[2].center}; }
+    Vec3 half() const { return {axes_[0].radius,axes_[1].radius,axes_[2].radius}; }
+
     void update(const Model& model) {
         valid_ = false;
         if (!model.vertices.size()) return;

@@ -4,6 +4,7 @@
 #include "EditorProject.hpp"
 #include "EffectStudio.hpp"
 #include "ShaderStudio.hpp"
+#include "WorldStudio.hpp"
 #include <variant>
 
 namespace Editor {
@@ -14,11 +15,12 @@ struct StudioType {
 constexpr StudioType types[]{{".anim.json", "AnimationStudio"},
                              {".fx.json", "EffectStudio"},
                              {".ecs.json", "BehaviorStudio"},
+                             {".world.json", "WorldStudio"},
                              {".shadergraph.json", "ShaderStudio"}};
 } // namespace
 
 struct StudioHost::Active {
-    std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio> studio;
+    std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio, WorldStudio> studio;
 };
 StudioHost::StudioHost() = default;
 StudioHost::~StudioHost() = default;
@@ -34,7 +36,7 @@ bool StudioHost::handles(std::string_view key) {
 Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
                         std::span<const ComponentSource> sources,
                         std::function<bool(const std::filesystem::path&)> modified,
-                        std::shared_ptr<const PlayApi> module) {
+                        std::shared_ptr<const PlayApi> module, const Document* document) {
     if (active()) return fail("Finish the open tool first");
     auto next = std::make_unique<Active>();
     files_.modified = std::move(modified);
@@ -55,6 +57,9 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
         if (module && module->graphTrace)
             behavior.trace({module, &module->graphTrace()});
         result = behavior.open(project.root, path, sources, &files_);
+    } else if (key == "WorldStudio") {
+        if (!document) return fail("Choose a scene first");
+        result = next->studio.emplace<WorldStudio>().open(project.root, path, *document, &files_);
     } else if (key == "ShaderStudio") {
         auto& shader = next->studio.emplace<ShaderStudio>();
         shader.files(&files_);

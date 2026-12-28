@@ -83,6 +83,9 @@ struct SceneProject {
                             if (dimension < 1 || dimension > 10000) return fail("Invalid primitive size on " + o.name);
                         continue;
                     }
+                    if (!spatial && (component.type=="Light3D" || component.type=="Surface3D" ||
+                                     component.type=="ReflectionProbe3D"))
+                        return fail(component.type+" requires a 3D object");
                     if (component.type == "Camera3D" && !o.spatial())
                         return fail("Camera3D requires a 3D object");
                     if (component.type == "CharacterController3D" && (!o.spatial() || o.parts.legacyCamera))

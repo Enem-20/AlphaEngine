@@ -1565,8 +1565,9 @@ struct WorkspaceChecks {
         if (!visibility(508, true) || !visibility(110, true) || !visibility(484, false))
             return fail("File visibility menu failed in a clipped project panel");
         frame(160, RightButton);
-        click(160 + 3 + 7 * 22 + 10);
-        click(327 + 3 + 22 + 10);
+        constexpr int convertUI = 160 + 3 + 8 * 22 + 10;
+        click(convertUI);
+        click(convertUI + 3 + 22 + 10);
         if (conversion != "lua") return fail("Files UI conversion menu failed");
         click(181);
         click(202, true);

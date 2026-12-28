@@ -85,10 +85,10 @@ inline Status checkAnimation(const std::filesystem::path& root) {
         return fail("Cannot reopen saved animation");
     auto original = Anim::File::encode(document.asset()), saved = Anim::File::encode(restored.asset());
     if (!original || !saved || *original != *saved) return fail("Lost animation data");
-    if (!store.header(document.asset(),"Sample") || store.header(document.asset(),"Sample") ||
+    if (std::filesystem::exists(root/"src/animations/Sample.hpp") ||
         !writeDocumentFile(store.path(),"{}") || store.save(document,"Sample") ||
         reader.load(store.path(),restored) || restored.asset().blends.size() != 2)
-        return fail("Unsafe export, external overwrite or invalid animation load");
+        return fail("Unexpected C++ export, external overwrite or invalid animation load");
     restored.select({0});
     restored.bone = 0;
     restored.channel = X;

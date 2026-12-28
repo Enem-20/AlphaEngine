@@ -123,6 +123,13 @@ Connections: {
         return fail("Invalid glTF hierarchy or unsafe buffer accepted");
     auto parsed = Authoring::AnimationGLTF::read(gltf);
     if (!parsed) return fail(parsed.error());
+    const Anim::Part slot{parsed->skin(),nullptr,"materials/skin.mat"};
+    SkinnedMeshRenderer renderer;
+    if (std::string_view(slot.materialPath(renderer))!="materials/skin.mat")
+        return fail("Imported character material missing");
+    renderer.material[0]='x';
+    if (std::string_view(slot.materialPath(renderer))!="x")
+        return fail("Explicit skinned mesh material must override imported material");
     if (parsed->parts.size()!=2 || parsed->parts[1].material!="Coat" ||
         parsed->skin(1).vertices.size()!=3 || !parsed->skin(2).vertices.empty())
         return fail("Missing material or geometry in second primitive");
@@ -161,9 +168,6 @@ Connections: {
     AnimationStorage storage(root);
     if (storage.sources() != std::vector<std::string>{rig.skinSource} || storage.model("../Test.gltf",30))
         return fail("Animation source directory");
-    if (!storage.header(rig,"Walk") || !std::filesystem::exists(root/"assets/shaders/Walk_skin.slang") ||
-        !std::filesystem::exists(root/"assets/shaders/Walk_skin1.slang") ||
-        storage.header(rig,"Walk")) return fail("Export rig with shader or collision protection");
     AnimationDocument doc;
     doc.install(rig);
     if (!AnimationGraph::connect(doc,{1},{0},2) || doc.asset().transitions.size()!=2 ||
@@ -172,11 +176,6 @@ Connections: {
     if (doc.asset().transitions.size()!=1) return fail("Undo graph link");
     doc.undo(true);
     if (doc.asset().transitions.size()!=2) return fail("Redo graph link");
-    if (!storage.header(doc.asset(),"Walk",nullptr,true) || !storage.header(rig,"Walk",nullptr,true))
-        return fail("Animation re-export after graph edit");
-    if (!storage.header(rig,"Protected") ||
-        !writeDocumentFile(root/"src/animations/Protected.hpp","custom code") ||
-        storage.header(rig,"Protected",nullptr,true)) return fail("Changed animation header was overwritten");
     if (!doc.edit("Preview",[](auto& data){data.motionRoot=-1;}) || !storage.save(doc,"Walk"))
         return fail("Saving character preview");
     using SceneItem = Authoring::SceneObject<Authoring::LevelFormat>;

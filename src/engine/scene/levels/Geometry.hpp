@@ -1,9 +1,10 @@
 #pragma once
 
-#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/GameMesh.hpp>
 #include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
+#include <array>
 #include "Components.hpp"
 #include "Hierarchy.hpp"
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
@@ -95,6 +96,9 @@ struct Level {
     unsigned count;
     int camera{-1};
     int canvasWidth{320}, canvasHeight{240};
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD
+    const unsigned* sourceIds{};
+#endif
 };
 
 struct CameraSelection {
@@ -136,8 +140,46 @@ struct Target {
     }
 };
 
+#if !ALPHA_PS1
+// Emit one strip at a time. UVs stay continuous and the temporary storage is independent of face area.
+inline Status litFace(GameMeshRenderer& meshes, const Transform& pose, const Vec3& origin,
+                      const Vec3& right, const Vec3& top, unsigned color, const Lighting3D::Shade& shade) {
+    constexpr unsigned limit = 16;
+    struct Corner { float x, y, z, u, v; };
+    Corner corners[(limit+1)*2];
+    unsigned order[limit*6];
+    const auto u = light3d::sub(right,origin);
+    const auto v = light3d::sub(top,origin);
+    auto divisions = [&](Vec3 axis) {
+        const auto size = light3d::mul(axis, pose.scale);
+        const float length = std::max({std::abs(size.x), std::abs(size.y), std::abs(size.z)});
+        return length >= limit*.5f ? limit : length > .5f ? unsigned(2*length+.5f) : 1u;
+    };
+    const auto columns = divisions(u), rows = divisions(v);
+    for (unsigned i=0; i<columns; ++i) {
+        unsigned j = i*6, a = i*2;
+        order[j] = a; order[j+1] = a+2; order[j+2] = a+3;
+        order[j+3] = a; order[j+4] = a+3; order[j+5] = a+1;
+    }
+    auto point = [&](float x, float y) {
+        const auto p = light3d::add(origin,light3d::add(light3d::mul(u,x), light3d::mul(v,y)));
+        return Corner{p.x,p.y,p.z,x,1.f-y};
+    };
+    for (unsigned y=0; y<rows; ++y) {
+        for (unsigned x=0; x<=columns; ++x) {
+            corners[2*x] = point(float(x)/columns, float(y)/rows);
+            corners[2*x+1] = point(float(x)/columns, float(y+1)/rows);
+        }
+        if (auto status = meshes.draw(pose, corners, 2*(columns+1), order, 6*columns, color,
+                                      true, false, shade); !status) return status;
+    }
+    return {};
+}
+#endif
+
 inline Status solid(GameMeshRenderer& meshes, const Transform& transform, Role shape, unsigned color,
-                    bool pick, bool styled = false) {
+                    bool pick, bool styled = false,
+                    [[maybe_unused]] const Lighting3D::Shade* shade = nullptr) {
     static constexpr Vec3 vertices[]{{-.5f, -.5f, .5f}, {.5f, -.5f, .5f},   {.5f, .5f, .5f},
                                      {-.5f, .5f, .5f},  {-.5f, -.5f, -.5f}, {.5f, -.5f, -.5f},
                                      {.5f, .5f, -.5f},  {-.5f, .5f, -.5f},  {0, .5f, 0}};
@@ -145,8 +187,60 @@ inline Status solid(GameMeshRenderer& meshes, const Transform& transform, Role s
                                         {4, 0, 3, 4, 3, 7}, {3, 2, 6, 3, 6, 7}, {4, 5, 1, 4, 1, 0}};
     static constexpr unsigned pyramid[][3]{{0, 1, 8}, {1, 5, 8}, {5, 4, 8}, {4, 0, 8}};
     static constexpr unsigned light[]{0xcacaca, 0x999999, 0x808080, 0xeeeeee, 0xffffff, 0x666666};
+    auto faceTint = [&](const auto& indices, unsigned index) {
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+        if (shade && !pick) {
+#if ALPHA_PS1
+            if (shape == Role::Cube) {
+                struct Face { Vec3 centre, normal; };
+                static constexpr auto samples = [] {
+                    std::array<Face, 6> result{};
+                    for (unsigned i=0; i<6; ++i) {
+                        const auto a=vertices[cube[i][0]], b=vertices[cube[i][1]], c=vertices[cube[i][2]];
+                        result[i] = {light3d::mul(light3d::add(light3d::add(a,b),c),1.f/3.f),
+                                     light3d::cross(light3d::sub(b,a),light3d::sub(c,a))};
+                    }
+                    return result;
+                }();
+                return shade->face(samples[index].centre,samples[index].normal,color);
+            }
+#endif
+            return (*shade)(vertices[indices[0]], vertices[indices[1]], vertices[indices[2]], color);
+        }
+#endif
+        return pick ? color : Alpha::Engine::detail::modulate(color, light[index]);
+    };
+#if ALPHA_PS1
+    if (shape == Role::Cube && !styled) {
+        // Project shared vertices once. The original, exact screen-space
+        // test picks visible triangles even for mirrored and edge-on faces.
+        static constexpr auto indices = [] {
+            std::array<unsigned, 36> result{};
+            for (unsigned i = 0; i < result.size(); ++i) result[i] = cube[i/6][i%6];
+            return result;
+        }();
+        unsigned last = ~0u, tint{};
+        auto sample = [&](unsigned triangle) {
+            const auto face = triangle / 2;
+            if (last != face) {
+                last = face;
+                tint = faceTint(cube[face], face);
+            }
+            return tint;
+        };
+        return meshes.draw(transform, vertices, 9, indices.data(), indices.size(), color, true, false,
+                           MeshTriangleTints{sample});
+    }
+#endif
     auto face = [&](const auto& indices, unsigned index) {
-        const auto tint = pick ? color : Alpha::Engine::detail::modulate(color, light[index]);
+#if !ALPHA_PS1
+        if constexpr (GameLimits::dynamic && std::extent_v<std::remove_cvref_t<decltype(indices)>> == 6) {
+            if (shade && !pick)
+                return litFace(meshes, transform, vertices[indices[0]], vertices[indices[1]],
+                               vertices[indices[5]], color, *shade);
+        }
+#endif
+        auto tint = faceTint(indices, index);
         if (!styled)
             return meshes.draw(transform, vertices, indices, tint, true);
         struct Corner {
@@ -200,11 +294,12 @@ class ModelLight {
 };
 #endif
 
-template<class Extra = std::nullptr_t>
+template<class Extra = std::nullptr_t, class Surface = std::nullptr_t>
 inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, unsigned count,
                      auto&& entry, auto& target, int selected = -1, bool pick = false,
                      GameMeshRenderer* renderer = nullptr, const std::vector<int>* selectedGroup = nullptr,
-                     Extra extra = nullptr) {
+                     Extra extra = nullptr, [[maybe_unused]] const Lighting3D* lighting = nullptr,
+                     [[maybe_unused]] Surface surface = nullptr) {
     auto& meshes = renderer ? *renderer : runtime.meshes();
     if (auto result = meshes.begin(view.width, view.height, eye, lens); !result)
         return result;
@@ -232,20 +327,35 @@ inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, 
         if (material && !pick)
             meshes.setSurface({.material = material}, {}, 0xffffff);
 #endif
-        auto result = [&]() -> Status {
-            if (role != Role::Model) return solid(meshes,transform,role,color,pick,material && !pick);
+        auto draw = [&](const Lighting3D::Shade* shade) -> Status {
+            if (role != Role::Model)
+                return solid(meshes, transform, role, color, pick, material && !pick, shade);
             if (!model || !*model) return fail("Missing model path");
             auto loaded = runtime.resources().load<Model>(model);
             if (!loaded) return fail(loaded.error());
             const auto& geometry = **loaded;
 #if !ALPHA_PS1
-            if (!pick && (!material || !material->source.empty()))
+            if (!pick && !shade && (!material || !material->source.empty()))
                 return meshes.draw(transform, geometry.vertices.data(), geometry.vertices.size(),
                                    geometry.indices.data(), geometry.indices.size(), color, false, false,
                                    ModelLight(transform, eye));
 #endif
-            return meshes.draw(transform, geometry.vertices.data(), geometry.vertices.size(),
-                               geometry.indices.data(), geometry.indices.size(), color, false);
+            return Alpha::Engine::detail::drawLitMesh(meshes, transform, geometry.vertices.data(),
+                geometry.vertices.size(), geometry.indices.data(), geometry.indices.size(), color, false, shade);
+        };
+        auto result = [&]() -> Status {
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+            if (lighting && !pick) {
+                Surface3D settings;
+                if constexpr (!std::is_same_v<Surface, std::nullptr_t>) settings = surface(i);
+                if (!settings.valid()) return fail("Invalid 3D surface");
+                if (lighting->active() || settings.baked || settings.emissive > 0) {
+                    const auto shade = lighting->shade(i + 1, transform, eye.position, settings);
+                    return draw(&shade);
+                }
+            }
+#endif
+            return draw(nullptr);
         }();
         if (material && !pick)
             meshes.setSurface({}, {}, 0xffffff);

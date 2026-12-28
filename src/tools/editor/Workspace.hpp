@@ -837,7 +837,7 @@ class Workspace {
         if (!commit()) return;
         if (auto s = studio_.open(key, file, components_.sources(), [this](const auto& path) {
             return script_.modified(path);
-        }, catalog_); !s) report(std::move(s), {});
+        }, catalog_, &document_); !s) report(std::move(s), {});
     }
     void action(std::string_view key) {
         if (key == "LiveReload") {

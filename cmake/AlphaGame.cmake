@@ -487,6 +487,7 @@ function(alpha_deploy_assets target)
     endif()
     add_custom_target(${target}Assets
         COMMAND "${CMAKE_COMMAND}" "-DASSETS=${game_ASSETS}" "-DLUA=${game_LUA}" "-DCOMPONENTS=${component_dir}"
+            "-DIMPORTED_ASSETS=${ALPHA_IMPORTED_ASSETS}"
             "-DUI_ASSETS=${ui_assets}" "-DEDITOR_ASSETS=${editor_assets}" "-DPORTABLE=${game_PORTABLE}"
             "-DSHADERS=${shader_dir}" "-DEDITOR_SHADERS=${editor_shaders}" "-DCATALOG=${index}"
             "-DDEST=$<TARGET_FILE_DIR:${target}>/${asset_root}" "-DMANIFEST=${game_dir}/assets.txt"
@@ -505,6 +506,10 @@ function(alpha_deploy_assets target)
             add_dependencies(${target} ${target}Settings)
             install(FILES "${preferences}" DESTINATION bin)
         endif()
+    endif()
+    if(ALPHA_IMPORTED_ASSETS)
+        install(DIRECTORY "${ALPHA_IMPORTED_ASSETS}/" DESTINATION bin/${asset_root} OPTIONAL
+                PATTERN "*.slang" EXCLUDE)
     endif()
     install(DIRECTORY "${game_ASSETS}/" DESTINATION bin/${asset_root} OPTIONAL
         PATTERN ".gitkeep" EXCLUDE PATTERN "*.shade" EXCLUDE PATTERN "*.slang" EXCLUDE

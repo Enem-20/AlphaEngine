@@ -49,6 +49,12 @@ Status configure(const Component& spec, GameObject* object) {
             result = fail("Invalid or duplicate component field");
             return;
         }
+        if constexpr (requires { Alpha::Engine::lightFields(value, [](auto,auto&){}); }) {
+            if (!value.valid()) {
+                result = fail("Invalid 3D lighting parameters. Check RGB, range, cone angles and fractions");
+                return;
+            }
+        }
         if constexpr (std::is_same_v<T, Alpha::Engine::Physics::ColliderSize>) {
             if (!value.valid()) {
                 result = fail("ColliderSize dimensions must be nonnegative (0 = inherit)");

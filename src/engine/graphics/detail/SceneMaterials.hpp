@@ -157,12 +157,12 @@ public:
         return compose(paint, object, storage, m, base->get(), sprite);
     }
 
-    [[nodiscard]] Status mesh(auto& storage, const auto& object, auto& renderer, auto&& draw) {
+    [[nodiscard]] Status mesh(auto& storage, const auto& object, auto& renderer, auto&& draw, unsigned tint = 0xffffff) {
         if (auto* layer = object.template getComponent<RenderLayer>(); layer && !layer->visible) return {};
         Paint paint;
         if (auto status = select(paint, object, storage, nullptr); !status) return status;
         if (!paint.visible) return {};
-        renderer.setSurface(paint.surface, paint.uv, paint.tint);
+        renderer.setSurface(paint.surface, paint.uv, tint == 0xffffff ? paint.tint : modulate(paint.tint, tint));
         auto status = draw();
         renderer.setSurface({}, {}, 0xffffff);
         return status;
@@ -208,6 +208,7 @@ inline bool hasSceneDraws(const auto& scene) noexcept {
         return scene.template has<Rectangle>() || scene.template has<Sprite>() ||
                scene.template has<Drawable>() || scene.template has<MeshRenderer>() ||
                scene.template has<Levels::Primitive3D>() || scene.template has<Camera3D>() ||
+               scene.template has<Light3D>() || scene.template has<ReflectionProbe3D>() ||
                scene.template has<GraphicsProfile>();
     }
     return true;
@@ -239,12 +240,42 @@ template<class Scene, class Storage>
                 return meshes->process(scene, frame, width, height, .1f, 4096.f, paint);
 #endif
             };
-            auto custom = [&](const auto& object, std::invocable auto&& draw) {
-                return atlas.mesh(storage, object, *meshes, draw);
+            const Lighting3D* lighting = nullptr;
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+            Lighting3D lights;
+            auto hasLights = [&] {
+                if constexpr (requires { scene.template has<Light3D>(); })
+                    return scene.template has<Light3D>() || scene.template has<ReflectionProbe3D>();
+                else return true;
+            };
+            if (hasLights()) {
+                auto status = collectLighting(lights, [&](auto visit) {
+                    scene.eachObject([&](const auto& object) {
+#if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
+                        if (!camera.visible(object)) return;
+#endif
+                        visit(object.id(), object);
+                    });
+                });
+                if (!status) return status;
+            }
+            lighting = &lights;
+#endif
+            auto custom = [&](const auto& object, std::invocable auto&& draw) -> Status {
+                unsigned tint = 0xffffff;
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+                const auto* surface = object.template getComponent<Surface3D>();
+                if (surface && !surface->valid()) return fail("Invalid 3D surface");
+                if (lights.active() || (surface && (surface->baked || surface->emissive > 0)))
+                    tint = lights.shade(object.id(), object.transform(), meshes->eye(),
+                                        surface ? *surface : Surface3D{}).tint(tint);
+#endif
+                return atlas.mesh(storage, object, *meshes, draw, tint);
             };
             auto all = [&](const auto& object, auto&& draw) {
                 if constexpr (std::is_same_v<std::remove_reference_t<decltype(draw)>, std::nullptr_t>)
-                    return custom(object, [&] { return drawGeometry(*meshes, object, storage); });
+                    return atlas.mesh(storage, object, *meshes,
+                        [&] { return drawGeometry(*meshes, object, storage, lighting); });
                 else return custom(object, draw);
             };
 #if ALPHA_PS1
@@ -264,6 +295,8 @@ template<class Scene, class Storage>
             if (nativeGeometry && (hasGeometry(object) || (!sprite && rectangle) ||
                                    object.template getComponent<Levels::Primitive3D>() ||
                                    object.template getComponent<Camera3D>() ||
+                                   object.template getComponent<Light3D>() ||
+                                   object.template getComponent<ReflectionProbe3D>() ||
                                    object.template getComponent<GraphicsProfile>() || object.template getComponent<RenderLayer>())) {
                 if (auto status = frame.submitObject(object); !status) return status;
                 if (!sprite) return {};

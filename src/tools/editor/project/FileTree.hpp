@@ -1,5 +1,6 @@
 #pragma once
 #include "EditorProject.hpp"
+#include <Alpha/Engine/SaveFile.hpp>
 #include "FileOperations.hpp"
 #include "ProjectAssets.hpp"
 #include "FileSelection.hpp"
@@ -375,6 +376,38 @@ class FileTree {
                        AssetRegistry::managed(file.lexically_relative(model_.root()));
             });
             auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, guid, convert);
+            if (action == Action::ImportSettings) {
+                const auto file = model_.root()/"import.settings.json";
+                std::error_code ec;
+                if (std::filesystem::is_symlink(file,ec))
+                    return report(fail("Import settings must be a local project file"));
+                if (!std::filesystem::exists(file,ec)) {
+                    constexpr auto defaults = R"({
+  "default": {
+    "includeModels": true,
+    "modelScale": 1,
+    "flipV": false,
+    "textures": true,
+    "materials": true,
+    "animationFps": 0,
+    "maxVertices": 262144,
+    "maxBones": 256,
+    "influences": 4
+  },
+  "linux": {},
+  "windows": {},
+  "ps1": {}
+}
+)";
+                    if (auto result=createDocumentFile(file,defaults); !result) return report(std::move(result));
+                    changed_ = true;
+                    model_.refresh();
+                }
+                selection.replace({file});
+                reveal_ = true;
+                open(file);
+                return;
+            }
             if (action == Action::CopyGuid) {
                 if (!window) return report(fail("Clipboard unavailable"));
                 AssetRegistry registry;

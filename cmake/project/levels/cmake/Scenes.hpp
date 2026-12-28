@@ -567,6 +567,27 @@ private:
         const auto* cameraView = eye->getComponent<CameraView>();
 #endif
         Layout::Target target{runtime.draw(), viewport};
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+        Lighting3D lights;
+        if (runtime.mayHaveComponent<Light3D>() || runtime.mayHaveComponent<ReflectionProbe3D>()) {
+            auto status = collectLighting(lights, [&](auto visit) {
+                for (unsigned i = 0; i < objectCount(); ++i) {
+                    auto* item = object(runtime, i);
+                    if (!item || !item->active()) continue;
+#if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
+                    const auto* layers = item->getComponent<RenderMask>();
+                    if (!((cameraView ? cameraView->mask : ~0u) & (layers ? layers->bits : 1u))) continue;
+#endif
+                    visit(i + 1, *item);
+                }
+            });
+            if (!status) return status;
+        }
+        auto surface = [&](unsigned i) {
+            const auto* material = object(runtime, i)->getComponent<Surface3D>();
+            return material ? *material : Surface3D{};
+        };
+#endif
         return Layout::render(
             runtime, viewport, eye->transform(), *eye->getComponent<Camera3D>(), objectCount(),
             [&](unsigned i) -> Layout::Mesh {
@@ -593,7 +614,11 @@ private:
 #endif
                 return {primitive->role(), transform, primitive->color, paint};
             },
-            target);
+            target
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+            , -1, false, nullptr, nullptr, nullptr, &lights, surface
+#endif
+        );
     }
     Status start(Runtime& runtime) { return load(runtime, first_); }
     const char* name() const { return levels_[active_.index].name; }

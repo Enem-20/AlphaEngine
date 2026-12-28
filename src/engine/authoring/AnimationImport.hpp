@@ -14,7 +14,7 @@ struct AnimationImport {
         auto ext = extension(path);
         return ext==".fbx" || ext==".gltf" || ext==".glb";
     }
-    static Result<AnimationSource> load(const Path& assets, const Path& relative, unsigned fps = 30) {
+    static Result<AnimationSource> load(const Path& assets, const Path& relative, unsigned fps = 30, bool textures=false) {
         if (!accepts(relative) || relative.has_root_path() || relative.empty())
             return fail("Choose a local FBX, glTF or GLB asset");
         std::error_code ec;
@@ -29,8 +29,9 @@ struct AnimationImport {
         }
         auto bytes = AnimationSource::bytes(file);
         if (!bytes) return fail(bytes.error());
-        auto result = extension(file)==".fbx" ? AnimationFBX::read(*bytes,fps) :
-                                                 AnimationGLTF::read(*bytes,file.parent_path(),fps);
+        auto result = extension(file)==".fbx" ? AnimationFBX::read(*bytes,fps,file.parent_path(),textures) :
+                                                 AnimationGLTF::read(*bytes,file.parent_path(),fps,textures);
+        if (result) result->dependencies.push_back(file);
         if (result && !result->parts.empty()) {
             auto text = relative.generic_u8string();
             result->asset.skinSource.assign(text.begin(),text.end());
@@ -38,18 +39,19 @@ struct AnimationImport {
         return result;
     }
 
-    static Result<AnimationSource> model(const Path& project,std::string_view key,unsigned fps) {
+    static Result<AnimationSource> model(const Path& project,std::string_view key,unsigned fps,bool textures=false) {
         auto sep = key.find('/');
-        if (sep == key.npos || (key.substr(0,sep)!="animation-sources" && key.substr(0,sep)!="assets"))
-            return fail("Choose a model under animation-sources or assets");
+        if (sep == key.npos || (key.substr(0,sep)!="animation-sources" &&
+            key.substr(0,sep)!="assets" && key.substr(0,sep)!="imports"))
+            return fail("Choose a model under animation-sources, imports or assets");
         auto path = key.substr(sep+1);
-        auto result = load(project/std::string(key.substr(0,sep)),std::u8string(path.begin(),path.end()),fps);
+        auto result = load(project/std::string(key.substr(0,sep)),std::u8string(path.begin(),path.end()),fps,textures);
         if (result && !result->parts.empty()) result->asset.skinSource = key;
         return result;
     }
 
-    static Result<AnimationSource> rebind(const Path& project,const Animation::Asset& asset) {
-        auto source = model(project,asset.skinSource,asset.fps);
+    static Result<AnimationSource> rebind(const Path& project,const Animation::Asset& asset,bool textures=false) {
+        auto source = model(project,asset.skinSource,asset.fps,textures);
         if (!source) return fail(source.error());
         if (source->parts.empty() || source->asset.bones.size()!=asset.bones.size())
             return fail("Skin or skeleton changed. Reimport before export");

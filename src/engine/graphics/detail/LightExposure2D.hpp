@@ -24,16 +24,16 @@ struct LightExposure2D {
     void shade(const Irradiance2D& sample, Point2D point, float edge, float texel, std::uint8_t* out) const {
         auto d = point - viewpoint;
         float len = d.length();
-        float near = eye.proximity(len);
-        const float visible = obstruction ? eye.exposure(*obstruction, d, len, near) :
-                                            eye.directionalExposure(d, len, near);
+        float proximityWeight = eye.proximity(len);
+        const float visible = obstruction ? eye.exposure(*obstruction, d, len, proximityWeight) :
+                                            eye.directionalExposure(d, len, proximityWeight);
         float spot = lantern.sample(point, {});
         if (spot > 0)
             spot *= std::lerp(1 - lanternShadow.opacity, 1.f,
                               shadows.transmission(point - lantern.position, lanternShadow.emitterRadius, texel));
-        const float bounce = .58f * near * (1 - visible);
+        const float bounce = .58f * proximityWeight * (1 - visible);
         float dim = (1 - visible - bounce) * std::clamp(eye.peripheral, 0.f, 1.f);
-        float lit = visible * (1 + .10f * near) + bounce;
+        float lit = visible * (1 + .10f * proximityWeight) + bounce;
         auto channel = [&](float base, float background, float lamp, float gain) {
             const float energy = std::max(0.f, (base + background) * pulse + spot * lamp);
             const float weight = gain * edge;

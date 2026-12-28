@@ -3,6 +3,7 @@
 #include "PropertySchema.hpp"
 #include <Alpha/Engine/CharacterController3D.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
+#include <Alpha/Engine/LightingFields.hpp>
 #include <Alpha/Engine/Animator.hpp>
 #include <Alpha/Engine/SkinnedMeshRenderer.hpp>
 #include <string>
@@ -18,6 +19,11 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+    visit.template operator()<Alpha::Engine::Light3D>("Light3D");
+    visit.template operator()<Alpha::Engine::Surface3D>("Surface3D");
+    visit.template operator()<Alpha::Engine::ReflectionProbe3D>("ReflectionProbe3D");
+#endif
 #if !ALPHA_PS1 || ALPHA_SCENE_ANIMATION
     visit.template operator()<Alpha::Engine::Animator>("Animator");
     visit.template operator()<Alpha::Engine::SkinnedMeshRenderer>("SkinnedMeshRenderer");
@@ -105,7 +111,9 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
 #endif
 
 template <class T> void properties(T& value, auto&& visit) {
-    if constexpr (std::is_same_v<T, Camera3D>) {
+    if constexpr (requires { Alpha::Engine::lightFields(value,visit); }) {
+        Alpha::Engine::lightFields(value,visit);
+    } else if constexpr (std::is_same_v<T, Camera3D>) {
         visit("priority", value.priority);
         visit("verticalFov", value.verticalFov);
     } else if constexpr (std::is_same_v<T, Alpha::Engine::Physics::ColliderSize>) {

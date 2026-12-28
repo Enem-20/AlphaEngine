@@ -25,14 +25,27 @@ class AnimationPreview {
     std::string error_;
     static Status load(const std::filesystem::path& root,std::string_view name,Resource& resource) {
         if (name.empty() || name.size()>96 ||
-            name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != name.npos)
+            name.find_first_of("/\\:\r\n") != name.npos)
             return fail("Set Animator.rig to an animation name (without .anim.json)");
         std::error_code ec;
         auto path = root/"assets"/"animations";
         if (std::filesystem::is_symlink(root/"assets",ec) || std::filesystem::is_symlink(path,ec))
             return fail("Expected a local animation folder");
-        auto bytes = AnimationSource::bytes(path/(std::string(name)+".anim.json"),16*1024*1024);
-        if (!bytes) return fail("Save the matching .anim.json under assets/animations");
+        auto file=path/(std::u8string(name.begin(),name.end())+u8".anim.json");
+        if (!std::filesystem::exists(file,ec) && !ec) {
+            for (auto folder : {"animation-sources/","imports/","imports/models/","assets/models/"})
+                for (auto ext : {".glb",".gltf",".fbx"}) {
+                    auto key=folder+std::string(name)+ext;
+                    if (!std::filesystem::is_regular_file(root/std::u8string(key.begin(),key.end()),ec)) continue;
+                    auto source=AnimationImport::model(root,key,30);
+                    if (!source) return fail(source.error());
+                    resource.source=std::move(*source);
+                    return {};
+                }
+            return fail("Set Animator.rig to a model or animation name without extension");
+        }
+        auto bytes = AnimationSource::bytes(file,16*1024*1024);
+        if (!bytes) return fail(bytes.error());
         auto asset = Animation::File::decode(*bytes);
         if (!asset) return fail(asset.error());
         auto source = AnimationImport::rebind(root,*asset);

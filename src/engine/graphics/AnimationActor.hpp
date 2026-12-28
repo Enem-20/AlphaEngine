@@ -8,6 +8,10 @@ namespace Alpha::Engine::Animation {
 struct Part {
     Skin skin;
     const char* shader{};
+    const char* material{};
+    const char* materialPath(const SkinnedMeshRenderer& renderer) const {
+        return renderer.material[0] || !material ? renderer.material : material;
+    }
 };
 struct Character {
     std::string_view name;
@@ -65,11 +69,12 @@ struct Renderer {
             if (!attributes) return fail(attributes.error());
             channels = *attributes;
         }
-        if (Skin::hardware() || settings.material[0] || object.template getComponent<Material>()) {
+        const auto* source=part.materialPath(settings);
+        if (Skin::hardware() || *source || object.template getComponent<Material>()) {
             auto material = require<Material>(object);
             if (!material) return fail(material.error());
             paint = *material;
-            paint->source = settings.material;
+            paint->source = source;
             if constexpr (Skin::hardware()) paint->shader = part.shader;
             if (!material_storage::valid(paint->source)) return fail("Skinned material path too long");
         }
@@ -99,7 +104,7 @@ struct Instance {
             character = nullptr;
             for (const auto& item : catalog)
                 if (item.name == settings.rig) { character = &item; break; }
-            if (!character) return fail("Animator rig missing. Export the animation to C++");
+            if (!character) return fail("Animator rig missing. Check the asset name and rebuild the game");
             if (!material_storage::resize(joints,character->rig.bones.size())) return fail("Animation pose capacity");
             playback = {};
         }

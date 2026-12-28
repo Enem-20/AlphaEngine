@@ -129,13 +129,15 @@ void gather(State& state, const View* object) noexcept {
     const DrawSources sources(*object);
     const auto* camera = object->template get<Camera3D>();
     const auto* profile = object->template get<GraphicsProfile>();
-    if (!sources && !camera && !profile) return;
+
     const auto& t = *object->transform;
     const auto index = state.host.jobs.workerIndex();
     if (index >= state.scene.shards.size()) {
         state.host.reportError(state.host.context, "Invalid renderer worker index");
         return;
     }
+    state.meshes.lighting(index,*object,sources.mesh || sources.primitive ||
+        (sources.drawable && sources.drawable->space=="world"));
     if (camera) {
         const auto* view = object->template get<CameraView>();
         state.meshes.camera(index, object->id, *camera, t, view ? *view : CameraView{});

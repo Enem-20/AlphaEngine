@@ -105,6 +105,7 @@ class WorkspaceMenu {
                          {"Animation Timeline", {}, "AnimationStudio", available},
                          {"Particles", {}, "EffectStudio", available},
                          {"ECS Graph", {}, "BehaviorStudio", available},
+                         {"World Editor", {}, "WorldStudio", available},
                          {"Live reload", state.live ? "On" : "Off", "LiveReload", true}});
         }
         default: return {};

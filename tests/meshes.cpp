@@ -158,6 +158,44 @@ void drawables(Host host) {
     CHECK(frame.meshes.empty() && frame.models.empty());
 }
 
+void meshLighting(Host host) {
+    Meshes geometry(2);
+    Snapshot frame(2), retained(2);
+    Transform lampPose{.position={0,0,4}};
+    Light3D lamp{.kind=Light3D::Point,.color=0xff0000,.intensity=6,.range=8};
+    RenderObject source{.id=1,.transform=&lampPose,
+        .components={&lamp,[](const void* context,const char* type) noexcept -> ComponentView {
+            if (std::string_view(type)==Light3D::type) return {context};
+            return {};
+        },1}};
+    auto cube=[&](std::uint64_t id, float z) {
+        auto& quads=frame.shards[0].quads;
+        geometry.primitive(0,quads.size(),"cube",{.position={0,0,z}});
+        quads.push_back(Quad{.id=id,.color={1,1,1,.75f}});
+    };
+    geometry.lighting(1,source,false);
+    cube(2,0);
+    cube(3,2);
+    MUST(geometry.resolve(host,frame));
+    const auto& items=frame.shards[0].quads;
+    CHECK(items[0].mesh->irradiance && items[1].mesh->irradiance);
+    const auto& shaded=*items[0].mesh->irradiance;
+    const auto& front=*items[1].mesh->irradiance;
+    CHECK(front[4]>shaded[4] && front[4]>front[5] && front[6]==1);
+    CHECK(items[1].color[3]==.75f);
+    // A later unlit or failed frame must not alter captured GPU inputs.
+    std::swap(frame,retained);
+    lamp.intensity=-1;
+    geometry.lighting(0,source,false);
+    cube(3,2);
+    CHECK_ERROR(geometry.resolve(host,frame));
+    frame.discard();
+    cube(3,2);
+    MUST(geometry.resolve(host,frame));
+    CHECK(!frame.shards[0].quads[0].mesh->irradiance && frame.irradiance.empty());
+    CHECK(front[4]>shaded[4]);
+}
+
 void invalidDrawables(Host host) {
     Meshes geometry(1);
     Snapshot frame(1);
@@ -348,5 +386,6 @@ int main() {
     const auto pyramid = MUST(primitive("pyramid", 0));
     CHECK(pyramid.vertices.size() == 16 && pyramid.indices.size() == 18);
     drawables(host);
+    meshLighting(host);
     invalidDrawables(host);
 }

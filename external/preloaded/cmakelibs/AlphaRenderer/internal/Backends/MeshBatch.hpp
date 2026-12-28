@@ -21,6 +21,7 @@ inline bool instanceMesh(const Quad& item) noexcept {
 template<class Image>
 bool compatibleMeshes(const Quad& a, const Quad& b, Image first, Image second) noexcept {
     return instanceMesh(a) && instanceMesh(b) && first == second &&
+           bool(a.mesh->irradiance) == bool(b.mesh->irradiance) &&
            a.mesh->model && a.mesh->model == b.mesh->model &&
            !a.mesh->stream && !b.mesh->stream && a.pass == b.pass &&
            a.renderTexture == b.renderTexture && a.overlayWindow == b.overlayWindow &&

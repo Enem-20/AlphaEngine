@@ -2,6 +2,7 @@
 #include "Fields.hpp"
 #include <Alpha/Engine/Authoring/DebugStream.hpp>
 #include <Alpha/Engine/Drawable.hpp>
+#include <Alpha/Engine/Lighting3D.hpp>
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
 #include <Alpha/Engine/Material.hpp>
@@ -176,6 +177,34 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
         CHECK(rgb(52, 36) == (side > 0 ? a->color : b->color));
         CHECK(rgb(76, 36) == (side > 0 ? b->color : a->color));
         CHECK(rgb(63, 1) == 0x0000ff);
+    }
+
+    // Rotate the local axes and alternate single and batched draws. The
+    // world-facing normal must still get light, including after an unlit frame.
+    auto* source = MUST(runtime.createObject("sun"));
+    auto* sun = MUST(source->addComponent(Light3D{.intensity=.8f}));
+    a->color = b->color = 0xffffff;
+    left->transform().position = {-1,0,0};
+    right->transform().position = {1,0,0};
+    left->transform().rotation = {0,90,0};
+    for (unsigned i=0;i<9;++i) {
+        source->setActive(i%3 != 2);
+        sun->color = i%3 ? 0x0000ff : 0xff0000;
+        right->setActive(i%2);
+        encoder.begin({white,1,1,10});
+        CHECK(encoder.fill(0,0,width,4,0x00ff00));
+        MUST(runtime.tick(.01f,encoder.frame()));
+        std::span<const std::uint8_t> pixels;
+        unsigned w{},h{};
+        CHECK(display.read(pixels,w,h) && w==width && h==height);
+        for (unsigned x : {52u,76u}) {
+            if (x==76 && !right->active()) continue;
+            const auto* p=pixels.data()+4*(36*w+x);
+            if (i%3==2) CHECK(p[0]==255 && p[1]==255 && p[2]==255);
+            else if (i%3==0) CHECK(p[0]>p[2]+80 && p[0]>p[1]+80);
+            else CHECK(p[2]>p[0]+80 && p[2]>p[1]+80);
+        }
+        CHECK(pixels[4*(w+63)+1]==255);
     }
 }
 

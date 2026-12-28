@@ -18,6 +18,9 @@ elseif(ALPHA_GAME_OPTIONAL_SCENES)
 endif()
 
 include_directories("${AlphaEngine_DIR}/project")
+include("${AlphaEngine_DIR}/project/starter/AssetPipeline.cmake")
+alpha_import_assets("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/scene-code/import")
+include_directories(BEFORE "${CMAKE_CURRENT_BINARY_DIR}/scene-code/import")
 include("${AlphaEngine_DIR}/project/starter/SceneSystems.cmake")
 alpha_scene_systems("${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/scene-code"
                     "${alpha_optional_systems}" alpha_system_count alpha_game_sources)

@@ -1,5 +1,6 @@
 #include <Alpha/Contracts/MaterialRules.hpp>
 #include "Materials.hpp"
+#include <Alpha/Engine/Lighting3D.hpp>
 #include <Alpha/Engine/detail/FieldVisitor.hpp>
 #include <Alpha/Engine/detail/MaterialSampling.hpp>
 
@@ -13,6 +14,15 @@ Status compose(Quad& quad, const Material& m, bool blend, bool filter) {
     for (std::size_t i = 0; i < tint.size(); ++i) {
         if (!detail::validMaterialTint(tint[i])) return fail("Material tint must be in [0, 1]");
         quad.color[i] *= tint[i];
+    }
+    // A referenced material is resolved after geometry. Apply its tint to
+    // the samples as well as to the fallback color. Alpha stays per draw.
+    if (quad.mesh && quad.mesh->irradiance && (m.r!=1 || m.g!=1 || m.b!=1)) {
+        auto& samples=*quad.mesh->irradiance;
+        for (unsigned i=0;i<6;++i) {
+            auto rgb=light3d::rgb(unsigned(samples[i]));
+            samples[i]=float(light3d::pack(light3d::mul(rgb,Vec3{m.r,m.g,m.b})));
+        }
     }
     if (auto status = detail::composeMaterialUV(quad.uv, m); !status) return status;
     if (blend && !m.blend.empty()) {

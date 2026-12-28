@@ -28,6 +28,7 @@ struct MeshDraw {
     bool screen{};
     float minimumAspect{};
     const VertexStream* stream{};
+    std::array<float, 8>* irradiance{};
 };
 
 struct alignas(64) Quad {
@@ -75,6 +76,18 @@ struct OverlayRange {
 struct MeshConstants {
     std::array<float, 4> rowX, rowY, rowW, color, uv;
 };
+
+// Custom vertex programs use an 80-byte push block. Only the standard instance
+// layout has the additional six local-axis colors and enable flag.
+struct MeshInstance {
+    MeshConstants base;
+    std::array<float, 8> irradiance;
+};
+
+inline MeshInstance meshInstance(const Quad& item, MeshConstants base) noexcept {
+    const auto* light = item.mesh->irradiance;
+    return {base, light ? *light : std::array<float, 8>{}};
+}
 
 inline MeshConstants meshConstants(const Quad& item, float width, float height) noexcept {
     const auto& mesh = *item.mesh;
@@ -213,6 +226,7 @@ struct Snapshot {
     std::vector<std::shared_ptr<const Asset<Texture>>> frameAtlases;
     std::vector<Asset<Model>> models;
     std::vector<MeshDraw> meshes;
+    std::vector<std::array<float,8>> irradiance;
     std::vector<std::shared_ptr<ShaderPacket>> shaders;
     std::vector<Quad> sorted;
     std::shared_ptr<const Snapshot> recording;
@@ -226,6 +240,7 @@ struct Snapshot {
         frameAtlases.clear();
         models.clear();
         meshes.clear();
+        irradiance.clear();
         shaders.clear();
         recording.reset();
     }

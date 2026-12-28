@@ -12,7 +12,7 @@ struct LinkedProgram {
 };
 
 class Programs {
-    GLuint builtin_{};
+    GLuint builtin_{}, lighting_{};
     UniformUploader uploader_;
     ProgramCache<LinkedProgram> cache_;
     std::vector<LinkedProgram*> bindings_;
@@ -32,10 +32,17 @@ public:
     PFNGLUSEPROGRAMPROC use{};
     PFNGLDELETEPROGRAMPROC destroy{};
 
-    Status init(GLuint builtin) {
+    GLuint lighting() const noexcept { return lighting_; }
+
+    Status init(GLuint builtin, const Profile& profile) {
         builtin_ = builtin;
         if (auto status = load(use, "glUseProgram"); !status) return status;
         if (auto status = load(destroy, "glDeleteProgram"); !status) return status;
+        if (profile.backend == GraphicsBackend::OpenGL33) {
+            auto linked = createProgram(profile, nullptr, true);
+            if (!linked) return std::unexpected(std::move(linked).error());
+            lighting_ = *linked;
+        }
         return uploader_.init();
     }
 
@@ -63,6 +70,7 @@ public:
     void clear(auto&& release) {
         bindings_.clear();
         cache_.clear(release);
+        if (lighting_) release(std::exchange(lighting_, 0u));
     }
 
     void upload(LinkedProgram& linked, const ShaderDraw& draw) const {

@@ -2,8 +2,8 @@
 
 #include <Alpha/Engine/AnimationFile.hpp>
 #include <Alpha/Engine/AnimationSkin.hpp>
-#include <filesystem>
-#include <fstream>
+#include <Alpha/Engine/Authoring/AssetInput.hpp>
+#include <map>
 
 namespace Alpha::Engine::Authoring {
 struct AnimationPart {
@@ -12,12 +12,39 @@ struct AnimationPart {
     std::vector<Animation::Weights> weights;
     std::vector<ModelVertex> vertices;
     std::vector<std::uint32_t> indices;
+    float baseColor[4]{1,1,1,1};
+    unsigned image{~0u};
+    std::string defaultMaterial;
     Animation::Skin skin() const { return {joints,weights,vertices,indices}; }
 };
 struct AnimationSource {
     static constexpr std::size_t byteBudget = 64 * 1024 * 1024, maxVertices = 262144;
     Animation::Asset asset;
     std::vector<AnimationPart> parts;
+    std::vector<std::filesystem::path> dependencies;
+    std::map<unsigned,std::string> textures;
+    Result<std::string> external(const std::filesystem::path& directory,std::string_view name,
+                                 bool uri,std::size_t limit) {
+        auto path=assetDependency(directory,name,uri);
+        if (!path) return fail(path.error());
+        auto result=assetBytes(*path,limit);
+        if (result) dependencies.push_back(*path);
+        return result;
+    }
+    Status loadTextures(auto&& read) {
+        std::size_t remaining=byteBudget;
+        for (auto& part : parts) {
+            if (part.image==~0u || textures.contains(part.image)) continue;
+            auto data=read(part.image,remaining);
+            if (!data) return fail(data.error());
+            if (data->size()>remaining || imageExtension(*data).empty())
+                return fail("Expected a base color PNG, JPEG or BMP within the texture budget");
+            remaining-=data->size();
+            textures.emplace(part.image,std::move(*data));
+        }
+        return {};
+    }
+    bool staticMesh{};
     std::size_t vertexCount{}, indexCount{};
     bool reservePart(std::size_t v, std::size_t i) {
         if (!v || !i || parts.size() >= 1024 || v > maxVertices-vertexCount || i > 6*maxVertices-indexCount)
@@ -30,15 +57,7 @@ struct AnimationSource {
         return part < parts.size() ? parts[part].skin() : Animation::Skin{};
     }
     static Result<std::string> bytes(const std::filesystem::path& path, std::size_t budget = byteBudget) {
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path,error)))
-            return fail("Expected a local model or buffer");
-        auto n = std::filesystem::file_size(path,error);
-        if (error || !n || n > budget) return fail("Empty or oversized model or buffer");
-        std::ifstream file(path,std::ios::binary);
-        std::string data(n,'\0');
-        if (!file.read(data.data(),std::streamsize(n))) return fail("Failed to read model or buffer");
-        return data;
+        return assetBytes(path,budget);
     }
     static bool normalize(Animation::Weights& w) {
         float total{};

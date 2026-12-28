@@ -120,6 +120,7 @@ Status Meshes::add(std::size_t worker, std::size_t index, std::uint64_t objectId
 
 Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes) {
     auto status = prepare(services, scene, passes);
+    lighting_.clear();
     for (auto& bin : bins_) {
         bin.pending.clear();
         for (auto& [_, group] : bin.models) {
@@ -161,6 +162,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     for (const auto& item : active_) item.slot->second.active = false;
     scene.models.resize(active_.size());
     scene.meshes.resize(total);
+    scene.irradiance.clear();
     if (!total) return {};
     auto loadModel = [&](std::size_t i) noexcept -> Status {
         auto& [key, slot] = *active_[i].slot;
@@ -213,6 +215,17 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     };
     auto loaded = active_.size() == 1 ? load(0) : services.jobs.parallelFor(active_.size(), load, 1);
     if (!loaded) return loaded;
+    auto forEachMesh = [&](auto visit) {
+        for (const auto& batch : batches_) {
+            const auto& items = scene.shards[batch.worker].quads;
+            const auto& bounds = active_[batch.model].slot->second.bounds;
+            for (const auto& [index,transform,screen] : *batch.instances)
+                if (!screen) visit(batch.worker,items[index],transform,bounds);
+        }
+    };
+    if (auto status=lighting_.prepare(unsigned(passes.size()),[&](unsigned i){return views_.mask(i);},forEachMesh);
+        !status) return status;
+    if (lighting_.enabled()) scene.irradiance.resize(total);
     auto project = [&](std::size_t i) noexcept -> Status {
         const auto& batch = batches_[i];
         auto& items = scene.shards[batch.worker].quads;
@@ -253,6 +266,9 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
             items[index].mesh = &mesh;
             mesh.minimumAspect = active_[batch.model].slot->second.bounds.minimumAspect(mesh);
             items[index].z = mesh.rowW[3];
+            if (lighting_.enabled() && std::isfinite(mesh.minimumAspect))
+                lighting_.apply(batch.worker,items[index],transform,eye,
+                                active_[batch.model].slot->second.bounds,scene.irradiance[out-1]);
         }
         return {};
     };

@@ -40,10 +40,14 @@ set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/vulkan/shaders")
 file(MAKE_DIRECTORY "${shader_dir}")
 function(alpha_vulkan_shader shader output)
     set(source "${backends}/vulkan/shaders/${shader}")
+    set(inputs "${source}")
+    if(shader STREQUAL "mesh.vert")
+        list(APPEND inputs "${backends}/MeshIrradiance.glsl")
+    endif()
     add_custom_command(OUTPUT "${shader_dir}/${output}.inc"
         COMMAND "${Vulkan_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -mfmt=c ${ARGN}
                 "${source}" -o "${shader_dir}/${output}.inc"
-        DEPENDS "${source}" VERBATIM)
+        DEPENDS ${inputs} VERBATIM)
     target_sources(AlphaRendererCore PRIVATE "${shader_dir}/${output}.inc")
 endfunction()
 foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
@@ -51,6 +55,7 @@ foreach(shader IN ITEMS quad.vert quad.frag mesh.vert)
 endforeach()
 alpha_vulkan_shader(quad.vert sprite.vert -DALPHA_SPRITE_INSTANCES=1)
 alpha_vulkan_shader(mesh.vert instances.vert -DALPHA_MESH_INSTANCES=1)
+alpha_vulkan_shader(quad.frag instances.frag -DALPHA_MESH_INSTANCES=1)
 
 
 target_sources(AlphaRendererCore PRIVATE

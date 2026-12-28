@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/Basis.hpp>
 #include <cmath>
 #include <utility>

@@ -4,6 +4,11 @@ alpha_fixed_headers("${sdk}")
 configure_file("${PROJECT_SOURCE_DIR}/cmake/scripts/LightContract2D.slangh" "${sdk}/detail/LightContract2D.hpp" COPYONLY)
 foreach(header IN ITEMS
         authoring/AssetImport.hpp
+        authoring/AssetInput.hpp
+        authoring/AnimationHeader.hpp
+        authoring/WorldBuilder.hpp
+        authoring/WorldScene.hpp
+        authoring/SceneLighting.hpp
         authoring/AssetPaths.hpp
         authoring/AssetPlacement.hpp
         authoring/CanvasPreview.hpp

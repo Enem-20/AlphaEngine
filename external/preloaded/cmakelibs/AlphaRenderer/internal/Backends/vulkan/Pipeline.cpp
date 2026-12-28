@@ -26,6 +26,9 @@ constexpr std::uint32_t spriteCode[] =
 constexpr std::uint32_t instanceCode[] =
 #include "instances.vert.inc"
 ;
+constexpr std::uint32_t instanceFragment[] =
+#include "instances.frag.inc"
+;
 constexpr std::uint32_t meshCode[] =
 #include "mesh.vert.inc"
 ;
@@ -188,7 +191,10 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     std::span<const std::uint32_t> vs = mesh ? std::span<const std::uint32_t>(meshCode)
                                             : std::span<const std::uint32_t>(vertexCode);
     const bool instanced = world && !shader;
-    if (instanced) vs = instanceCode;
+    if (instanced) {
+        vs = instanceCode;
+        code = instanceFragment;
+    }
     if (geometry == Geometry::Sprite) vs = spriteCode;
     if (shader && !shader->vertex.spirv.empty()) vs = shader->vertex.spirv;
     if (auto status = addStage(vertex, VK_SHADER_STAGE_VERTEX_BIT, vs); !status) return status;
@@ -235,10 +241,10 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         vertices.vertexAttributeDescriptionCount = std::size(base);
         vertices.pVertexAttributeDescriptions = base;
         if (instanced) {
-            bindings[1] = {vulkan::SpriteStream::meshBinding, sizeof(MeshConstants), VK_VERTEX_INPUT_RATE_INSTANCE};
+            bindings[1] = {vulkan::SpriteStream::meshBinding, sizeof(MeshInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
             attributes.assign(std::begin(base), std::end(base));
-            static_assert(sizeof(MeshConstants) == 5 * sizeof(float) * 4);
-            for (std::uint32_t i = 0; i < 5; ++i)
+            static_assert(sizeof(MeshInstance) == 7 * sizeof(float) * 4);
+            for (std::uint32_t i = 0; i < 7; ++i)
                 attributes.push_back({3u + i, bindings[1].binding, VK_FORMAT_R32G32B32A32_SFLOAT, 16u * i});
             vertices.vertexBindingDescriptionCount = 2;
             vertices.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());

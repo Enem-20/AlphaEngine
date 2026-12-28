@@ -12,6 +12,15 @@
 
 namespace Alpha::Engine {
 
+// Optional draw() shade policy. The callback receives the original triangle
+// index once if it emitted any fragments after clipping and winding tests.
+template<class Sample>
+struct MeshTriangleTints {
+    Sample sample;
+    unsigned first{};
+    unsigned triangleTint(unsigned index) const { return sample(first + index); }
+};
+
 template<unsigned Vertices, unsigned Indices>
 struct FixedMesh {
     static_assert(Vertices && Indices && Indices % 3 == 0);
@@ -309,6 +318,7 @@ public:
                               const Index* indices, unsigned indexCount, unsigned tint = 0xffffff,
                               bool cullBack = false, bool screen = false, const Shade& shade = nullptr) {
         static_assert(std::is_unsigned_v<Index> && sizeof(Index) <= sizeof(unsigned));
+        constexpr bool deferredTint = requires { shade.triangleTint(0u); };
         if (!focal_ || !vertices || !indices || !vertexCount ||
             !indexCount || indexCount % 3 || !valid(t.rotation, 1e7f) || !valid(t.position) || !valid(t.scale))
             return fail("Invalid mesh or transform");
@@ -334,10 +344,20 @@ public:
                             }
                             for (unsigned j = 0; j < 3; ++j) corners[i + j] = vertices[indices[start + i + j]];
                         }
-                        if (auto status = draw(t, corners, n, local, n, tint, cullBack, screen, shade); !status) {
+                        auto submit = [&](const auto& policy) {
+                            return draw(t, corners, n, local, n, tint, cullBack, screen, policy);
+                        };
+                        auto batchStatus = [&]() {
+                            if constexpr (deferredTint) {
+                                auto next = shade;
+                                next.first += start / 3;
+                                return submit(next);
+                            } else return submit(shade);
+                        }();
+                        if (!batchStatus) {
                             count_ = before;
                             accelerated_ = fast;
-                            return status;
+                            return batchStatus;
                         }
                         start += n;
                     }
@@ -360,12 +380,24 @@ public:
 
         const auto& [x, y, z] = basis;
         unsigned count = count_;
-        if constexpr (std::is_same_v<Shade, std::nullptr_t> && requires { workspace_->backend.project({}, vertices, vertexCount); }) {
+        auto applyTint = [&](unsigned before, unsigned i) {
+            if constexpr (deferredTint) {
+                if (before == count) return;
+                const auto color = detail::modulate(shade.triangleTint(i / 3), tint_);
+                while (before < count) workspace_->faces[before++].command.color = color;
+            }
+        };
+        if constexpr ((std::is_same_v<Shade, std::nullptr_t> || deferredTint) && requires { workspace_->backend.project({}, vertices, vertexCount); }) {
             if (!screen && workspace_->backend.project({x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2),
                                              near_, far_}, vertices, vertexCount)) {
-                auto status = workspace_->backend.emit(vertices, vertexCount, indices, indexCount, uv_, surface_,
-                                            detail::modulate(tint, tint_), cullBack, workspace_->faces.data(), count);
-                if (!status) return status;
+                const unsigned batch = deferredTint ? 3u : indexCount;
+                for (unsigned i = 0; i < indexCount; i += batch) {
+                    const auto before = count;
+                    auto status = workspace_->backend.emit(vertices, vertexCount, indices + i, batch, uv_, surface_,
+                                                detail::modulate(tint, tint_), cullBack, workspace_->faces.data(), count);
+                    if (!status) return status;
+                    applyTint(before, i);
+                }
                 count_ = count;
                 accelerated_ += vertexCount;
                 return {};
@@ -401,10 +433,12 @@ public:
             if (workspace_->outside[a] & workspace_->outside[b] & workspace_->outside[c]) continue;
             const auto planes = workspace_->outside[a] | workspace_->outside[b] | workspace_->outside[c];
             unsigned color = tint;
-            if constexpr (!std::is_same_v<Shade, std::nullptr_t>)
+            if constexpr (!deferredTint && !std::is_same_v<Shade, std::nullptr_t>)
                 color = shade(vertices[a], vertices[b], vertices[c], tint);
+            const auto before = count;
             if (!triangle(count, {v[a], ta}, {v[b], tb}, {v[c], tc}, planes, color, cullBack))
                 return fail("Mesh clipping or triangle capacity exceeded");
+            applyTint(before, i);
         }
         count_ = count;
         return {};

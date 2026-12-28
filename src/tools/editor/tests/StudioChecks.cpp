@@ -6,6 +6,7 @@
 #include "LiveReload.hpp"
 #include "ShaderGraphChecks.hpp"
 #include "StudioHost.hpp"
+#include "WorldChecks.hpp"
 
 namespace Editor {
 namespace {
@@ -126,13 +127,15 @@ Status reload() {
 }
 } // namespace
 Status checkStudios(const std::filesystem::path& root) {
-    if (!StudioHost::handles(StudioHost::command("Foo.anim.json")) ||
+    if (StudioHost::command("Foo.anim.json") != "AnimationStudio" ||
         StudioHost::command("Foo.shadergraph.json") != "ShaderStudio" ||
         StudioHost::command("Foo.ecs.json") != "BehaviorStudio" ||
+        StudioHost::command("Room.world.json") != "WorldStudio" ||
         StudioHost::command("Foo.fx.json") != "EffectStudio" || !StudioHost::command("other.json").empty())
         return fail("Studio file routing mismatch");
     if (auto s = checkAnimation(root / "animation"); !s) return s;
     if (auto s = checkShaderGraph(root / "shaders"); !s) return s;
+    if (auto s = checkWorldEditor(root / "world"); !s) return s;
     if (auto s = effects(root); !s) return s;
     if (auto s = behaviors(root); !s) return s;
     if (auto s = checkBehaviorLogic(); !s) return s;

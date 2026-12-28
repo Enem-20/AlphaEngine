@@ -12,6 +12,14 @@ class SceneController {
     Surface& ui_;
     bool overlayGrid_{};
     DropdownButton stepMenu_;
+    std::string bakeMessage_;
+    void bake(bool clear) {
+        Authoring::SceneLighting lighting;
+        auto status = lighting.bake(document_.edit.scene().objects,clear);
+        if (!status) { bakeMessage_=status.error(); return; }
+        bakeMessage_.clear();
+        document_.store(clear ? "Clear baked lighting" : "Bake 3D lighting");
+    }
     WorldStepLabels worldLabels_;
     bool stepSpatial_{};
     TransformTool::Mode stepMode_{};
@@ -62,7 +70,9 @@ public:
     SceneToolbar toolbar(Box region, bool spatial, bool keepTitle) const {
         const auto* selected = document_.edit.object();
         const bool overlay = spatial && selected && !selected->spatial();
-        auto bar = SceneToolbar::layout(region, spatial && !overlay, keepTitle, ColliderTool::available(selected));
+        const bool lighting = spatial && selected && selected->spatial() &&
+            std::ranges::any_of(selected->components,[](const auto& c){ return c.type=="Light3D" || c.type=="Surface3D"; });
+        auto bar = SceneToolbar::layout(region, spatial && !overlay, keepTitle, ColliderTool::available(selected),lighting);
         bar.overlay = overlay;
         return bar;
     }
@@ -78,6 +88,9 @@ public:
         if (bar.tools.w) transform.controls(ui_, bar.tools.x, bar.tools.y);
         if (bar.collider.w && ui_.button(bar.collider, "Collider", transform.mode() == Mode::Collider))
             transform.setMode(transform.mode() == Mode::Collider ? Mode::Move : Mode::Collider);
+        if (!bar.bake.w) bakeMessage_.clear();
+        if (bar.bake.w && ui_.button(bar.bake,"Bake")) bake(false);
+        if (bar.clearBake.w && ui_.button(bar.clearBake,"Clear bake")) bake(true);
         if (bar.focus.w && ui_.button(bar.focus, bar.focus.w > 22 ? "Focus" : "F", false, document_.edit.object()))
             navigation.focus = true;
         if (bar.dialogue.w && dialogueToolbar(bar.dialogue)) return;
@@ -135,10 +148,12 @@ public:
             return world.draw(runtime, ui_, view, document_, transform, spatial ? navigation : idle, tiles,
                               select, group, material, blocked, collect);
         };
-        if (!scene.mixed()) return backdrop(false, [](float, float, float, float, auto) {});
-        return canvasView.draw(runtime.draw(), spatial ? idle : navigation,
+        auto status = !scene.mixed() ? backdrop(false, [](float, float, float, float, auto) {}) :
+            canvasView.draw(runtime.draw(), spatial ? idle : navigation,
                                {area, area, scale, snap, !spatial && overlayGrid_, false, false, &world.marquee()},
                                styled, select, group, sprite, material, backdrop);
+        if (!bakeMessage_.empty()) ui_.text({area.x+8,area.y+30,area.w-16,22},bakeMessage_,Palette::error);
+        return status;
     }
 
     Status drawCanvas(GameFrame& frame, Box region, bool dialogue, bool& styled,

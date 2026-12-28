@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Contracts/Result.hpp>
 #include <cmath>
 #include <cstring>
 #include <limits>

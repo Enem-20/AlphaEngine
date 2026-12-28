@@ -1,0 +1,117 @@
+#pragma once
+#include <Alpha/Engine/Authoring/AnimationSource.hpp>
+#include <charconv>
+
+namespace Alpha::Engine::Authoring {
+struct AnimationHeader {
+    static std::string number(float f) {
+        char buf[48];
+        auto end = std::to_chars(buf,buf + sizeof(buf),f,std::chars_format::scientific).ptr;
+        return std::string(buf,end) + "f";
+    }
+    static std::string quote(std::string_view value) {
+        std::string out = "\"";
+        for (char c : value) {
+            if (c == '"' || c == '\\') out.push_back('\\');
+            out.push_back(c);
+        }
+        return out + "\"";
+    }
+    static void geometry(std::string& out, const Animation::Skin& skin) {
+        auto n = [](auto value){ return std::to_string(value); };
+        auto vec = [](auto v){ return "{"+number(v.x)+","+number(v.y)+","+number(v.z)+"}"; };
+        out += "inline constexpr A::Joint joints[]{\n";
+        for (auto& joint : skin.joints) {
+            auto& m = joint.inverse;
+            out += "{"+n(joint.bone)+",{"+vec(m.x)+","+vec(m.y)+","+vec(m.z)+","+vec(m.origin)+"}},\n";
+        }
+        out += "};\ninline constexpr A::Weights weights[]{\n";
+        for (auto& weight : skin.weights) {
+            auto j = weight.joints;
+            auto w = weight.values;
+            out += "{{"+n(j[0])+","+n(j[1])+","+n(j[2])+","+n(j[3])+"},{"+
+                   number(w[0])+","+number(w[1])+","+number(w[2])+","+number(w[3])+"}},\n";
+        }
+        out += "};\ninline constexpr Alpha::Engine::ModelVertex vertices[]{\n";
+        for (auto v : skin.vertices)
+            out += "{"+number(v.x)+","+number(v.y)+","+number(v.z)+","+number(v.nx)+","+number(v.ny)+","+
+                   number(v.nz)+","+number(v.u)+","+number(v.v)+"},\n";
+        out += "};\ninline constexpr std::uint32_t indices[]{\n";
+        unsigned i{};
+        for (auto index : skin.indices) out += n(index)+(++i%24 ? "," : ",\n");
+        out += "};\ninline constexpr A::Skin skin{joints,weights,vertices,indices};\n";
+    }
+    static std::string shaderPath(std::string_view id,unsigned part) {
+        return "shaders/"+std::string(id)+"_skin"+(part ? std::to_string(part) : "")+".slang";
+    }
+    static std::string encode(const Animation::Asset& a, std::string_view id,
+                              std::span<const Alpha::Engine::Authoring::AnimationPart> parts = {},
+                              std::string_view actorKey = {}) {
+        auto n = [](auto i){ return std::to_string(i); };
+        auto v = [](auto p){ return "{"+number(p.x)+","+number(p.y)+","+number(p.z)+"}"; };
+        std::string out = "#pragma once\n";
+        if (parts.empty()) out += "#include <Alpha/Engine/AnimationSkin.hpp>\n";
+        else out += "// AlphaEngine character v1\n#include <Alpha/Engine/AnimationActor.hpp>\n";
+        out += "namespace GameAnimations::Rig_";
+        out += id;
+        out += " {\nnamespace A = Alpha::Engine::Animation;\ninline constexpr A::Rig::Bone bones[]{\n";
+        for (auto& b : a.bones)
+            out += "{"+quote(b.name)+","+n(b.parent)+",{"+v(b.bind.position)+","+v(b.bind.rotation)+","+
+                   v(b.bind.scale)+"},"+number(b.length)+"},\n";
+        out += "};\n";
+        std::string clips;
+        for (unsigned i = 0; i < a.clips.size(); ++i) {
+            const auto& c = a.clips[i];
+            std::string fields;
+            for (unsigned j = 0; j < c.tracks.size(); ++j) {
+                auto& t = c.tracks[j];
+                auto keys = "keys"+n(i)+"_"+n(j);
+                out += "inline constexpr A::Key "+keys+"[]{\n";
+                for (auto k : t.keys)
+                    out += "{"+number(k.time)+","+number(k.value)+",A::Curve("+n(unsigned(k.curve))+"),"+
+                           number(k.inSlope)+","+number(k.outSlope)+"},\n";
+                out += "};\n";
+                fields += "{"+n(t.bone)+",A::Channel("+n(unsigned(t.channel))+"),"+keys+"},\n";
+            }
+            auto tracks = fields.empty() ? "{}" : "tracks"+n(i);
+            if (!fields.empty()) out += "inline constexpr A::Rig::Track "+tracks+"[]{\n"+fields+"};\n";
+            clips += "{"+quote(c.name)+","+number(c.duration)+","+n(c.loop)+","+tracks+"},\n";
+        }
+        out += "inline constexpr A::Rig::Clip clips[]{\n"+clips+"};\n";
+        std::string blends;
+        for (unsigned i = 0; i < a.blends.size(); ++i) {
+            auto& b = a.blends[i];
+            out += "inline constexpr A::Branch inputs"+n(i)+"[]{\n";
+            for (auto e : b.branches)
+                out += "{"+number(e.threshold)+",{"+n(e.target.index)+","+n(e.target.tree)+"}},\n";
+            out += "};\n";
+            blends += "{"+quote(b.name)+","+number(b.duration)+","+number(b.value)+",inputs"+n(i)+"},\n";
+        }
+        if (!blends.empty()) out += "inline constexpr A::Rig::Blend blends[]{\n"+blends+"};\n";
+        if (!a.transitions.empty()) {
+            out += "inline constexpr A::Transition transitions[]{\n";
+            auto target = [&](Animation::Target t) { return "{"+n(t.index)+","+n(t.tree)+"}"; };
+            for (auto e : a.transitions)
+                out += "{"+target(e.from)+","+target(e.to)+",A::Trigger("+n(unsigned(e.trigger))+"),"+
+                    n(e.input)+","+number(e.threshold)+","+number(e.fade)+"},\n";
+            out += "};\n";
+        }
+        if (!parts.empty()) {
+            std::string slots;
+            for (unsigned i=0;i<parts.size();++i) {
+                if (i) out += "namespace Part"+n(i)+" {\n";
+                geometry(out,parts[i].skin());
+                if (i) out += "}\n";
+                slots += "{"+(i ? "Part"+n(i)+"::" : std::string{})+"skin,"+quote(shaderPath(id,i))+
+                         ","+quote(parts[i].defaultMaterial)+"},\n";
+            }
+            out += "inline constexpr A::Part parts[]{\n"+slots+"};\n";
+        }
+        out += "inline constexpr A::Rig rig{"+n(a.spatial)+","+n(a.fps)+",bones,clips,"+
+               (blends.empty() ? "{}" : "blends")+","+(a.transitions.empty() ? "{}" : "transitions")+
+               ","+n(a.motionRoot)+"};\n";
+        if (!parts.empty()) out += "inline constexpr A::Character actor{"+quote(actorKey.empty() ? id : actorKey)+",rig,parts};\n";
+        return out+"}\n";
+    }
+};
+}

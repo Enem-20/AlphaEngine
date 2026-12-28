@@ -84,7 +84,7 @@ public:
     Status prepare(VkPhysicalDevice gpu, std::span<const Quad> quads, std::span<const VkDescriptorSet> images,
                    OverlayRange ui, SpritePacking& packing) {
         if (auto status = draws_.build(quads, images, ui); !status) return status;
-        const auto bytes = meshOffset() + VkDeviceSize(draws_.meshes()) * sizeof(MeshConstants);
+        const auto bytes = meshOffset() + VkDeviceSize(draws_.meshes()) * sizeof(MeshInstance);
         if (!bytes) return {};
         if (bytes > SIZE_MAX) return fail("Vulkan sprite buffer overflow");
         if (bytes > buffer_.capacity()) {
@@ -102,7 +102,7 @@ public:
                 if (quad.mesh) {
                     if (instanceMesh(quad)) {
                         const auto& mesh = *quad.mesh;
-                        const MeshConstants value{mesh.rowX, mesh.rowY, mesh.rowW, quad.color, quad.uv};
+                        const auto value = meshInstance(quad, {mesh.rowX, mesh.rowY, mesh.rowW, quad.color, quad.uv});
                         std::memcpy(meshData, &value, sizeof(value));
                         meshData += sizeof(value);
                     }

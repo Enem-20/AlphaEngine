@@ -4,6 +4,8 @@
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
 #include <Alpha/Engine/Authoring/Origin.hpp>
 #include <Alpha/Engine/Authoring/SceneBuild.hpp>
+#include <Alpha/Engine/Authoring/SceneObject.hpp>
+#include <Alpha/Engine/Authoring/SceneLighting.hpp>
 #include <Alpha/Engine/Authoring/SceneFiles.hpp>
 #include <Alpha/Engine/Authoring/SpriteFiles.hpp>
 #include <Alpha/Engine/Authoring/SpriteSlicer.hpp>
@@ -27,7 +29,62 @@ struct Clip {
     unsigned count;
 };
 
+void checkLighting() {
+    using Object = tools::SceneObject<tools::LevelFormat>;
+    std::vector<Object> objects(4);
+    auto& floor = objects[0];
+    auto& sun = objects[1];
+    auto& movable = objects[2];
+    auto& wall = objects[3];
+    for (auto& item : objects) {
+        item.parts.spatial = true;
+        item.width = item.height = 100;
+        item.color = "#808080";
+    }
+    floor.selectRenderer("Primitive3D");
+    floor.components.push_back({"Surface3D",{{"roughness",.75}}});
+    sun.components.push_back({"Light3D",{{"color",0xff0000},{"baked",1}}});
+    sun.components.push_back({"RenderMask",{{"bits",2}}});
+    movable.selectRenderer("Primitive3D");
+    movable.z = 200;
+    movable.components.push_back({"RigidBody3D",{{"fixed",0}}});
+    wall.selectRenderer("Primitive3D");
+    wall.x = 500;
+
+    tools::SceneLighting scene;
+    MUST(scene.prepare(objects,1));
+    CHECK(!scene.lights.active() && scene.surface(0).roughness == .75f);
+    MUST(scene.prepare(objects));
+    CHECK(scene.lights.active());
+    auto shade = [&] { return scene.lights.shade(1, floor.placement().transform(),{0,0,5},scene.surface(0)); };
+    const auto blocked = shade().tint(0x808080);
+    movable.x = 200;
+    MUST(scene.prepare(objects));
+    CHECK(shade().tint(0x808080) > blocked);
+    movable.x = 0;
+    MUST(scene.bake(objects));
+    CHECK(floor.bits("Surface3D","bakePZ",0) == 0xff0000);
+    CHECK(wall.bits("Surface3D","baked",0) && !movable.bits("Surface3D","baked",0));
+    CHECK(scene.surface(0).baked);
+    MUST(scene.prepare(objects,1));
+    CHECK(!scene.lights.active() && shade().tint(0x808080) > blocked);
+
+    wall.components.push_back({"Spin",{}});
+    MUST(scene.bake(objects));
+    CHECK(!wall.bits("Surface3D","baked",0));
+    MUST(scene.bake(objects,true));
+    CHECK(!scene.surface(0).baked && floor.components.size() == 1);
+    CHECK(floor.components.front().fields.size() == 1 && floor.components.front().fields.front().value == .75);
+    CHECK(wall.components.size() == 1 && wall.components.front().type == "Spin");
+    sun.components.front().fields[1].value = 0;
+    CHECK_ERROR(scene.bake(objects));
+    sun.components.front().fields[0].value = -1;
+    CHECK_ERROR(scene.prepare(objects));
+    CHECK(floor.components.front().fields.size() == 1);
+}
+
 int main() {
+    checkLighting();
     CHECK(tools::AssetImport::model("car.FBX"));
     CHECK(tools::modelPath("models/car.obj"));
     CHECK(!tools::modelPath("models/../car.obj"));

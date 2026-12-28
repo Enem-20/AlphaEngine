@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/SaveFile.hpp>
+#include <Alpha/Engine/Authoring/AssetInput.hpp>
 #include <ModelBuffer.hpp>
 #include <ModelSource.hpp>
 #include <algorithm>
@@ -24,6 +24,7 @@ struct ModelImport {
     std::string key, warning;
     std::vector<Part> parts;
     std::vector<File> files;
+    std::vector<Path> dependencies;
     std::map<std::string, std::string> paints;
 
     static std::string clean(Text value) {
@@ -61,14 +62,15 @@ struct ModelImport {
         }
         return {};
     }
-    static std::string adjacent(const Path& root, const std::string& name, std::size_t limit) {
+    std::string adjacent(const Path& root, const std::string& name, std::size_t limit) {
         namespace fs = std::filesystem;
         if (name.empty()) return {};
+        dependencies.push_back(root/name);
         std::error_code ec;
         auto path = fs::canonical(root / name, ec);
         if (ec || !fs::is_regular_file(path, ec) || ec || fs::file_size(path, ec) > limit || ec ||
             path.lexically_relative(root).generic_string().starts_with("..")) return {};
-        auto data = Alpha::Engine::readDocumentFile(path);
+        auto data = assetBytes(path,limit);
         return data ? std::move(*data) : std::string{};
     }
 
@@ -95,10 +97,8 @@ struct ModelImport {
                 bytes.assign(static_cast<const char*>(texture->content.data), texture->content.size);
             else if (image(path))
                 bytes = adjacent(folder, path, 64u << 20);
-            const char* ext = bytes.starts_with("\x89PNG\r\n\x1a\n") ? ".png" :
-                              bytes.starts_with("\xff\xd8\xff") ? ".jpg" : bytes.starts_with("BM") ? ".bmp" : nullptr;
-            if (ext) {
-                auto key = "textures/" + base + ext;
+            if (auto ext=imageExtension(bytes); !ext.empty()) {
+                auto key = "textures/" + base + std::string(ext);
                 files.push_back({key, std::move(bytes)});
                 result += ",\n  \"texture\": \"" + key + "\"";
             } else warning = "Missing or unsupported base texture, using material color";
@@ -125,10 +125,7 @@ struct ModelImport {
     }
 
     static Alpha::Engine::Result<ModelImport> read(const Path& source, std::string key, bool preview = false) {
-        std::error_code ec;
-        if (std::filesystem::file_size(source, ec) > (256u << 20) || ec)
-            return Alpha::Engine::fail("Invalid asset or size over 256 MiB");
-        auto bytes = Alpha::Engine::readDocumentFile(source);
+        auto bytes = assetBytes(source,256u << 20);
         if (!bytes) return Alpha::Engine::fail(bytes.error());
         return decode(source, std::move(key), *bytes, preview);
     }
@@ -167,7 +164,7 @@ struct ModelImport {
         if (format == UFBX_FILE_FORMAT_OBJ) {
             auto name = library(bytes);
             if (name.empty() && !preview) return single();
-            mtl = adjacent(folder, name, 8u << 20);
+            mtl = out.adjacent(folder, name, 8u << 20);
             if (mtl.empty() && !preview) {
                 out.warning = "Missing MTL, using default material";
                 return single();

@@ -26,6 +26,19 @@ inline Status checkSceneToolbar(Surface& ui) {
                 if (bar.dialogue.w && bar.dialogue.x < bar.focus.x + bar.focus.w)
                     return fail("Dialogue controls overlap Focus");
             }
+    for (bool collider : {false,true})
+        for (int width=320;width<1000;++width) {
+            Box region{20,30,width,31};
+            auto bar=SceneToolbar::layout(region,true,false,collider,true);
+            int end=region.x+bar.title;
+            for (auto box:{bar.tools,bar.collider,bar.bake,bar.clearBake,bar.focus,bar.camera,bar.snap,bar.step}) {
+                if (!box.w) continue;
+                if (box.x<end || box.x+box.w>region.x+width) return fail("Overlapping lighting controls");
+                end=box.x+box.w;
+            }
+            if (width>=800 && (!bar.bake.w || !bar.clearBake.w || (collider && !bar.collider.w)))
+                return fail("Lighting controls missing in spatial toolbar");
+        }
     Document document("snap.json", true);
     auto& edit = document.edit;
     edit.scene().append({"Camera", "Camera", 0, 0, 60, 100, "#ffffff", 500});
@@ -68,6 +81,11 @@ inline Status checkSceneToolbar(Surface& ui) {
     if (!key(Key::E) || !choose(5) || scene.transform.snapLabel(true) != "45deg" ||
         !key(Key::R) || !choose(1) || scene.transform.snapLabel(true) != "2.5%")
         return fail("Missing rotation or scale presets");
+    edit.object()->components.push_back({"Light3D",{{"baked",1}}});
+    if (!click(&SceneToolbar::bake).w || !edit.object()->bits("Surface3D","baked",0))
+        return fail("Scene toolbar did not bake the selected light");
+    if (!click(&SceneToolbar::clearBake).w || edit.object()->bits("Surface3D","baked",0))
+        return fail("Scene toolbar did not clear baked light");
     click(&SceneToolbar::camera);
     click(&SceneToolbar::focus);
     if (!scene.navigation.reset || !scene.navigation.focus)

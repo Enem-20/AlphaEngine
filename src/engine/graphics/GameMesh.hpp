@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Alpha/Engine/Drawable.hpp>
+#include <Alpha/Engine/Lighting3D.hpp>
+#include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
@@ -21,6 +23,45 @@ using GameMeshRenderer = FixedMeshRenderer<GameLimits::dynamic ? 0 : GameLimits:
                                            GameLimits::dynamic ? 0 : GameLimits::triangles>;
 #endif
 
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+[[nodiscard]] inline Status collectLighting(Lighting3D& lighting, auto&& eachObject) {
+    Status result;
+    auto visible = [&](const auto& object) {
+        if (!result || !object.active()) return false;
+        const auto* layer = object.template getComponent<RenderLayer>();
+        return !layer || layer->visible;
+    };
+    eachObject([&](unsigned, const auto& object) {
+        if (!visible(object)) return;
+        const auto& pose = object.transform();
+        if (const auto* light = object.template getComponent<Light3D>(); light && !lighting.add(pose, *light))
+            result = fail("Invalid 3D light or light capacity exceeded");
+        if (const auto* probe = object.template getComponent<ReflectionProbe3D>(); probe && !lighting.add(pose, *probe))
+            result = fail("Invalid reflection probe or probe capacity exceeded");
+    });
+    if (!result || !lighting.castsShadows()) return result;
+    eachObject([&](unsigned id, const auto& object) {
+        if (!visible(object)) return;
+        const auto* surface = object.template getComponent<Surface3D>();
+        if (surface && !surface->castShadows) return;
+        auto transform = object.transform();
+        if (const auto* d = object.template getComponent<Drawable>(); d && !d->empty() && d->space == "world") {
+            transform.scale.x *= d->width;
+            transform.scale.y *= d->height;
+            transform.scale.z *= d->depth;
+        } else if (!object.template getComponent<MeshRenderer>() &&
+                   !object.template getComponent<Levels::Primitive3D>()) return;
+#if !ALPHA_PS1 || ALPHA_SCENE_MULTI_RENDERER
+        else if (const auto* part = object.template getComponent<Levels::PrimitiveMaterial>())
+            transform.scale = light3d::mul(transform.scale, part->scale);
+#endif
+        if (!lighting.occluder(id, transform))
+            result = fail("Invalid shadow caster or caster capacity exceeded");
+    });
+    return result;
+}
+#endif
+
 namespace detail {
 
 inline bool isGeometry(const Drawable& drawable) {
@@ -33,13 +74,41 @@ inline bool hasGeometry(const auto& object) {
     return (drawable && isGeometry(*drawable)) || object.template getComponent<MeshRenderer>();
 }
 
-inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto& resources) {
+inline Status drawLitMesh(GameMeshRenderer& renderer, const Transform& t,
+                          const auto* vertices, unsigned count, const auto* indices, unsigned size,
+                          unsigned tint, bool screen, [[maybe_unused]] const Lighting3D::Shade* shade) {
+#if !ALPHA_PS1
+    if (shade && !screen)
+        return renderer.draw(t, vertices, count, indices, size, tint, false, false, *shade);
+#elif ALPHA_SCENE_LIGHTING_3D
+    // A single object sample keeps projection, clipping and ordering on the fixed path.
+    if (shade && !screen) tint = shade->tint(tint);
+#endif
+    return renderer.draw(t, vertices, count, indices, size, tint, false, screen);
+}
+
+inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto& resources,
+                           [[maybe_unused]] const Lighting3D* lighting = nullptr) {
+    auto draw = [&](const Transform& t, const auto* vertices, unsigned count, const auto* indices,
+                    unsigned size, unsigned tint, bool screen) -> Status {
+#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
+        if (lighting && !screen) {
+            const auto* surface = object.template getComponent<Surface3D>();
+            if (surface && !surface->valid()) return fail("Invalid 3D surface");
+            if (lighting->active() || (surface && (surface->baked || surface->emissive > 0))) {
+                const auto shade = lighting->shade(object.id(), t, renderer.eye(), surface ? *surface : Surface3D{});
+                return drawLitMesh(renderer, t, vertices, count, indices, size, tint, screen, &shade);
+            }
+        }
+#endif
+        return drawLitMesh(renderer, t, vertices, count, indices, size, tint, screen, nullptr);
+    };
     auto drawModel = [&](const Transform& t, const AssetRef<Model>& ref, bool screen, unsigned tint = 0xffffff) -> Status {
         auto asset = ref.load(resources);
         if (!asset) return fail(asset.error());
         const auto& model = **asset;
-        return renderer.draw(t, model.vertices.data(), model.vertices.size(),
-                             model.indices.data(), model.indices.size(), tint, false, screen);
+        return draw(t, model.vertices.data(), model.vertices.size(),
+                             model.indices.data(), model.indices.size(), tint, screen);
     };
     if (auto* mesh = object.template getComponent<MeshRenderer>()) {
         unsigned tint = 0xffffff;
@@ -82,15 +151,15 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
                     return fail("Inconsistent vertex attribute channel");
             }
         }
-        return renderer.draw(t, d.vertices.data(), d.vertices.size(), d.indices.data(), d.indices.size(),
-                             0xffffff, false, screen);
+        return draw(t, d.vertices.data(), d.vertices.size(), d.indices.data(), d.indices.size(),
+                             0xffffff, screen);
     }
     Drawable geometry;
     constexpr unsigned capacity = GameLimits::dynamic ? 1u << 20 : GameLimits::vertices + 3 * GameLimits::triangles;
     auto status = primitives::generate(geometry, d.shape, d.segments, capacity);
     if (!status) return status;
-    return renderer.draw(t, geometry.vertices.data(), geometry.vertices.size(),
-                         geometry.indices.data(), geometry.indices.size(), 0xffffff, false, screen);
+    return draw(t, geometry.vertices.data(), geometry.vertices.size(),
+                         geometry.indices.data(), geometry.indices.size(), 0xffffff, screen);
 }
 
 }

@@ -1,0 +1,111 @@
+{
+  "blends": [],
+  "bones": [
+    {
+      "bind": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "length": 1.0,
+      "name": "Hip",
+      "parent": ""
+    },
+    {
+      "bind": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "length": 1.0,
+      "name": "Body",
+      "parent": ""
+    }
+  ],
+  "clips": [
+    {
+      "duration": 1.0,
+      "loop": true,
+      "name": "Walk",
+      "tracks": [
+        {
+          "bone": "Hip",
+          "channel": "Position X",
+          "keys": [
+            [
+              0.0,
+              0.0,
+              "Linear",
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              2.0,
+              "Linear",
+              0.0,
+              0.0
+            ]
+          ]
+        },
+        {
+          "bone": "Hip",
+          "channel": "Position Y",
+          "keys": [
+            [
+              0.0,
+              0.0,
+              "Linear",
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              "Linear",
+              0.0,
+              0.0
+            ]
+          ]
+        },
+        {
+          "bone": "Hip",
+          "channel": "Position Z",
+          "keys": [
+            [
+              0.0,
+              0.0,
+              "Linear",
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              "Linear",
+              0.0,
+              0.0
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "fps": 30,
+  "skinSource": "animation-sources/Triangle.gltf",
+  "spatial": true,
+  "transitions": [],
+  "version": 1
+}

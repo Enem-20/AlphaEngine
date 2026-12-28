@@ -5,6 +5,11 @@
 
 namespace Alpha::Engine::Render::GL {
 
+constexpr unsigned char meshLightingSource[] = {
+#embed "../MeshIrradiance.glsl"
+    , 0
+};
+
 constexpr auto vertexSource = R"(
     #if __VERSION__ >= 130
         in vec4 alphaVertex;
@@ -16,7 +21,13 @@ constexpr auto vertexSource = R"(
         in vec4 alphaRowY;
         in vec4 alphaRowW;
         in vec4 alphaRect;
-        flat out vec4 alphaTint;
+        #ifdef ALPHA_MESH_LIGHTING
+            in vec4 alphaLightXY;
+            in vec4 alphaLightZ;
+            out vec4 alphaTint;
+        #else
+            flat out vec4 alphaTint;
+        #endif
         out vec2 alphaUV;
         out vec3 alphaNormal;
         out vec3 alphaPosition;
@@ -63,6 +74,9 @@ constexpr auto vertexSource = R"(
             gl_Position = vec4(dot(alphaRowX, p), -dot(alphaRowY, p), w - 0.1, w);
             alphaUV = alphaRect.xy + vec2(alphaTexCoord.x, 1.0 - alphaTexCoord.y) * alphaRect.zw;
             alphaNormal = alphaVertexNormal;
+            #ifdef ALPHA_MESH_LIGHTING
+                alphaTint.rgb = meshIrradiance(alphaVertexNormal, alphaLightXY, alphaLightZ, alphaColor.rgb);
+            #endif
             alphaPosition = alphaVertex.xyz;
         } else {
             vec2 pos = alphaVertex.xy;
@@ -81,7 +95,11 @@ constexpr auto vertexSource = R"(
 constexpr auto fragmentPrefix = R"(
     uniform sampler2D albedo;
     #if __VERSION__ >= 130
-        flat in vec4 alphaTint;
+        #ifdef ALPHA_MESH_LIGHTING
+            in vec4 alphaTint;
+        #else
+            flat in vec4 alphaTint;
+        #endif
         in vec2 alphaUV;
         in vec3 alphaNormal;
         in vec3 alphaPosition;
@@ -115,7 +133,7 @@ struct Pending {
     ~Pending() { if (id) destroy(id); }
 };
 
-inline Status attach(GLuint program, GLenum stage, const char* version, const char* source) {
+inline Status attach(GLuint program, GLenum stage, const char* version, const char* source, bool lighting = false) {
     PFNGLDELETESHADERPROC release{};
     if (auto status = load(release, "glDeleteShader"); !status) return status;
     auto shader = call<PFNGLCREATESHADERPROC>("glCreateShader", stage);
@@ -123,8 +141,10 @@ inline Status attach(GLuint program, GLenum stage, const char* version, const ch
     if (!*shader) return fail("Cannot create OpenGL shader");
     Pending pending{*shader, release};
     const bool fragment = version && stage == GL_FRAGMENT_SHADER;
-    const char* text[]{version ? version : "", fragment ? fragmentPrefix : "", source, fragment ? fragmentSuffix : ""};
-    auto supplied = call<PFNGLSHADERSOURCEPROC>("glShaderSource", *shader, 4, text, nullptr);
+    const char* text[]{version ? version : "", lighting ? "\n#define ALPHA_MESH_LIGHTING\n" : "",
+        lighting && !fragment ? reinterpret_cast<const char*>(meshLightingSource) : "",
+        fragment ? fragmentPrefix : "", source, fragment ? fragmentSuffix : ""};
+    auto supplied = call<PFNGLSHADERSOURCEPROC>("glShaderSource", *shader, GLsizei(std::size(text)), text, nullptr);
     if (!supplied) return supplied;
     if (auto status = call<PFNGLCOMPILESHADERPROC>("glCompileShader", *shader); !status) return status;
     GLint compiled{};
@@ -140,7 +160,7 @@ inline Status attach(GLuint program, GLenum stage, const char* version, const ch
     return call<PFNGLATTACHSHADERPROC>("glAttachShader", program, *shader);
 }
 
-inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram* shader = nullptr) {
+inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram* shader = nullptr, bool lighting = false) {
     PFNGLDELETEPROGRAMPROC release{};
     if (auto status = load(release, "glDeleteProgram"); !status)
         return std::unexpected(std::move(status).error());
@@ -153,7 +173,7 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
                        profile.backend == OpenGL32 ? 2 : 3;
     const bool customVertex = shader && !shader->vertex.spirv.empty();
     const auto* vertex = customVertex ? shader->vertex.profiles[index].c_str() : vertexSource;
-    if (auto status = attach(*program, GL_VERTEX_SHADER, customVertex ? nullptr : profile.glsl, vertex); !status)
+    if (auto status = attach(*program, GL_VERTEX_SHADER, customVertex ? nullptr : profile.glsl, vertex, lighting); !status)
         return std::unexpected(std::move(status).error());
     const char* source = shader ? shader->glsl.c_str() : defaultShader;
     auto version = profile.glsl;
@@ -161,7 +181,7 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
         source = shader->profiles[index].c_str();
         version = nullptr;
     }
-    if (auto status = attach(*program, GL_FRAGMENT_SHADER, version, source); !status)
+    if (auto status = attach(*program, GL_FRAGMENT_SHADER, version, source, lighting); !status)
         return std::unexpected(std::move(status).error());
     PFNGLBINDATTRIBLOCATIONPROC bind{};
     if (auto status = load(bind, "glBindAttribLocation"); !status)
@@ -175,7 +195,10 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
     bind(*program, 6, "alphaRowY");
     bind(*program, 7, "alphaRowW");
     bind(*program, 8, "alphaRect");
-    if (customVertex) {
+    if (lighting) {
+        bind(*program, 9, "alphaLightXY");
+        bind(*program, 10, "alphaLightZ");
+    } else if (customVertex) {
         for (const auto& a : shader->attributes) {
             const auto name = "alphaExtra" + std::to_string(a.location - 3);
             bind(*program, a.location + 6, name.c_str());

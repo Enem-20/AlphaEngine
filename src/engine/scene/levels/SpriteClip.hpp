@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/Runtime.hpp>
 #include <cmath>
 #include <Alpha/Contracts/Rectangle.hpp>
 #if ALPHA_PS1

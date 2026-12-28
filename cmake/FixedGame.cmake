@@ -38,7 +38,7 @@ function(alpha_fixed_headers sdk)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()
     foreach(header IN ITEMS core/Basis.hpp core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
-            graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp
+            graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/LightingFields.hpp
             graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
             scene/BehaviorTrace.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
@@ -57,6 +57,7 @@ function(alpha_fixed_headers sdk)
             scene/FixedScene.hpp scene/FixedMath.hpp scene/GameMath.hpp scripting/FixedScript.hpp threading/InlineJobs.hpp
             graphics/Camera3D.hpp graphics/Primitive3D.hpp graphics/FixedMesh.hpp graphics/Frame.hpp graphics/UI.hpp graphics/UIGroup.hpp graphics/AdaptiveLayout.hpp graphics/FixedUI.hpp
             graphics/GameMaterial.hpp graphics/FixedAtlas.hpp resources/WorldStream.hpp resources/RegionAssets.hpp
+            resources/WorldChunk.hpp resources/SceneWorld.hpp
             resources/GameAudio.hpp resources/GameAssets.hpp resources/GameMemory.hpp
             resources/Asset.hpp resources/RuntimeResources.hpp resources/FixedResources.hpp serialization/FixedArchive.hpp serialization/FixedGraph.hpp
             serialization/FixedSceneSave.hpp serialization/GameSlot.hpp serialization/GameArchive.hpp)
@@ -72,6 +73,18 @@ function(alpha_pack_assets target output generated)
     cmake_path(ABSOLUTE_PATH game_ASSETS NORMALIZE)
     alpha_prepare_packer()
     file(GLOB_RECURSE files CONFIGURE_DEPENDS "${game_ASSETS}/*")
+    set(pack_assets "${game_ASSETS}")
+    set(stage_imports "")
+    if(ALPHA_IMPORTED_ASSETS)
+        file(GLOB_RECURSE cooked "${ALPHA_IMPORTED_ASSETS}/*")
+        if(cooked)
+            set(pack_assets "${CMAKE_CURRENT_BINARY_DIR}/packed/${target}.assets")
+            list(APPEND files ${cooked} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/game/SyncAssets.cmake")
+            set(stage_imports COMMAND "${CMAKE_COMMAND}" "-DASSETS=${game_ASSETS}"
+                "-DIMPORTED_ASSETS=${ALPHA_IMPORTED_ASSETS}" "-DDEST=${pack_assets}"
+                "-DMANIFEST=${pack_assets}.txt" -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/game/SyncAssets.cmake")
+        endif()
+    endif()
     set(manifest "${CMAKE_CURRENT_BINARY_DIR}/packed/${target}.list")
     set(pack_options)
     if(COMMAND psn00bsdk_add_cd_image)
@@ -85,7 +98,8 @@ function(alpha_pack_assets target output generated)
     file(CONFIGURE OUTPUT "${manifest}" CONTENT "${pack_options}\n${files}" @ONLY)
     set(bindings "${generated}/Alpha/Engine/GameMaterials.hpp")
     add_custom_command(OUTPUT "${output}" BYPRODUCTS "${bindings}"
-        COMMAND "$<TARGET_FILE:Alpha::Pack>" "${game_ASSETS}" "${output}" "${bindings}" ${pack_options}
+        ${stage_imports}
+        COMMAND "$<TARGET_FILE:Alpha::Pack>" "${pack_assets}" "${output}" "${bindings}" ${pack_options}
         DEPENDS AlphaPackBuild "$<TARGET_FILE:Alpha::Pack>" "${manifest}" ${files}
         VERBATIM)
     add_custom_target(${target}Archive DEPENDS "${output}")

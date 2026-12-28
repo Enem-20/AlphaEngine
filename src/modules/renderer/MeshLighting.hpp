@@ -1,0 +1,142 @@
+#pragma once
+
+#include "MeshBounds.hpp"
+#include <Alpha/Engine/Lighting3D.hpp>
+#include <Alpha/Engine/Camera3D.hpp>
+#include <Alpha/Contracts/Material.hpp>
+#include <algorithm>
+#include <vector>
+
+namespace Alpha::Engine::Render {
+
+// Workers gather only authored inputs. After the barrier the lighting pass is
+// immutable so geometry batches can be projected in parallel.
+class MeshLighting {
+    struct Lamp { Transform pose; Light3D value; unsigned mask; };
+    struct Probe { Transform pose; ReflectionProbe3D value; unsigned mask; };
+    struct Finish { std::uint64_t id; Surface3D material; };
+    struct alignas(64) Inputs {
+        std::vector<Lamp> lamps;
+        std::vector<Probe> probes;
+        std::vector<Finish> surfaces;
+    };
+    std::vector<Inputs> inputs_;
+    struct Pass {
+        unsigned mask;
+        Lighting3D lights;
+    };
+    std::vector<Pass> passes_;
+    std::vector<unsigned> slots_;
+    unsigned used_{};
+    bool enabled_{};
+
+    const Surface3D& surface(unsigned worker,std::uint64_t id) const {
+        static constexpr Surface3D fallback{};
+        const auto& list=inputs_[worker].surfaces;
+        auto it=std::ranges::lower_bound(list,id,{},&Finish::id);
+        return it==list.end() || it->id!=id ? fallback : it->material;
+    }
+public:
+    explicit MeshLighting(unsigned workers) : inputs_(workers) {}
+    void clear() {
+        for (auto& bin:inputs_) {
+            bin.lamps.clear();
+            bin.probes.clear();
+            bin.surfaces.clear();
+        }
+        used_=0;
+        enabled_=false;
+    }
+
+    void collect(unsigned worker,const auto& object,bool geometry) {
+        const auto reader=object.components;
+        if (!reader.find || !reader.count) return;
+        // A standalone mesh already accounts for the only component.
+        if (geometry && reader.count==1) return;
+        auto read = [&]<class T>() {return static_cast<const T*>(reader.find(reader.context,T::type).instance);};
+        const auto* lamp=read.template operator()<Light3D>();
+        const auto* probe=read.template operator()<ReflectionProbe3D>();
+        const auto* mat=geometry ? read.template operator()<Surface3D>() : nullptr;
+        if (!lamp && !probe && !mat) return;
+        if (auto* layer=object.template get<RenderLayer>(); layer && !layer->visible) return;
+        const auto* visibility=object.template get<RenderMask>();
+        const unsigned mask=visibility ? visibility->bits : 1;
+        if (!mask) return;
+        auto& bin=inputs_[worker];
+        if (lamp) bin.lamps.push_back({*object.transform,*lamp,mask});
+        if (probe) bin.probes.push_back({*object.transform,*probe,mask});
+        if (mat) bin.surfaces.push_back({object.id,*mat});
+    }
+
+    Status prepare(unsigned count,auto cameraMask,auto forEachMesh) {
+        enabled_=std::ranges::any_of(inputs_,[](const auto& b) {
+            return !b.lamps.empty() || !b.probes.empty() || !b.surfaces.empty();
+        });
+        if (!enabled_) return {};
+        for (auto& bin:inputs_) {
+            for (auto& f:bin.surfaces) if (!f.material.valid()) return fail("Invalid Surface3D");
+            std::ranges::sort(bin.surfaces,{},&Finish::id);
+        }
+        slots_.resize(std::max(count,1u));
+        for (unsigned slot=0;slot<slots_.size();++slot) {
+            const unsigned mask=cameraMask(slot);
+            unsigned pass=0;
+            while (pass<used_ && passes_[pass].mask!=mask) ++pass;
+            slots_[slot]=pass;
+            if (pass<used_) continue;
+            if (used_==passes_.size()) passes_.emplace_back();
+            auto& data=passes_[used_++];
+            auto& lights=data.lights;
+            lights.clear();
+            data.mask=mask;
+            for (auto& bin:inputs_) {
+                for (auto& l:bin.lamps)
+                    if ((mask&l.mask) && !lights.add(l.pose,l.value)) return fail("Invalid Light3D");
+                for (auto& p:bin.probes)
+                    if ((mask&p.mask) && !lights.add(p.pose,p.value)) return fail("Invalid ReflectionProbe3D");
+            }
+            if (!lights.castsShadows()) continue;
+            bool valid=true;
+            forEachMesh([&](unsigned worker,const Quad& item,const Transform& pose,const MeshBounds& box) {
+                if ((item.visibility&mask) && surface(worker,item.id).castShadows)
+                    valid &= lights.occluder(unsigned(item.id),pose,box.half(),box.center());
+            });
+            if (!valid) return fail("Invalid 3D shadow bounds");
+        }
+        return {};
+    }
+
+    bool enabled() const { return enabled_; }
+    void apply(unsigned worker,Quad& quad,const Transform& pose,Vec3 eye,
+               const MeshBounds& bounds,std::array<float,8>& samples) const {
+        const auto& lights=passes_[slots_[quad.pass]].lights;
+        const auto& mat=surface(worker,quad.id);
+        if (!lights.active() && !mat.baked && !mat.emissive) return;
+        const auto shade=lights.shade(unsigned(quad.id),pose,eye,mat);
+        const auto base=light3d::pack({quad.color[0],quad.color[1],quad.color[2]});
+        // Each sampled face is in model space. Negative scales flip the
+        // corresponding world normal. Shader inputs remain valid across swaps.
+        const Levels::Basis basis(pose.rotation);
+        const auto centre=light3d::add(pose.position,basis.world(light3d::mul(bounds.center(),pose.scale)));
+        const auto half=bounds.half();
+        auto axis=[&](unsigned offset,Vec3 direction,float scale,float radius) {
+            if (scale<0) direction=light3d::mul(direction,-1);
+            const auto delta=light3d::mul(direction,std::abs(scale)*radius);
+            samples[offset]=float(shade.sample(light3d::add(centre,delta),direction,base));
+            samples[offset+1]=float(shade.sample(light3d::sub(centre,delta),light3d::mul(direction,-1),base));
+        };
+        axis(0,basis.right,pose.scale.x,half.x);
+        axis(2,basis.up,pose.scale.y,half.y);
+        axis(4,basis.back,pose.scale.z,half.z);
+        samples[6]=1.f;
+        samples[7]=0.f;
+        quad.mesh->irradiance=&samples;
+        // Programs with a custom vertex stage retain the original tint contract.
+        const auto rgb=light3d::rgb(unsigned(samples[4]));
+        quad.color[0]=rgb.x;
+        quad.color[1]=rgb.y;
+        quad.color[2]=rgb.z;
+    }
+};
+
+}

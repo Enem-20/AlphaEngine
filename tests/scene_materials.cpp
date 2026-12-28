@@ -5,6 +5,7 @@
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/MeshTint.hpp>
 #include <Alpha/Engine/detail/SceneMaterials.hpp>
+#include <Alpha/Engine/Levels/Geometry.hpp>
 
 using namespace Alpha::Engine;
 
@@ -75,6 +76,19 @@ void checkGeometry(auto&& resources) {
     MUST(render());
     CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0x88bbee);
     MUST(object->removeComponent<MeshTint>());
+    auto* sun = MUST(scene.createObject("sun"));
+    MUST(sun->addComponent(Light3D{.color=0xff0000}));
+    MUST(render());
+    CHECK(frame.frame().count == 1);
+    const auto color = frame.frame().commands[0].color;
+    CHECK((color >> 16) > (color & 255));
+    auto* surface = MUST(object->addComponent(Surface3D{.roughness=2}));
+    CHECK_ERROR(render());
+    CHECK(frame.frame().count == 0);
+    surface->roughness = .5f;
+    sun->setActive(false);
+    MUST(render());
+    CHECK(frame.frame().count == 1 && frame.frame().commands[0].color == 0xffffff);
     MUST(object->addComponent(material));
     MUST(render());
     CHECK(frame.frame().count == 1);
@@ -101,6 +115,88 @@ void checkGeometry(auto&& resources) {
     CHECK(!frame.frame().count);
 }
 
+void checkDeferredTints() {
+    constexpr Vec3 vertices[]{{-.5f,-.5f,.5f},{.5f,-.5f,.5f},{.5f,.5f,.5f},{-.5f,.5f,.5f},
+                              {-.5f,-.5f,-.5f},{.5f,-.5f,-.5f},{.5f,.5f,-.5f},{-.5f,.5f,-.5f}};
+    constexpr unsigned indices[]{0,1,2,0,2,3,1,5,6,1,6,2,5,4,7,5,7,6,
+                                 4,0,3,4,3,7,3,2,6,3,6,7,4,5,1,4,1,0};
+    GameMeshRenderer meshes;
+    GameFrame reference, batched;
+    auto check = [&](Transform pose, bool cull) {
+        reference.begin();
+        batched.begin();
+        auto reset = [&] {
+            MUST(meshes.begin(320,240));
+            meshes.setSurface({}, {}, 0x80ff80);
+        };
+        reset();
+        unsigned expectedMask = 0, sampledMask = 0;
+        auto tint = [](unsigned index) { return 0xcc00eeu + (index << 8); };
+        for (unsigned i=0; i<12; ++i) {
+            const auto before = meshes.size();
+            MUST(meshes.draw(pose, vertices, 8, indices + i*3, 3, tint(i), cull));
+            if (meshes.size() > before) expectedMask |= 1u << i;
+        }
+        MUST(meshes.submit(reference));
+        reset();
+        auto sample = [&](unsigned i) {
+            CHECK(i < 12 && !(sampledMask & (1u << i)));
+            sampledMask |= 1u << i;
+            return tint(i);
+        };
+        MUST(meshes.draw(pose, vertices, 8, indices, 36, 0xffffff, cull, false, MeshTriangleTints{sample}));
+        CHECK(sampledMask == expectedMask);
+        MUST(meshes.submit(batched));
+        const auto a = reference.frame(), b = batched.frame();
+        CHECK(a.count == b.count);
+        for (unsigned i=0; i<a.count; ++i) {
+            CHECK(a.commands[i].color == b.commands[i].color);
+            for (unsigned j=0; j<3; ++j) {
+                CHECK(a.commands[i].points[j].x == b.commands[i].points[j].x);
+                CHECK(a.commands[i].points[j].y == b.commands[i].points[j].y);
+            }
+        }
+        return sampledMask;
+    };
+    CHECK(check({}, true) == 3);
+    CHECK(check({}, false) == 0xfff);
+    CHECK(check({.scale={-1,1,1}}, true) == 0xffc);
+    CHECK(check({.position={.5f,0,0}}, true) == 3);
+    CHECK(check({.position={1,0,3},.rotation={11,32,-16},.scale={2,2,1}}, true));
+    CHECK(!check({.position={0,0,10}}, false));
+}
+
+void checkLitFace() {
+    if constexpr (!GameLimits::dynamic) return;
+    Lighting3D lights;
+    GameFrame frame;
+    GameMeshRenderer meshes;
+    const Transform pose{.scale={4,4,1}}, eye{.position={0,0,6}};
+    CHECK(lights.add({},Light3D{}));
+    CHECK(lights.occluder(2,Transform{.position={0,0,2}}));
+    const auto shade = lights.shade(1,pose,eye.position);
+    frame.begin();
+    MUST(meshes.begin(320,240,eye,{}));
+    MUST(Levels::solid(meshes,pose,Levels::Role::Cube,0x808080,false,false,&shade));
+    MUST(meshes.submit(frame));
+    auto view = frame.frame();
+    CHECK(view.count > 12);
+    bool shadow = false, bright = false;
+    for (unsigned i=0; i<view.count; ++i) {
+        const auto& tri = view.commands[i];
+        const auto& vertex = tri.points[0];
+        const auto x = std::abs(int(vertex.x)-160), y = std::abs(int(vertex.y)-120);
+        if (x < 25 && y < 25 && tri.color < 0x202020) shadow = true;
+        if ((x > 40 || y > 40) && tri.color > 0x606060) bright = true;
+    }
+    CHECK(shadow && bright);
+    frame.begin();
+    MUST(meshes.begin(320,240,eye,{}));
+    MUST(Levels::solid(meshes,pose,Levels::Role::Cube,7,true,false,&shade));
+    MUST(meshes.submit(frame));
+    CHECK(frame.frame().count == 2 && frame.frame().commands[0].color == 7);
+}
+
 void checkNativeGeometry(auto&& resources) {
     detail::SceneObjects scene;
     GameFrame frame;
@@ -119,6 +215,16 @@ void checkNativeGeometry(auto&& resources) {
     MUST(model->addComponent<GraphicsProfile>());
     CHECK(detail::hasSceneDraws(scene) && render(true).objectCount == 1);
     MUST(model->removeComponent<GraphicsProfile>());
+    auto* light = MUST(model->addComponent<Light3D>());
+    CHECK(detail::hasSceneDraws(scene) && render(true).objectCount == 1);
+    auto reader = frame.frame().objects[0].components;
+    CHECK(reader.find && reader.find(reader.context,Light3D::type).instance == light);
+    MUST(model->removeComponent<Light3D>());
+    auto* probe = MUST(model->addComponent<ReflectionProbe3D>());
+    CHECK(detail::hasSceneDraws(scene) && render(true).objectCount == 1);
+    reader = frame.frame().objects[0].components;
+    CHECK(reader.find && reader.find(reader.context,ReflectionProbe3D::type).instance == probe);
+    MUST(model->removeComponent<ReflectionProbe3D>());
     MUST(model->addComponent(GameMesh<3, 3>{{{-1,-1,0}, {1,-1,0}, {0,1,0}}, {0,1,2}}));
     CHECK(!detail::hasSceneDraws(scene) && render(true).count == 1);
     MUST(model->removeComponent<GameMesh<3, 3>>());
@@ -314,6 +420,8 @@ int main(int, char** argv) {
     checkSelection(game.resources());
     checkGeometry(game.resources());
     checkNativeGeometry(game.resources());
+    checkDeferredTints();
+    checkLitFace();
     auto* object = MUST(game.createObject("ship"));
     MUST(object->addComponent(quad));
     auto* paint = MUST(object->addComponent(material));
