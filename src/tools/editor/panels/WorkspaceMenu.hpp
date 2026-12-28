@@ -78,6 +78,7 @@ class WorkspaceMenu {
             return list({{"Save all", "Ctrl+Shift+S", "Save", edit},
                          {"Find file", "Ctrl+O", "FindFile", edit},
                          {"Close file", "Ctrl+W", "CloseFile", edit && state.hasFile},
+                         {"Export JSON schemas", {}, "ExportSchemas", edit && !state.building},
                          {"Refresh files", {}, "Refresh", edit}});
         case Edit:
             return list({{"Undo", "Ctrl+Z", "Undo", edit}, {"Redo", "Ctrl+Y", "Redo", edit},

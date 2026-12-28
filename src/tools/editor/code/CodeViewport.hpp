@@ -8,6 +8,8 @@
 #include "ContextMenu.hpp"
 #include "ScrollBar.hpp"
 #include "CodeServices.hpp"
+#include "CodeHighlight.hpp"
+#include "CrossSymbols.hpp"
 
 namespace Editor {
 class CodeViewport {
@@ -54,7 +56,8 @@ class CodeViewport {
     ScrollBar horizontal_, vertical_;
     CodeLayout layout_;
     using Row = CodeLayout::Row;
-    static Token line(Surface& ui, Box area, Row row, int left, const CodeDocument& d) {
+    CodeHighlight highlight_;
+    Token line(Surface& ui, Box area, Row row, int left, const CodeDocument& d) {
         Token hit;
         const bool inspect = ui.hover(area);
         CodeLayout::paint(d, row, left, (area.w + 8) / 9,
@@ -68,8 +71,11 @@ class CodeViewport {
                 }
             },
             [&](int column, auto shown, auto color) {
-                const int x = area.x + column * 9;
-                ui.text({x, area.y, area.x + area.w - x, area.h}, shown, color, false, true);
+                highlight_.paint(std::size_t(shown.data() - d.text.data()), column, shown, color,
+                                 [&](int at, std::string_view part, unsigned ink) {
+                    const int x = area.x + at * 9;
+                    ui.text({x, area.y, area.x + area.w - x, area.h}, part, ink, false, true);
+                });
             });
         return hit;
     }
@@ -142,6 +148,16 @@ class CodeViewport {
         }
         ui.fill({right, y, w, page.h}, Palette::inset);
         vertical_.vertical(ui, {right, y, w, page.h}, rows, lines, first);
+        const auto visibleBegin = visual(first).start;
+        const auto last = std::min(lines, first + rows);
+        const auto visibleEnd = visual(last - 1).stop;
+        highlight_.begin(service.semantics(d, visibleBegin, visibleEnd));
+        auto& symbols = CrossSymbols::shared();
+        auto link = [&](const auto& hit) { highlight_.link(hit.begin, hit.end, hit.definition); };
+        if (!wrap && visibleEnd - visibleBegin > std::size_t(cols) * rows * 4) {
+            // A single row of minified JSON can contain thousands of references.
+            for (auto n = first; n < last; ++n) symbols.each(d, position(n, left), position(n, left + cols), link);
+        } else symbols.each(d, visibleBegin, visibleEnd, link);
         int contentWidth = w - (lines > rows ? ScrollBar::thickness : 0);
         int cx = x + (col - left - visual(cursorRow).column) * 9, cy = y + (cursorRow - first) * 20;
         int suggestions = std::min(6, int(d.choices.size()));
@@ -152,26 +168,34 @@ class CodeViewport {
         bool popup = suggestions && cursorRow >= first && cursorRow < first + rows;
         Token token;
         const bool overCode = !context_.active() && ui.hover(page) && !(popup && ui.hover(menu));
-        std::optional<IncludeDirective> include;
+        std::optional<CrossSymbols::Hit> symbol;
+        std::size_t linkBegin{}, linkEnd{};
+        bool deferred{};
         if (overCode && ui.gestures.control && (!drag || ui.mouse.pressed)) {
             const int n = first + int(ui.mouse.y - y) / 20;
             if (n < lines) {
                 const auto segment = visual(n);
                 const auto at = d.atColumn(segment.start, left + int((ui.mouse.x - x) / 9));
-                if (at < segment.stop) include = d.includeAt(at);
-                if (include && ui.mouse.pressed) {
+                auto mark = [&](const auto& target) { linkBegin = target.begin; linkEnd = target.end; };
+                if (at < segment.stop) {
+                    if (auto include = d.includeAt(at)) mark(*include);
+                    else if ((symbol = symbols.at(d, at))) mark(*symbol);
+                    else deferred = ui.mouse.pressed && symbols.busy() &&
+                                    !std::isspace(static_cast<unsigned char>(d.text[at]));
+                }
+                if ((linkEnd || deferred) && ui.mouse.pressed) {
                     d.move(at);
                     popup = false;
                 }
             }
         }
-        if (overCode) ui.cursor(page, include ? CursorShape::Hand : CursorShape::Text);
+        if (overCode) ui.cursor(page, linkEnd ? CursorShape::Hand : CursorShape::Text);
         if (ui.mouse.pressed) {
             if (overCode) {
                 search_.close();
                 hideSignature = false;
             }
-            drag = overCode && !include && !(ui.gestures.control && service.canNavigate());
+            drag = overCode && !linkEnd && !deferred && !(ui.gestures.control && service.canNavigate());
         }
         if (!ui.mouse.down && !ui.mouse.pressed) drag = false;
         const bool debug = markers && DebugMarkers::supports(d.path);
@@ -221,15 +245,15 @@ class CodeViewport {
                                             : Palette::muted,
                     true);
             const auto hit = line(ui, {x, top, page.w, 20}, {pos, stop, logical, column}, left, d);
-            if (include && include->begin < stop && include->end > pos) {
-                const int l = std::clamp(d.column(std::max(pos, include->begin)) - left - column, 0, cols);
-                const int r = std::clamp(d.column(std::min(stop, include->end)) - left - column, 0, cols);
+            if (linkEnd && linkBegin < stop && linkEnd > pos) {
+                const int l = std::clamp(d.column(std::max(pos, linkBegin)) - left - column, 0, cols);
+                const int r = std::clamp(d.column(std::min(stop, linkEnd)) - left - column, 0, cols);
                 ui.fill({x + l * 9, top + 18, (r - l) * 9, 1}, Palette::heading);
             } else if (overCode && hit.end) token = hit;
             if (!search_.active() && cursorRow == n && cx >= x && cx < x + page.w)
                 ui.fill({cx, top + 1, 1, 18}, Palette::text);
         }
-        if (ui.gestures.control && token.end && !drag && service.canNavigate()) {
+        if (ui.gestures.control && token.end && !drag && !deferred && service.canNavigate()) {
             ui.cursor(token.box, CursorShape::Hand);
             ui.fill({token.box.x, token.box.y + 18, token.box.w, 1}, Palette::heading);
             if (ui.mouse.pressed) {
@@ -260,11 +284,14 @@ class CodeViewport {
         auto hint = search_.active() ? search_.help() : d.hint(hovered);
         if (!list.tip.empty()) tooltip(ui, page, list.tip, page.x, bottom);
         else if (!context_.active() && !search_.active() && !drag) {
-            if (!service.hoverHelp().empty())
+            if (symbol && !ui.mouse.down) {
+                details_.assign(symbol->kind).append("  ").append(symbol->name).append("\nF12  Definition    Shift+F12  References");
+                tooltip(ui, page, details_, int(ui.mouse.x), int(ui.mouse.y));
+            } else if (!service.hoverHelp().empty())
                 tooltip(ui, page, details(service.hoverHelp()), int(ui.mouse.x), token.box.y);
             else if (!hideSignature && cursorRow >= first && cursorRow < first + rows) {
                 auto text = service.signatureHelp();
-                if (text.empty() && (hint.contains('(') || hint.contains('\n') || !codeHelp(hint).empty())) text = hint;
+                if (text.empty() && ((d.isJson() && popup) || hint.contains('(') || hint.contains('\n') || !codeHelp(hint).empty())) text = hint;
                 if (popup) {
                     const int above = std::min(cy, menu.y) - page.y;
                     const int below = page.y + page.h - std::max(cy + 20, menu.y + menu.h);
@@ -279,7 +306,7 @@ class CodeViewport {
                     (hint.empty() ? (service.supported() ? std::string(service.status()) + "   F12   Shift+F12   F2" : info)
                                   : std::string(hint.substr(0, hint.find('\n')))),
                 Palette::secondary);
-        return include && ui.mouse.pressed;
+        return deferred || (linkEnd && ui.mouse.pressed);
     }
 };
 }

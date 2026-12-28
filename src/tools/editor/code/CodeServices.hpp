@@ -3,6 +3,7 @@
 #include "DocumentSession.hpp"
 #include "EditorProject.hpp"
 #include "LspClient.hpp"
+#include "LspHighlights.hpp"
 #include "ReflectionCheck.hpp"
 #include "SlangReferences.hpp"
 #include <chrono>
@@ -17,6 +18,7 @@ class CodeServices {
     static constexpr auto never = Clock::time_point::max();
 
     LspClient client_;
+    LspHighlights highlights_;
     ReflectionCheck checker_;
     SlangReferences slang_;
     Path file_;
@@ -75,6 +77,9 @@ class CodeServices {
         background_ |= switched || drafts_ != session.draftsRevision();
         drafts_ = session.draftsRevision();
         saving_ = !switched && d.history().saved() != saved_ && d.history().saved() == d.history().head();
+        if (switched || large_ || !client_.ready()) highlights_.clear();
+        else if (head_ != d.history().head()) highlights_.retain(d.text, d.lastEdit());
+        else if (!saving_) highlights_.clear();
         saved_ = d.history().saved();
         head_ = d.history().head();
         cursor_ = d.cursor;
@@ -149,6 +154,7 @@ class CodeServices {
     }
     void close() {
         client_.stop();
+        highlights_.clear();
         checker_.cancel();
         slang_.cancel();
         file_.clear();
@@ -198,6 +204,10 @@ class CodeServices {
         return enabled() ? client_.status() : "Local / Ctrl+Space";
     }
     const auto& issues() const { return reflection_ ? checked_ : client_.diagnostics(); }
+    SemanticView semantics(const CodeDocument& d, std::size_t begin, std::size_t end) const {
+        if (head_ != d.history().head() || file_ != d.path) return {};
+        return highlights_.view(begin, end);
+    }
     std::string_view hoverHelp() const { return hover_; }
     std::string_view signatureHelp() const { return call_.help(); }
     void request(Action action, const CodeDocument& d, std::string name = {}) {
@@ -286,7 +296,11 @@ class CodeServices {
                 interactive_ = false;
                 return result;
             }
-            if (auto reply = client_.poll()) {
+            auto reply = client_.poll();
+            if (auto fresh = client_.takeSemantics())
+                highlights_.install(std::move(*fresh), d.text.size(), d.lastEdit().sequence);
+            if (client_.failed()) highlights_.clear();
+            if (reply) {
                 switch (reply->action) {
                 case Action::Completion:
                     d.suggestions(std::move(reply->choices));
@@ -330,6 +344,7 @@ class CodeServices {
             hoverAt_ = never;
             client_.request(Action::Hover, lspPosition(d.text, hovered_));
         }
+        client_.highlight(d.text);
         return {};
     }
 };

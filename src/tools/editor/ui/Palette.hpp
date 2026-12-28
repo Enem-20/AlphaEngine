@@ -21,6 +21,14 @@ inline constexpr Accents darkAccents{
     0x82a579, 0xe6ac88, 0xb7d69a, 0x84b9ed, 0x9cdcfe, 0x63d0b6, 0xe7d394, 0xd6d6d6
 };
 
+// Keep Colors and Surface binary-compatible with already loaded game modules.
+enum Syntax : unsigned {
+    codeParameter = end + 1, codeNamespace, codeConstant, codeMacro, codeReference, syntaxEnd
+};
+using SyntaxColors = std::array<unsigned, syntaxEnd - codeParameter>;
+inline constexpr SyntaxColors darkSyntax{0xd7b7eb, 0x93c6c1, 0xc6d99c, 0xe8a899, 0x8fd6ce};
+inline constexpr SyntaxColors lightSyntax{0x714284, 0x226261, 0x3c612c, 0x923a31, 0x00675c};
+
 class Colors {
     std::array<unsigned, end - background> values{};
 
@@ -32,6 +40,10 @@ class Colors {
     constexpr unsigned& operator[](Role role) { return values[role - background]; }
     constexpr unsigned operator[](Role role) const { return values[role - background]; }
     constexpr unsigned resolve(unsigned color) const {
+        if (color >= codeParameter && color < syntaxEnd) {
+            const auto& syntax = ((*this)[inset] >> 8 & 255) >= 128 ? lightSyntax : darkSyntax;
+            return syntax[color - codeParameter];
+        }
         return color >= background && color < end ? values[color - background] : color;
     }
 };

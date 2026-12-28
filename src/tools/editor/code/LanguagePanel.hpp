@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeServices.hpp"
+#include "SymbolNavigation.hpp"
 #include "TextInput.hpp"
 
 namespace Editor {
@@ -35,6 +36,10 @@ class LanguagePanel {
         clear();
         results_ = std::move(targets);
     }
+    bool hasLocations() const { return !results_.empty(); }
+    void mergeLocations(std::vector<LspLocation> targets) {
+        SymbolNavigation::merge(results_, std::move(targets));
+    }
     const std::string& original() const { return original_; }
     const std::string& requested() const { return requested_; }
     void rename(const CodeDocument& d) {
@@ -64,7 +69,7 @@ class LanguagePanel {
         return true;
     }
     void draw(Surface& ui, int right, int& top, const CodeDocument& d, CodeServices& service,
-              std::optional<LspLocation>& jump) {
+              std::optional<LspLocation>& jump, bool indexing = false) {
         int x = right + 6, w = ui.width - x - 6;
         if (w <= 120) return;
         if (name_) {
@@ -77,10 +82,9 @@ class LanguagePanel {
             top += 25;
             return;
         }
-        if (service.waiting()) {
+        if (indexing || service.waiting()) {
             ui.text({x, top, w - 28, 22}, "Searching...  Esc to cancel", Palette::heading);
             top += 25;
-            return;
         }
         if (results_.empty() && message_.empty()) return;
         if (!message_.empty()) {
@@ -93,7 +97,10 @@ class LanguagePanel {
         ui.text({x, top, w - 28, 22}, std::to_string(count) + " locations", Palette::heading);
         bool close = ui.button({x + w - 25, top, 25, 22}, "X");
         top += 25;
-        if (close) return clear();
+        if (close) {
+            service.cancel();
+            return clear();
+        }
         int rows = std::min(count, std::clamp((ui.height - top - 155) / 22, 1, 6));
         first_ = std::clamp(first_ + ui.scroll({x, top, w, rows * 22}), 0, count - rows);
         for (int i = first_; i < first_ + rows; ++i) {

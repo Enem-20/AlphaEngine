@@ -1,4 +1,5 @@
 #include "LspProtocol.hpp"
+#include "LspSemantic.hpp"
 #include "../core/Utf8.hpp"
 #include <charconv>
 #include <limits>
@@ -120,6 +121,7 @@ static std::optional<LspRange> range(const Value& v) {
 Object initialize(const std::filesystem::path& root) {
     const Array formats{"plaintext", "markdown"};
     Object text{{"hover", Object{{"contentFormat", formats}}},
+                {"semanticTokens", SemanticLegend::capabilities()},
                 {"definition", Object{{"linkSupport", true}}},
                 {"completion",
                  Object{{"completionItem", Object{{"snippetSupport", false}, {"documentationFormat", formats}}}}},
@@ -127,6 +129,7 @@ Object initialize(const std::filesystem::path& root) {
                 {"publishDiagnostics", Object{{"versionSupport", true}}}};
     Object caps{{"general", Object{{"positionEncodings", Array{"utf-16"}}}},
                 {"workspace", Object{{"configuration", true},
+                                     {"semanticTokens", Object{{"refreshSupport", true}}},
                                      {"workspaceFolders", true},
                                      {"workspaceEdit", Object{{"documentChanges", true}}}}},
                 {"textDocument", std::move(text)}};

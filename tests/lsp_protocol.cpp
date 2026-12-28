@@ -1,5 +1,7 @@
 #include "Check.hpp"
 #include "../src/tools/editor/code/LspProtocol.hpp"
+#include "../src/tools/editor/code/LspHighlights.hpp"
+#include "../src/tools/editor/code/LspSemantic.hpp"
 #include <array>
 
 namespace {
@@ -18,6 +20,101 @@ void positions() {
     CHECK(!lspOffset(text, {3, 0}));
     CHECK(lspOffset("", {0, 0}) == 0);
     CHECK(number(-1) == -1 && number("1") == -1 && number(2147483648LL) == -1);
+}
+
+void semantics() {
+    using Kind = SemanticKind;
+    auto init = initialize(std::filesystem::current_path());
+    const auto& caps = init.at("capabilities");
+    const auto& advertised = field(field(caps, "textDocument"), "semanticTokens");
+    CHECK(field(advertised, "formats") == Value(Array{"relative"}));
+    CHECK(field(field(advertised, "requests"), "full") == Value(true));
+    CHECK(field(field(advertised, "requests"), "range") == Value(true));
+    CHECK(field(field(field(caps, "workspace"), "semanticTokens"), "refreshSupport") == Value(true));
+    const Object names{{"tokenTypes", Array{"class", "other", "method", "parameter", "comment", "class"}},
+                       {"tokenModifiers", Array{"static", "deprecated", "definition", "readonly", "declaration"}}};
+    CHECK(!SemanticLegend::parse(Object{{"legend", names}, {"full", false}}));
+    CHECK(!SemanticLegend::parse(Object{{"full", true}}));
+    auto legend = SemanticLegend::parse(Object{{"legend", names}, {"full", Object{{"delta", true}}}});
+    auto range = SemanticLegend::parse(Object{{"legend", names}, {"range", true}});
+    CHECK(legend && legend->full() && range && !range->full());
+    auto packet = SemanticPacket::parse(
+        R"({"id":29,"result":{"resultId":"abc","data":[0,0,1,5,12, 0,1,2,1,0, 0,3,2,2,2, 2,1,2,3,16]}})");
+    CHECK(packet && packet->id == 29);
+    const auto tokens = legend->decode("é🐈.go\r\n\n имя", packet->data);
+    CHECK(tokens.size() == 3);
+    CHECK(tokens[0] == SemanticToken{0, 2, Kind::Type, true, true});
+    CHECK(tokens[1] == SemanticToken{7, 9, Kind::Method, false, false, true});
+    CHECK(tokens[2] == SemanticToken{13, 17, Kind::Parameter, false, true});
+    CHECK(semanticRange(tokens, 2, 7).empty() && semanticRange(tokens, 9, 9).empty());
+    CHECK(semanticRange(tokens, 1, 8).size() == 2);
+    CHECK(semanticRange(tokens, 9, 14).front() == tokens[2]);
+    CHECK(semanticRange(tokens, 17, 40).empty());
+    CHECK(range->decode("🐈", "0,0,2,0,0").front().end == 4);
+    auto multiline = range->decode("abc\n\né", "0,0,9999,4,0, 1,0,9999,4,0, 1,0,1,0,0");
+    CHECK(multiline.size() == 2 && multiline.front().end == 3 && multiline.back().begin == 5);
+    for (auto invalid : {"0,0,2,0", "0,0,2,0,0,", "0,0,0,0,0", "0,0,2,0,-1", "1,0,1,0,0", "0,0,1,0,0",
+                         "0,1,1,0,0", "0,0,2,6,0", "0,0,2,0,0,0,1,1,2,0", "2147483648,0,1,0,0"})
+        CHECK(legend->decode("🐈x", invalid).empty());
+    CHECK(!SemanticPacket::parse(R"({"id":22,"result":[{"data":[]}]})"));
+    CHECK(!SemanticPacket::parse(R"({"id":22,"method":"cmd","result":{"data":[]}})"));
+    CHECK(legend->decode(std::string(SemanticLegend::maxSource + 1, 'a'), "0,0,1,0,0").empty());
+    std::string big = R"({"id":64,"result":{"data":[0,0,1,0,0)";
+    for (int i = 1; i < 20000; ++i) big += ",0,1,1,0,0";
+    big += "]}}";
+    auto streamed = SemanticPacket::parse(big);
+    CHECK(streamed && streamed->id == 64);
+    auto many = legend->decode(std::string(20000, 'x'), streamed->data);
+    CHECK(many.size() == 20000 && many.back().end == 20000);
+}
+
+void retainedSemantics() {
+    std::string text = "foo bar baz qux zoo";
+    CodeLines lines;
+    lines.ensure(text);
+    LspHighlights highlights;
+    std::vector<SemanticToken> tokens;
+    for (unsigned i = 0; i < text.size(); i += 4)
+        tokens.push_back({i, i + 3, SemanticKind::Variable, true});
+    highlights.install(tokens, text.size(), lines.edit().sequence);
+    auto edit = [&](std::size_t at, std::size_t remove, std::string_view value) {
+        lines.replace(text, at, remove, value);
+        highlights.retain(text, lines.edit());
+    };
+    auto check = [&](std::initializer_list<unsigned> expected) {
+        auto view = highlights.view(0, text.size());
+        for (unsigned at : expected) {
+            CHECK(!view.empty() && view.front() == SemanticToken{at, at + 3, SemanticKind::Variable, true});
+            view.skipTo(at + 3);
+        }
+        CHECK(view.empty());
+    };
+    edit(4, 0, "🐈\n");
+    check({0, 9, 13, 17, 21});
+    edit(1, 0, "s");
+    check({10, 14, 18, 22});
+    edit(21, 0, "_");
+    check({10, 14, 23});
+    edit(10, 4, "");
+    check({10, 19});
+    auto visible = highlights.view(11, 20);
+    CHECK(!visible.empty() && visible.front().begin == 10);
+    visible.skipTo(19);
+    CHECK(!visible.empty() && visible.front().begin == 19);
+    visible.skipTo(20);
+    CHECK(!visible.empty() && visible.front().begin == 19);
+    CHECK(highlights.view(13, 19).empty());
+    CHECK(highlights.view(11, 11).empty());
+    edit(5, 5, "");
+    check({5, 14});
+    edit(5, 3, "abc");
+    check({14});
+    lines.replace(text, 0, 0, " ");
+    edit(1, 0, " ");
+    check({});
+    highlights.install(tokens, 19, lines.edit().sequence);
+    highlights.clear();
+    check({});
 }
 
 void changes() {
@@ -140,6 +237,8 @@ void workspaceEdits(const std::filesystem::path& file) {
 int main() {
     const auto file = std::filesystem::current_path() / u8"A #%\u00e9.cpp";
     positions();
+    semantics();
+    retainedSemantics();
     changes();
     navigation(file);
     hints();

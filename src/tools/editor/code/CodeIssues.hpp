@@ -42,7 +42,7 @@ class CodeIssues {
         for (int i = first_; i < std::min(first_ + rows, count); ++i) {
             const auto* issue = hasLocal && i == 0 ? nullptr : &issues[i - int(hasLocal)];
             const auto& message = issue ? issue->message : local.message();
-            const auto pos = issue ? issue->range.start : LspPosition{unsigned(std::max(0, local.row())), 0};
+            const auto pos = issue ? issue->range.start : LspPosition{unsigned(std::max(0, local.row())), local.column()};
             const bool link = (issue || local.row() >= 0) && pos.line < unsigned(doc.lineCount());
             const auto prefix = link ? std::to_string(pos.line + 1) + ":" + std::to_string(pos.character + 1) + "  " : "";
             Box row{right, list.y + 22 * (i - first_), list.w, 22};

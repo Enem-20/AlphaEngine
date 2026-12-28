@@ -61,6 +61,12 @@ void serveRequests() {
     Codec codec;
     bool parsed{};
     bool changed{};
+    int stale{};
+    unsigned highlights{};
+    auto highlight = [&](int id, int kind) {
+        Object result{{"data", Array{0, 2, 8, kind, 1}}};
+        sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}}));
+    };
     std::size_t length{};
     while (std::scanf("Content-Length: %zu\r\n\r\n", &length) == 1) {
         std::string packet(length, '\0');
@@ -68,7 +74,37 @@ void serveRequests() {
         auto msg = codec.parse(packet);
         CHECK(msg);
         auto method = str(field(*msg, "method"));
-        if (method == "textDocument/hover") {
+        if (method == "textDocument/didOpen" && highlights == 4) {
+            highlight(stale, 0);
+            sendPacket(R"({"jsonrpc":"2.0","method":"$/progress","params":{"token":"backgroundIndexProgress","value":{"kind":"begin"}}})");
+        } else if (method.starts_with("textDocument/semanticTokens/")) {
+            const auto& params = field(*msg, "params");
+            CHECK(!params.find("position"));
+            if (get("ALPHA_TEST_SYNC") == "full") {
+                CHECK(method == "textDocument/semanticTokens/range");
+                CHECK(field(field(params, "range"), "start") == Value(position({})));
+                CHECK(field(field(params, "range"), "end") == Value(position({0, 13})));
+            } else {
+                CHECK(method == "textDocument/semanticTokens/full" && !params.find("range"));
+            }
+            auto id = number(field(*msg, "id"));
+            if (++highlights == 1) {
+                highlight(id, 0);
+                sendPacket(R"({"jsonrpc":"2.0","method":"workspace/semanticTokens/refresh","id":1000})");
+            } else if (highlights == 2) {
+                stale = id;
+                sendPacket(R"({"jsonrpc":"2.0","method":"$/progress","params":{"token":"backgroundIndexProgress","value":{"kind":"begin"}}})");
+            } else if (highlights == 3) {
+                CHECK(changed && stale && highlights == 3);
+                highlight(id, 1);
+                highlight(stale, 0);
+                sendPacket(R"({"jsonrpc":"2.0","method":"workspace/semanticTokens/refresh","id":1001})");
+            } else {
+                CHECK(highlights == 4);
+                stale = id;
+                sendPacket(R"({"jsonrpc":"2.0","method":"$/progress","params":{"token":"backgroundIndexProgress","value":{"kind":"end"}}})");
+            }
+        } else if (method == "textDocument/hover") {
             auto file = uri(fs::current_path() / "example.cpp");
             Object params{{"uri", file}, {"diagnostics", Array{}}, {"version", 1}};
             sendPacket(*codec.serialize(Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"},
@@ -116,8 +152,8 @@ int serve(std::string_view arg) {
         // Simulate a server incompatible with the allocator before the first handshake.
         if (optimized || get("ALPHA_TEST_SERVER_FAIL") == "1") return 1;
         answer = get("ALPHA_TEST_SYNC") == "full"
-                     ? R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1}}})"
-                     : R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"change":2}}}})";
+                     ? R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":1,"semanticTokensProvider":{"range":true,"legend":{"tokenTypes":["class","variable"],"tokenModifiers":["readonly"]}}}}})"
+                     : R"({"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"change":2},"semanticTokensProvider":{"full":{"delta":true},"legend":{"tokenTypes":["class","variable"],"tokenModifiers":["readonly"]}}}}})";
     }
     sendPacket(answer);
     serveRequests();
@@ -203,7 +239,22 @@ int main(int argc, char** argv) {
             CHECK(reply->choices[0].text == "acceleration" && reply->choices[0].detail == "float");
             return true;
         });
+        waitFor([&] {
+            CHECK(!client.poll() && !client.failed());
+            client.highlight("😀movement.ac");
+            return client.indexing();
+        });
+        auto tokens = client.takeSemantics();
+        CHECK(tokens && tokens->size() == 1);
+        CHECK(tokens->front() == SemanticToken{4, 12, SemanticKind::Type, true});
         client.sync(root / "example.cpp", "😀movement.ab", true);
+        CHECK(!client.takeSemantics());
+        waitFor([&] {
+            CHECK(!client.poll() && !client.failed());
+            client.highlight("😀movement.ab");
+            tokens = client.takeSemantics();
+            return tokens.has_value();
+        });
         client.request(LspAction::References, {0, 2});
         waitFor([&] {
             auto reply = client.poll();
@@ -213,6 +264,21 @@ int main(int argc, char** argv) {
             CHECK(reply->targets.back().range.end == LspPosition{0, 2});
             return true;
         });
+        CHECK(tokens->size() == 1);
+        CHECK(tokens->front() == SemanticToken{4, 12, SemanticKind::Variable, true});
+        waitFor([&] {
+            CHECK(!client.poll() && !client.failed());
+            client.highlight("😀movement.ab");
+            return !client.indexing();
+        });
+        client.sync(root / "other.cpp", "😀movement.ab", true);
+        waitFor([&] {
+            CHECK(!client.poll() && !client.failed());
+            return client.indexing();
+        });
+        CHECK(!client.takeSemantics());
+        client.invalidate();
+        CHECK(!client.takeSemantics());
     };
     set("ALPHA_TEST_SYNC", "incremental");
     connect(true);

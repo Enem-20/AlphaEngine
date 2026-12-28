@@ -1,5 +1,6 @@
 #include "LspClient.hpp"
 #include "LspProtocol.hpp"
+#include "LspSemantic.hpp"
 #include "LspTransport.hpp"
 #include <array>
 #include <chrono>
@@ -12,7 +13,8 @@ namespace Editor {
 using namespace Lsp;
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr std::array methods{"completion", "hover", "signatureHelp", "definition", "references", "rename"};
+constexpr std::array methods{"completion", "hover", "signatureHelp", "definition", "references", "rename",
+                             "semanticTokens/full"};
 const char* languageId(LspLanguage language) {
     if (language == LspLanguage::Cpp) return "cpp";
     return language == LspLanguage::Lua ? "lua" : "slang";
@@ -20,6 +22,7 @@ const char* languageId(LspLanguage language) {
 
 struct Handshake {
     bool incremental{}, saves{}, saveText{};
+    bool semantic{}, full{};
     std::string error;
 };
 struct Diagnostics {
@@ -30,8 +33,10 @@ struct Diagnostics {
 struct Answer {
     int id;
     LspClient::Reply reply;
+    std::vector<SemanticToken> tokens{};
 };
-using Event = std::variant<std::monostate, Handshake, Diagnostics, Answer, bool, std::string>;
+struct Refresh {};
+using Event = std::variant<std::monostate, Handshake, Diagnostics, Answer, bool, std::string, Refresh>;
 
 class Inbox {
     struct Packet {
@@ -42,6 +47,7 @@ class Inbox {
     std::size_t bytes_{};
     std::array<int, methods.size()> pending_{};
     std::string prefix_;
+    std::string source_;
     Versions versions_;
     std::mutex lock_;
 
@@ -62,6 +68,7 @@ class Inbox {
         pending_.fill(0);
         versions_.clear();
         prefix_.clear();
+        source_.clear();
     }
     void expect(int id, LspAction action, const std::string& prefix, const Versions& versions) {
         std::lock_guard guard(lock_);
@@ -69,12 +76,24 @@ class Inbox {
         if (action == LspAction::Completion) prefix_ = prefix;
         if (action == LspAction::Rename) versions_ = versions;
     }
+    void expectSemantic(int id, std::string source) {
+        std::lock_guard guard(lock_);
+        pending_[unsigned(LspAction::Semantic)] = id;
+        source_ = std::move(source);
+    }
+    std::string takeSource(int id) {
+        std::lock_guard guard(lock_);
+        if (pending_[unsigned(LspAction::Semantic)] != id) return {};
+        return std::move(source_);
+    }
     int cancel(LspAction action) {
         std::lock_guard guard(lock_);
+        if (action == LspAction::Semantic) source_.clear();
         return std::exchange(pending_[unsigned(action)], 0);
     }
     auto cancelAll() {
         std::lock_guard guard(lock_);
+        source_.clear();
         return std::exchange(pending_, {});
     }
     bool accept(Answer& answer, const Versions& versions) {
@@ -82,6 +101,7 @@ class Inbox {
         auto& id = pending_[unsigned(answer.reply.action)];
         if (id != answer.id) return false;
         id = 0;
+        if (answer.reply.action == LspAction::Semantic) source_.clear();
         if (answer.reply.action == LspAction::Rename && versions != versions_) {
             answer.reply.edits.clear();
             answer.reply.error = "Documents changed during rename";
@@ -119,6 +139,7 @@ struct Decoder {
     Inbox& inbox;
     const std::filesystem::path& root;
     const Object& settings;
+    std::optional<SemanticLegend> legend{};
 
     Object serverRequest(const Value& id, std::string_view method, const Value& params) const {
         Value value;
@@ -128,12 +149,13 @@ struct Decoder {
             value = initialize(root).at("workspaceFolders");
         else if (method == "workspace/applyEdit")
             value = Object{{"applied", false}};
-        else if (method != "client/registerCapability" && method != "client/unregisterCapability" &&
+        else if (method != "workspace/semanticTokens/refresh" &&
+                 method != "client/registerCapability" && method != "client/unregisterCapability" &&
                  method != "window/workDoneProgress/create" && method != "window/showMessageRequest")
             return {{"id", id}, {"error", Object{{"code", -32601}, {"message", "Unsupported request"}}}};
         return {{"id", id}, {"result", std::move(value)}};
     }
-    static Handshake handshake(const Value& result, std::string_view error) {
+    Handshake handshake(const Value& result, std::string_view error) {
         Handshake hello;
         const auto& caps = field(result, "capabilities");
         auto encoding = str(field(caps, "positionEncoding"));
@@ -146,11 +168,24 @@ struct Decoder {
         const auto& save = field(sync, "save");
         hello.saves = save.getIf<Object>() || save == Value(true);
         hello.saveText = field(save, "includeText") == Value(true);
+        legend = SemanticLegend::parse(field(caps, "semanticTokensProvider"));
+        hello.semantic = legend.has_value();
+        hello.full = legend && legend->full();
         return hello;
     }
 
-    bool operator()(std::string_view packet) const {
+    bool operator()(std::string_view packet) {
         const auto bytes = packet.size();
+        if (legend) {
+            if (auto result = SemanticPacket::parse(packet)) {
+                auto source = inbox.takeSource(result->id);
+                if (source.empty()) return true;
+                Answer answer{result->id, {}};
+                answer.reply.action = LspAction::Semantic;
+                answer.tokens = legend->decode(source, result->data);
+                return inbox.push(bytes, std::move(answer));
+            }
+        }
         if (bytes >= 64 * 1024) {
             for (auto action : {LspAction::References, LspAction::Definition}) {
                 int id = inbox.pending(action);
@@ -168,6 +203,7 @@ struct Decoder {
         const auto& params = field(msg, "params");
         auto method = str(field(msg, "method"));
         if (!method.empty()) {
+            if (method == "workspace/semanticTokens/refresh" && !inbox.push(0, Refresh{})) return false;
             if (auto id = msg.find("id")) {
                 auto response = serverRequest(*id, method, params);
                 response.emplace("jsonrpc", "2.0");
@@ -211,6 +247,8 @@ struct Decoder {
             case LspAction::Rename:
                 reply.edits = edits(result, versions);
                 break;
+            case LspAction::Semantic:
+                break;
             }
         return inbox.push(bytes, Answer{id, std::move(reply)});
     }
@@ -229,6 +267,9 @@ struct LspClient::State {
     Versions versions;
     std::map<Path, std::string> previous;
     std::vector<LspIssue> diagnostics;
+    std::optional<std::vector<SemanticToken>> tokens;
+    Clock::time_point highlightAt{Clock::time_point::max()};
+    bool semantic{}, full{};
     int serial = 1;
     unsigned version{};
     bool initialized{}, failed{}, saveText{}, saves{}, incremental{};
@@ -252,6 +293,7 @@ struct LspClient::State {
         failed = true;
         status = name + " / " + message;
         diagnostics.clear();
+        tokens.reset();
     }
     void send(Object data) {
         if (failed) return;
@@ -283,6 +325,8 @@ struct LspClient::State {
             incremental = hello->incremental;
             saves = hello->saves;
             saveText = hello->saveText;
+            semantic = hello->semantic;
+            full = hello->full;
             initialized = true;
             status = name;
             notify("initialized", {});
@@ -298,7 +342,11 @@ struct LspClient::State {
         } else if (auto* response = std::get_if<std::string>(&event)) {
             if (!process.send(std::move(*response))) fail("connection lost");
         } else if (auto* answer = std::get_if<Answer>(&event)) {
-            if (inbox.accept(*answer, versions)) return std::move(answer->reply);
+            if (!inbox.accept(*answer, versions)) return {};
+            if (answer->reply.action != LspAction::Semantic) return std::move(answer->reply);
+            tokens = std::move(answer->tokens);
+        } else if (std::holds_alternative<Refresh>(event)) {
+            if (semantic && !active.empty()) highlightAt = Clock::now() + std::chrono::milliseconds(200);
         } else {
             fail("invalid JSON");
         }
@@ -356,10 +404,11 @@ void LspClient::retain(const std::vector<Path>& files) {
 void LspClient::sync(const Path& file, std::string_view text, bool active, bool saved) {
     if (!ready()) return;
     auto& s = *state_;
-    if (active) {
+    if (active || file == s.active) {
         invalidate();
         if (s.active != file) s.firstParseUntil = {};
         s.active = file;
+        if (s.semantic) s.highlightAt = Clock::now() + std::chrono::milliseconds(120);
     }
     auto [entry, first] = s.versions.insert_or_assign(file, ++s.version);
     Object doc{{"uri", uri(file)}, {"version", entry->second}};
@@ -398,9 +447,11 @@ void LspClient::invalidate() {
             if (id) state_->notify("$/cancelRequest", {{"id", id}});
     }
     state_->diagnostics.clear();
+    state_->tokens.reset();
+    state_->highlightAt = Clock::time_point::max();
 }
 void LspClient::request(LspAction action, LspPosition at, std::string name) {
-    if (!ready() || state_->active.empty()) return;
+    if (!ready() || state_->active.empty() || action == LspAction::Semantic) return;
     cancel(action);
     auto& s = *state_;
     if (action == LspAction::Completion && Clock::now() < s.firstParseUntil) {
@@ -418,6 +469,24 @@ void LspClient::request(LspAction action, LspPosition at, std::string name) {
     auto i = unsigned(action);
     s.inbox.expect(++s.serial, action, s.completionPrefix, s.versions);
     s.send({{"id", s.serial}, {"method", std::string("textDocument/") + methods[i]}, {"params", std::move(params)}});
+}
+void LspClient::highlight(std::string_view text) {
+    if (!ready() || Clock::now() < state_->highlightAt) return;
+    auto& s = *state_;
+    s.highlightAt = Clock::time_point::max();
+    if (text.empty() || text.size() > SemanticLegend::maxSource || s.active.empty()) return;
+    cancel(LspAction::Semantic);
+    Object params{{"textDocument", Object{{"uri", uri(s.active)}}}};
+    if (!s.full)
+        params["range"] = Object{{"start", position({})}, {"end", position(lspPosition(text, text.size()))}};
+    s.inbox.expectSemantic(++s.serial, std::string(text));
+    s.send({{"id", s.serial},
+            {"method", s.full ? "textDocument/semanticTokens/full" : "textDocument/semanticTokens/range"},
+            {"params", std::move(params)}});
+}
+std::optional<std::vector<SemanticToken>> LspClient::takeSemantics() {
+    if (!state_) return {};
+    return std::exchange(state_->tokens, {});
 }
 std::optional<LspClient::Reply> LspClient::poll() {
     if (!state_ || state_->failed) return {};

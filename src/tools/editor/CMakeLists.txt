@@ -35,6 +35,7 @@ target_sources(AlphaEditor PRIVATE
     "${editor_sources}/code/LspServers.cpp"
     "${editor_sources}/code/LspTransport.cpp"
     "${editor_sources}/code/ReflectionCheck.cpp"
+    "${editor_sources}/code/SchemaCatalog.cpp"
     "${editor_sources}/code/SlangReferences.cpp"
     "${editor_sources}/code/NativeDebugger.cpp"
     "${editor_sources}/panels/ProfilerPanel.cpp"

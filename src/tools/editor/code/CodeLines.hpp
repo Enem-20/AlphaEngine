@@ -41,6 +41,7 @@ class CodeLines {
         unsigned sequence{};
         int first{-1}, last{}, newLast{};
         std::ptrdiff_t delta{};
+        std::size_t pos{}, removed{};
     };
   private:
     Edit edit_;
@@ -104,7 +105,7 @@ class CodeLines {
         const int first = row(at), last = row(at + count);
         const int next = first + int(std::ranges::count(value, '\n'));
         const auto delta = std::ptrdiff_t(value.size()) - std::ptrdiff_t(count);
-        edit_ = {edit_.sequence + 1, first, last, next, delta};
+        edit_ = {edit_.sequence + 1, first, last, next, delta, at, count};
         if (first == last && first == next) {
             auto& line = lines_[first];
             auto old = line.columns;

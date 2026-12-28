@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeDocument.hpp"
+#include "LspTypes.hpp"
 #include <Alpha/Engine/PortableLua.hpp>
 #include <Alpha/Json/Json.hpp>
 #include <charconv>
@@ -35,11 +36,17 @@ struct BuildLocation {
 class CodeDiagnostics {
     using Clock = std::chrono::steady_clock;
     Clock::time_point due_{};
-    unsigned revision_{};
+    unsigned revision_{}, schemaRevision_{}, column_{};
     bool pending_{};
     int row_{-1};
     std::string message_;
 
+    void locate(const CodeDocument& d, std::size_t offset) {
+        offset = std::min(offset, d.text.size());
+        row_ = d.row(offset);
+        const auto first = d.lineStart(row_);
+        column_ = lspPosition(std::string_view(d.text).substr(first), offset - first).character;
+    }
     void check(const CodeDocument& d) {
         auto ext = d.path.extension();
         if (ext != ".lua" && ext != ".json" && ext != ".mat") return;
@@ -60,14 +67,20 @@ class CodeDiagnostics {
             }
         } else {
             auto result = Alpha::Json::Codec{}.parse(d.text);
-            if (result) return;
+            if (result) {
+                if (auto issue = SchemaCatalog::shared().validate(d.path, d.text, *result)) {
+                    locate(d, issue->offset);
+                    message_ = std::move(issue->message);
+                }
+                return;
+            }
             message_ = result.error();
             auto pos = message_.rfind(" at byte ");
             if (pos == message_.npos) return;
             std::size_t offset{};
             if (std::from_chars(message_.data() + pos + 9, message_.data() + message_.size(), offset).ec ==
                 std::errc{}) {
-                row_ = d.row(offset);
+                locate(d, offset);
                 message_.resize(pos);
             }
         }
@@ -76,7 +89,10 @@ class CodeDiagnostics {
   public:
     void update(const CodeDocument& d, bool force = false) {
         auto now = Clock::now();
-        if (revision_ != d.history().head()) {
+        const auto schema = d.isJson() ? SchemaCatalog::shared().revision() : 0;
+        if (revision_ != d.history().head() || schemaRevision_ != schema) {
+            schemaRevision_ = schema;
+            column_ = 0;
             revision_ = d.history().head();
             message_.clear();
             row_ = -1;
@@ -91,9 +107,12 @@ class CodeDiagnostics {
     void build(const CodeDocument& d, int row, std::string_view message) {
         revision_ = d.history().head();
         pending_ = false;
+        schemaRevision_ = d.isJson() ? SchemaCatalog::shared().revision() : 0;
+        column_ = 0;
         row_ = row;
         message_ = message;
     }
+    unsigned column() const { return column_; }
     int row() const { return row_; }
     const std::string& message() const { return message_; }
 };

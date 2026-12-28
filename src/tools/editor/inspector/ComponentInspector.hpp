@@ -7,6 +7,7 @@
 #include "InspectorField.hpp"
 #include "Surface.hpp"
 #include <cctype>
+#include <span>
 
 namespace Editor {
 class ComponentInspector {
@@ -132,6 +133,7 @@ class ComponentInspector {
     bool createRequested{}, createUIRequested{};
     std::filesystem::path requested;
     unsigned line{};
+    std::span<const ComponentSource> sources() const { return sources_; }
     const ComponentSource* find(std::string_view type) const {
         for (const auto& src : sources_)
             if (src.value.type == type)

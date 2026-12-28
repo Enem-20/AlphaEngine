@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/WidgetTree.hpp>
 #include "WidgetSymbols.hpp"
+#include "SchemaModel.hpp"
 #include <algorithm>
 #include <cctype>
 #include <string>
@@ -12,44 +13,7 @@ namespace Editor {
 
 class WidgetCompletion {
     using View = std::string_view;
-    struct Property {
-        View name;
-        std::string hint;
-    };
-    struct Type {
-        View name;
-        std::vector<Property> fields;
-    };
-    static const auto& types() {
-        static const auto result = [] {
-            std::vector<Type> list;
-#if ALPHA_HAS_STATIC_REFLECTION
-            using namespace Alpha::Engine::UI;
-            WidgetSchema::eachWidget([&]<class T>(View name) {
-                auto& type = list.emplace_back(name);
-                auto add = [&](View key, View kind) {
-                    type.fields.push_back({key, std::string(name) + "." + std::string(key) + "  " + std::string(kind)});
-                };
-                WidgetSchema::properties<T>([&]<std::meta::info member> {
-                    using Value = Alpha::Engine::binary::FieldType<member>;
-                    constexpr auto key = std::meta::identifier_of(member);
-                    add(key, WidgetSchema::color(member) ? "color #RRGGBB[AA]" :
-                             std::is_array_v<Value> ? "string" : std::is_same_v<Value, bool> ? "bool" :
-                             std::is_integral_v<Value> ? "integer" : "float");
-                    if (key == "size") add("fontSize", "float");
-                });
-                for (auto key : {"id","style","scope","attachTo","readFrom","writeTo"}) add(key, "string");
-                if (name == "Canvas" || name == "Column" || Arrangement::accepts(name)) {
-                    add("screen", "string");
-                    add("theme", "string");
-                }
-                std::ranges::sort(type.fields, {}, &Property::name);
-            });
-#endif
-            return list;
-        }();
-        return result;
-    }
+    using Type = Schema::Record;
     static View trim(View token) {
         return token.substr(0, token.find_last_not_of(" \t\n\r") + 1);
     }
@@ -66,10 +30,7 @@ class WidgetCompletion {
         return end == head.npos ? View{} : head.substr(q + 1, end - q - 1);
     }
     static const Type* find(View kind) {
-        if (kind == "Text") kind = "Label";
-        if (kind == "Image") kind = "Icon";
-        for (auto& type : types()) if (kind == type.name) return &type;
-        return nullptr;
+        return Schema::find(Schema::widgets(), kind);
     }
     static const Type* component(View expression) {
         auto call = expression.rfind("getComponent");
@@ -123,39 +84,34 @@ class WidgetCompletion {
 public:
     static View hint(View owner, View key) {
         if (const auto* type = find(owner)) {
-            auto it = std::ranges::lower_bound(type->fields, key, {}, &Property::name);
-            if (it != type->fields.end() && it->name == key) return it->hint;
+            if (const auto* field = type->field(key)) return field->hint;
         }
         return {};
     }
 
     static bool suggest(View source, View prefix, bool lua, bool json, std::string& context,
-                        std::vector<std::string>& choices) {
+                        std::vector<std::string>& choices, CrossSymbols& index = WidgetSymbols::shared()) {
         source = source.substr(source.size() > 4096 ? source.size() - 4096 : 0);
         auto offer = [&](View value) {
-            if (value != prefix && value.starts_with(prefix)) choices.emplace_back(value);
+            if (value != prefix && value.starts_with(prefix) && !std::ranges::contains(choices, value))
+                choices.emplace_back(value);
         };
+        if (!source.empty() && std::string_view("\"'#/:<.").contains(source.back()) &&
+            WidgetSymbols::suggest(index, source, json, offer) && !choices.empty()) return true;
         if (source.ends_with('"') || source.ends_with('\'')) {
             auto head = trim(source.substr(0, source.size() - 1));
-            auto call = head.rfind("widget(");
-            if (call != head.npos && call && (head[call-1] == '.' || head[call-1] == ':')) {
-                auto args = head.substr(call + 7);
-                if (args.empty() || (args.ends_with(',') && !args.contains(')'))) {
-                    WidgetSymbols::shared().complete(quoted(args), offer);
-                    if (!choices.empty()) return true;
-                }
-            }
+            if (WidgetSymbols::component(head, json)) index.complete("Component", {}, offer);
             if (head.ends_with("getComponent(") || head.ends_with("addComponent(") || head.ends_with(".node(") ||
                 (json && head.ends_with(':') && trim(head.substr(0,head.size()-1)).ends_with("\"type\""))) {
-                for (auto& entry : types()) offer(entry.name);
+                for (const auto& [name, type] : Schema::widgets()) offer(name);
                 return true;
             }
+            if (!choices.empty()) return true;
             if (head.ends_with(':') || head.ends_with('=')) {
                 head = trim(head.substr(0, head.size() - 1));
                 if (head.ends_with('"')) head.remove_suffix(1);
                 auto name = tail(head);
                 if (name == "attachTo" || name == "readFrom" || name == "writeTo") {
-                    WidgetSymbols::shared().complete({}, offer);
                     return true;
                 }
                 if (name == "scope") {
@@ -170,25 +126,16 @@ public:
                 }
             }
         }
-        if (source.ends_with('#')) {
-            auto start = source.find_last_of("\"'=");
-            if (start != source.npos) {
-                WidgetSymbols::shared().complete(source.substr(start + 1, source.size() - start - 2), offer);
-                if (!choices.empty()) return true;
-            }
-        }
         auto* type = owner(source, lua, json);
         if (!type) return false;
         context = type->name;
-        for (const auto& field : type->fields) offer(field.name);
-        if (json) {
-            offer("type");
-            offer("children");
+        for (const auto& [name, field] : type->fields) {
+            if (!json && (field.kind == Schema::Kind::Children || name == "$schema" || name == "script")) continue;
+            if (name == "onClick" && !json && (!lua || source.ends_with('.'))) continue;
+            offer(name);
         }
-        if (lua && !source.ends_with('.')) {
-            if (type->name == "Button") offer("onClick");
-            if (type->name == "Slider") offer("onChange");
-        }
+        if (json) offer("type");
+        if (lua && !source.ends_with('.') && type->name == "Slider") offer("onChange");
         return true;
     }
 };

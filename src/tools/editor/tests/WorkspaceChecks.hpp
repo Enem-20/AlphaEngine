@@ -16,6 +16,9 @@
 #include "CodeUndoChecks.hpp"
 #include "LinkedSaveChecks.hpp"
 #include "CodeLayoutChecks.hpp"
+#include "CodeHighlightChecks.hpp"
+#include "CrossSymbolChecks.hpp"
+#include "SchemaChecks.hpp"
 #include "CodeCallChecks.hpp"
 #include "IncludeDirectiveChecks.hpp"
 #include "CodeNavigationChecks.hpp"
@@ -2176,6 +2179,7 @@ struct WorkspaceChecks {
         if (auto status = checkCodeHints(); !status) return status;
         if (auto status = checkCodeUndo(); !status) return status;
         if (auto status = checkCodeLayout(); !status) return status;
+        if (auto status = checkCodeHighlight(); !status) return status;
         if (auto status = checkLinkedSave(file.parent_path() / "hierarchy"); !status) return status;
         if (auto status = checkCodeCall(); !status) return status;
         if (auto status = checkIncludeDirective(); !status) return status;
@@ -2212,6 +2216,8 @@ struct WorkspaceChecks {
         if (auto status = checkHierarchyTree(w.ui_); !status) return status;
         if (auto status = checkSceneComposition(file.parent_path() / "hierarchy/composition"); !status) return status;
         if (auto status = checkAssetMoves(file.parent_path() / "hierarchy" / "moves"); !status) return status;
+        if (auto status = checkSchemas(file.parent_path() / "hierarchy" / "schemas"); !status) return status;
+        if (auto status = checkCrossSymbols(file.parent_path() / "hierarchy" / "symbols"); !status) return status;
         if (auto status = checkAssetFingerprint(file.parent_path() / "hierarchy" / "fingerprints"); !status) return status;
         if (auto status = checkExternalAssets(file.parent_path() / "hierarchy" / "external"); !status) return status;
         if (auto status = checkLiveAssetMoves(file.parent_path() / "hierarchy" / "relocate"); !status) return status;

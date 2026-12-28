@@ -32,6 +32,8 @@ class LspClient {
     void cancel(LspAction action);
     void invalidate();
     void request(LspAction action, LspPosition at, std::string name = {});
+    void highlight(std::string_view text);
+    std::optional<std::vector<SemanticToken>> takeSemantics();
     std::optional<Reply> poll();
     const std::vector<LspIssue>& diagnostics() const;
 };

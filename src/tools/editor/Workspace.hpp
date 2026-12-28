@@ -9,6 +9,7 @@
 #include "AssetPreview.hpp"
 #include "AssetOpening.hpp"
 #include "ScriptInspector.hpp"
+#include "SchemaCatalog.hpp"
 #include "DialoguePreview.hpp"
 #include "DialogueGraph.hpp"
 #include "Build.hpp"
@@ -859,6 +860,9 @@ class Workspace {
             dispatch(Cmd::SaveAll);
         else if (key == "SaveScene")
             report(saveScenes(), "Scene saved");
+        else if (key == "ExportSchemas" && !build_.running())
+            report(SchemaCatalog::shared().exportTo(Editor::project.root / "build/schemas"),
+                   "JSON schemas exported to build/schemas");
         else if (key == "Reload" && !script_.dirty()) {
             report(document_.load(), "Reloaded assets/scenes.json");
             objects().view.reset();
@@ -878,6 +882,7 @@ class Workspace {
         else if (key == "Duplicate")
             duplicate();
         else if (key == "Project" || key == "Scripts" || key == "Files" || key == "Refresh") {
+            if (key == "Refresh") script_.refreshSymbols();
             if (key != "Refresh") {
                 files_.active = key == "Files";
                 script_.scripts = key == "Scripts";
@@ -2445,12 +2450,14 @@ class Workspace {
         errors_.start(output_, 2);
     }
     void bindModule(const PlayModules::Lease& api) {
-        if (catalog_.get() != api.get()) style_.reloadCompiled();
+        const bool changed = catalog_.get() != api.get();
+        if (changed) style_.reloadCompiled();
         catalog_ = api;
         document_.catalog = catalog_.get();
         if (auto* editor = stages_.get<OriginEditor>()) editor->stage.objects.document.catalog = catalog_.get();
         dialogue_.bind(catalog_.get());
         components_.refresh(*api, document_);
+        if (changed) SchemaCatalog::shared().bind(components_.sources());
     }
     void replaceCode() {
         if (!commit()) return;

@@ -14,6 +14,7 @@
 #include "IncludeDirective.hpp"
 #include "LspTypes.hpp"
 #include "WidgetCompletion.hpp"
+#include "SchemaCatalog.hpp"
 
 namespace Editor {
 using namespace Alpha::Engine;
@@ -31,7 +32,7 @@ class CodeDocument {
     std::vector<CodeSuggestion> semantic_;
     mutable CodeLines index_;
     CodeLines& lines() const { return index_.ensure(text); }
-    bool crlf_{}, bom_{}, lua_{}, json_{};
+    bool crlf_{}, bom_{}, lua_{}, json_{}, schemaChoices_{};
     static bool continuation(char c) { return (static_cast<unsigned char>(c) & 192) == 128; }
     void dictionary() {
         EditorLanguages::load({path, words_, hints_}, keywords_, lua_, json_);
@@ -297,9 +298,11 @@ class CodeDocument {
     unsigned lexicalColor(std::size_t at) const {
         return at < text.size() ? blocks_.color(text, lua_, history_.head(), at, at + 1, json_) : 0;
     }
+    bool isJson() const { return json_; }
     void suggest(bool force = false) {
         choices.clear();
         semantic_.clear();
+        schemaChoices_ = false;
         choice = 0;
         prefix_ = cursor;
         while (prefix_ && word(text[prefix_ - 1])) --prefix_;
@@ -310,7 +313,12 @@ class CodeDocument {
         const unsigned color = cursor && !json_ ? lexicalColor(cursor - 1) : 0;
         if (color == Palette::codeComment) return;
         if (color == Palette::codeString &&
-            (!prefix_ || (text[prefix_ - 1] != '"' && text[prefix_ - 1] != '\''))) return;
+            (!prefix_ || !std::string_view("\"'#/.").contains(text[prefix_ - 1]))) return;
+        if (json_ && SchemaCatalog::shared().complete(path, source.substr(0, prefix_), prefix, choices,
+                                                       source.substr(cursor))) {
+            schemaChoices_ = true;
+            return;
+        }
         if (WidgetCompletion::suggest(source.substr(0, prefix_), prefix, lua_, json_, owner_, choices)) return;
         if (color == Palette::codeString) return;
         if (!json_) owner_ = memberOwner(prefix_);
@@ -353,6 +361,10 @@ class CodeDocument {
             auto i = std::size_t(hovered < 0 ? choice : hovered);
             if (i < semantic_.size() && !semantic_[i].detail.empty()) return semantic_[i].detail;
             const auto& candidate = choices[hovered < 0 ? choice : hovered];
+            if (schemaChoices_) {
+                auto source = std::string_view(text);
+                return SchemaCatalog::shared().hint(path, source.substr(0, prefix_), candidate, source.substr(cursor));
+            }
             if (!owner_.empty() && !owner_.ends_with('.') && !owner_.ends_with(':'))
                 return WidgetCompletion::hint(owner_, candidate);
             auto key = owner_;
@@ -432,7 +444,6 @@ class CodeDocument {
         index_.reset();
         history_.reset();
         blocks_ = {};
-        WidgetSymbols::shared().refresh();
         dictionary();
     }
     const std::string& original() const { return original_; }

@@ -14,6 +14,7 @@
 #include "LspEdits.hpp"
 #include "CodeNavigation.hpp"
 #include "HeaderNavigation.hpp"
+#include "SymbolNavigation.hpp"
 
 namespace Editor {
 class ScriptInspector {
@@ -34,6 +35,7 @@ class ScriptInspector {
     LanguagePanel language_;
     LspEdits edits_;
     CodeNavigation navigation_;
+    SymbolNavigation symbols_{CrossSymbols::shared()};
     auto place() const { return CodeNavigation::capture(doc(), viewport_); }
     void navigate(const LspLocation& target) {
         auto before = place();
@@ -53,7 +55,28 @@ class ScriptInspector {
         }
         navigate({std::move(file), {}});
     }
+    void showLocations(LspAction action, std::vector<LspLocation> targets) {
+        if (targets.empty()) language_.message("No locations found");
+        else if (action == LspAction::Definition && targets.size() == 1) {
+            language_.clear();
+            navigate(targets.front());
+        } else language_.locations(std::move(targets));
+    }
+    void resolveSymbols() {
+        symbols_.poll(doc(), [&](auto action, auto targets, bool identifier) {
+            if (identifier && action == LspAction::References && services_.canNavigate())
+                services_.request(action, doc());
+            showLocations(action, std::move(targets));
+        }, [&](auto action) {
+            if (services_.canNavigate()) services_.request(action, doc());
+            else language_.message("No indexed symbol here");
+        });
+    }
     void receive(LspClient::Reply reply) {
+        if (language_.hasLocations()) {
+            if (reply.action == LspAction::References) return language_.mergeLocations(std::move(reply.targets));
+            if (!reply.error.empty()) return;
+        }
         if (!reply.error.empty()) return language_.message(std::move(reply.error));
         if (reply.action == LspAction::Rename) {
             if (reply.edits.empty() || language_.original().empty() ||
@@ -68,11 +91,7 @@ class ScriptInspector {
             menu_.reveal();
             viewport_.reveal = true;
             language_.message(std::to_string(reply.edits.size()) + " edits   Ctrl+Shift+S Save all   Ctrl+Z Undo");
-        } else if (reply.targets.empty()) language_.message("No locations found");
-        else if (reply.action == LspAction::Definition && reply.targets.size() == 1) {
-            language_.clear();
-            navigate(reply.targets.front());
-        } else language_.locations(std::move(reply.targets));
+        } else showLocations(reply.action, std::move(reply.targets));
     }
     auto actions() const {
         std::array<Menu::Item, std::size(EditorKeys::editing) + 5> items{};
@@ -82,9 +101,10 @@ class ScriptInspector {
             items[i] = {action.title, action.shortcut, action.command, !action.selection || selection};
         }
         auto next = std::size(EditorKeys::editing);
-        bool enabled = services_.canNavigate();
-        items[next++] = {"Go to definition", "F12", Cmd::Definition, enabled || doc().includeAt(doc().cursor).has_value()};
-        items[next++] = {"Find references", "Shift+F12", Cmd::References, enabled};
+        const bool enabled = services_.canNavigate();
+        const bool lookup = enabled || symbols_.atCaret(doc()).has_value() || CrossSymbols::shared().busy();
+        items[next++] = {"Go to definition", "F12", Cmd::Definition, lookup || doc().includeAt(doc().cursor).has_value()};
+        items[next++] = {"Find references", "Shift+F12", Cmd::References, lookup};
         items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, enabled && !doc().readOnly};
         items[next++] = {"Go back", "Alt+Left", Cmd::NavigateBack, canTravel(false)};
         items[next] = {"Go forward", "Alt+Right", Cmd::NavigateForward, canTravel(true)};
@@ -92,6 +112,7 @@ class ScriptInspector {
     }
     void runAction(Cmd command, Alpha::Engine::Window* window) {
         if (command == Cmd::None) return;
+        symbols_.cancel();
         if (command != Cmd::Definition && command != Cmd::NavigateBack && command != Cmd::NavigateForward)
             viewport_.reveal = true;
         auto& d = doc();
@@ -120,12 +141,15 @@ class ScriptInspector {
             services_.cancel();
             if (command == Cmd::Definition)
                 if (auto include = d.includeAt(d.cursor)) return openHeader(*include);
-            if (command == Cmd::RenameSymbol && d.readOnly) return language_.message("Read-only file");
-            if (!services_.activate()) return language_.message("Enable LSP for supported files up to 1 MiB");
-            if (command == Cmd::RenameSymbol) language_.rename(d);
-            else {
+            if (command == Cmd::RenameSymbol) {
+                if (d.readOnly) return language_.message("Read-only file");
+                if (!services_.activate()) return language_.message("Enable LSP for supported files up to 1 MiB");
+                language_.rename(d);
+            } else {
                 language_.clear();
-                services_.request(command == Cmd::Definition ? LspAction::Definition : LspAction::References, d);
+                CrossSymbols::shared().observe(session_);
+                symbols_.request(d, command == Cmd::Definition ? LspAction::Definition : LspAction::References);
+                resolveSymbols();
             }
             break;
         case Cmd::NavigateBack:
@@ -217,6 +241,7 @@ class ScriptInspector {
         if ((keyCode == Key::Left || keyCode == Key::Right) && (event.key.mod & Alpha::Engine::KeyModifier::Alt))
             return travel(keyCode == Key::Right);
         viewport_.hideSignature = keyCode == Key::Escape;
+        symbols_.cancel();
         if (context_.active()) {
             auto code = event.key.scancode;
             if (code == Alpha::Engine::Key::Up || code == Alpha::Engine::Key::Down || code == Alpha::Engine::Key::Escape ||
@@ -297,6 +322,7 @@ class ScriptInspector {
             doc().readOnly = access == HeaderNavigation::Access::ReadOnly;
         browser_.reveal(doc().path);
         services_.observe(session_);
+        CrossSymbols::shared().observe(session_);
         search_.close();
         diagnostics_ = {};
         active = true;
@@ -400,6 +426,7 @@ class ScriptInspector {
         context_.close();
         if (!finishField()) return;
         menu_.cancel();
+        symbols_.cancel();
         services_.close();
         language_.clear();
         search_.close();
@@ -506,6 +533,7 @@ class ScriptInspector {
         navigation_.record(std::move(previous), doc());
     }
     void refresh() { browser_.refresh(); }
+    void refreshSymbols() { CrossSymbols::shared().refresh(); }
     void project(Surface& ui, int width, int top) {
         browser_.draw(
             ui, width, top, document().path, [&](const auto& path) { return modified(path); },
@@ -601,6 +629,8 @@ class ScriptInspector {
             else open(d.path);
         } else if (ui.mouse.pressed) discard_ = false;
         int top = 100;
+        CrossSymbols::shared().observe(session_);
+        resolveSymbols();
         if (auto reply = services_.tick(session_)) receive(std::move(*reply));
         if (services_.supported()) {
             const auto y = w >= 303 ? 71 : top;
@@ -609,9 +639,6 @@ class ScriptInspector {
                 services_.toggle();
             }
             if (y == top) top += 26;
-            std::optional<LspLocation> jump;
-            language_.draw(ui, right, top, d, services_, jump);
-            if (jump) navigate(*jump);
         }
         if (json()) {
             bool compact = w < 384;
@@ -626,6 +653,9 @@ class ScriptInspector {
                 return;
             }
         }
+        std::optional<LspLocation> jump;
+        language_.draw(ui, right, top, d, services_, jump, symbols_.pending());
+        if (jump) return navigate(*jump);
         std::optional<CodeNavigation::Place> before;
         if (ui.mouse.pressed && !ui.gestures.control && ui.hover({right, top, w, ui.height - top}))
             before = place();
