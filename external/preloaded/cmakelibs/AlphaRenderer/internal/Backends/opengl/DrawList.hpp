@@ -24,19 +24,16 @@ struct DrawRange {
 class DrawList {
     std::vector<DrawRange> ranges_;
     std::vector<unsigned> samplers_;
-    std::size_t meshes_{};
     std::vector<const ShaderProgram*> programs_;
 
 public:
     std::span<const DrawRange> ranges() const { return ranges_; }
     std::span<const unsigned> samplers() const { return samplers_; }
     std::span<const ShaderProgram* const> programs() const { return programs_; }
-    std::size_t sprites() const { return ranges_.empty() ? 0 : ranges_.back().end - meshes_; }
 
     void clear() {
         ranges_.clear();
         samplers_.clear();
-        meshes_ = 0;
         programs_.clear();
     }
 
@@ -58,7 +55,6 @@ public:
             ranges_.back().end = end;
             return end;
         }
-        if (mesh) ++meshes_;
         std::size_t slot{};
         if (item.shader) {
             const auto* program = item.shader->program;

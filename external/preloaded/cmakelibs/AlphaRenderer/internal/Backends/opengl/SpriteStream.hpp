@@ -2,17 +2,13 @@
 
 #include "../SpriteBatch.hpp"
 #include "GLApi.hpp"
-#include <bit>
 
 namespace Alpha::Engine::Render::GL {
 
 class SpriteStream {
     PFNGLBINDVERTEXARRAYPROC bindArray_{};
-    PFNGLBUFFERSUBDATAPROC update_{};
     PFNGLDRAWARRAYSINSTANCEDPROC draw_{};
-    PFNGLDRAWARRAYSINSTANCEDBASEINSTANCEPROC drawBase_{};
     GLuint vao_{}, buffer_{};
-    std::size_t capacity_{}, next_{}, first_{};
 
     static void attributes(const auto& gl, std::size_t first) {
         auto set = [&](GLuint location, std::size_t offset) {
@@ -26,16 +22,12 @@ class SpriteStream {
     }
 
 public:
-    void init(const auto& gl, int major, int minor) {
+    void init(const auto& gl) {
         if (gl.profile.backend != GraphicsBackend::OpenGL33) return;
         PFNGLGENVERTEXARRAYSPROC generate{};
         PFNGLVERTEXATTRIBDIVISORPROC divisor{};
         if (!load(generate, "glGenVertexArrays") || !load(bindArray_, "glBindVertexArray") ||
-            !load(divisor, "glVertexAttribDivisor") || !load(update_, "glBufferSubData") ||
-            !load(draw_, "glDrawArraysInstanced")) return;
-        if (major > 4 || (major == 4 && minor >= 2) || SDL_GL_ExtensionSupported("GL_ARB_base_instance"))
-            drawBase_ = reinterpret_cast<PFNGLDRAWARRAYSINSTANCEDBASEINSTANCEPROC>(
-                SDL_GL_GetProcAddress("glDrawArraysInstancedBaseInstance"));
+            !load(divisor, "glVertexAttribDivisor") || !load(draw_, "glDrawArraysInstanced")) return;
         generate(1, &vao_);
         gl.generateBuffers(1, &buffer_);
         bindArray_(vao_);
@@ -44,7 +36,6 @@ public:
             gl.enableAttribute(location);
             divisor(location, 1);
         }
-        if (drawBase_) attributes(gl, 0);
         end(gl);
     }
 
@@ -67,32 +58,15 @@ public:
         gl.bindBuffer(GL_ARRAY_BUFFER, gl.vertexBuffer);
     }
 
-    Status reserve(const auto& gl, std::size_t count) {
-        if (count * 3 <= capacity_) return {};
-        const auto capacity = 3 * std::bit_ceil(count);
-        gl.bindBuffer(GL_ARRAY_BUFFER, buffer_);
-        gl.bufferData(GL_ARRAY_BUFFER, capacity * sizeof(SpriteInstance), nullptr, GL_STREAM_DRAW);
-        gl.bindBuffer(GL_ARRAY_BUFFER, gl.vertexBuffer);
-        if (auto status = gl.checkGL(); !status) return status;
-        capacity_ = capacity;
-        next_ = 0;
-        return {};
-    }
-
-    void upload(std::span<const SpriteInstance> items) {
-        const auto count = items.size();
-        first_ = next_ + count <= capacity_ ? next_ : 0;
-        next_ = first_ + count;
-        update_(GL_ARRAY_BUFFER, first_ * sizeof(SpriteInstance), items.size_bytes(), items.data());
+    void upload(const auto& gl, std::span<const SpriteInstance> items) const {
+        // Replace the entire store. Previously submitted draws can keep their old
+        // storage, and every range is relative to this batch, even on GL 3.3.
+        gl.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(items.size_bytes()), items.data(), GL_STREAM_DRAW);
     }
 
     void draw(const auto& gl, bool triangle, std::size_t offset, GLsizei count) const {
-        const auto start = static_cast<GLuint>(first_ + offset);
-        if (drawBase_) drawBase_(GL_TRIANGLES, triangle ? 6 : 0, triangle ? 3 : 6, count, start);
-        else {
-            attributes(gl, start);
-            draw_(GL_TRIANGLES, triangle ? 6 : 0, triangle ? 3 : 6, count);
-        }
+        attributes(gl, offset);
+        draw_(GL_TRIANGLES, triangle ? 6 : 0, triangle ? 3 : 6, count);
     }
 };
 

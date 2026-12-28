@@ -212,6 +212,9 @@ struct PreviewRegistryChecks {
         };
         if (!select(inventory, Inventory::path, 0, 7) || !select(pause, Pause::path, 0, 3))
             return fail("Preview registry did not select independent panels");
+        const auto alias = root / "assets/ui/./pause/../inventory/Main.ui.json";
+        if (!panels.contains(alias) || !select(alias, Inventory::path, 7, 7))
+            return fail("Alternate preview path lost the panel or its state");
         bool invoked{};
         auto unexpected = [&](auto&) { invoked = true; };
         if (panels.visit(unknown, unexpected) || invoked) return fail("Unknown preview invoked a panel");

@@ -54,7 +54,7 @@ class SpritePass {
 
     void upload(const auto& gl, std::size_t first) {
         auto batch = items_.subspan(first, std::min(batchSize, items_.size() - first));
-        if (stream_) stream_->upload(staging_.pack(batch));
+        if (stream_) stream_->upload(gl, staging_.pack(batch));
         else staging_.expand(gl, batch);
         end_ = first + batch.size();
         offset_ = 0;

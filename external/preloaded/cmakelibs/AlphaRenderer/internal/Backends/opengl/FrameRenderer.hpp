@@ -73,10 +73,6 @@ public:
 
     Status draw(auto& gl, const Host& host, std::span<const Quad> sorted, const DrawList& list,
                 SpriteStaging& staging, const WindowView& view, int width, int height) {
-        if (gl.instances.enabled()) {
-            auto status = gl.instances.reserve(gl, std::min(SpritePass::batchSize, list.sprites()));
-            if (!status) return status;
-        }
         if (auto status = gl.programs.bind(host, gl.profile, list.programs()); !status) {
             gl.programs.collect();
             return status;

@@ -28,6 +28,7 @@ using PanelPreviews = PreviewRegistry<>;
 namespace Editor {
 class GamePreview {
     PanelPreviews panels_{ALPHA_PROJECT_ROOT};
+    PreviewPath dialoguePath_{dialogueSource()};
     static void configure(auto& panel, PreviewContext& context) {
         if constexpr (requires {
                           panel.describe(context);
@@ -95,7 +96,7 @@ class GamePreview {
         return first.empty() ? dialogueSource() : first;
     }
     bool supports(const std::filesystem::path& path) const {
-        return panels_.contains(path) || (!path.empty() && path == dialogueSource());
+        return panels_.contains(path) || dialoguePath_.matches(path);
     }
     bool toolbar(const auto& inspector, Surface& controls, Box area) {
         if (!inspector.active) return false;
@@ -116,7 +117,7 @@ class GamePreview {
         if (path_ != doc.path || previous_ != doc.text) {
             path_ = doc.path;
             previous_ = doc.text;
-            dialogue_ = path_ == dialogueSource();
+            dialogue_ = dialoguePath_.matches(path_);
             valid_ = load(doc.text);
         }
         if (!valid_) {

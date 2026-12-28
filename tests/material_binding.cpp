@@ -171,7 +171,7 @@ static void spriteRuns() {
         quads[3] = {};
         change(quads[3]);
         CHECK(list.append(quads, 0, texture, nullptr, 0) == 3);
-        CHECK(list.ranges().size() == 1 && list.sprites() == 3);
+        CHECK(list.ranges().size() == 1 && list.ranges().back().end == 3);
     };
     split([](auto& q) { q.triangle = true; });
     split([](auto& q) { q.filter = MaterialFilter::Nearest; });
@@ -187,7 +187,7 @@ static void spriteRuns() {
     split([&](auto& q) { q.texture = &image; });
     CHECK(list.append(quads, 3, other, nullptr, 0) == 4);
     CHECK(list.append(quads, 4, texture, nullptr, 0) == quads.size());
-    CHECK(list.ranges().size() == 3 && list.sprites() == 8);
+    CHECK(list.ranges().size() == 3 && list.ranges().back().end == quads.size());
 }
 
 int main() {

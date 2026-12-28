@@ -325,7 +325,7 @@ struct GLWindow {
         programs.use(program);
         activeTexture(GL_TEXTURE0);
         if (auto status = createBuffers(); !status) return status;
-        instances.init(*this, major, minor);
+        instances.init(*this);
         if (auto status = checkGL(); !status) return status;
         if (embedded) {
             activeMode = PresentMode::Immediate;

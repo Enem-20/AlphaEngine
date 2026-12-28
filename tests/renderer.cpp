@@ -1,5 +1,6 @@
 #include "Check.hpp"
 #include "Fields.hpp"
+#include <Alpha/Engine/Authoring/DebugStream.hpp>
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
@@ -82,6 +83,50 @@ void writeGraphics(const std::filesystem::path& root) {
         ]
     })"));
 #endif
+}
+
+// Read every pixel, including the first and last ranges of each upload. A
+// successful swap or a correct total sample count can still hide stale UI.
+void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& root, char** argv) {
+    Authoring::DebugStream display;
+    MUST(display.create(Authoring::DebugStream::location()));
+    constexpr unsigned width = 128, height = 72;
+    Config config{.workers = 2, .assetRoot = root, .width = width, .height = height};
+    config.graphics.backend = backend;
+    auto runtime = MUST(Runtime::create(config));
+    for (int i = 3; i < 7; ++i) MUST(runtime.loadModule(argv[i]));
+    MUST(runtime.loadModule(argv[1]));
+    CHECK(MUST(runtime.graphicsInfo()).backend == backend);
+    std::vector<DrawCommand> commands(width * height);
+    FrameEncoder encoder(commands.data(), unsigned(commands.size()));
+    const std::uint16_t white[]{pixel(0xffffff)};
+    for (unsigned frame = 0; frame < 72; ++frame) {
+        encoder.begin({white, 1, 1, 1});
+        // Alternate dense (more than one batch) and sparse frames. Hold
+        // the layout steady for several frames, then move every boundary.
+        const unsigned step = 1u << ((frame / 6) % 4);
+        const auto color = [&](unsigned x, unsigned y) {
+            return 0xffu << (8 * ((x / step + y / step + frame / 3) % 3));
+        };
+        for (unsigned y = 0; y < height; y += step)
+            for (unsigned x = 0; x < width; x += step) {
+                if (y / step % 2) {
+                    CHECK(encoder.fill(x, y, step, step, color(x, y)));
+                } else {
+                    CHECK(encoder.submitScreenQuad({short(x), short(y)}, {short(x + step), short(y + step)},
+                                                   color(x, y), {0, 0, 1, 1}, {}));
+                }
+            }
+        MUST(runtime.tick(.01f, encoder.frame()));
+        std::span<const std::uint8_t> pixels;
+        unsigned w{}, h{};
+        CHECK(display.read(pixels, w, h) && w == width && h == height);
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x) {
+                const auto* p = pixels.data() + 4 * (y * w + x);
+                CHECK(((p[0] << 16) | (p[1] << 8) | p[2]) == color(x, y));
+            }
+    }
 }
 
 void checkSpriteBatches(Runtime& runtime) {
@@ -298,6 +343,10 @@ int main(int argc, char** argv) {
     const std::string_view mode = argv[2];
     const std::filesystem::path root = "renderer-" + std::string(mode);
     writeTexture(root, 10);
+    if (mode == "sprites_gl33" || mode == "sprites_vulkan") {
+        checkSpriteFrames(mode == "sprites_gl33" ? GraphicsBackend::OpenGL33 : GraphicsBackend::Vulkan, root, argv);
+        return 0;
+    }
     writeGraphics(root);
     constexpr auto surface = R"({"texture":"tile.bmp","filter":"nearest","scaleU":2})";
     MUST(writeDocumentFile(root / "tile.mat", surface));

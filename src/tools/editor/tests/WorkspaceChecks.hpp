@@ -1813,8 +1813,17 @@ struct WorkspaceChecks {
     Status checkProjectPanel() {
         if (auto status = PreviewRegistryChecks::check(Editor::project.root); !status) return status;
         if (auto status = checkIsolation(); !status) return status;
-        const auto path = w.dialogue_.source();
+        auto path = w.dialogue_.source();
         if (path.empty()) return {};
+        // Exercise the path from Files, which can differ from the spelling
+        // recorded by CMake in the game module.
+        for (const auto& file : w.script_.files()) {
+            std::error_code ec;
+            if (std::filesystem::equivalent(file, path, ec)) {
+                path = file;
+                break;
+            }
+        }
         CodeDocument doc;
         if (auto status = doc.open(path); !status) return status;
         const Box view{208, 84, 960, 640};
