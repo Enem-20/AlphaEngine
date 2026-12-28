@@ -2,12 +2,14 @@
 
 #include "SceneNavigation.hpp"
 #include "SnapSteps.hpp"
+#include "ColliderTool.hpp"
 
 namespace Editor {
 class TransformTool {
     static constexpr float rad = .01745329252f;
   public:
-    enum class Mode { Move, Rotate, Scale };
+    enum class Mode { Move, Rotate, Scale, Collider };
+    static bool sizing(Mode mode) { return mode == Mode::Scale || mode == Mode::Collider; }
 
   private:
     Mode mode_{Mode::Move};
@@ -148,7 +150,7 @@ class TransformTool {
 
     void snapValue(bool spatial, float value) {
         if (mode_ == Mode::Rotate) snapRotation_ = int(value);
-        else if (mode_ == Mode::Scale) snapScale_ = value;
+        else if (sizing(mode_)) snapScale_ = value;
         else if (spatial) snapMove3D_ = value;
         else snapMove2D_ = value;
     }
@@ -178,7 +180,7 @@ class TransformTool {
     }
     SnapSteps snapSteps(bool spatial) const {
         if (mode_ == Mode::Rotate) return SnapSteps::from<SnapSteps::rotation>(float(snapRotation_));
-        if (mode_ == Mode::Scale) return SnapSteps::from<SnapSteps::scale>(snapScale_);
+        if (sizing(mode_)) return SnapSteps::from<SnapSteps::scale>(snapScale_);
         return spatial ? SnapSteps::from<SnapSteps::world>(snapMove3D_) : SnapSteps::from<SnapSteps::canvas>(snapMove2D_);
     }
     void chooseSnap(bool spatial, int index) {
@@ -205,6 +207,7 @@ class TransformTool {
     void setMode(Mode mode) {
         cancel();
         mode_ = mode;
+        if (mode == Mode::Collider) gizmoEnabled_ = true;
         axis_ = 0;
     }
     void rotate(bool enabled) {
@@ -263,6 +266,29 @@ class TransformTool {
         if (!moved_ && std::abs(dx) + std::abs(dy) < 3) return;
         auto& scene = edit.scene();
         const bool spatial = edit.object()->spatial();
+        if (mode_ == Mode::Collider) {
+            if (!captured_) {
+                original_ = objectTransform(*edit.object());
+                original_.scale = ColliderTool::size(*edit.object());
+                captured_ = true;
+            }
+            float delta = !axis_ ? (dx - dy) * .70710678f : axis_ == 1 ? dx : -dy;
+            if (spatial && axis_ && view.h && scene.camera() >= 0) {
+                const auto& camera = scene.objects[scene.camera()];
+                const auto [pivot, end] = axisSegment(eye, camera, view, original_.position,
+                    project(eye, camera, view, original_.position), axis_);
+                const float px = end.x - pivot.x, py = end.y - pivot.y;
+                const float length = std::hypot(px, py);
+                if (length > 2.f) delta = (dx * px + dy * py) / length;
+            }
+            ColliderTool::resize(*edit.object(), original_.scale, axis_, scaleFactor(delta, snap, snapScale_), [&] {
+                if (moved_) return;
+                doc.store("Resize collider " + edit.object()->name);
+                revision_ = doc.revision();
+                moved_ = true;
+            });
+            return;
+        }
         if (!captured_) {
             original_ = objectTransform(*edit.object());
             roots_.clear();
@@ -454,7 +480,7 @@ class TransformTool {
         if (std::hypot(x - cx, y - cy) <= 9.f)
             return 0;
         const Point xEnd{cx + 58.f, cy}, yEnd{cx, cy - 58.f};
-        if (mode == Mode::Scale) {
+        if (sizing(mode)) {
             if (std::hypot(x - xEnd.x, y - xEnd.y) <= 10.f)
                 return 1;
             if (std::hypot(x - yEnd.x, y - yEnd.y) <= 10.f)
@@ -484,7 +510,7 @@ class TransformTool {
         const Point center{cx, cy}, xEnd{cx + 58.f, cy}, yEnd{cx, cy - 58.f};
         line(ui, view, {cx + 8.f, cy}, xEnd, activeAxis == 1 ? white : red, 4);
         line(ui, view, {cx, cy - 8.f}, yEnd, activeAxis == 2 ? white : green, 4);
-        if (mode == Mode::Scale) {
+        if (sizing(mode)) {
             pixel(ui, view, xEnd.x, xEnd.y, activeAxis == 1 ? white : red, 10);
             pixel(ui, view, yEnd.x, yEnd.y, activeAxis == 2 ? white : green, 10);
         } else {
@@ -518,9 +544,9 @@ class TransformTool {
             return 0;
         for (int axis = 1; axis <= 3; ++axis) {
             auto [start, end] = axisSegment(eye, camera, view, position, center, axis);
-            const float distance = mode == Mode::Scale ? std::hypot(x - end.x, y - end.y)
+            const float distance = sizing(mode) ? std::hypot(x - end.x, y - end.y)
                                                        : segmentDistance(x, y, start, end);
-            if (distance <= (mode == Mode::Scale ? 10.f : 7.f))
+            if (distance <= (sizing(mode) ? 10.f : 7.f))
                 return axis;
         }
         return -1;
@@ -549,6 +575,14 @@ class TransformTool {
         mark({box.x + 5, box.y, 3, 13});
     }
 
+    static void collider3D(GameFrame& frame, Box view, const Object& object, const Transform& eye, const Object& camera) {
+        ColliderTool::draw(frame, view, object, [&](Vec3 v) { return project(eye, camera, view, v); });
+    }
+    static void collider2D(GameFrame& frame, Box view, const Object& object, float x, float y, float scale) {
+        ColliderTool::draw(frame, view, object, [&](Vec3 v) {
+            return Point{x + v.x * scale, y + v.y * scale, 0, true};
+        });
+    }
     static void draw3D(Surface& ui, Box view, const Object& object, const Transform& eye, const Object& camera,
                        Mode mode, int activeAxis) {
         constexpr unsigned colors[] = {0xffffff, Palette::axisX, Palette::axisY, Palette::axisZ};
@@ -566,7 +600,7 @@ class TransformTool {
         for (int axis = 1; axis <= 3; ++axis) {
             auto [start, end] = axisSegment(eye, camera, view, position, center, axis);
             line(ui, view, start, end, activeAxis == axis ? 0xffffff : colors[axis], 4);
-            if (mode == Mode::Scale) {
+            if (sizing(mode)) {
                 pixel(ui, view, end.x, end.y, activeAxis == axis ? 0xffffff : colors[axis], 10);
             } else {
                 const float angle = std::atan2(end.y - center.y, end.x - center.x);
@@ -645,6 +679,37 @@ class TransformTool {
         if (scaledScene.objects[scaledFirst].width != 160 || scaledScene.objects[scaledSecond].width != 160 ||
             scaledScene.objects[scaledSecond].x != 300 || scaledScene.objects[scaledFirst].height != 40)
             return fail("2D group scaling failed");
+        Document colliders(file);
+        auto& edit = colliders.edit;
+        auto hero = edit.scene().append({"Hero", "Rectangle", 80, 80, 32, 48, "#ffffff"});
+        edit.select({hero}, hero);
+        edit.object()->components.push_back({"RigidBody2D", {{"capsule", 1}}});
+        TransformTool shape;
+        shape.setMode(Mode::Collider);
+        shape.selectAxis(1);
+        shape.begin(colliders, 0, 0);
+        shape.update(colliders, {.x = 20, .y = 0, .down = true}, false, {0, 0, 600, 400});
+        shape.update(colliders, {.x = 60, .y = 0, .released = true}, false, {0, 0, 600, 400});
+        if (ColliderTool::size(*edit.object()).x != 64 || edit.object()->width != 32)
+            return fail("Collider resize changed the sprite or ignored the handle");
+        GameFrame frame;
+        frame.begin();
+        collider2D(frame, {0, 0, 600, 400}, *edit.object(), 0, 0, 1);
+        if (!frame.frame().count) return fail("Missing collider outline");
+        colliders.undo();
+        if (edit.object()->components.size() != 1 || ColliderTool::size(*edit.object()).x != 32)
+            return fail("Undo failed to restore linked collider dimensions");
+        colliders.undo(true);
+        if (ColliderTool::size(*edit.object()).x != 64) return fail("Redo lost collider dimensions");
+        auto actor = edit.scene().append({"Actor", "Cube", 0, 0, 100, 100, "#ffffff"});
+        edit.select({actor}, actor);
+        edit.object()->components.emplace_back("CharacterController3D");
+        shape.begin(colliders, 0, 0);
+        shape.update(colliders, {.x = 60, .y = 0, .released = true}, false, {0, 0, 600, 400});
+        auto size = ColliderTool::size(*edit.object());
+        if (std::abs(size.x - 1.4f) > .001f || size.x != size.z || size.y != 1.8f ||
+            edit.object()->components.size() != 1 || edit.object()->scaleX != 1)
+            return fail("Character collider handle did not update radius independently");
         return {};
     }
     static Box canvasBounds(const Object& o, float x, float y, float scale, const SpriteClip* sprite) {

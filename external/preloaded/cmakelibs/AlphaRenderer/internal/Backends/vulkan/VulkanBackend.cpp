@@ -214,6 +214,13 @@ struct VulkanBackend::Impl {
             if (task == Task::Draw) {
                 auto status = pending.consume([&](auto items) { return draw(textures, items); });
                 if (!status) return status;
+                if (profile.sampleMemory) {
+                    auto usage = textures.memory();
+                    usage.targets = primary.frames->targetBytes();
+                    for (const auto& [_, output] : additional)
+                        if (output->frames) usage.targets += output->frames->targetBytes();
+                    profile.publishMemory(usage);
+                }
             } else if (task == Task::Attach) {
                 changeStatus = changing->attach(host, gpu, textures.layout());
             } else {

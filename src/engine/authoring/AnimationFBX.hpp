@@ -9,11 +9,12 @@ class AnimationFBX {
     static Transform convert(ufbx_transform x) {
         return {point(x.translation),point(ufbx_quat_to_euler(x.rotation,UFBX_ROTATION_ORDER_XYZ)),point(x.scale)};
     }
-    static bool mesh(AnimationSource& result, const ufbx_mesh& mesh, const std::vector<int>& ids) {
+    static bool mesh(AnimationSource& source, const ufbx_mesh& mesh, const std::vector<int>& ids) {
         auto& skin = *mesh.skin_deformers.data[0];
         if (!mesh.vertex_position.exists || !mesh.vertex_normal.exists ||
             mesh.num_indices > AnimationSource::maxVertices || skin.clusters.count > 256 ||
-            !mesh.num_triangles || mesh.num_triangles > 2*AnimationSource::maxVertices) return false;
+            !mesh.num_triangles || !source.reservePart(mesh.num_indices,mesh.num_triangles*3)) return false;
+        AnimationPart result;
         for (auto cluster : skin.clusters) {
             auto m = cluster->geometry_to_bone;
             if (!cluster->bone_node || ids[cluster->bone_node->typed_id] < 0) return false;
@@ -37,14 +38,39 @@ class AnimationFBX {
             auto uv = mesh.vertex_uv.exists ? ufbx_get_vertex_vec2(&mesh.vertex_uv,i) : ufbx_vec2{};
             result.vertices.push_back({p.x,p.y,p.z,n.x,n.y,n.z,float(uv.x),float(uv.y)});
         }
-        result.indices.resize(mesh.num_triangles*3);
-        std::size_t at = 0;
-        for (auto face : mesh.faces) {
-            if (face.num_indices < 3) continue;
-            if (face.num_indices-2 > (result.indices.size()-at)/3) return false;
-            at += 3*ufbx_triangulate_face(result.indices.data()+at,result.indices.size()-at,&mesh,face);
+        // FBX attributes are indexed by face corner. Each corner belongs to one material.
+        std::vector<unsigned> local(mesh.num_indices,~0u);
+        std::size_t count{};
+        for (auto slot : mesh.material_parts) {
+            if (!slot.num_triangles) continue;
+            if (source.parts.size() >= 1024) return false;
+            auto& part = source.parts.emplace_back();
+            if (slot.index < mesh.materials.count) {
+                auto name = mesh.materials.data[slot.index]->name;
+                if (name.length) part.material.assign(name.data,std::min<std::size_t>(96,name.length));
+            }
+            part.joints = result.joints;
+            part.indices.resize(slot.num_triangles*3);
+            std::size_t at{};
+            for (auto index : slot.face_indices) {
+                auto face = mesh.faces.data[index];
+                if (face.num_indices < 3) continue;
+                if (face.num_indices-2 > (part.indices.size()-at)/3) return false;
+                at += 3*ufbx_triangulate_face(part.indices.data()+at,part.indices.size()-at,&mesh,face);
+            }
+            if (at != part.indices.size()) return false;
+            for (auto& i : part.indices) {
+                if (i >= local.size()) return false;
+                if (local[i] == ~0u) {
+                    local[i] = unsigned(part.vertices.size());
+                    part.vertices.push_back(result.vertices[i]);
+                    part.weights.push_back(result.weights[i]);
+                }
+                i = local[i];
+            }
+            count += slot.num_triangles;
         }
-        return at == result.indices.size();
+        return count == mesh.num_triangles;
     }
 
     static bool sample(AnimationSource& result, const ufbx_anim_stack& stack,
@@ -131,7 +157,6 @@ class AnimationFBX {
         for (auto geometry : scene->meshes) {
             if (!geometry->skin_deformers.count) continue;
             if (!mesh(result,*geometry,ids)) return fail("Invalid FBX skin or weights");
-            break;
         }
         return std::move(result).finish();
     }

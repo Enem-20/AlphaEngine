@@ -73,6 +73,15 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
     if (small.pane("Profiler").w != 300 || small.drawing.items.size() != 7 ||
         small.drawing.items.back().box.x + small.drawing.items.back().box.w > ui.width)
         return fail("Narrow tabs overlap or duplicate the profiler");
+    ProfilerPanel panel;
+    panel.builds({{"PS1", "test", {}, BuildMemory{2097152, 1048576, 262144}}});
+    for (std::string_view view : {"Memory", "Build"}) {
+        ui.begin(nullptr);
+        panel.restore(view, false);
+        if (panel.view() != view) return fail("Missing memory view");
+        panel.draw(ui, {0, 0, 270, 240});
+        if (auto status = ui.finish(); !status) return status;
+    }
     ui.begin(nullptr);
     return {};
 }

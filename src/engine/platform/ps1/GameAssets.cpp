@@ -1,5 +1,6 @@
 #include <Alpha/Engine/GameAssets.hpp>
 #include <Alpha/Engine/detail/ArchiveStartup.hpp>
+#include <Alpha/Engine/detail/DiscTransfer.hpp>
 #include <psxcd.h>
 
 namespace Alpha::Engine {
@@ -43,6 +44,27 @@ Window* finishDirectory(bool use) {
 }
 }
 
+void detail::DiscTransfer::drain() {
+    if (!streaming_ || !active_) return;
+    active_->state_ = CdReadSync(0, nullptr);
+    active_ = nullptr;
+}
+
+bool detail::DiscTransfer::begin(unsigned sector, unsigned count, unsigned char* target) {
+    return count && target && !(reinterpret_cast<std::uintptr_t>(target) & 3) &&
+           positionDrive(sector) && CdReadRetry(count, reinterpret_cast<std::uint32_t*>(target), CdlModeSpeed, 3);
+}
+
+Result<bool> detail::DiscTransfer::poll() {
+    if (active_ == this) {
+        state_ = CdReadSync(1, nullptr);
+        if (state_ > 0) return false;
+        active_ = nullptr;
+    }
+    if (state_ < 0) return fail("Region transfer failed");
+    return true;
+}
+
 detail::ArchiveStartup::ArchiveStartup(bool enabled) noexcept : pending_(enabled && prefetch()) {}
 detail::ArchiveStartup::~ArchiveStartup() {
     if (pending_) finishDirectory(false);
@@ -68,6 +90,7 @@ GameAssets::Mount GameAssets::mount(const char* archive, bool buffered) {
     char path[14] = "\\";
     std::strcat(path, archive);
     CdlFILE file;
+    detail::DiscTransfer::drain();
     if (!CdSearchFile(&file, path) || file.size <= 0) return {0, "Asset archive missing from CD"};
     firstSector_ = CdPosToInt(&file.pos);
     if (buffered) window_ = directory.allocate(file.size);
@@ -75,6 +98,7 @@ GameAssets::Mount GameAssets::mount(const char* archive, bool buffered) {
 }
 
 bool GameAssets::fetch(unsigned first, unsigned count, unsigned char* out) {
+    detail::DiscTransfer::drain();
     if (!positionDrive(firstSector_ + first)) return false;
     if (!CdReadRetry(count, reinterpret_cast<std::uint32_t*>(out), CdlModeSpeed, 3)) return false;
     return CdReadSync(0, nullptr) == 0;

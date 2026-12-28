@@ -181,7 +181,7 @@ struct Space {
         auto p = pose(t);
         return world.create({p.x,p.y,p.z}, {p.rx*rad,p.ry*rad,p.rz*rad}, {t.scale.x,t.scale.y,t.scale.z},
                             rb.fixed ? Type::STATIC : Type::DYNAMIC, rb.sphere, rb.density, rb.friction,
-                            rb.restitution, rb.gravity, rb.lockRotation, rb.damping);
+                            rb.restitution, rb.gravity, rb.lockRotation, rb.damping, rb.capsule);
     }
     static bool valid(Handle body) { return body != nullptr; }
     static void destroy(World& world, Handle body) { world.world().destroyRigidBody(body); }

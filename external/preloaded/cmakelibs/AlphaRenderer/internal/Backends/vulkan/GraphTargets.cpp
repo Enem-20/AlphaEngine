@@ -42,6 +42,7 @@ struct GraphTargets::Image {
         VkDescriptorSet set{};
         VkBuffer buffer{};
         VkDeviceMemory memory{};
+        VkDeviceSize bufferSize{};
 
         ComputePass::Target resource() const { return {color.image, color.view, buffer}; }
     };
@@ -64,6 +65,15 @@ struct GraphTargets::Image {
 
 GraphTargets::GraphTargets(const VulkanDevice& gpu, const Presentation& display, Pipeline& pipeline)
     : gpu_(gpu), display_(display), pipeline_(pipeline), programs_(gpu.device) {}
+
+VkDeviceSize GraphTargets::targetBytes() const noexcept {
+    VkDeviceSize result{};
+    for (const auto& image : images_) {
+        for (const auto& slot : image.slots) result += slot.color.bytes + slot.bufferSize;
+        for (const auto& slot : image.scratch) result += slot.depth.bytes + slot.multisample.bytes;
+    }
+    return result;
+}
 
 GraphTargets::~GraphTargets() {
     const auto device = gpu_.device;
@@ -229,6 +239,7 @@ Status GraphTargets::allocate(Image& image, std::size_t i) {
                     auto status = createBuffer(device, memory, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, slot.buffer, slot.memory);
                     if (!status) return status;
+                    slot.bufferSize = bytes;
                 }
             } else if (!slot.color.image) {
                 constexpr auto usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;

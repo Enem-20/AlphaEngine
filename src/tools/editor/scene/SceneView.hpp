@@ -1,7 +1,10 @@
 #pragma once
 
 #include "Project.hpp"
+#include "EditorProject.hpp"
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
+#include <Alpha/Engine/Authoring/AnimationPreview.hpp>
+#include <chrono>
 #include "TransformTool.hpp"
 #include "Marquee.hpp"
 #include "SceneNavigation.hpp"
@@ -16,6 +19,10 @@ class SceneView {
     Marquee marquee_;
     GameMeshRenderer meshes_;
     SceneCamera camera_;
+    Authoring::AnimationPreview animation_;
+    int animationPage_{-1};
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point previous_{};
     float fieldOfView_{};
     bool active_{};
 
@@ -24,6 +31,7 @@ class SceneView {
     Marquee& marquee() { return marquee_; }
     void reset() {
         camera_.reset();
+        animation_ = {};
         snapshot_.tiles = 0;
         picker_ = {};
         marquee_.cancel();
@@ -32,6 +40,7 @@ class SceneView {
         marquee_.cancel();
         if (!active_) return;
         active_ = false;
+        animation_ = {};
         picker_ = {};
         snapshot_ = {};
         meshes_ = {};
@@ -51,6 +60,19 @@ class SceneView {
             picker_.invalidate();
         }
         Box frame{view.x, view.y, int(view.width), int(view.height)};
+        const auto now = Clock::now();
+        if (animationPage_!=int(edit.page)) {
+            animationPage_=int(edit.page);
+            animation_ = {};
+        }
+        const bool animated = !animation_.meshes.empty();
+        animation_.update(project.root,runtime.assetRevision(),scene.objects,
+                          std::min(.1f,std::chrono::duration<float>(now-previous_).count()));
+        previous_ = now;
+        if (animated || !animation_.meshes.empty()) {
+            picker_.invalidate();
+            snapshot_.tiles = 0;
+        }
         auto selected3D = [&]() -> const Object* {
             const auto* item = edit.object();
             return item && item->spatial() ? item : nullptr;
@@ -83,7 +105,28 @@ class SceneView {
                     if (secondary) return {p.secondary.shape, p.primitiveTransform(), p.secondary.color, paint};
                     return {p.role, p.transform(), p.rgb(), paint, p.model ? object.modelAt(eye.position).c_str() : nullptr};
                 },
-                target, edit.index, pick, &meshes_, pick ? nullptr : &selection);
+                target, edit.index, pick, &meshes_, pick ? nullptr : &selection,
+                [&](GameMeshRenderer& renderer)->Status {
+                    for (const auto& mesh : animation_.meshes) {
+                        const auto& object = scene.objects[mesh.object];
+                        if (!(object.renderMask() & mask)) continue;
+                        const auto pose = object.placement().transform();
+                        const auto* paint = pick ? nullptr : surface(mesh.material);
+                        if (paint) {
+                            paintTarget.paints.push_back(paint);
+                            renderer.setSurface({.material=paint},{},0xffffff);
+                        }
+                        unsigned tint = pick ? mesh.object+1 : edit.selected(mesh.object) ? 0xffdfb0 : 0xffffff;
+                        const ModelLight light(pose,eye);
+                        auto status = renderer.draw(pose,mesh.vertices.data(),mesh.vertices.size(),
+                            mesh.indices.data(),mesh.indices.size(),tint,false,false,[&](auto& a,auto& b,auto& c,unsigned base) {
+                                return pick || paint ? base : light(a,b,c,base);
+                            });
+                        if (paint) renderer.setSurface({},{},0xffffff);
+                        if (!status) return status;
+                    }
+                    return {};
+                });
         };
         const bool pointing = !blocked && ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
@@ -166,6 +209,10 @@ class SceneView {
                                           edit.selected(i) || marquee_.contains(i));
         }
         if (box) ui.outline(*box, Palette::handle);
+        if (transform.mode() == TransformTool::Mode::Collider && selected3D() && edit.selected(edit.index))
+            TransformTool::collider3D(runtime.draw(), frame, *edit.object(), eye, camera);
+        if (!animation_.error().empty())
+            ui.text({frame.x+6,frame.y+4,frame.w-12,23},animation_.error(),Palette::error);
         if (transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
             edit.object()->parts.legacyCamera == false)
             TransformTool::draw3D(ui, frame, *edit.object(), eye, camera, transform.mode(), transform.activeAxis());

@@ -21,6 +21,7 @@ struct DefaultGameLimits {
     static constexpr unsigned luaInstances = 2;
     static constexpr unsigned resources = 32;
     static constexpr unsigned resourceBytes = 16384;
+    static constexpr unsigned streamBytes = dynamic ? 64 * 1024 * 1024 : 32 * 1024;
 };
 }
 

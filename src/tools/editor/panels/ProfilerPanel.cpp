@@ -2,40 +2,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <numeric>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef PSAPI_VERSION
-#define PSAPI_VERSION 2
-#endif
-#include <windows.h>
-#include <psapi.h>
-#else
-#include <sys/resource.h>
-#endif
+#include "BuildResults.hpp"
 
 namespace Editor {
-std::uint64_t ProfilerPanel::peakResidentBytes() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS counters{};
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) return counters.PeakWorkingSetSize;
-#else
-    rusage usage{};
-    if (!getrusage(RUSAGE_SELF, &usage)) {
-#ifdef __APPLE__
-        return usage.ru_maxrss;
-#else
-        return std::uint64_t(usage.ru_maxrss) * 1024;
-#endif
-    }
-#endif
-    return 0;
-}
-
 void ProfilerPanel::chart(Surface& ui, Box box, const Profiler::History& history) const {
     ui.fill(box, Palette::field);
-    const float target = view_ == View::Allocations ? 0.f : 1000.f / 60;
+    const float target = view_ == View::CPU || view_ == View::GPU ? 1000.f / 60 : 0.f;
     float high = std::max(1.f, target * 1.25f);
     for (unsigned i = 0; i < history.count; ++i) high = std::max(high, history[i]);
     const auto bars = std::min<unsigned>(history.count, std::min(60, box.w / 4));
@@ -49,6 +21,56 @@ void ProfilerPanel::chart(Surface& ui, Box box, const Profiler::History& history
         ui.fill({box.x + x, box.y + box.h - h, right - x - 1, h}, target && ms > target ? Palette::warning : Palette::accent);
     }
     if (target) ui.fill({box.x, box.y + box.h - height(target), box.w, 1}, Palette::focus);
+}
+
+void ProfilerPanel::memory(Surface& ui, Box box) {
+    const auto& data = profiler_.memory();
+    const auto& gpu = data.graphics;
+    auto mib = [](std::uint64_t bytes) { return double(bytes) / 1048576.; };
+    const bool split = box.w >= 650;
+    const int width = split ? (box.w - 10) / 2 : box.w;
+    const int middle = box.y + box.h / 2;
+    const int end = box.y + box.h;
+    auto section = [&](int left, int y, int bottom, bool video) {
+        auto line = [&](unsigned tone, const char* format, auto... values) {
+            char text[128];
+            std::snprintf(text, sizeof(text), format, values...);
+            if (y + 18 <= bottom) ui.text({left, y, width, 18}, text, tone);
+            y += 19;
+        };
+        const auto& series = video ? data.graphicsMiB : data.residentMiB;
+        if (!video) {
+            if (data.process.resident)
+                line(Palette::heading, "RAM  %.2f MiB    Process RSS", mib(data.process.resident));
+            else line(Palette::muted, "Process RSS unavailable");
+            if (data.process.peak && y + 18 <= bottom)
+                line(Palette::secondary, "Peak RSS  %.2f MiB", mib(data.process.peak));
+            if (bottom - y >= 48) line(Palette::muted, "Editor + Play, excluding child processes");
+        } else {
+            if (!data.hasGraphics) {
+                line(Palette::muted, "Waiting for renderer memory data");
+                return;
+            }
+            if (gpu.budget) {
+                line(gpu.usage > gpu.budget ? Palette::warning : Palette::heading,
+                     "VRAM  %.2f MiB    Driver estimate", mib(gpu.usage));
+                line(Palette::secondary, "Budget %.1f MiB    Heap %.1f MiB", mib(gpu.budget), mib(gpu.capacity));
+                if (bottom - y >= 10) {
+                    ui.fill({left, y, width, 5}, Palette::field);
+                    const int used = int(width * std::min(1., double(gpu.usage) / gpu.budget));
+                    if (used) ui.fill({left, y, used, 5}, used == width ? Palette::warning : Palette::focus);
+                    y += 9;
+                }
+            } else line(Palette::heading, "VRAM  %.2f MiB    Tracked only", mib(gpu.tracked()));
+            if (bottom - y >= 38) {
+                line(Palette::secondary, "Textures %.2f MiB    Cached %.2f MiB", mib(gpu.textures), mib(gpu.cachedTextures));
+                line(Palette::secondary, "Meshes %.2f MiB    Targets %.2f MiB", mib(gpu.meshes), mib(gpu.targets));
+            }
+        }
+        if (series.count && bottom - y >= 14) chart(ui, {left, y + 2, width, bottom - y - 2}, series);
+    };
+    section(box.x, box.y, split ? end : middle - 2, false);
+    section(split ? box.x + width + 10 : box.x, split ? box.y : middle + 2, end, true);
 }
 
 void ProfilerPanel::systems(Surface& ui, Box box) {
@@ -120,11 +142,15 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         profiler_.clear();
     }
     int left = x + 114;
-    if (width < 288 && box.h >= 48) {
+    if (width < 404 && box.h >= 48) {
         left = x;
         y += 23;
     }
-    auto tab = [&](View mode, const char* title, int w) {
+    auto tab = [&](View mode, int w) {
+        if (left + w > x + width && y + 45 <= end) {
+            y += 23;
+            left = x;
+        }
         if (left + w > x + width) return;
         const Box target{left, y, w, 21};
         if (ui.click(target)) {
@@ -133,13 +159,15 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         }
         if (ui.hover(target)) ui.fill(target, Palette::hover);
         if (view_ == mode) ui.fill({left, y + 19, w, 2}, Palette::accent);
-        ui.text(target, title, view_ == mode ? Palette::heading : Palette::secondary, true);
+        ui.text(target, labels[static_cast<unsigned>(mode)], view_ == mode ? Palette::heading : Palette::secondary, true);
         left += w;
     };
-    tab(View::CPU, "CPU", 38);
-    tab(View::GPU, "GPU", 38);
-    tab(View::Allocations, "Alloc", 48);
-    tab(View::Sizes, "Sizes", 50);
+    tab(View::CPU, 38);
+    tab(View::GPU, 38);
+    tab(View::Allocations, 48);
+    tab(View::Sizes, 50);
+    tab(View::Memory, 66);
+    tab(View::Builds, 50);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -152,8 +180,22 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         if (y + 19 <= end) ui.text({x + 2, y, width - 4, 19}, text, color);
         y += 21;
     };
+    if (view_ == View::Builds) {
+        if (targets_.empty()) line("Build a memory-limited target to see its link report.", Palette::muted);
+        else if (end - y < 146 || width < 240) {
+            const auto& item = targets_.front();
+            line(item.label);
+            line(item.memory->summary());
+            line(item.memory->budget(), Palette::secondary);
+        } else BuildResults::draw(ui, {x, y, width, end - y}, targets_, offset_);
+        return;
+    }
     if (!profiler_.history().count) {
         line(recording() ? "Recording..." : "Record frames. Run Play to inspect game systems.", Palette::muted);
+        return;
+    }
+    if (view_ == View::Memory) {
+        memory(ui, {x, y, width, end - y});
         return;
     }
     const auto& gpu = profiler_.gpuHistory();

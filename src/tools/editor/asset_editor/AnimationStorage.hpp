@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationDocument.hpp"
+#include "AssetFingerprint.hpp"
 #include "StudioFiles.hpp"
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -45,10 +46,17 @@ struct AnimationHeader {
         for (auto index : skin.indices) out += n(index)+(++i%24 ? "," : ",\n");
         out += "};\ninline constexpr A::Skin skin{joints,weights,vertices,indices};\n";
     }
-    static std::string encode(const Anim::Asset& a, std::string_view id, Anim::Skin skin = {}) {
+    static std::string shaderPath(std::string_view id,unsigned part) {
+        return "shaders/"+std::string(id)+"_skin"+(part ? std::to_string(part) : "")+".slang";
+    }
+    static std::string encode(const Anim::Asset& a, std::string_view id,
+                              std::span<const Alpha::Engine::Authoring::AnimationPart> parts = {}) {
         auto n = [](auto i){ return std::to_string(i); };
         auto v = [](auto p){ return "{"+number(p.x)+","+number(p.y)+","+number(p.z)+"}"; };
-        std::string out = "#pragma once\n#include <Alpha/Engine/AnimationSkin.hpp>\nnamespace GameAnimations::Rig_";
+        std::string out = "#pragma once\n";
+        if (parts.empty()) out += "#include <Alpha/Engine/AnimationSkin.hpp>\n";
+        else out += "// AlphaEngine character v1\n#include <Alpha/Engine/AnimationActor.hpp>\n";
+        out += "namespace GameAnimations::Rig_";
         out += id;
         out += " {\nnamespace A = Alpha::Engine::Animation;\ninline constexpr A::Rig::Bone bones[]{\n";
         for (auto& b : a.bones)
@@ -92,10 +100,21 @@ struct AnimationHeader {
                     n(e.input)+","+number(e.threshold)+","+number(e.fade)+"},\n";
             out += "};\n";
         }
-        if (!skin.vertices.empty()) geometry(out,skin);
-        return out+"inline constexpr A::Rig rig{"+n(a.spatial)+","+n(a.fps)+",bones,clips,"+
+        if (!parts.empty()) {
+            std::string slots;
+            for (unsigned i=0;i<parts.size();++i) {
+                if (i) out += "namespace Part"+n(i)+" {\n";
+                geometry(out,parts[i].skin());
+                if (i) out += "}\n";
+                slots += "{"+(i ? "Part"+n(i)+"::" : std::string{})+"skin,"+quote(shaderPath(id,i))+"},\n";
+            }
+            out += "inline constexpr A::Part parts[]{\n"+slots+"};\n";
+        }
+        out += "inline constexpr A::Rig rig{"+n(a.spatial)+","+n(a.fps)+",bones,clips,"+
                (blends.empty() ? "{}" : "blends")+","+(a.transitions.empty() ? "{}" : "transitions")+
-               ","+n(a.motionRoot)+"};\n}\n";
+               ","+n(a.motionRoot)+"};\n";
+        if (!parts.empty()) out += "inline constexpr A::Character actor{"+quote(id)+",rig,parts};\n";
+        return out+"}\n";
     }
 };
 
@@ -140,15 +159,7 @@ class AnimationStorage {
         return result;
     }
     Alpha::Engine::Result<Alpha::Engine::Authoring::AnimationSource> model(std::string_view key, unsigned fps) const {
-        using namespace Alpha::Engine;
-        auto sep = key.find('/');
-        if (sep == key.npos || (key.substr(0,sep)!="animation-sources" && key.substr(0,sep)!="assets"))
-            return fail("Choose a model under animation-sources or assets");
-        auto path = key.substr(sep+1);
-        auto result = Authoring::AnimationImport::load(root_/std::string(key.substr(0,sep)),
-            std::u8string(path.begin(),path.end()),fps);
-        if (result && !result->vertices.empty()) result->asset.skinSource = key;
-        return result;
+        return Alpha::Engine::Authoring::AnimationImport::model(root_,key,fps);
     }
     const Path& path() const { return path_; }
     static bool matches(const Path& p) { return p.filename().u8string().ends_with(u8".anim.json"); }
@@ -204,7 +215,8 @@ class AnimationStorage {
         document.saved();
         return {};
     }
-    Status header(const Anim::Asset& asset, const std::string& name, StudioFiles* files = nullptr) const {
+    Status header(const Anim::Asset& asset, const std::string& name, StudioFiles* files = nullptr,
+                  bool refresh = false) const {
         using namespace Alpha::Engine;
         if (!valid(name) || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != name.npos)
             return fail("For C++ export use letters A-Z, digits or underscores");
@@ -220,16 +232,32 @@ class AnimationStorage {
         auto header = root_/"src/animations"/(name+".hpp");
         if (asset.skinSource.empty()) add(header,AnimationHeader::encode(asset,name));
         else {
-            auto source = model(asset.skinSource,asset.fps);
+            auto source = Authoring::AnimationImport::rebind(root_,asset);
             if (!source) return fail(source.error());
-            if (source->vertices.empty() || source->asset.bones.size() != asset.bones.size())
-                return fail("Skin or skeleton changed. Reimport before export");
-            for (unsigned i=0;i<asset.bones.size();++i)
-                if (asset.bones[i].name != source->asset.bones[i].name || asset.bones[i].parent != source->asset.bones[i].parent)
-                    return fail("Bone names and parents must match the skin source");
             if (auto s = ensure(root_,"assets/shaders"); !s) return s;
-            add(header,AnimationHeader::encode(asset,name,source->skin()));
-            add(root_/"assets/shaders"/(name+"_skin.slang"),Authoring::AnimationImport::shader(unsigned(source->joints.size())));
+            add(header,AnimationHeader::encode(asset,name,source->parts));
+            for (unsigned i=0;i<source->parts.size();++i)
+                add(root_/"assets"/AnimationHeader::shaderPath(name,i),
+                    Authoring::AnimationImport::shader(unsigned(source->skin(i).joints.size())));
+        }
+        if (!asset.skinSource.empty()) {
+            // Replace only files produced by this exporter that are still byte-for-byte intact.
+            constexpr std::string_view marker = "// AlphaEngine character digest ";
+            for (auto& change : outputs) {
+                change.after += std::string(marker)+AssetFingerprint::hash(change.after)+"\n";
+                if (!refresh || !ProjectChanges::inside(root_,change.path)) continue;
+                auto old = readDocumentFile(change.path);
+                if (!old) return fail(old.error());
+                auto normalized = ProjectChanges::normalized(*old);
+                auto pos = normalized.rfind(marker);
+                if (pos==normalized.npos || normalized.substr(pos+marker.size())!=
+                        AssetFingerprint::hash(std::string_view(normalized).substr(0,pos))+"\n")
+                    return fail("Generated file was edited. Export a new animation name");
+                change.kind=ProjectChange::Kind::Edit;
+                change.before=std::move(*old);
+            }
+            std::erase_if(outputs,[](const auto& change){return change.before==change.after;});
+            if (outputs.empty()) return {};
         }
         return files ? files->commit(root_,outputs) : ProjectChanges::commit(root_,outputs);
     }

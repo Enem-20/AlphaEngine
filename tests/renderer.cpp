@@ -589,6 +589,11 @@ int main(int argc, char** argv) {
             } else MUST(runtime.tick(.01f));
         }
         CHECK(timings.history().count == 16 && timings.latest().count > 1);
+        if (!config.headless) {
+            const auto& usage = timings.memory();
+            CHECK(usage.hasGraphics && usage.graphicsMiB.count);
+            CHECK(usage.graphics.textures > 0 && usage.graphics.meshes > 0);
+        }
         if (config.headless) CHECK(!timings.gpuHistory().count);
         else CHECK(timings.gpuUnavailable() || timings.gpuHistory().count > 0);
         if (timings.gpuHistory().count) CHECK(timings.gpuHistory().count < 16 && timings.gpuHistory().p95() >= 0);

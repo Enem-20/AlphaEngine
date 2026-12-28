@@ -49,6 +49,7 @@ class PostProcess {
     }
 
 public:
+    std::uint64_t bytes() const noexcept { return std::uint64_t(width) * height * count * 4; }
     explicit PostProcess(const Framebuffers& f) : fb(f) {}
     void retire(auto& pending) {
         if (count) pending.deleteTextures(std::exchange(count, 0), textures.data());

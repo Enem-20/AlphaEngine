@@ -279,6 +279,10 @@ detail::NativeResources::Lease detail::NativeResources::acquire(const SceneResou
     return {state, std::make_shared<Reader>(world_->resources)};
 }
 
+Result<std::string> detail::NativeResources::localRoot(const Lease& lease) {
+    return lease.reader->registry.assetRoot;
+}
+
 std::string detail::NativeResources::archivePath(const Lease& lease) {
     return lease.reader->registry.assetRoot + "/GAME.PAK";
 }

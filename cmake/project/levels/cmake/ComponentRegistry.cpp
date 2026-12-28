@@ -49,6 +49,18 @@ Status configure(const Component& spec, GameObject* object) {
             result = fail("Invalid or duplicate component field");
             return;
         }
+        if constexpr (std::is_same_v<T, Alpha::Engine::Physics::ColliderSize>) {
+            if (!value.valid()) {
+                result = fail("ColliderSize dimensions must be nonnegative (0 = inherit)");
+                return;
+            }
+        }
+        if constexpr (std::is_same_v<T, Alpha::Engine::Physics::CharacterController3D>) {
+            if (!value.valid()) {
+                result = fail("CharacterController3D requires height >= diameter, 0 < skin < radius, slope in [0, 90) and nonnegative step and snap");
+                return;
+            }
+        }
         if constexpr (std::is_same_v<T, MeshLod>) {
             if (!value.valid()) {
                 result = fail("MeshLod distances must be positive and increase for each assigned level");

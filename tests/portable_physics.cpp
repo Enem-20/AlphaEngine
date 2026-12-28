@@ -147,6 +147,17 @@ template <class S> void checkLayers() {
     for (int i = 0; i < 180; ++i)
         space.tick(dt, [&](unsigned index) { return index ? &ball : &floor; });
     CHECK(std::abs(ball.t.position.y - .5f) < .001f && ball.t.position.z > .1f);
+    space.reset();
+    ball.body.sphere = false;
+    ball.body.capsule = true;
+    ball.t.scale.y = 2;
+    ball.t.position.y = 4;
+    CHECK(space.add(0, floor.t, floor.body, 0, 0) && space.add(1, ball.t, ball.body, 0, 0));
+    CHECK(std::abs(float(space.at(1).radius) - .5f) < .001f &&
+          std::abs(float(space.at(1).half[1]) - .5f) < .001f);
+    for (int i = 0; i < 180; ++i)
+        space.tick(dt, [&](unsigned index) { return index ? &ball : &floor; });
+    CHECK(std::abs(ball.t.position.y - 1.f) < .001f);
 }
 
 void checkStaticSensors() {

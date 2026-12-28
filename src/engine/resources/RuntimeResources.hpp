@@ -11,6 +11,7 @@
 #endif
 
 namespace Alpha::Engine {
+namespace detail { class WorldReader; }
 #if __has_include(<string>)
 struct Resource {
     std::string bytes;
@@ -25,6 +26,7 @@ namespace gameplay {
 template<class T> class ValueWatch;
 
 class RuntimeResources {
+    friend class detail::WorldReader;
     template<class> friend class ValueWatch;
 #if ALPHA_PACKED_GAME
     using Backend = detail::PackedResources;
@@ -242,6 +244,20 @@ public:
     }
     template<class T> [[nodiscard]] auto watch(const auto& path) const;
     [[nodiscard]] Status unload(const auto& path) const { return access(path, invalidate<>); }
+
+    // Idempotent release of a scene-owned key, including optional resources that
+    // never loaded. Never invalidate a global provider or open an archive here.
+    [[nodiscard]] Status releaseCached(const auto& path) const {
+        return access(path, [](const Lease& lease, const char* key) -> Status {
+            auto& state = Backend::storage(lease);
+            return state.locked([&](Cache& cache) -> Status {
+                if (!cache.contains(key)) return {};
+                if (auto status = cache.unload(key); !status) return status;
+                if (!++state.revision) ++state.revision;
+                return {};
+            });
+        });
+    }
 
     template<class T, class... Args>
     [[nodiscard]] Result<GameHandle<Stored<T>>> emplace(const auto& path, Args&&... args) const {

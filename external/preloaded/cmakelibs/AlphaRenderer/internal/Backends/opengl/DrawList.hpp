@@ -9,6 +9,7 @@ struct Geometry {
     std::array<unsigned, 2> buffers{};
     int indexCount{};
     bool used{};
+    std::uint64_t bytes{};
 };
 
 struct DrawRange {

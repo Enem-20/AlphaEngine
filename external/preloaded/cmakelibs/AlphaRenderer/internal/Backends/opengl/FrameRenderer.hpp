@@ -59,6 +59,7 @@ class FrameRenderer {
     }
 
 public:
+    std::uint64_t targetBytes() const noexcept { return targets.bytes() + post.bytes(); }
     explicit FrameRenderer(const Framebuffers& fb) : post(fb) {}
 
     void retire(auto& pending) {

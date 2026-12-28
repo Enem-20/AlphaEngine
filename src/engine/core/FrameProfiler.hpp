@@ -2,6 +2,7 @@
 #if !ALPHA_PS1
 
 #include <Alpha/Contracts/GpuProfile.hpp>
+#include <Alpha/Engine/Export.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -11,6 +12,9 @@
 #include <string_view>
 
 namespace Alpha::Engine {
+struct ProcessMemory { std::uint64_t resident{}, peak{}; };
+[[nodiscard]] ALPHA_API ProcessMemory processMemory() noexcept;
+
 class FrameProfiler;
 struct RuntimeProfile {
     GpuProfile gpu;
@@ -44,6 +48,23 @@ public:
         }
         float p95() const { return percentile(95); }
     };
+    struct Memory {
+        ProcessMemory process;
+        GpuMemory graphics;
+        History residentMiB, graphicsMiB;
+        bool hasGraphics{};
+        void update(ProcessMemory value) {
+            process = value;
+            if (value.resident) residentMiB.push(float(value.resident / 1048576.));
+        }
+        void update(GpuMemory value) {
+            // A backend change must not turn the asset cache chart into a driver usage chart.
+            if (bool(value.budget) != bool(graphics.budget)) graphicsMiB = {};
+            graphics = value;
+            hasGraphics = true;
+            graphicsMiB.push(float((value.budget ? value.usage : value.tracked()) / 1048576.));
+        }
+    };
     struct Allocations {
         std::uint64_t calls{}, bytes{};
         Allocations operator-(Allocations other) const {
@@ -72,6 +93,8 @@ private:
     static inline thread_local FrameProfiler* tracking_{};
     Zone* active_{};
     Snapshot frames_[2];
+    Memory memory_;
+    Time nextMemory_{};
     History history_, gpuHistory_, allocationHistory_;
     std::array<History, limit> systemHistory_{};
     unsigned current_{};
@@ -137,13 +160,18 @@ private:
         FrameProfiler* previous_{};
         RuntimeProfile* device_{};
         Time start_{};
+        std::optional<ProcessMemory> process_;
 
     public:
         Capture(auto& runtime, FrameProfiler& profiler, std::uint64_t peak) : slot_(runtime.profiler_) {
             if (!profiler.recording_ || profiler.capturing_ || slot_) return;
             auto& next = profiler.pending();
             next.count = next.dropped = 0;
-            next.peakResidentBytes = peak;
+            if (Clock::now() >= profiler.nextMemory_) {
+                process_ = processMemory();
+                process_->peak = std::max(process_->peak, profiler.memory_.process.peak);
+            }
+            next.peakResidentBytes = peak ? peak : process_ ? process_->peak : profiler.memory_.process.peak;
             next.allocations = {};
             next.sizes = {};
             next.largest = 0;
@@ -151,7 +179,7 @@ private:
                 device_ = runtime.services_.device().profile();
             if (device_) {
                 device_->profiler_ = &profiler;
-                profiler.session_ = device_->gpu.begin(profiler.session_);
+                profiler.session_ = device_->gpu.begin(profiler.session_, process_.has_value());
             }
             previous_ = tracking_;
             tracking_ = &profiler;
@@ -168,6 +196,8 @@ private:
             profiler_->capturing_ = false;
             if (device_) {
                 device_->profiler_ = nullptr;
+                if (const auto usage = device_->gpu.takeMemory(); usage && profiler_->recording_ && !profiler_->cancelled_)
+                    profiler_->memory_.update(*usage);
                 auto gpu = device_->gpu.finish();
                 if (gpu && profiler_->recording_ && !profiler_->cancelled_) {
                     profiler_->unavailable_ = *gpu == GpuProfile::unavailable;
@@ -177,6 +207,10 @@ private:
             if (!profiler_->recording_ || profiler_->cancelled_) return;
             auto& next = profiler_->pending();
             next.ms = milliseconds(Clock::now() - start_);
+            if (process_) {
+                profiler_->memory_.update(*process_);
+                profiler_->nextMemory_ = start_ + std::chrono::milliseconds(250);
+            }
             profiler_->history_.push(next.ms);
             profiler_->allocationHistory_.push(next.allocations.bytes / 1024.f);
             const auto& prior = profiler_->latest();
@@ -196,18 +230,21 @@ public:
     FrameProfiler(const FrameProfiler&) = delete;
     bool recording() const { return recording_; }
     void record(bool enabled) {
-        if (!enabled) session_ = 0;
+        if (!enabled) { session_ = 0; nextMemory_ = {}; }
         recording_ = enabled;
     }
     void clear() {
         session_ = 0;
         cancelled_ = capturing_;
         unavailable_ = false;
+        memory_ = {};
+        nextMemory_ = {};
         gpuHistory_ = {};
         allocationHistory_ = {};
         history_ = {};
         frames_[current_] = {};
     }
+    const Memory& memory() const { return memory_; }
     const History& history() const { return history_; }
     const History& gpuHistory() const { return gpuHistory_; }
     const History& allocationHistory() const { return allocationHistory_; }

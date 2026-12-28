@@ -581,16 +581,23 @@ Status OpenGL::draw(std::span<Quad> sorted, std::span<const WindowView> views) {
         if (draws.size() == 1) draws.front().view->projectInPlace(sorted);
         else if (auto status = impl_->host.jobs.parallelFor(draws.size(), prepare, 1); !status) return status;
     }
+    const auto profile = GpuProfile::request(impl_->host.gpuProfile);
     for (const auto& draw : draws) {
         if (auto status = draw.target->activate(); !status) return status;
         if (&draw == &draws.front()) {
             auto status = impl_->resources.prepare(*draw.target, sorted, limits(), !impl_->extra.empty(), impl_->list);
             if (!status) return status;
         }
-        const auto request = GpuProfile::request(draw.target == impl_->main.get() ? impl_->host.gpuProfile : nullptr);
+        const auto request = draw.target == impl_->main.get() ? profile : GpuProfile::Request{};
         if (auto status = draw.target->drawCurrent(impl_->host, draw.quads, impl_->list, impl_->staging, *draw.view, request);
             !status)
             return status;
+    }
+    if (profile.sampleMemory) {
+        auto usage = impl_->resources.memory();
+        usage.targets = impl_->main->renderer.targetBytes();
+        for (const auto& [_, output] : impl_->extra) usage.targets += output.renderer.targetBytes();
+        profile.publishMemory(usage);
     }
     return {};
 }

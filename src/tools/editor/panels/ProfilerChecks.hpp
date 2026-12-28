@@ -17,6 +17,27 @@ inline Alpha::Engine::Status checkProfiler(Alpha::Engine::Runtime& runtime) {
     channel.begin(0);
     pending.publish(2000000);
     if (channel.finish()) return fail("GPU sample leaked from previous session");
+    const auto session = channel.begin(0, true);
+    auto memoryRequest = GpuProfile::request(&channel);
+    channel.finish();
+    memoryRequest.publishMemory({.textures = 8192, .meshes = 123});
+    channel.begin(session);
+    auto memory = channel.takeMemory();
+    if (!memory || memory->tracked() != 8315 || channel.takeMemory()) return fail("Lost delayed memory sample");
+    auto skipped = GpuProfile::request(&channel);
+    skipped.publishMemory({.textures = 1024});
+    if (skipped.sampleMemory || channel.takeMemory()) return fail("GPU sampler ignored the capture cadence");
+    channel.finish();
+    channel.begin(0);
+    memoryRequest.publishMemory({.usage = 100, .budget = 256});
+    if (channel.takeMemory()) return fail("GPU memory sample leaked across sessions");
+    channel.finish();
+    FrameProfiler::Memory readings;
+    readings.update(GpuMemory{.textures = 524288, .cachedTextures = 524288, .meshes = 2097152, .targets = 1048576});
+    if (readings.graphicsMiB[0] != 4) return fail("Incorrect GPU resource sum");
+    readings.update(GpuMemory{.usage = 10485760, .budget = 33554432, .textures = 1048576});
+    if (readings.graphicsMiB.count != 1 || readings.graphicsMiB[0] != 10)
+        return fail("Mixed driver estimate with tracked resources");
     FrameProfiler::History times;
     if (times.p95() != 0) return fail("Empty profiler history reported a duration");
     for (unsigned i = 1; i <= FrameProfiler::window; ++i) times.push(float(i));
@@ -49,6 +70,9 @@ inline Alpha::Engine::Status checkProfiler(Alpha::Engine::Runtime& runtime) {
     profiler.record(true);
     capture();
     const auto& result = profiler.latest();
+    const auto& rss = profiler.memory().process;
+    if (rss.peak < rss.resident || profiler.memory().residentMiB.count != unsigned(rss.resident != 0))
+        return fail("Invalid RSS sample");
     if (result.sizes[0].calls < 1 || result.sizes[2].bytes < 512 || result.largest < 512)
         return fail("Missing allocation sizes");
     if (result.count != 2 || result.dropped || result.peakResidentBytes != 1048576 ||
@@ -79,7 +103,8 @@ inline Alpha::Engine::Status checkProfiler(Alpha::Engine::Runtime& runtime) {
         profiler.clear();
     }
     if (profiler.history().count || profiler.latest().count || profiler.allocationHistory().count ||
-        profiler.gpuHistory().count || !profiler.recording())
+        profiler.gpuHistory().count || profiler.memory().residentMiB.count || profiler.memory().hasGraphics ||
+        !profiler.recording())
         return fail("Clearing the profiler changed the recording state");
     return {};
 }

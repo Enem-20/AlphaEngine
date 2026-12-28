@@ -141,6 +141,7 @@ class AnimationStudio {
             bool ctrl = e.key.mod & KeyModifier::Control;
             if (key == Escape) {
                 if (pending_ != Pending::None) pending_ = {};
+                else if (d.machine && states_.linking()) states_.cancel();
                 else if (preview_.dragging() || timeline_.dragging() || tree_.dragging()) {
                     preview_.cancel();
                     timeline_.cancel();
@@ -166,7 +167,7 @@ class AnimationStudio {
         const auto target = header ? project.root/"src/animations"/file.stem().replace_extension(".hpp") : file;
         if (files_)
             if (auto result = files_->check(target); !result) return result;
-        auto status = header ? storage_.header(document_.asset(),name_,files_) : storage_.save(document_,name_,copy);
+        auto status = header ? storage_.header(document_.asset(),name_,files_,true) : storage_.save(document_,name_,copy);
         if (status && files_) files_->written(target);
         return status;
     }
@@ -269,6 +270,11 @@ class AnimationStudio {
         if (ui.button({480,y,63,23},"States",d.machine)) {
             d.machine = !d.machine;
             preview_.ik = false;
+            states_.cancel();
+        }
+        if (d.machine && ui.button({548,y,74,23},states_.graph ? "Pose" : "Graph")) {
+            states_.graph = !states_.graph;
+            states_.cancel();
         }
         if (!d.tree() && !d.machine) {
             if (ui.button({548,y,55,23},"Loop",d.clip().loop))
@@ -310,7 +316,9 @@ class AnimationStudio {
         if (d.machine) states_.draw(ui,region,d,c);
         else if (d.tree()) tree_.draw(ui,region,d,c);
         else if (auto result = timeline_.draw(ui,region,d); !result) c.report(std::move(result));
-        if (auto result = preview_.draw(ui,{0,70,ui.width-panel-2,y-74},d); !result) c.report(std::move(result));
+        Box top{0,70,ui.width-panel-2,y-74};
+        if (d.machine && states_.graph) states_.diagram(ui,top,d,c);
+        else if (auto result = preview_.draw(ui,top,d); !result) c.report(std::move(result));
         inspector_.draw(ui,{ui.width-panel,70,panel,y-74},d,c);
         std::string_view tip = d.machine ? "States    First matching transition wins    Start plays the source    Scroll for more" :
             d.tree() ? "Blend Tree    Drag slider to mix    Select an input to change source" :

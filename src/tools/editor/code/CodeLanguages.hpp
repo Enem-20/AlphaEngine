@@ -53,7 +53,7 @@ struct JsonLanguage {
         else if (path.filename() == "limits.json")
             LanguageData::add(words_,
                               "objects componentBytes objectNameBytes scriptArgumentBytes widgets vertices "
-                              "triangles drawCommands luaBytes luaInstances resources resourceBytes desktop "
+                              "triangles drawCommands luaBytes luaInstances resources resourceBytes streamBytes desktop "
                               "ps1 dynamic");
         else if (path.filename() == "scenes.json" || path.parent_path().filename() == "scenes")
             LanguageData::add(

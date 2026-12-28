@@ -62,6 +62,7 @@ public:
         profiler_.restore(saved_.view, saved_.hottest);
     }
 
+    void builds(const BuildReport& report) { profiler_.builds(report); }
     ConsolePanel& console() { return console_; }
     Box debugBox() const { return debugBox_; }
     [[nodiscard]] auto profile(Alpha::Engine::Runtime& runtime) { return profiler_.frame(runtime); }

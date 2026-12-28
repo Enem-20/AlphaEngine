@@ -21,6 +21,31 @@ function(alpha_scene_systems root output optional result implementations)
         endif()
         string(APPEND includes "#include \"${header}\"\n")
     endforeach()
+    # Only opt in generated, skinned rigs. Plain clip libraries remain independent.
+    file(GLOB animations CONFIGURE_DEPENDS RELATIVE "${root}" "${root}/animations/*.hpp")
+    set(actors "")
+    foreach(header IN LISTS animations)
+        cmake_path(GET header STEM LAST_ONLY id)
+        if(NOT id MATCHES "^[A-Za-z0-9_]+$")
+            continue()
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/${header}")
+        file(STRINGS "${root}/${header}" marker LIMIT_INPUT 96 REGEX "^// AlphaEngine character v1$")
+        if(marker)
+            string(APPEND includes "#include \"${header}\"\n")
+            string(APPEND actors "GameAnimations::Rig_${id}::actor,\n")
+        endif()
+    endforeach()
+    if(actors)
+        string(APPEND includes "#include <Scenes.hpp>\nnamespace Gameplay {\n"
+            "struct CharacterAnimationSystem {\n"
+            "    static constexpr auto phase = Alpha::Engine::Game::Phase::Animation;\n"
+            "    Alpha::Engine::Animation::Actors<Scenes> actors;\n"
+            "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {\n"
+            "        static constexpr Alpha::Engine::Animation::Character catalog[]{\n${actors}        };\n"
+            "        return actors.update(runtime, scenes, dt, catalog);\n    }\n};\n}\n")
+        list(APPEND systems CharacterAnimationSystem)
+    endif()
     list(JOIN systems ", " types)
     list(LENGTH systems count)
     set(${result} "${count}" PARENT_SCOPE)

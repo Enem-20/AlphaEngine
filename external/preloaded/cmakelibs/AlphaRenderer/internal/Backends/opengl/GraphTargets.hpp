@@ -69,6 +69,7 @@ struct FrameTarget {
     };
     Spec spec;
     GLuint texture{}, output{}, samples{}, color{}, z{};
+    std::uint64_t bytes{};
 
     void retire(auto& pending) const {
         if (color) pending.renderbuffer(color);
@@ -94,6 +95,8 @@ struct FrameTarget {
     static Status allocate(FrameTarget& slot, const auto& gl, GLenum format, bool msaa) {
         const auto& fb = gl.framebuffers;
         const auto [w, h, depth, scene] = slot.spec;
+        const std::uint64_t pixels = std::uint64_t(w) * h;
+        slot.bytes = pixels * (format == GL_R16 ? 2 : 4);
         gl.genTextures(1, &slot.texture);
         gl.bindTexture(GL_TEXTURE_2D, slot.texture);
         gl.texImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -107,6 +110,8 @@ struct FrameTarget {
         fb.bind(GL_FRAMEBUFFER, slot.output);
         fb.attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, slot.texture, 0);
         auto buffer = [&](GLuint& id, GLenum attachment, GLenum internal) {
+            const unsigned pixelBytes = internal == GL_DEPTH_COMPONENT16 || internal == GL_R16 ? 2 : 4;
+            slot.bytes += pixels * pixelBytes * (msaa ? gl.msaaSamples : 1u);
             fb.generateStorage(1, &id);
             fb.bindStorage(GL_RENDERBUFFER, id);
             if (msaa) fb.multisample(GL_RENDERBUFFER, gl.msaaSamples, internal, w, h);
@@ -169,6 +174,12 @@ class GraphTargets {
     bool sizeWarned_{};
 
 public:
+    std::uint64_t bytes() const noexcept {
+        std::uint64_t result{};
+        for (const auto& slot : slots_) result += slot.bytes;
+        return result;
+    }
+
     void retire(auto& pending) {
         for (const auto& slot : slots_) slot.retire(pending);
         slots_.clear();

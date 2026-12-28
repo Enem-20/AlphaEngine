@@ -50,6 +50,13 @@ struct Fullscreen::Effect {
 PostProcess::PostProcess(const VulkanDevice& gpu, const Presentation& display)
     : gpu_(gpu), display_(display), programs_(gpu.device) {}
 
+VkDeviceSize PostProcess::targetBytes() const noexcept {
+    VkDeviceSize result{};
+    for (const auto& target : targets_)
+        for (const auto& image : target.images) result += image.attachment.bytes;
+    return result;
+}
+
 PostProcess::~PostProcess() {
     const auto device = gpu_.device;
     vkDestroyDescriptorPool(device, pool_, nullptr);

@@ -53,6 +53,7 @@ public:
     }
 
     static std::string archivePath(const Lease& lease);
+    static Result<std::string> localRoot(const Lease& lease);
     template<class T> static Result<T*> readPacked(const Lease& lease, SceneCache& cache, const char* key) {
         GameAssets archive;
         if (!cache.contains(key)) {

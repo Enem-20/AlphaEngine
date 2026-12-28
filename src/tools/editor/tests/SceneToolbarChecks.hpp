@@ -51,6 +51,11 @@ inline Status checkSceneToolbar(Surface& ui) {
         return !scene.choosingStep();
     };
     edit.select({2}, 2);
+    edit.object()->components.push_back({"RigidBody2D", {{"capsule", 1}}});
+    if (!click(&SceneToolbar::collider).w || scene.transform.mode() != TransformTool::Mode::Collider)
+        return fail("Missing collider mode for mixed scene overlay");
+    scene.transform.setMode(TransformTool::Mode::Move);
+    edit.object()->components.clear();
     if (!choose(6) || scene.transform.snapMove2D() != 64 || scene.snap || !key(Key::LeftBracket) ||
         scene.transform.snapMove2D() != 32)
         return fail("Canvas snap steps and shortcuts disagree");

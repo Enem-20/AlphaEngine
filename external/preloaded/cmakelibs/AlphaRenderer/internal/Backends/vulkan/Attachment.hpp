@@ -18,6 +18,7 @@ struct Attachment {
     VkImage image{};
     VkDeviceMemory memory{};
     VkImageView view{};
+    VkDeviceSize bytes{};
 
     Status create(const VulkanDevice& gpu, VkExtent2D extent, VkFormat format, VkSampleCountFlagBits samples,
                   VkImageUsageFlags usage, VkImageAspectFlags aspect) {
@@ -42,6 +43,7 @@ struct Attachment {
         const VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, size.size, type};
         if (auto status = createHandle(memory, "Allocate attachment image", vkAllocateMemory, device, &alloc); !status)
             return status;
+        bytes = alloc.allocationSize;
         if (auto status = check(vkBindImageMemory(device, image, memory, 0), "Bind attachment image"); !status)
             return status;
         if ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && hasStencil(format))

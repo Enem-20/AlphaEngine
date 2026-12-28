@@ -200,9 +200,11 @@ class ModelLight {
 };
 #endif
 
+template<class Extra = std::nullptr_t>
 inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, unsigned count,
                      auto&& entry, auto& target, int selected = -1, bool pick = false,
-                     GameMeshRenderer* renderer = nullptr, const std::vector<int>* selectedGroup = nullptr) {
+                     GameMeshRenderer* renderer = nullptr, const std::vector<int>* selectedGroup = nullptr,
+                     Extra extra = nullptr) {
     auto& meshes = renderer ? *renderer : runtime.meshes();
     if (auto result = meshes.begin(view.width, view.height, eye, lens); !result)
         return result;
@@ -250,6 +252,9 @@ inline Status render(Runtime& runtime, View view, Transform eye, Camera3D lens, 
         if (!result)
             return result;
       }
+    }
+    if constexpr (!std::is_same_v<Extra,std::nullptr_t>) {
+        if (auto result = extra(meshes); !result) return result;
     }
     return meshes.submit(target);
 }

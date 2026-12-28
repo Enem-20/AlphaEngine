@@ -133,9 +133,10 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
                          : S(4) * x * y;
         } else {
             S x = half(transform.scale.x), y = half(transform.scale.y), z = half(transform.scale.z);
-            if (rb.sphere) {
+            if (rb.sphere || rb.capsule) {
                 body.radius = contact::minOf(x, contact::minOf(y, z));
-                volume = S(4.1887902f) * body.radius * body.radius * body.radius;
+                if (!rb.sphere) body.half[1] = y - body.radius;
+                volume = (S(4.1887902f) * body.radius + S(6.2831853f) * body.half[1]) * body.radius * body.radius;
             } else {
                 body.half[0] = x;
                 body.half[1] = y;

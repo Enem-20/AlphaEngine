@@ -27,6 +27,7 @@ public:
     std::uint32_t family{}, presentFamily{};
     std::uint32_t timestampBits{};
     bool compute{}, geometry{}, tessellation{}, wireframe{};
+    PFN_vkGetPhysicalDeviceMemoryProperties2KHR memoryProperties{};
     PFN_vkWaitSemaphoresKHR waitSemaphores{};
     PFN_vkQueueSubmit2KHR submit2{};
 };

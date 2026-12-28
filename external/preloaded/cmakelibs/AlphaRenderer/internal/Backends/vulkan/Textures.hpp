@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Presentation.hpp"
+#include <Alpha/Contracts/GpuProfile.hpp>
 #include "ReusePool.hpp"
 #include "../RenderTypes.hpp"
 
@@ -91,6 +92,7 @@ public:
     Textures& operator=(const Textures&) = delete;
     Status init();
     VkDescriptorSetLayout layout() const { return layout_; }
+    GpuMemory memory() const noexcept;
     ShaderLimits limits() const noexcept { return limits_; }
     Result<std::shared_ptr<const TextureBatch>> prepare(std::span<const Quad> quads);
 

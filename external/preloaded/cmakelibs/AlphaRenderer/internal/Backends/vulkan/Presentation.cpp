@@ -52,7 +52,7 @@ struct Adapter {
     std::uint32_t graphics = VK_QUEUE_FAMILY_IGNORED;
     std::uint32_t present = VK_QUEUE_FAMILY_IGNORED;
     std::uint32_t timestampBits{};
-    bool portability{}, timeline{}, sync2{}, compute{};
+    bool portability{}, timeline{}, sync2{}, compute{}, memoryBudget{};
 
     int score() const { return (compute ? 6 : 0) + (graphics == present ? 3 : 0) + timeline + sync2; }
 };
@@ -75,6 +75,7 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
         };
         if (surface && !supports(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
         candidate.portability = supports(portabilitySubset);
+        candidate.memoryBudget = supports(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         if (candidate.portability && !query) continue;
 
         std::uint32_t count{};
@@ -139,6 +140,10 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
     auto adapter = chooseAdapter(instance, surface, options);
     if (!adapter) return std::unexpected(std::move(adapter).error());
     physical = adapter->gpu;
+    // This is a physical-device query. It needs the instance extension, not an extra logical-device feature.
+    if (adapter->memoryBudget)
+        memoryProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceMemoryProperties2KHR"));
     family = adapter->graphics;
     timestampBits = adapter->timestampBits;
     presentFamily = adapter->present;

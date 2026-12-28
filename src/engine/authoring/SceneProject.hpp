@@ -85,6 +85,8 @@ struct SceneProject {
                     }
                     if (component.type == "Camera3D" && !o.spatial())
                         return fail("Camera3D requires a 3D object");
+                    if (component.type == "CharacterController3D" && (!o.spatial() || o.parts.legacyCamera))
+                        return fail("CharacterController3D requires a 3D object");
                     if (!materialPath(component.material) ||
                         (!component.material.empty() && !component.type.starts_with("UI/")))
                         return fail("Invalid UI material on " + o.name);

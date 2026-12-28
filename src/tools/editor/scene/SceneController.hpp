@@ -62,7 +62,7 @@ public:
     SceneToolbar toolbar(Box region, bool spatial, bool keepTitle) const {
         const auto* selected = document_.edit.object();
         const bool overlay = spatial && selected && !selected->spatial();
-        auto bar = SceneToolbar::layout(region, spatial && !overlay, keepTitle);
+        auto bar = SceneToolbar::layout(region, spatial && !overlay, keepTitle, ColliderTool::available(selected));
         bar.overlay = overlay;
         return bar;
     }
@@ -72,7 +72,12 @@ public:
             transform.chooseSnap(stepSpatial_, selected);
     }
     void controls(const SceneToolbar& bar, auto dialogueToolbar) {
+        using Mode = TransformTool::Mode;
+        if (transform.mode() == Mode::Collider && !ColliderTool::available(document_.edit.object()))
+            transform.setMode(Mode::Move);
         if (bar.tools.w) transform.controls(ui_, bar.tools.x, bar.tools.y);
+        if (bar.collider.w && ui_.button(bar.collider, "Collider", transform.mode() == Mode::Collider))
+            transform.setMode(transform.mode() == Mode::Collider ? Mode::Move : Mode::Collider);
         if (bar.focus.w && ui_.button(bar.focus, bar.focus.w > 22 ? "Focus" : "F", false, document_.edit.object()))
             navigation.focus = true;
         if (bar.dialogue.w && dialogueToolbar(bar.dialogue)) return;

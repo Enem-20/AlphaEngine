@@ -25,7 +25,7 @@ namespace Alpha::Engine {
 
 struct Material;
 
-inline constexpr std::uint32_t ModuleABI = 36;
+inline constexpr std::uint32_t ModuleABI = 37;
 
 struct Behaviour;
 

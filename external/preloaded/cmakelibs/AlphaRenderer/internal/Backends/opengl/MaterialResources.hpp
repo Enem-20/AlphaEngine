@@ -2,6 +2,7 @@
 
 #include "MeshCache.hpp"
 #include "TextureUpload.hpp"
+#include <Alpha/Contracts/GpuProfile.hpp>
 
 namespace Alpha::Engine::Render::GL {
 
@@ -38,6 +39,10 @@ class MaterialResources {
     }
 
 public:
+    GpuMemory memory() const noexcept {
+        return {.textures = images_.activeBytes(), .cachedTextures = images_.cachedBytes(), .meshes = meshes_.bytes()};
+    }
+
     Status prepare(const auto& gl, std::span<const Quad> sorted, ShaderLimits limits, bool shared, DrawList& list) {
         last_.resize(limits.samplers + 1);
         selected_.assign(last_.size(), 0);

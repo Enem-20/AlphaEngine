@@ -26,9 +26,9 @@ struct BuildResults {
             ui.fill({x, y + 84, w, 12}, Palette::field);
             int used = int(double(w) * ram.used / ram.total);
             int reserve = int(double(w) * ram.reserve / ram.total);
-            ui.fill({x, y + 84, used, 12}, exceeded ? 0xc96150 : Palette::focus);
+            ui.fill({x, y + 84, used, 12}, exceeded ? Palette::error : Palette::focus);
             if (reserve)
-                ui.fill({x + w - reserve, y + 84, reserve, 12}, 0xc89952);
+                ui.fill({x + w - reserve, y + 84, reserve, 12}, Palette::warning);
             ui.text({x, y + 102, w, 24}, ram.budget(), exceeded ? Palette::error : Palette::warning);
         }
     }

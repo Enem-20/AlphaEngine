@@ -253,6 +253,8 @@ class CanvasView {
             const auto& active = *edit.object();
             const float cx = originX + active.x * scale, cy = originY + active.y * scale;
             const float radius = std::clamp(std::max(active.width, active.height) * scale * .5f + 18.f, 30.f, 72.f);
+            if (transform.mode() == TransformTool::Mode::Collider)
+                TransformTool::collider2D(frame, visible, active, float(originX), float(originY), scale);
             TransformTool::draw2D(ui, visible, cx, cy, radius, transform.mode(), transform.activeAxis());
         }
         if (border) {

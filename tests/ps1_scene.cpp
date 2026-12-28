@@ -784,6 +784,13 @@ static_assert(sizeof(Payload) * count > GameLimits::componentBytes);
 
 void checkScene(detail::SceneObjects& scene) {
     CHECK(scene.size() == count && scene.extent() == count);
+    unsigned objects{}, visible{};
+    std::as_const(scene).each<detail::SceneObject>([&](const auto&) { ++objects; });
+    scene.eachVisible<detail::SceneObject>([](unsigned id) { return id != 2; }, [&](auto& object) {
+        CHECK(object.id() != 2);
+        ++visible;
+    });
+    CHECK(objects == count && visible + 1 == objects);
     unsigned seen{};
     scene.each<Payload>([&](const Payload&) { ++seen; });
     CHECK(seen == std::size(sparse));

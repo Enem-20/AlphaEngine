@@ -95,6 +95,13 @@ private:
     }
 
 public:
+    std::uint64_t activeBytes() const noexcept {
+        std::uint64_t result{};
+        for (const auto& [_, image] : images_) result += image.bytes();
+        return result;
+    }
+    std::uint64_t cachedBytes() const noexcept { return bytes_; }
+
     Result<unsigned> resolve(const auto& gl, Key key, const Texture* pixels, bool shared, bool& uploaded,
                              std::optional<Clock::time_point> now = {}) {
         if (auto active = images_.find(key); active != images_.end()) return active->second.activate(shared);

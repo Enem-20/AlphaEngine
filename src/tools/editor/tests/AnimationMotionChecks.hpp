@@ -1,5 +1,9 @@
 #pragma once
 #include "AnimationStorage.hpp"
+#include "AnimationGraph.hpp"
+#include <Alpha/Engine/Authoring/AnimationPreview.hpp>
+#include <Alpha/Engine/Authoring/SceneObject.hpp>
+#include <Alpha/Engine/Authoring/LevelFormat.hpp>
 #include <Alpha/Engine/Drawable.hpp>
 
 namespace Editor {
@@ -57,7 +61,10 @@ Connections: {
 "skin":0,
 "mesh":0}],
 "skins":[{"joints":[0]}],
-"meshes":[{"primitives":[{"attributes":{"POSITION":2,
+"materials":[{"name":"Body"},{"name":"Coat"}],
+"meshes":[{"primitives":[{"material":0,"attributes":{"POSITION":2,
+"JOINTS_0":4,
+"WEIGHTS_0":5}},{"material":1,"attributes":{"POSITION":2,
 "JOINTS_0":4,
 "WEIGHTS_0":5}}]}],
 "buffers":[{"byteLength":160,
@@ -116,6 +123,9 @@ Connections: {
         return fail("Invalid glTF hierarchy or unsafe buffer accepted");
     auto parsed = Authoring::AnimationGLTF::read(gltf);
     if (!parsed) return fail(parsed.error());
+    if (parsed->parts.size()!=2 || parsed->parts[1].material!="Coat" ||
+        parsed->skin(1).vertices.size()!=3 || !parsed->skin(2).vertices.empty())
+        return fail("Missing material or geometry in second primitive");
     auto& rig = parsed->asset;
     if (rig.bones.size()!=2 || rig.clips.size()!=2 || !Anim::sample(rig,{1},.5f,pose) ||
         !close(pose[0].world.x.y,1)) return fail("glTF quaternion interpolation");
@@ -152,7 +162,43 @@ Connections: {
     if (storage.sources() != std::vector<std::string>{rig.skinSource} || storage.model("../Test.gltf",30))
         return fail("Animation source directory");
     if (!storage.header(rig,"Walk") || !std::filesystem::exists(root/"assets/shaders/Walk_skin.slang") ||
+        !std::filesystem::exists(root/"assets/shaders/Walk_skin1.slang") ||
         storage.header(rig,"Walk")) return fail("Export rig with shader or collision protection");
+    AnimationDocument doc;
+    doc.install(rig);
+    if (!AnimationGraph::connect(doc,{1},{0},2) || doc.asset().transitions.size()!=2 ||
+        AnimationGraph::connect(doc,{0},{0},2)) return fail("Graph link creation or invalid self-link");
+    doc.undo(false);
+    if (doc.asset().transitions.size()!=1) return fail("Undo graph link");
+    doc.undo(true);
+    if (doc.asset().transitions.size()!=2) return fail("Redo graph link");
+    if (!storage.header(doc.asset(),"Walk",nullptr,true) || !storage.header(rig,"Walk",nullptr,true))
+        return fail("Animation re-export after graph edit");
+    if (!storage.header(rig,"Protected") ||
+        !writeDocumentFile(root/"src/animations/Protected.hpp","custom code") ||
+        storage.header(rig,"Protected",nullptr,true)) return fail("Changed animation header was overwritten");
+    if (!doc.edit("Preview",[](auto& data){data.motionRoot=-1;}) || !storage.save(doc,"Walk"))
+        return fail("Saving character preview");
+    using SceneItem = Authoring::SceneObject<Authoring::LevelFormat>;
+    std::vector<SceneItem> items(2);
+    items[0].components = {{"Animator",{{"rig",0,"Walk"},{"group",42}}},
+                           {"SkinnedMeshRenderer",{{"material",0,"materials/body.mat"}}}};
+    items[1].components = {{"SkinnedMeshRenderer",{{"group",42},{"part",1},{"material",0,"materials/coat.mat"}}}};
+    Authoring::AnimationPreview preview;
+    preview.update(root,1,items,.5f);
+    if (!preview.error().empty()) return fail(preview.error());
+    if (preview.meshes.size()!=2 || !close(preview.meshes[0].vertices[1].x,2) ||
+        !close(preview.meshes[1].vertices[1].x,2) || preview.meshes[1].material!="materials/coat.mat")
+        return fail("Animated scene preview did not share a pose");
+    items[0].components[0].fields.push_back({"playing",0});
+    preview.update(root,1,items,.25f);
+    if (preview.meshes.size()!=2 || !close(preview.meshes[1].vertices[1].x,2)) return fail("Preview pause");
+    items[1].components[0].fields[1].value=2;
+    preview.update(root,1,items,.25f);
+    if (preview.meshes.size()!=1 || preview.error().empty()) return fail("Preview accepted missing mesh");
+    items.clear();
+    preview.update(root,2,items,.25f);
+    if (!preview.meshes.empty() || !preview.error().empty()) return fail("Stale preview on scene switch");
     Anim::Asset test;
     test.bones = {{"Root"},{"Elbow",0,{{1,0,0}}}};
     for (bool spatial : {false,true}) {

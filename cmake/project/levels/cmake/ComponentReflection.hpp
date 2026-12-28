@@ -1,7 +1,10 @@
 #pragma once
 
 #include "PropertySchema.hpp"
+#include <Alpha/Engine/CharacterController3D.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
+#include <Alpha/Engine/Animator.hpp>
+#include <Alpha/Engine/SkinnedMeshRenderer.hpp>
 #include <string>
 #include <type_traits>
 
@@ -15,6 +18,10 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if !ALPHA_PS1 || ALPHA_SCENE_ANIMATION
+    visit.template operator()<Alpha::Engine::Animator>("Animator");
+    visit.template operator()<Alpha::Engine::SkinnedMeshRenderer>("SkinnedMeshRenderer");
+#endif
 #if !ALPHA_PS1 || ALPHA_SCENE_MESH_LOD
     visit.template operator()<MeshLod>("MeshLod");
 #endif
@@ -29,6 +36,12 @@ inline void componentTypes(auto&& visit) {
 #endif
 #if ALPHA_PHYSICS_3D
     visit.template operator()<Components::RigidBody3D>("RigidBody3D");
+#endif
+#if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_3D
+    visit.template operator()<Alpha::Engine::Physics::CharacterController3D>("CharacterController3D");
+#endif
+#if !ALPHA_PS1 || ALPHA_SCENE_COLLIDER_SIZE
+    visit.template operator()<Alpha::Engine::Physics::ColliderSize>("ColliderSize");
 #endif
 #if ALPHA_HAS_STATIC_REFLECTION
     using namespace std::meta;
@@ -95,6 +108,17 @@ template <class T> void properties(T& value, auto&& visit) {
     if constexpr (std::is_same_v<T, Camera3D>) {
         visit("priority", value.priority);
         visit("verticalFov", value.verticalFov);
+    } else if constexpr (std::is_same_v<T, Alpha::Engine::Physics::ColliderSize>) {
+        visit("width", value.width);
+        visit("height", value.height);
+        visit("depth", value.depth);
+    } else if constexpr (std::is_same_v<T, Alpha::Engine::Physics::CharacterController3D>) {
+        visit("radius", value.radius);
+        visit("height", value.height);
+        visit("slopeLimit", value.slopeLimit);
+        visit("stepHeight", value.stepHeight);
+        visit("snapDistance", value.snapDistance);
+        visit("skin", value.skin);
     } else if constexpr (std::is_same_v<T, MeshLod>) {
         visit("medium", value.medium);
         visit("mediumDistance", value.mediumDistance);
@@ -114,7 +138,23 @@ template <class T> void properties(T& value, auto&& visit) {
 #if ALPHA_HAS_STATIC_REFLECTION
     else visitProperties(value, visit);
 #else
-    else if constexpr (std::is_same_v<T, Components::Health>)
+    else if constexpr (std::is_same_v<T, Alpha::Engine::Animator>) {
+        visit("rig", value.rig);
+        visit("group", value.group);
+        visit("clip", value.clip);
+        visit("tree", value.tree);
+        visit("playing", value.playing);
+        visit("speed", value.speed);
+        visit("input0", value.input0);
+        visit("input1", value.input1);
+        visit("input2", value.input2);
+        visit("input3", value.input3);
+    } else if constexpr (std::is_same_v<T, Alpha::Engine::SkinnedMeshRenderer>) {
+        visit("group", value.group);
+        visit("part", value.part);
+        visit("material", value.material);
+        visit("visible", value.visible);
+    } else if constexpr (std::is_same_v<T, Components::Health>)
         visit("hp", value.hp);
     else if constexpr (std::is_same_v<T, Components::SceneExit>)
         visit("enabled", value.enabled);
@@ -128,6 +168,7 @@ template <class T> void properties(T& value, auto&& visit) {
             visit("capsule", value.capsule);
         } else {
             visit("sphere", value.sphere);
+            visit("capsule", value.capsule);
             visit("vz", value.vz);
         }
         visit("lockRotation", value.lockRotation);

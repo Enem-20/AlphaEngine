@@ -31,11 +31,32 @@ struct AnimationImport {
         if (!bytes) return fail(bytes.error());
         auto result = extension(file)==".fbx" ? AnimationFBX::read(*bytes,fps) :
                                                  AnimationGLTF::read(*bytes,file.parent_path(),fps);
-        if (result && !result->vertices.empty()) {
+        if (result && !result->parts.empty()) {
             auto text = relative.generic_u8string();
             result->asset.skinSource.assign(text.begin(),text.end());
         }
         return result;
+    }
+
+    static Result<AnimationSource> model(const Path& project,std::string_view key,unsigned fps) {
+        auto sep = key.find('/');
+        if (sep == key.npos || (key.substr(0,sep)!="animation-sources" && key.substr(0,sep)!="assets"))
+            return fail("Choose a model under animation-sources or assets");
+        auto path = key.substr(sep+1);
+        auto result = load(project/std::string(key.substr(0,sep)),std::u8string(path.begin(),path.end()),fps);
+        if (result && !result->parts.empty()) result->asset.skinSource = key;
+        return result;
+    }
+
+    static Result<AnimationSource> rebind(const Path& project,const Animation::Asset& asset) {
+        auto source = model(project,asset.skinSource,asset.fps);
+        if (!source) return fail(source.error());
+        if (source->parts.empty() || source->asset.bones.size()!=asset.bones.size())
+            return fail("Skin or skeleton changed. Reimport before export");
+        for (unsigned i=0;i<asset.bones.size();++i)
+            if (asset.bones[i].name!=source->asset.bones[i].name || asset.bones[i].parent!=source->asset.bones[i].parent)
+                return fail("Bone names and parents must match the skin source");
+        return source;
     }
 
     static std::string shader(unsigned jointCount) {

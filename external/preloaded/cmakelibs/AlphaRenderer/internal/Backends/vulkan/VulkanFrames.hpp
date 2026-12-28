@@ -23,6 +23,7 @@ public:
     VulkanFrames(const JobService&, const std::uint32_t&, const VulkanDevice&, VkSurfaceKHR, VkDescriptorSetLayout,
                  FrameOutput output = {});
     ~VulkanFrames();
+    VkDeviceSize targetBytes() const noexcept;
     VulkanFrames(const VulkanFrames&) = delete;
     VulkanFrames& operator=(const VulkanFrames&) = delete;
 

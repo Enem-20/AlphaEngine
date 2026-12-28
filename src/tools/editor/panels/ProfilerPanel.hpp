@@ -1,33 +1,43 @@
 #pragma once
 
 #include "Surface.hpp"
+#include "BuildReport.hpp"
 #include <Alpha/Engine/FrameProfiler.hpp>
 
 namespace Editor {
 class ProfilerPanel {
     using Profiler = Alpha::Engine::FrameProfiler;
-    enum class View { CPU, GPU, Allocations, Sizes };
+    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds };
+    static constexpr std::array<std::string_view, 6> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build"};
     Profiler profiler_;
     View view_{};
     bool hottest_{};
     int offset_{};
-    static std::uint64_t peakResidentBytes();
+    BuildReport targets_;
+    void memory(Surface&, Box);
     void chart(Surface& ui, Box box, const Profiler::History& history) const;
     void systems(Surface& ui, Box box);
 
 public:
+    void builds(const BuildReport& report) {
+        targets_.clear();
+        for (const auto& item : report)
+            if (item.memory) targets_.push_back(item);
+        if (view_ == View::Builds) offset_ = 0;
+    }
     std::string_view view() const {
-        return view_ == View::CPU ? "CPU" : view_ == View::GPU ? "GPU" : view_ == View::Sizes ? "Sizes" : "Alloc";
+        return labels[static_cast<unsigned>(view_)];
     }
     bool hottest() const { return hottest_; }
     void restore(std::string_view view, bool hottest) {
-        view_ = view == "GPU" ? View::GPU : view == "Alloc" ? View::Allocations : view == "Sizes" ? View::Sizes : View::CPU;
+        const auto found = std::ranges::find(labels, view);
+        view_ = found == labels.end() ? View::CPU : static_cast<View>(found - labels.begin());
         hottest_ = hottest;
         offset_ = 0;
     }
     bool recording() const { return profiler_.recording(); }
     [[nodiscard]] auto frame(Alpha::Engine::Runtime& runtime) {
-        return profiler_.frame(runtime, profiler_.recording() ? peakResidentBytes() : 0);
+        return profiler_.frame(runtime);
     }
     void draw(Surface& ui, Box box);
 };

@@ -24,14 +24,18 @@ class World3D {
     reactphysics3d::RigidBody* create(V p, V angles, V size, reactphysics3d::BodyType type,
                                       bool sphere = false, float density = 1, float friction = .3f,
                                       float bounce = 0, bool gravity = true, bool lock = false,
-                                      float damping = 0) {
+                                      float damping = 0, bool capsule = false) {
         if (!world_) return nullptr;
         auto* body = world_->createRigidBody({p, Q::fromEulerAngles(angles)});
         if (!body) return nullptr;
         V extent{std::max(.005f, size.x / 2), std::max(.005f, size.y / 2), std::max(.005f, size.z / 2)};
         reactphysics3d::CollisionShape* shape;
+        const float radius = std::min({extent.x, extent.y, extent.z});
+        if (capsule && extent.y <= radius) sphere = true;
         if (sphere)
-            shape = common_.createSphereShape(std::min({extent.x, extent.y, extent.z}));
+            shape = common_.createSphereShape(radius);
+        else if (capsule)
+            shape = common_.createCapsuleShape(radius, 2 * (extent.y - radius));
         else
             shape = common_.createBoxShape(extent);
         if (!shape) {
@@ -42,6 +46,7 @@ class World3D {
         if (!collider) {
             world_->destroyRigidBody(body);
             if (sphere) common_.destroySphereShape(static_cast<reactphysics3d::SphereShape*>(shape));
+            else if (capsule) common_.destroyCapsuleShape(static_cast<reactphysics3d::CapsuleShape*>(shape));
             else common_.destroyBoxShape(static_cast<reactphysics3d::BoxShape*>(shape));
             return nullptr;
         }

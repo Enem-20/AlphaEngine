@@ -6,14 +6,29 @@
 #include <fstream>
 
 namespace Alpha::Engine::Authoring {
-struct AnimationSource {
-    static constexpr std::size_t byteBudget = 64 * 1024 * 1024, maxVertices = 262144;
-    Animation::Asset asset;
+struct AnimationPart {
+    std::string material;
     std::vector<Animation::Joint> joints;
     std::vector<Animation::Weights> weights;
     std::vector<ModelVertex> vertices;
     std::vector<std::uint32_t> indices;
     Animation::Skin skin() const { return {joints,weights,vertices,indices}; }
+};
+struct AnimationSource {
+    static constexpr std::size_t byteBudget = 64 * 1024 * 1024, maxVertices = 262144;
+    Animation::Asset asset;
+    std::vector<AnimationPart> parts;
+    std::size_t vertexCount{}, indexCount{};
+    bool reservePart(std::size_t v, std::size_t i) {
+        if (!v || !i || parts.size() >= 1024 || v > maxVertices-vertexCount || i > 6*maxVertices-indexCount)
+            return false;
+        vertexCount += v;
+        indexCount += i;
+        return true;
+    }
+    Animation::Skin skin(unsigned part = 0) const {
+        return part < parts.size() ? parts[part].skin() : Animation::Skin{};
+    }
     static Result<std::string> bytes(const std::filesystem::path& path, std::size_t budget = byteBudget) {
         std::error_code error;
         if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path,error)))
@@ -62,16 +77,18 @@ struct AnimationSource {
     Result<AnimationSource> finish() && {
         if (asset.clips.empty()) asset.clips.push_back({"Bind",1,true,{}});
         if (auto result = Animation::File::validate(asset); !result) return fail(result.error());
-        if (!vertices.empty() && !skin().valid(unsigned(asset.bones.size()))) return fail("Invalid skin binding");
         auto finite = [](Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
-        for (auto& joint : joints) {
-            const auto& m = joint.inverse;
-            if (!finite(m.x) || !finite(m.y) || !finite(m.z) || !finite(m.origin))
-                return fail("Invalid inverse bind matrix");
+        for (auto& part : parts) {
+            if (!part.skin().valid(unsigned(asset.bones.size()))) return fail("Invalid skin binding");
+            for (auto& joint : part.joints) {
+                const auto& m = joint.inverse;
+                if (!finite(m.x) || !finite(m.y) || !finite(m.z) || !finite(m.origin))
+                    return fail("Invalid inverse bind matrix");
+            }
+            for (auto& v : part.vertices)
+                if (!finite({v.x,v.y,v.z}) || !finite({v.nx,v.ny,v.nz}) || !std::isfinite(v.u) || !std::isfinite(v.v))
+                    return fail("Invalid skin vertex");
         }
-        for (auto& v : vertices)
-            if (!finite({v.x,v.y,v.z}) || !finite({v.nx,v.ny,v.nz}) || !std::isfinite(v.u) || !std::isfinite(v.v))
-                return fail("Invalid skin vertex");
         return std::move(*this);
     }
 };

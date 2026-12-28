@@ -7,9 +7,10 @@
 
 namespace Alpha::Engine {
 
-namespace detail { struct DiscReadWindow; }
+namespace detail { struct DiscReadWindow; class WorldReader; }
 
 class GameAssets {
+    friend class detail::WorldReader;
     static constexpr unsigned sectorBytes = 2048, payload = 2044;
     static constexpr unsigned headerBytes = 16, recordBytes = 20, orderBytes = 4;
     static unsigned word(const unsigned char* data) {
@@ -112,6 +113,7 @@ class GameAssets {
 public:
     class Stream {
         friend class GameAssets;
+        friend class detail::WorldReader;
         GameAssets* source_{};
         unsigned generation_{}, base_{}, size_{}, cursor_{};
 

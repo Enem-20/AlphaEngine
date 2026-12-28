@@ -2,6 +2,9 @@
 
 #include <concepts>
 #include <cstddef>
+#if __has_include(<filesystem>)
+#include <filesystem>
+#endif
 #include <type_traits>
 #include <utility>
 #include <Alpha/Engine/GameObject.hpp>

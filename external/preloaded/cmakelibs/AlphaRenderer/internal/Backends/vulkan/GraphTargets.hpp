@@ -17,6 +17,7 @@ public:
 
     GraphTargets(const VulkanDevice&, const Presentation&, Pipeline&);
     ~GraphTargets();
+    VkDeviceSize targetBytes() const noexcept;
     GraphTargets(const GraphTargets&) = delete;
     GraphTargets& operator=(const GraphTargets&) = delete;
 

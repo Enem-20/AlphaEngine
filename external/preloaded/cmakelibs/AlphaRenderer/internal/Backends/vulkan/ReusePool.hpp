@@ -35,6 +35,8 @@ class ReusePool {
 public:
     ReusePool(std::uint64_t budget, unsigned limit) : budget_(budget), limit_(limit) {}
 
+    std::uint64_t bytes() const noexcept { return total_; }
+
     void advance(Clock::time_point now) {
         ++frame_;
         now_ = now;

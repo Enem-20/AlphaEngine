@@ -45,7 +45,8 @@ struct ComponentAttachment {
             return Check::Duplicate;
         if (entry.type.empty() || (entry.type == "Camera3D" && !object.spatial()) ||
             (entry.type == "RigidBody2D" && object.spatial()) ||
-            (entry.type == "RigidBody3D" && (!object.spatial() || object.parts.legacyCamera)) ||
+            ((entry.type == "RigidBody3D" || entry.type == "CharacterController3D") &&
+             (!object.spatial() || object.parts.legacyCamera)) ||
             (doc.catalog && !doc.catalog->allow(entry, object.components)))
             return Check::Forbidden;
         return Check::Available;

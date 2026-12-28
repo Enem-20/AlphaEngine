@@ -56,13 +56,13 @@ configure("" "" "" "dynamic = true")
 configure("" "absent.json" "file not found")
 file(WRITE "${project}/limits.json" [=[
 {
-    "objects": 41, "widgets": 9, "drawCommands": 2048,
+    "streamBytes": 123456, "objects": 41, "widgets": 9, "drawCommands": 2048,
     "desktop": { "dynamic": false, "widgets": 25 },
-    "ps1": { "objects": 18, "drawCommands": 63, "luaInstances": 3, "objectNameBytes": 40 }
+    "ps1": { "streamBytes": 32768, "objects": 18, "drawCommands": 63, "luaInstances": 3, "objectNameBytes": 40 }
 }
 ]=])
-configure("" "" "" "dynamic = false" "objects = 41" "widgets = 25" "drawCommands = 2048")
-configure(64 "" "" "dynamic = false" "objects = 18" "widgets = 9" "drawCommands = 63" "luaInstances = 3" "objectNameBytes = 40")
+configure("" "" "" "dynamic = false" "objects = 41" "widgets = 25" "drawCommands = 2048" "streamBytes = 123456")
+configure(64 "" "" "dynamic = false" "objects = 18" "widgets = 9" "streamBytes = 32768" "drawCommands = 63" "luaInstances = 3" "objectNameBytes = 40")
 configure(62 "" "drawCommands exceeds")
 file(WRITE "${project}/custom.json" [=[{"luaBytes":32768,"resources":21}]=])
 configure("" "custom.json" "" "dynamic = true" "luaBytes = 32768" "resources = 21")
@@ -72,6 +72,8 @@ function(reject json message)
     configure(256 invalid.json "${message}")
 endfunction()
 
+reject([=[{"ps1":{"streamBytes":2097153}}]=] "streamBytes exceeds")
+reject([=[{"streamBytes":0}]=] "positive 32-bit")
 reject("[" "JSON object")
 reject("[]" "JSON object")
 reject([=[{"ps1":false}]=] "must be an object")

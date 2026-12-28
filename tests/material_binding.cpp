@@ -52,14 +52,17 @@ static void textureReuse() {
     const auto first = draw(1, nearest);
     const auto second = draw(2, nearest);
     CHECK(first != second);
+    CHECK(cache.activeBytes() == 2 * 16 * 16 * 4 && !cache.cachedBytes());
     retire();
+    CHECK(!cache.activeBytes() && cache.cachedBytes() == 2 * 16 * 16 * 4);
     CHECK(draw(1, nearest, true, false) == first);
+    CHECK(cache.activeBytes() == 1024 && cache.cachedBytes() == 1024);
     CHECK(draw(3, MaterialFilter::Linear) != second);
     retire();
     CHECK(draw(4, nearest) == second);
     CHECK(draw(5, nearest) != first);
     cache.clear(gl);
-    CHECK(gl.live.empty());
+    CHECK(gl.live.empty() && !cache.activeBytes() && !cache.cachedBytes());
     bool uploaded{};
     for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {i, nearest}, &large, false, uploaded, now));
     retire();

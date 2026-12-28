@@ -51,6 +51,7 @@ class PostProcess final {
 public:
     PostProcess(const VulkanDevice&, const Presentation&);
     ~PostProcess();
+    VkDeviceSize targetBytes() const noexcept;
     PostProcess(const PostProcess&) = delete;
     PostProcess& operator=(const PostProcess&) = delete;
 

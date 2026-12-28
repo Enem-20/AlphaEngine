@@ -8,7 +8,7 @@
 namespace Alpha::Engine::Render::GL {
 
 class MeshCache {
-    struct Stream { GLuint id; bool used; };
+    struct Stream { GLuint id; bool used; std::uint64_t bytes; };
     std::map<std::uint64_t, Geometry> geometry_;
     std::map<std::uint64_t, Stream> streams_;
 
@@ -20,6 +20,7 @@ class MeshCache {
             std::ranges::any_of(data.indices, [&](auto index) { return index >= data.vertices.size(); }))
             return fail("Invalid OpenGL model geometry");
         Geometry result{};
+        result.bytes = data.vertices.size_bytes() + data.indices.size_bytes();
         result.indexCount = static_cast<GLsizei>(data.indices.size());
         gl.generateBuffers(2, result.buffers.data());
         gl.bindBuffer(GL_ARRAY_BUFFER, result.buffers[0]);
@@ -44,6 +45,7 @@ class MeshCache {
         auto [entry, inserted] = streams_.try_emplace(stream.version);
         auto& vbo = entry->second;
         if (inserted) {
+            vbo.bytes = stream.data.size() * sizeof(float);
             gl.generateBuffers(1, &vbo.id);
             gl.bindBuffer(GL_ARRAY_BUFFER, vbo.id);
             gl.bufferData(GL_ARRAY_BUFFER, stream.data.size() * sizeof(float), stream.data.data(), GL_STATIC_DRAW);
@@ -60,6 +62,13 @@ class MeshCache {
     }
 
 public:
+    std::uint64_t bytes() const noexcept {
+        std::uint64_t result{};
+        for (const auto& [_, mesh] : geometry_) result += mesh.bytes;
+        for (const auto& [_, stream] : streams_) result += stream.bytes;
+        return result;
+    }
+
     struct Binding {
         const Geometry* mesh{};
         GLuint attributes{};

@@ -441,12 +441,17 @@ public:
             if ((components && ...)) visit(*components...);
         };
         eachObject([&](SceneObject& object) {
-            if (visible(object.id())) match(object.getComponent<T>()...);
+            if (!visible(object.id())) return;
+            if constexpr (sizeof...(T) == 1 && (std::is_same_v<std::remove_cv_t<T>, SceneObject> && ...))
+                match(&object);
+            else match(object.getComponent<T>()...);
         });
     }
     template<class... T, class F> void each(F&& visit) const {
         eachObject([&](const SceneObject& object) {
-            if ((object.getComponent<T>() && ...)) visit(*object.getComponent<T>()...);
+            if constexpr (sizeof...(T) == 1 && (std::is_same_v<std::remove_cv_t<T>, SceneObject> && ...))
+                visit(object);
+            else if ((object.getComponent<T>() && ...)) visit(*object.getComponent<T>()...);
         });
     }
 

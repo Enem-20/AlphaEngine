@@ -10,6 +10,10 @@ template<class Body> void checkBody(bool spatial) {
     ScenePhysics scene;
     auto* object = MUST(runtime.createObject("body"));
     Body initial;
+    if constexpr (std::is_same_v<Body, RigidBody3D>) {
+        initial.capsule = true;
+        MUST(object->addComponent(ColliderSize{1, 2, 1}));
+    }
     initial.gravity = 0;
     initial.vx = 1;
     MUST(object->addComponent(initial));

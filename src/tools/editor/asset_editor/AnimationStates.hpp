@@ -1,10 +1,12 @@
 #pragma once
 #include "AnimationControls.hpp"
+#include "AnimationGraph.hpp"
 
 namespace Editor {
 class AnimationStates {
     int scroll_{};
     unsigned input_{};
+    AnimationGraph diagram_;
     static constexpr std::string_view triggers[]{"Above","Below","Finished"};
     static void edge(Surface& ui, Box row, AnimationDocument& d, AnimationControls& c, unsigned index) {
         auto e = d.asset().transitions[index];
@@ -49,6 +51,12 @@ class AnimationStates {
     }
 
   public:
+    bool graph{true};
+    void diagram(Surface& ui,Box bounds,AnimationDocument& d,AnimationControls& c) {
+        diagram_.draw(ui,bounds,d,c,input_,scroll_);
+    }
+    void cancel() { diagram_.cancel(); }
+    bool linking() const { return diagram_.linking(); }
     void draw(Surface& ui, Box b, AnimationDocument& d, AnimationControls& c) {
         auto& asset = d.asset();
         int x = b.x+9, y = b.y+1;
@@ -57,9 +65,7 @@ class AnimationStates {
             Anim::Target destination;
             if (d.player.target == destination)
                 destination = asset.clips.size()>1 ? Anim::Target{1} : Anim::Target{0,true};
-            c.report(d.edit("Transition",[&](auto& a) {
-                a.transitions.push_back({d.player.target,destination,Anim::Trigger::Above,input_,.5f,d.fade});
-            }));
+            c.report(AnimationGraph::connect(d,d.player.target,destination,input_));
             scroll_ = total;
             return;
         }

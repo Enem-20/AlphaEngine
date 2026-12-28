@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ColliderTool.hpp"
 #include <Alpha/Engine/Authoring/DebugDraw.hpp>
 #include <Alpha/Engine/Authoring/LevelFormat.hpp>
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
@@ -24,7 +25,7 @@ class DebugGeometry {
         float scale;
 
         void render(const Transform& pose, Point size, const Sprite* clip, bool bounds,
-                    bool collider, bool circle, bool capsule) const {
+                    bool collider, bool circle, bool capsule, Vec3 colliderSize) const {
             const auto angle = pose.rotation.z * Basis::rad;
             const Point right{std::cos(angle), std::sin(angle)}, down{-right.y, right.x};
             const Point center = origin + Point{pose.position.x, pose.position.y} * scale;
@@ -38,7 +39,7 @@ class DebugGeometry {
                 draw.box(position, extent, Draw::color(Draw::Bounds), angle);
             }
             if (!collider || !draw.enabled(Draw::Colliders)) return;
-            size = size * scale;
+            size = Point{colliderSize.x, colliderSize.y} * scale;
             const auto color = Draw::color(Draw::Colliders);
             const auto radius = std::min(size.x, size.y) * .5f;
             if (circle) draw.circle(center, radius, color);
@@ -98,21 +99,11 @@ class DebugGeometry {
                     if (i & bit) line(points[i ^ bit], points[i], Draw::color(layer));
             }
         }
-        void collider(const Transform& pose, bool sphere) const {
-            if (!sphere) return box(pose, Draw::Colliders);
-            const float radius = .5f * std::min({std::abs(pose.scale.x), std::abs(pose.scale.y), std::abs(pose.scale.z)});
-            const auto p = local(pose.position);
-            for (int axis = 0; axis < 3; ++axis) {
-                Vec3 last{};
-                for (int i = 0; i <= 24; ++i) {
-                    const float a = i * 15.f * Basis::rad;
-                    const auto x = std::cos(a) * radius, y = std::sin(a) * radius;
-                    const Vec3 next{p.x + (axis == 0 ? 0 : x), p.y + (axis == 1 ? 0 : axis == 0 ? x : y),
-                                    p.z + (axis == 2 ? 0 : y)};
-                    if (i) line(last, next, Draw::color(Draw::Colliders));
-                    last = next;
-                }
-            }
+        void collider(Transform pose, Vec3 size, bool sphere, bool capsule) const {
+            pose.scale = size;
+            ColliderTool::outline(pose, true, sphere, capsule, [&](Vec3 a, Vec3 b) {
+                line(local(a), local(b), Draw::color(Draw::Colliders));
+            });
         }
         void model(Runtime& runtime, const Transform& pose, const auto& path) const {
             auto mesh = runtime.resources().load<Alpha::Engine::Model>(path);
@@ -148,14 +139,22 @@ class DebugGeometry {
             };
             if (!item.spatial()) {
                 canvas.render(pose, {p.rectangle.width, p.rectangle.height}, bounds ? spriteFor(item) : nullptr, bounds,
-                              body("RigidBody2D"), item.bits("RigidBody2D", "circle", 0), item.bits("RigidBody2D", "capsule", 0));
+                              body("RigidBody2D"), item.bits("RigidBody2D", "circle", 0), item.bits("RigidBody2D", "capsule", 0),
+                              body("RigidBody2D") ? ColliderTool::size(item) : Vec3{});
             } else if (lens) {
                 if (bounds) {
                     if (p.model) camera.model(runtime, pose, p.model);
                     else camera.box(pose, Draw::Bounds);
                     if (p.secondary) camera.box(p.primitiveTransform(), Draw::Bounds);
                 }
-                if (body("RigidBody3D")) camera.collider(pose, item.bits("RigidBody3D", "sphere", 0));
+                if (body("CharacterController3D")) {
+                    auto upright = pose;
+                    upright.rotation = {};
+                    camera.collider(upright, ColliderTool::size(item), false, true);
+                } else if (body("RigidBody3D")) {
+                    camera.collider(pose, ColliderTool::size(item), item.bits("RigidBody3D", "sphere", 0),
+                                    item.bits("RigidBody3D", "capsule", 0));
+                }
             }
         }
     }
@@ -200,7 +199,9 @@ class DebugGeometry {
                 const auto it = clips.find(item.id());
                 canvas.render(pose, rect ? Point{rect->width, rect->height} : Point{1, 1},
                               it == clips.end() ? nullptr : it->second, rect && visible,
-                              flat, flat && flat->circle, flat && flat->capsule);
+                              flat, flat && flat->circle, flat && flat->capsule,
+                              flat ? Physics::ColliderSize::forObject(item, {rect ? rect->width : 1.f,
+                                                                           rect ? rect->height : 1.f, 1.f}) : Vec3{});
             }
             if (!lens) return;
             if (visible) {
@@ -215,8 +216,16 @@ class DebugGeometry {
                     camera.box(primitive, Draw::Bounds);
                 }
             }
-            if (draw.enabled(Draw::Colliders))
-                if (auto* body = item.getComponent<Physics::RigidBody3D>()) camera.collider(pose, body->sphere);
+            if (draw.enabled(Draw::Colliders)) {
+                if (auto* controller = item.getComponent<Physics::CharacterController3D>()) {
+                    auto upright = pose;
+                    upright.rotation = {};
+                    const float diameter = 2.f * controller->radius;
+                    camera.collider(upright, {diameter, controller->height, diameter}, false, true);
+                } else if (auto* body = item.getComponent<Physics::RigidBody3D>()) {
+                    camera.collider(pose, Physics::ColliderSize::forObject(item, pose.scale), body->sphere, body->capsule);
+                }
+            }
         });
     }
 };

@@ -1,4 +1,5 @@
 #include "Textures.hpp"
+#include "MemoryBudget.hpp"
 #include "MappedBuffer.hpp"
 #include "Attachment.hpp"
 #include "Pipeline.hpp"
@@ -124,6 +125,16 @@ struct SampledImage {
         vkFreeMemory(device, memory, nullptr);
     }
 };
+
+GpuMemory Textures::memory() const noexcept {
+    GpuMemory result;
+    vulkan::readMemoryBudget(result, gpu_, memory_);
+    result.cachedTextures = recycled_.bytes();
+    for (const auto& [_, image] : images_) result.textures += image->bytes;
+    for (const auto& [_, mesh] : models_)
+        result.meshes += mesh->indexOffset + sizeof(std::uint32_t) * mesh->indexCount;
+    return result;
+}
 
 void TextureBatch::upload(VkCommandBuffer command) const {
     if (!geometryCopies_.empty()) {

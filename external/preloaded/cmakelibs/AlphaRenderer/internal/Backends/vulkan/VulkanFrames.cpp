@@ -183,6 +183,14 @@ Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
     return resize(size, mode, nullptr);
 }
 
+VkDeviceSize VulkanFrames::targetBytes() const noexcept {
+    VkDeviceSize result{};
+    if (graph_) result += graph_->targetBytes();
+    if (post_) result += post_->targetBytes();
+    for (const auto& target : targets_) result += target.depth.bytes + target.color.bytes;
+    return result;
+}
+
 VulkanFrames::~VulkanFrames() {
     vkDeviceWaitIdle(gpu_.device);
     clearTargets();

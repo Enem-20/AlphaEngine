@@ -32,6 +32,18 @@ struct BodyRevision {
 };
 
 struct BodyRegistration {
+    template<class Layer, class Component>
+    static bool add(Layer& layer, unsigned index, const auto& item, const Component& body, float width, float height) {
+        if constexpr (std::is_same_v<Component, RigidBody2D>) {
+            const auto size = ColliderSize::forObject(item, {width, height, 1});
+            return layer.add(index, item.transform(), body, size.x, size.y);
+        } else {
+            auto pose = item.transform();
+            pose.scale = ColliderSize::forObject(item, pose.scale);
+            return layer.add(index, pose, body, width, height);
+        }
+    }
+
     template<class Component>
     static Component* bodyFor(GameObject& item, BodySpace space, auto&& solid) {
         constexpr auto expected = std::is_same_v<Component, RigidBody2D> ? BodySpace::Flat : BodySpace::Solid;
@@ -68,7 +80,7 @@ struct BodyRegistration {
             auto* body = item ? bodyAt(*item, i) : nullptr;
             if (!body) continue;
             const auto* rect = item->template getComponent<Rectangle>();
-            if (!layer.add(i, item->transform(), *body, rect ? rect->width : 1, rect ? rect->height : 1))
+            if (!add(layer, i, *item, *body, rect ? rect->width : 1, rect ? rect->height : 1))
                 return false;
         }
         return true;
@@ -155,11 +167,11 @@ class ScenePhysics {
         auto absent = [] { return false; };
 #if ALPHA_PHYSICS_2D
         if (auto* rb = BodyRegistration::bodyFor<RigidBody2D>(item, space, absent))
-            return flat.add(index, item.transform(), *rb, width, height);
+            return BodyRegistration::add(flat, index, item, *rb, width, height);
 #endif
 #if ALPHA_PHYSICS_3D
         if (auto* rb = BodyRegistration::bodyFor<RigidBody3D>(item, space, absent))
-            return solid.add(index, item.transform(), *rb, width, height);
+            return BodyRegistration::add(solid, index, item, *rb, width, height);
 #endif
         return true;
     }

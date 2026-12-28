@@ -294,6 +294,13 @@ class AnimationGLTF {
     }
     bool mesh(const Value& skin,const Value& primitive) {
         Stream bind,position,normal,uv,joint,weight,indices;
+        auto& part = data_.parts.emplace_back();
+        if (primitive.find("material")) {
+            auto& materials = array(root_,"materials");
+            auto id = number(primitive,"material");
+            if (id >= materials.size()) return false;
+            part.material = text(materials[id],"name").substr(0,96);
+        }
         auto& joints = array(skin,"joints");
         if (joints.empty() || joints.size()>256 || number(primitive,"mode",4)!=4) return false;
         if (skin.find("inverseBindMatrices") && (!stream(bind,number(skin,"inverseBindMatrices"),"MAT4") ||
@@ -303,7 +310,7 @@ class AnimationGLTF {
             if (node>=ids_.size()) return false;
             Animation::Matrix m;
             if (bind.data) m={bind.vector(i),bind.vector(i,4),bind.vector(i,8),bind.vector(i,12)};
-            data_.joints.push_back({ids_[node],m});
+            part.joints.push_back({ids_[node],m});
         }
         auto& attrs = field(primitive,"attributes");
         if (!stream(position,number(attrs,"POSITION"),"VEC3") || position.count>Data::maxVertices ||
@@ -315,10 +322,13 @@ class AnimationGLTF {
             return false;
         if (attrs.find("TEXCOORD_0") && (!stream(uv,number(attrs,"TEXCOORD_0"),"VEC2",false) ||
             uv.count!=position.count)) return false;
+        if (primitive.find("indices") && (!stream(indices,number(primitive,"indices"),"SCALAR",false) ||
+            indices.kind==5126 || indices.normalized)) return false;
+        if (!data_.reservePart(position.count,indices.data ? indices.count : position.count)) return false;
         for (unsigned i=0;i<position.count;++i) {
             Vec3 p=position.vector(i), n=normal.data ? normal.vector(i) : Vec3{0,0,1};
-            data_.vertices.push_back({p.x,p.y,p.z,n.x,n.y,n.z,uv.data ? uv.value(i) : 0,uv.data ? uv.value(i,1) : 0});
-            auto& w=data_.weights.emplace_back();
+            part.vertices.push_back({p.x,p.y,p.z,n.x,n.y,n.z,uv.data ? uv.value(i) : 0,uv.data ? uv.value(i,1) : 0});
+            auto& w=part.weights.emplace_back();
             for (unsigned j=0;j<4;++j) {
                 auto bone = unsigned(joint.value(i,j));
                 if (bone>=joints.size()) return false;
@@ -327,15 +337,13 @@ class AnimationGLTF {
             }
             if (!Data::normalize(w)) return false;
         }
-        if (primitive.find("indices")) {
-            if (!stream(indices,number(primitive,"indices"),"SCALAR",false) || indices.kind==5126 || indices.normalized)
-                return false;
+        if (indices.data) {
             for (unsigned i=0;i<indices.count;++i) {
                 float idx=indices.value(i);
                 if (idx>=position.count) return false;
-                data_.indices.push_back(unsigned(idx));
+                part.indices.push_back(unsigned(idx));
             }
-        } else for (unsigned i=0;i<position.count;++i) data_.indices.push_back(i);
+        } else for (unsigned i=0;i<position.count;++i) part.indices.push_back(i);
         return true;
     }
   public:
@@ -371,9 +379,10 @@ class AnimationGLTF {
             auto skin=number(node,"skin"), meshId=number(node,"mesh");
             if (skin>=skins.size() || meshId>=meshes.size()) return fail("Invalid glTF skin reference");
             auto& primitives = array(meshes[meshId],"primitives");
-            if (primitives.empty() || !input.mesh(skins[skin],primitives.front()))
-                return fail("Expected a triangular glTF skin with JOINTS_0 and WEIGHTS_0");
-            break;
+            if (primitives.empty()) return fail("Empty glTF skin");
+            for (const auto& primitive : primitives)
+                if (!input.mesh(skins[skin],primitive))
+                    return fail("Expected a triangular glTF skin with JOINTS_0 and WEIGHTS_0");
         }
         return std::move(input.data_).finish();
     }

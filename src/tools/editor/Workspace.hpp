@@ -634,6 +634,7 @@ class Workspace {
     }
     void finishBuild() {
         auto status = build_.finish();
+        if (build_.standalone() || build_.cleaning()) dock_.builds(build_.report());
         if (build_.debugging()) {
             action("CodeDebugger");
             if (status) status = debug_.code.session.start(Editor::project.root,GameBuildPlan::debugExecutable(Editor::project),
