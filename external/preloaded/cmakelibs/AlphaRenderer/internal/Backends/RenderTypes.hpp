@@ -15,6 +15,13 @@ struct SDL_Window;
 
 namespace Alpha::Engine::Render {
 
+struct FrameOutput {
+    using Publish = void (*)(void*, const std::uint8_t*, unsigned, unsigned, bool);
+    static constexpr unsigned maxWidth = 1920, maxHeight = 1080;
+    void* context{};
+    Publish publish{};
+};
+
 struct MeshDraw {
     const Asset<Model>* model{};
     std::array<float, 4> rowX{1, 0, 0, 0}, rowY{0, -1, 0, 0}, rowW{0, 0, -1, 5};
@@ -202,6 +209,7 @@ struct Snapshot {
     std::vector<MeshDraw> meshes;
     std::vector<std::shared_ptr<ShaderPacket>> shaders;
     std::vector<Quad> sorted;
+    std::shared_ptr<const Snapshot> recording;
 
     explicit Snapshot(std::size_t workers) : shards(workers) {}
 
@@ -213,6 +221,7 @@ struct Snapshot {
         models.clear();
         meshes.clear();
         shaders.clear();
+        recording.reset();
     }
 
     std::span<const Quad> collect() {

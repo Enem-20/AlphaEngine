@@ -297,6 +297,7 @@ class ScriptInspector {
         viewport_.reveal = true;
     }
     const auto& files() { return browser_.files(); }
+    void debugMarkers(DebugMarkers& markers) { viewport_.markers = &markers; }
     const CodeDocument& document() const { return doc(); }
     void browse(const Path& file) { open(file); }
     const auto& sources() const { return session_; }

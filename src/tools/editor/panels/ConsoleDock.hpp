@@ -14,6 +14,7 @@ class ConsoleDock {
     TerminalPanel terminal_;
     std::string pendingCommand_;
     ProfilerPanel profiler_;
+    Box debugBox_{};
     DockPreference saved_;
     std::string tab_;
     bool dockedTerminal_{}, requested_{}, native_{};
@@ -30,7 +31,8 @@ class ConsoleDock {
         queue(console_.draw(ui_, box, output, window));
     }
     void content(Box box, Window* window) {
-        if (tab_ == "Profiler") profiler_.draw(ui_, box);
+        if (tab_ == "Debug") debugBox_ = box;
+        else if (tab_ == "Profiler") profiler_.draw(ui_, box);
         else if (tab_ == "Terminal") terminal_.draw(ui_, box, directory_);
         else drawConsole(box, tab_ == "Output", window);
     }
@@ -39,16 +41,17 @@ class ConsoleDock {
             drawConsole(box, false, window);
             return;
         }
-        const int width = std::min(84, (box.w - 3) / (1 + int(terminal) + int(profiler)) - 3);
+        const int width = std::min(84, (box.w - 3) / (2 + int(terminal) + int(profiler)) - 3);
         int x = box.x + 3;
         auto button = [&](std::string_view name) {
             if (ui_.button({x, box.y + 2, width, 22}, name, tab_ == name)) select(name);
             x += width + 3;
         };
-        if (!(terminal && tab_ == "Terminal") && !(profiler && tab_ == "Profiler")) tab_ = "Console";
+        if (tab_ != "Debug" && !(terminal && tab_ == "Terminal") && !(profiler && tab_ == "Profiler")) tab_ = "Console";
         button("Console");
         if (terminal) button("Terminal");
         if (profiler) button("Profiler");
+        button("Debug");
         content({box.x, box.y + 27, box.w, box.h - 27}, window);
     }
 
@@ -60,6 +63,7 @@ public:
     }
 
     ConsolePanel& console() { return console_; }
+    Box debugBox() const { return debugBox_; }
     [[nodiscard]] auto profile(Alpha::Engine::Runtime& runtime) { return profiler_.frame(runtime); }
     bool terminalFocused() const { return terminal_.focused(); }
     bool focused() const { return terminalFocused() || console_.focused(); }
@@ -79,6 +83,7 @@ public:
         return saved_.save(path_);
     }
     void begin(bool modal, bool terminalShortcut) {
+        debugBox_ = {};
         const bool blur = modal || ui_.mouse.pressed;
         terminal_.begin(blur || terminalShortcut);
         console_.begin(blur);
@@ -104,6 +109,7 @@ public:
         if (!requested_ && DockPreference::valid(active)) tab_ = active;
         const auto terminalBox = frame.pane("Terminal");
         const auto profilerBox = frame.pane("Profiler");
+        debugBox_ = frame.pane("Debug");
         const bool terminalVisible = terminalBox.w > 0 && terminalBox.h > 0;
         const auto consoleBox = frame.pane("Console");
         if (consoleBox.w > 0 && active.empty())
@@ -126,7 +132,7 @@ public:
         const int h = ui_.height - y - 23;
         if (w < 100 || h < 27) return;
         ui_.fill({x, y, w, h}, Palette::background);
-        const int count = 4 + style.panelCount();
+        const int count = 5 + style.panelCount();
         const bool reload = w >= count * 85 + 80;
         const int width = std::min(84, (w - 3 - (reload ? 76 : 0)) / count - 3);
         int left = x + 3;
@@ -135,7 +141,7 @@ public:
             left += width + 3;
             return hit;
         };
-        for (std::string_view name : {"Console", "Output", "Terminal", "Profiler"}) {
+        for (std::string_view name : {"Console", "Output", "Terminal", "Profiler", "Debug"}) {
             if (button(name, !style.customTab() && name == (tab_ == "History" ? "Console" : tab_))) {
                 select(name);
                 style.clearTab();

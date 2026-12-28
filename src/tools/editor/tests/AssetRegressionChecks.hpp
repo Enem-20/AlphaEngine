@@ -157,6 +157,54 @@ inline Status checkOriginHistory() {
     return {};
 }
 
+inline Status checkWidgetSelectors(Surface& ui, PanelStage& panel, unsigned id) {
+    WidgetIsolation isolation;
+    StageField field;
+    PreviewContext context;
+    const Box view{0,0,600,260};
+    int preset{};
+    auto press = [&](PanelStage* selected, float x = 330, float y = 724) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=x,.y=y,.pressed=true,.inside=true};
+        ui.region({120,480,600,260},0,0,600,260,[&] {
+            static constexpr std::string_view sizes[]{"Scene fit","320 x 240"};
+            field.selector(ui,{328,4,96,23},"resolution",sizes,preset,[&](int next){ preset = next; });
+            isolation.begin(ui,view,view,id,selected,context,true,false,false,field);
+        });
+    };
+    press(nullptr,458,493);
+    if (!field.choosing()) return fail("Missing preview resolution menu");
+    ui.mouse.y = 544;
+    field.choices(ui,nullptr);
+    if (field.active() || preset != 1 || isolation.interaction()) return fail("Preview selectors interfered");
+    press(nullptr);
+    if (!field.choosing()) return fail("Missing widget state menu");
+    ui.mouse.y = 699;
+    field.choices(ui,nullptr);
+    if (field.active() || isolation.interaction() != 2) return fail("Pressed state not selected above the toolbar");
+    press(nullptr);
+    const TextInput::Input escape[]{{{Key::Escape}, {}}};
+    field.handle(escape,static_cast<Window*>(nullptr));
+    if (field.active() || isolation.interaction() != 2) return fail("Escape changed the preview state");
+    context.states = {"First panel state","Second panel state","Third panel state"};
+    context.active = "Unavailable";
+    press(&panel);
+    if (!field.choosing()) return fail("Missing panel state menu");
+    context.states = {"Third panel state","First panel state","Second panel state"};
+    ui.mouse.y = 651;
+    field.choices(ui,nullptr);
+    if (field.active() || context.requested != "First panel state") return fail("Panel state changed during preview");
+    context("base",Box{0,0,100,100},1);
+    context("base",Box{120,0,100,100},1);
+    panel.projectBounds(view,context,0,0,id);
+    press(&panel,568);
+    if (panel.current() != 1 || field.active()) return fail("Panel occurrence next arrow failed");
+    press(&panel,478);
+    if (panel.current() != 0 || field.active()) return fail("Panel occurrence previous arrow failed");
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Status checkPanelOwnership(Surface& ui) {
     PanelStage panel;
     if (auto s = panel.open(R"({"base":{},"other":{},"child":{"parent":"base"}})"); !s) return s;
@@ -268,6 +316,6 @@ inline Status checkPanelOwnership(Surface& ui) {
     if (!committed.contains("[0,0.25]")) return fail("Y axis edit changed X");
     if (StageField::palette("#abcdef80").front().second != "#ffffff80")
         return fail("Palette changed alpha");
-    return {};
+    return checkWidgetSelectors(ui, panel, id);
 }
 }

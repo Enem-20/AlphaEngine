@@ -1,6 +1,7 @@
 #pragma once
 #include "MaterialDraft.hpp"
 #include "MeshPreview.hpp"
+#include "StageField.hpp"
 
 namespace Editor {
 class MaterialPreview {
@@ -10,17 +11,16 @@ class MaterialPreview {
     bool rotating_{}, dirtyMesh_{true};
   public:
     void invalidate() { dirtyMesh_ = true; }
-    void hierarchy(Surface& ui, int width, int bottom) {
+    void hierarchy(Surface& ui, int width, int bottom, StageField& field) {
         ui.text({10,44,width-20,24}, "Material preview", Palette::heading);
-        static constexpr const char* modes[]{"Plane", "Sphere", "Cube"};
-        for (int i = 0; i < 3; ++i)
-            if (ui.button({6,76+26*i,width-12,24}, modes[i], mode_ == i)) {
-                mode_ = i;
-                dirtyMesh_ = true;
-                zoom_ = 1;
-            }
-        if (bottom > 190) ui.text({10,158,width-20,24}, "Wheel to zoom", Palette::muted);
-        if (bottom > 216 && mode_) ui.text({10,184,width-20,24}, "Drag to rotate", Palette::muted);
+        static constexpr std::string_view modes[]{"Plane", "Sphere", "Cube"};
+        field.selector(ui, {6,76,width-12,24}, "shape", modes, mode_, [this](int next) {
+            mode_ = next;
+            dirtyMesh_ = true;
+            zoom_ = 1;
+        });
+        if (bottom >= 130) ui.text({10,106,width-20,24}, "Wheel to zoom", Palette::muted);
+        if (bottom >= 156 && mode_) ui.text({10,132,width-20,24}, "Drag to rotate", Palette::muted);
     }
     Status draw(Runtime& runtime, Surface& ui, Box region, PreviewTiles& tiles, bool busy,
                 bool& close, auto request, const MaterialDraft& model_) {

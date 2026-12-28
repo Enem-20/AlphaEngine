@@ -3,6 +3,7 @@
 #include "ComponentInspector.hpp"
 #include "InspectorBody.hpp"
 #include "InspectorNumberDrag.hpp"
+#include "InspectorUnits.hpp"
 #include "PlayEditDialog.hpp"
 #include "PanelLayout.hpp"
 #include "FieldError.hpp"
@@ -15,6 +16,7 @@ class InspectorController {
     const PanelLayout& panels_;
     Status issue_;
     InspectorBody body_;
+    InspectorUnits units_;
     std::string originalKey, originalDraft;
     std::optional<InspectorField> focused;
     std::string rejected_, reason_;
@@ -33,6 +35,9 @@ public:
     PlayEdits playEdits;
     PlayEditDialog playDialog{components_};
     bool numberHover{};
+    void beginFrame() { units_.beginFrame(); }
+    bool choosingUnit() const { return units_.active(); }
+    void drawUnits(Document& doc, Window* window) { units_.draw(ui_, doc, window); }
     void resetScroll() { body_.reset(); }
     void body(int x, int w, int bottom, auto draw) {
         body_.draw(ui_, x, w, bottom, draw);
@@ -46,6 +51,7 @@ public:
         invalidBox_ = {};
     }
     void cancel() {
+        units_.close();
         activeKey.clear();
         focused.reset();
         originalKey.clear();
@@ -147,11 +153,7 @@ public:
             auto& scene = e.scene();
             ui_.text({x, 430, 69, 24}, "1 unit =", dim);
             numberBox(doc, {x + 73, 430, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
-            if (ui_.button({x + w - 65, 430, 65, 24}, scene.unitAlias.empty() ? "Units" : scene.unitAlias,
-                           false, edit)) {
-                doc.store("Change unit label");
-                scene.unitAlias = scene.unitAlias.empty() ? "m" : scene.unitAlias == "m" ? "ft" : "";
-            }
+            units_.button(ui_, {x + w - 65, 430, 65, 24}, doc, edit);
             const int step = (w - 72) / 3;
             for (int i = 0; i < 3; ++i)
                 InspectorAxes::label(ui_, {x + 73 + i * step, 457, step - 3, 18}, i);

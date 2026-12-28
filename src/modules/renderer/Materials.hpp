@@ -65,6 +65,13 @@ class Materials {
     Status appendOverlay(Snapshot&, std::span<const OverlayQuad>);
 public:
     explicit Materials(std::size_t workers) : bins_(workers) {}
+    std::string_view textureName(std::size_t slot) const {
+        if (slot >= active_.size()) return {};
+        const auto& [key, binding] = *active_[slot];
+        if (!key.texture.empty()) return key.texture;
+        if (binding.base) return binding.base->texture;
+        return {};
+    }
     Status apply(std::size_t worker, std::size_t index, Quad&, const Material&, ComponentReader = {}, const VertexAttributes* = nullptr);
     Status resolve(const MaterialServices&, Snapshot&, bool vulkan = false, ShaderLimits limits = {});
 };

@@ -3,6 +3,7 @@
 #include <map>
 #include <mutex>
 #include "Resources.hpp"
+#include "DebugHook.hpp"
 
 extern "C" {
 #include <lua.h>
@@ -53,7 +54,10 @@ bool Machine::initialize(const LuaServices& host) {
     services_ = &host;
     context.machine = this;
     Open init{host, context};
-    if (!lua_cpcall(state, open, &init)) return true;
+    if (!lua_cpcall(state, open, &init)) {
+        LuaDebug::DebugHook::attach(state);
+        return true;
+    }
     if (auto error = lua_tostring(state, -1)) host.report(error);
     return false;
 }

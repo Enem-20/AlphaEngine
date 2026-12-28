@@ -22,6 +22,8 @@
 #include "HistoryPanel.hpp"
 #include "Commands.hpp"
 #include "ConsoleDock.hpp"
+#include "DebugTools.hpp"
+#include "DebugGeometry.hpp"
 #include "WorkspaceChrome.hpp"
 #include "WorkspaceMenu.hpp"
 #include "BuildConfirmation.hpp"
@@ -64,6 +66,7 @@ class Workspace {
     ShaderWatch shaders_;
     CanvasConversion conversion_;
     TextInput input_;
+    DebugTools debug_;
     ConsoleDock dock_{ui_, output_, Editor::project.root, Editor::project.build / "editor.dock"};
     Commands commands_{output_, dock_.console()};
     std::string styleError_, previewError_, scriptInfo_;
@@ -117,7 +120,7 @@ class Workspace {
     std::string indexError_;
     bool moduleOutdated_{};
     bool assetsBusy() const {
-        return play_.playing() || build_.running() || finder_.writing() || componentFiles_.busy() || conversion_.running();
+        return play_.playing() || debug_.code.session.active() || build_.running() || finder_.writing() || componentFiles_.busy() || conversion_.running();
     }
     void acceptAssets(const AssetMovePlan& plan) {
         auto affected = [&](const auto& file) {
@@ -300,6 +303,7 @@ class Workspace {
         selectionChanged(std::move(indices), active, anchor);
     }
     void stop() {
+        debug_.stopPlay();
         if (play_.playing() && !commit()) inspector_.cancel();
         auto result = play_.stop(runtime_);
         restoreSelection();
@@ -328,6 +332,10 @@ class Workspace {
         asset_.close();
         if (play_.playing()) {
             stop();
+            return;
+        }
+        if (debug_.code.session.active()) {
+            report(fail("Stop the debug game before Play"), {});
             return;
         }
         if (build_.running())
@@ -608,8 +616,26 @@ class Workspace {
         }
         files_.refresh();
     }
+    void startDebug() {
+        if (assetsBusy() || !save()) return;
+        action("CodeDebugger");
+        report(build_.debug(), "Building debug game");
+    }
+    void toggleBreakpoint() {
+        if (!script_.active) return;
+        const auto& doc = script_.document();
+        debug_.code.session.markers.toggle(doc.path,doc.row(doc.cursor)+1);
+        action("CodeDebugger");
+    }
     void finishBuild() {
         auto status = build_.finish();
+        if (build_.debugging()) {
+            action("CodeDebugger");
+            if (status) status = debug_.code.session.start(Editor::project.root,GameBuildPlan::debugExecutable(Editor::project),
+                                                          debug_.code.launch);
+            report(std::move(status), "Started debug game");
+            return;
+        }
         if (build_.cleaning()) {
             report(std::move(status), "Build outputs cleaned");
             return;
@@ -798,6 +824,10 @@ class Workspace {
         });
     }
     void action(std::string_view key) {
+        if (debug_.show(key)) {
+            dock_.activate("Debug");
+            return;
+        }
         if (dock_.activate(key)) return;
         if (key == "Example") {
             example();
@@ -1564,6 +1594,8 @@ class Workspace {
     }
     Status viewport() { return viewport(nativeView(), true); }
     Status viewport(Box region, bool header, bool refresh = false, float dt = 1.f / 60) {
+        if (auto& session = debug_.code.session; session.embedded())
+            return debug_.code.game.draw(session.stream(),session.paused(),debug_.code.launch.backend,ui_,runtime_.draw(),region);
         if (!play_.playing() && stages_.field()) {
             objects().view.fit({region.x, region.y + 31, region.w, region.h - 31}, viewedScene(), false);
             StageViewport frame{runtime_, ui_, region, objects().view.area, styled_};
@@ -1664,6 +1696,7 @@ class Workspace {
         auto view = viewport.fit(content, level, play_.playing() || spatial);
         if (play_.playing()) {
             play_.view(view);
+            debug_.geometry.begin(runtime_,viewport.area,debug_.ecs.selected());
             return {};
         }
         if (previewEnabled_ && !dialogue_.editing(script_)) {
@@ -1685,6 +1718,11 @@ class Workspace {
             selectGroup(std::move(indices), active, anchor);
         };
         auto material = [&](const auto& path) { return previewSurface(path); };
+        auto debugGeometry = [&] {
+            auto* item = doc.edit.object();
+            if (auto* draw = debug_.geometry.begin(runtime_,spatial ? viewport.area : content,item ? item->id : 0))
+                DebugGeometry::scene(*draw,runtime_,viewport,level,[&](const Object& object) { return spriteFor(object); });
+        };
         if (spatial) {
             auto status = viewport.drawWorld(runtime_, view, tiles_, selectObject, group, material, styled_,
                                              [&](const Object& object) { return spriteFor(object); });
@@ -1692,10 +1730,12 @@ class Workspace {
                 if (message_ != status.error()) report(std::move(status), {});
                 return {};
             }
+            if (status && debug_.geometry.enabled()) debugGeometry();
             return status;
         }
         auto status = viewport.drawCanvas(runtime_.draw(), content, dialogue_.editing(script_), styled_, selectObject,
                                            group, [&](const Object& object) { return spriteFor(object); }, material);
+        if (status && debug_.geometry.enabled() && !dialogue_.editing(script_)) debugGeometry();
         if (dialogue_.editing(script_)) {
             dialogue_.draw(script_, ui_, runtime_, viewport.area);
             styled_ = true;
@@ -1823,18 +1863,47 @@ class Workspace {
         if (!status)
             output_.post(Output::Console, status.error(), Output::Error);
     }
-    bool filtering() { return files_.filtering() || dock_.console().filtering() || objects().view.choosingStep(); }
-    void drawFilters(Window* window, bool open, const PointerState& pointer, const MouseFrame& gestures) {
-        if (!filtering()) return;
+    bool dropdownOpen() {
+        return files_.filtering() || dock_.console().filtering() || objects().view.choosingStep() ||
+               debug_.choosing() || inspector_.choosingUnit();
+    }
+    void drawDropdowns(Window* window, bool open, const PointerState& pointer, const MouseFrame& gestures) {
+        if (!dropdownOpen()) return;
         ui_.mouse = pointer;
         ui_.gestures = gestures;
         if (!open) ui_.mouse.pressed = false;
-        files_.drawFilters(ui_, open ? window : nullptr);
-        dock_.console().drawFilters(ui_, open ? window : nullptr);
-        objects().view.drawSteps(open ? window : nullptr);
+        auto* input = open ? window : nullptr;
+        files_.drawFilters(ui_, input);
+        dock_.console().drawFilters(ui_, input);
+        objects().view.drawSteps(input);
+        debug_.drawMenus(ui_,input);
+        inspector_.drawUnits(objectDoc(),input);
     }
     Status drawFrame(Window* window, float dt = 1.f / 60) {
         auto profileFrame = dock_.profile(runtime_);
+        debug_.beginFrame();
+        inspector_.beginFrame();
+        debug_.geometry.clear();
+        auto source = [&](const auto& file, int line) {
+            if (play_.playing()) return;
+            openSource(file,unsigned(line));
+        };
+        debug_.code.session.poll([&](const auto& file, int line) {
+            action("CodeDebugger");
+            source(file,line);
+        }, [&](auto text) { output_.post(Output::Game,text); });
+        auto* mainWindow = window;
+        const bool blocked = debug_.code.session.embedded() && (platforms_ || buildRequest_ || menu_.active() || history_.open || finder_.active() ||
+            files_.capturing() || themes_.active() || extensions_.active() || hierarchyMenu_.active() || dropdownOpen() ||
+            components_.choicesOpen() || inspector_.numberDrag.active() || (stageField() && stageField()->choosing()));
+        if (debug_.code.game.input(debug_.code.session,window,ui_,blocked)) {
+            if (debug_.code.game.focused()) {
+                debug_.code.keys(*window,[&] { startDebug(); },[&] { toggleBreakpoint(); });
+                ui_.mouse = {};
+                ui_.gestures = {};
+            }
+            window = nullptr;
+        }
         auto profileEditor = Alpha::Engine::FrameProfiler::zone(runtime_, "Editor", "Workspace");
         if (!finder_.active()) finder_.collectCompleted();
         if (componentFiles_.busy() && !build_.ready()) {
@@ -1842,7 +1911,7 @@ class Workspace {
             output_.flush();
             const auto pointer = ui_.mouse;
             const auto gestures = ui_.gestures;
-            const bool open = filtering();
+            const bool open = dropdownOpen();
             if (open) {
                 ui_.mouse = {};
                 ui_.gestures = {};
@@ -1854,7 +1923,7 @@ class Workspace {
             ui_.text({16, 12, ui_.width - 32, 26}, componentFiles_.recovering() ?
                      "Restoring the previous game module" : "Checking component changes   /   Building game module");
             (void)dock_.console().draw(ui_, {0, 50, ui_.width, ui_.height - 50}, true, nullptr);
-            drawFilters(window, open, pointer, gestures);
+            drawDropdowns(window, open, pointer, gestures);
             if (auto result = ui_.finish(); !result) return result;
             return play_.tick(runtime_);
         }
@@ -1905,9 +1974,9 @@ class Workspace {
             ui_.gestures = {};
         }
         const bool menuOpen = menu_.active();
-        const bool pickingFilter = filtering();
+        const bool pickingList = dropdownOpen();
         const bool treeMenu = hierarchyMenu_.active();
-        const bool choosing = menuOpen || treeMenu || pickingFilter || components_.choicesOpen() || (stageField() && stageField()->choosing());
+        const bool choosing = menuOpen || treeMenu || pickingList || components_.choicesOpen() || (stageField() && stageField()->choosing());
         const bool scrubbing = inspector_.numberDrag.active();
         if (auto* field = stageField(); field && field->active()) field->modifiers(window);
         components_.beginChoices();
@@ -1919,7 +1988,8 @@ class Workspace {
             syncStages();
         }
         const bool reviewing = !play_.playing() && inspector_.playEdits.pending();
-        auto* shortcuts = reviewing || dock_.terminalFocused() || choosing || scrubbing || finder_.writing() || files_.naming()
+        if (ui_.mouse.pressed || choosing || reviewing) debug_.ecs.blur();
+        auto* shortcuts = reviewing || debug_.ecs.typing() || dock_.terminalFocused() || choosing || scrubbing || finder_.writing() || files_.naming()
             ? nullptr : window;
         if (shortcuts && !fileMenu && !history_.open && !finder_.active() && !play_.playing() &&
             !themes_.active() && window->isKeyPressed(Alpha::Engine::Key::F1))
@@ -1975,7 +2045,7 @@ class Workspace {
             }
         }
         const bool finding = finder_.active();
-        const bool modal = menuOpen || reviewing || history_.open || finding || pickingTheme || extending || pickingFilter || treeMenu;
+        const bool modal = menuOpen || reviewing || history_.open || finding || pickingTheme || extending || pickingList || treeMenu;
         if (scrubbing) {
             if (!window || modal || play_.playing() || window->isKeyPressed(Alpha::Engine::Key::Escape)) {
                 inspector_.numberDrag.cancel(objectDoc());
@@ -1990,6 +2060,8 @@ class Workspace {
             ui_.mouse = {};
             ui_.gestures = {};
         }
+        if (shortcuts && !play_.playing() && !finder_.active() && !fileMenu && !history_.open &&
+            debug_.code.keys(*shortcuts,[&] { startDebug(); },[&] { toggleBreakpoint(); })) shortcuts = nullptr;
         if (shortcuts && window->isKeyPressed(Alpha::Engine::Key::F10)) {
             style_.toggleSafe(ui_, panels_);
             objects().view.mouse.cancel();
@@ -2001,17 +2073,18 @@ class Workspace {
                 style_.toggleSafe(ui_, panels_);
             openStyle();
         }
-        auto* editorInput = menuOpen || reviewing || pickingTheme || extending || pickingFilter || treeMenu ? nullptr : window;
+        auto* editorInput = menuOpen || reviewing || pickingTheme || extending || pickingList || treeMenu ? nullptr : window;
         auto events = input_.take(editorInput);
         const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(Alpha::Engine::Key::Grave) &&
             (window->isKeyDown(Alpha::Engine::Key::LeftCtrl) || window->isKeyDown(Alpha::Engine::Key::RightCtrl));
         dock_.begin(modal, terminalShortcut);
-        bool typing = fileMenu || choosing || scrubbing || terminalShortcut || dock_.focused() || closingHistory;
+        bool typing = fileMenu || choosing || scrubbing || terminalShortcut || dock_.focused() || debug_.ecs.typing() || closingHistory;
         if (files_.naming() && !modal) {
             typing = true;
             files_.input(events, window, [&](Status status) { report(std::move(status), "File operation complete"); });
         } else {
-            dock_.events(events, window, terminalShortcut);
+            if (debug_.ecs.typing()) debug_.ecs.events(events,window);
+            else dock_.events(events, window, terminalShortcut);
         }
         if (!reviewing && !finder_.writing()) {
             if (auto command = dock_.takeCommand(); !command.empty())
@@ -2039,11 +2112,12 @@ class Workspace {
         if (!custom)
             panels_.update(ui_, script_.active, script_.wide, window != nullptr);
         auto scene = custom ? frame.pane("Scene") : nativeView();
-        bool header = origin() || !custom || frame.drawing.sceneHeader ||
+        const bool embedded = debug_.code.session.embedded();
+        bool header = embedded || origin() || !custom || frame.drawing.sceneHeader ||
                       (script_.active && WidgetStage::supports(script_.document().path));
         int head = header ? 31 : 0;
         bool visible = scene.w >= 40 && scene.h >= head + 30;
-        if (modal || play_.playing() || !stages_.sceneNavigation() || asset_.active() || DialogueGraph::editing(script_) || !visible || (custom ? frame.flags.dragging : panels_.resizing()) ||
+        if (embedded || modal || play_.playing() || !stages_.sceneNavigation() || asset_.active() || DialogueGraph::editing(script_) || !visible || (custom ? frame.flags.dragging : panels_.resizing()) ||
             objects().dragging()) {
             objects().view.mouse.cancel();
             objects().view.navigation = {};
@@ -2051,7 +2125,7 @@ class Workspace {
             Box area{scene.x + 2, scene.y + head, scene.w - 4, scene.h - head - 4};
             objects().view.navigation = objects().view.mouse.read(ui_, area, objects().view.spatialNavigation(), window, dt);
         }
-        const bool graphActive = visible && !play_.playing() && DialogueGraph::editing(script_);
+        const bool graphActive = !embedded && visible && !play_.playing() && DialogueGraph::editing(script_);
         if (!graphActive || ui_.mouse.pressed || typing || modal || customInput) graph_.blur();
         if (!typing && !modal && !objects().view.navigation.moving() && !customInput && inspector_.activeKey != "LuaField") {
             if (script_.active) {
@@ -2108,7 +2182,7 @@ class Workspace {
             refresh = true;
         }
         objects().view.navigation.focus |= std::exchange(focusRequested_, false);
-        const bool editing3D = visible && !play_.playing() && !graphActive && !asset_.active() && stages_.sceneNavigation() &&
+        const bool editing3D = !embedded && visible && !play_.playing() && !graphActive && !asset_.active() && stages_.sceneNavigation() &&
                                (viewedScene().spatial());
         if (!editing3D) {
             objects().view.world.release();
@@ -2118,7 +2192,7 @@ class Workspace {
             const bool sceneView = stages_.sceneNavigation();
             if (auto status = viewport(scene, header,refresh,dt); !status)
                 return status;
-            if (sceneView && stages_.sceneNavigation() && !play_.playing() && !asset_.active() && !DialogueGraph::editing(script_) &&
+            if (!embedded && sceneView && stages_.sceneNavigation() && !play_.playing() && !asset_.active() && !DialogueGraph::editing(script_) &&
                 !dialogue_.editing(script_) && previewEnabled_) {
                 auto& tools = objects();
                 tools.preview.draw(runtime_.draw(), tools.view.area, [&](const char*) {
@@ -2130,6 +2204,8 @@ class Workspace {
                 });
                 tools.preview.outline(ui_, tools.view.area);
             }
+        } else if (embedded) {
+            debug_.code.game.hide(debug_.code.session.stream());
         } else {
             objects().view.area = {0, 0, 1, 1};
             objects().view.scale = 1;
@@ -2137,7 +2213,7 @@ class Workspace {
                 play_.view({0, 0, 1, 1});
         }
         const auto& rendered = objects().view;
-        Camera2D camera{-rendered.area.x / rendered.scale, -rendered.area.y / rendered.scale, rendered.scale};
+        Camera2D camera = embedded ? Camera2D{} : Camera2D{-rendered.area.x / rendered.scale, -rendered.area.y / rendered.scale, rendered.scale};
         themes_.beginFrame();
         if (custom) {
             WorkspaceChrome::controls(ui_, frame.drawing.items);
@@ -2156,6 +2232,8 @@ class Workspace {
             statusBar(ui_.hover(scene));
             panels_.draw(ui_);
         }
+        debug_.draw(ui_,dock_.debugBox(),modal ? nullptr : window,runtime_,play_,catalog_ && catalog_->customDraw,
+                    !assetsBusy(),build_.running() && build_.debugging(),[&] { startDebug(); },source);
         if (auto* field = stageField(); field && field->choosing()) {
             if (modal || play_.playing())
                 field->cancel();
@@ -2219,10 +2297,10 @@ class Workspace {
         diagnostic(dock_.finish());
         if (window && !testing_)
             if (auto saved = dock_.save(); !saved) report(std::move(saved), {});
-        if (auto status = input_.listen(window && ((stageField() && stageField()->active()) ||
-                                                   dock_.focused() ||
-                                                   script_.active || finder_.active() || files_.naming()),
-                                        window);
+        if (auto status = input_.listen(debug_.code.game.focused() || (window && ((stageField() && stageField()->active()) ||
+                                                   dock_.focused() || debug_.ecs.typing() ||
+                                                   script_.active || finder_.active() || files_.naming())),
+                                        mainWindow);
             !status)
             report(std::move(status), {});
         auto changed = [&](std::string& previous, const std::string& value, Output::Level level) {
@@ -2278,7 +2356,7 @@ class Workspace {
         }
         files_.drawDrag(ui_, pointer);
         if (hierarchyMenu_.active()) {
-            if (reviewing || finding || history_.open || play_.playing() || filtering() || platforms_ || themes_.active() || extensions_.active()) {
+            if (reviewing || finding || history_.open || play_.playing() || dropdownOpen() || platforms_ || themes_.active() || extensions_.active()) {
                 hierarchyMenu_.close();
             } else {
                 ui_.mouse = pointer;
@@ -2294,7 +2372,7 @@ class Workspace {
                 }
             }
         }
-        drawFilters(window, pickingFilter, pointer, gestures);
+        drawDropdowns(window, pickingList, pointer, gestures);
         if (extensions_.active()) {
             if (finding || history_.open || play_.playing() || platforms_ || themes_.active()) {
                 extensions_.close();
@@ -2319,8 +2397,8 @@ class Workspace {
         }
         if (auto result = ui_.finish(); !result)
             return result;
-        if (window && camera != camera_) {
-            if (auto result = window->setCamera(camera.x, camera.y, camera.zoom); !result)
+        if (mainWindow && camera != camera_) {
+            if (auto result = mainWindow->setCamera(camera.x, camera.y, camera.zoom); !result)
                 return result;
             camera_ = camera;
         }
@@ -2329,7 +2407,12 @@ class Workspace {
             else if (!ui_.mouse.down && inspector_.activeKey.empty() && stages_.readyToSave() &&
                      assetWatch_.changed()) indexAssets(true);
         }
-        auto result = play_.tick(runtime_);
+        auto result = debug_.tick(runtime_,play_,[&] {
+            auto& scenes = document_.edit.data.scenes;
+            const auto index = unsigned(play_.scene());
+            if (index < scenes.size())
+                DebugGeometry::playing(*debug_.geometry.current(),runtime_,play_,scenes[index]);
+        });
         if (!result && (play_.playing() || styled_)) {
             if (play_.playing())
                 stop();
@@ -2344,9 +2427,11 @@ class Workspace {
 
   public:
     Workspace(Runtime& runtime, std::filesystem::path path, PlayModules& modules)
-        : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) {}
+        : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) { script_.debugMarkers(debug_.code.session.markers); }
     auto takeCleanup() { return std::move(cleanupOnExit_); }
     ~Workspace() {
+        debug_.stopPlay();
+        debug_.code.session.stop();
         while (componentFiles_.busy()) finishBuild();
         if (play_.playing())
             (void)play_.stop(runtime_);

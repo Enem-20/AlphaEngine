@@ -13,6 +13,8 @@ public:
     explicit WindowSet(const Host& host) : host_(host) {}
     ~WindowSet();
 
+    void embed(bool enabled) noexcept { embedded_ = enabled; }
+
     void detach() noexcept {
         views_.clear();
         states_.clear();
@@ -64,7 +66,7 @@ private:
     std::vector<Pending> pending_;
     std::array<SDL_Cursor*, 6> cursors_{};
     SDL_WindowID focused_{};
-    bool quit_{};
+    bool quit_{}, embedded_{};
 
     void drain();
     bool pump();

@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/UIGroup.hpp>
 #include <vector>
+#include <unordered_set>
 #include "EditorMouse.hpp"
 
 namespace Editor {
@@ -22,6 +23,7 @@ class Surface {
     Runtime& runtime_;
     EditorMouse input_;
     std::vector<Element> elements_;
+    std::unordered_set<std::uint64_t> owners_;
     unsigned used_{};
     std::uint64_t revision_{};
     std::string failure_;
@@ -56,6 +58,7 @@ class Surface {
                 return nullptr;
             }
             elements_.push_back({*rect, *image, *label});
+            owners_.insert(owner->id());
         }
         auto& node = elements_[used_++];
         auto& rect = *node.rect;
@@ -83,7 +86,9 @@ class Surface {
         else
             return 0;
     }
+    bool owns(std::uint64_t id) const { return owners_.contains(id); }
     void reset() {
+        owners_.clear();
         elements_.clear();
         used_ = 0;
         revision_ = revision(runtime_);

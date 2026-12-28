@@ -1,5 +1,6 @@
 #include "ComponentAccess.hpp"
 #include "PlayAdapter.hpp"
+#include "PlayDebug.hpp"
 #include <Scenes.hpp>
 #include "Game.hpp"
 #include "Surface.hpp"
@@ -11,6 +12,33 @@ static_assert(AlphaEditorExtensions::extensions.valid(), "Invalid editor extensi
 #ifdef ALPHA_EDITOR_COMPONENT_FILTER
 #include ALPHA_EDITOR_COMPONENT_FILTER
 #endif
+
+#ifdef ALPHA_EDITOR_DEBUG_DRAW
+#include ALPHA_EDITOR_DEBUG_DRAW
+#endif
+
+template<class Adapter>
+static Alpha::Engine::Status debugFrame(void* data, Alpha::Engine::Runtime& runtime, float dt, bool hold,
+                                         Alpha::Engine::Authoring::DebugDraw& draw,
+                                         const std::function<void()>& fallback) {
+    auto& game = Adapter::debugGame(data);
+    auto paint = [&] {
+#ifdef ALPHA_EDITOR_DEBUG_DRAW
+        AlphaEditorDebug::draw(game, runtime, draw);
+#else
+        if (fallback) fallback();
+#endif
+    };
+    if (hold) {
+        if (auto status = Adapter::paint(data, runtime); !status) return status;
+        paint();
+        return runtime.tick(0.f, false);
+    }
+    if constexpr (requires { game.frameWithOverlay(runtime, dt, paint); })
+        return game.frameWithOverlay(runtime, dt, paint);
+    paint();
+    return Adapter::frame(data, runtime, dt);
+}
 
 #if defined(_WIN32)
 #define ALPHA_PLAY_EXPORT __declspec(dllexport)
@@ -69,6 +97,14 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
 #else
         nullptr,
 #endif
-        alphaReloadKey(), sizeof(Game), alignof(Game), Game::rebind};
+        alphaReloadKey(), sizeof(Game), alignof(Game), Game::rebind,
+        Editor::PlayDebug<Game>::systems, Editor::PlayDebug<Game>::enableSystem,
+        debugFrame<Game>,
+#ifdef ALPHA_EDITOR_DEBUG_DRAW
+        true
+#else
+        false
+#endif
+    };
     return &api;
 }

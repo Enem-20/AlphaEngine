@@ -99,7 +99,19 @@ struct GameBuildPlan {
         return jobs;
     }
 
-    Job job(const EditorProject& project, const PlatformProfiles& model, const std::string& id) const {
+    static Path debugDirectory(const EditorProject& project) { return project.root / "build/editor-debug"; }
+    static Path debugExecutable(const EditorProject& project) {
+        auto binary = debugDirectory(project) / "bin" / project.name;
+#if defined(_WIN32)
+        binary += ".exe";
+#endif
+        return binary;
+    }
+    Job debug(const EditorProject& project, const PlatformProfiles& model) const {
+        return job(project, model, model.active.at(model.host), true);
+    }
+
+    Job job(const EditorProject& project, const PlatformProfiles& model, const std::string& id, bool debug = false) const {
         const auto& base = model.profiles.at(id).base;
         const auto& target = model.targets.at(base);
         const auto& recipe = recipes.at(base);
@@ -107,7 +119,7 @@ struct GameBuildPlan {
         result.id = id;
         result.label = target.port.at("name") + " / " + id;
         result.error = recipe.error;
-        result.directory = directory(project.root, model, id);
+        result.directory = debug ? debugDirectory(project) : directory(project.root, model, id);
         result.output = target.output.empty() ? result.directory : result.directory / target.output;
         if (target.limited)
             result.memory = result.directory / (project.name + ".memory");
@@ -119,9 +131,10 @@ struct GameBuildPlan {
             args = {project.cmake, "-E", "chdir", project.root.string(), project.cmake, "--preset", recipe.preset};
         else
             args = {project.cmake, "-S", project.root.string(), "-G", "Ninja", "-C", recipe.init.string()};
-        args.insert(args.end(), {"-B", result.directory.string(), "-DCMAKE_BUILD_TYPE=Release", "-DALPHA_EDITOR=OFF",
+        args.insert(args.end(), {"-B", result.directory.string(), debug ? "-DCMAKE_BUILD_TYPE=Debug" : "-DCMAKE_BUILD_TYPE=Release", "-DALPHA_EDITOR=OFF",
                                  "-DALPHA_GAME_PROFILE=" + id, "-DALPHA_EDITOR_BUILD_BASE=" + base,
                                  "-DALPHA_MANAGED_TARGET=" + base + "-" + target.port.at("arch")});
+        if (debug) args.insert(args.end(), {"-DALPHA_OPTIMIZATION=DEBUG", "-DALPHA_LTO=OFF"});
         result.compile = {project.cmake, "--build", result.directory.string(), "--target",
                           project.name + target.suffix};
         return result;

@@ -4,9 +4,13 @@
 #include <Alpha/Contracts/Result.hpp>
 #include <vulkan/vulkan_core.h>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace Alpha::Engine::Render {
+
+namespace vulkan { class EmbeddedFrame; }
+struct FrameOutput;
 
 class VulkanDevice final {
 public:
@@ -29,7 +33,7 @@ public:
 
 class Presentation final {
 public:
-    Presentation(const VulkanDevice& gpu, VkSurfaceKHR surface) : gpu_(gpu), surface_(surface) {}
+    Presentation(const VulkanDevice&, VkSurfaceKHR, const FrameOutput&);
     ~Presentation();
     Presentation(const Presentation&) = delete;
     Presentation& operator=(const Presentation&) = delete;
@@ -41,6 +45,7 @@ public:
     VkExtent2D extent{};
     VkFormat format{};
     VkSwapchainKHR swapchain{};
+    std::unique_ptr<vulkan::EmbeddedFrame> embedded;
     PresentMode activeMode = PresentMode::Fifo;
     bool canReadback{};
     std::vector<VkImage> images;

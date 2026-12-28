@@ -20,6 +20,7 @@ struct Framebuffers {
     PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC multisample{};
     PFNGLFRAMEBUFFERRENDERBUFFERPROC attachStorage{};
     GLint maxSamples{}, maxSize{};
+    GLuint screen{};
     bool red{}, floating{}, ready{};
 
     Status init(const Profile& profile) {
@@ -60,36 +61,37 @@ struct Framebuffers {
     }
 };
 
-class GraphTargets {
+struct FrameTarget {
     struct Spec {
         GLsizei w{}, h{};
         bool depth{}, scene{};
         bool operator==(const Spec&) const = default;
     };
-    struct Slot {
-        Spec spec;
-        GLuint texture{}, output{}, samples{}, color{}, z{};
-    };
-    struct Request {
-        Spec spec;
-        std::uint32_t producer = UINT32_MAX;
-    };
-    std::vector<Request> requests_;
-    std::vector<Slot> slots_;
-    std::vector<GLuint> shaders_;
-    bool sizeWarned_{};
+    Spec spec;
+    GLuint texture{}, output{}, samples{}, color{}, z{};
 
-    static void drop(Slot& slot, const auto& gl) {
-        const auto& fb = gl.framebuffers;
-        if (slot.samples) fb.destroy(1, &slot.samples);
-        if (slot.output) fb.destroy(1, &slot.output);
-        if (slot.color) fb.deleteStorage(1, &slot.color);
-        if (slot.z) fb.deleteStorage(1, &slot.z);
-        if (slot.texture) gl.deleteTextures(1, &slot.texture);
-        slot = {};
+    void retire(auto& pending) const {
+        if (color) pending.renderbuffer(color);
+        if (z) pending.renderbuffer(z);
+        if (texture) pending.deleteTextures(1, &texture);
     }
 
-    static Status allocate(Slot& slot, const auto& gl, GLenum format, bool msaa) {
+    void resolve(const Framebuffers& fb) const {
+        fb.bind(GL_DRAW_FRAMEBUFFER, output);
+        fb.blit(0, 0, spec.w, spec.h, 0, 0, spec.w, spec.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+
+    void drop(const auto& gl) {
+        const auto& fb = gl.framebuffers;
+        if (samples) fb.destroy(1, &samples);
+        if (output) fb.destroy(1, &output);
+        if (color) fb.deleteStorage(1, &color);
+        if (z) fb.deleteStorage(1, &z);
+        if (texture) gl.deleteTextures(1, &texture);
+        *this = {};
+    }
+
+    static Status allocate(FrameTarget& slot, const auto& gl, GLenum format, bool msaa) {
         const auto& fb = gl.framebuffers;
         const auto [w, h, depth, scene] = slot.spec;
         gl.genTextures(1, &slot.texture);
@@ -125,47 +127,55 @@ class GraphTargets {
             fb.bindStorage(GL_RENDERBUFFER, 0);
             complete = fb.check(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         }
-        fb.bind(GL_FRAMEBUFFER, 0);
+        fb.bind(GL_FRAMEBUFFER, fb.screen);
         if (auto s = gl.checkGL(); !s) return s;
         if (!complete) return fail("Incomplete OpenGL graph framebuffer");
         return {};
     }
 
-    static Status configure(Slot& slot, const auto& gl, Spec spec) {
-        if (slot.spec == spec) return {};
+    Status configure(const auto& gl, Spec requested) {
+        if (spec == requested) return {};
         const auto& fb = gl.framebuffers;
-        const bool msaa = spec.scene && gl.msaaSamples > 1 &&
+        const bool msaa = requested.scene && gl.msaaSamples > 1 &&
             gl.msaaSamples <= static_cast<unsigned>(fb.maxSamples);
         for (const auto format : {GL_R32F, GL_R16, GL_RGBA8}) {
-            if (format != GL_RGBA8 && (!spec.depth || !fb.red || (format == GL_R32F && !fb.floating)))
+            if (format != GL_RGBA8 && (!requested.depth || !fb.red || (format == GL_R32F && !fb.floating)))
                 continue;
             for (bool multi = msaa;; multi = false) {
-                drop(slot, gl);
-                slot.spec = spec;
-                auto status = allocate(slot, gl, format, multi);
+                drop(gl);
+                spec = requested;
+                auto status = allocate(*this, gl, format, multi);
                 if (status) return {};
                 if (!multi) {
                     if (format != GL_RGBA8) break;
-                    drop(slot, gl);
+                    drop(gl);
                     return status;
                 }
             }
         }
         return fail("No compatible OpenGL graph format");
     }
+};
+
+class GraphTargets {
+    using Spec = FrameTarget::Spec;
+    struct Request {
+        Spec spec;
+        std::uint32_t producer = UINT32_MAX;
+    };
+    std::vector<Request> requests_;
+    std::vector<FrameTarget> slots_;
+    std::vector<GLuint> shaders_;
+    bool sizeWarned_{};
 
 public:
     void retire(auto& pending) {
-        for (const auto& slot : slots_) {
-            if (slot.color) pending.renderbuffer(slot.color);
-            if (slot.z) pending.renderbuffer(slot.z);
-            if (slot.texture) pending.deleteTextures(1, &slot.texture);
-        }
+        for (const auto& slot : slots_) slot.retire(pending);
         slots_.clear();
     }
 
     void release(const auto& gl) {
-        for (auto& slot : slots_) drop(slot, gl);
+        for (auto& slot : slots_) slot.drop(gl);
         slots_.clear();
     }
 
@@ -229,10 +239,10 @@ public:
                 return fail("Incompatible OpenGL graph slot: " + node.name);
             request = {spec, static_cast<std::uint32_t>(i)};
         }
-        for (std::size_t i = graph.slots; i < slots_.size(); ++i) drop(slots_[i], gl);
+        for (std::size_t i = graph.slots; i < slots_.size(); ++i) slots_[i].drop(gl);
         slots_.resize(graph.slots);
         for (std::size_t i = 0; i < slots_.size(); ++i) {
-            if (auto s = configure(slots_[i], gl, requests_[i].spec); !s) return s;
+            if (auto s = slots_[i].configure(gl, requests_[i].spec); !s) return s;
         }
         return {};
     }
@@ -243,7 +253,7 @@ public:
     }
 
     void begin(const auto& gl, const GraphNode& node, int width, int height) const {
-        GLuint target{};
+        GLuint target = gl.framebuffers.screen;
         if (node.slot != UINT32_MAX) {
             const auto& slot = slots_[node.slot];
             target = slot.samples && node.kind != GraphKind::Fullscreen ? slot.samples : slot.output;
@@ -264,8 +274,7 @@ public:
             fb.copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
             gl.bindTexture(GL_TEXTURE_2D, 0);
         } else if (slot.samples && node.kind != GraphKind::Fullscreen) {
-            fb.bind(GL_DRAW_FRAMEBUFFER, slot.output);
-            fb.blit(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            slot.resolve(fb);
         }
     }
 };

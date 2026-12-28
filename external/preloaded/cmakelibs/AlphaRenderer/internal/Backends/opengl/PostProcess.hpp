@@ -37,7 +37,7 @@ class PostProcess {
                 if (!complete) break;
             }
         }
-        if (fb.blit) fb.bind(GL_FRAMEBUFFER, 0);
+        if (fb.blit) fb.bind(GL_FRAMEBUFFER, fb.screen);
         gl.bindTexture(GL_TEXTURE_2D, 0);
         auto status = gl.checkGL();
         if (!status || !complete) {
@@ -100,7 +100,7 @@ public:
         for (std::size_t i = 0; i < effects.size(); ++i) {
             const bool last = i + 1 == effects.size();
             if (fb.blit) {
-                fb.bind(GL_FRAMEBUFFER, last ? 0 : framebuffers[(i + 1) % 2]);
+                fb.bind(GL_FRAMEBUFFER, last ? fb.screen : framebuffers[(i + 1) % 2]);
                 gl.bindTexture(GL_TEXTURE_2D, textures[i % 2]);
             } else {
                 fb.copy(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);

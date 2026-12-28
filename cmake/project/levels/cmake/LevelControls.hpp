@@ -265,6 +265,9 @@ class LevelSchedule {
     using Status = Alpha::Engine::Status;
     using Runtime = Alpha::Engine::Runtime;
 public:
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+    auto& debugSystems() noexcept { return systems_; }
+#endif
     Status start(Runtime& runtime, Scenes& scenes) {
         systems_.bind(scenes);
         if (auto result = scenes.start(runtime); !result) return result;

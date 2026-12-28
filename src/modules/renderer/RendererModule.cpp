@@ -1,8 +1,10 @@
 #include <Alpha/Contracts/Rectangle.hpp>
+#include <Alpha/Engine/Authoring/DebugStream.hpp>
 #include "SceneDraws.hpp"
 #include "api/Renderer.hpp"
 #include "DesktopRenderer.hpp"
 #include "FrameOverlay.hpp"
+#include "FrameSubmission.hpp"
 #include "Materials.hpp"
 #include "MaterialCatalog.hpp"
 #include "GraphicsPlan.hpp"
@@ -28,17 +30,26 @@ struct State {
     const Host& host;
     std::vector<Selection> profiles;
     Snapshot scene;
+    std::unique_ptr<FrameSubmission> submission;
     FrameOverlay overlay;
     Materials materials;
     Meshes meshes;
     MaterialCatalog catalog;
     GraphicsPlan plan;
+    std::unique_ptr<Authoring::DebugStream> stream;
     DesktopRenderer renderer;
 
     explicit State(const Host& h) : host(h), profiles(h.jobs.workerCount), scene(h.jobs.workerCount),
         materials(h.jobs.workerCount), meshes(h.jobs.workerCount), renderer(h) {}
 
     Status open() {
+        if (auto location = Authoring::DebugStream::location(); !location.empty()) {
+            stream = std::make_unique<Authoring::DebugStream>();
+            if (auto status = stream->connect(location); !status) return status;
+            renderer.embed(stream.get(), [](void* data, const std::uint8_t* pixels, unsigned w, unsigned h, bool flip) {
+                static_cast<Authoring::DebugStream*>(data)->write(pixels, w, h, flip);
+            });
+        }
         if (auto status = renderer.open(); !status) return status;
         if (renderer.backend() == GraphicsBackend::None) return {};
         catalog.refresh(host);
@@ -64,6 +75,8 @@ struct State {
         if (renderer.backend() == GraphicsBackend::None) return {};
         auto geometry = meshes.resolve(host, scene, plan.passes());
         auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
+        auto* capture = host.frame ? host.frame->capture : nullptr;
+        const auto beforeOverlay = capture ? scene.shards.back().quads.size() : 0;
         auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits());
         catalog.refresh(host);
         const Selection* choice = nullptr;
@@ -83,13 +96,20 @@ struct State {
             scene.discard();
             return {};
         }
+        const auto overlays = capture ? scene.shards.back().quads.size() - beforeOverlay : 0;
         meshes.filter(scene);
         const bool vk = renderer.usesSpirv();
         auto style = choice ? plan.style(choice->profile) : plan.style();
+        if (capture) {
+            if (!submission || capture->pending()) submission = std::make_unique<FrameSubmission>();
+            submission->submit(*capture, scene, style, overlays, plan.passes(), renderer.backend(), materials);
+        } else if (submission) submission.reset();
         auto updated = choice ? plan.refresh(host, vk, renderer.limits(), choice->profile.source)
                               : plan.refresh(host, vk, renderer.limits());
         if (!updated) return updated;
-        return renderer.draw(scene, style);
+        auto status = renderer.draw(scene, style);
+        scene.recording.reset();
+        return status;
     }
 };
 

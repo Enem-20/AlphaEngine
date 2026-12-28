@@ -54,7 +54,7 @@ class EditorFrame {
             rows = ui_.scroll(box);
         } else {
             if (op != "Hierarchy" && op != "Inspector" && op != "Scene" && op != "Project" &&
-                op != "Console" && op != "Output" && op != "Terminal" && op != "Profiler" && op != "StatusBar" &&
+                op != "Console" && op != "Output" && op != "Terminal" && op != "Profiler" && op != "Debug" && op != "StatusBar" &&
                 op != "Toolbar" && op != "History" && op != "MenuBar")
                 return false;
             if (drawing.panes.contains(op))

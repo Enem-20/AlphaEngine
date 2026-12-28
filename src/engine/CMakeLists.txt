@@ -7,6 +7,9 @@ foreach(header IN ITEMS
         authoring/AssetPaths.hpp
         authoring/AssetPlacement.hpp
         authoring/CanvasPreview.hpp
+        authoring/DebugDraw.hpp
+        authoring/DebugStream.hpp
+        authoring/EcsDebug.hpp
         authoring/DialogueGraphData.hpp
         authoring/DialogueGraphLocales.hpp
         authoring/DialogueProfile.hpp
@@ -52,6 +55,7 @@ foreach(header IN ITEMS
         core/ModuleSettings.hpp
         core/detail/SettingsHints.hpp
         graphics/UILayout.hpp
+        graphics/FrameCapture.hpp
         graphics/detail/GpuLight2D.hpp
         graphics/detail/FramePixels.hpp
         graphics/detail/LightPasses2D.hpp

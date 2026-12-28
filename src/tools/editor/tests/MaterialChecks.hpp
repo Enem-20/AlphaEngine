@@ -71,9 +71,14 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
         runtime.draw().begin();
         ui.begin(nullptr);
         ui.mouse.inside = ui.mouse.pressed = true;
-        ui.mouse.x = 30;
-        ui.mouse.y = 84 + i*26;
-        stage.hierarchy(ui,220,460,shaders);
+        ui.mouse.x = 94;
+        ui.mouse.y = 142;
+        ui.region({64,58,220,460},0,0,220,460,[&] { stage.hierarchy(ui,220,460,shaders); });
+        if (!stage.field.choosing()) return fail("Missing material shape selector");
+        ui.mouse.y = 170 + i * 24;
+        stage.field.choices(ui,nullptr);
+        if (stage.field.active() || !saved.empty()) return fail("Material shape changed the document");
+        ui.mouse = {};
         stage.inspector(ui,1050,300,false);
         bool close = false;
         if (auto s = stage.draw(runtime,ui,{230,50,700,500},tiles,false,close,[]{}); !s) return s;
@@ -81,12 +86,13 @@ inline Status checkMaterialEditor(Runtime& runtime, Surface& ui) {
         if (close || frame.count < 2 || frame.commands[0].points[0].x != 230 ||
             frame.commands[0].points[0].y != 82 || frame.commands[0].color != 0x202225)
             return fail("Expected preview background before material geometry");
+        if (i == 2 && frame.count <= 2) return fail("Cube selection did not switch to 3D geometry");
         if (auto s = ui.finish(); !s) return s;
     }
     ui.begin(nullptr);
     ui.mouse.inside = ui.mouse.pressed = true;
     ui.mouse.x = 30;
-    ui.mouse.y = 251;
+    ui.mouse.y = 197;
     stage.hierarchy(ui,220,460,shaders);
     if (!draft.load(saved) || draft.base.shader != shaders.front() || !stage.change(doc.text))
         return fail("Material shader selection failed");

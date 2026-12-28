@@ -9,7 +9,9 @@ struct Driver {
     static bool accepts(GraphicsBackend requested) { return requested == Kind; }
     static inline unsigned attempts{};
     static inline bool available{};
-    Status open(const Host&) {
+    static inline unsigned target{};
+    Status open(const Host&, unsigned output = 0) {
+        target = output;
         ++attempts;
         if (!available) return fail("offline");
         return {};
@@ -39,4 +41,8 @@ int main() {
     First::available = true;
     MUST(choice.resume(host));
     CHECK(choice.info().backend == GraphicsBackend::Vulkan && choice.usesSpirv());
+    MUST(choice.open(host, 41u));
+    CHECK(First::target == 41 && choice.suspend());
+    MUST(choice.resume(host, 42u));
+    CHECK(First::target == 42 && Second::target == 0);
 }

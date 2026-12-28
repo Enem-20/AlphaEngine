@@ -12,6 +12,9 @@
 #include <utility>
 #if !ALPHA_PS1
 #include <cstdlib>
+#if ALPHA_EDITOR || ALPHA_PLAY_MODULE
+#include <array>
+#endif
 #endif
 #include <Alpha/Engine/GameHud.hpp>
 #if ALPHA_PS1 && ALPHA_PACKED_GAME
@@ -155,17 +158,30 @@ class SystemPipeline {
     };
     scene_detail::SessionSlots<Session> session_;
     unsigned revision_{};
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+    static constexpr std::array toggleable_{
+        (scene_detail::Hooks<Systems>::updates || scene_detail::Hooks<Systems>::draws)..., true};
+    std::array<bool, sizeof...(Systems) ? sizeof...(Systems) : 1> disabled_{};
+#endif
 
     static auto objectScope(Runtime& runtime, auto& scenes) {
         if constexpr (requires { scenes.objectScope(runtime); }) return scenes.objectScope(runtime);
         else return nullptr;
     }
 
-    template<bool... Enabled>
+    template<bool Startup, bool... Enabled>
     Status run(auto& scenes, auto invoke) {
         Status status{};
         const auto revision = revision_;
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+        unsigned index{};
+#endif
         auto step = [&]<class S, bool enabled>() {
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+            if constexpr (!Startup) {
+                if (disabled_[index++]) return true;
+            }
+#endif
             if constexpr (enabled) {
                 if (revision != scenes.revision()) return false;
                 auto result = invoke(std::get<S>(session_->systems));
@@ -180,7 +196,7 @@ class SystemPipeline {
     template<class Scenes>
     Status initialize(Runtime& runtime, Scenes& scenes) {
         revision_ = scenes.revision();
-        auto status = run<scene_detail::Hooks<Systems>::starts...>(scenes, [&]<class S>(S& system) -> Status {
+        auto status = run<true, scene_detail::Hooks<Systems>::starts...>(scenes, [&]<class S>(S& system) -> Status {
 #if !ALPHA_PS1
             auto zone = FrameProfiler::zone(runtime, "Startup", scene_detail::profileName<S>());
 #endif
@@ -194,6 +210,37 @@ class SystemPipeline {
     }
 
   public:
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+    template<class T> T* debugResource() noexcept {
+        using Type = std::remove_cv_t<T>;
+        if constexpr (scene_detail::once<Type, scene_detail::Resource<Systems>...>)
+            if (session_) return &std::get<Type>(session_->resources);
+        return nullptr;
+    }
+    bool debugEnable(unsigned index, bool enabled) noexcept {
+        if (index >= disabled_.size() || !toggleable_[index]) return false;
+        disabled_[index] = !enabled;
+        return true;
+    }
+    bool debugEnabled(unsigned index) const noexcept {
+        return index < disabled_.size() && !disabled_[index];
+    }
+    void debugVisit(auto&& visit) const {
+        if constexpr (!sizeof...(Systems)) {
+            visit(0u, "SceneStep", "Simulation", debugEnabled(0), true);
+        } else {
+            unsigned index{};
+            auto report = [&]<class S>() {
+                using Hooks = scene_detail::Hooks<S>;
+                constexpr auto phase = Hooks::updates ? scene_detail::profilePhase(scene_detail::phaseOf<S>())
+                                                     : Hooks::draws ? "Draw" : "Startup";
+                visit(index, scene_detail::profileName<S>(), phase, debugEnabled(index), toggleable_[index]);
+                ++index;
+            };
+            (report.template operator()<Systems>(), ...);
+        }
+    }
+#endif
     template<class Pending, class Budget>
     static Status prepare(const Pending& pending, Budget& budget) {
         Status result{};
@@ -251,7 +298,7 @@ class SystemPipeline {
     Status update(Runtime& runtime, Scenes& scenes, float dt, const Commands& commands) {
         [[maybe_unused]] auto owner = objectScope(runtime, scenes);
         auto status = session_.invoke([&] {
-            return run<scene_detail::Hooks<Systems>::updates...>(scenes, [&]<class S>(S& system) -> Status {
+            return run<false, scene_detail::Hooks<Systems>::updates...>(scenes, [&]<class S>(S& system) -> Status {
 #if !ALPHA_PS1
                 auto zone = FrameProfiler::zone(runtime, scene_detail::profilePhase(scene_detail::phaseOf<S>()),
                                                 scene_detail::profileName<S>());
@@ -270,7 +317,7 @@ class SystemPipeline {
     Status draw(Runtime& runtime, Scenes& scenes) {
         [[maybe_unused]] auto owner = objectScope(runtime, scenes);
         return session_.invoke([&] {
-            return run<scene_detail::Hooks<Systems>::draws...>(scenes, [&]<class S>(S& system) -> Status {
+            return run<false, scene_detail::Hooks<Systems>::draws...>(scenes, [&]<class S>(S& system) -> Status {
 #if !ALPHA_PS1
                 auto zone = FrameProfiler::zone(runtime, "Draw", scene_detail::profileName<S>());
 #endif
@@ -327,6 +374,9 @@ class SceneApplication {
 
     Status update(Runtime& runtime, float dt, const Commands& commands) {
         if constexpr (sizeof...(Systems) == 0) {
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+            if (!systems_.debugEnabled(0)) return {};
+#endif
 #if !ALPHA_PS1
             auto zone = FrameProfiler::zone(runtime, "Simulation", "SceneStep");
 #endif
@@ -338,6 +388,9 @@ class SceneApplication {
     }
 
   public:
+#if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
+    auto& debugSystems() noexcept { return systems_; }
+#endif
 #if ALPHA_PLAY_MODULE
     void rebindSystems() noexcept {
         if constexpr (requires { scenes.bindSystems(systems_); })
@@ -368,6 +421,11 @@ class SceneApplication {
         return systems_.paint(runtime, scenes);
     }
     Status frame(Runtime& runtime, float dt) {
+#if ALPHA_PLAY_MODULE
+        return frameWithOverlay(runtime, dt, [] {});
+    }
+    Status frameWithOverlay(Runtime& runtime, float dt, auto&& overlay) {
+#endif
 #if !ALPHA_PS1
         auto input = FrameProfiler::zone(runtime, "Input", "Sample");
 #endif
@@ -388,7 +446,13 @@ class SceneApplication {
 #if !ALPHA_PS1
         hud.finish();
 #endif
-        return runtime.tick(dt, true, [&] { return paint(runtime); });
+        return runtime.tick(dt, true, [&] {
+            auto status = paint(runtime);
+#if ALPHA_PLAY_MODULE
+            if (status) overlay();
+#endif
+            return status;
+        });
     }
 };
 

@@ -2,6 +2,7 @@
 #include "GpuTimer.hpp"
 #include "Programs.hpp"
 #include "FrameRenderer.hpp"
+#include "EmbeddedFrame.hpp"
 #include "MaterialResources.hpp"
 #include "DeferredDeletes.hpp"
 #include <cstdio>
@@ -42,6 +43,7 @@ struct GLWindow {
     Programs programs;
     Framebuffers framebuffers;
     FrameRenderer renderer{framebuffers};
+    std::unique_ptr<EmbeddedFrame> embedded;
     GpuTimer timer;
     ShaderLimits limits{};
     std::vector<GLuint> bound;
@@ -98,6 +100,7 @@ struct GLWindow {
         if (context) {
             if (SDL_GL_GetCurrentContext() == context) {
                 timer.release();
+                if (embedded) embedded->release(*this);
                 renderer.release(*this);
                 programs.clear(programs.destroy);
                 instances.release(*this);
@@ -115,6 +118,7 @@ struct GLWindow {
         }
         instances.release(pending);
         renderer.retire(pending);
+        if (embedded) embedded->retire(pending);
         programs.clear([&](GLuint id) { pending.program(id); });
     }
 
@@ -204,6 +208,11 @@ struct GLWindow {
         if (primary) {
             if (auto status = primary->activate(); !status) return status;
             primary->finish();
+            if (primary->embedded) embedded = std::make_unique<EmbeddedFrame>();
+        }
+        if (embedded) {
+            width = std::min(width, FrameOutput::maxWidth);
+            height = std::min(height, FrameOutput::maxHeight);
         }
         SDL_GL_ResetAttributes();
         const bool configured =
@@ -318,6 +327,10 @@ struct GLWindow {
         if (auto status = createBuffers(); !status) return status;
         instances.init(*this, major, minor);
         if (auto status = checkGL(); !status) return status;
+        if (embedded) {
+            activeMode = PresentMode::Immediate;
+            return embedded->open(*this, width, height);
+        }
         setPresentMode(mode);
         return require(SDL_ShowWindow(window), "SDL_ShowWindow");
     }
@@ -338,16 +351,23 @@ struct GLWindow {
 
     Status drawCurrent(const Host& host, std::span<const Quad> sorted, const DrawList& list,
                        SpriteStaging& staging, const WindowView& view, GpuProfile::Request request) {
-        setPresentMode(view.presentMode);
-        int width{}, height{};
-        auto size = require(SDL_GetWindowSizeInPixels(window, &width, &height), "SDL_GetWindowSizeInPixels");
-        if (!size) return size;
-        if (width <= 0 || height <= 0) return {};
-        const bool timed = request && timer.begin(profile, request);
-        auto status = renderer.draw(*this, host, sorted, list, staging, view, width, height);
-        if (timed) timer.end();
-        if (!status) return status;
-        if (auto status = require(SDL_GL_SwapWindow(window), "SDL_GL_SwapWindow"); !status) return status;
+        auto render = [&](int width, int height) {
+            const bool timed = request && timer.begin(profile, request);
+            auto status = renderer.draw(*this, host, sorted, list, staging, view, width, height);
+            if (timed) timer.end();
+            return status;
+        };
+        if (embedded) {
+            if (auto status = embedded->draw(*this, render); !status) return status;
+        } else {
+            setPresentMode(view.presentMode);
+            int width{}, height{};
+            auto size = require(SDL_GetWindowSizeInPixels(window, &width, &height), "SDL_GetWindowSizeInPixels");
+            if (!size) return size;
+            if (width <= 0 || height <= 0) return {};
+            if (auto status = render(width, height); !status) return status;
+            if (auto status = require(SDL_GL_SwapWindow(window), "SDL_GL_SwapWindow"); !status) return status;
+        }
         ++presented;
         return {};
     }
@@ -434,19 +454,21 @@ struct OpenGL::Impl {
 
 OpenGL::OpenGL() = default;
 
-Status OpenGL::open(const Host& host) {
+Status OpenGL::open(const Host& host, FrameOutput output) {
     SDL_SetMainReady();
     if (auto status = require(SDL_InitSubSystem(SDL_INIT_VIDEO), "SDL_InitSubSystem"); !status)
         return status;
     auto state = std::make_unique<Impl>(host);
     const auto requested = host.graphics.backend;
-    const bool automatic = requested == GraphicsBackend::Auto || requested == GraphicsBackend::OpenGL;
+    const bool automatic = requested == GraphicsBackend::Auto || requested == GraphicsBackend::OpenGL ||
+                           (output.publish && !accepts(requested));
     std::string errors;
     for (const auto& profile : profiles) {
         if (!automatic && requested != profile.backend) continue;
         for (auto samples = host.msaaSamples; samples; samples /= 2) {
             for (int depth : {24, 16}) {
                 auto candidate = std::make_unique<GLWindow>(profile, state->lastMode, state->pending);
+                if (output.publish) candidate->embedded = std::make_unique<EmbeddedFrame>(output);
                 auto result = candidate->open(host.windowTitle, host.width, host.height, host.presentMode, depth, samples);
                 if (result) {
                     state->main = std::move(candidate);
@@ -531,7 +553,7 @@ Status OpenGL::draw(std::span<const Quad> sorted, std::span<const WindowView> vi
             if (it == impl_->extra.end() || it->second.window != view.window) return fail("Unknown OpenGL window");
             target = &it->second;
         }
-        if (SDL_GetWindowFlags(target->window) & SDL_WINDOW_MINIMIZED) {
+        if ((SDL_GetWindowFlags(target->window) & SDL_WINDOW_MINIMIZED) && !target->embedded) {
             if (target->requestedInterval != swapInterval(view.presentMode)) {
                 if (auto status = target->activate(); !status) return status;
                 target->setPresentMode(view.presentMode);

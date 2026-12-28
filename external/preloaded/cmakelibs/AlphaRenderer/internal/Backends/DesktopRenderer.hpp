@@ -9,6 +9,7 @@ public:
     explicit DesktopRenderer(const Host&);
     ~DesktopRenderer();
 
+    void embed(void* opaque, FrameOutput::Publish publish) noexcept;
     Status open();
     Status draw(Snapshot&, const std::shared_ptr<const FrameStyle>&);
     GraphicsInfo info() const noexcept;

@@ -14,7 +14,7 @@ public:
     VulkanBackend(const VulkanBackend&) = delete;
     VulkanBackend& operator=(const VulkanBackend&) = delete;
 
-    Status open(const Host&);
+    Status open(const Host&, FrameOutput output = {});
     bool suspendForReload() noexcept;
     SDL_Window* mainWindow() const noexcept;
     Result<SDL_Window*> addWindow(WindowId, const char* title, std::uint32_t width, std::uint32_t height,

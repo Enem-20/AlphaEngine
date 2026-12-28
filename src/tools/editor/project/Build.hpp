@@ -12,7 +12,7 @@ class Build {
     Output& output_;
     BuildReport completed_, working_;
     std::future<Status> pending_;
-    enum class Target { Module, Game, Assets, Clean };
+    enum class Target { Module, Game, Assets, Clean, Debug };
     Target target_{Target::Module};
     BuildOperation operation_{BuildOperation::Build};
 
@@ -35,12 +35,23 @@ class Build {
         target_ = target;
         operation_ = operation;
         const auto& project = Editor::project;
-        auto name = target == Target::Game ? project.name : project.target;
+        auto name = target == Target::Game || target == Target::Debug ? project.name : project.target;
         if (target == Target::Assets) name += "Assets";
         else if (operation != BuildOperation::Build) output_.post(Output::Build, std::string(buildTitle(operation)) + " / " + name);
         else output_.post(Output::Build, "Building " + name);
         pending_ = std::async(std::launch::async, [this, project, target, name = std::move(name),
                                                   operation, jobs = std::move(jobs)]() -> Status {
+            if (target == Target::Debug) {
+                PlatformProfiles profiles;
+                if (auto s = profiles.open(project.root, project.build); !s) return s;
+                const auto job = GameBuildPlan(project, profiles).debug(project, profiles);
+                if (!job.error.empty()) return Alpha::Engine::fail(job.error);
+                if (!job.prepare.empty()) {
+                    if (auto s = run(job.prepare); !s) return s;
+                }
+                if (auto s = run(job.configure); !s) return s;
+                return run(job.compile);
+            }
             if (target == Target::Game) {
                 working_.clear();
                 GameBuild builder(output_, working_);
@@ -72,6 +83,8 @@ class Build {
         });
         return {};
     }
+    bool debugging() const { return target_ == Target::Debug; }
+    Status debug() { return launch(Target::Debug); }
     Status reloadAssets() { return launch(Target::Assets); }
     Status start(bool game = false) { return launch(game ? Target::Game : Target::Module); }
     Status start(BuildOperation operation, std::vector<GameBuildPlan::Job> jobs) {

@@ -51,15 +51,16 @@ class MaterialStage {
     }
     void rejected(std::string error) { model_.warning = std::move(error); }
     void hierarchy(Surface& ui, int width, int bottom, const auto& shaders) {
-        preview_.hierarchy(ui,width,bottom);
-        if (bottom < 270) return;
-        ui.text({10,214,width-20,24},"Project shaders",Palette::heading);
-        int rows = (bottom - 241) / 25;
-        shaderScroll_ = std::clamp(shaderScroll_ + ui.scroll({0,241,width,bottom-241}), 0,
+        preview_.hierarchy(ui,width,bottom,field);
+        constexpr int first = 187;
+        if (bottom < first + 25) return;
+        ui.text({10,first-27,width-20,24},"Project shaders",Palette::heading);
+        int rows = (bottom - first) / 25;
+        shaderScroll_ = std::clamp(shaderScroll_ + ui.scroll({0,first,width,bottom-first}), 0,
                                    std::max(0,int(shaders.size())-rows));
         for (int i=shaderScroll_; i<std::min(int(shaders.size()),shaderScroll_+rows); ++i) {
             const auto& key = shaders[i];
-            if (ui.button({5,241+25*(i-shaderScroll_),width-10,23},Path(key).filename().string(),model_.base.shader==key)) {
+            if (ui.button({5,first+25*(i-shaderScroll_),width-10,23},Path(key).filename().string(),model_.base.shader==key)) {
                 if (auto s = update(model_.edit("shader",key)); !s) field.error = s.error();
                 else field.error.clear();
             }

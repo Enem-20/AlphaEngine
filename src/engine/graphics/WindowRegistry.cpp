@@ -1,4 +1,5 @@
 #include "WindowRegistry.hpp"
+#include "DebugWindowInput.hpp"
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -84,6 +85,8 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
             return true;
         }}, quit_(quit) {}
 
+WindowRegistry::~WindowRegistry() = default;
+
 WindowId WindowRegistry::add(const char* title, std::uint32_t width, std::uint32_t height,
                              WindowPresentation requested) {
     if (!next_) return 0;
@@ -101,7 +104,10 @@ WindowId WindowRegistry::add(const char* title, std::uint32_t width, std::uint32
 void WindowRegistry::connect(const char* title, std::uint32_t width, std::uint32_t height,
                              PresentMode mode, bool fullscreen) {
     std::unique_lock lock(mutex_);
-    if (!primary_) primary_ = add(title, width, height, {mode, fullscreen});
+    if (!primary_) {
+        primary_ = add(title, width, height, {mode, fullscreen});
+        debugInput_ = DebugWindowInput::open();
+    }
     focus_ = 0;
     for (auto& [_, entry] : entries_) {
         entry.create = true;
@@ -121,6 +127,7 @@ void WindowRegistry::connect(const char* title, std::uint32_t width, std::uint32
 
 void WindowRegistry::disconnect() {
     std::unique_lock lock(mutex_);
+    debugInput_.reset();
     entries_.clear();
     primary_ = focus_ = 0;
     open_ = 0;
@@ -280,9 +287,15 @@ void WindowRegistry::publish(WindowId id, const char* title, std::uint32_t width
         entry.info.height = height;
     }
     if (!entry.rename && title && entry.title != title) entry.title = title;
-    entry.input = input;
+    if (debugInput_ && id == primary_) {
+        const int w = pointer.drawableWidth > 0 ? pointer.drawableWidth : int(entry.info.width);
+        const int h = pointer.drawableHeight > 0 ? pointer.drawableHeight : int(entry.info.height);
+        focused = debugInput_->poll(entry.input, entry.pointer, w, h, entry.info.focused);
+    } else {
+        entry.input = input;
+        entry.pointer = pointer;
+    }
     entry.input.clipboard.assign(clipboard);
-    entry.pointer = pointer;
     entry.info.presented = frames;
     entry.info.focused = focused;
     if (focused) focus_ = id;

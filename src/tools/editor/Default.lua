@@ -35,6 +35,7 @@ editor:layout(Column{retain=true,
                 Output{},
                 Terminal{},
                 Profiler{},
+                Debug{},
                 History{},
                 Panel{text="Tools", padding=8, gap=6,
                     Label{height=22, text=function()

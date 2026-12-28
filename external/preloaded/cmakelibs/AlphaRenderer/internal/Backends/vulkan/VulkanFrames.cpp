@@ -1,4 +1,5 @@
 #include "VulkanFrames.hpp"
+#include "EmbeddedFrame.hpp"
 #include "GpuTimer.hpp"
 #include <chrono>
 #include <bit>
@@ -77,11 +78,13 @@ struct VulkanFrames::Frame {
 
     Frame(VkDevice device, std::size_t count) : sprites(device), primary(device), pools(count), recordingWorkers(count) {}
 
-    Status init(const VulkanDevice& gpu, bool timeline) {
+    Status init(const VulkanDevice& gpu, bool timeline, bool acquire) {
         if (auto status = primary.init(gpu.family); !status) return status;
-        const VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
-        auto status = createHandle(acquired, "Create acquire semaphore", vkCreateSemaphore, gpu.device, &create);
-        if (!status) return status;
+        if (acquire) {
+            const VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+            auto status = createHandle(acquired, "Create acquire semaphore", vkCreateSemaphore, gpu.device, &create);
+            if (!status) return status;
+        }
         if (!timeline) {
             const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
             return createHandle(fence, "Create frame fence", vkCreateFence, gpu.device, &info);
@@ -157,8 +160,8 @@ struct VulkanFrames::Frame {
 };
 
 VulkanFrames::VulkanFrames(const JobService& jobs, const std::uint32_t& msaaSamples, const VulkanDevice& gpu, VkSurfaceKHR surface,
-                           VkDescriptorSetLayout layout)
-    : jobs_(jobs), msaaSamples_(msaaSamples), gpu_(gpu), display_(gpu, surface), textureLayout_(layout) {}
+                           VkDescriptorSetLayout layout, FrameOutput output)
+    : jobs_(jobs), msaaSamples_(msaaSamples), gpu_(gpu), display_(gpu, surface, output), textureLayout_(layout) {}
 
 Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
     if (auto status = display_.checkSupport(); !status) return status;
@@ -173,7 +176,7 @@ Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
     info_.synchronization2 = gpu_.submit2 != nullptr;
     for (auto& frame : frames_) {
         frame = std::make_unique<Frame>(gpu_.device, jobs_.workerCount);
-        if (auto status = frame->init(gpu_, info_.timelineSemaphore); !status) return status;
+        if (auto status = frame->init(gpu_, info_.timelineSemaphore, !display_.embedded); !status) return status;
     }
     return resize(size, mode, nullptr);
 }
@@ -201,7 +204,7 @@ Result<vulkan::WindowPass*> VulkanFrames::outputPass(bool depth) {
     if (!pass) {
         auto candidate = std::make_unique<vulkan::WindowPass>(gpu_, display_.extent, display_.format,
             depth ? depthFormat_ : VK_FORMAT_UNDEFINED, display_.views.size());
-        if (auto status = candidate->init(textureLayout_); !status)
+        if (auto status = candidate->init(textureLayout_, display_.embedded != nullptr); !status)
             return std::unexpected(std::move(status).error());
         pass = std::move(candidate);
     }
@@ -322,7 +325,7 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
     if (auto status = selectAttachments(offscreen); !status) return status;
     if (!pipeline_ || reroute || oldFormat != colorFormat_ || oldDepth != depthFormat_ || oldSamples != samples_) {
         pipeline_ = std::make_unique<Pipeline>(gpu_.device);
-        auto status = pipeline_->init(colorFormat_, textureLayout_, depthFormat_, samples_, offscreen);
+        auto status = pipeline_->init(colorFormat_, textureLayout_, depthFormat_, samples_, offscreen || display_.embedded);
         if (!status) return status;
     }
     info_.activeMsaaSamples = static_cast<std::uint16_t>(samples_);
@@ -517,12 +520,15 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         if (!status) return status;
     }
     if (profile) frame.timer.end(frame.command);
+    if (display_.embedded) display_.embedded->record(frame.command);
     return check(vkEndCommandBuffer(frame.command), "End primary command buffer");
 }
 
 Status VulkanFrames::submit(Frame& frame, VkSemaphore signal) {
     const auto next = submitted_ + 1;
-    const auto signalCount = timeline_ ? 2u : 1u;
+    const auto waitCount = signal ? 1u : 0u;
+    const auto signalCount = waitCount + (timeline_ ? 1u : 0u);
+    const auto firstSignal = 1u - waitCount;
     if (gpu_.submit2) {
         const VkSemaphoreSubmitInfoKHR wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO_KHR, nullptr,
             frame.acquired, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, 0};
@@ -532,17 +538,17 @@ Status VulkanFrames::submit(Frame& frame, VkSemaphore signal) {
         const VkCommandBufferSubmitInfoKHR command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO_KHR,
             nullptr, frame.command, 0};
         const VkSubmitInfo2KHR submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2_KHR, nullptr, 0,
-            1, &wait, 1, &command, signalCount, signals};
+            waitCount, &wait, 1, &command, signalCount, signals + firstSignal};
         const auto result = gpu_.submit2(gpu_.queue, 1, &submit, frame.fence);
         if (auto status = check(result, "vkQueueSubmit2KHR"); !status) return status;
     } else {
         const VkSemaphore signals[]{signal, timeline_};
         const std::uint64_t values[]{0, next};
         const VkTimelineSemaphoreSubmitInfoKHR timelineInfo{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR,
-            nullptr, 1, values, signalCount, values};
+            nullptr, waitCount, values, signalCount, values + firstSignal};
         const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         const VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO, timeline_ ? &timelineInfo : nullptr,
-            1, &frame.acquired, &stage, 1, &frame.command, signalCount, signals};
+            waitCount, &frame.acquired, &stage, 1, &frame.command, signalCount, signals + firstSignal};
         const auto result = vkQueueSubmit(gpu_.queue, 1, &submit, frame.fence);
         if (auto status = check(result, "vkQueueSubmit"); !status) return status;
     }
@@ -553,6 +559,10 @@ Status VulkanFrames::submit(Frame& frame, VkSemaphore signal) {
 Status VulkanFrames::acquire(VkExtent2D size, PresentMode mode, const FrameStyle* style) {
     if (auto status = resize(size, mode, style); !status) return status;
     if (dirty_) return {};
+    if (display_.embedded) {
+        image_ = 0;
+        return {};
+    }
 
     auto& frame = *frames_[submitted_ % frames_.size()];
     if (auto status = frame.reuse(gpu_, timeline_); !status) return status;
@@ -576,6 +586,13 @@ Status VulkanFrames::present() {
     const auto index = *image_;
     image_.reset();
     auto& frame = *frames_[submitted_ % frames_.size()];
+    if (display_.embedded) {
+        if (auto status = submit(frame, VK_NULL_HANDLE); !status) return status;
+        if (auto status = frame.reuse(gpu_, timeline_); !status) return status;
+        display_.embedded->publish();
+        ++info_.presentedFrames;
+        return {};
+    }
     if (auto status = submit(frame, display_.finished[index]); !status) return status;
     const VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &display_.finished[index],
         1, &display_.swapchain, &index, nullptr};

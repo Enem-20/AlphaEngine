@@ -4,9 +4,11 @@
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <memory>
+#include <functional>
 #include <vector>
 
 namespace Alpha::Engine::Authoring {
+class DebugDraw;
 template<class Layout, class Modules>
 class PlaySession {
     SceneBuild<Layout> build_;
@@ -26,6 +28,10 @@ class PlaySession {
     const char* name() const { return api_->scene(game_.get()); }
     int scene() const { return int(api_->index(game_.get())); }
     GameObject* object(Runtime& runtime, unsigned i) const { return api_->object(game_.get(), runtime, i); }
+    const auto* spriteClip(unsigned i) const {
+        const auto& level = build_.levels()[scene()];
+        return i < level.count ? level.objects[i].clip : nullptr;
+    }
     void view(typename Layout::View value) { api_->view(game_.get(), value); }
     Status replaceCode(Runtime& runtime, const SceneProject<Layout>& project, const typename Modules::Lease& next) {
         if (!playing()) return fail("No active Play session");
@@ -86,10 +92,25 @@ class PlaySession {
         generationOwners_.clear();
         return {};
     }
-    Status tick(Runtime& runtime) {
+    void systems(auto& out) const {
+        if (playing() && api_->systems) api_->systems(game_.get(), out);
+        else out.clear();
+    }
+    bool enableSystem(unsigned index, bool enabled) {
+        return playing() && api_->enableSystem && api_->enableSystem(game_.get(), index, enabled);
+    }
+    Status tick(Runtime& runtime, DebugDraw* overlay = nullptr, const std::function<void()>& fallback = {}) {
         if (!playing())
             return runtime.tick(0.f, false);
         float dt = clock_.tick(!frames || paused);
+        if constexpr (requires { api_->debugFrame; }) {
+            if (overlay && api_->debugFrame) {
+                const bool hold = paused && !step;
+                step = false;
+                if (!hold) ++frames;
+                return api_->debugFrame(game_.get(), runtime, dt, hold, *overlay, fallback);
+            }
+        }
         if (paused && !step) {
             if (auto result = api_->paint(game_.get(), runtime); !result)
                 return result;

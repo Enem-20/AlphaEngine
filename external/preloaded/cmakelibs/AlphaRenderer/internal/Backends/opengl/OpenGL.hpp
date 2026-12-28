@@ -27,7 +27,7 @@ public:
     OpenGL(const OpenGL&) = delete;
     OpenGL& operator=(const OpenGL&) = delete;
 
-    Status open(const Host& host);
+    Status open(const Host& host, FrameOutput output = {});
     ShaderLimits limits() const noexcept;
     SDL_Window* mainWindow() const noexcept;
     Result<SDL_Window*> addWindow(WindowId id, const char* title, std::uint32_t width, std::uint32_t height,

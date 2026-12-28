@@ -2,7 +2,10 @@
 
 #include <Alpha/Engine/Authoring/LevelFormat.hpp>
 #include <Alpha/Engine/Authoring/EditorExtensions.hpp>
+#include <Alpha/Engine/Authoring/EcsDebug.hpp>
+#include <Alpha/Engine/Authoring/DebugDraw.hpp>
 #include <filesystem>
+#include <functional>
 #include <vector>
 
 namespace Editor {
@@ -57,7 +60,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 17;
+    static constexpr unsigned revision = 18;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -81,6 +84,10 @@ struct PlayApi {
     std::string_view reloadKey{};
     std::size_t instanceSize{}, instanceAlignment{};
     void (*rebind)(void*) noexcept{};
+    void (*systems)(void*, std::vector<Alpha::Engine::Authoring::EcsDebug::System>&){};
+    bool (*enableSystem)(void*, unsigned, bool){};
+    Status (*debugFrame)(void*, Runtime&, float, bool, Alpha::Engine::Authoring::DebugDraw&, const std::function<void()>&){};
+    bool customDraw{};
     Status canReplaceWith(const PlayApi& next) const {
         if (reloadKey.empty() || next.reloadKey.empty() || !next.rebind)
             return Alpha::Engine::fail("C++ hot reload is disabled for this module");

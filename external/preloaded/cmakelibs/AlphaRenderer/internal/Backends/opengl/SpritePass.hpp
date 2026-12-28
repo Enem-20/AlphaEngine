@@ -61,7 +61,7 @@ class SpritePass {
     }
 
 public:
-    static constexpr std::size_t batchSize = 8192;
+    static constexpr std::size_t batchSize = spriteBatchSize;
     static_assert(batchSize * 4 <= 65536);
 
     SpritePass(SpriteStaging& staging, SpriteStream* stream, std::span<const Quad> items)

@@ -21,8 +21,15 @@
 #include "ThemeChecks.hpp"
 #include "FilterChecks.hpp"
 #include "SceneToolbarChecks.hpp"
+#include "InspectorUnitsChecks.hpp"
+#include "PlatformModeChecks.hpp"
 #include "ExtensionChecks.hpp"
 #include "ProfilerChecks.hpp"
+#include "EcsDebugChecks.hpp"
+#include "FrameDebuggerChecks.hpp"
+#include "NativeDebuggerChecks.hpp"
+#include "DebugToolsChecks.hpp"
+#include "DebugGameViewChecks.hpp"
 #include "ProfilerDockChecks.hpp"
 #include "MixedViewChecks.hpp"
 #include "HierarchyChecks.hpp"
@@ -149,6 +156,13 @@ struct WorkspaceChecks {
             loaded.profiles.at("second").overrides.size() != loaded.labels.size() ||
             !PlatformComparison(loaded).csv().contains("Unavailable")) return fail("Profile persistence failed");
         GameBuildPlan plan(Editor::project, loaded);
+        const auto debug = plan.debug(Editor::project,loaded);
+        if (debug.id != loaded.active.at(loaded.host) ||
+            debug.directory == plan.job(Editor::project,loaded,loaded.host).directory ||
+            !std::ranges::contains(debug.configure,std::string("-DCMAKE_BUILD_TYPE=Debug")) ||
+            !std::ranges::contains(debug.configure,std::string("-DALPHA_EDITOR=OFF")) ||
+            !std::ranges::contains(debug.configure,std::string("-DALPHA_LTO=OFF")))
+            return fail("Debugger must build a separate host game with symbols");
         plan.recipes["ps1"].error.clear();
         plan.recipes["linux"].error.clear();
         PlatformTree tree;
@@ -2114,10 +2128,12 @@ struct WorkspaceChecks {
         if (auto status = checkThemes(w.ui_, file.parent_path() / "hierarchy/settings/theme"); !status) return status;
         if (auto status = checkConsoleFilters(w.ui_); !status) return status;
         if (auto status = checkSceneToolbar(w.ui_); !status) return status;
+        if (auto status = checkInspectorUnits(w.ui_); !status) return status;
         if (auto status = checkEditorExtensions(w.ui_); !status) return status;
         if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
+        if (auto status = checkPlatformModes(w.ui_, file.parent_path() / "hierarchy/platform-modes"); !status) return status;
         for (auto [key, operation] : {std::pair{"Clean", BuildOperation::Clean},
                                       std::pair{"Rebuild", BuildOperation::Rebuild},
                                       std::pair{"ResetCMake", BuildOperation::Reconfigure}}) {
@@ -2152,6 +2168,11 @@ struct WorkspaceChecks {
         if (auto status = checkAssetReferences(file.parent_path() / "hierarchy" / "references"); !status) return status;
         if (auto status = checkAssetRegistry(file.parent_path() / "hierarchy" / "registry"); !status) return status;
         if (auto status = checkAssetRelinker(); !status) return status;
+        if (auto status = checkDebugTools(w.ui_,w.runtime_,w.play_); !status) return status;
+        if (auto status = checkDebugGameView(w.ui_,file.parent_path()); !status) return status;
+        if (auto status = checkNativeDebugger(); !status) return status;
+        if (auto status = checkEcsDebug(); !status) return status;
+        if (auto status = checkFrameDebugger(w.ui_, w.runtime_); !status) return status;
         if (auto status = checkProfiler(w.runtime_); !status) return status;
         if (auto status = checkProfilerDock(w.ui_, w.runtime_, file.parent_path() / "hierarchy/editor.dock", [&] {
                 return EditorFrame(w.document_, w.components_, w.script_, w.ui_, w.play_, w.runtime_, nullptr);

@@ -10,7 +10,7 @@ struct DockPreference {
 
     bool operator==(const DockPreference&) const = default;
     static bool valid(std::string_view tab) {
-        return tab == "Console" || tab == "Output" || tab == "Terminal" || tab == "Profiler" || tab == "History";
+        return tab == "Console" || tab == "Output" || tab == "Terminal" || tab == "Profiler" || tab == "Debug" || tab == "History";
     }
     static DockPreference load(const std::filesystem::path& path) {
         char tab[32]{}, view[16]{};

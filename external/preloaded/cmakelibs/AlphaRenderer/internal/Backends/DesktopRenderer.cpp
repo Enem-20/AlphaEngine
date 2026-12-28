@@ -13,6 +13,7 @@ struct DesktopRenderer::Impl {
     GraphicsBackend backend = GraphicsBackend::None;
     ShaderLimits shaderLimits;
     WindowSet windows;
+    FrameOutput output;
     BackendChoice<
 #ifdef ALPHA_HAS_VULKAN
         VulkanBackend,
@@ -30,7 +31,7 @@ struct DesktopRenderer::Impl {
         if (!host.width || !host.height || host.width > max || host.height > max)
             return fail("Invalid window size");
         if (!host.windowService) return fail("Missing window service");
-        auto status = drivers.open(host);
+        auto status = drivers.open(host, output);
         if (status) refreshCapabilities();
         return status;
     }
@@ -50,6 +51,11 @@ struct DesktopRenderer::Impl {
 
 DesktopRenderer::DesktopRenderer(const Host& host) : impl_(std::make_unique<Impl>(host)) {}
 DesktopRenderer::~DesktopRenderer() = default;
+
+void DesktopRenderer::embed(void* opaque, FrameOutput::Publish publish) noexcept {
+    impl_->output = {opaque, publish};
+    impl_->windows.embed(publish != nullptr);
+}
 
 Status DesktopRenderer::open() { return impl_->open(); }
 
@@ -75,7 +81,7 @@ bool DesktopRenderer::suspend() noexcept {
 }
 
 bool DesktopRenderer::resume() noexcept {
-    if (auto reopened = impl_->drivers.resume(impl_->host); !reopened) {
+    if (auto reopened = impl_->drivers.resume(impl_->host, impl_->output); !reopened) {
         impl_->host.log(impl_->host.context, reopened.error().c_str());
         return false;
     }

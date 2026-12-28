@@ -4,12 +4,15 @@
 #include "PlatformTree.hpp"
 #include "BuildResults.hpp"
 #include "CleanBuildPanel.hpp"
+#include "DropdownButton.hpp"
 #include "TextInput.hpp"
 
 namespace Editor {
 class PlatformPanel {
     PlatformProfiles model_;
     PlatformTree tree_;
+    DropdownButton modeMenu_;
+    std::string modeKey_;
     std::optional<GameBuildPlan> plan_;
     std::optional<CleanBuildPanel> cleaner_;
     BuildReport results_;
@@ -166,6 +169,8 @@ class PlatformPanel {
             ui.text({x + 10, y - 30, w - 16, 28}, text, Palette::heading);
         };
         section("Modules and features");
+        static constexpr std::string_view modes[]{"Native", "Portable"};
+        DropdownButton inactive;
         for (auto &[key, label] : model_.labels) {
             if (!next())
                 continue;
@@ -188,11 +193,10 @@ class PlatformPanel {
             }
             int detail = x + hit.w + 10;
             if (option.accepts("PORTABLE")) {
-                bool alternative = option.accepts("ON") && on;
-                if (ui.button({detail, y - 28, 100, 23}, mode == "ON" ? "Native" : "Portable", false, alternative)) {
-                    model_.set(selected_, key, mode == "ON" ? "PORTABLE" : "ON");
-                    changed();
-                }
+                auto& menu = modeMenu_.active() && key != modeKey_ ? inactive : modeMenu_;
+                menu.button(ui, {detail, y - 28, 100, 23}, modes, mode != "ON", {}, false,
+                            on && option.accepts("ON"));
+                if (menu.active() && modeKey_ != key) modeKey_ = key;
                 detail += 110;
             }
             ui.text({detail, y - 29, x + w - detail, 26}, option.reason, Palette::muted);
@@ -229,8 +233,16 @@ class PlatformPanel {
     bool saved() const noexcept { return saved_; }
     bool typing() const noexcept { return typing_; }
     bool draw(Surface &ui, const auto &events, Window *window) {
-        bool close = window && window->isKeyPressed(Key::Escape);
-        if (typing_)
+        const bool choosing = modeMenu_.active();
+        const auto mouse = ui.mouse;
+        const auto scroll = ui.gestures.rows;
+        modeMenu_.beginFrame();
+        if (choosing) {
+            ui.mouse = {};
+            ui.gestures.rows = 0;
+        }
+        bool close = !choosing && window && window->isKeyPressed(Key::Escape);
+        if (typing_ && !choosing)
             for (auto &e : events) {
                 if (!e.text.empty())
                     TextInput::insert(name_, e.text, true);
@@ -314,6 +326,15 @@ class PlatformPanel {
                     "First build will prepare " + recipe.bootstrap : "Check targets to build. Select a name to configure it.";
         ui.text({x, ui.height - 38, width - 290, 30}, message_.empty() ? hint : message_,
                 error_ ? Palette::error : Palette::secondary);
+        if (choosing || modeMenu_.active()) {
+            ui.mouse = mouse;
+            ui.gestures.rows = scroll;
+            if (!choosing) ui.mouse.pressed = false;
+            const int selectedMode = modeMenu_.draw(ui, choosing ? window : nullptr);
+            if (selectedMode >= 0 && model_.set(selected_, modeKey_, selectedMode ? "PORTABLE" : "ON"))
+                changed();
+            ui.mouse.pressed = false;
+        }
         return true;
     }
 };

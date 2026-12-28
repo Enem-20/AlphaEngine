@@ -12,6 +12,7 @@ alpha_editor_regex(AlphaEditor)
 set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
+    "${editor_sources}/code/NativeDebugger.cpp"
     "${editor_sources}/panels/ProfilerPanel.cpp"
     "${editor_sources}/panels/TerminalPanel.cpp"
     "${editor_sources}/terminal/TerminalProcess.cpp"
@@ -39,6 +40,12 @@ if(UNIX AND NOT APPLE)
 endif()
 install(FILES "${vterm}/LICENSE" DESTINATION licenses RENAME libvterm.txt)
 target_compile_definitions(AlphaEditor PRIVATE ALPHA_EDITOR=1 ALPHA_GAME_SCENES=1)
+if(TARGET Alpha::Renderer)
+    target_compile_definitions(AlphaEditor PRIVATE
+        ALPHA_DEBUG_VULKAN=$<BOOL:$<TARGET_PROPERTY:Alpha::Renderer,ALPHA_VULKAN>>)
+else()
+    target_compile_definitions(AlphaEditor PRIVATE ALPHA_DEBUG_VULKAN=0)
+endif()
 if(PROJECT_IS_TOP_LEVEL)
     include("${AlphaEngine_DIR}/Authoring.cmake")
     add_custom_command(TARGET AlphaEditor POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different

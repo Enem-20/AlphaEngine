@@ -49,6 +49,8 @@ void WindowSet::report(WindowId id, const std::string& reason) const {
 Status WindowSet::configure(WindowView& view, const Pending& command) {
     using enum detail::WindowOp;
     const auto& edit = command.edit;
+    if (embedded_ && (edit.op == RelativeMouse || edit.op == Cursor || edit.op == TextInput ||
+                      edit.op == Clipboard)) return {};
     if (edit.op == Clipboard && !SDL_SetClipboardText(command.text.c_str()))
         return fail(SDL_GetError());
     if (edit.op == TextInput) {
@@ -78,7 +80,8 @@ Status WindowSet::configure(WindowView& view, const Pending& command) {
     const bool fullscreen = (SDL_GetWindowFlags(view.window) & SDL_WINDOW_FULLSCREEN) != 0;
     if (edit.op == Size || edit.op == Create) {
         auto& state = states_[SDL_GetWindowID(view.window)];
-        const int width = static_cast<int>(edit.width), height = static_cast<int>(edit.height);
+        const int width = static_cast<int>(embedded_ ? std::min(edit.width, FrameOutput::maxWidth) : edit.width);
+        const int height = static_cast<int>(embedded_ ? std::min(edit.height, FrameOutput::maxHeight) : edit.height);
         if (fullscreen) {
             state.restoreWidth = width;
             state.restoreHeight = height;
@@ -92,7 +95,7 @@ Status WindowSet::configure(WindowView& view, const Pending& command) {
     }
     if (edit.op == Presentation || edit.op == Create) {
         view.presentMode = edit.presentMode;
-        if (fullscreen != edit.fullscreen && !SDL_SetWindowFullscreen(view.window, edit.fullscreen))
+        if (!embedded_ && fullscreen != edit.fullscreen && !SDL_SetWindowFullscreen(view.window, edit.fullscreen))
             return fail(SDL_GetError());
     }
     return {};
@@ -235,6 +238,10 @@ bool WindowSet::pump() {
 
 bool WindowSet::key(std::size_t index, bool pressed) const noexcept {
     if (!index || index >= detail::WindowInput::keyCount) return false;
+    if (embedded_) {
+        auto window = host_.windows().main();
+        return window && (pressed ? window->isKeyPressed(int(index)) : window->isKeyDown(int(index)));
+    }
     return pressed ? keyboard_.pressed[index] : keyboard_.down[index];
 }
 
@@ -259,7 +266,10 @@ void WindowSet::publish(const WindowView& view, std::uint64_t frames, PresentMod
         keyboard_.pressed[i] |= keys.pressed[i];
     }
     auto pointer = state.pointer;
-    if (!SDL_GetWindowSizeInPixels(view.window, &pointer.drawableWidth, &pointer.drawableHeight))
+    if (embedded_) {
+        pointer.drawableWidth = width;
+        pointer.drawableHeight = height;
+    } else if (!SDL_GetWindowSizeInPixels(view.window, &pointer.drawableWidth, &pointer.drawableHeight))
         report(view.id, SDL_GetError());
     const float sx = width > 0 ? float(pointer.drawableWidth) / width : 0;
     const float sy = height > 0 ? float(pointer.drawableHeight) / height : 0;
@@ -272,7 +282,7 @@ void WindowSet::publish(const WindowView& view, std::uint64_t frames, PresentMod
     pointer.hasEdgePositions = pointer.pressed || pointer.released;
     if (pointer.pressed) project(pointer.pressX, pointer.pressY, pointer.pressInside);
     if (pointer.released) project(pointer.releaseX, pointer.releaseY, pointer.releaseInside);
-    auto* rawClipboard = SDL_GetClipboardText();
+    auto* rawClipboard = embedded_ ? nullptr : SDL_GetClipboardText();
     const std::string_view clipboard = rawClipboard ? std::string_view(rawClipboard) : std::string_view{};
     service.publishWithPointer(service.context, view.id, SDL_GetWindowTitle(view.window),
                                std::max(width, 0), std::max(height, 0), focused_ == native, frames, keys, pointer,

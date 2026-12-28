@@ -1,6 +1,7 @@
 #pragma once
 #include "IsolateView.hpp"
 #include "PanelStage.hpp"
+#include "StageField.hpp"
 
 namespace Editor {
 class WidgetIsolation {
@@ -9,6 +10,8 @@ class WidgetIsolation {
     Box viewport_{}, bar_{};
     bool ready_{};
     int interaction_{};
+    std::vector<std::string> states_;
+    std::vector<std::string_view> labels_;
     static int cycle(Surface& ui, int x, int y, int w, std::string_view label) {
         if (ui.button({x, y, 23, 23}, "<")) return -1;
         ui.text({x + 30, y, w - 55, 23}, label);
@@ -17,7 +20,7 @@ class WidgetIsolation {
 
   public:
     void begin(Surface& ui, Box region, Box view, unsigned root, PanelStage* panel, PreviewContext& context,
-               bool interactive, bool testing, bool layout) {
+               bool interactive, bool testing, bool layout, StageField& field) {
         if (root_ != root) {
             camera_.reset();
             root_ = root;
@@ -39,18 +42,23 @@ class WidgetIsolation {
         if (panel && !layout && !context.states.empty() && bar_.w >= 332) {
             if (context.states.size() == 1 && context.active == context.states.front())
                 ui.text({left, y, 146, 23}, context.active);
-            else if (auto delta = cycle(ui, left, y, 146, context.active)) {
-                auto& states = context.states;
-                int current = int(std::ranges::find(states, context.active) - states.begin());
-                context.requested = states[(current + delta + int(states.size())) % int(states.size())];
-                camera_.reset();
-                ready_ = false;
+            else {
+                if (!field.choosing() && states_ != context.states) {
+                    states_ = context.states;
+                    labels_.assign(states_.begin(), states_.end());
+                }
+                const auto current = std::ranges::find(states_, context.active) - states_.begin();
+                field.selector(ui, {left, y, 146, 23}, "state", labels_, int(current), [this, &context](int next) {
+                    if (!std::ranges::contains(context.states, states_[next])) return;
+                    context.requested = states_[next];
+                    camera_.reset();
+                    ready_ = false;
+                }, context.active.empty() ? std::string_view("State") : std::string_view(context.active));
             }
             left += 160;
         } else if (interactive && !testing && bar_.w >= 332) {
-            static constexpr const char* labels[]{"Normal", "Hover", "Pressed"};
-            if (auto delta = cycle(ui, left, y, 146, labels[interaction_]))
-                interaction_ = (interaction_ + delta + 3) % 3;
+            static constexpr std::string_view labels[]{"Normal", "Hover", "Pressed"};
+            field.selector(ui, {left, y, 146, 23}, "interaction", labels, interaction_, [this](int next) { interaction_ = next; });
             left += 160;
         }
         if (panel && !layout && panel->count() > 1 && left + 112 <= bar_.x + bar_.w) {

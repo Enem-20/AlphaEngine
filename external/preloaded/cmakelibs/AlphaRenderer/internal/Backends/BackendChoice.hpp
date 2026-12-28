@@ -21,13 +21,13 @@ class BackendChoice {
     std::variant<std::monostate, Drivers...> selected_;
     bool suspended_{};
 public:
-    Status open(const Host& host) {
+    Status open(const Host& host, const auto&... args) {
         const auto request = host.graphics.backend;
         Status status = fail("Requested graphics backend unavailable in this build");
         auto tryDriver = [&]<class Driver>() {
             if (request != GraphicsBackend::Auto && !Driver::accepts(request)) return false;
             auto& driver = selected_.template emplace<Driver>();
-            status = driver.open(host);
+            status = driver.open(host, args...);
             if (status) return true;
             selected_.template emplace<std::monostate>();
             if (request != GraphicsBackend::Auto) return true;
@@ -60,10 +60,10 @@ public:
         });
         return suspended_;
     }
-    Status resume(const Host& host) {
+    Status resume(const Host& host, const auto&... args) {
         if (!suspended_) return fail("Renderer is not suspended");
         suspended_ = false;
-        auto status = visit(Status{fail("No graphics driver")}, [&](auto& driver) { return driver.open(host); });
+        auto status = visit(Status{fail("No graphics driver")}, [&](auto& driver) { return driver.open(host, args...); });
         suspended_ = !status;
         return status;
     }

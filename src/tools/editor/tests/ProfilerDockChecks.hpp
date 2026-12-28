@@ -70,7 +70,7 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
     if (auto status = EditorStyle::checkFrame(
             "editor:layout(Tabs{Console{},Output{},Terminal{},Profiler{},History{},Panel{text='Tools'}})", small); !status)
         return status;
-    if (small.pane("Profiler").w != 300 || small.drawing.items.size() != 6 ||
+    if (small.pane("Profiler").w != 300 || small.drawing.items.size() != 7 ||
         small.drawing.items.back().box.x + small.drawing.items.back().box.w > ui.width)
         return fail("Narrow tabs overlap or duplicate the profiler");
     ui.begin(nullptr);

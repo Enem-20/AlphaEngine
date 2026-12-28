@@ -1,5 +1,8 @@
 #include "PortableLua.hpp"
 #include "../Lifecycle.hpp"
+#if !defined(ALPHA_PS1)
+#include "../DebugHook.hpp"
+#endif
 #include <Alpha/Contracts/Reflection.hpp>
 #include <string>
 #include "PortableError.hpp"
@@ -25,8 +28,19 @@ constexpr unsigned budget = 50000;
 
 using portable::error;
 
-void timeout(lua_State* vm, lua_Debug*) {
+void timeout(lua_State* vm, [[maybe_unused]] lua_Debug* record) {
+#if !defined(ALPHA_PS1)
+    if (record->event == LUA_HOOKLINE) return LuaDebug::DebugHook::trace(vm, record);
+#endif
     error(vm, "Lua instruction limit exceeded");
+}
+
+void installHook(lua_State* vm) {
+    int mask = LUA_MASKCOUNT;
+#if !defined(ALPHA_PS1)
+    if (LuaDebug::DebugHook::active()) mask |= LUA_MASKLINE;
+#endif
+    lua_sethook(vm, timeout, mask, budget);
 }
 
 float number(lua_State* vm, int slot) {
@@ -673,9 +687,17 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
     const auto original = target;
     Source input{source, size};
     Instance instance{target, deferred, widgets, links};
-    lua_sethook(vm_, timeout, LUA_MASKCOUNT, budget);
+    const char* name = "game";
+#if !defined(ALPHA_PS1)
+    std::string chunk;
+    if (LuaDebug::DebugHook::active()) {
+        chunk = "@alpha:" + std::to_string(LuaDebug::key({source, size}));
+        name = chunk.c_str();
+    }
+#endif
+    installHook(vm_);
     if (lua_cpcall(vm_, prepare, &instance) || (widgets && lua_cpcall(vm_,loadWidgets,nullptr)) ||
-        lua_load(vm_, readSource, &input, "game") ||
+        lua_load(vm_, readSource, &input, name) ||
         lua_pcall(vm_, 0, 0, 0) || lua_cpcall(vm_, cacheHooks, nullptr)) {
         auto result = failure();
         release();
@@ -695,7 +717,7 @@ Status PortableLua::event(Event event, float dt) {
     const int id = static_cast<int>(event) + 1;
     lua_rawgeti(vm_, LUA_REGISTRYINDEX, id);
     if (lua_isnil(vm_, -1)) { lua_pop(vm_, 1); return {}; }
-    lua_sethook(vm_, timeout, LUA_MASKCOUNT, budget);
+    installHook(vm_);
     const int nargs = LuaLifecycle::arguments(vm_, event, dt);
     if (lua_pcall(vm_, nargs, 0, 0)) return failure();
     return {};

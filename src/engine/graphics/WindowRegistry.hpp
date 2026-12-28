@@ -3,14 +3,18 @@
 #include <Alpha/Contracts/Window.hpp>
 #include <atomic>
 #include <map>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 
 namespace Alpha::Engine::detail {
 
+class DebugWindowInput;
+
 class WindowRegistry {
 public:
     explicit WindowRegistry(std::atomic_bool& quit);
+    ~WindowRegistry();
     void connect(const char* title, std::uint32_t width, std::uint32_t height,
                  PresentMode mode, bool fullscreen);
     void disconnect();
@@ -44,8 +48,9 @@ private:
     mutable std::shared_mutex mutex_;
     std::map<WindowId, Entry> entries_;
     WindowId next_ = 1, primary_{}, focus_{};
-    std::size_t open_{};
     bool dirty_{};
+    std::size_t open_{};
+    std::unique_ptr<DebugWindowInput> debugInput_;
 
     WindowId add(const char*, std::uint32_t, std::uint32_t, WindowPresentation);
     const char* edit(WindowEdit&);

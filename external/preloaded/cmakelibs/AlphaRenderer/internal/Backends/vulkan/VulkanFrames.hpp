@@ -18,7 +18,8 @@ namespace vulkan { class WindowPass; }
 
 class VulkanFrames final {
 public:
-    VulkanFrames(const JobService&, const std::uint32_t&, const VulkanDevice&, VkSurfaceKHR, VkDescriptorSetLayout);
+    VulkanFrames(const JobService&, const std::uint32_t&, const VulkanDevice&, VkSurfaceKHR, VkDescriptorSetLayout,
+                 FrameOutput output = {});
     ~VulkanFrames();
     VulkanFrames(const VulkanFrames&) = delete;
     VulkanFrames& operator=(const VulkanFrames&) = delete;

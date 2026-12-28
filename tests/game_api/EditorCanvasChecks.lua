@@ -21,7 +21,7 @@ local function check(path)
     end
     chunk()
     assert(widgets.TogglePlay.text()=="Play" and widgets.MenuBar.width>0)
-    assert(widgets.Profiler and widgets.AlphaEngine.visible())
+    assert(widgets.Profiler and widgets.Debug and widgets.AlphaEngine.visible())
     assert(not widgets.Duplicate.enabled() and widgets.Inspector.width()==300)
     state.selection=1
     assert(widgets.Duplicate.enabled())

@@ -36,7 +36,9 @@ public:
             if ((components && ...)) visit(*components...);
         };
         eachObject(&match, [](void* context, [[maybe_unused]] GameObject& object) {
-            (*static_cast<decltype(match)*>(context))(object.getComponent<T>()...);
+            if constexpr (sizeof...(T) == 1 && (std::is_same_v<std::remove_cv_t<T>, GameObject> && ...))
+                (*static_cast<decltype(match)*>(context))(&object);
+            else (*static_cast<decltype(match)*>(context))(object.getComponent<T>()...);
         });
     }
 };

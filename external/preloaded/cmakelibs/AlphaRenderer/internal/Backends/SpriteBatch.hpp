@@ -6,6 +6,8 @@
 
 namespace Alpha::Engine::Render {
 
+inline constexpr std::size_t spriteBatchSize = 8192;
+
 struct SpriteInstance {
     std::array<float, 8> xy;
     std::array<float, 4> color, uv;

@@ -118,10 +118,11 @@ function editor:field(id,x,y,w,h,value)
 end
 function editor:layout(tree)
     assert(type(tree)=="table" and not root,"Expected one editor layout")
-    local dock,profiler,terminal
+    local dock,profiler,terminal,debugPane
     local function scan(n,depth)
         assert(depth<32,"Invalid editor layout")
         if n.kind=="Profiler" then profiler=true end
+        if n.kind=="Debug" then debugPane=true end
         if n.kind=="Terminal" then terminal=true end
         for i=1,#n do
             if n.kind=="Tabs" and n[i].kind=="Console" then dock=n end
@@ -131,6 +132,7 @@ function editor:layout(tree)
     scan(tree,1)
     if dock and not terminal then dock[#dock+1]={kind="Terminal"} end
     if dock and not profiler then dock[#dock+1]={kind="Profiler"} end
+    if dock and not debugPane then dock[#dock+1]={kind="Debug"} end
     root=tree
 end
 
@@ -141,7 +143,7 @@ local function bound(n,minimum,maximum)
 end
 local function visible(n) return resolve(n.visible)~=false end
 local function title(n) return resolve(n.text) or n.kind end
-local shortTab={Console="Con",Output="Out",Terminal="Term",Profiler="Prof",History="Hist"}
+local shortTab={Console="Con",Output="Out",Terminal="Term",Profiler="Prof",Debug="Dbg",History="Hist"}
 local function extent(n,horizontal)
     if horizontal then return n.dragWidth or resolve(n.width) end
     return n.dragHeight or resolve(n.height)

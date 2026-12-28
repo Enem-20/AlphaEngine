@@ -1,5 +1,6 @@
 #pragma once
 #include "CodeSearch.hpp"
+#include "DebugMarkers.hpp"
 #include "CodeDiagnostics.hpp"
 #include "CodeHelp.hpp"
 #include "ContextMenu.hpp"
@@ -67,6 +68,7 @@ class CodeViewport {
     }
 
   public:
+    DebugMarkers* markers{};
     int pageRows{10}, first{}, left{};
     bool drag{}, reveal{}, wrap{};
     void resetWrap() { wrapWidth_ = 0; }
@@ -129,7 +131,9 @@ class CodeViewport {
         const int cursorRow = wrap ? int(std::ranges::upper_bound(wrapped_, d.cursor, {}, &Row::start) -
                                           wrapped_.begin()) - 1 : row;
         if (reveal) {
-            first = std::clamp(first, cursorRow - rows + 1, cursorRow);
+            if (markers && markers->line == row + 1 && markers->current == d.path)
+                first = cursorRow - rows / 2;
+            else first = std::clamp(first, cursorRow - rows + 1, cursorRow);
             left = std::clamp(left, col - cols + 1, col);
             reveal = false;
         }
@@ -163,10 +167,23 @@ class CodeViewport {
         if (ui.mouse.pressed && ui.hover(page)) search_.close();
         if (ui.mouse.pressed) drag = !context_.active() && ui.hover(page) && !(popup && ui.hover(menu));
         if (!ui.mouse.down && !ui.mouse.pressed) drag = false;
+        const bool debug = markers && DebugMarkers::supports(d.path);
+        const bool stopped = debug && markers->current == d.path;
         for (int n = first; n < std::min(lines, first + rows); ++n) {
             auto [pos, stop, logical, column] = visual(n);
             int top = y + (n - first) * 20;
             if (cursorRow == n) ui.fill({right, top, contentWidth, 20}, Palette::section);
+            if (debug && !column) {
+                if (stopped && markers->line == logical + 1)
+                    ui.fill({right, top, contentWidth, 20}, Palette::selection);
+                if (!context_.active() && ui.click({right, top, 44, 20}))
+                    markers->toggle(d.path, logical + 1);
+                auto found = markers->points.find(d.path);
+                if (found != markers->points.end() && found->second.contains(logical + 1))
+                    ui.fill({right+2, top+6, 7, 8}, Palette::error);
+                if (stopped && markers->line == logical + 1)
+                    ui.fill({right+41, top+2, 3, 16}, Palette::heading);
+            }
             if (drag && ui.hover({x, top, page.w, 20})) {
                 auto at = position(n, left + int((ui.mouse.x - x + 4) / 9));
                 d.move(at, !ui.mouse.pressed);

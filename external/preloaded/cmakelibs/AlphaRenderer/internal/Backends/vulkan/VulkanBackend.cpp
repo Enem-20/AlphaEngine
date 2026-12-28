@@ -40,10 +40,11 @@ Result<Loader> loadVulkan() {
     return library;
 }
 
-Result<VkExtent2D> windowSize(SDL_Window* window) {
-    if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) return {};
+Result<VkExtent2D> windowSize(SDL_Window* window, bool embedded) {
+    if (!embedded && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return {};
     int w{}, h{};
-    if (!SDL_GetWindowSizeInPixels(window, &w, &h)) return fail(SDL_GetError());
+    auto size = embedded ? SDL_GetWindowSize : SDL_GetWindowSizeInPixels;
+    if (!size(window, &w, &h)) return fail(SDL_GetError());
     return VkExtent2D{static_cast<std::uint32_t>(std::max(w, 0)), static_cast<std::uint32_t>(std::max(h, 0))};
 }
 
@@ -63,23 +64,30 @@ struct Output {
     Output(const Output&) = delete;
     Output& operator=(const Output&) = delete;
 
-    Status open(VkInstance instance, const char* title, std::uint32_t width, std::uint32_t height, PresentMode mode) {
+    Status open(VkInstance instance, const char* title, std::uint32_t width, std::uint32_t height,
+                PresentMode mode, bool embedded) {
         owner = instance;
+        if (embedded) {
+            width = std::min(width, FrameOutput::maxWidth);
+            height = std::min(height, FrameOutput::maxHeight);
+        }
         window = SDL_CreateWindow(title, static_cast<int>(width), static_cast<int>(height),
-                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+                                  (embedded ? SDL_WINDOW_HIDDEN : SDL_WINDOW_VULKAN) | SDL_WINDOW_RESIZABLE);
         if (!window) return fail(SDL_GetError());
-        VkSurfaceKHR created{};
-        if (!SDL_Vulkan_CreateSurface(window, owner, nullptr, &created)) return fail(SDL_GetError());
-        surface = created;
-        auto extent = windowSize(window);
+        if (!embedded) {
+            VkSurfaceKHR created{};
+            if (!SDL_Vulkan_CreateSurface(window, owner, nullptr, &created)) return fail(SDL_GetError());
+            surface = created;
+        }
+        auto extent = windowSize(window, embedded);
         if (!extent) return std::unexpected(std::move(extent).error());
         size = *extent;
         view.presentMode = mode;
         return {};
     }
 
-    Status attach(const Host& host, const VulkanDevice& gpu, VkDescriptorSetLayout layout) {
-        auto candidate = std::make_unique<VulkanFrames>(host.jobs, host.msaaSamples, gpu, surface, layout);
+    Status attach(const Host& host, const VulkanDevice& gpu, VkDescriptorSetLayout layout, FrameOutput output = {}) {
+        auto candidate = std::make_unique<VulkanFrames>(host.jobs, host.msaaSamples, gpu, surface, layout, output);
         if (auto status = candidate->init(size, view.presentMode); !status) return status;
         frames = std::move(candidate);
         return {};
@@ -98,6 +106,7 @@ struct VulkanBackend::Impl {
     const Host& host;
     Loader loader;
     std::shared_ptr<const VkInstance> instance;
+    FrameOutput embedded;
     Output primary;
     std::map<WindowId, std::unique_ptr<Output>> additional;
     Snapshot pending;
@@ -141,7 +150,8 @@ struct VulkanBackend::Impl {
         if (auto report = scope.resolve(inputs); !report) return fail(report.issues.front().message);
         instance = std::move(inputs.instance);
         if (!instance || !*instance) return fail("AlphaRenderer Vulkan instance unavailable");
-        if (auto status = primary.open(*instance, host.windowTitle, host.width, host.height, host.presentMode); !status)
+        if (auto status = primary.open(*instance, host.windowTitle, host.width, host.height,
+                                       host.presentMode, embedded.publish != nullptr); !status)
             return status;
         thread = SDL_CreateThread(threadMain, "AlphaVulkan", this);
         if (!thread) return fail(SDL_GetError());
@@ -229,11 +239,11 @@ struct VulkanBackend::Impl {
         if (auto status = gpu.init(*instance, primary.surface, host.graphics); !status) return status;
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(gpu.physical, &props);
-        exclusiveWsi = props.vendorID == 0x10de;
+        exclusiveWsi = !embedded.publish && props.vendorID == 0x10de;
         Textures textures(gpu);
         if (auto status = textures.init(); !status) return status;
         shaderLimits = textures.limits();
-        if (auto status = primary.attach(host, gpu, textures.layout()); !status) return status;
+        if (auto status = primary.attach(host, gpu, textures.layout(), embedded); !status) return status;
         auto result = loop(gpu, textures);
         for (auto& [id, output] : additional) output->frames.reset();
         primary.frames.reset();
@@ -277,7 +287,7 @@ struct VulkanBackend::Impl {
                 output = it->second.get();
             }
             if (view.window != output->window) return fail("Vulkan window ID mismatch");
-            auto size = windowSize(output->window);
+            auto size = windowSize(output->window, embedded.publish != nullptr);
             if (!size) return std::unexpected(std::move(size).error());
             output->view = view;
             output->size = *size;
@@ -287,19 +297,24 @@ struct VulkanBackend::Impl {
         profile = GpuProfile::request(host.gpuProfile);
         task = Task::Draw;
         changed.notify_one();
+        if (embedded.publish) {
+            wait(lock, [&] { return task == Task::Idle || finished; });
+            if (finished) return threadStatus;
+        }
         return {};
     }
 };
 
 VulkanBackend::VulkanBackend() = default;
 
-Status VulkanBackend::open(const Host& host) {
+Status VulkanBackend::open(const Host& host, FrameOutput output) {
     RendererLogScope logging(&host);
     SDL_SetMainReady();
     return vulkan::DriverSelection::open([&](auto& drivers) -> Status {
         auto loader = loadVulkan();
         if (!loader) return std::unexpected(std::move(loader).error());
         auto candidate = std::make_unique<Impl>(host, std::move(*loader));
+        candidate->embedded = output;
         if (auto status = candidate->start(drivers); !status) return status;
         impl_ = std::move(candidate);
         return {};
@@ -325,7 +340,7 @@ SDL_Window* VulkanBackend::mainWindow() const noexcept { return impl_->primary.w
 Result<SDL_Window*> VulkanBackend::addWindow(WindowId id, const char* title,
                                              std::uint32_t width, std::uint32_t height, PresentMode mode) {
     auto output = std::make_unique<Output>();
-    if (auto status = output->open(*impl_->instance, title, width, height, mode); !status)
+    if (auto status = output->open(*impl_->instance, title, width, height, mode, impl_->embedded.publish != nullptr); !status)
         return std::unexpected(std::move(status).error());
     std::unique_lock lock(impl_->mutex);
     if (impl_->additional.contains(id)) return fail("Duplicate Vulkan window ID");

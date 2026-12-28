@@ -1,6 +1,7 @@
 #include "World.hpp"
 #include "WorldOperations.hpp"
 #include "BuiltinComponents.hpp"
+#include "graphics/DebugPresentation.hpp"
 #include "scene/BuiltinCodec.hpp"
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Engine/detail/ModuleService.hpp>
@@ -264,6 +265,7 @@ Status World::prepareLayers() {
 
 Result<detail::DesktopHost> detail::DesktopHost::create(Config config, const char* executable,
                                                         const detail::ComponentFactory* components) {
+    if (auto status = configureDebugPresentation(config); !status) return fail(status.error());
     if (executable && config.assetRoot.is_relative()) {
         auto bin = executableDirectory(executable);
         if (!bin) return fail(bin.error());

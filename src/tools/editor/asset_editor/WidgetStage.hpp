@@ -32,7 +32,7 @@ class WidgetStage {
     WidgetDrag drag_;
     WidgetIsolation isolation_;
     WidgetPreview preview_;
-    int preset_{};
+    int preset_{}, lastInteraction_{};
     Box view_{};
     std::function<void(const std::string&)> publish_;
     int index(unsigned id) const {
@@ -224,8 +224,9 @@ class WidgetStage {
                 if (auto status = reload(); !status) return status;
             }
         }
-        static constexpr const char* presets[] = {"Scene fit", "320 x 240", "640 x 480", "16 : 9", "9 : 16"};
-        if (region.w > 425 && ui.button({x + 322, y, 96, 23}, presets[preset_])) preset_ = (preset_ + 1) % 5;
+        static constexpr std::string_view presets[]{"Scene fit", "320 x 240", "640 x 480", "16 : 9", "9 : 16"};
+        if (region.w > 425)
+            field.selector(ui,{x+322,y,96,23},"resolution",presets,preset_,[this](int next) { preset_ = next; });
         if (preset_) {
             int w = preset_ == 1 ? 320 : preset_ == 2 ? 640 : preset_ == 3 ? 1920 : 1080;
             int h = preset_ == 1 ? 240 : preset_ == 2 ? 480 : preset_ == 3 ? 1080 : 1920;
@@ -242,9 +243,9 @@ class WidgetStage {
             return fail("UI preview exceeds the draw budget");
         if (!find(root_)) root_ = 0;
         auto* subject = find(root_);
-        auto previousInteraction = isolation_.interaction();
         isolation_.begin(ui, region, view, root_, panel_.get(), preview_.context, subject && subject->interactive,
-                         testing_, layoutOnly_);
+                         testing_, layoutOnly_, field);
+        const auto previousInteraction = std::exchange(lastInteraction_, isolation_.interaction());
         auto render = [&](auto& page) -> Status {
             auto [start, projected, inactive] = preview_.draw(ui, frame, region, view, dt, panel_.get(),
                 isolation_, root_, testing_, layoutOnly_, source_.path, resolved_.text(displayed()), preview);

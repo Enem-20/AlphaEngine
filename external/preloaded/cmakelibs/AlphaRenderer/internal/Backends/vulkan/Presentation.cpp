@@ -1,4 +1,5 @@
 #include "Presentation.hpp"
+#include "EmbeddedFrame.hpp"
 #include "VulkanCheck.hpp"
 
 #include <algorithm>
@@ -72,7 +73,7 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
         auto supports = [&](std::string_view name) {
             return std::ranges::any_of(*extensions, [=](const auto& e) { return e.extensionName == name; });
         };
-        if (!supports(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+        if (surface && !supports(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
         candidate.portability = supports(portabilitySubset);
         if (candidate.portability && !query) continue;
 
@@ -84,10 +85,12 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
         for (std::uint32_t i = 0; i < count; ++i) {
             if (!families[i].queueCount) continue;
             const bool graphics = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
-            VkBool32 present{};
-            const auto result = vkGetPhysicalDeviceSurfaceSupportKHR(gpu, i, surface, &present);
-            if (auto status = check(result, "Query present support"); !status)
-                return std::unexpected(std::move(status).error());
+            VkBool32 present = graphics;
+            if (surface) {
+                const auto result = vkGetPhysicalDeviceSurfaceSupportKHR(gpu, i, surface, &present);
+                if (auto status = check(result, "Query present support"); !status)
+                    return std::unexpected(std::move(status).error());
+            }
             const bool compute = families[i].queueFlags & VK_QUEUE_COMPUTE_BIT;
             const int score = (compute ? 2 : 0) + (present ? 1 : 0);
             if (graphics && score > familyScore) {
@@ -101,9 +104,11 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
             if (graphics && present && compute) break;
         }
         if (candidate.graphics == VK_QUEUE_FAMILY_IGNORED || candidate.present == VK_QUEUE_FAMILY_IGNORED) continue;
-        auto selected = chooseFormat(gpu, surface);
-        if (!selected) return std::unexpected(std::move(selected).error());
-        if (selected->format == VK_FORMAT_UNDEFINED) continue;
+        if (surface) {
+            auto selected = chooseFormat(gpu, surface);
+            if (!selected) return std::unexpected(std::move(selected).error());
+            if (selected->format == VK_FORMAT_UNDEFINED) continue;
+        }
 
         if (query) {
             VkPhysicalDeviceFeatures2KHR features{};
@@ -122,14 +127,15 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
         }
         if (!best.gpu || candidate.score() > best.score()) best = candidate;
     }
-    if (!best.gpu) return fail("No Vulkan GPU supports graphics and presentation to this surface");
+    if (!best.gpu) return fail(surface ? "No Vulkan GPU supports graphics and presentation to this surface" :
+                                       "No Vulkan GPU supports offscreen graphics");
     return best;
 }
 
 }
 
 Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const GraphicsOptions& options) {
-    if (!instance || !surface) return fail("Missing Vulkan instance or surface");
+    if (!instance) return fail("Missing Vulkan instance");
     auto adapter = chooseAdapter(instance, surface, options);
     if (!adapter) return std::unexpected(std::move(adapter).error());
     physical = adapter->gpu;
@@ -152,9 +158,9 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
     info.pEnabledFeatures = &enabled;
     info.queueCreateInfoCount = family == presentFamily ? 1 : 2;
     info.pQueueCreateInfos = queues;
-    const char* names[4]{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    const char* names[4]{};
     info.ppEnabledExtensionNames = names;
-    info.enabledExtensionCount = 1;
+    if (surface) names[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     if (adapter->portability) names[info.enabledExtensionCount++] = portabilitySubset;
     const auto required = info.enabledExtensionCount;
 
@@ -199,7 +205,13 @@ VulkanDevice::~VulkanDevice() {
     if (device) vkDestroyDevice(device, nullptr);
 }
 
+Presentation::Presentation(const VulkanDevice& gpu, VkSurfaceKHR surface, const FrameOutput& output)
+    : gpu_(gpu), surface_(surface) {
+    if (!surface_) embedded = std::make_unique<vulkan::EmbeddedFrame>(gpu, output);
+}
+
 Status Presentation::checkSupport() const {
+    if (embedded) return {};
     VkBool32 supported{};
     const auto result = vkGetPhysicalDeviceSurfaceSupportKHR(gpu_.physical, gpu_.presentFamily, surface_, &supported);
     if (auto status = check(result, "Query window present support"); !status) return status;
@@ -208,6 +220,7 @@ Status Presentation::checkSupport() const {
 }
 
 Result<PresentMode> Presentation::choosePresentMode(PresentMode requested) const {
+    if (embedded) return PresentMode::Immediate;
     auto modes = enumerate<VkPresentModeKHR>("Query window present modes",
         vkGetPhysicalDeviceSurfacePresentModesKHR, gpu_.physical, surface_);
     if (!modes) return std::unexpected(std::move(modes).error());
@@ -218,7 +231,9 @@ Result<PresentMode> Presentation::choosePresentMode(PresentMode requested) const
     return PresentMode::Fifo;
 }
 
-Presentation::~Presentation() { releaseSwapchain(); }
+Presentation::~Presentation() {
+    if (!embedded) releaseSwapchain();
+}
 
 void Presentation::releaseSwapchain() noexcept {
     const auto device = gpu_.device;
@@ -235,6 +250,14 @@ void Presentation::releaseSwapchain() noexcept {
 }
 
 Result<bool> Presentation::resize(VkExtent2D desired, PresentMode mode) {
+    if (embedded) {
+        if (auto status = embedded->resize(desired); !status) return std::unexpected(std::move(status).error());
+        views.assign(1, embedded->view());
+        extent = desired;
+        format = embedded->format;
+        activeMode = PresentMode::Immediate;
+        return true;
+    }
     auto result = createSwapchain(desired, mode);
     if (!result || !*result) releaseSwapchain();
     else activeMode = mode;

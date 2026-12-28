@@ -92,7 +92,9 @@ class WorkspaceMenu {
                          {buildTitle(BuildOperation::Reconfigure), {}, "ResetCMake", edit && !state.building},
                          {"Platforms", "F6", "Platforms", edit && !state.building}});
         case View:
-            return list({{"Profiler", {}, "Profiler"}, {"Editor UI", "F9", "EditorUI", edit},
+            return list({{"Profiler", {}, "Profiler"}, {"ECS Debugger", {}, "ECSDebugger"},
+                         {"Frame Debugger", {}, "FrameDebugger"}, {"Debug Draw", {}, "DebugDraw"},
+                         {"Code Debugger", {}, "CodeDebugger"}, {"Editor UI", "F9", "EditorUI", edit},
                          {"Theme", "F4", "Theme", edit},
                          {"Extensions", "F1", "Extensions", edit && state.extensions}});
         default: return {};

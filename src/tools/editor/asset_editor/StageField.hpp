@@ -1,6 +1,6 @@
 #pragma once
 #include "TextInput.hpp"
-#include "Dropdown.hpp"
+#include "DropdownButton.hpp"
 #include "InspectorNumber.hpp"
 #include "FieldError.hpp"
 #include <charconv>
@@ -22,6 +22,8 @@ class StageField {
 
   private:
     Dropdown menu_;
+    DropdownButton selector_;
+    std::function<void(int)> select_;
     Options options_;
     std::vector<std::string_view> labels_;
     std::string menuLabel_;
@@ -85,8 +87,36 @@ class StageField {
         auto anchor = std::exchange(visible_, {});
         if (!error.empty() && anchor.w > 0 && anchor.h > 0) FieldError::draw(ui, anchor, error, labelLeft);
     }
-    bool choosing() const { return menu_.active(); }
+    void selector(Surface& ui, Box box, std::string_view key, std::span<const std::string_view> choices, int current, auto apply,
+                  std::string_view caption = {}) {
+        const auto visible = ui.visible(box);
+        if (selector_.active() && key != key_) {
+            DropdownButton inactive;
+            inactive.button(ui,box,choices,current,caption,false,false);
+            return;
+        }
+        selector_.button(ui, box, choices, current, caption, false, !apply_ && visible.w && visible.h);
+        if (selector_.active()) {
+            if (!select_) {
+                key_ = key;
+                select_ = std::move(apply);
+            }
+        } else {
+            select_ = {};
+            selector_.beginFrame();
+        }
+    }
+    bool choosing() const { return menu_.active() || selector_.active(); }
     void choices(Surface& ui, Window* window) {
+        if (selector_.active()) {
+            int next = selector_.draw(ui, window);
+            selector_.beginFrame();
+            if (!selector_.active()) {
+                auto apply = std::exchange(select_, {});
+                if (next >= 0) apply(next);
+            }
+            return;
+        }
         labels_.clear();
         labels_.reserve(options_.size());
         for (auto& [label, value] : options_)
@@ -113,9 +143,12 @@ class StageField {
         }
     }
     bool inside(const auto& mouse) const { return box_.contains(mouse.x, mouse.y); }
-    bool active() const { return bool(apply_); }
+    bool active() const { return bool(apply_) || selector_.active(); }
     bool cancel() {
         if (!active()) return false;
+        selector_.close();
+        selector_.beginFrame();
+        select_ = {};
         menu_.close();
         restore();
         apply_ = {};
@@ -143,14 +176,13 @@ class StageField {
     }
     void handle(const auto& events, auto* window) {
         using Alpha::Engine::Key;
-        if (choosing()) return;
         const auto before = input_.history().head();
         for (auto& e : events) {
             if (e.key.scancode == Key::Escape) {
                 cancel();
                 return;
             }
-            if (sliding_) continue;
+            if (sliding_ || choosing()) continue;
             if (e.key.scancode == Key::Enter || e.key.scancode == Key::NumpadEnter) {
                 finish();
                 return;

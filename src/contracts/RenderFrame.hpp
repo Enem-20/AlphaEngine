@@ -128,6 +128,7 @@ struct DrawCommand {
 };
 
 #if !ALPHA_PS1
+class FrameCapture;
 struct MeshRenderer;
 struct MeshTint;
 struct CameraView;
@@ -189,6 +190,7 @@ struct RenderFrame {
         }
         bool operator==(const MeshViewport&) const = default;
     } meshViewport{};
+    FrameCapture* capture{};
 #endif
     const TexturePage* texture(unsigned index) const noexcept {
         if (!index) return &atlas;

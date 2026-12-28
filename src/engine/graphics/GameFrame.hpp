@@ -31,11 +31,13 @@ class GameFrame {
     RenderFrame::DrawOrder order_{~0u};
 #endif
 #if !ALPHA_PS1
+    friend class FrameCapture;
     using Styles = std::deque<Material>;
     std::shared_ptr<Styles> styles_;
     std::vector<std::shared_ptr<const void>> retained_;
     std::vector<RenderObject> objects_;
     RenderFrame::MeshViewport meshViewport_{};
+    FrameCapture* capture_{};
 #endif
     FrameEncoder encoder_{commands_.data(), capacity};
 
@@ -165,6 +167,7 @@ public:
         if (styles_ && !styles_->empty()) result.styles = styles_;
         result.retained = retained_;
         result.meshViewport = meshViewport_;
+        result.capture = capture_;
 #endif
         return result;
     }

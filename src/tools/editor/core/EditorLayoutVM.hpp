@@ -81,7 +81,7 @@ struct EditorLayoutVM {
                         "Canvas",    "Panel",     "Button",  "Label", "RectTransform", "Toolbar", "History",
                         "StatusBar", "Hierarchy", "Project", "Scene", "Inspector",     "Console", "Row", "MenuBar",
                         "Column",    "Tabs",      "Custom",  "Space", "Field",         "Output", "Terminal",
-                        "Profiler"};
+                        "Profiler", "Debug"};
                     return i < std::size(names) ? names[i] : nullptr;
                 },
                 [](void* p) -> unsigned {

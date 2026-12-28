@@ -28,6 +28,7 @@ class PlayAdapter {
     static PlayAdapter& instance(void* data) { return *static_cast<PlayAdapter*>(data); }
 
 public:
+    static Game& debugGame(void* data) { return instance(data).game_; }
     static void* create(const Level* levels, unsigned count, unsigned first) {
         if (count && (!levels || first >= count)) return nullptr;
         if (!count && (first || hasSource)) return nullptr;
