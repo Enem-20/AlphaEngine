@@ -24,7 +24,9 @@ struct VersionStudio::State {
     std::vector<Revision> log;
     std::vector<size_t> shown;
     std::unordered_set<std::string> selected;
+    PerforceSelection checked;
     std::string path, from, left, right, message, filter, description, unverified, inspecting;
+    std::string writeError;
     std::unique_ptr<DiffView> comparison;
     std::optional<Changelist> list;
     std::optional<Request> confirm;
@@ -57,6 +59,9 @@ struct VersionStudio::State {
     void submit(Request request) {
         if (busy()) return;
         pending = request.kind;
+        if (pending == Kind::Refresh || pending == Kind::Create || pending == Kind::Apply ||
+            pending == Kind::Publish || pending == Kind::Inspect)
+            writeError.clear();
         if (project) {
             // Opening or refreshing always attempts a live read. Once the
             // server has failed, browse cached pairs while the probe retries.
@@ -172,6 +177,7 @@ struct VersionStudio::State {
                 retainSelection(selected, repo);
             else
                 selected.clear();
+            checked = PerforceSelection::checked(repo, selected);
             current.reset();
             if (!list) comparison.reset();
             auto savedTop = top;
@@ -209,12 +215,17 @@ struct VersionStudio::State {
                 pending == Kind::Refresh)
                 locked = true;
             if (pending == Kind::Apply || pending == Kind::Create)
-                done->error = std::to_string(done->completed) + " confirmed. Refresh before continuing. " + done->error;
+                done->error += "  (" + std::to_string(done->completed) + " confirmed. Refresh before continuing.)";
             if (pending == Kind::Publish) done->error = "Verify CL " + unverified + " before retrying. " + done->error;
             if (p4() && (locked || pending == Kind::Inspect)) {
                 offline = true;
                 connection.start(pending != Kind::Inspect);
             }
+            // Reconnection probes and the following history/diff reads must not
+            // erase an actionable failure before it can be read or copied.
+            if (p4() && (pending == Kind::Apply || pending == Kind::Create ||
+                         pending == Kind::Publish || pending == Kind::Inspect))
+                writeError = done->error;
             problem(std::move(done->error));
             if (pending == Kind::History && !closing) compare();
             return;
@@ -243,8 +254,11 @@ struct VersionStudio::State {
                         .provider = repo.provider,
                         .offline = offline,
                         .action = action};
-        for (const auto& item : repo.changes)
-            if (selected.empty() ? item.path == path : selected.contains(item.path)) request.selected.push_back(item);
+        for (const auto& item : repo.changes) {
+            if (selected.empty() ? item.path != path : !selected.contains(item.path)) continue;
+            if (!prepare && action == Action::Reconcile && !item.needsReconcile()) continue;
+            request.selected.push_back(item);
+        }
         if (request.selected.empty() && !path.empty() && action == Action::Edit) request.selected.push_back({path});
         if (request.selected.empty()) return;
         for (auto& item : request.selected) {
@@ -252,7 +266,7 @@ struct VersionStudio::State {
                 problem(s.error());
                 return;
             }
-            if (prepare && !item.changelist.empty() && item.changelist != "default") {
+            if (prepare && item.numbered()) {
                 problem("Review the existing numbered changelist separately");
                 return;
             }
@@ -398,6 +412,7 @@ struct VersionStudio::State {
             else
                 for (auto i : shown)
                     selected.insert(repo.changes[i].path);
+            checked = PerforceSelection::checked(repo, selected);
         }
         Box entries{x + 4, y + 37, w - 8, mid - y - 40};
         auto end = scroll(ui, entries, top, int(shown.size()), 25);
@@ -410,6 +425,7 @@ struct VersionStudio::State {
             if (ui.button({x + 6, row, 25, 23}, selected.contains(c.path) ? "x" : " ", selected.contains(c.path),
                           !busy())) {
                 if (!selected.erase(c.path)) selected.insert(c.path);
+                checked = PerforceSelection::checked(repo, selected);
             }
             Box line{x + 35, row, w - 52, 23};
             if (c.path == path || ui.hover(line)) ui.fill(line, c.path == path ? Palette::selection : Palette::hover);
@@ -571,13 +587,15 @@ struct VersionStudio::State {
         auto c = change();
         bool ready = !busy() && !locked && unverified.empty() && (c || count);
         if (p4()) {
-            if (c && !c->changelist.empty() && c->changelist != "default") {
-                if (ui.button({x + 156, bar + 7, 170, 28}, "Review CL " + c->changelist, false, ready && !offline))
-                    inspect(c->changelist);
+            const bool reconcile = count ? checked.reconcile : c && c->needsReconcile();
+            if (count ? !checked.review.empty() : c && c->numbered()) {
+                const auto& id = count ? checked.review : c->changelist;
+                if (ui.button({x + 156, bar + 7, 170, 28}, "Review CL " + id, false, ready && !offline))
+                    inspect(id);
             } else if (ui.button({x + 156, bar + 7, 170, 28}, "Prepare change...", false, ready))
                 ask(Action::Reconcile, true);
             if (c || count) {
-                if (ui.button({x + 332, bar + 7, 122, 28}, "Reconcile...", false, ready && !offline))
+                if (ui.button({x + 332, bar + 7, 122, 28}, "Reconcile...", false, ready && !offline && reconcile))
                     ask(Action::Reconcile);
             } else if (ui.button({x + 332, bar + 7, 122, 28}, "Edit...", false,
                                  !busy() && !offline && !locked && !path.empty()))
@@ -644,6 +662,12 @@ struct VersionStudio::State {
         ui.fill({0, y, ui.width, 36}, Palette::panel);
         elapsed += dt;
         std::string info;
+        if (!writeError.empty()) {
+            ui.text({10, y + 3, ui.width - 142, 30}, writeError, Palette::error);
+            if (ui.button({ui.width - 124, y + 4, 114, 28}, "Copy error", false, window != nullptr))
+                (void)window->setClipboardText(writeError);
+            return;
+        }
         if (busy())
             info = (closing                    ? "Stopping"
                     : pending == Kind::Publish ? "Sending"

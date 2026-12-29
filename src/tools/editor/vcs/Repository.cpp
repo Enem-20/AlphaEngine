@@ -253,7 +253,9 @@ struct Perforce {
             return fail("Select one pending add, edit or delete");
         auto preview = cli.p4({"reconcile", "-n", name}, true);
         if (!preview) return fail(preview.error());
-        if (preview->size() != 1) return fail("File no longer pending. Refresh changes");
+        auto notice = [](const auto& row) { return row.find("level") && !row.find("action"); };
+        std::erase_if(*preview, notice);
+        if (preview->size() != 1) return fail("File no longer pending. Refresh and review its changelist");
         const auto& row = preview->front();
         auto current = stamp(path, row);
         if (field(row, "action") != expected || pathFromUtf8(field(row, "clientFile")) != path || current.empty() ||
@@ -264,7 +266,9 @@ struct Perforce {
         auto flag = expected == "delete" ? "-d" : expected == "edit" ? "-e" : "-a";
         auto done = cli.p4({"reconcile", flag, name});
         if (!done) return fail(done.error() + ". Refresh to check the pending changelist before retrying");
-        if (done->size() != 1 || field(done->front(), "action") != expected)
+        std::erase_if(*done, notice);
+        if (done->size() != 1 || field(done->front(), "action") != expected ||
+            field(done->front(), "depotFile") != field(row, "depotFile"))
             return fail("Unexpected reconcile response. Refresh before retrying");
         return remember(path, done->front(), true);
     }

@@ -174,9 +174,12 @@ struct Session {
             auto it = std::ranges::find(latest->changes, old.path, &Change::path);
             if (it == latest->changes.end() || it->status != old.status ||
                 (!old.stamp.empty() && it->stamp != old.stamp) ||
-                (!it->changelist.empty() && it->changelist != "default"))
+                it->numbered())
                 return fail("Change no longer matches the selection. Refresh " + old.path);
-            if (it->changelist.empty()) candidates.push_back(&*it);
+            if (!it->staged) {
+                if (!it->needsReconcile()) return fail("Review this Perforce action in P4V: " + old.path);
+                candidates.push_back(&*it);
+            }
             paths.push_back(it->path);
         }
         for (auto* item : candidates) {
@@ -219,6 +222,7 @@ struct Session {
             if (query.offline) return fail("Refresh status before opening files");
             for (auto& entry : query.selected) {
                 if (stop.stop_requested()) return fail("Cancelled. Refresh to verify completed operations.");
+                if (query.action == Action::Reconcile && !entry.needsReconcile()) continue;
                 auto s = repo.apply(query.action, entry.path, entry.status, entry.stamp);
                 if (!s) return fail(entry.path + "  " + s.error());
                 completed = ++output.completed;

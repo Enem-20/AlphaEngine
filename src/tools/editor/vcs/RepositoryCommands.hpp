@@ -115,6 +115,17 @@ inline std::string escape(const fs::path& name) {
 
 // The tool always receives an argument vector. Only protocol records or raw
 // file bytes are returned. A server diagnostic may contain a ticket or a URL.
+// A failed p4 -Mj invocation can still carry the server's actual diagnostic.
+// Never print raw process output, login data or unstructured records.
+inline std::string diagnostic(const Alpha::Json::Value& record) {
+    auto message = field(record, "data");
+    strip(message);
+    if (message.empty() || message.size() > 4096 || message.contains("P4PASSWD") || message.contains("P4TICKETS"))
+        return "Perforce operation failed. Check workspace mapping, login and permissions";
+    for (char& c : message) if (static_cast<unsigned char>(c) < 32) c = ' ';
+    return "Perforce: " + message;
+}
+
 struct Commands {
     const fs::path& root;
     std::stop_token stop;
@@ -202,6 +213,13 @@ struct Commands {
                     return fail("Perforce session expired. Run p4 login in Terminal");
             if (bytes.contains("P4TRUST") || bytes.contains("p4 trust"))
                 return fail("Check Perforce server trust in Terminal");
+            if (!result) {
+                std::string_view lines = bytes;
+                while (!lines.empty()) {
+                    auto record = Alpha::Json::Codec{}.parse(next(lines, '\n'));
+                    if (record && field(*record, "severity") >= "2") return fail(diagnostic(*record));
+                }
+            }
         }
         if (!result) return fail(result.error());
         return bytes;
@@ -222,8 +240,7 @@ struct Commands {
             auto severity = field(*record, "severity");
             if (!severity.empty()) {
                 if (tolerateMissing && field(*record, "generic") == "17" && severity == "2") continue;
-                if (severity >= "2")
-                    return fail("Perforce operation failed. Check workspace mapping, login and permissions");
+                if (severity >= "2") return fail(diagnostic(*record));
             }
             records.push_back(std::move(*record));
         }

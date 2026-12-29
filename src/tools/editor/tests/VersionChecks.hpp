@@ -137,6 +137,18 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
     retainSelection(selected, *saved);
     if (selected.size() != 1 || !selected.contains(path))
         return fail("Reconnect lost selected paths or selected unrelated changes");
+    Snapshot mixed{Provider::Perforce, "test"};
+    mixed.changes = {{"open", "edit", {}, true, false, "default"},
+                     {"numbered", "add", {}, true, false, "42"},
+                     {"fresh", "add", {}, false, true}};
+    auto checked = [&](std::unordered_set<std::string> paths) { return PerforceSelection::checked(mixed, paths); };
+    if (checked({"open"}).reconcile || checked({"numbered"}).reconcile ||
+        checked({"numbered"}).review != "42" || !checked({"open","numbered","fresh"}).reconcile ||
+        !checked({"open","numbered"}).review.empty() || mixed.changes[0].needsReconcile())
+        return fail("Perforce tried to reconcile an opened file or reviewed the wrong changelist");
+    auto error = Alpha::Json::Codec{}.parse(R"({"severity":3,"data":"File not in client view.\n"})");
+    if (!error || cli::diagnostic(*error) != "Perforce: File not in client view.")
+        return fail("Lost Perforce diagnostic");
     auto blob = cache.revisions() / (AssetFingerprint::hash("file/have/" + std::string(path)) + ".snapshot");
     if (!writeDocumentFile(blob, "broken") || cache.load(path, "have")) return fail("Truncated snapshot accepted");
     std::error_code ec;

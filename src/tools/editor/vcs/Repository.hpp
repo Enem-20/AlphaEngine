@@ -27,6 +27,11 @@ struct Change {
     std::string path, status, from;
     bool staged{}, unstaged{};
     std::string changelist, stamp;
+    bool numbered() const { return !changelist.empty() && changelist != "default"; }
+    // fstat -Ro reports an actual open, reconcile -n only proposes an action.
+    bool needsReconcile() const {
+        return !staged && !numbered() && (status == "add" || status == "edit" || status == "delete");
+    }
 };
 struct Revision {
     std::string id, author, date, message;
