@@ -7,6 +7,19 @@ using namespace Alpha::Engine;
 
 namespace {
 struct Position { int x, y; };
+struct Words { Position point; float speed; unsigned count; };
+struct Reordered {
+    unsigned first{}, second{};
+    static constexpr auto fields(auto& value, auto visit) { return visit(value.second, value.first); }
+};
+struct Padded { bool flag; unsigned count; };
+#if ALPHA_HAS_STATIC_REFLECTION
+static_assert(fixed_detail::wordRecord<Words>());
+struct WithTransient { unsigned first; [[= transient]] unsigned cache; };
+static_assert(!fixed_detail::wordRecord<WithTransient>());
+#endif
+static_assert(!fixed_detail::wordRecord<Reordered>());
+static_assert(!fixed_detail::wordRecord<Padded>());
 struct Ordinary { int state, other; };
 struct ScriptState {
     struct { unsigned elapsed; int offsets[2]; } state{};
@@ -54,6 +67,35 @@ void wireLayout() {
     MUST(reader.finish());
     CHECK(small == 0x1234 && medium == 0x78563412u && large == 0x8877665544332211ull);
     CHECK(value == 1.f && flag);
+}
+
+void packedRecords() {
+    constexpr Words input{{-2, 8}, 1.25f, 17};
+    constexpr Reordered pair{5, 6};
+    alignas(8) unsigned char buffer[64]{}, reference[64]{};
+    for (unsigned offset = 0; offset < 4; ++offset) {
+        auto* bytes = buffer + offset;
+        FixedWriter expected{reference, sizeof(reference), 17};
+        MUST(expected.write(input.point.x, input.point.y, input.speed, input.count, pair.second, pair.first));
+        const auto size = MUST(expected.finish());
+        auto counter = FixedWriter::measure(17);
+        MUST(counter.write(input, pair));
+        CHECK(MUST(counter.finish()) == size);
+        FixedWriter writer{bytes, size, 17};
+        MUST(writer.write(input, pair));
+        CHECK(MUST(writer.finish()) == size && !std::memcmp(reference, bytes, size));
+        Words out{};
+        Reordered restored{};
+        FixedReader reader{bytes, size, 17};
+        MUST(reader.read(out, restored));
+        MUST(reader.finish());
+        CHECK(out.point.x == -2 && out.point.y == 8 && out.speed == input.speed && out.count == 17);
+        CHECK(restored.first == 5 && restored.second == 6);
+        FixedWriter shortWrite{bytes, FixedWriter::headerSize + sizeof(input) - 1, 17};
+        CHECK_ERROR(shortWrite.write(input));
+        auto shortRead = FixedReader::nested(bytes + FixedReader::headerSize, sizeof(input) - 1, 0);
+        CHECK_ERROR(shortRead.read(out));
+    }
 }
 
 void saveAndLoad() {
@@ -175,6 +217,7 @@ void malformed() {
 
 int main() {
     wireLayout();
+    packedRecords();
     saveAndLoad();
     malformed();
 #if !ALPHA_PS1

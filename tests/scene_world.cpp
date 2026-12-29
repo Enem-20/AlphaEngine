@@ -5,6 +5,7 @@
 #include <Alpha/Engine/MeshTint.hpp>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 using namespace Alpha::Engine;
 
@@ -166,6 +167,216 @@ void lifecycle() {
     SceneWorld<Mock, Live, 4, Reader> small;
     CHECK_ERROR(tick(small, mock, limited, def));
     CHECK(!limited.items[0] && !small.usage().resident && !small.objectUsage().bytes);
+}
+
+struct VariableObjects {
+    struct Object {
+        std::vector<unsigned char> bytes;
+        unsigned* captures{};
+        Status captureRegion(FixedWriter& out) const {
+            ++*captures;
+            return out.write(bytes);
+        }
+        Status restoreRegion(FixedReader& in) { return in.read(bytes); }
+    };
+    std::optional<Object> items[4];
+    unsigned captures[4]{};
+    unsigned initial{};
+    Object* object(Mock&, unsigned i) { return items[i] ? &*items[i] : nullptr; }
+    Status spawnWorld(Mock&, unsigned i, bool authored) {
+        auto& obj = items[i].emplace();
+        obj.captures = &captures[i];
+        obj.bytes.resize(authored ? initial : 0);
+        return {};
+    }
+    Status releaseWorld(Mock&, unsigned i) { items[i].reset(); return {}; }
+    void restoredWorld(Mock&, unsigned) {}
+};
+
+void journalOverflow() {
+    Mock runtime;
+    constexpr unsigned order[]{2, 0, 3, 1};
+    const auto slots = std::span(order);
+    // The first replacement plus its framing occupies 1023, 1024 or
+    // 1025 bytes. A following deletion must resume at the correct ordinal.
+    for (unsigned length : {1003u, 1004u, 1005u}) {
+        VariableObjects scene;
+        scene.initial = length;
+        detail::WorldObjects objects;
+        objects.clear(16384);
+        MUST(objects.enter(0, runtime, scene, slots));
+        scene.captures[2] = 0;
+        scene.items[2]->bytes.assign(length, 1);
+        scene.items[0].reset();
+        scene.items[1]->bytes[17] = 7;
+        MUST(objects.retire(0, runtime, scene, slots));
+        CHECK(scene.captures[2] == (length <= 1004 ? 1u : 2u));
+        MUST(objects.enter(0, runtime, scene, slots));
+        CHECK(scene.items[2]->bytes == std::vector<unsigned char>(length, 1));
+        CHECK(!scene.items[0] && scene.items[3]->bytes[17] == 0 && scene.items[1]->bytes[17] == 7);
+    }
+}
+
+void journalBudget() {
+    Mock runtime;
+    VariableObjects scene;
+    detail::WorldObjects objects;
+    constexpr unsigned ids[]{0, 1, 2, 3};
+    auto slots = [&](unsigned id) { return std::span(ids).subspan(id, 1); };
+    objects.clear(512);
+    for (unsigned id : ids) {
+        MUST(objects.enter(id, runtime, scene, slots(id)));
+        scene.items[id]->bytes.assign(128, 1);
+    }
+    auto measure = FixedWriter::measure(0);
+    const auto resident = objects.usage().bytes;
+    CHECK_ERROR(objects.write(measure, runtime, scene, slots, [](unsigned) { return false; }));
+    CHECK(objects.usage().bytes == resident && !objects.usage().saved);
+    for (auto& item : scene.items) CHECK(item && item->bytes.size() == 128);
+
+    objects.clear(4096);
+    scene.initial = 300;
+    MUST(objects.enter(0, runtime, scene, slots(0)));
+    scene.items[0]->bytes[267] = 7;
+    MUST(objects.retire(0, runtime, scene, slots(0)));
+    CHECK(objects.usage().saved < 64);
+    MUST(objects.enter(0, runtime, scene, slots(0)));
+    CHECK(scene.items[0]->bytes.at(267) == 7);
+    scene.items[0]->bytes[267] = 0;
+    MUST(objects.retire(0, runtime, scene, slots(0)));
+    CHECK(!objects.usage().bytes);
+    MUST(objects.enter(0, runtime, scene, slots(0)));
+    scene.items[0]->bytes.assign(1200, 3);
+    MUST(objects.retire(0, runtime, scene, slots(0)));
+    CHECK(objects.usage().saved > 1024);
+    MUST(objects.enter(0, runtime, scene, slots(0)));
+    CHECK(scene.items[0]->bytes == std::vector<unsigned char>(1200, 3));
+}
+
+struct BatchObjects {
+    static constexpr unsigned count = 257;
+    struct Object {
+        unsigned health{100};
+        mutable std::vector<unsigned char> inventory;
+        bool enabled{true}, reject{}, shrink{};
+        bool operator==(const Object&) const = default;
+        Status captureRegion(FixedWriter& out) const {
+            if (reject) return fail("Capture rejected");
+            auto status = out.write(health, inventory, enabled);
+            if (status && shrink) inventory.clear();
+            return status;
+        }
+        Status restoreRegion(FixedReader& in) { return in.read(health, inventory, enabled); }
+    };
+    std::vector<std::optional<Object>> items;
+    unsigned changedDefault{~0u};
+    BatchObjects() : items(count) {}
+    Object* object(Mock&, unsigned i) { return items[i] ? &*items[i] : nullptr; }
+    Status spawnWorld(Mock&, unsigned i, bool authored) {
+        CHECK(!items[i]);
+        auto& obj = items[i].emplace();
+        if (authored) {
+            obj.inventory.assign(160 + i % 128, static_cast<unsigned char>(i));
+            if (i == changedDefault) ++obj.health;
+        }
+        return {};
+    }
+    Status releaseWorld(Mock&, unsigned i) { items[i].reset(); return {}; }
+    void restoredWorld(Mock&, unsigned) {}
+};
+
+void journalBatch() {
+    Mock runtime;
+    BatchObjects scene;
+    detail::WorldObjects objects;
+    constexpr unsigned count = BatchObjects::count;
+    unsigned order[count];
+    for (unsigned i = 0; i < count; ++i) order[i] = (37 * i) % count;
+    const auto slots = std::span(order);
+    objects.clear(256 * 1024);
+    MUST(objects.enter(0, runtime, scene, slots));
+    const auto defaults = scene.items;
+    const auto resident = objects.usage().bytes;
+    auto cycle = [&] {
+        const auto expected = scene.items;
+        MUST(objects.retire(0, runtime, scene, slots));
+        for (auto& item : scene.items) CHECK(!item);
+        const auto saved = objects.usage().saved;
+        CHECK(objects.usage().bytes == saved && objects.bytes(0) == saved);
+        MUST(objects.enter(0, runtime, scene, slots));
+        CHECK(scene.items == expected);
+        CHECK(!objects.usage().saved && objects.usage().bytes == resident);
+        CHECK(objects.usage().peak <= objects.usage().budget);
+        return saved;
+    };
+    for (unsigned round = 1; round <= 3; ++round) {
+        for (unsigned i : slots) {
+            auto& obj = *scene.items[i];
+            obj.health -= 1 + (i + round) % 40;
+            obj.inventory[139] ^= static_cast<unsigned char>(round);
+            obj.enabled = false;
+        }
+        const auto full = cycle();
+        CHECK(full && full < resident / 4);
+        for (unsigned i : slots)
+            if (i % 2 == 0) scene.items[i] = defaults[i];
+        const auto partial = cycle();
+        CHECK(partial && partial < full);
+        scene.items = defaults;
+        CHECK(!cycle());
+    }
+
+    const unsigned last = slots.back();
+    for (unsigned i : slots) {
+        if (i != last && i % 11 == 0) scene.items[i].reset();
+        else if (i % 2) scene.items[i]->inventory.resize(37);
+        else scene.items[i]->inventory.resize(330, 42);
+    }
+    const auto expected = scene.items;
+    auto region = [&](unsigned id) { CHECK(id == 0); return slots; };
+    auto skip = [](unsigned) { return false; };
+    std::vector<unsigned char> bytes(objects.usage().budget);
+    FixedWriter shortWrite(bytes.data(), FixedWriter::headerSize + 8, 1);
+    CHECK_ERROR(objects.write(shortWrite, runtime, scene, region, skip));
+    CHECK(objects.usage().bytes == resident && !objects.usage().saved && scene.items == expected);
+    FixedWriter out(bytes.data(), unsigned(bytes.size()), 1);
+    MUST(objects.write(out, runtime, scene, region, skip));
+    FixedReader in(bytes.data(), MUST(out.finish()), 1);
+    const unsigned ranges[]{0, count, count};
+    auto def = world;
+    def.offsets = ranges;
+    def.managed = slots;
+    BatchObjects restored;
+    detail::WorldObjects copy;
+    copy.clear(objects.usage().budget);
+    MUST(copy.read(in, def));
+    MUST(in.finish());
+    MUST(copy.enter(0, runtime, restored, slots));
+    CHECK(restored.items == expected && scene.items == expected);
+    CHECK(!copy.usage().saved && copy.usage().bytes == resident);
+
+    scene.items[last]->reject = true;
+    CHECK_ERROR(objects.retire(0, runtime, scene, slots));
+    CHECK(objects.usage().bytes == resident && !objects.usage().saved);
+    scene.items[last]->reject = false;
+    CHECK(scene.items == expected);
+    scene.items[last]->shrink = true;
+    CHECK_ERROR(objects.retire(0, runtime, scene, slots));
+    CHECK(objects.usage().bytes == resident && !objects.usage().saved);
+    CHECK(scene.items[last] && scene.items[last]->inventory.empty());
+    scene.items[last] = expected[last];
+    CHECK(scene.items == expected);
+    MUST(objects.retire(0, runtime, scene, slots));
+    const auto saved = objects.usage().saved;
+    CHECK(saved && saved == objects.usage().bytes);
+    scene.changedDefault = last;
+    CHECK_ERROR(objects.enter(0, runtime, scene, slots));
+    for (auto& item : scene.items) CHECK(!item);
+    CHECK(objects.usage().bytes == saved && objects.usage().saved == saved);
+    scene.changedDefault = ~0u;
+    MUST(objects.enter(0, runtime, scene, slots));
+    CHECK(scene.items == expected);
+    CHECK(cycle());
 }
 
 void observers() {
@@ -361,6 +572,9 @@ void invalid() {
 int main() {
     nativeArchive();
     lifecycle();
+    journalBudget();
+    journalOverflow();
+    journalBatch();
     observers();
     prediction();
     bindings();

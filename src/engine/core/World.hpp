@@ -61,6 +61,7 @@ struct World {
     const ComponentFactory* gameComponents{};
     SceneStore scene;
     ObjectCreations<std::uint64_t> creations;
+    SaveConnection saveExtension;
     ModuleReloader reloader{host, settings, windows, resources, scene, bindings, errors,
                             modules, services, scheduler, watcher, access};
     static Status dispatch(void*, std::size_t, ParallelTask, void*, std::size_t) noexcept;

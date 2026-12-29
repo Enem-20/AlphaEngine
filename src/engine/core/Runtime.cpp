@@ -324,6 +324,9 @@ Result<detail::DesktopHost> detail::DesktopHost::create(Config config, const cha
 detail::DesktopHost::DesktopHost(std::unique_ptr<detail::World> world) :
     world_(std::move(world)), silent_(world_->config.headless || world_->config.graphics.backend == GraphicsBackend::None) {}
 detail::DesktopHost::DesktopHost(DesktopHost&&) noexcept = default;
+void detail::DesktopHost::relocateRuntime(void* runtime) noexcept {
+    if (world_) world_->saveExtension.relocate(runtime);
+}
 detail::DesktopHost::~DesktopHost() = default;
 Jobs& detail::DesktopHost::jobs() noexcept { return world_->jobs; }
 Shared detail::DesktopHost::shared() const noexcept { return world_->host.shared(); }

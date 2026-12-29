@@ -24,6 +24,14 @@ if(TARGET AlphaPortableLua AND (NOT DEFINED ALPHA_GAME_LUA OR ALPHA_GAME_LUA))
         LIMITS "${CMAKE_CURRENT_SOURCE_DIR}/fixed_restore.json"
         ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
     add_test(NAME fixed_restore_recovery COMMAND test_fixed_restore --headless --silent)
+    alpha_add_game(test_packed_save_extension OWN_MAIN MAIN ../save_extension.cpp LUA scene_lua
+        LIMITS "${CMAKE_CURRENT_SOURCE_DIR}/fixed_restore.json"
+        ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+    target_compile_definitions(test_packed_save_extension PRIVATE ALPHA_TEST_EXTENSION_ROLLBACK=1)
+    add_test(NAME packed_save_extension COMMAND test_packed_save_extension)
+    alpha_add_game(test_packed_world_journal OWN_MAIN MAIN ../world_journal.cpp
+        ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+    add_test(NAME packed_world_journal COMMAND test_packed_world_journal)
 endif()
 
 alpha_add_game(test_scene_materials OWN_MAIN MAIN ../scene_materials.cpp

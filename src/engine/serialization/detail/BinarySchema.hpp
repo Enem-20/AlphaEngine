@@ -101,7 +101,7 @@ template<class T, class... Seen> consteval Shape shape() {
 }
 
 template<class T, class... Parents>
-void describe(std::string& out) {
+constexpr void describe(std::string& out) {
     using U = std::remove_cvref_t<T>;
     if constexpr ((std::is_same_v<U, Parents> || ...)) {
         constexpr bool matches[] = {std::is_same_v<U, Parents>...};
@@ -184,9 +184,23 @@ void describe(std::string& out) {
     }
 }
 
-template<class T> std::string header() {
+template<class T> constexpr std::string header() {
     std::string result = "AES\1";
     describe<T>(result);
     return result;
+}
+
+// Reuse the schema bytes for every instance. Types with runtime identifiers
+// must still construct their header on demand.
+template<class T> auto archiveHeader() {
+    if constexpr (requires { typename std::integral_constant<std::size_t, header<T>().size()>; }) {
+        static constexpr auto bytes = [] {
+            std::array<char, header<T>().size()> result{};
+            const auto schema = header<T>();
+            std::copy(schema.begin(), schema.end(), result.begin());
+            return result;
+        }();
+        return std::string_view(bytes.data(), bytes.size());
+    } else return header<T>();
 }
 }

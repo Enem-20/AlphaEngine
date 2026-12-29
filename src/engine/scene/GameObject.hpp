@@ -57,6 +57,7 @@ template<LuaComponentType T> consteval ComponentScript describeLuaComponent() {
 struct World;
 class SceneStore;
 class SceneArchive;
+class WorldObjects;
 class DesktopScene;
 struct ObjectState;
 
@@ -171,6 +172,8 @@ inline const ComponentFactory ComponentFactory::instance{componentName<T>(), com
 }
 
 class ALPHA_API GameObject final {
+    friend class detail::WorldObjects;
+    void discardRegionDefaults();
 public:
     using Handle = std::uint64_t;
     ~GameObject();

@@ -88,7 +88,10 @@ function(alpha_scene_systems root output optional result implementations)
     set(membership_header "#pragma once\n")
     if(membership)
         string(APPEND membership_header "#define ALPHA_WORLD_OBJECTS 1\n#include <Alpha/Engine/WorldObjects.hpp>\n${world_headers}"
-            "namespace Gameplay::Worlds {\ninline std::span<const unsigned> members(const char* scene) {\n${membership}    return {};\n}\n}\n")
+            "#include <Alpha/Engine/SceneWorld.hpp>\nnamespace Gameplay::Worlds {\n"
+            "inline constexpr bool streamAssets = ${stream_assets};\n"
+            "inline constexpr Alpha::Engine::WorldDefinition catalog[]{\n${definitions}        };\n"
+            "inline std::span<const unsigned> members(const char* scene) {\n${membership}    return {};\n}\n}\n")
     endif()
     file(CONFIGURE OUTPUT "${output}/WorldMembership.hpp" CONTENT "${membership_header}" @ONLY)
     if(definitions)
@@ -96,10 +99,8 @@ function(alpha_scene_systems root output optional result implementations)
         string(APPEND includes "#include <Scenes.hpp>\n#include <Alpha/Engine/SceneWorld.hpp>\nnamespace Gameplay {\n"
             "struct WorldStreamingSystem {\n"
             "    static constexpr auto phase = Alpha::Engine::Game::Phase::Input;\n"
-            "    Alpha::Engine::WorldSession<Alpha::Engine::Runtime,Scenes,${stream_assets}> world;\n"
             "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {\n"
-            "        static constexpr Alpha::Engine::WorldDefinition catalog[]{\n${definitions}        };\n"
-            "        return world.update(runtime,scenes,catalog,dt);\n    }\n};\n}\n")
+            "        return scenes.world.update(runtime,scenes,Worlds::catalog,dt);\n    }\n};\n}\n")
         list(PREPEND systems WorldStreamingSystem)
     endif()
     list(JOIN systems ", " types)

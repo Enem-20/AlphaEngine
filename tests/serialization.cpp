@@ -128,6 +128,21 @@ void roundTrips() {
     CHECK_ERROR(deserialize<Save>(bytes + 'x'));
 }
 
+struct NamedAtRuntime {
+    static inline std::string_view type = "Version A";
+    unsigned field;
+};
+
+void archiveHeaders() {
+    CHECK(binary::archiveHeader<Save>() == binary::header<Save>());
+    auto data = MUST(serialize(NamedAtRuntime{17}));
+    CHECK(MUST(deserialize<NamedAtRuntime>(data)).field == 17);
+    NamedAtRuntime::type = "Version B";
+    CHECK_ERROR(deserialize<NamedAtRuntime>(data));
+    CHECK(data != MUST(serialize(NamedAtRuntime{17})));
+    NamedAtRuntime::type = "Version A";
+}
+
 void scalarLayout() {
     struct Padded { std::uint8_t a; std::uint32_t b; };
     Padded first, second;
@@ -206,6 +221,7 @@ int main() {
     reflectedRecords();
 #endif
     scalarLayout();
+    archiveHeaders();
     wrongShape();
     malformed();
 }

@@ -356,6 +356,27 @@ private:
     Layout::View view;
     const Layout::Level& currentLevel() const { return levels_[active_.index]; }
 #if ALPHA_WORLD_OBJECTS
+    // Session state outlives the per-level system pipeline, including its
+    // transactional replacement during activation.
+    Alpha::Engine::WorldSession<Runtime, Scenes, Worlds::streamAssets> world;
+
+    bool reserveWorldHandles(unsigned count) {
+        if (count < active_.size) return false;
+        if constexpr (!Alpha::Engine::GameLimits::dynamic)
+            if (count > Alpha::Engine::GameLimits::objects) return false;
+        return active_.created.ids.ensure(count - active_.size);
+    }
+    void bindWorldHandles(Runtime& runtime, std::span<const Id> ids) {
+        for (unsigned i = 0; i < active_.size; ++i) {
+            active_.ids[i] = ids[i];
+            restoredWorld(runtime, i);
+        }
+        active_.created.count = unsigned(ids.size()) - active_.size;
+        for (unsigned i = 0; i < active_.created.count; ++i)
+            active_.created.ids[i] = ids[active_.size + i];
+        ++hierarchyRevision_;
+    }
+
     // Source IDs and slots survive eviction. Runtime handles never alias a new incarnation.
     unsigned sourceId(unsigned index) const {
         auto ids = currentLevel().sourceIds;
@@ -801,6 +822,9 @@ private:
 public:
     Status load(Runtime& runtime, unsigned index) {
         if (retiring_) return Alpha::Engine::fail("Scene changed during system startup");
+#if ALPHA_WORLD_OBJECTS
+        if (!world.accepts(runtime, *this)) return Alpha::Engine::fail("Scene belongs to a different runtime");
+#endif
         if (index >= count_)
             return Alpha::Engine::fail("Unknown level");
         Instance next{};
@@ -819,6 +843,12 @@ public:
             return result;
         }
 #endif
+#if ALPHA_WORLD_OBJECTS
+        if (auto status = world.prepareTransition(runtime, *this, Worlds::catalog); !status) {
+            (void)next.clear(runtime);
+            return status;
+        }
+#endif
         const bool previous = loaded_;
         const auto oldView = view;
         std::swap(active_, next);
@@ -835,6 +865,9 @@ public:
                 loaded_ = previous;
                 view = oldView;
                 --revision_;
+#if ALPHA_WORLD_OBJECTS
+                world.finishTransition(false);
+#endif
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
                 pixelsPerUnit = plan.pixelsPerUnit;
                 replacement.rollback();
@@ -845,6 +878,9 @@ public:
         }
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
         replacement.commit();
+#endif
+#if ALPHA_WORLD_OBJECTS
+        world.finishTransition(true);
 #endif
         return next.clear(runtime);
     }

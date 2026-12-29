@@ -43,6 +43,26 @@ template<class Payload> struct Scene {
     std::vector<ObjectRecord<Payload>> objects;
 };
 
+struct ExtendedScene {
+    static constexpr auto type = "Alpha.Scene.Extension.v1";
+    Scene<std::string> scene;
+    std::string extension;
+};
+
+Result<std::string> saveExtensionData(detail::World& world) {
+    detail::RuntimeAccess::Activation guard(world.access);
+    auto measure = FixedWriter::measure(detail::SaveConnection::schema);
+    if (auto status = world.saveExtension.write(measure); !status) return fail(status.error());
+    auto size = measure.finish();
+    if (!size || *size > binary::maxBytes) return fail("Invalid save extension size");
+    std::string bytes(*size, '\0');
+    FixedWriter out(bytes.data(), *size, detail::SaveConnection::schema);
+    if (auto status = world.saveExtension.write(out); !status) return fail(status.error());
+    auto written = out.finish();
+    if (!written || *written != *size) return fail("Save extension changed while writing");
+    return bytes;
+}
+
 bool append(void* context, const char* data, std::size_t length) noexcept {
     auto& out = *static_cast<std::string*>(context);
     if ((!data && length) || length > binary::maxBytes - out.size()) return false;
@@ -274,13 +294,51 @@ struct SceneDocument {
     bool hasProgress;
     Scene<Value> scene;
 };
+
+struct ExtendedSceneDocument {
+    std::string schema;
+    bool hasProgress;
+    Scene<Value> scene;
+    std::string extension;
+};
+
+Result<std::string> extensionText(detail::World& world) {
+    auto bytes = saveExtensionData(world);
+    if (!bytes) return bytes;
+    if (bytes->size() > binary::maxBytes / 2) return fail("Save extension exceeds document limit");
+    constexpr char digits[] = "0123456789abcdef";
+    std::string text;
+    text.reserve(bytes->size() * 2);
+    for (unsigned char value : *bytes) {
+        text.push_back(digits[value >> 4]);
+        text.push_back(digits[value & 15]);
+    }
+    return text;
+}
+
+Status decodeExtension(std::string& text) {
+    if (text.size() % 2) return fail("Invalid save extension length");
+    auto digit = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < text.size(); i += 2) {
+        const int high = digit(text[i]), low = digit(text[i + 1]);
+        if (high < 0 || low < 0) return fail("Invalid save extension encoding");
+        text[i / 2] = char(high * 16 + low);
+    }
+    text.resize(text.size() / 2);
+    return {};
+}
 #endif
 
 }
 
 Status GameObject::captureRegion(FixedArchive<false>& out) const {
     if (auto s = state_->world.requireOwner(); !s) return s;
-    if (!state_->behaviours.empty()) return fail("A scripted world object must be marked Always");
+    if (state_->scripted || !state_->behaviours.empty()) return fail("A scripted world object must be marked Always");
     ObjectRecord<std::string> record{};
     if (auto s = capture(*state_, record); !s) return s;
     record.id = 0; // The stable key is the scene ID, not this incarnation's runtime handle.
@@ -288,6 +346,15 @@ Status GameObject::captureRegion(FixedArchive<false>& out) const {
     if (!data) return fail(data.error());
     if (data->size() > ~0u || !out.write(unsigned(data->size()))) return fail("World object too large");
     return out.writeBytes(data->data(), unsigned(data->size()));
+}
+
+// Used only for freshly spawned, script-free defaults, before publication.
+void GameObject::discardRegionDefaults() {
+    if (state_->components.empty()) return;
+    state_->components.clear();
+    ++state_->compositionRevision;
+    state_->world.scene.invalidateMembership();
+    state_->world.scene.invalidateSchedule();
 }
 
 Status GameObject::restoreRegion(FixedArchive<true>& in) {
@@ -334,6 +401,11 @@ Status detail::Instance::restore(Object& object, std::string_view bytes, bool do
     return {};
 }
 
+Status detail::SceneArchive::attachSaveExtension(SaveExtension& extension) {
+    if (auto status = world_->access.requireOwner(); !status) return status;
+    return world_->saveExtension.attach(extension);
+}
+
 Result<std::string> detail::SceneArchive::snapshot(std::string_view format, std::string progress,
                                                    const Json::Value* document) const {
     if (auto status = world_->access.requireIdle(); !status)
@@ -350,11 +422,22 @@ Result<std::string> detail::SceneArchive::snapshot(std::string_view format, std:
     if (format.empty() || format == "asav") {
         auto scene = collect(std::move(progress));
         if (!scene) return std::unexpected(std::move(scene).error());
+        if (world_->saveExtension) {
+            auto extension = saveExtensionData(*world_);
+            if (!extension) return extension;
+            return serialize(ExtendedScene{std::move(*scene), std::move(*extension)});
+        }
         return serialize(*scene);
     }
 #if ALPHA_DOCUMENT_FORMATS
     auto scene = collect(document ? *document : Value{});
     if (!scene) return std::unexpected(std::move(scene).error());
+    if (world_->saveExtension) {
+        auto extension = extensionText(*world_);
+        if (!extension) return extension;
+        return serialize(ExtendedSceneDocument{ExtendedScene::type, document != nullptr, std::move(*scene),
+                                               std::move(*extension)}, format);
+    }
     SceneDocument file{Scene<Value>::type, document != nullptr, std::move(*scene)};
     return serialize(file, format);
 #else
@@ -370,10 +453,26 @@ Status detail::SceneArchive::restore(std::string_view bytes, std::string_view fo
 
 Status detail::SceneArchive::applySnapshot(std::string_view bytes, std::string_view format, const ProgressReader& progress) {
     if (auto status = world_->requireOwner(); !status) return status;
-    auto apply = [&]<class Payload>(Scene<Payload>& scene, bool hasProgress) -> Status {
+    auto apply = [&]<class Payload>(Scene<Payload>& scene, bool hasProgress, std::string_view extension = {}) -> Status {
         if (auto status = validate(*world_, scene); !status) return status;
         if (bool(progress) != hasProgress)
             return fail("Use the same game-wide progress type when saving and loading");
+        SaveConnection::Restore transaction(world_->saveExtension);
+        if (world_->saveExtension) {
+            RuntimeAccess::Activation guard(world_->access);
+            FixedReader in(extension.data(), unsigned(extension.size()), SaveConnection::schema, binary::maxBytes);
+            const auto key = &ObjectRecord<Payload>::id;
+            std::unordered_set<std::uint64_t> unordered;
+            if (!std::ranges::is_sorted(scene.objects, {}, key)) {
+                unordered.reserve(scene.objects.size());
+                for (const auto& object : scene.objects) unordered.insert(object.id);
+            }
+            auto contains = [&](unsigned long long id) {
+                return unordered.empty() ? std::ranges::binary_search(scene.objects, id, {}, key)
+                                         : unordered.contains(id);
+            };
+            if (auto status = transaction.stage(in, contains); !status) return status;
+        }
         if (progress) {
             Status status;
             if constexpr (std::is_same_v<Payload, std::string>) status = progress(scene.progress, nullptr);
@@ -408,14 +507,27 @@ Status detail::SceneArchive::applySnapshot(std::string_view bytes, std::string_v
         }
         world_->scene.restore(pending, scene.nextId);
         ++world_->host.sceneRevision;
+        transaction.commit();
         return {};
     };
     if (format.empty() || format == "asav") {
+        if (world_->saveExtension) {
+            auto file = deserialize<ExtendedScene>(bytes);
+            if (!file) return fail(file.error());
+            return apply(file->scene, !file->scene.progress.empty(), file->extension);
+        }
         auto scene = deserialize<Scene<std::string>>(bytes);
         if (!scene) return std::unexpected(std::move(scene).error());
         return apply(*scene, !scene->progress.empty());
     }
 #if ALPHA_DOCUMENT_FORMATS
+    if (world_->saveExtension) {
+        auto file = deserialize<ExtendedSceneDocument>(bytes, format);
+        if (!file) return fail(file.error());
+        if (file->schema != ExtendedScene::type) return fail("Unsupported extended scene schema");
+        if (auto status = decodeExtension(file->extension); !status) return status;
+        return apply(file->scene, file->hasProgress, file->extension);
+    }
     auto file = deserialize<SceneDocument>(bytes, format);
     if (!file) return std::unexpected(std::move(file).error());
     if (file->schema != Scene<Value>::type) return fail("Unsupported scene schema");

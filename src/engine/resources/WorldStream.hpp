@@ -562,9 +562,8 @@ public:
             if (slot.index != empty && &slot != pending_ && !slot.prepared)
                 visitor(slot.index, std::span<const unsigned char>(slot.buffer.data, records()[slot.index].bytes));
     }
-    void close() {
-        if (!index_.data || busy_) return;
-        UpdateGuard guard(busy_);
+private:
+    void drain() {
         if (preparation_ && preparation_->selected) preparation_->selected(preparation_->context, {});
         if (pending_) {
             reader_.finish();
@@ -576,6 +575,21 @@ public:
             ++usage_.cancelled;
         }
         for (auto& slot : slots_) if (slot.index != empty) leave(slot);
+    }
+public:
+    // A committed full restore invalidates the loaded ECS set. Keep the
+    // verified index, but never retire old handles into the new journal.
+    void invalidate() {
+        if (!index_.data || busy_) return;
+        UpdateGuard guard(busy_);
+        drain();
+        usage_.pending = false;
+        dirty_ = true;
+    }
+    void close() {
+        if (!index_.data || busy_) return;
+        UpdateGuard guard(busy_);
+        drain();
         index_.clear();
         usage_.used = 0;
         usage_.pending = false;

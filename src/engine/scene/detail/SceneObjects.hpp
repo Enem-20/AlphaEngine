@@ -9,12 +9,14 @@
 #include <string>
 #endif
 
-namespace Alpha::Engine::detail { class SceneObjects; }
+namespace Alpha::Engine::detail { class SceneObjects; class WorldObjects; }
 
 namespace Alpha::Engine::gameplay {
 
 class GameObject final {
     friend class detail::SceneObjects;
+    friend class detail::WorldObjects;
+    void discardRegionDefaults();
     friend class detail::SceneCodec;
     friend Alpha::Engine::FixedScriptContext;
     detail::SceneObjects* owner_{};
@@ -100,6 +102,9 @@ struct BehaviourHost {
     Status (*enable)(void*, unsigned, unsigned, bool){};
     Status (*remove)(void*, unsigned, unsigned){};
     Status (*destroy)(void*, unsigned){};
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    bool (*attached)(void*, unsigned){};
+#endif
 };
 
 class SceneObjects {
@@ -564,6 +569,10 @@ inline bool GameObject::editable() const noexcept {
 }
 inline Status GameObject::captureRegion(GameWriter& out) const {
     if (!editable()) return fail("Cannot stream a busy object");
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    if (owner_->host_.attached && owner_->host_.attached(owner_->host_.context, id_))
+        return fail("A scripted world object must be marked Always");
+#endif
     unsigned count{};
     for (auto* c = owner_->columns_; c; c = c->next)
         if (c->cell(index())) ++count;
@@ -576,6 +585,15 @@ inline Status GameObject::captureRegion(GameWriter& out) const {
         if (auto s = c->type->save(out, cell.data); !s) return s;
     }
     return {};
+}
+
+inline void GameObject::discardRegionDefaults() {
+    // The baseline capture has already rejected script-bearing objects.
+    for (auto* column = owner_->columns_; column; column = column->next)
+        if (auto cell = column->cell(index())) {
+            column->erase(cell);
+            ++owner_->membershipRevision_;
+        }
 }
 
 inline Status GameObject::restoreRegion(GameReader& in) {

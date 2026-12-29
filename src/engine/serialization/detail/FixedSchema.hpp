@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Engine/detail/FixedBytes.hpp>
 #include <Alpha/Engine/detail/RecordReflection.hpp>
 #include <cstdint>
 #include <utility>
@@ -17,8 +18,6 @@
 
 namespace Alpha::Engine {
 namespace fixed_detail {
-
-using Byte = unsigned char;
 
 constexpr unsigned mix(unsigned hash, unsigned value) noexcept {
     return (hash ^ value) * 16777619u;
@@ -129,6 +128,27 @@ struct Describe {
 };
 
 template<class T> using Layout = decltype(fields(std::declval<T&>(), Describe{}));
+
+// Only plain aggregates whose stored fields cover every byte can be copied
+// as a block. Custom visitors, bools and variable-size fields still require
+// per-field encoding and validation.
+template<class T> consteval bool wordRecord() {
+#if ALPHA_HAS_STATIC_REFLECTION
+    if constexpr (std::is_const_v<T> || std::is_volatile_v<T>) return false;
+    else if constexpr (std::is_integral_v<T> || std::is_same_v<T, float>) return sizeof(T) == 4;
+    else if constexpr (!binary::userRecord<T>() || !std::is_aggregate_v<T> || !std::is_standard_layout_v<T> ||
+                       !std::is_trivially_copyable_v<T> || requires(T& v) { T::fields(v, Describe{}); } ||
+                       requires(const T& v) { T::fields(v, Describe{}); })
+        return false;
+    else if constexpr (std::is_same_v<Layout<T>, Unsupported>) return false;
+    else return []<class... F>(Members<F...>) {
+        return (0u + ... + sizeof(F)) == sizeof(T) && (wordRecord<F>() && ...);
+    }(Layout<T>{});
+#else
+    // A user-defined tuple protocol can reorder members in structured bindings.
+    return false;
+#endif
+}
 
 template<class T> consteval unsigned schema() {
     if constexpr (std::is_same_v<T, bool>) return 'b';

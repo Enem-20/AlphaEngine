@@ -6,6 +6,7 @@
 #include <optional>
 
 namespace Alpha::Json { struct Value; }
+namespace Alpha::Engine { class SaveExtension; }
 
 namespace Alpha::Engine::detail {
 
@@ -15,6 +16,7 @@ class ALPHA_API SceneArchive final {
 public:
     explicit SceneArchive(World& world) noexcept : world_(&world) {}
 
+    [[nodiscard]] Status attachSaveExtension(SaveExtension& extension);
     [[nodiscard]] Result<std::string> serializeGame(std::string_view format = {}) const;
     [[nodiscard]] Status deserializeGame(std::string_view bytes, std::string_view format = {});
     [[nodiscard]] Status saveGame(const std::filesystem::path& path) const;

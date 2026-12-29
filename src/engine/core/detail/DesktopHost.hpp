@@ -72,6 +72,7 @@ public:
     [[nodiscard]] static Result<DesktopHost> create(Config config, const char* executable = nullptr,
         const ComponentFactory* components = ComponentFactory::catalog());
     DesktopHost(DesktopHost&&) noexcept;
+    void relocateRuntime(void*) noexcept;
     ~DesktopHost();
 
     DesktopHost& device() noexcept { return *this; }

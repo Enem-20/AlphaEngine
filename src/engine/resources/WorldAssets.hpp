@@ -167,6 +167,10 @@ template <unsigned Slots, class Loader> class WorldAssets {
     WorldAssets(const WorldAssets&) = delete;
     WorldAssets& operator=(const WorldAssets&) = delete;
     ~WorldAssets() { close(); }
+    void relocate(auto& runtime) noexcept {
+        if constexpr (requires { transfers_.loader().relocate(runtime); })
+            if (plan_) transfers_.loader().relocate(runtime);
+    }
 
     Status open(auto& runtime, const WorldAssetPlan& plan, unsigned count) {
         if (plan_ || !count || plan.offsets.empty() || plan.offsets.size() - 1 != count ||

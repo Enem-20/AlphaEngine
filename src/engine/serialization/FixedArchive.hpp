@@ -1,5 +1,6 @@
 #pragma once
 #include <Alpha/Contracts/Result.hpp>
+#include <Alpha/Engine/detail/FixedBytes.hpp>
 #include <Alpha/Engine/detail/FixedSchema.hpp>
 #if !ALPHA_PS1
 #include <bit>
@@ -20,30 +21,6 @@ inline unsigned checksum(const Byte* data, unsigned size) noexcept {
     unsigned result = 2166136261u;
     for (unsigned i = 0; i < size; ++i) result = mix(result, data[i]);
     return result;
-}
-
-template<class U> inline U read(const Byte* data) noexcept {
-    U value = 0;
-#if !ALPHA_PS1
-    if constexpr (std::endian::native == std::endian::little) {
-        std::memcpy(&value, data, sizeof(U));
-        return value;
-    }
-#endif
-    for (unsigned i = 0; i < sizeof(U); ++i)
-        value |= static_cast<U>(data[i]) << (8 * i);
-    return value;
-}
-
-template<class U> inline void write(Byte* data, U value) noexcept {
-#if !ALPHA_PS1
-    if constexpr (std::endian::native == std::endian::little) {
-        std::memcpy(data, &value, sizeof(U));
-        return;
-    }
-#endif
-    for (unsigned i = 0; i < sizeof(U); ++i)
-        data[i] = static_cast<Byte>(value >> (8 * i));
 }
 
 }
@@ -77,6 +54,16 @@ public:
         FixedArchive counter(nullptr, ~0u, schema);
         counter.valid_ = true;
         return counter;
+    }
+
+    // A record inside an already checked archive has no independent header.
+    // Still enforce the record boundary and dynamic allocation budget.
+    static FixedArchive nested(const void* data, unsigned size, unsigned maxDynamicBytes) noexcept requires reading {
+        FixedArchive record(nullptr, size, 0, maxDynamicBytes);
+        record.data_ = static_cast<const Byte*>(data);
+        record.cursor_ = 0;
+        record.valid_ = data != nullptr;
+        return record;
     }
 
     bool valid() const noexcept { return valid_; }
@@ -190,6 +177,8 @@ private:
         return {};
     }
 
+    // Public entry points check validity before descending into fields.
+    // Each field only needs to check its own remaining byte range.
     template<bool Apply, class T, class Graph = void> bool transfer(T& value, Graph* graph = nullptr) {
         using U = std::remove_cv_t<T>;
         if constexpr ((reading && std::is_const_v<T>) || std::is_volatile_v<T>) return false;
@@ -235,7 +224,7 @@ private:
             for (auto& field : value) if (!transfer<Apply>(field, graph)) return false;
             return true;
         } else if constexpr ((std::is_arithmetic_v<U> || std::is_enum_v<U>) && sizeof(U) <= 8) {
-            if (sizeof(U) > remaining()) return false;
+            if (sizeof(U) > size_ - cursor_) return false;
             using Bits = std::conditional_t<sizeof(U) == 1, std::uint8_t,
                          std::conditional_t<sizeof(U) == 2, std::uint16_t,
                          std::conditional_t<sizeof(U) == 4, std::uint32_t, unsigned long long>>>;
@@ -246,6 +235,13 @@ private:
                 }
                 if constexpr (Apply) value = fixed_detail::bitsOf<U>(bits);
             } else if (data_) fixed_detail::write(data_ + cursor_, fixed_detail::bitsOf<Bits>(value));
+            cursor_ += sizeof(U);
+            return true;
+        } else if constexpr (fixed_detail::nativeWords && fixed_detail::wordRecord<U>()) {
+            if (sizeof(U) > size_ - cursor_) return false;
+            if constexpr (reading) {
+                if constexpr (Apply) fixed_detail::copyBytes(std::addressof(value), data_ + cursor_, sizeof(U));
+            } else if (data_) fixed_detail::copyBytes(data_ + cursor_, std::addressof(value), sizeof(U));
             cursor_ += sizeof(U);
             return true;
         } else {

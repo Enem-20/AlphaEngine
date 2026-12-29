@@ -85,6 +85,11 @@ public:
 #endif
     PackedHost(const PackedHost&) = delete;
     PackedHost(PackedHost&& other) noexcept : state_(other.state_) { other.state_ = nullptr; }
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    void relocateRuntime(void* runtime) noexcept {
+        if (state_) state_->saveExtension.relocate(runtime);
+    }
+#endif
     ~PackedHost() { if (state_) SessionAllocator<GameSession>::release(state_); }
 
     [[nodiscard]] static Result<PackedHost> create(GameConfig config, const char* executable) {

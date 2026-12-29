@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/detail/RuntimeServices.hpp>
+#include <Alpha/Engine/SaveExtension.hpp>
 #if !ALPHA_PS1
 #include <Alpha/Engine/FrameProfiler.hpp>
 #endif
@@ -25,7 +26,13 @@ class Runtime final {
     explicit Runtime(Services&& services) noexcept : services_(static_cast<Services&&>(services)) {}
 
 public:
-    Runtime(Runtime&&) noexcept = default;
+    Runtime(Runtime&& other) noexcept : services_(static_cast<Services&&>(other.services_))
+#if !ALPHA_PS1
+        , profiler_(other.profiler_)
+#endif
+    {
+        if constexpr (requires { services_.relocateRuntime(this); }) services_.relocateRuntime(this);
+    }
     ~Runtime() = default;
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
@@ -106,6 +113,9 @@ public:
         services_.scene().template each<T...>(static_cast<F&&>(visit));
     }
 
+    [[nodiscard]] Status attachSaveExtension(SaveExtension& extension) {
+        return services_.archive().attachSaveExtension(extension);
+    }
     [[nodiscard]] auto serializeGame(detail::SharedKey format = {}) const {
         return services_.archive().serializeGame(format);
     }

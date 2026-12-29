@@ -209,6 +209,7 @@ template <class RuntimeType> class StreamModels {
     }
 
   public:
+    void relocate(RuntimeType& runtime) noexcept { runtime_ = &runtime; }
     Status bind(RuntimeType& runtime, const WorldAssetPlan& plan) {
         if (plan.assets.empty() || plan.assets.size() > plan.ramBudget / sizeof(RegionRecord))
             return fail("World asset index exceeds RAM budget");
@@ -297,6 +298,7 @@ template <class RuntimeType> class StreamModels {
     std::future<Status> job_;
 
   public:
+    void relocate(RuntimeType& runtime) noexcept { runtime_ = &runtime; }
     Status bind(RuntimeType& runtime, const WorldAssetPlan&) {
         runtime_ = &runtime;
         resources_ = runtime.resources();

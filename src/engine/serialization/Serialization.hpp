@@ -269,7 +269,7 @@ template<class T> Result<std::shared_ptr<T>> decodeGraph(Reader& io, bool stable
 }
 
 template<class T> [[nodiscard]] Result<std::string> serialize(const T& value, std::span<const void* const> excluded = {}) {
-    binary::Writer io{binary::header<T>()};
+    binary::Writer io{std::string(binary::archiveHeader<T>())};
     if constexpr (binary::shape<T>() != binary::Shape::value) {
         graph::Output<std::string> table;
         table.excluded = excluded;
@@ -286,7 +286,7 @@ template<class T> [[nodiscard]] Result<std::string> serialize(const T& value, st
 
 template<class T> [[nodiscard]] Result<T> deserialize(std::string_view bytes) {
     binary::Reader io{bytes};
-    if (auto status = binary::openArchive(io, binary::header<T>()); !status)
+    if (auto status = binary::openArchive(io, binary::archiveHeader<T>()); !status)
         return std::unexpected(std::move(status).error());
     if constexpr (binary::shape<T>() != binary::Shape::value) {
         auto root = binary::decodeGraph<T>(io, false);
@@ -306,7 +306,7 @@ template<class T> [[nodiscard]] Result<std::shared_ptr<T>> deserializeShared(std
         return std::make_shared<T>(std::move(*result));
     } else {
         binary::Reader io{bytes};
-        if (auto status = binary::openArchive(io, binary::header<T>()); !status)
+        if (auto status = binary::openArchive(io, binary::archiveHeader<T>()); !status)
             return std::unexpected(std::move(status).error());
         return binary::decodeGraph<T>(io, true);
     }

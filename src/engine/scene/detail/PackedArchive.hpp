@@ -21,16 +21,25 @@ class PackedArchive final {
         return fixed_detail::mix(fixed_detail::hash("Alpha.Scene.v1"), fixed_detail::Members<T...>::digest());
     }
 
-    template<class... T> Result<unsigned> writeSnapshot(GameWriter out, const T&... progress) const {
+    template<class... T> Result<unsigned> writeSnapshot(GameWriter out, bool extended, const T&... progress) const {
         if (auto status = session_->scene().write(out); !status) return fail(status.error());
         if (auto status = session_->active->behaviours.write(out); !status) return fail(status.error());
         if (auto status = out.write(progress...); !status) return fail(status.error());
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+        if (extended && session_->saveExtension) {
+            RuntimeAccess::Activation guard(session_->access());
+            if (auto status = out.write(SaveConnection::schema); !status) return fail(status.error());
+            if (auto status = session_->saveExtension.write(out); !status) return fail(status.error());
+        }
+#else
+        (void)extended;
+#endif
         return out.finish();
     }
 
     template<class... T> Result<unsigned> snapshot(GameWriter out, const T&... progress) const {
         if (auto status = session_->access().requireIdle(); !status) return fail(status.error());
-        return writeSnapshot(out, progress...);
+        return writeSnapshot(out, true, progress...);
     }
 
     struct RecoveryBuffer {
@@ -57,17 +66,17 @@ class PackedArchive final {
         constexpr auto format = schema<T...>();
         constexpr unsigned maxSpeculativeBytes = 16 * 1024;
         auto measureAndWrite = [&](Result<unsigned>* previous) -> Result<unsigned> {
-            auto size = writeSnapshot(GameWriter::measure(format), progress...);
+            auto size = writeSnapshot(GameWriter::measure(format), false, progress...);
             if (!size) return fail(size.error());
             if (previous && *size <= incomingSize) return static_cast<Result<unsigned>&&>(*previous);
             if (!backup.allocate(*size)) return fail("Insufficient memory to protect the current scene");
-            auto saved = writeSnapshot(GameWriter(backup.data, *size, format), progress...);
+            auto saved = writeSnapshot(GameWriter(backup.data, *size, format), false, progress...);
             if (!saved) return fail(saved.error());
             if (*saved != *size) return fail("Current scene changed during recovery snapshot");
             return saved;
         };
         if (incomingSize <= maxSpeculativeBytes && backup.allocate(incomingSize)) {
-            auto result = writeSnapshot(GameWriter(backup.data, incomingSize, format), progress...);
+            auto result = writeSnapshot(GameWriter(backup.data, incomingSize, format), false, progress...);
             if (result) return result;
             backup.reset();
             return measureAndWrite(&result);
@@ -75,7 +84,14 @@ class PackedArchive final {
         return measureAndWrite(nullptr);
     }
 
-    template<class... T> Status restoreFixed(GameReader in, unsigned incomingSize,
+    static Status finishSnapshot(GameReader& reader, [[maybe_unused]] unsigned trailer) {
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+        if (trailer && !reader.readBytes(trailer)) return fail("Truncated save extension");
+#endif
+        return reader.finish();
+    }
+
+    template<class... T> Status restoreFixed(GameReader in, unsigned incomingSize, unsigned trailer,
                                             const SceneReservePlan& plan, T&... progress) {
         RecoveryBuffer backup;
         auto saved = prepareRecovery(backup, incomingSize, progress...);
@@ -91,7 +107,7 @@ class PackedArchive final {
                 }, reservation); !status) return status;
             if (auto status = behaviours.read(reader, world); !status) return status;
             if (auto status = reader.read(progress...); !status) return status;
-            return reader.finish();
+            return finishSnapshot(reader, reservation ? trailer : 0);
         };
         bool committed = false;
         auto result = replace(in, committed, &plan);
@@ -165,14 +181,39 @@ class PackedArchive final {
         if (auto status = world.verify(check, &owners, &plan); !status) return status;
         if (auto status = session_->active->behaviours.verify(check, &owners); !status) return status;
         if (auto status = check.verify(progress...); !status) return status;
+        unsigned trailer{};
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+        SaveConnection::Restore transaction(session_->saveExtension);
+        if (session_->saveExtension) {
+            trailer = check.remaining();
+            unsigned schemaId{};
+            if (!check.read(schemaId) || schemaId != SaveConnection::schema)
+                return fail("Missing or invalid save extension");
+            RuntimeAccess::Activation guard(session_->access());
+            auto contains = [&](unsigned long long id) {
+                return id <= ~0u && owners.contains(unsigned(id));
+            };
+            if (auto status = transaction.stage(check, contains); !status) return status;
+        }
+#endif
         if (auto status = check.finish(); !status) return status;
+        auto result = restoreVerified(in, size - trailer, trailer, plan, progress...);
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+        if (result) transaction.commit();
+#endif
+        return result;
+    }
+
+    template<class... T> Status restoreVerified(GameReader& in, unsigned incomingSize, unsigned trailer,
+                                                const SceneReservePlan& plan, T&... progress) {
         RuntimeAccess::Exclusive operation(session_->access(), "Scene restore in progress");
 #if !ALPHA_PS1
         if constexpr (GameLimits::dynamic) {
+            auto& world = session_->scene();
             auto finish = [&](SessionScene& state) -> Status {
                 if (auto status = state.behaviours.read(in, *state.objects.value); !status) return status;
                 if (auto status = in.read(progress...); !status) return status;
-                return in.finish();
+                return finishSnapshot(in, trailer);
             };
             std::unique_ptr<SessionScene> next{new (std::nothrow) SessionScene};
             if (!next) return fail("Scene allocation failed");
@@ -185,11 +226,21 @@ class PackedArchive final {
             return {};
         }
 #endif
-        return restoreFixed(in, size, plan, progress...);
+        return restoreFixed(in, incomingSize, trailer, plan, progress...);
     }
 
 public:
     explicit PackedArchive(GameSession& session) noexcept : session_(&session) {}
+
+    [[nodiscard]] Status attachSaveExtension(SaveExtension& extension) {
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+        if (auto status = session_->access().requireOwner(); !status) return status;
+        return session_->saveExtension.attach(extension);
+#else
+        (void)extension;
+        return fail("Save extensions are disabled for this PS1 build");
+#endif
+    }
 
 #if __has_include(<string>) && __has_include(<string_view>)
     [[nodiscard]] Result<std::string> serializeGame(std::string_view format = {}) const {

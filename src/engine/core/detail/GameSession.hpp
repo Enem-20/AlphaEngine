@@ -11,6 +11,7 @@
 #include <Alpha/Engine/detail/SceneBehaviours.hpp>
 #include <Alpha/Engine/detail/FrameLayers.hpp>
 #include <Alpha/Engine/detail/SessionStorage.hpp>
+#include <Alpha/Engine/SaveExtension.hpp>
 #if !ALPHA_PS1
 #include <cstdio>
 #include <memory>
@@ -41,6 +42,9 @@ struct GameSession {
     FrameLayers<RuntimeResources> layers;
     unsigned width{}, height{};
     unsigned long long sceneRevision{};
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    SaveConnection saveExtension;
+#endif
     Status (*drawScene)(GameSession&, RuntimeResources&){};
 
     RuntimeAccess& access() noexcept { return device.access(); }

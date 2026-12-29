@@ -27,7 +27,7 @@ inline unsigned nearest(unsigned begin, unsigned end, float height, auto elevati
 // Non-owning, little-endian representation of a streamed grid. It need not be
 // aligned. A record stores a walkable cell, not six vertices and six edges.
 class WorldChunk {
-    template<class, class, unsigned, class, bool> friend class SceneWorld;
+    template<class, class, unsigned, class, bool, bool> friend class SceneWorld;
     WorldChunk() = default;
     std::span<const unsigned char> bytes_;
     unsigned word(unsigned offset) const {

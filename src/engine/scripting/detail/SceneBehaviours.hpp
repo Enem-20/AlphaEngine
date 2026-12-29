@@ -303,7 +303,15 @@ public:
             },
             [](void* ctx, unsigned id) {
                 return static_cast<SceneBehaviours*>(ctx)->erase(id, 0);
-            }};
+            },
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+            [](void* ctx, unsigned id) {
+                for (auto* e = static_cast<SceneBehaviours*>(ctx)->head_; e; e = e->next)
+                    if (e->owner == id) return true;
+                return false;
+            }
+#endif
+        };
 #endif
         return {};
     }
