@@ -6,6 +6,7 @@
 #include <Alpha/Engine/Authoring/SceneLighting.hpp>
 #include <Alpha/Engine/Authoring/AnimationPreview.hpp>
 #include <chrono>
+#include <cstdio>
 #include "TransformTool.hpp"
 #include "RouteTool.hpp"
 #include "Marquee.hpp"
@@ -71,14 +72,6 @@ class SceneView {
             animationPage_=int(edit.page);
             animation_ = {};
         }
-        const bool animated = !animation_.meshes.empty();
-        animation_.update(project.root,runtime.assetRevision(),scene.objects,
-                          std::min(.1f,std::chrono::duration<float>(now-previous_).count()));
-        previous_ = now;
-        if (animated || !animation_.meshes.empty()) {
-            picker_.invalidate();
-            snapshot_.tiles = 0;
-        }
         auto selected3D = [&]() -> const Object* {
             const auto* item = edit.object();
             return item && item->spatial() ? item : nullptr;
@@ -96,6 +89,14 @@ class SceneView {
             return camera_.update(camera, item, frame, input);
         };
         auto eye = update(nav);
+        const bool animated = !animation_.meshes.empty();
+        animation_.update(project.root,runtime.assetRevision(),scene.objects,
+                          std::min(.1f,std::chrono::duration<float>(now-previous_).count()),eye.position);
+        previous_ = now;
+        if (animated || !animation_.meshes.empty()) {
+            picker_.invalidate();
+            snapshot_.tiles = 0;
+        }
         Authoring::MeshTarget<Alpha::Engine::Levels::Target, Box> paintTarget{runtime,meshes_,{runtime.draw(),view},frame,tiles};
         std::vector<int> selection;
         auto draw = [&](auto& target, bool pick) -> Status {
@@ -233,6 +234,22 @@ class SceneView {
             TransformTool::collider3D(runtime.draw(), frame, *edit.object(), eye, camera);
         if (!animation_.error().empty())
             ui.text({frame.x+6,frame.y+4,frame.w-12,23},animation_.error(),Palette::error);
+        else if (selected3D() && frame.h>=32 && frame.w>=160) {
+            for (const auto& mesh : animation_.meshes) {
+                if (!mesh.showLod || (mesh.animator!=unsigned(edit.index) && mesh.object!=unsigned(edit.index))) continue;
+                using Level = Alpha::Engine::CharacterLod::Level;
+                const auto name = mesh.level==Level::Impostor ? "Sprite" : mesh.level==Level::Reduced ? "Reduced" : "Full";
+                unsigned triangles{};
+                for (const auto& part : animation_.meshes)
+                    if (part.animator==mesh.animator) triangles+=unsigned(part.indices.size()/3);
+                char label[96];
+                std::snprintf(label,sizeof(label),"LOD   %s    %u bones    %u triangles",name,mesh.bones,triangles);
+                Box badge{frame.x+6,frame.y+frame.h-28,std::min(frame.w-12,360),22};
+                ui.fill(badge,Palette::field);
+                ui.text(badge,label,Palette::heading,true);
+                break;
+            }
+        }
         if (!route && !readOnly && transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
             edit.object()->parts.legacyCamera == false)
             TransformTool::draw3D(ui, frame, *edit.object(), eye, camera, transform.mode(), transform.activeAxis());

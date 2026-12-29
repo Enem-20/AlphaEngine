@@ -26,9 +26,13 @@ class Runtime final {
     explicit Runtime(Services&& services) noexcept : services_(static_cast<Services&&>(services)) {}
 
 public:
+#if !ALPHA_PS1
+    // Per running game, independent of whether the profiler is recording.
+    Net::Simulation networkSimulation{};
+#endif
     Runtime(Runtime&& other) noexcept : services_(static_cast<Services&&>(other.services_))
 #if !ALPHA_PS1
-        , profiler_(other.profiler_)
+        , profiler_(other.profiler_), networkSimulation(other.networkSimulation)
 #endif
     {
         if constexpr (requires { services_.relocateRuntime(this); }) services_.relocateRuntime(this);

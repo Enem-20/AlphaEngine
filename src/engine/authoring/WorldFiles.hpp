@@ -138,6 +138,12 @@ class WorldFiles {
             bool needsBase = false;
             for (const auto& part : object.components) {
                 if (part.type == "MeshCollider3D" || part.type == "SkinnedMeshRenderer") needsBase = true;
+                if (part.type == "CharacterLod" || part.type == "SkinnedMeshRenderer") {
+                    const auto name = part.type == "CharacterLod" ? "impostorMaterial" : "material";
+                    for (const auto& field : part.fields)
+                        if (field.name == name && field.text)
+                            if (auto s = add(assets, *field.text, object.id, true); !s) return s;
+                }
                 if (part.type == "Primitive3D")
                     if (auto s = add(assets, part.material, object.id, true); !s) return s;
                 if (part.type == "MeshLod")

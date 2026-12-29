@@ -42,6 +42,7 @@ function(alpha_fixed_headers sdk)
     foreach(header IN ITEMS core/Basis.hpp core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
             core/SimulationFeatures.hpp core/AdaptiveUpdate.hpp core/Datagram.hpp core/Authority.hpp core/Replication.hpp
             core/NetworkSession.hpp core/NetworkCharacter.hpp core/NetworkMetrics.hpp core/NetworkProfile.hpp
+            core/NetworkDelta.hpp core/NetworkSimulation.hpp
             graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/RenderQuality.hpp graphics/LightingFields.hpp
             graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationLayers.hpp graphics/AnimationPhysics.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
             scene/BehaviorTrace.hpp
@@ -51,9 +52,9 @@ function(alpha_fixed_headers sdk)
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             scene/SpatialIndex.hpp scene/SceneSpatial.hpp physics/PhysicsQueries.hpp physics/CharacterController3D.hpp physics/NavMesh.hpp
             physics/AdvancedPhysics.hpp physics/CollisionIndex.hpp physics/CollisionGeometry.hpp physics/PhysicsJoints.hpp physics/PhysicsComponents.hpp
-            physics/AI.hpp physics/NavDynamic.hpp physics/NpcComponents.hpp physics/NpcNavigation.hpp physics/NpcSystem.hpp
+            physics/AI.hpp physics/NavDynamic.hpp physics/NpcComponents.hpp physics/NpcCrowd.hpp physics/NpcNavigation.hpp physics/NpcSystem.hpp
             physics/PhysicsEffects.hpp physics/SceneEffects.hpp
-            physics/CharacterMotor.hpp physics/CharacterMotorSystem.hpp graphics/AnimationMotionLink.hpp
+            physics/CharacterMotor.hpp physics/CharacterMotorSystem.hpp graphics/AnimationMotionLink.hpp graphics/CharacterLod.hpp
             core/Simulation.hpp core/InputReplay.hpp graphics/RenderInterpolation.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp

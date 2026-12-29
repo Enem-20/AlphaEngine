@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <numeric>
 #include "BuildResults.hpp"
+#include <Alpha/Engine/Runtime.hpp>
 
 namespace Editor {
 void ProfilerPanel::chart(Surface& ui, Box box, const Profiler::History& history) const {
@@ -146,10 +147,51 @@ void ProfilerPanel::memory(Surface& ui, Box box) {
     section(split ? box.x + width + 10 : box.x, split ? box.y : middle + 2, end, true);
 }
 
+void ProfilerPanel::applyLink(Alpha::Engine::Runtime& runtime) const {
+    runtime.networkSimulation = link_;
+}
+
+// The controls also work before Play and while recording is paused.
+static Box simulateLink(Surface& ui, Box box, Alpha::Engine::Net::Simulation& link) {
+    using Simulation = Alpha::Engine::Net::Simulation;
+    struct Preset { const char* title; Simulation values; };
+    constexpr Preset presets[]{{"Off",{}},{"Wi-Fi",{30,10,1}},{"Mobile",{90,35,3}},{"Poor",{180,80,10}}};
+    const bool wide=box.w>=740;
+    const int width=wide ? 256 : box.w;
+    if (box.h<22) return {};
+    for (int i=0;i<4;++i) {
+        const auto& [name,p]=presets[i];
+        const bool selected=p.lagMs==link.lagMs && p.jitterMs==link.jitterMs && p.lossPercent==link.lossPercent;
+        if (ui.button({box.x+i*width/4,box.y,width/4-2,21},name,selected)) link=p;
+    }
+    const int columns=box.w>=465 ? 3 : 1;
+    const int start=wide ? width+4 : 0;
+    const int cell=(box.w-start)/columns;
+    int top=box.y+(wide ? 0 : 24);
+    const int bottom=box.y+box.h;
+    auto adjust=[&](int index,const char* name,unsigned& value,unsigned step,unsigned limit,const char* unit) {
+        const int x=box.x+start+index%columns*cell;
+        const int y=top+index/columns*23;
+        if (y+21>bottom) return;
+        if (ui.button({x,y,22,21},"-",false,value>0)) value-=std::min(value,step);
+        if (ui.button({x+cell-25,y,22,21},"+",false,value<limit)) value=std::min(value+step,limit);
+        char text[40];
+        std::snprintf(text,sizeof(text),"%s %u%s",name,value,unit);
+        ui.text({x+22,y,cell-47,21},text,Palette::text,true);
+    };
+    adjust(0,"Lag",link.lagMs,10,1000,"ms");
+    adjust(1,"Jitter",link.jitterMs,5,1000,"ms");
+    adjust(2,"Loss",link.lossPercent,1,100,"%");
+    top+=3/columns*23+2;
+    return {box.x,top,box.w,std::max(0,bottom-top)};
+}
+
 void ProfilerPanel::network(Surface& ui, Box box) {
+    box=simulateLink(ui,box,link_);
+    if (box.h<20) return;
     const auto& profile = profiler_.network();
     if (!profile.active()) {
-        ui.text({box.x + 2, box.y, box.w - 4, 19}, "Waiting for session in Play", Palette::muted);
+        ui.text({box.x + 2, box.y, box.w - 4, 19}, recording() ? "Waiting for session in Play" : "Play + Record for network stats", Palette::muted);
         return;
     }
     const auto& m = profile.latest();
@@ -157,7 +199,7 @@ void ProfilerPanel::network(Surface& ui, Box box) {
     const bool split = box.w >= 560 && latency.count;
     const int width = split ? 316 : box.w;
     const int rows = std::max(0, box.h / 20);
-    constexpr int lines = 9;
+    constexpr int lines = 12;
     offset_ = std::clamp(offset_ - ui.scroll(box), 0, std::max(0, lines - rows));
     int row = -offset_;
     auto line = [&](unsigned color, const char* format, auto... args) {
@@ -170,6 +212,9 @@ void ProfilerPanel::network(Surface& ui, Box box) {
     line(Palette::heading, "Peers %u   Pending %u", m.peers, m.pending);
     if (latency.count) line(Palette::heading, "RTT %.1f ms   P95 %.1f ms", m.rttMs, latency.p95());
     else line(Palette::muted, "No RTT samples");
+    line(Palette::text, "Simulated drops %u   Delayed %u", m.simulatedDrops, m.delayed);
+    line(Palette::text, "Full %u   Delta %u", m.fullUpdates, m.deltaUpdates);
+    line(Palette::text, "Objects %u   Resyncs %u", m.worldObjects, m.resyncs);
     line(Palette::text, "Out %.2f KiB/s   In %.2f KiB/s", profile.perSecond.sentKiB, profile.perSecond.receivedKiB);
     line(Palette::secondary, "Sent %u   %.1f KiB", m.sentPackets, m.sentBytes / 1024.);
     line(Palette::secondary, "Received %u   %.1f KiB", m.receivedPackets, m.receivedBytes / 1024.);
@@ -307,16 +352,16 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         } else BuildResults::draw(ui, {x, y, width, end - y}, targets_, offset_);
         return;
     }
+    if (view_ == View::Network) {
+        network(ui, {x, y, width, end - y});
+        return;
+    }
     if (!profiler_.history().count) {
         line(recording() ? "Recording..." : "Record frames. Run Play to inspect game systems.", Palette::muted);
         return;
     }
     if (view_ == View::Memory) {
         memory(ui, {x, y, width, end - y});
-        return;
-    }
-    if (view_ == View::Network) {
-        network(ui, {x, y, width, end - y});
         return;
     }
     if (view_ == View::GPU) {

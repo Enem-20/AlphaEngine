@@ -216,37 +216,51 @@ public:
             if (id && e.id == id) return runtime.findObject(e.handle);
         return decltype(runtime.findObject(0)){};
     }
+    // Prepare multiple replica sets in one Runtime transaction. Validation
+    // and all fallible spawns finish before removing or writing old objects.
+    struct Plan { std::array<Entry, Max> entries{}; };
+
+    [[nodiscard]] Status prepare(auto& runtime, const Snapshot<State, Max>& snapshot, Plan& plan,
+                                 auto validate, auto spawn, auto ready) const {
+        if (snapshot.session != session_ || (received_ && !newer(snapshot.tick, tick_)) ||
+            !snapshot.valid(validate)) return fail("Invalid or stale snapshot");
+        plan = {};
+        for (unsigned i = 0; i < snapshot.count; ++i) {
+            const auto& entity = snapshot.entities[i];
+            auto* object = find(runtime, entity.id);
+            if (!object) {
+                auto result = spawn(runtime, entity.id);
+                if (!result) return fail(result.error());
+                object = *result;
+                if (!object) return fail("Missing network replica");
+            }
+            if (!ready(*object, entity.state)) return fail("Incomplete network replica");
+            plan.entries[i] = {entity.id, object->id()};
+        }
+        return {};
+    }
+
+    [[nodiscard]] Status commit(auto& runtime, const Snapshot<State, Max>& snapshot, const Plan& plan) {
+        for (auto e : entries_)
+            if (e.id && !snapshot.find(e.id) && runtime.findObject(e.handle))
+                if (auto s = runtime.destroyObject(e.handle); !s) return s;
+        entries_ = plan.entries;
+        tick_ = snapshot.tick;
+        received_ = true;
+        return {};
+    }
+
     template<class Ready = decltype([](auto&, const State&) { return true; })>
     [[nodiscard]] Status apply(auto& runtime, const Snapshot<State, Max>& snapshot,
                                auto validate, auto spawn, auto project, Ready ready = {}) {
-        if (snapshot.session != session_ || (received_ && !newer(snapshot.tick, tick_)) ||
-            !snapshot.valid(validate)) return fail("Invalid or stale snapshot");
-        std::array<Entry, Max> next{};
-        // The spawn callback may only create and initialise new replicas.
+        Plan plan{};
         auto stage = [&]() -> Status {
-            for (unsigned i = 0; i < snapshot.count; ++i) {
-                const auto& entity = snapshot.entities[i];
-                auto* object = find(runtime, entity.id);
-                if (!object) {
-                    auto result = spawn(runtime, entity.id);
-                    if (!result) return fail(result.error());
-                    object = *result;
-                    if (!object) return fail("Missing network replica");
-                }
-                if (!ready(*object, entity.state)) return fail("Incomplete network replica");
-                next[i] = {entity.id, object->id()};
-            }
-            for (auto e : entries_)
-                if (e.id && !snapshot.find(e.id) && runtime.findObject(e.handle))
-                    if (auto s = runtime.destroyObject(e.handle); !s) return s;
-            return {};
+            if (auto s = prepare(runtime, snapshot, plan, validate, spawn, ready); !s) return s;
+            return commit(runtime, snapshot, plan);
         };
         if (auto s = runtime.withObjectRollback(stage); !s) return s;
-        entries_ = next;
         for (unsigned i = 0; i < snapshot.count; ++i)
             project(*runtime.findObject(entries_[i].handle), snapshot.entities[i].state);
-        tick_ = snapshot.tick;
-        received_ = true;
         return {};
     }
 };

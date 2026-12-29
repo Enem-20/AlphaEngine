@@ -61,9 +61,26 @@ inline Status draw(Runtime& runtime, const Game& game, const Client& client) {
     const int unit = std::max(1, int(scale / 12));
     caption(-9.12f, -6.1f, unit * 2, 0x53f2cd, "TAG");
     caption(-5.6f, -6.1f, unit, 0xffffff, "SCORE %02u", client.predicted().score.points);
-    caption(3.45f, -6.1f, unit, 0xffb380, "%u PLAYERS", stats.peers);
+    caption(3.45f, -6.1f, unit, 0xffb380, "%u IN VIEW", stats.peers);
     caption(8.85f, -6.1f, unit, 0x9ec5dd, "%.0f MS", stats.rttMs);
     caption(0, 5.85f, unit, 0x9ec5dd, "WASD MOVE    SPACE JUMP    Q TAG    R RECONNECT");
+    if (const auto* world = client.world()) {
+        // Draw the plate below the patrolling NPC even when they overlap.
+        for (unsigned i = world->count; i; --i) {
+            const auto& obj = world->entities[i - 1].state;
+            const auto p = obj.pose.position;
+            if (obj.signal.kind == Signal::Kind::Plate) {
+                rect(p.x, p.z, 1.5f, .72f, 0x0f1b2b);
+                rect(p.x, p.z, 1.42f, .64f, obj.signal.active ? 0xffe36b : 0x59809c);
+                rect(p.x, p.z, 1.16f, .42f, obj.signal.active ? 0xbc8335 : 0x234260);
+            } else {
+                rect(p.x, p.z, .86f, .22f, 0x0f1b2b);
+                rect(p.x, p.z - .37f, .76f, .56f, 0xffdc77);
+                rect(p.x, p.z - .44f, .56f, .25f, 0x0f1b2b);
+                rect(p.x + (obj.signal.active ? .16f : -.16f), p.z - .44f, .12f, .13f, 0xffffff);
+            }
+        }
+    }
     if (const auto* visible = client.latest()) {
         for (unsigned i = 0; i < visible->count; ++i) {
             const auto id = visible->entities[i].id;

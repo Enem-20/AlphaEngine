@@ -4,6 +4,11 @@
 
 namespace Alpha::Engine::Net {
 
+// One-way impairment at the sending endpoint. All zeroes bypass the simulator.
+struct Simulation {
+    unsigned lagMs{}, jitterMs{}, lossPercent{};
+};
+
 // Packet and simulation counters are cumulative across reconnects. Gaps
 // count skipped snapshot ticks, including snapshots delivered too late.
 struct Metrics {
@@ -13,6 +18,7 @@ struct Metrics {
     unsigned peers{}, pending{};
     float rttMs{};
     unsigned rttSamples{}; // Accepted echoes in this connection, including a valid zero-ms RTT.
+    unsigned simulatedDrops{}, delayed{}, fullUpdates{}, deltaUpdates{}, resyncs{}, worldObjects{};
 };
 
 } // namespace Alpha::Engine::Net

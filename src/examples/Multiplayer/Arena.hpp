@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/NetworkCharacter.hpp>
 #include <Alpha/Engine/NetworkSession.hpp>
+#include <Alpha/Engine/NpcComponents.hpp>
 
 namespace Arena {
 using namespace Alpha::Engine;
@@ -35,7 +36,33 @@ struct Score {
     unsigned id{}, points{}, cooldown{};
 };
 
+// Only visible properties leave the host. The NPC's controller, patrol
+// direction, timers and the authority's object handles stay local.
+struct Signal {
+    static constexpr auto type = "Arena.Signal.v1";
+    using Component = Signal;
+    enum class Kind : unsigned char { Patrol, Plate };
+    Kind kind{};
+    bool active{};
+#if !ALPHA_HAS_STATIC_REFLECTION
+    static void members(auto& c, auto visit) { visit(c.kind, c.active); }
+#endif
+};
+
+struct ObjectState {
+    static constexpr auto type = "Arena.Object.v1";
+    struct Pose {
+        using Component = Transform;
+        Vec3 position{};
+#if !ALPHA_HAS_STATIC_REFLECTION
+        static void members(auto& c, auto visit) { visit(c.position); }
+#endif
+    } pose;
+    Signal signal;
+};
+
 struct Game {
+    using Replication = Net::Delta<players, ObjectState, 2, 16>;
     struct Input {
         static constexpr auto type = "Arena.Input.v1";
         Net::Character::Input movement{};
@@ -61,6 +88,10 @@ struct Game {
                state.score.cooldown <= 30 && character.valid(state.character);
     }
     bool valid(const Input& input) const { return character.valid(input.movement); }
+    bool valid(const ObjectState& state) const {
+        const auto p = state.pose.position;
+        return std::abs(p.x) <= 10 && std::abs(p.z) <= 5 && p.y == 0 && state.signal.kind <= Signal::Kind::Plate;
+    }
     bool different(const State& a, const State& b) const {
         return character.different(a.character, b.character) || a.score.points != b.score.points;
     }
@@ -78,6 +109,13 @@ struct Game {
         }
         return player;
     }
+    auto spawnWorld(auto& runtime, unsigned, const ObjectState& state) const -> Result<decltype(runtime.findObject(0))> {
+        auto obj = runtime.createObject(state.signal.kind == Signal::Kind::Patrol ? "Patrol" : "Plate");
+        if (!obj) return fail(obj.error());
+        if (auto s = (*obj)->addComponent(state.signal); !s) return fail(s.error());
+        (*obj)->transform().position = state.pose.position;
+        return obj;
+    }
     Status step(State& state, const Input& input) const {
         if (state.score.cooldown) --state.score.cooldown;
         return character.step(state.character, input.movement);
@@ -89,8 +127,58 @@ struct Game {
 struct Match {
     using State = Game::State;
     using Input = Game::Input;
+    using Replication = Game::Replication;
     Game game;
     Net::History<Vec3, players, 12> history;
+    std::uint64_t patrol{}, plate{};
+
+    // The world keeps running even when no clients are connected.
+    Status advance(auto& runtime) {
+        if (!patrol) {
+            auto create = [&]() -> Status {
+                auto bot = game.spawnWorld(runtime, 1, {{{-4, 0, 2}}, {Signal::Kind::Patrol}});
+                if (!bot) return fail(bot.error());
+                AI::Npc controller{.speed = 2, .velocity = {2, 0, 0}, .mode = AI::Npc::Mode::Patrol};
+                if (auto s = (*bot)->addComponent(controller); !s) return fail(s.error());
+                auto pad = game.spawnWorld(runtime, 2, {{{0, 0, 2}}, {Signal::Kind::Plate}});
+                if (!pad) return fail(pad.error());
+                patrol = (*bot)->id();
+                plate = (*pad)->id();
+                return {};
+            };
+            if (auto s = runtime.withObjectRollback(create); !s) return s;
+        }
+        auto* bot = runtime.findObject(patrol);
+        auto* pad = runtime.findObject(plate);
+        if (!bot || !pad) return fail("Missing arena object");
+        auto& npc = *bot->template getComponent<AI::Npc>();
+        auto& x = bot->transform().position.x;
+        if (x >= 4 || x <= -4) npc.velocity.x = x >= 4 ? -npc.speed : npc.speed;
+        x += npc.velocity.x * seconds;
+        bot->template getComponent<Signal>()->active = npc.velocity.x > 0;
+        pad->template getComponent<Signal>()->active = std::abs(x - pad->transform().position.x) <= .7f;
+        return {};
+    }
+
+    static bool nearby(const State& player, Vec3 position) {
+        const auto d = Physics::query::sub(player.character.pose.position, position);
+        return Physics::query::dot(d, d) <= 8 * 8;
+    }
+    static bool relevant(const State& player, const auto& other) {
+        return nearby(player, other.state.character.pose.position);
+    }
+    Status world(auto& runtime, const State& player, Net::Snapshot<ObjectState, 2>& visible) const {
+        auto capture = [&](unsigned id, std::uint64_t handle) -> Status {
+            const auto* object = runtime.findObject(handle);
+            if (!object || !nearby(player, object->transform().position)) return {};
+            auto state = Net::Projection<ObjectState>::capture(*object);
+            if (!state) return fail(state.error());
+            if (!visible.add(id, *state)) return fail("Invalid arena object");
+            return {};
+        };
+        if (auto s = capture(1, patrol); !s) return s;
+        return capture(2, plate);
+    }
 
     bool valid(const Input& input) const { return game.valid(input); }
     auto spawn(auto& runtime, unsigned id) const { return game.spawn(runtime, id); }

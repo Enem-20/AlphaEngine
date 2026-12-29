@@ -106,10 +106,17 @@ public:
     // hard edges and seams. An empty result means keep the finer model.
     template<class Buffer>
     Buffer simplify(const Extents& bounds, unsigned level) const {
-        if (!bounds.valid || !level || level>2 || indices.size()<minimumIndices || indices.size()%3 ||
+        if (!level || level>2 || indices.size()<minimumIndices) return Buffer{};
+        return cluster<Buffer>(bounds,level==1 ? 14 : 6, [](unsigned){ return 0u; }, [](auto&,unsigned){});
+    }
+
+    // A skinned mesh separates moving regions and keeps the corresponding
+    // vertex influences. Static meshes use a single region and no extra stream.
+    template<class Buffer>
+    Buffer cluster(const Extents& bounds, unsigned divisions, auto region, auto retain) const {
+        if (!bounds.valid || !divisions || divisions>64 || indices.size()%3 ||
             vertices.empty() || vertices.size()>UINT32_MAX) return Buffer{};
         const auto c = bounds.center, h = bounds.half;
-        const unsigned divisions = level==1 ? 14 : 6;
         auto cell = [&](float x, float center, float extent) {
             const float relative = extent>0 ? ((x-center)/extent+1)*.5f : 0.f;
             return unsigned(std::clamp(relative*divisions,0.f,float(divisions-1)));
@@ -120,14 +127,17 @@ public:
         for (unsigned i=0; i<vertices.size(); ++i) {
             const auto& v=vertices[i];
             if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return Buffer{};
-            unsigned key = sector(v);
+            unsigned key = region(i)*6 + sector(v);
             key = key*divisions + cell(v.x,c.x,h.x);
             key = key*divisions + cell(v.y,c.y,h.y);
             key = key*divisions + cell(v.z,c.z,h.z);
             if (!(std::abs(v.u) < 1.e8f && std::abs(v.v) < 1.e8f)) return Buffer{};
             const Cell bin{key, int(std::floor(v.u*4)), int(std::floor(v.v*4))};
             const auto [entry, added] = grid.try_emplace(bin, unsigned(out.vertices.size()));
-            if (added) out.vertices.push_back(v);
+            if (added) {
+                out.vertices.push_back(v);
+                retain(out,i);
+            }
             remap[i]=entry->second;
         }
         for (std::size_t i=0; i<indices.size(); i+=3) {

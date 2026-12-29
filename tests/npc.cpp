@@ -9,6 +9,128 @@ using namespace Alpha::Engine::AI;
 using namespace Alpha::Engine::Physics;
 namespace {
 using System = NpcSystem<4, 4, 16, 4>;
+void facing() {
+    // Exercise every quadrant, signed zeros, equal components and vectors
+    // close to an axis. The console ultimately rounds libm's double to float.
+    for (int i = -32; i <= 32; ++i) {
+        for (float y : {-1.f, -0.f, 0.f, 1.f}) {
+            const float x = std::ldexp(y < 0 ? -1.f : 1.f, i);
+            const auto check = [](float a, float b) {
+                const float reference = float(std::atan2(double(a), double(b)));
+                CHECK(std::bit_cast<unsigned>(FixedMath::heading(a, b)) == std::bit_cast<unsigned>(reference));
+            };
+            check(y, x);
+            check(y, -x);
+            check(x, y);
+            check(-x, y);
+        }
+    }
+}
+void neighbourhood() {
+    // Exercise both the small fixed index and the larger sorted index with
+    // ties, negative coordinates and an incoming actor outside sight range.
+    auto check = []<unsigned N>() {
+        NpcCrowd<N, N> crowd;
+        const Agent self{1, {-2, 0, -0.f}};
+        crowd.agents[0] = self;
+        crowd.agents[1] = {2, {-2, 0, -9}, {0, 0, 8}};
+        crowd.agents[2] = {3, {-2, 5, 0}};
+        for (unsigned i = 3; i < N; ++i) crowd.agents[i] = {i + 1, {float(20 + i), 0, 0}};
+        crowd.stimuli[0] = {6, {-2, 0, 1}};
+        crowd.stimuli[1] = {5, {-3, 0, 0}};
+        crowd.stimuli[2] = {8, {2, 0, 0}, 5};
+        crowd.stimuli[3] = {9, {-3, 0, 0}, 5, 2};
+        for (unsigned i = 4; i < N; ++i) crowd.stimuli[i] = {i + 10, {-2, 0, float(20 + i)}};
+        crowd.prepare(N, N);
+        const Queries3D empty({});
+        const auto nearby = crowd.neighbours(self, 2, 1);
+        CHECK(nearby.size() == 2);
+        const Avoidance avoid{1, 0};
+        const auto actual = avoid.steerLocal(empty, self, {0, 0, -2}, nearby);
+        const auto all = avoid.steer(empty, self, {0, 0, -2}, crowd.agents);
+        CHECK(actual.velocity.x == all.velocity.x && actual.velocity.z == all.velocity.z &&
+              actual.safeTime == all.safeTime && actual.velocity.z != -2);
+        const Perception senses{.sight = 2, .minDot = -1, .hearing = 10, .targets = 1};
+        for (bool deferred : {true, false}) {
+            auto sources = crowd.sources(self, senses, deferred);
+            CHECK(sources.size() == 3);
+            const auto seen = senses.updateLocal(empty, self.id, self.position, {0, 0, -1}, sources);
+            CHECK(seen.id == 5 && seen.sense == Observation::Sight);
+        }
+        crowd.prepare(1, 0);
+        CHECK(crowd.neighbours(self, 2, 1).empty() && crowd.sources(self, senses, false).empty());
+    };
+    check.template operator()<6>();
+    check.template operator()<24>();
+}
+
+void sharedRoutes(char* executable) {
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
+    NavTriangle tiles[]{{{{0,0,0},{10,0,0},{0,0,10}}}, {{{10,0,0},{10,0,10},{0,0,10}}}};
+    CHECK(connectNavMesh(tiles));
+    NavMesh mesh(tiles);
+    GameObject* guards[4]{};
+    for (unsigned i = 0; i < 4; ++i) {
+        auto* guard = guards[i] = MUST(game.createObject("Guard"));
+        guard->transform().position = {1, 0, 1 + i * 2.f};
+        MUST(guard->addComponent<Npc>());
+        auto* route = MUST(guard->addComponent<Patrol>());
+        route->count = 1;
+        route->points[0] = {9, 0, 8};
+    }
+    System system;
+    system.plansPerStep = 1;
+    MUST(system.step(game, mesh, .1f));
+    CHECK(system.plans() == 1 && system.reusedRoutes() == 3);
+    for (auto* guard : guards) CHECK(guard->transform().position.x > 1);
+
+    // A new first leg can be blocked even when the original path was clear.
+    auto* last = guards[3];
+    last->setActive(false);
+    MUST(system.step(game, mesh, .1f));
+    last->setActive(true);
+    Collider3D wall[]{Collider3D::box({3,1,6}, {.1f,1,.1f}, 42)};
+    system.plansPerStep = 0;
+    MUST(system.step(game, mesh, .1f, Queries3D(wall)));
+    CHECK(!system.reusedRoutes() && last->getComponent<Npc>()->mode == Npc::Mode::Planning);
+    MUST(system.step(game, mesh, .1f));
+    CHECK(!system.plans() && system.reusedRoutes() == 1);
+
+    system.invalidate();
+    MUST(system.step(game, mesh, .1f));
+    CHECK(!system.plans() && !system.reusedRoutes());
+    for (auto* guard : guards) CHECK(guard->getComponent<Npc>()->mode == Npc::Mode::Planning);
+
+    // Moving destinations exhaust the budget every step. The next batch
+    // starts at the first waiter even if earlier actors request new plans.
+    system.plansPerStep = 2;
+    unsigned served[4]{};
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        for (unsigned i = 0; i < 4; ++i)
+            guards[i]->getComponent<Patrol>()->points[0] = {8 + .3f * tick, 0, 4 + float(i)};
+        MUST(system.step(game, mesh, .1f));
+        CHECK(system.plans() == 2 && !system.reusedRoutes());
+        for (unsigned i = 0; i < 4; ++i)
+            served[i] += guards[i]->getComponent<Npc>()->mode == Npc::Mode::Patrol;
+    }
+    for (unsigned turns : served) CHECK(turns == 2);
+
+    // The door now owns the previously shared edge. Neither previous
+    // private paths nor the shared prefix may bypass its new state.
+    NavOverlay overlay;
+    NavConnection door[1];
+    CHECK(overlay.bind(tiles, {}, door));
+    NavMesh gated(overlay);
+    for (auto* guard : guards) guard->getComponent<Patrol>()->points[0] = {9, 0, 8};
+    MUST(system.step(game, gated, .1f));
+    CHECK(system.plans() == 1 && system.reusedRoutes() == 3);
+    CHECK(overlay.setLink(0, NavLink{.from = {4,0,4}, .to = {6,0,6}, .enabled = false}));
+    system.plansPerStep = 4;
+    MUST(system.step(game, gated, .1f));
+    CHECK(system.plans() == 4 && !system.reusedRoutes());
+    for (auto* guard : guards) CHECK(guard->getComponent<Npc>()->mode == Npc::Mode::Blocked);
+}
+
 void controls(char* executable) {
     auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
     struct Level {} level;
@@ -314,6 +436,9 @@ void regions(char* executable) {
 }
 }
 int main(int, char** argv) {
+    facing();
+    neighbourhood();
+    sharedRoutes(argv[0]);
     controls(argv[0]);
     sceneQueries(argv[0]);
     motorControl(argv[0]);

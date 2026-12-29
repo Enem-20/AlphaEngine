@@ -172,6 +172,14 @@ struct Perception {
     Observation update(const Physics::PhysicsQueries<D, Indexed>& world, std::uint64_t self,
                        Vec3 eye, Vec3 forward, std::span<const Stimulus> candidates,
                        Observation last = {}, float dt = 0) const {
+        return updateLocal(world, self, eye, forward, candidates, last, dt);
+    }
+
+    // An indexed selection can reference the original snapshot directly.
+    template<unsigned D, bool Indexed>
+    Observation updateLocal(const Physics::PhysicsQueries<D, Indexed>& world, std::uint64_t self,
+                            Vec3 eye, Vec3 forward, const auto& candidates,
+                            Observation last = {}, float dt = 0) const {
         using namespace Physics::query;
         auto project = [](Vec3 p) { return space(point<D>(p)); };
         eye = project(eye);
@@ -181,7 +189,8 @@ struct Perception {
             !(minDot >= -1 && minDot <= 1 && sight >= 0 && hearing >= 0 && remember >= 0)) return {};
         Observation best;
         float nearest{};
-        for (auto& target : candidates) {
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const auto& target = candidates[i];
             if (!target.id || target.id == self || !(target.layer & targets)) continue;
             auto p = project(target.position);
             auto delta = sub(p, eye);
@@ -227,6 +236,12 @@ struct Avoidance {
     template<unsigned D, bool Indexed>
     Steering steer(const Physics::PhysicsQueries<D, Indexed>& world, const Agent& self,
                    Vec3 desired, std::span<const Agent> neighbours = {}) const {
+        return steerLocal(world, self, desired, neighbours);
+    }
+
+    template<unsigned D, bool Indexed>
+    Steering steerLocal(const Physics::PhysicsQueries<D, Indexed>& world, const Agent& self,
+                        Vec3 desired, const auto& neighbours) const {
         using namespace Physics::query;
         auto plane = [](Vec3 v) {
             if constexpr (D == 2) v.z = 0;
@@ -249,7 +264,8 @@ struct Avoidance {
                 if (!magnitude || !hit.distance) return 0.f;
                 time = std::min(time, hit.distance / magnitude);
             }
-            for (auto& other : neighbours) {
+            for (std::size_t i = 0; i < neighbours.size(); ++i) {
+                const auto& other = neighbours[i];
                 if (self.id && other.id == self.id) continue;
                 if (!(other.radius >= 0 && other.height >= 0 && finite(other.position) && finite(other.velocity)))
                     continue;

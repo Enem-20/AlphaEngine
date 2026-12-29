@@ -42,7 +42,7 @@ else()
     foreach(header IN ITEMS Json Utf8)
         configure_file("${json}/${header}.hpp" "include/Alpha/Json/${header}.hpp" COPYONLY)
     endforeach()
-    foreach(header IN ITEMS EditorLayoutSource LuaTokens AnimationSource AnimationHeader AnimationImport
+    foreach(header IN ITEMS EditorLayoutSource LuaTokens AnimationSource AnimationHeader CharacterLodBake AnimationImport
                             AnimationGLTF AnimationFBX AssetInput ModelImport)
         configure_file("../engine/authoring/${header}.hpp" "include/Alpha/Engine/Authoring/${header}.hpp" COPYONLY)
     endforeach()

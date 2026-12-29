@@ -198,6 +198,18 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
         panel.draw(ui, {0, 0, 270, 240});
         if (auto status = ui.finish(); !status) return status;
     }
+    for (int x : {634, 14}) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=32, .pressed=true, .inside=true};
+        panel.draw(ui, {0, 0, 720, 240});
+        ui.mouse = {};
+        if (auto status = ui.finish(); !status) return status;
+        auto capture = panel.frame(runtime);
+        const auto link = runtime.networkSimulation;
+        const bool impaired = x>100;
+        if (link.lagMs!=(impaired?180:0) || link.jitterMs!=(impaired?80:0) || link.lossPercent!=(impaired?10:0))
+            return fail("Network presets should apply before Play without recording");
+    }
     for (int width : {270, 720}) {
         ui.begin(nullptr);
         ui.mouse = {.x=14, .y=10, .pressed=true, .inside=true};

@@ -5,6 +5,9 @@
 #include <Alpha/Engine/AnimationSkin.hpp>
 #include <Alpha/Engine/AnimationPhysics.hpp>
 #include <Alpha/Engine/Drawable.hpp>
+#if ALPHA_HAS_CHARACTER_LOD
+#include <Alpha/Engine/CharacterLod.hpp>
+#endif
 #if ALPHA_HAS_ADAPTIVE_UPDATE
 #include <Alpha/Engine/AdaptiveUpdate.hpp>
 #endif
@@ -38,6 +41,9 @@ struct Character {
     std::string_view name;
     const Rig& rig;
     std::span<const Part> parts;
+#if ALPHA_HAS_CHARACTER_LOD
+    const Character* reduced{};
+#endif
 };
 
 // One clock, transition and pose per actor. Shared by the preview and the scene system.
@@ -200,6 +206,36 @@ template<class T> Result<T*> require(auto& object) {
 struct Renderer {
     unsigned index{};
     const Part* bound{};
+#if ALPHA_HAS_CHARACTER_LOD
+    Status sprite(auto& object, const CharacterLod& lod, Vec3 eye) {
+        auto target = require<Drawable>(object);
+        if (!target) return fail(target.error());
+        auto material = require<Material>(object);
+        if (!material) return fail(material.error());
+        auto& geometry = **target;
+        auto& paint = **material;
+        bound = nullptr;
+        paint.source = lod.impostorMaterial;
+        if (!material_storage::valid(paint.source)) return fail("Impostor material path too long");
+        if constexpr (Skin::hardware()) {
+            if (auto* channels = object.template getComponent<VertexAttributes>()) channels->clear();
+            paint.shader.clear();
+            paint.parameters.clear();
+        }
+        // Keep the four pooled vertices live between frames on PS1.
+        if (geometry.vertices.size()!=4 || geometry.indices.size()!=6) {
+            geometry.clear();
+            if (!material_storage::resize(geometry.vertices,4) || !material_storage::resize(geometry.indices,6))
+                return fail("Impostor drawable capacity");
+        }
+        if (!lod.billboard(object.transform(),eye,{geometry.vertices.data(),4})) {
+            geometry.clear();
+            return {};
+        }
+        std::copy_n(CharacterLod::indices,6,geometry.indices.data());
+        return {};
+    }
+#endif
     Status draw(auto& object, const SkinnedMeshRenderer& settings, const Part& part,
                 std::span<const Pose> pose, std::span<Matrix> matrices) {
         auto target = require<Drawable>(object);
@@ -233,6 +269,14 @@ struct Renderer {
     }
 };
 
+#if ALPHA_HAS_CHARACTER_LOD
+struct Instance;
+// A bounded, frame-local lookup. A collision only costs another sample.
+struct PoseSamples {
+    const Instance* slots[16]{};
+};
+#endif
+
 struct Instance {
     unsigned index{};
     unsigned group{};
@@ -241,20 +285,135 @@ struct Instance {
     material_storage::List<Pose,256,true> joints;
     std::span<Pose> pose() { return {joints.data(),joints.size()}; }
 
-    Status bind(std::span<const Character> catalog, const Animator& settings) {
+#if ALPHA_HAS_CHARACTER_LOD
+    const Character* original{};
+    const CharacterLod* policy{};
+    const Instance* shared{};
+    bool impostor{}, drawn{}, stale{}, mutablePose{};
+
+    // A shared sample is read-only. Recreate the private pose at the same
+    // playback time before a pause, a transition or a return to the full rig.
+    bool ownPose(const Animator& settings) {
+        const auto& rig = character->rig;
+        if (joints.size()!=rig.bones.size() && !material_storage::resize(joints,rig.bones.size())) return false;
+        if (!stale) return true;
+        shared = nullptr;
+        stale = false;
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        playback.deferred = false;
+        playback.endpoint = 0;
+#endif
+        if (!playback.started) return true;
+        const float inputs[]{settings.input0,settings.input1,settings.input2,settings.input3};
+        auto& player = playback.controller.player;
+        if (!sample(rig,player.target,player.time,pose(),inputs)) return false;
+        if (rig.motionRoot < 0) return true;
+        if (unsigned(rig.motionRoot)>=rig.bones.size()) return false;
+        joints[rig.motionRoot].local.position = rig.bones[rig.motionRoot].bind.position;
+        return compose(rig,pose());
+    }
+
+    // Only a plain clip is a pure function of (rig, target, time). Every
+    // instance advances its own clock and integrates its own displacement.
+    bool sampleDistant(PoseSamples& cache, const Animator& settings, Target target, float dt) {
+        const Rig& rig = character->rig;
+        auto next = playback.controller.player;
+        if (!settings.playing || target.tree || !std::isfinite(settings.speed) ||
+            !rig.transitions.empty() || !rig.layers.empty() || !rig.feet.empty() || !rig.bodies.empty() ||
+            (playback.started && (next.target != target || next.elapsed < next.transition))) return false;
+        next.target = target;
+        next.speed = settings.speed;
+        Vec3 delta{};
+        if (rig.motionRoot >= 0 && next.playing) {
+            const unsigned root = unsigned(rig.motionRoot);
+            if (root >= rig.bones.size() || rig.bones[root].parent >= 0 ||
+                !displacement(rig,target,root,next.time,next.time+dt*next.speed,{},delta)) return false;
+        }
+        if (!next.advance(rig,dt)) return false;
+        shared = nullptr;
+        if (!impostor) {
+            auto& slot = cache.slots[((std::uintptr_t(character)>>4) ^ target.index) % std::size(cache.slots)];
+            if (slot && slot->character == character && slot->playback.controller.player.target == target &&
+                slot->playback.controller.player.time == next.time &&
+                slot->playback.controller.player.elapsed >= slot->playback.controller.player.transition) {
+                // Automatic motor links can retarget on contact in finish().
+                // Reuse sampling work but keep writable transforms private.
+                if (mutablePose || slot->mutablePose) {
+                    if (!material_storage::resize(joints,rig.bones.size())) return false;
+                    std::copy_n(slot->joints.data(),joints.size(),joints.data());
+                } else shared = slot;
+            } else {
+                if (!material_storage::resize(joints,rig.bones.size()) || !sample(rig,target,next.time,pose())) return false;
+                if (rig.motionRoot >= 0) {
+                    joints[rig.motionRoot].local.position = rig.bones[rig.motionRoot].bind.position;
+                    if (!compose(rig,pose())) return false;
+                }
+                slot = this;
+            }
+        }
+        playback.initial = target;
+        playback.started = true;
+        playback.sampled = !impostor;
+        playback.controller = {next,delta};
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        playback.deferred = false;
+        playback.endpoint = 0;
+#endif
+        stale = shared || impostor;
+        if (stale && !joints.empty()) joints.clear();
+        return true;
+    }
+#endif
+
+    std::span<const Pose> view() const {
+#if ALPHA_HAS_CHARACTER_LOD
+        if (impostor) return {};
+        if (shared) return {shared->joints.data(),shared->joints.size()};
+#endif
+        return {joints.data(),joints.size()};
+    }
+
+    Status bind(std::span<const Character> catalog, const Animator& settings
+#if ALPHA_HAS_CHARACTER_LOD
+                , const CharacterLod* lod = nullptr, CharacterLod::Level level = CharacterLod::Level::Full
+#endif
+                ) {
         group = settings.group;
-        if (!character || character->name != settings.rig) {
-            character = nullptr;
+#if ALPHA_HAS_CHARACTER_LOD
+        auto& base = original;
+#else
+        auto& base = character;
+#endif
+        if (!base || base->name != settings.rig) {
+            base = nullptr;
             for (const auto& item : catalog)
-                if (item.name == settings.rig) { character = &item; break; }
-            if (!character) return fail("Animator rig missing. Check the asset name and rebuild the game");
-            if (!material_storage::resize(joints,character->rig.bones.size())) return fail("Animation pose capacity");
+                if (item.name == settings.rig) { base = &item; break; }
+            if (!base) return fail("Animator rig missing. Check the asset name and rebuild the game");
             playback = {};
         }
+#if ALPHA_HAS_CHARACTER_LOD
+        policy = level == CharacterLod::Level::Full ? nullptr : lod;
+        impostor = policy && level == CharacterLod::Level::Impostor;
+        drawn = false;
+        // Keep crossfade source transforms in their own bone order.
+        const auto& player = playback.controller.player;
+        if (!character || !playback.started || player.elapsed >= player.transition) {
+            const auto* choice = policy && base->reduced ? base->reduced : base;
+            if (character != choice) stale = true;
+            character = choice;
+        }
+#else
+        if (joints.size()!=character->rig.bones.size() && !material_storage::resize(joints,character->rig.bones.size()))
+            return fail("Animation pose capacity");
+#endif
         return {};
     }
 
-    Status prepare(Animator& settings, auto& object, float dt) {
+    Status prepare(Animator& settings, auto& object, float dt
+#if ALPHA_HAS_CHARACTER_LOD
+                   , PoseSamples* samples = nullptr
+#endif
+                   ) {
         if (!(dt >= 0 && std::isfinite(dt))) return fail("Invalid animation time step");
         const auto& rig = character->rig;
         Target target{settings.clip,settings.tree};
@@ -294,8 +453,7 @@ struct Instance {
             }
         }
 #endif
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-        const auto* policy = AdaptiveUpdate::deferred<&AdaptiveUpdate::animation>(object);
+#if ALPHA_HAS_ADAPTIVE_UPDATE || ALPHA_HAS_CHARACTER_LOD
         bool simple = !released;
 #if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
         if (link && (link->ragdoll || link->blend > 0)) simple = false;
@@ -303,9 +461,23 @@ struct Instance {
 #if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
         if (object.template getComponent<Physics::Ragdoll3D>()) simple = false;
 #endif
-        if (!simple || !playback.reuse(rig, settings, dt, pose(), target, policy))
 #endif
-        {
+        bool ready = false;
+#if ALPHA_HAS_CHARACTER_LOD
+#if !ALPHA_PS1 || (ALPHA_SCENE_MOTION_LINK && ALPHA_SCENE_CHARACTER_MOTOR)
+        mutablePose = motor && link && link->automatic;
+#endif
+        ready = simple && samples && policy && (impostor || policy->sharePose) &&
+                sampleDistant(*samples, settings, target, dt);
+        if (!ready && !ownPose(settings)) return fail("Cannot restore animation pose");
+#endif
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        if (!ready && simple) {
+            const auto* rate = AdaptiveUpdate::deferred<&AdaptiveUpdate::animation>(object);
+            ready = playback.reuse(rig, settings, dt, pose(), target, rate);
+        }
+#endif
+        if (!ready) {
 #if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
             if (!playback.animate(rig,settings,dt,pose(),target,fade)) return fail("Invalid animation state");
 #else
@@ -333,12 +505,12 @@ struct Instance {
             // Steering may shorten a stride at a waypoint or to yield to
             // another NPC. A longer authored step must respect that limit.
             if (npc) {
-                const auto v = motor->desiredVelocity;
-                const float limit = dt * std::sqrt(v.x*v.x + v.z*v.z);
-                const float length = std::sqrt(delta.x*delta.x + delta.z*delta.z);
+                const float limit = dt * motion::horizontal(motor->desiredVelocity);
+                const float length = motion::horizontal(delta);
                 if (length > limit) {
-                    delta.x *= limit / length;
-                    delta.z *= limit / length;
+                    const float scale = limit / length;
+                    delta.x *= scale;
+                    delta.z *= scale;
                 }
             }
 #endif
@@ -368,9 +540,13 @@ struct Instance {
                 link->select(settings,link->measure(*motor,link->rootMotion && rig.motionRoot>=0));
                 // Observe a jump, landing or obstruction on the same step.
                 // The motor has already consumed the only root displacement.
-                if (settings.playing && link->automatic && previous != link->state &&
-                    !playback.animate(rig,settings,0,pose(),link->target(rig,{settings.clip,settings.tree}),link->fade))
-                    return fail("Invalid MotionLink target");
+                if (settings.playing && link->automatic && previous != link->state) {
+#if ALPHA_HAS_CHARACTER_LOD
+                    if (!ownPose(settings)) return fail("Cannot restore motor pose");
+#endif
+                    if (!playback.animate(rig,settings,0,pose(),link->target(rig,{settings.clip,settings.tree}),link->fade))
+                        return fail("Invalid MotionLink target");
+                }
             }
 #endif
             blend.bodies = link->weight();
@@ -406,6 +582,25 @@ class Actors {
     typename Storage::template Indexed<actors::Renderer,"SkinnedMeshRenderer"> renderers_;
     material_storage::List<Matrix,256,true> matrices_;
     unsigned revision_{};
+#if ALPHA_HAS_CHARACTER_LOD
+    actors::PoseSamples samples_;
+    Vec3 eye_{};
+
+    bool camera(auto& runtime, Scenes& scenes) {
+        if constexpr (requires { runtime.template mayHaveComponent<CharacterLod>(); })
+            if (!runtime.template mayHaveComponent<CharacterLod>()) return false;
+        if constexpr (requires { scenes.camera(runtime); scenes.object(runtime,0u); }) {
+            const int selected = scenes.camera(runtime);
+            if (selected >= 0) {
+                if (auto* camera = scenes.object(runtime,unsigned(selected))) {
+                    eye_ = camera->transform().position;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+#endif
 
     static bool support(Vec3 p, float& y, Vec3 feet, Vec3 normal, bool mesh = false) {
         if (normal.y > 0) {
@@ -462,6 +657,10 @@ class Actors {
             matrices_ = {};
         }
         for (auto& actor : actors_) actor.group = 0;
+#if ALPHA_HAS_CHARACTER_LOD
+        samples_ = {};
+        const bool view = camera(runtime,scenes);
+#endif
         return scenes.template each<Animator>(runtime,[&](unsigned i,auto& obj,Animator& settings)->Status {
             if (settings.group)
                 for (auto& a : actors_) if (a.group == settings.group) return fail("Duplicate Animator group");
@@ -470,9 +669,28 @@ class Actors {
                 if (!actors_.append({.index=i})) return fail("Animator capacity");
                 state = &actors_.back();
             }
+#if ALPHA_HAS_CHARACTER_LOD
+            const CharacterLod* lod = nullptr;
+            if constexpr (requires { static_cast<const CharacterLod*>(obj.template getComponent<CharacterLod>()); })
+                if (view) lod = obj.template getComponent<CharacterLod>();
+#if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
+            if (lod && obj.template getComponent<Physics::Ragdoll3D>()) lod = nullptr;
+#endif
+            const auto level = lod ? lod->select(obj.transform().position,eye_) : CharacterLod::Level::Full;
+            if (auto s = state->bind(catalog,settings,lod,level); !s) return s;
+#else
             if (auto s = state->bind(catalog,settings); !s) return s;
+#endif
             return visit(*state,settings,obj);
         });
+    }
+
+    Status advance(actors::Instance& state, Animator& settings, auto& obj, float dt) {
+#if ALPHA_HAS_CHARACTER_LOD
+        return state.prepare(settings,obj,dt,&samples_);
+#else
+        return state.prepare(settings,obj,dt);
+#endif
     }
 
 #if (ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR) && (!ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK)
@@ -517,40 +735,56 @@ class Actors {
                     state = nullptr;
                     for (auto& a : actors_) if (a.group == settings.group) { state = &a; break; }
                 } else if (!obj.template getComponent<Animator>()) state = nullptr;
-                if (!settings.visible || !state) {
+                bool visible = settings.visible && state;
+#if ALPHA_HAS_CHARACTER_LOD
+                if (state && state->impostor && state->drawn) visible = false;
+#endif
+                if (!visible) {
                     if (renderers_.find(i))
                         if (auto* geometry=obj.template getComponent<Drawable>()) geometry->clear();
                     return {};
                 }
                 if (settings.part >= state->character->parts.size()) return fail("Invalid skinned mesh part");
-                auto& part = state->character->parts[settings.part];
-                if (matrices_.size()<part.skin.joints.size() && !material_storage::resize(matrices_,part.skin.joints.size()))
-                    return fail("Skin palette capacity");
                 auto* renderer = renderers_.find(i);
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-                if (renderer && renderer->bound == &part && state->playback.deferred)
-                    if (auto* geometry = obj.template getComponent<Drawable>(); geometry && !geometry->empty()) return {};
-#endif
                 if (!renderer) {
                     if (!renderers_.append({.index=i})) return fail("Skinned mesh capacity");
                     renderer = &renderers_.back();
                 }
-                return renderer->draw(obj,settings,part,state->pose(),{matrices_.data(),matrices_.size()});
+#if ALPHA_HAS_CHARACTER_LOD
+                if (state->impostor) {
+                    state->drawn = true;
+                    return renderer->sprite(obj,*state->policy,eye_);
+                }
+#endif
+                auto& part = state->character->parts[settings.part];
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+                if (renderer->bound == &part && state->playback.deferred)
+                    if (auto* geometry = obj.template getComponent<Drawable>(); geometry && !geometry->empty()) return {};
+#endif
+                if (matrices_.size()<part.skin.joints.size() && !material_storage::resize(matrices_,part.skin.joints.size()))
+                    return fail("Skin palette capacity");
+                return renderer->draw(obj,settings,part,state->view(),{matrices_.data(),matrices_.size()});
             });
     }
 
 public:
-    // Scene index, not group. The view is valid until the next update.
+    // Scene index, not group. Use the active rig's bone order with this
+    // pose until the next update. Sprite impostors expose no joints.
+    const Rig* rig(unsigned index) const {
+        const auto* state = actors_.find(index);
+        if (!state || !state->character || state->view().empty()) return nullptr;
+        return &state->character->rig;
+    }
     std::span<const Pose> pose(unsigned index) const {
         const auto* state = actors_.find(index);
         if (!state) return {};
-        return {state->joints.data(),state->joints.size()};
+        return state->view();
     }
 
     // For a motor-driven scene, run the motor once between these two calls.
     Status prepare(auto& runtime, Scenes& scenes, float dt, std::span<const Character> catalog) {
         return visitActors(runtime,scenes,catalog,[&](auto& state,auto& settings,auto& obj) {
-            return state.prepare(settings,obj,dt);
+            return advance(state,settings,obj,dt);
         });
     }
     Status finish(auto& runtime, Scenes& scenes, float dt, auto&& ground) {
@@ -570,7 +804,7 @@ public:
     // The one-pass path also serves scenes that have no character motors.
     Status update(auto& runtime, Scenes& scenes, float dt, std::span<const Character> catalog, auto&& ground) {
         auto result = visitActors(runtime,scenes,catalog,[&](auto& state,auto& settings,auto& obj) -> Status {
-#if ALPHA_PS1 && !ALPHA_SCENE_MOTION_LINK && !ALPHA_SCENE_CHARACTER_MOTOR && !ALPHA_SCENE_NPCS && !ALPHA_SCENE_RAGDOLLS && !ALPHA_SCENE_ADAPTIVE_UPDATE
+#if ALPHA_PS1 && !ALPHA_SCENE_MOTION_LINK && !ALPHA_SCENE_CHARACTER_MOTOR && !ALPHA_SCENE_NPCS && !ALPHA_SCENE_RAGDOLLS && !ALPHA_SCENE_ADAPTIVE_UPDATE && !ALPHA_HAS_CHARACTER_LOD
             const auto& rig = state.character->rig;
             auto& transform = obj.transform();
             if (!state.playback.advance(rig,settings,dt,state.pose(),transform,ground))
@@ -579,7 +813,7 @@ public:
                 transform.position = Matrix::from(transform).point(state.playback.controller.delta);
             return {};
 #else
-            if (auto s = state.prepare(settings,obj,dt); !s) return s;
+            if (auto s = advance(state,settings,obj,dt); !s) return s;
             return resolve(runtime,scenes,state,settings,obj,dt,ground);
 #endif
         });

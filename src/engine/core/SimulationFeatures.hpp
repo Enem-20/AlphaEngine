@@ -8,6 +8,12 @@
 #define ALPHA_HAS_ADAPTIVE_UPDATE 0
 #endif
 
+#if ALPHA_SCENE_CHARACTER_LOD || ALPHA_EDITOR || (!ALPHA_PS1 && !ALPHA_PACKED_GAME)
+#define ALPHA_HAS_CHARACTER_LOD 1
+#else
+#define ALPHA_HAS_CHARACTER_LOD 0
+#endif
+
 // An explicit NavMesh passed to NpcSystem::step can carry an overlay even
 // when the game has no serialized navigation components.
 #if !ALPHA_PS1 || ALPHA_SCENE_DYNAMIC_NAVIGATION

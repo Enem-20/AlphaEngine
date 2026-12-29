@@ -19,10 +19,12 @@ constexpr auto interval = std::chrono::nanoseconds(1'000'000'000 / 60);
 
 void report(const Net::Metrics& m) {
     std::printf("players=%u tx=%u/%lluB rx=%u/%lluB rejected=%u stale=%u gaps=%u rtt=%.0fms pending=%u "
-                "replayed=%u corrections=%u reconnects=%u\n", m.peers, m.sentPackets,
+                "replayed=%u corrections=%u reconnects=%u full=%u delta=%u resync=%u world=%u delayed=%u drops=%u\n",
+                m.peers, m.sentPackets,
                 static_cast<unsigned long long>(m.sentBytes), m.receivedPackets,
                 static_cast<unsigned long long>(m.receivedBytes), m.rejected, m.stale, m.gaps, m.rttMs,
-                m.pending, m.replayed, m.corrections, m.reconnects);
+                m.pending, m.replayed, m.corrections, m.reconnects, m.fullUpdates, m.deltaUpdates, m.resyncs,
+                m.worldObjects, m.delayed, m.simulatedDrops);
 }
 
 Status serve(Runtime& runtime, Datagram& socket, Arena::Game game, unsigned ticks) {
@@ -32,6 +34,7 @@ Status serve(Runtime& runtime, Datagram& socket, Arena::Game game, unsigned tick
     auto ticket = [&] { return (std::uint64_t(random()) << 32) | random(); };
     auto next = Clock::now();
     for (unsigned i = 0; !ticks || i < ticks; ++i) {
+        if (auto s = match.advance(runtime); !s) return s;
         if (auto s = server.tick(runtime, socket, match, ticket); !s) return s;
         if ((i + 1) % 300 == 0) report(server.metrics());
         std::this_thread::sleep_until(next += interval);
@@ -87,8 +90,8 @@ bool number(std::string_view text, unsigned& value) {
 Status run(int argc, char** argv) {
     const std::string_view mode = argc > 1 ? argv[1] : "server";
     const bool manual = mode == "play";
-    if ((!manual && mode != "client" && mode != "server") || argc > 4)
-        return fail("Usage: AlphaServer [server|client|play] [ticks] [server IPv4]");
+    if ((!manual && mode != "client" && mode != "server") || argc > 7)
+        return fail("Usage: AlphaServer [server|client|play] [ticks] [server IPv4] [lag ms] [jitter ms] [loss %]");
     const bool client = mode != "server";
     unsigned ticks = mode == "client" ? 180 : 0;
     if (argc > 2 && !number(argv[2], ticks)) return fail("Invalid tick count");
@@ -106,9 +109,15 @@ Status run(int argc, char** argv) {
         }
         if (!server.address || (server.address >> 24) >= 224) return fail("Expected a unicast server address");
     }
+    Net::Simulation link;
+    if ((argc > 4 && (!number(argv[4], link.lagMs) || link.lagMs > 1000)) ||
+        (argc > 5 && (!number(argv[5], link.jitterMs) || link.jitterMs > 1000)) ||
+        (argc > 6 && (!number(argv[6], link.lossPercent) || link.lossPercent > 100)))
+        return fail("Expected lag and jitter up to 1000 ms, loss up to 100 percent");
     auto runtime = Runtime::create({.workers = 1, .windowTitle = "Tag", .width = 960, .height = 540,
                                     .headless = !manual}, argv[0]);
     if (!runtime) return fail(runtime.error());
+    runtime->networkSimulation = link;
     if (manual) {
 #if ALPHA_MULTIPLAYER_RENDERER
         if (auto s = Arena::openWindow(*runtime, argv[0]); !s) return s;

@@ -27,6 +27,9 @@
 #include <Alpha/Engine/LightingFields.hpp>
 #include <Alpha/Engine/Animator.hpp>
 #include <Alpha/Engine/SkinnedMeshRenderer.hpp>
+#if ALPHA_EDITOR || ALPHA_SCENE_CHARACTER_LOD
+#include <Alpha/Engine/CharacterLod.hpp>
+#endif
 #include <string>
 #include <type_traits>
 
@@ -57,6 +60,9 @@ inline void componentTypes(auto&& visit) {
 #endif
 #if ALPHA_EDITOR || ALPHA_SCENE_ADAPTIVE_UPDATE
     visit.template operator()<Alpha::Engine::AdaptiveUpdate>("AdaptiveUpdate");
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_CHARACTER_LOD
+    visit.template operator()<Alpha::Engine::CharacterLod>("CharacterLod");
 #endif
 #if ALPHA_PHYSICS_3D && (ALPHA_EDITOR || ALPHA_SCENE_VEHICLES)
     visit.template operator()<Alpha::Engine::Physics::Vehicle3D>("Vehicle3D");

@@ -12,6 +12,8 @@ foreach(header IN ITEMS
         authoring/AssetInput.hpp
         authoring/ImageDecode.hpp
         authoring/AnimationHeader.hpp
+        authoring/CharacterLodBake.hpp
+        authoring/CharacterLodFields.hpp
         authoring/WorldFiles.hpp
         authoring/WorldBuilder.hpp
         authoring/WorldScene.hpp
@@ -72,7 +74,7 @@ if(ALPHA_BUILD_RENDERER)
     configure_file("core/System.hpp" "${sdk}/System.hpp" COPYONLY)
 endif()
 set(component_headers graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/MeshLod.hpp graphics/MeshTint.hpp graphics/Camera3D.hpp graphics/Primitive3D.hpp
-                      ../contracts/Rectangle.hpp graphics/UI.hpp)
+                      graphics/CharacterLod.hpp ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS
         core/Export.hpp
         core/detail/DesktopHost.hpp

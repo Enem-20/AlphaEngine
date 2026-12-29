@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AssetPaths.hpp"
+#include "CharacterLodFields.hpp"
 #include "SceneData.hpp"
 
 namespace Alpha::Engine::Authoring {
@@ -55,6 +56,9 @@ struct SceneProject {
                 if (!materialPath(o.material) || (!o.renderable() && !o.material.empty()))
                     return fail("Invalid material on " + o.name);
                 for (const auto& component : o.components) {
+                    if (component.type == "CharacterLod" && !characterLodFields(component.fields))
+                        return fail("Invalid CharacterLod on " + o.name +
+                                    ". Use 0 < reducedDistance < impostorDistance, positive dimensions and materials/*.mat");
                     if (component.type == "MeshLod") {
                         const auto levels = o.modelLevels(component);
                         if (!levels.valid() || (levels.medium && !modelPath(*levels.medium)) ||

@@ -11,6 +11,8 @@ class ProfilerPanel {
     enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds, World, Network };
     static constexpr std::array<std::string_view, 8> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World", "Network"};
     Profiler profiler_;
+    Alpha::Engine::Net::Simulation link_{};
+    void applyLink(Alpha::Engine::Runtime& runtime) const;
     WorldPanel world_;
     View view_{};
     bool hottest_{};
@@ -42,6 +44,7 @@ public:
     }
     bool recording() const { return profiler_.recording(); }
     [[nodiscard]] auto frame(Alpha::Engine::Runtime& runtime) {
+        applyLink(runtime);
         return profiler_.frame(runtime);
     }
     void draw(Surface& ui, Box box);

@@ -189,13 +189,15 @@ class CharacterMotorSystem {
         }
 
 #if ALPHA_HAS_ADAPTIVE_UPDATE
-        // Between full solves, follow a known horizontal support. Check the
-        // entire carrier + drive sweep against the current snapshot, including
+        // Follow a known horizontal support. Check the entire carrier and
+        // drive sweep against the current snapshot, including
         // earlier actors' new positions. A second candidate, an edge, a
         // changed support or any non-planar motion requires the usual solve.
-        bool follow(CharacterMotor& motor, Vec3& feet, float dt, const CharacterController3D& shape) const {
+        bool follow(CharacterMotor& motor, Vec3& feet, float dt, float inverse, const CharacterController3D& shape,
+                    bool deferred) const {
             using namespace query;
-            if (surfaces || motor.hitWall || motor.blocked || !motor.attached || !motor.grounded || !motor.followPlatform ||
+            if (surfaces || motor.hitWall || motor.blocked || !motor.initialized || !motor.attached ||
+                !motor.grounded || !motor.followPlatform ||
                 !(motor.obstacles & 1u) || motor.jumpRequested || motor.rootMotion.y || motor.verticalSpeed ||
                 motor.groundNormal.y != 1 || feet.x != motor.platformFoot.x || feet.y != motor.platformFoot.y ||
                 feet.z != motor.platformFoot.z) return false;
@@ -216,13 +218,14 @@ class CharacterMotorSystem {
             const auto carry = sub(anchor, feet);
             // Same anchor tolerance as CharacterMotor::step. Restrict the
             // shortcut to stationary floors and lifts, with no sideways carry.
-            if (carry.x || carry.z || std::abs(anchor.y + half - top - shape.skin) > 1.e-5f ||
-                !(std::isfinite(carry.y * carry.y))) return false;
+            const auto travel = dot(carry, carry);
+            if (!std::isfinite(travel) || (travel > 1.e-12f && (!deferred || carry.x || carry.z)) ||
+                std::abs(anchor.y + half - top - shape.skin) > 1.e-5f) return false;
             const auto stride = motor.hasRootMotion ? motor.rootMotion : mul(motor.desiredVelocity, dt);
             Vec3 end{feet.x + stride.x, top + shape.skin - half, feet.z + stride.z};
             if (feet.x < box.min.x || feet.x > box.max.x || end.x < box.min.x || end.x > box.max.x ||
                 feet.z < box.min.z || feet.z > box.max.z || end.z < box.min.z || end.z > box.max.z) return false;
-            const auto measured = mul(sub(end, feet), 1.f / dt);
+            const auto measured = mul(sub(end, feet), inverse);
             if (!finite(measured) || !std::isfinite(dot(end, end))) return false;
             const float pad = shape.radius + .0001f;
             const float drop = std::min(motor.gravity * dt, motor.maxFallSpeed) * dt;
@@ -416,6 +419,9 @@ class CharacterMotorSystem {
             return &object->transform();
         };
         World world{runtime, queries, *data_, surfaces_, active_};
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        const float inverse = 1.f / dt;
+#endif
         if constexpr (decltype(world)::captured) {
             for (unsigned i = 0; i < world.solids(); ++i) data_->bodyBounds[i] = bounds(data_->solids[i]);
         }
@@ -447,9 +453,11 @@ class CharacterMotorSystem {
             auto feet = object->transform().position;
             bool followed = false;
 #if ALPHA_HAS_ADAPTIVE_UPDATE
-            if constexpr (decltype(world)::captured || decltype(world)::indexed)
-                followed = AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*object) &&
-                           world.follow(*motor, feet, dt, shape);
+            if constexpr (decltype(world)::captured || decltype(world)::indexed) {
+                const bool deferred = AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*object) != nullptr;
+                if (deferred || decltype(world)::captured)
+                    followed = world.follow(*motor, feet, dt, inverse, shape, deferred);
+            }
 #endif
             if (!followed) {
                 auto next = *motor;

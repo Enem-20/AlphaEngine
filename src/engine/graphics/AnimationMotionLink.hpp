@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/Animation.hpp>
+#include <Alpha/Engine/AnimationMotion.hpp>
 #include <Alpha/Engine/Animator.hpp>
 
 namespace Alpha::Engine::Animation {
@@ -34,15 +34,16 @@ struct MotionLink {
     bool valid() const {
         return idle >= -1 && walk >= -1 && run >= -1 && jump >= -1 &&
                walkSpeed > 0 && runSpeed > walkSpeed && fade >= 0 && ragdollFade >= 0 &&
-               std::isfinite(runSpeed + fade + ragdollFade) && std::isfinite(speed()) &&
+               std::isfinite(runSpeed + fade + ragdollFade) && std::isfinite(velocity.x*velocity.x + velocity.z*velocity.z) &&
                std::isfinite(velocity.y) && blend >= 0 && blend <= 1 && state <= State::Jump;
     }
-    static float horizontal(Vec3 v) { return std::sqrt(v.x * v.x + v.z * v.z); }
+    static float horizontal(Vec3 v) { return motion::horizontal(v); }
     float speed() const { return horizontal(velocity); }
     float weight() const { return blend * blend * (3 - 2 * blend); }
 
     // Keep the ramp reversible, including a second hit during recovery.
     void advance(float dt, bool released = false) {
+        if (!(ragdoll || released || blend)) return;
         const float step = ragdollFade > 0 ? dt / ragdollFade : 1;
         blend = ragdoll || released ? std::min(1.f, blend + step) : std::max(0.f, blend - step);
     }

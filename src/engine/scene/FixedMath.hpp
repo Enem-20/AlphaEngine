@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 
 namespace Alpha::Engine::FixedMath {
 
@@ -95,5 +96,45 @@ constexpr int sin12(unsigned phase) noexcept {
     return phase & 2048 ? -value : value;
 }
 constexpr int cos12(unsigned phase) noexcept { return sin12(phase + 1024); }
+
+// CORDIC vectoring for the PS1's software atan2. The final rotation
+// is bounded by atan(2^-37). The constants are round(atan(2^-i) * 2^48),
+// equal to 2^(48-i) from i = 16. That leaves over 6000 units of margin
+// in the interval below for fixed-point truncation and table rounding.
+inline float heading(float y, float x) {
+    const auto precise = [&] { return float(std::atan2(double(y), double(x))); };
+    constexpr long long angles[]{
+        221069929750889, 130505199945453, 68955363498242, 35002819193903,
+        17569333089919, 8793231387230, 4397688649582, 2198978517948,
+        1099506035422, 549755114839, 274877819563, 137438942549,
+        68719475371, 34359738197, 17179869163, 8589934589
+    };
+    constexpr long long pi = 884279719003555;
+    const unsigned a = std::bit_cast<unsigned>(x), b = std::bit_cast<unsigned>(y);
+    const unsigned ax = a & 0x7fffffffu, ay = b & 0x7fffffffu;
+    const unsigned big = ax > ay ? ax : ay, small = ax > ay ? ay : ax;
+    if (small < 0x800000u || big >= 0x7f800000u || (big >> 23) - (small >> 23) > 30) return precise();
+    // Align both significands without dropping bits. The larger one
+    // starts at bit 55, leaving ample headroom for the CORDIC gain.
+    const auto scale = [&](unsigned n) {
+        return static_cast<long long>((n & 0x7fffff) | 0x800000) << (32 - ((big >> 23) - (n >> 23)));
+    };
+    long long u = scale(ax), v = scale(ay), angle{};
+    for (unsigned i = 0; i < 38; ++i) {
+        const auto step = i < 16 ? angles[i] : (1ll << (48 - i));
+        const auto dx = v >> i, dy = u >> i;
+        if (v > 0) {
+            u += dx; v -= dy; angle += step;
+        } else {
+            u -= dx; v += dy; angle -= step;
+        }
+    }
+    if (a >> 31) angle = pi - angle;
+    // Only use the result if *every* angle in the interval rounds to
+    // the same float. Boundaries and special inputs retain libm behaviour.
+    const float lo = float(angle - 8192), hi = float(angle + 8192);
+    if (lo != hi) return precise();
+    return b >> 31 ? -lo * 0x1p-48f : lo * 0x1p-48f;
+}
 
 }

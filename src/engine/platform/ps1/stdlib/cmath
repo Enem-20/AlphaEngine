@@ -8,6 +8,12 @@ namespace std {
 template<class T> requires is_arithmetic_v<T>
 constexpr bool isfinite(T x) noexcept {
     if constexpr (is_integral_v<T>) return true;
+    // Both PS1 soft-float formats use the IEEE all-ones exponent for
+    // infinities and NaNs. Avoid two library calls per component check.
+    else if constexpr (is_same_v<T, float>)
+        return (__builtin_bit_cast(unsigned, x) & 0x7f800000u) != 0x7f800000u;
+    else if constexpr (is_same_v<T, double>)
+        return (__builtin_bit_cast(unsigned long long, x) & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
     else return __builtin_isfinite(x);
 }
 template<class T> requires is_arithmetic_v<T>
@@ -36,7 +42,28 @@ double fmod(double, double) noexcept;
 
 inline float sin(float x) noexcept { return static_cast<float>(sin(double(x))); }
 inline float cos(float x) noexcept { return static_cast<float>(cos(double(x))); }
-inline float sqrt(float x) noexcept { return static_cast<float>(sqrt(double(x))); }
+constexpr float sqrt(float x) noexcept {
+    // Restoring square root of a binary32 significand. Keep the existing
+    // libm behaviour for negative inputs, subnormals, zeros and non-finites.
+    const unsigned bits = __builtin_bit_cast(unsigned, x);
+    if (bits < 0x00800000u || bits >= 0x7f800000u) return static_cast<float>(sqrt(double(x)));
+    const int exponent = int(bits >> 23) - 127;
+    unsigned remainder = ((bits & 0x007fffffu) | 0x00800000u) << (exponent & 1);
+    unsigned twiceRoot{};
+    for (unsigned bit = 1u << 23; bit; bit >>= 1) {
+        const unsigned trial = twiceRoot + bit;
+        if (remainder >= trial) {
+            remainder -= trial;
+            twiceRoot += 2 * bit;
+        }
+        remainder <<= 1;
+    }
+    // For integral radicand n, sqrt(n) rounds up from r exactly when
+    // n - r² > r. Both operands of this comparison are doubled.
+    const unsigned rounded = (twiceRoot >> 1) + (remainder > twiceRoot);
+    const unsigned result = (unsigned((exponent >> 1) + 126) << 23) + rounded;
+    return __builtin_bit_cast(float, result);
+}
 inline float floor(float x) noexcept { return static_cast<float>(floor(double(x))); }
 inline float fmod(float x, float y) noexcept { return static_cast<float>(fmod(double(x), double(y))); }
 

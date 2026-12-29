@@ -1,5 +1,5 @@
 #pragma once
-#include <Alpha/Engine/Authoring/AnimationSource.hpp>
+#include <Alpha/Engine/Authoring/CharacterLodBake.hpp>
 #include <charconv>
 
 namespace Alpha::Engine::Authoring {
@@ -17,13 +17,17 @@ struct AnimationHeader {
         }
         return out + "\"";
     }
-    static void geometry(std::string& out, const Animation::Skin& skin) {
+    static void geometry(std::string& out, const Animation::Skin& skin, std::string source = {}) {
         auto n = [](auto value){ return std::to_string(value); };
         auto vec = [](auto v){ return "{"+number(v.x)+","+number(v.y)+","+number(v.z)+"}"; };
         out += "inline constexpr A::Joint joints[]{\n";
         for (auto& joint : skin.joints) {
             auto& m = joint.inverse;
             out += "{"+n(joint.bone)+",{"+vec(m.x)+","+vec(m.y)+","+vec(m.z)+","+vec(m.origin)+"}},\n";
+        }
+        if (!source.empty()) {
+            out += "};\ninline constexpr A::Skin skin{joints,"+source+".weights,"+source+".vertices,"+source+".indices};\n";
+            return;
         }
         out += "};\ninline constexpr A::Weights weights[]{\n";
         for (auto& weight : skin.weights) {
@@ -44,17 +48,12 @@ struct AnimationHeader {
     static std::string shaderPath(std::string_view id,unsigned part) {
         return "shaders/"+std::string(id)+"_skin"+(part ? std::to_string(part) : "")+".slang";
     }
-    static std::string encode(const Animation::Asset& a, std::string_view id,
-                              std::span<const Alpha::Engine::Authoring::AnimationPart> parts = {},
-                              std::string_view actorKey = {}) {
+    static void arrays(std::string& out, const Animation::Asset& a, std::string_view id,
+                       std::span<const AnimationPart> parts, const Animation::Asset* original = nullptr,
+                       std::span<const AnimationPart> originals = {}) {
         auto n = [](auto i){ return std::to_string(i); };
         auto v = [](auto p){ return "{"+number(p.x)+","+number(p.y)+","+number(p.z)+"}"; };
-        std::string out = "#pragma once\n";
-        if (parts.empty()) out += "#include <Alpha/Engine/AnimationSkin.hpp>\n";
-        else out += "// AlphaEngine character v1\n#include <Alpha/Engine/AnimationActor.hpp>\n";
-        out += "namespace GameAnimations::Rig_";
-        out += id;
-        out += " {\nnamespace A = Alpha::Engine::Animation;\ninline constexpr A::Rig::Bone bones[]{\n";
+        out += "inline constexpr A::Rig::Bone bones[]{\n";
         for (auto& b : a.bones)
             out += "{"+quote(b.name)+","+n(b.parent)+",{"+v(b.bind.position)+","+v(b.bind.rotation)+","+
                    v(b.bind.scale)+"},"+number(b.length)+"},\n";
@@ -63,14 +62,24 @@ struct AnimationHeader {
         for (unsigned i = 0; i < a.clips.size(); ++i) {
             const auto& c = a.clips[i];
             std::string fields;
+            unsigned source{};
             for (unsigned j = 0; j < c.tracks.size(); ++j) {
                 auto& t = c.tracks[j];
                 auto keys = "keys"+n(i)+"_"+n(j);
-                out += "inline constexpr A::Key "+keys+"[]{\n";
-                for (auto k : t.keys)
-                    out += "{"+number(k.time)+","+number(k.value)+",A::Curve("+n(unsigned(k.curve))+"),"+
-                           number(k.inSlope)+","+number(k.outSlope)+"},\n";
-                out += "};\n";
+                if (original) {
+                    // Reduction only removes tracks. Reference the retained
+                    // curves in their original order instead of copying keys.
+                    const auto& tracks = original->clips[i].tracks;
+                    while (source < tracks.size() && (tracks[source].channel != t.channel ||
+                           original->bones[tracks[source].bone].name != a.bones[t.bone].name)) ++source;
+                    keys = "keys"+n(i)+"_"+n(source++);
+                } else {
+                    out += "inline constexpr A::Key "+keys+"[]{\n";
+                    for (auto k : t.keys)
+                        out += "{"+number(k.time)+","+number(k.value)+",A::Curve("+n(unsigned(k.curve))+"),"+
+                               number(k.inSlope)+","+number(k.outSlope)+"},\n";
+                    out += "};\n";
+                }
                 fields += "{"+n(t.bone)+",A::Channel("+n(unsigned(t.channel))+"),"+keys+"},\n";
             }
             auto tracks = fields.empty() ? "{}" : "tracks"+n(i);
@@ -100,7 +109,8 @@ struct AnimationHeader {
             std::string slots;
             for (unsigned i=0;i<parts.size();++i) {
                 if (i) out += "namespace Part"+n(i)+" {\n";
-                geometry(out,parts[i].skin());
+                const bool same = original && originals[i].indices.size() == parts[i].indices.size();
+                geometry(out,parts[i].skin(),same ? "parts["+n(i)+"].skin" : "");
                 if (i) out += "}\n";
                 slots += "{"+(i ? "Part"+n(i)+"::" : std::string{})+"skin,"+quote(shaderPath(id,i))+
                          ","+quote(parts[i].defaultMaterial)+"},\n";
@@ -126,7 +136,28 @@ struct AnimationHeader {
         out += "inline constexpr A::Rig rig{"+n(a.spatial)+","+n(a.fps)+",bones,clips,"+
                (blends.empty() ? "{}" : "blends")+","+(a.transitions.empty() ? "{}" : "transitions")+
                ","+n(a.motionRoot)+",{},"+layers+","+feet+","+bodies+"};\n";
-        if (!parts.empty()) out += "inline constexpr A::Character actor{"+quote(actorKey.empty() ? id : actorKey)+",rig,parts};\n";
+    }
+    static std::string encode(const Animation::Asset& a, std::string_view id,
+                              std::span<const AnimationPart> parts = {}, std::string_view actorKey = {}) {
+        std::string out = "#pragma once\n";
+        if (parts.empty()) out += "#include <Alpha/Engine/AnimationSkin.hpp>\n";
+        else out += "// AlphaEngine character v1\n#include <Alpha/Engine/AnimationActor.hpp>\n";
+        out += "namespace GameAnimations::Rig_";
+        out += id;
+        out += " {\nnamespace A = Alpha::Engine::Animation;\n";
+        arrays(out,a,id,parts);
+        if (!parts.empty()) {
+            const auto key = quote(actorKey.empty() ? id : actorKey);
+            auto reduced = CharacterLodBake::reduce(a,parts);
+            if (!reduced.parts.empty()) {
+                out += "#if ALPHA_HAS_CHARACTER_LOD\nnamespace Reduced {\n";
+                arrays(out,reduced.asset,id,reduced.parts,&a,parts);
+                out += "inline constexpr A::Character actor{"+key+",rig,parts};\n}\n";
+                out += "inline constexpr A::Character actor{"+key+",rig,parts,&Reduced::actor};\n#else\n";
+            }
+            out += "inline constexpr A::Character actor{"+key+",rig,parts};\n";
+            if (!reduced.parts.empty()) out += "#endif\n";
+        }
         return out+"}\n";
     }
 };

@@ -12,7 +12,7 @@ namespace Alpha::Engine::Authoring {
 struct SceneSchema {
     static bool requiresSpatialObject(std::string_view type) {
         return type == "CharacterController3D" || type == "CharacterMotor" || type == "MotionLink" ||
-               type == "AdaptiveUpdate" || type == "NavLink" || type == "NavObstacle";
+               type == "AdaptiveUpdate" || type == "CharacterLod" || type == "NavLink" || type == "NavObstacle";
     }
     static bool transform(std::string_view type) { return type == "Transform2D" || type == "Transform3D"; }
     static bool renderer(std::string_view type) {

@@ -30,6 +30,7 @@ inline bool displacement(const auto& asset, Target target, unsigned bone, float 
     auto accumulate = [&](unsigned index, float weight) {
         const auto& clip = asset.clips[index];
         auto at = [&](const auto& keys, float t) {
+            if (!target.tree && t >= 0 && t < length) return evaluate(keys,t);
             float unit = t / length;
             if (!clip.loop && !target.tree) return evaluate(keys, std::clamp(unit,0.f,1.f) * clip.duration);
             const float loops = std::floor(unit);
@@ -38,7 +39,13 @@ inline bool displacement(const auto& asset, Target target, unsigned bone, float 
         for (const auto& track : clip.tracks) {
             if (track.bone != bone || track.channel > Channel::Z) continue;
             if (track.keys.empty()) return false;
-            float value = weight * (at(track.keys,end) - at(track.keys,begin));
+            // A linear stride spanning the whole looping clip has constant
+            // velocity, including reverse motion and multiple loop wraps.
+            const auto& keys = track.keys;
+            const bool stride = (clip.loop || target.tree) && keys.size()==2 &&
+                keys.front().curve==Curve::Linear && keys.front().time==0 && keys.back().time==clip.duration;
+            const float value = weight * (stride ? (end-begin)/length * (keys.back().value-keys.front().value)
+                                                 : at(keys,end) - at(keys,begin));
             if (!std::isfinite(value)) return false;
             (track.channel == Channel::X ? sum.x : track.channel == Channel::Y ? sum.y : sum.z) += value;
         }
@@ -74,6 +81,11 @@ struct Controller {
 };
 
 namespace motion {
+inline float horizontal(Vec3 v) {
+    if (!v.z) return std::abs(v.x);
+    if (!v.x) return std::abs(v.z);
+    return std::sqrt(v.x * v.x + v.z * v.z);
+}
 inline float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 inline Vec3 cross(Vec3 a, Vec3 b) {
     return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};

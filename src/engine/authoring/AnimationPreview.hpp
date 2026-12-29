@@ -1,7 +1,10 @@
 #pragma once
 #include <Alpha/Engine/AnimationActor.hpp>
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
+#include <Alpha/Engine/Authoring/CharacterLodBake.hpp>
+#include <Alpha/Engine/Authoring/CharacterLodFields.hpp>
 #include <map>
+#include <memory>
 
 namespace Alpha::Engine::Authoring {
 // Resolve authoring files on the first use of a rig, including negative lookups.
@@ -9,14 +12,26 @@ namespace Alpha::Engine::Authoring {
 class AnimationPreview {
     struct Resource {
         AnimationSource source;
+        std::unique_ptr<AnimationSource> reduced;
         std::string error;
         bool used{};
+
+        const AnimationSource& model(CharacterLod::Level level) {
+            if (level == CharacterLod::Level::Full) return source;
+            if (!reduced) reduced = std::make_unique<AnimationSource>(
+                CharacterLodBake::reduce(source.asset,source.parts));
+            return reduced->parts.empty() ? source : *reduced;
+        }
     };
     struct Actor {
         unsigned object{}, group{};
         Animation::Playback clock;
         std::vector<Animation::Pose> pose;
         Resource* resource{};
+        const AnimationSource* model{};
+        CharacterLod lod;
+        CharacterLod::Level level{};
+        bool drawn{};
     };
     std::map<std::string,Resource,std::less<>> assets_;
     std::vector<Actor> actors_;
@@ -55,6 +70,17 @@ class AnimationPreview {
         return {};
     }
     static unsigned index(double v) { return v>=0 && v<=4294967295.0 ? unsigned(v) : ~0u; }
+    CharacterLod policy(const auto& components) {
+        for (const auto& c : components)
+            if (c.type=="Ragdoll3D") return {.enabled=false};
+        for (const auto& c : components) {
+            if (c.type!="CharacterLod") continue;
+            if (auto lod=characterLodFields(c.fields)) return *lod;
+            error_="Check CharacterLod distances, sprite dimensions and materials/*.mat path";
+            break;
+        }
+        return {.enabled=false};
+    }
     static Animator animator(const auto& fields) {
         Animator a;
         for (auto& f : fields) {
@@ -75,13 +101,16 @@ class AnimationPreview {
 public:
     struct Mesh {
         unsigned object{};
+        unsigned animator{}, bones{};
+        CharacterLod::Level level{};
+        bool showLod{};
         std::string material;
         std::vector<ModelVertex> vertices;
         std::span<const std::uint32_t> indices;
     };
     std::vector<Mesh> meshes;
     const std::string& error() const { return error_; }
-    void update(const std::filesystem::path& root, std::uint64_t revision, const auto& objects, float dt) {
+    void update(const std::filesystem::path& root, std::uint64_t revision, const auto& objects, float dt, Vec3 eye={}) {
         if (revision_ != revision) {
             actors_.clear();
             assets_.clear();
@@ -109,11 +138,17 @@ public:
                 actor.object = i;
                 actor.group = a.group;
                 actor.resource = &res;
-                actor.pose.resize(res.source.asset.bones.size());
                 Transform placement;
                 if constexpr (requires { objects[i].placement().transform(); })
                     placement=objects[i].placement().transform();
-                if (!actor.clock.advance(res.source.asset,a,dt,actor.pose,placement)) {
+                actor.lod = policy(objects[i].components);
+                actor.level = actor.lod.select(placement.position,eye);
+                actor.drawn = false;
+                actor.model = &res.model(actor.level);
+                if (actor.model==&res.source && actor.level==CharacterLod::Level::Reduced)
+                    actor.level=CharacterLod::Level::Full;
+                actor.pose.resize(actor.model->asset.bones.size());
+                if (!actor.clock.advance(actor.model->asset,a,dt,actor.pose,placement)) {
                     error_ = "Check Animator.clip and tree";
                     continue;
                 }
@@ -141,11 +176,32 @@ public:
                     return Animation::Playback::matches(item.object,item.group,i,group);
                 });
                 if (actor==actors_.end()) { error_ = "Skinned mesh needs a matching Animator"; continue; }
-                auto skin = actor->resource->source.skin(part);
+                const bool sprite = actor->level==CharacterLod::Level::Impostor;
+                if (sprite && actor->drawn) continue;
+                auto skin = actor->model->skin(part);
                 if (skin.vertices.empty()) { error_ = "SkinnedMeshRenderer.part is outside the model"; continue; }
                 if (drawn==meshes.size()) meshes.emplace_back();
                 auto& m = meshes[drawn];
                 m.object=i;
+                m.animator=actor->object;
+                m.level=actor->level;
+                m.showLod=actor->lod.enabled;
+                m.bones=sprite ? 0u : unsigned(actor->pose.size());
+                if (sprite) {
+                    Transform placement;
+                    if constexpr (requires { objects[i].placement().transform(); })
+                        placement=objects[i].placement().transform();
+                    m.vertices.resize(4);
+                    if (!actor->lod.billboard(placement,eye,m.vertices)) {
+                        error_="Invalid character sprite transform";
+                        continue;
+                    }
+                    m.material=actor->lod.impostorMaterial;
+                    m.indices=CharacterLod::indices;
+                    actor->drawn=true;
+                    ++drawn;
+                    continue;
+                }
                 m.material = material ? *material : "";
                 m.vertices.resize(skin.vertices.size());
                 m.indices = skin.indices;

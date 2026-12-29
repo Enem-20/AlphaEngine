@@ -5,6 +5,10 @@
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Engine/SkinnedMeshRenderer.hpp>
+#include <Alpha/Engine/SimulationFeatures.hpp>
+#if ALPHA_HAS_CHARACTER_LOD
+#include <Alpha/Engine/CharacterLod.hpp>
+#endif
 #include <cstring>
 #include <new>
 #include <utility>
@@ -46,6 +50,10 @@ inline void worldAssetPaths(const auto& object, auto visit) {
         if (auto* skin = object.template getComponent<SkinnedMeshRenderer>())
             for (char ch : skin->material)
                 if (!ch) { visit(skin->material); break; }
+#endif
+#if ALPHA_HAS_CHARACTER_LOD
+        if (auto* lod = object.template getComponent<CharacterLod>(); lod && lod->valid() && lod->impostorMaterial[0])
+            visit(lod->impostorMaterial);
 #endif
     }
 }

@@ -180,6 +180,7 @@ Connections: {
         return fail("Saving character preview");
     using SceneItem = Authoring::SceneObject<Authoring::LevelFormat>;
     std::vector<SceneItem> items(2);
+    for (auto& item : items) item.width=item.height=item.depth=100;
     items[0].components = {{"Animator",{{"rig",0,"Walk"},{"group",42}}},
                            {"SkinnedMeshRenderer",{{"material",0,"materials/body.mat"}}}};
     items[1].components = {{"SkinnedMeshRenderer",{{"group",42},{"part",1},{"material",0,"materials/coat.mat"}}}};
@@ -192,6 +193,22 @@ Connections: {
     items[0].components[0].fields.push_back({"playing",0});
     preview.update(root,1,items,.25f);
     if (preview.meshes.size()!=2 || !close(preview.meshes[1].vertices[1].x,2)) return fail("Preview pause");
+    items[0].components.push_back({"CharacterLod",{{"impostorMaterial",0,"materials/far.mat"}}});
+    auto& fields=items[0].components.back().fields;
+    fields.push_back({"reducedDistance",50});
+    if (Authoring::characterLodFields(fields)) return fail("Inverted LOD distance accepted");
+    fields.back()={"impostorMaterial",0,"../bad.mat"};
+    if (Authoring::characterLodFields(fields)) return fail("Duplicate LOD field accepted");
+    fields.pop_back();
+    preview.update(root,1,items,.25f,{0,0,100});
+    if (!preview.error().empty()) return fail(preview.error());
+    if (preview.meshes.size()!=1 || preview.meshes.front().indices.size()!=6 ||
+        preview.meshes.front().material!="materials/far.mat" || preview.meshes.front().bones)
+        return fail("Expected one character sprite for all material slots");
+    preview.update(root,1,items,.25f,{0,0,2});
+    if (preview.meshes.size()!=2 || !close(preview.meshes[1].vertices[1].x,2) || !preview.meshes.front().bones)
+        return fail("Preview lost the paused pose after switching LOD");
+    items[0].components.pop_back();
     items[1].components[0].fields[1].value=2;
     preview.update(root,1,items,.25f);
     if (preview.meshes.size()!=1 || preview.error().empty()) return fail("Preview accepted missing mesh");

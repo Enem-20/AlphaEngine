@@ -35,11 +35,12 @@ public:
         return count;
     }
     unsigned reconnects() const { return reconnects_; }
-    bool connected(Endpoint from) const {
-        for (const auto& peer : peers_)
-            if (peer.id && peer.address == from) return true;
-        return false;
+    unsigned slot(Endpoint from) const {
+        for (unsigned i = 0; i < Players; ++i)
+            if (peers_[i].id && peers_[i].address == from) return i;
+        return Players;
     }
+    bool connected(Endpoint from) const { return slot(from) < Players; }
     [[nodiscard]] Status accept(auto& runtime, Endpoint from, const Request& message,
                                 auto validate, auto spawn) {
         if (!from.address || (from.address >> 24) >= 224 || !from.port || !message.session ||
