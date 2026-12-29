@@ -88,7 +88,14 @@ void clusters() {
 void cascades() {
     pbr::LightSet set;
     const auto ultra=RenderQuality::preset(RenderQuality::Preset::Ultra);
-    CHECK(ultra.valid());
+    CHECK(ultra.valid() && ultra.cameraDepth() && ultra.screenReflections > 0 && ultra.hdr());
+    CHECK(!RenderQuality{}.grade() && !RenderQuality{}.cameraDepth());
+    CHECK(!RenderQuality{.volumeDensity=-1}.valid());
+    CHECK(!RenderQuality{.volumeAnisotropy=1}.valid());
+    CHECK(!RenderQuality{.contrast=5}.valid());
+    CHECK(!RenderQuality{.aoRadius=0}.valid());
+    CHECK(!RenderQuality{.aoBias=1}.valid());
+    CHECK(!RenderQuality{.screenReflections=1.1f}.valid());
     auto invalid=ultra;
     invalid.cascades=0;
     CHECK(!invalid.valid());
@@ -134,9 +141,15 @@ void draws() {
     MUST(lighting.prepare(1,[](unsigned){return ~0u;},[&](auto visit){visit(0,item,pose,bounds);}));
     MUST(lighting.finish(scene,host(),RenderQuality{},each));
     CHECK(!item.shader && scene.shaders.empty());
-    const auto high=RenderQuality::preset(RenderQuality::Preset::High);
+    auto high=RenderQuality::preset(RenderQuality::Preset::High);
+    high.volumeDensity=.15f;
+    high.volumeAnisotropy=.2f;
+    high.screenReflections=.8f;
     MUST(lighting.finish(scene,host(),high,each));
     CHECK(item.shader && item.shader->words.size()==pbr::words);
+    auto setting = [&](unsigned row) { return std::bit_cast<float>(item.shader->words[row*4+3]); };
+    CHECK(setting(6)==.15f && setting(7)==.2f);
+    CHECK(setting(8)==high.volumeDistance && setting(9)==0.f); // Preserve blended alpha.
     CHECK(item.shader->program->extended && item.shader->program->samplerCount==2);
     CHECK(item.shader->shadows && item.shader->shadows->columns==2);
     CHECK(item.color[3]==.25f);

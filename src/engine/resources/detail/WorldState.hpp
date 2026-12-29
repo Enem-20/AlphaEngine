@@ -43,7 +43,10 @@ class WorldState {
     WorldTravellers actors_;
     unsigned budget_{}, peak_{};
 
-    auto skip() const { return [this](unsigned slot) { return actors_.owns(slot); }; }
+    auto skip() const {
+        const auto* actors = actors_.bytes() ? &actors_ : nullptr;
+        return [actors](unsigned slot) { return actors && actors->owns(slot); };
+    }
     void reserveObjects() { objects_.limit(budget_, actors_.bytes()); }
     void reserveActors() { actors_.limit(budget_ - objects_.usage().bytes); }
     void record() {
@@ -52,6 +55,11 @@ class WorldState {
     }
 
 public:
+    void resizeBudget(unsigned budget) {
+        budget_ = budget;
+        reserveObjects();
+        reserveActors();
+    }
     void clear(unsigned budget = 0) {
         objects_.clear(budget);
         actors_.clear();
@@ -80,11 +88,34 @@ public:
         record();
         return result;
     }
-    Status update(auto& runtime, auto& scenes, const auto& world, auto resident) {
+    Status follow(unsigned key, auto& runtime, auto& scenes, const auto& world, const auto& bindings) {
+        for (unsigned i = 0; i < world.managed.size(); ++i) {
+            if (world.managed[i] != key) continue;
+            unsigned region{};
+            while (world.offsets[region + 1] <= i) ++region;
+            reserveActors();
+            auto result = actors_.follow(key, bindings[i], runtime, scenes, bindings.region(world, region),
+                                         [&](Vec3 p) { return nearestRegion(world, p); });
+            record();
+            return result;
+        }
+        return fail("Only streamed objects can follow regions");
+    }
+    Status sync(auto& runtime, auto& scenes, const auto& world, auto& assets) {
+        if constexpr (requires { runtime.findObject(1u); }) {
+            if constexpr (requires { assets.stage(); }) {
+                if (!actors_.bytes()) return {};
+                return actors_.sync(runtime, scenes, [&](Vec3 p) { return nearestRegion(world, p); }, assets);
+            } else actors_.syncTransforms(runtime, scenes);
+        }
+        return {};
+    }
+    Status update(auto& runtime, auto& scenes, const auto& world, auto resident, auto& assets) {
         if constexpr (requires { runtime.findObject(1u); }) {
             if (actors_.bytes()) {
                 reserveActors();
-                auto result = actors_.update(runtime, scenes, [&](Vec3 p) { return nearestRegion(world, p); }, resident);
+                auto result = actors_.update(runtime, scenes, [&](Vec3 p) { return nearestRegion(world, p); },
+                                             resident, assets);
                 record();
                 return result;
             }
@@ -100,6 +131,7 @@ public:
         return objects_.retire(id, runtime, scenes, slots, skip());
     }
     Status write(FixedWriter& out, auto& runtime, auto& scenes, const auto& world, const auto& bindings) {
+        actors_.syncTransforms(runtime, scenes);
         reserveObjects();
         auto region = [&](unsigned id) { return bindings.region(world, id); };
         auto required = objects_.write(out, runtime, scenes, region, skip());
@@ -109,11 +141,12 @@ public:
             return actors_.write(out, runtime, [&](Vec3 p) { return nearestRegion(world, p); });
         } else return out.write(0u);
     }
-    Status read(FixedReader& in, const auto& world, const auto& bindings, const auto& level) {
-        clear(world.stateBudget);
+    Status read(FixedReader& in, const auto& world, const auto& bindings, const auto& level,
+                unsigned available = ~0u, bool remap = false) {
+        clear(world.stateBudget < available ? world.stateBudget : available);
         if (auto s = objects_.read(in, world); !s) return s;
         reserveActors();
-        auto valid = [&](unsigned key, unsigned slot, unsigned region) {
+        auto valid = [&](unsigned key, unsigned& slot, unsigned region) {
             if (region >= world.regions.size()) return false;
             if (slot == ~0u) {
                 for (unsigned i = 0; i < level.count; ++i)
@@ -121,7 +154,10 @@ public:
                 return true;
             }
             for (unsigned i = 0; i < world.managed.size(); ++i)
-                if (bindings[i] == slot) return world.managed[i] == key;
+                if (world.managed[i] == key) {
+                    if (remap) slot = bindings[i];
+                    return bindings[i] == slot;
+                }
             return false;
         };
         auto result = actors_.read(in, valid);

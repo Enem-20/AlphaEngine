@@ -17,6 +17,8 @@ class GameObject final {
     friend class detail::SceneObjects;
     friend class detail::WorldObjects;
     void discardRegionDefaults();
+    static Status captureBinding(GameWriter&, const detail::SceneCell&, unsigned schema);
+    Status restoreBinding(GameReader&, detail::SceneColumn&, const detail::SceneCell&);
     friend class detail::SceneCodec;
     friend Alpha::Engine::FixedScriptContext;
     detail::SceneObjects* owner_{};
@@ -103,7 +105,9 @@ struct BehaviourHost {
     Status (*remove)(void*, unsigned, unsigned){};
     Status (*destroy)(void*, unsigned){};
 #if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
-    bool (*attached)(void*, unsigned){};
+    unsigned (*count)(void*, unsigned){};
+    Status (*capture)(void*, unsigned, GameWriter&){};
+    Status (*restore)(void*, SceneObject&, unsigned, GameReader&){};
 #endif
 };
 
@@ -567,28 +571,66 @@ inline ComponentReader GameObject::components() const noexcept {
 inline bool GameObject::editable() const noexcept {
     return owner_ && (!owner_->access_ || owner_->access_->requireOwner()) && !owner_->running_;
 }
+// A handle identifies one lifetime only. Save the binding and lifecycle,
+// including anonymous C++ components without a handle.
+inline Status GameObject::captureBinding(GameWriter& out, const detail::SceneCell& cell, unsigned schema) {
+    auto& script = *cell.script;
+    const bool named = script.handle != 0;
+    if (auto s = out.write(schema, *cell.phase, named); !s) return s;
+    if (!named) return {};
+    auto length = unsigned(std::strlen(script.argument.data()));
+    if (auto s = out.write(script.disabled, length); !s) return s;
+    return out.writeBytes(script.argument.data(), length);
+}
+
 inline Status GameObject::captureRegion(GameWriter& out) const {
     if (!editable()) return fail("Cannot stream a busy object");
-#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
-    if (owner_->host_.attached && owner_->host_.attached(owner_->host_.context, id_))
-        return fail("A scripted world object must be marked Always");
-#endif
     unsigned count{};
-    for (auto* c = owner_->columns_; c; c = c->next)
-        if (c->cell(index())) ++count;
-    if (!out.write(enabled_, transform_, count)) return fail("World object too large");
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    const auto& host = owner_->host_;
+    const auto lua = host.count ? host.count(host.context, id_) : 0;
+    if (lua) count = detail::nativeHandleBit;
+#endif
+    const auto slot = index();
     for (auto* c = owner_->columns_; c; c = c->next) {
-        auto cell = c->cell(index());
+#if ALPHA_PS1
+        // Counting only needs the occupancy byte, not the data or the
+        // script pointer supplied by the type-specific cell accessor.
+        if (slot >= c->extent) continue;
+        const auto shift = c->type->pageShift;
+        const auto* phases = c->pagePhases(slot >> shift);
+        if (phases && phases[slot & ((1u << shift) - 1)]) ++count;
+#else
+        if (c->cell(slot)) ++count;
+#endif
+    }
+    if (!out.tryWrite(enabled_, transform_, count)) return fail("World object too large");
+    for (auto* c = owner_->columns_; c; c = c->next) {
+        auto cell = c->cell(slot);
         if (!cell) continue;
-        if (cell.script) return fail("A scripted world object must be marked Always");
-        if (!out.write(c->type->key)) return fail("World component too large");
+        if (!out.tryWrite(c->type->key)) return fail("World component too large");
+        if (cell.script)
+            if (auto s = captureBinding(out, cell, c->type->schema); !s) return s;
         if (auto s = c->type->save(out, cell.data); !s) return s;
     }
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    if (lua) {
+        if (!host.capture || !out.tryWrite(lua)) return fail("Cannot save world Lua");
+        return host.capture(host.context, id_, out);
+    }
+#endif
     return {};
 }
 
 inline void GameObject::discardRegionDefaults() {
-    // The baseline capture has already rejected script-bearing objects.
+    // No events have run on the freshly admitted defaults.
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    const auto& host = owner_->host_;
+    if (host.destroy) owner_->reportCleanup(host.destroy(host.context, id_));
+#endif
+#if ALPHA_PS1
+    firstScript_ = nullptr;
+#endif
     for (auto* column = owner_->columns_; column; column = column->next)
         if (auto cell = column->cell(index())) {
             column->erase(cell);
@@ -596,21 +638,71 @@ inline void GameObject::discardRegionDefaults() {
         }
 }
 
+inline Status GameObject::restoreBinding(GameReader& in, detail::SceneColumn& column, const detail::SceneCell& cell) {
+    const auto* type = column.type;
+    auto& script = *cell.script;
+    unsigned schema{};
+    unsigned char phase{};
+    bool named{}, disabled{};
+    if (!in.tryRead(schema, phase, named) || schema != type->schema ||
+        phase < detail::SceneObjects::Fresh || phase > detail::SceneObjects::Paused)
+        return fail("Invalid world script");
+    if (named) {
+        unsigned length{};
+        if (!in.tryRead(disabled, length) || length == ~0u ||
+            (!GameLimits::dynamic && length >= GameLimits::scriptArgumentBytes) ||
+            owner_->lastScript_ == detail::nativeHandleBit - 1)
+            return fail("Invalid world script argument");
+        auto bytes = in.readBytes(length);
+        if (!bytes || !script.argument.ensure(length + 1)) return fail("World script argument unavailable");
+        for (unsigned j = 0; j < length; ++j)
+            if (!(*bytes)[j]) return fail("Invalid world script argument");
+        std::memcpy(script.argument.data(), *bytes, length);
+        script.argument[length] = 0;
+    }
+    if (phase == detail::SceneObjects::Running) phase = detail::SceneObjects::Paused;
+    if (phase == detail::SceneObjects::Enabled) phase = detail::SceneObjects::Awake;
+    if (auto s = type->restore(in, cell.data); !s) return s;
+    owner_->activate(*this, column, cell);
+    *cell.phase = phase;
+    if (named) {
+        script.handle = detail::nativeHandleBit | ++owner_->lastScript_;
+        script.disabled = disabled;
+    }
+    return {};
+}
+
 inline Status GameObject::restoreRegion(GameReader& in) {
     unsigned count{};
-    if (!editable() || !in.read(enabled_, transform_, count) || count > detail::SceneType::count)
+    if (!editable() || !in.tryRead(enabled_, transform_, count))
         return fail("Invalid world object record");
+    const bool lua = count & detail::nativeHandleBit;
+    count &= ~detail::nativeHandleBit;
+    if (count > detail::SceneType::count) return fail("Invalid world component count");
     for (unsigned i = 0; i < count; ++i) {
         unsigned key{};
-        if (!in.read(key)) return fail("Missing world component");
+        if (!in.tryRead(key)) return fail("Missing world component");
         auto* type = detail::SceneType::find(key);
-        if (!type || type->event) return fail("Unsupported world component");
+        if (!type) return fail("Unsupported world component");
         auto* column = owner_->bind(*type, index() + 1);
         if (!column) return fail("World component storage exhausted");
         auto cell = column->cell(index());
         if (cell) return fail("World restore needs a new object");
-        if (auto s = type->restore(in, cell.data); !s) return s;
-        owner_->activate(*this, *column, cell);
+        if (cell.script) {
+            if (auto s = restoreBinding(in, *column, cell); !s) return s;
+        } else {
+            if (auto s = type->restore(in, cell.data); !s) return s;
+            owner_->activate(*this, *column, cell);
+        }
+    }
+    if (lua) {
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+        const auto& host = owner_->host_;
+        unsigned total{};
+        if (host.restore && in.tryRead(total) && total && (GameLimits::dynamic || total <= GameLimits::luaInstances))
+            return host.restore(host.context, *this, total, in);
+#endif
+        return fail("Invalid or unavailable world Lua");
     }
     return {};
 }

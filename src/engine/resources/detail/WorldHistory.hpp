@@ -60,7 +60,7 @@ class WorldHistory {
         if (link && link->key == key) remove(link);
     }
 
-    Status store(unsigned key, unsigned budget, auto encode) {
+    Status store(unsigned key, unsigned budget, auto encode, unsigned capacity = ~0u) {
         auto measure = FixedWriter::measure(key);
         if (auto s = encode(measure); !s) return s;
         auto size = measure.finish();
@@ -68,7 +68,10 @@ class WorldHistory {
 
         auto& link = *find(key);
         const bool replace = link && link->key == key;
-        auto* entry = allocate(key, *size, bytes_ - (replace ? link->allocation() : 0));
+        // The previous copy remains live until encoding succeeds.
+        if (bytes_ > capacity || sizeof(Entry) > capacity - bytes_ || *size > capacity - bytes_ - sizeof(Entry))
+            return fail("Scene history exceeds worldStateBytes");
+        auto* entry = allocate(key, *size, bytes_);
         if (!entry) return fail("Scene journal allocation failed");
         FixedWriter out(entry->data(), *size, key);
         auto s = encode(out);
@@ -94,7 +97,7 @@ class WorldHistory {
         }
         return {};
     }
-    Status read(FixedReader& in, auto limit) {
+    Status read(FixedReader& in, auto limit, unsigned capacity = ~0u) {
         clear();
         unsigned count{}, previous{};
         if (!in.read(count) || count > in.remaining() / (2 * sizeof(unsigned) + FixedReader::headerSize))
@@ -107,6 +110,8 @@ class WorldHistory {
                 return fail("Invalid scene journal entry");
             auto data = in.readBytes(size);
             if (!data || !FixedReader(*data, size, key).valid()) return fail("Invalid scene journal archive");
+            if (sizeof(Entry) > capacity - bytes_ || size > capacity - bytes_ - sizeof(Entry))
+                return fail("Saved history exceeds worldStateBytes");
             auto* entry = allocate(key, size, bytes_);
             if (!entry) return fail("Scene journal allocation failed");
             std::memcpy(entry->data(), *data, size);

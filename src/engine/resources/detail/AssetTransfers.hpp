@@ -34,11 +34,19 @@ struct AssetWork {
     unsigned operationsPerFrame{2}, microsecondsPerFrame{};
 };
 
+// A material descriptor lives in the scene cache. Its base texture and
+// sampler parameters can belong to the world stream.
+struct WorldMaterialAsset {
+    const char* path;
+    unsigned texture;
+};
+
 struct WorldAssetPlan {
     std::span<const WorldAsset> assets;
     std::span<const unsigned> indices, offsets;
     unsigned ramBudget{}, vramBudget{};
     AssetWork work{};
+    std::span<const WorldMaterialAsset> materials{}; // sorted by material path
     static constexpr unsigned budget([[maybe_unused]] unsigned desktop, [[maybe_unused]] unsigned ps1) {
 #if ALPHA_PS1
         return ps1;

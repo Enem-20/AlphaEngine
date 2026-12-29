@@ -90,6 +90,12 @@ public:
     [[nodiscard]] Status loadState(const void* bytes, unsigned size);
     [[nodiscard]] Status write(FixedArchive<false>&);
     [[nodiscard]] Status read(FixedArchive<true>&);
+    [[nodiscard]] bool awake() const noexcept { return awake_; }
+    [[nodiscard]] Status resumeRegion(FixedArchive<true>& in) {
+        auto status = read(in);
+        if (status) enabled_ = false; // OnEnable is due on the next enabled tick.
+        return status;
+    }
     [[nodiscard]] static Status verify(FixedArchive<true>&);
     [[nodiscard]] Status close();
     [[nodiscard]] bool active() const noexcept { return vm_ != nullptr; }

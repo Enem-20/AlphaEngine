@@ -4,6 +4,7 @@
 #include "graphics/DebugPresentation.hpp"
 #include "scene/BuiltinCodec.hpp"
 #include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Engine/RenderQuality.hpp>
 #include <Alpha/Engine/FrameCapture.hpp>
 #include <Alpha/Engine/detail/ModuleService.hpp>
 
@@ -18,6 +19,18 @@ namespace {
 
 static_assert(std::atomic_uint64_t::is_always_lock_free);
 static_assert(std::atomic<std::string*>::is_always_lock_free);
+
+// A renamed built-in keeps its current runtime ID and only accepts the
+// previous ID during save import. The codec checks the actual value layout.
+struct ComponentRename {
+    std::string_view previous, current;
+    const std::type_info* identity;
+};
+
+template<binary::ComponentUpgrade T> constexpr ComponentRename renamed() {
+    return {T::Previous::type, T::type, &typeid(T)};
+}
+constexpr ComponentRename renamedBuiltins[]{renamed<RenderQuality>()};
 
 template<class T> void addBuiltin(Codecs& codecs) {
     codecs.emplace(T::type, builtinCodec<T>());
@@ -107,6 +120,36 @@ World::World(Config options, Jobs pool)
 #  include "BuiltinComponents.inc"
 #endif
     bindings.refresh();
+}
+
+Status World::resolveComponent(std::string& type) {
+    const ComponentRename* rename{};
+    for (const auto& alias : renamedBuiltins) {
+        if (type != alias.previous) continue;
+        if (rename || codecs.contains(type)) return fail("Conflicting component type: " + type);
+        for (auto* entry = gameComponents; entry; entry = entry->next)
+            if (entry->type && type == entry->type) return fail("Conflicting component type: " + type);
+        rename = &alias;
+    }
+    if (rename) type = rename->current;
+    if (auto it = codecs.find(type); it != codecs.end()) {
+        if (rename && *it->second.identity != *rename->identity)
+            return fail("Conflicting component type: " + type);
+        return {};
+    }
+    const ComponentFactory* match = nullptr;
+    for (auto* entry = gameComponents; entry; entry = entry->next) {
+        if (!entry->type || type != entry->type) continue;
+        if (match && *match->make().identity != *entry->make().identity)
+            return fail("Conflicting component type: " + type);
+        match = entry;
+    }
+    if (!match) return fail("Unknown component: " + type);
+    auto codec = match->make();
+    if (rename && *codec.identity != *rename->identity) return fail("Conflicting component type: " + type);
+    auto added = registerCodec(codec);
+    if (!added) return std::unexpected(std::move(added).error());
+    return {};
 }
 
 World::~World() {

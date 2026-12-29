@@ -32,6 +32,24 @@ if(TARGET AlphaPortableLua AND (NOT DEFINED ALPHA_GAME_LUA OR ALPHA_GAME_LUA))
     alpha_add_game(test_packed_world_journal OWN_MAIN MAIN ../world_journal.cpp
         ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
     add_test(NAME packed_world_journal COMMAND test_packed_world_journal)
+    if(ALPHA_FLAG_REFLECTION OR ALPHA_NATIVE_REFLECTION)
+        alpha_add_game(test_world_levels OWN_MAIN MAIN world_levels.cpp
+            ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+        set(world_template "${PROJECT_SOURCE_DIR}/cmake/project/levels/cmake")
+        file(GLOB world_defaults CONFIGURE_DEPENDS "${world_template}/defaults/*.cpp")
+        target_sources(test_world_levels PRIVATE "${world_template}/SceneConstruction.cpp"
+            "${world_template}/ComponentRegistry.cpp" ${world_defaults})
+        target_include_directories(test_world_levels PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/world_levels" "${world_template}")
+        target_compile_definitions(test_world_levels PRIVATE ALPHA_SCENE_SCREENS=1 ALPHA_GAME_SCENES=1)
+        add_test(NAME world_levels COMMAND test_world_levels)
+    endif()
+    alpha_add_game(test_packed_world_scripts OWN_MAIN MAIN ../world_scripts.cpp LUA scene_lua
+        LIMITS "${CMAKE_CURRENT_SOURCE_DIR}/fixed_restore.json"
+        ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+    add_test(NAME packed_world_scripts COMMAND test_packed_world_scripts)
+    alpha_add_game(test_packed_legacy_migration OWN_MAIN MAIN ../legacy_migration.cpp
+        ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+    add_test(NAME packed_legacy_migration COMMAND test_packed_legacy_migration)
 endif()
 
 alpha_add_game(test_scene_materials OWN_MAIN MAIN ../scene_materials.cpp

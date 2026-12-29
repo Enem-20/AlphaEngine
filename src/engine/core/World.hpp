@@ -71,7 +71,7 @@ struct World {
     Status requireOwner() const { return access.requireOwner(); }
     Result<GameCapabilities> graphics() const;
     Result<const Codecs::value_type*> registerCodec(ComponentCodec codec);
-    Status resolveComponent(std::string_view type);
+    Status resolveComponent(std::string& type);
     Status update(float dt, FrameUpdate update);
     Status runFrame(float dt, FrameUpdate update);
     Status presentFrame(float dt);

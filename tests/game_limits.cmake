@@ -73,6 +73,7 @@ function(reject json message)
 endfunction()
 
 reject([=[{"ps1":{"streamBytes":2097153}}]=] "streamBytes exceeds")
+reject([=[{"ps1":{"worldStateBytes":2097153}}]=] "worldStateBytes exceeds")
 reject([=[{"streamBytes":0}]=] "positive 32-bit")
 reject("[" "JSON object")
 reject("[]" "JSON object")

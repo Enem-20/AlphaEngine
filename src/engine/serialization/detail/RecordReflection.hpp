@@ -20,6 +20,13 @@ struct Transient {};
 inline constexpr Transient transient{};
 
 namespace binary {
+// Component codecs opt in to reading one explicit historical layout. An
+// unrelated type alias or a conversion that may throw is not a migration.
+template<class T> concept ComponentUpgrade = requires(const typename T::Previous& old) {
+    { T::upgrade(old) } noexcept;
+    requires std::is_same_v<decltype(T::upgrade(old)), T>;
+};
+
 #if ALPHA_HAS_STATIC_REFLECTION
 template<class T> consteval bool userRecord() {
     if constexpr (!std::is_class_v<T>) return false;

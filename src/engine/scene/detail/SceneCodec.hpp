@@ -121,12 +121,21 @@ class SceneCodec {
                 return fail("Invalid component header");
             previous = key;
             const auto* type = SceneType::find(key);
-            if (!type || type->schema != schema) return fail("Unknown component or incompatible schema");
+            decltype(type->restore) restore;
+            if (type && type->schema == schema) restore = type->restore;
+            else {
+                auto* migration = SceneMigration::find(key, schema, type);
+                if (!migration) return fail("Unknown component or incompatible schema");
+                type = migration->target;
+                restore = migration->restore;
+            }
             SceneColumn* column{};
             if constexpr (reserve) {
                 column = scene.bind(*type, 0);
                 if (!column) return fail("Component storage unavailable");
             } else if constexpr (apply) column = scene.lookup(type->token);
+            if constexpr (apply)
+                if (column->count) return fail("Duplicate component column");
             unsigned next{};
 #if ALPHA_PS1
             unsigned pages{};
@@ -179,7 +188,7 @@ class SceneCodec {
                 }
                 if constexpr (apply) {
                     auto cell = column->cell(index);
-                    if (auto status = type->restore(reader, cell.data); !status) return status;
+                    if (auto status = restore(reader, cell.data); !status) return status;
                     *cell.phase = phase;
 #if ALPHA_PS1
                     if (cell.script) scene.linkScript(scene.at(index), *column, *cell.script);
@@ -187,7 +196,7 @@ class SceneCodec {
                     ++column->count;
                 } else {
                     if (!(live[index / 32] & (1u << (index % 32)))) return fail("Component has no owner");
-                    if (auto status = type->restore(reader, nullptr); !status) return status;
+                    if (auto status = restore(reader, nullptr); !status) return status;
                 }
             }
 #if ALPHA_PS1

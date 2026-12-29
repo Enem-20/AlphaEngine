@@ -122,14 +122,14 @@ vec3 schlick(vec3 f0,float cosine) {
     float k=1.0-sat(cosine), k2=k*k;
     return mix(f0,vec3(1),k2*k2*k);
 }
-vec3 shadeLight(int i,vec3 p,vec3 n,vec3 view,vec3 base,vec3 f0,float metal,float rough) {
-    vec3 l=lightRow(i,1).xyz;
+float incident(int i,vec3 p,out vec3 l) {
+    l=lightRow(i,1).xyz;
     float energy=1.0;
     if (lightRow(i,0).w>.5) {
         vec3 offset=lightRow(i,0).xyz-p;
         float d2=dot(offset,offset);
         float u=1.0-d2*lightRow(i,1).w;
-        if(u<=0.0 || d2<=1e-10) return vec3(0);
+        if(u<=0.0 || d2<=1e-10) return 0.0;
         l=offset*inversesqrt(d2);
         energy=u*u/(1.0+d2);
         if(lightRow(i,0).w>1.5) {
@@ -138,16 +138,52 @@ vec3 shadeLight(int i,vec3 p,vec3 n,vec3 view,vec3 base,vec3 f0,float metal,floa
             energy*=high<=low ? step(low,a) : smoothstep(low,high,a);
         }
     }
+    return energy;
+}
+vec3 shadeLight(int i,vec3 p,vec3 n,vec3 view,vec3 base,vec3 f0,float metal,float rough) {
+    vec3 l;
+    float energy=incident(i,p,l);
     float nl=sat(dot(n,l));
     if(nl<=0.0 || energy<=0.0) return vec3(0);
     vec3 h=safeUnit(view+l);
     float nh=sat(dot(n,h)), nv=sat(dot(n,view));
     float a=rough*rough, a2=a*a, t=nh*nh*(a2-1.0)+1.0;
-    float k=(rough+1.0)*(rough+1.0)*.125;
+    // Height-correlated Smith masking and shadowing for the GGX lobe.
+    float gv=nl*sqrt(nv*nv*(1.-a2)+a2);
+    float gl=nv*sqrt(nl*nl*(1.-a2)+a2);
     vec3 f=schlick(f0,dot(h,view));
-    vec3 specular=f*(a2/max(1e-10,t*t*4.0*(nl*(1.0-k)+k)*(nv*(1.0-k)+k)));
+    vec3 specular=f*(a2/max(1e-10,2.*t*t*(gl+gv)));
     vec3 diffuse=base*(1.0-f)*(1.0-metal);
     return (specular+diffuse)*lightRow(i,2).rgb*(energy*nl*visibility(i,p,nl));
+}
+
+// Integrate a homogeneous participating medium from the eye to the first
+// visible surface. Camera transmittance is analytic over each segment. The
+// light and shadow samples use the same clusters and atlas as the surface.
+vec3 scatter(vec3 color,vec3 view,float distanceToEye) {
+    float density=params[6].w, g=params[7].w;
+    float stepLength=min(params[8].w,distanceToEye)/8.;
+    float transmission=exp(-density*stepLength);
+    float remaining=1.;
+    vec3 sum=vec3(0.);
+    for(int s=0;s<8;++s) {
+        vec3 p=params[4].xyz-view*((float(s)+.5)*stepLength);
+        ivec2 range=lightRange(p);
+        vec3 light=vec3(0.);
+        for(int j=range.x;j<range.y;++j) {
+            int i=lightAt(j);
+            vec3 l;
+            float energy=incident(i,p,l);
+            if(energy<=0.) continue;
+            float d=max(.001,1.+g*g+2.*g*dot(view,l));
+            float phase=(1.-g*g)*.07957747/(d*sqrt(d));
+            light+=lightRow(i,2).rgb*(energy*phase*visibility(i,p,1.));
+        }
+        sum+=light*(remaining*(1.-transmission));
+        remaining*=transmission;
+        if(remaining<.001) break;
+    }
+    return sum+color*remaining;
 }
 vec3 environment(vec3 p,vec3 r,float rough) {
     vec3 result=vec3(0);
@@ -195,7 +231,16 @@ vec4 shade(vec2 uv,vec4 tint) {
         if(params[5].w>.5 && lightRow(j,2).w>.5) continue;
         color+=shadeLight(j,p,n,view,base,f0,metal,rough);
     }
-    if(params[5].y>0.0)
-        color+=environment(p,reflect(-view,n),rough)*schlick(f0,dot(n,view))*params[5].y*(1.0-.5*rough);
+    if(params[5].y>0.0) {
+        // Rough surfaces approach a softer grazing response. The HDR alpha
+        // channel above 1 is reserved for opaque screen-reflection weights.
+        float grazing=1.-sat(dot(n,view));
+        float g2=grazing*grazing;
+        vec3 f=mix(f0,max(f0,vec3(1.-rough)),g2*g2*grazing)*params[5].y;
+        color+=environment(p,reflect(-view,n),rough)*f/(1.+rough*rough);
+        if(params[9].w>0.)
+            texel.a=1.+params[9].w*(1.-rough)*(1.-rough)*max(f.r,max(f.g,f.b));
+    }
+    if(params[6].w>0.) color=scatter(color,view,length(params[4].xyz-p));
     return vec4(params[13].w>.5 ? color : encode(color),texel.a);
 }

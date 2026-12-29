@@ -121,7 +121,7 @@ void rollback(Runtime& runtime, Journal& journal) {
     auto* incoming = MUST(runtime.createObject("Incoming"));
     MUST(incoming->addBehaviour("Lua", "rejectRestore.lua"));
     auto probe = FixedWriter::measure(0);
-    CHECK_ERROR(incoming->captureRegion(probe));
+    MUST(incoming->captureRegion(probe));
     incoming->transform().position.x = 7;
     journal.current = 10;
     auto rejected = MUST(runtime.serializeGame());

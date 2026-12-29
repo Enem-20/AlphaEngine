@@ -113,6 +113,8 @@ public:
         cube=environment.texture?environment.texture:shadow;
         packet->textures={&shadow,&cube};
         if (!clustered.empty()) {
+            // Rays travel through cells between the eye and the receivers.
+            if (quality.volumeDensity > 0) volume_.include(eye_, 0);
             auto table=grid_.prepare(host,volume_,clustered,lighting.data.lights[0]);
             if (!table) return std::unexpected(table.error());
             auto& image=packet->images["lightGrid"];
@@ -125,6 +127,12 @@ public:
         std::size_t offset{};
         for (auto& receiver:receivers_) {
             objectData(lighting.data,receiver.pose,receiver.surface,eye_);
+            // The six baked irradiance rows only use RGB. Keep the same
+            // fixed 240-word shader block on both desktop backends.
+            lighting.data.baked[0][3]=quality.volumeDensity;
+            lighting.data.baked[1][3]=quality.volumeAnisotropy;
+            lighting.data.baked[2][3]=quality.volumeDistance;
+            lighting.data.baked[3][3]=receiver.quad->blend == MaterialBlend::Opaque ? quality.screenReflections : 0.f;
             auto block=std::span(packet->words).subspan(offset,words);
             std::memcpy(block.data(),&lighting.data,sizeof(Parameters));
             offset+=words;

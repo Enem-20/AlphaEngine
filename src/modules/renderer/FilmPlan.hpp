@@ -62,19 +62,24 @@ class FilmPlan {
                              .params=params,.extent={.scale=scale}});
             return unsigned(nodes.size()-1);
         };
-        if (q.ssao) {
+        if (q.cameraDepth()) {
             nodes.push_back({.kind=GraphKind::Depth,.name="Camera depth",.target="Depth",
                              .firstPass=depthPass,.passCount=1});
-            current = effect("SSAO", FilmStage::Ambient, {current,1}, {q.aoStrength,focal});
+            if (q.ssao)
+                current = effect("SSAO", FilmStage::Ambient, {current,1}, {q.aoStrength,focal,q.aoRadius,q.aoBias});
+            if (q.screenReflections > 0)
+                current = effect("Screen reflections", FilmStage::Reflect, {current,1}, {q.reflectionDistance,focal});
         }
         if (q.bloom) {
             auto x = effect("Bloom X",FilmStage::Threshold,{current},{2,0,q.bloomThreshold},.5);
             auto y = effect("Bloom Y",FilmStage::Blur,{x},{0,1},.5);
             current = effect("Bloom and tone mapping", FilmStage::Combine, {current,y},
                              {q.exposure,q.bloomStrength});
-        } else if (q.toneMap) {
+        } else if (q.hdr()) {
             current = effect("Tone mapping",FilmStage::Resolve,{current},{q.exposure});
         }
+        if (q.grade())
+            current = effect("Color grading", FilmStage::Grade, {current}, {q.contrast,q.saturation,q.vignette});
         for (const auto& e : base.effects) {
             nodes.push_back({.kind=GraphKind::Fullscreen,.name=e.name,.target=e.name,
                              .inputs={current},.program=e.program,.params=e.params});
@@ -90,13 +95,13 @@ class FilmPlan {
 
 public:
     Style compose(const Host& host, Snapshot& scene, const Style& base, const RenderQuality& q, float focal) {
-        if ((base && base->graph) || (!q.hdr() && !q.ssao) || scene.meshes.empty()) {
+        if ((base && base->graph) || (!q.hdr() && !q.ssao && !q.grade()) || scene.meshes.empty()) {
             result_.reset();
             source_.reset();
             return base;
         }
-        if (q.ssao) depth(host,scene);
-        if (!result_ || source_!=base || last_!=q || (q.ssao && focal!=focal_)) {
+        if (q.cameraDepth()) depth(host,scene);
+        if (!result_ || source_!=base || last_!=q || (q.cameraDepth() && focal!=focal_)) {
             static const FrameStyle defaults{};
             result_ = make(host,q,base ? *base : defaults,focal);
             last_=q;

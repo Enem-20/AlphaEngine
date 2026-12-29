@@ -1,5 +1,6 @@
 #pragma once
 #include <Alpha/Engine/Authoring/TerrainScene.hpp>
+#include <Alpha/Engine/GameLimits.hpp>
 #include "Project.hpp"
 #include "WorldMap.hpp"
 
@@ -17,18 +18,24 @@ class WorldStudio {
     int route_{}, object_{-1}, point_{-1}, scroll_{}, panelHeight_{};
     bool dragging_{}, moved_{};
     bool memory_{};
-    unsigned desktop_{64 * 1024 * 1024}, ps1_{32768};
+    Alpha::Engine::WorldLimits desktop_{}, ps1_{};
     Authoring::WorldBudget pcBudget_{}, discBudget_{};
     Authoring::WorldRoute& route() { return doc_.value.routes[route_]; }
     void limits() {
+        desktop_ = Alpha::Engine::desktopWorldLimits;
+        ps1_ = Alpha::Engine::ps1WorldLimits;
         auto data = Vcs::OfflineEdits::read(doc_.root / "limits.json");
         if (!data) return;
         auto json = Alpha::Json::Codec{}.parse(*data);
         if (!json) return;
-        auto value = [](const Alpha::Json::Value* section, unsigned& out) {
-            if (section)
-                if (auto* entry = section->find("streamBytes"))
+        auto value = [](const Alpha::Json::Value* section, Alpha::Engine::WorldLimits& limits) {
+            if (!section) return;
+            auto read = [&](const char* key, unsigned& out) {
+                if (auto* entry = section->find(key))
                     if (auto n = entry->getIf<std::int64_t>(); n && *n > 0 && *n <= 0xffffffffu) out = unsigned(*n);
+            };
+            read("streamBytes", limits.streamBytes);
+            read("worldStateBytes", limits.worldStateBytes);
         };
         value(&*json, desktop_);
         value(&*json, ps1_);
@@ -57,8 +64,8 @@ class WorldStudio {
         bake_ = Authoring::WorldBuilder::bake(source_, doc_.value.settings);
         if (bake_) {
             const auto maximum = doc_.value.settings.budget;
-            pcBudget_ = bake_->forecast(std::min(maximum, desktop_), false);
-            discBudget_ = bake_->forecast(std::min(maximum, ps1_), true);
+            pcBudget_ = bake_->forecast(std::min(maximum, desktop_.streamBytes), false);
+            discBudget_ = bake_->forecast(std::min(maximum, ps1_.streamBytes), true);
             assets_ = files_.partition(*bake_);
             map_.cache(bake_->grid);
         }
@@ -213,7 +220,8 @@ class WorldStudio {
                 bake_->regions, [&](auto& r) { return std::ranges::binary_search(r.objects, item.id); });
             ui.text({10, y, 296, 22},
                     std::string(roles[int(rule.role == WalkRole::Auto ? item.role : rule.role)]) +
-                        (managed ? " / streamed" : " / stays loaded"),
+                        (managed ? " / streamed" : " / stays loaded") +
+                        (item.scripted ? " / Lua" : ""),
                     Palette::secondary);
         }
         y += 28;
@@ -319,13 +327,21 @@ class WorldStudio {
                     ram > r || video > v ? Palette::warning : Palette::muted);
             y += 26;
         };
+        auto stateCap = [&](unsigned amount, unsigned cap) {
+            const auto size = cap % 1024 ? std::to_string(cap) + " B" : std::to_string(cap / 1024) + " KiB";
+            ui.text({10, y, 296, 24}, "All scenes  " + size,
+                    amount > cap ? Palette::warning : Palette::muted);
+            y += 26;
+        };
         budget("PC RAM (KiB)", s.ram, 1u << 30);
         budget("PC VRAM (KiB)", s.vram, 1u << 30);
         budget("PC state (KiB)", s.state, 1u << 30);
+        stateCap(s.state, desktop_.worldStateBytes);
         largest(assets_.largestRam, assets_.largestVram, s.ram, s.vram);
         budget("PS1 RAM (KiB)", s.psRam, 2u << 20);
         budget("PS1 VRAM (KiB)", s.psVram, 1u << 20);
         budget("PS1 state (KiB)", s.psState, 2u << 20);
+        stateCap(s.psState, ps1_.worldStateBytes);
         largest(assets_.largestPsRam, assets_.largestPsVram, s.psRam, s.psVram);
         field("Asset ops/frame", s.assetOperations,
               [&](int d) { s.assetOperations = unsigned(std::clamp(int(s.assetOperations) + d, 1, 64)); });

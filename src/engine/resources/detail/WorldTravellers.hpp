@@ -47,6 +47,22 @@ class WorldTravellers {
         Vec3 position{};
         unsigned bytes() const { return sizeof(Entry) + state.size; }
         bool dynamic() const { return slot == none; }
+        // Roots are ordered by key. Descendants immediately follow their root
+        // and inherit its destination, including in the on-disk representation.
+        bool child() const { return region == none; }
+        Entry* after() const {
+            auto* p = next;
+            while (p && p->child()) p = p->next;
+            return p;
+        }
+        auto members(auto& runtime) const {
+            return [this, &runtime](auto visit) {
+                const auto* end = after();
+                for (auto* p = this; p != end; p = p->next)
+                    if (p->handle)
+                        if (auto* object = runtime.findObject(p->handle)) visit(*object);
+            };
+        }
         unsigned destination(Vec3 point, auto& nearest) const {
             if (point.x == position.x && point.y == position.y && point.z == position.z) return region;
             return nearest(point);
@@ -63,7 +79,7 @@ class WorldTravellers {
                         const auto n = unsigned(name.size());
                         for (unsigned i = 0; i < n; ++i)
                             if (!name.data()[i]) return fail("Invalid traveller name");
-                        if (!out.write(n + 1) || !out.writeBytes(name.data(), n) || !out.write(char{}))
+                        if (!out.tryWrite(n + 1) || !out.writeBytes(name.data(), n) || !out.tryWrite(char{}))
                             return fail("Cannot store traveller name");
                     } else return fail("Missing traveller name");
                 }
@@ -84,7 +100,7 @@ class WorldTravellers {
             if (!in.valid()) return fail("Invalid traveller state");
             if (!dynamic()) return "";
             unsigned n{};
-            if (!in.read(n) || !n || (!GameLimits::dynamic && n > GameLimits::objectNameBytes))
+            if (!in.tryRead(n) || !n || (!GameLimits::dynamic && n > GameLimits::objectNameBytes))
                 return fail("Invalid traveller name length");
             auto data = in.readBytes(n);
             if (!data || (*data)[n - 1]) return fail("Incomplete traveller name");
@@ -116,15 +132,11 @@ class WorldTravellers {
                 if (!dynamic()) (void)scenes.releaseWorld(runtime, slot);
                 return fail("Traveller spawn missing");
             }
-            auto result = object->restoreRegion(in);
-            if (result) result = in.finish();
-            if (!result) {
-                if (auto s = release(runtime, scenes, object->id()); !s) return s;
-                return result;
-            }
+            // A failed restore is cleaned up with the rest of the group.
             handle = object->id();
+            if (auto s = object->restoreRegion(in); !s) return s;
+            if (auto s = in.finish(); !s) return s;
             position = object->transform().position;
-            if (!dynamic()) scenes.restoredWorld(runtime, slot);
             return {};
         }
     };
@@ -133,7 +145,7 @@ class WorldTravellers {
 
     unsigned available() const { return bytes_ < limit_ ? limit_ - bytes_ : 0; }
     Result<Entry*> insert(Entry*& link, unsigned key, unsigned slot, unsigned region, Handle handle) {
-        if (!key || region == none) return fail("Invalid traveller key or region");
+        if (!key || (slot == none && region == none)) return fail("Invalid traveller key or region");
         if (sizeof(Entry) > available()) return fail("Traveller state budget exceeded");
         auto* memory = sceneArena().allocate(sizeof(Entry));
         if (!memory) return fail("Traveller allocation failed");
@@ -149,9 +161,105 @@ class WorldTravellers {
         sceneArena().release(item);
     }
     const Entry* lookup(unsigned key) const {
-        auto* p = head_;
-        while (p && p->key < key) p = p->next;
-        return p && p->key == key ? p : nullptr;
+        for (auto* p = head_; p; p = p->next)
+            if (p->key == key) return p;
+        return nullptr;
+    }
+    Entry** before(unsigned key) {
+        auto** link = &head_;
+        while (*link && ((*link)->child() || (*link)->key < key)) link = &(*link)->next;
+        return link;
+    }
+
+    Status add(Entry*& link, unsigned key, unsigned slot, auto& object, unsigned region) {
+        const Handle handle = object.id();
+        if (!handle) return fail("Missing traveller");
+        for (auto* p = head_; p; p = p->next)
+            if (p->key == key || p->handle == handle || (slot != none && p->slot == slot))
+                return fail("Duplicate traveller");
+        auto check = FixedWriter::measure(key);
+        if (auto s = object.captureRegion(check); !s) return s;
+        auto entry = insert(link, key, slot, region, handle);
+        if (!entry) return fail(entry.error());
+        (*entry)->position = object.transform().position;
+        return {};
+    }
+
+    void discardStates(Entry* root) {
+        auto* end = root->after();
+        for (auto* p = root; p != end; p = p->next) {
+            bytes_ -= p->state.size;
+            p->state.clear();
+        }
+    }
+    static Status release(Entry* root, auto& runtime, auto& scenes) {
+        auto* end = root->after();
+        for (auto* p = root; p != end; p = p->next) {
+            if (!p->handle) continue;
+            if (auto s = p->release(runtime, scenes, p->handle); !s) return s;
+            p->handle = 0;
+        }
+        return {};
+    }
+    static Status spawn(Entry* root, auto& runtime, auto& scenes) {
+        auto* end = root->after();
+        for (auto* p = root; p != end; p = p->next)
+            if (p->state.size && !p->handle)
+                if (auto s = p->wake(runtime, scenes); !s) return s;
+        return {};
+    }
+    void publish(Entry* root, auto& runtime, auto& scenes) {
+        auto* end = root->after();
+        for (auto* p = root; p != end; p = p->next)
+            if (!p->dynamic() && p->handle) scenes.restoredWorld(runtime, p->slot);
+        discardStates(root);
+    }
+
+    // Capture every member before releasing the first handle. The snapshots
+    // also let us rebuild a released prefix if a scene rejects a later release.
+    Status sleep(Entry* root, auto& runtime, auto& scenes, unsigned region) {
+        auto* end = root->after();
+        for (auto* p = root; p != end; p = p->next) {
+            if (!p->handle) continue;
+            Snapshot state;
+            auto* object = runtime.findObject(p->handle);
+            if (auto s = p->capture(*object, state, available()); !s) {
+                discardStates(root);
+                return s;
+            }
+            p->state.data = std::exchange(state.data, nullptr);
+            p->state.size = state.size;
+            bytes_ += state.size;
+        }
+        auto s = release(root, runtime, scenes);
+        if (!s) {
+            const Vec3 previous = root->position;
+            if (auto rebuilt = spawn(root, runtime, scenes); !rebuilt) {
+                // Retain the complete snapshots if even rollback fails.
+                root->region = region;
+                (void)release(root, runtime, scenes);
+                return rebuilt;
+            }
+            root->position = previous;
+            publish(root, runtime, scenes);
+        }
+        return s;
+    }
+    Status wake(Entry* root, auto& runtime, auto& scenes, auto& assets) {
+        if (assets.pending(root->key)) return {};
+        auto prepare = [&]() -> Result<bool> {
+            if (auto s = spawn(root, runtime, scenes); !s) return fail(s.error());
+            return assets.wake(root->key, root->region, root->members(runtime));
+        };
+        auto ready = prepare();
+        if (ready && *ready) {
+            publish(root, runtime, scenes);
+            return {};
+        }
+        if (!ready) assets.drop(root->key);
+        if (auto s = release(root, runtime, scenes); !s) return s;
+        if (!ready) return fail(ready.error());
+        return {};
     }
 
   public:
@@ -170,9 +278,11 @@ class WorldTravellers {
     void limit(unsigned bytes) { limit_ = bytes; }
     unsigned bytes() const { return bytes_; }
     unsigned bytes(unsigned region) const {
-        unsigned n{};
-        for (auto* p = head_; p; p = p->next)
-            if (p->region == region) n += p->bytes();
+        unsigned n{}, current = none;
+        for (auto* p = head_; p; p = p->next) {
+            if (!p->child()) current = p->region;
+            if (current == region) n += p->bytes();
+        }
         return n;
     }
     unsigned saved() const {
@@ -182,9 +292,11 @@ class WorldTravellers {
         return n;
     }
     unsigned count(unsigned region) const {
-        unsigned n{};
-        for (auto* p = head_; p; p = p->next)
-            n += p->region == region && p->handle;
+        unsigned n{}, current = none;
+        for (auto* p = head_; p; p = p->next) {
+            if (!p->child()) current = p->region;
+            n += current == region && p->handle;
+        }
         return n;
     }
     bool owns(unsigned slot) const {
@@ -194,68 +306,112 @@ class WorldTravellers {
         return false;
     }
     Status track(unsigned key, unsigned slot, auto& object, unsigned region) {
-        const Handle handle = object.id();
-        if (!handle) return fail("Missing traveller");
-        auto** link = &head_;
-        for (auto* p = head_; p; p = p->next) {
-            if (p->key == key || p->handle == handle || (slot != none && p->slot == slot))
-                return fail("Duplicate traveller");
-            if (p->key < key) link = &p->next;
+        if (region == none) return fail("Invalid traveller region");
+        return add(*before(key), key, slot, object, region);
+    }
+    Status follow(unsigned key, unsigned slot, auto& runtime, auto& scenes, auto slots, auto nearest) {
+        auto* root = scenes.object(runtime, slot);
+        if (!root) return fail("Traveller is not loaded");
+        if constexpr (!requires { scenes.parent(slot); })
+            return track(key, slot, *root, nearest(root->transform().position));
+        else {
+            if (scenes.parent(slot) >= 0) return fail("Follow the root of the hierarchy");
+            // Use the staged list itself as the breadth-first queue. No
+            // recursion or whole-scene scratch allocation, even for deep trees.
+            WorldTravellers pending;
+            pending.limit(available());
+            if (auto s = pending.track(key, slot, *root, nearest(root->transform().position)); !s) return s;
+            const auto& level = scenes.currentLevel();
+            auto** tail = &pending.head_->next;
+            for (auto* parent = pending.head_; parent; parent = parent->next) {
+                if (owns(parent->slot)) return fail("Duplicate traveller");
+                for (unsigned i = 0; i < level.count; ++i) {
+                    if (scenes.parent(i) != int(parent->slot)) continue;
+                    bool managed = false;
+                    for (unsigned member : slots) managed |= member == i;
+                    auto* child = managed ? scenes.object(runtime, i) : nullptr;
+                    if (!child) return fail("Traveller hierarchy must be loaded in one streamed region");
+                    if (auto s = pending.add(*tail, level.sourceIds[i], i, *child, none); !s) return s;
+                    tail = &(*tail)->next;
+                }
+            }
+            auto** link = before(key);
+            *tail = *link;
+            *link = std::exchange(pending.head_, nullptr);
+            bytes_ += pending.bytes_;
+            return {};
         }
-        auto check = FixedWriter::measure(key);
-        if (auto s = object.captureRegion(check); !s) return s;
-        auto entry = insert(*link, key, slot, region, handle);
-        if (!entry) return fail(entry.error());
-        (*entry)->position = object.transform().position;
-        return {};
     }
     bool tracked(unsigned key) const { return lookup(key) != nullptr; }
     auto* find(auto& runtime, unsigned key) const {
         auto* p = lookup(key);
-        return p && p->handle ? runtime.findObject(p->handle) : nullptr;
+        return p && p->handle && !p->state.size ? runtime.findObject(p->handle) : nullptr;
     }
     void eachLive(auto visit) const {
         for (auto* p = head_; p; p = p->next)
             if (p->dynamic() && p->handle) visit(p->handle);
     }
-    Status update(auto& runtime, auto& scenes, auto nearest, auto resident) {
+    void syncTransforms(auto& runtime, auto& scenes) const {
+        if constexpr (requires { scenes.sync(runtime); }) {
+            for (auto* p = head_; p; p = p->next)
+                if (p->child() && p->handle) {
+                    scenes.sync(runtime);
+                    break;
+                }
+        }
+    }
+    Status sync(auto& runtime, auto& scenes, auto nearest, auto& assets) {
+        syncTransforms(runtime, scenes);
+        for (auto* root = head_; root; root = root->after()) {
+            if (!root->handle || root->state.size) continue;
+            auto* object = runtime.findObject(root->handle);
+            if (!object) continue;
+            const unsigned region = root->destination(object->transform().position, nearest);
+            if (region == none) return fail("Invalid traveller region");
+            if (auto s = assets.sync(root->key, region, root->members(runtime)); !s) return s;
+        }
+        return {};
+    }
+    Status update(auto& runtime, auto& scenes, auto nearest, auto resident, auto& assets) {
         // Release departing objects before requesting any new runtime slots.
         for (auto** link = &head_; *link;) {
-            auto& item = **link;
-            if (item.handle) {
-                auto* object = runtime.findObject(item.handle);
+            auto* root = *link;
+            auto* end = root->after();
+            if (root->state.size) {
+                // Retry an interrupted rollback before considering a wake.
+                if (auto s = release(root, runtime, scenes); !s) return s;
+                if (!resident(root->region)) assets.drop(root->key);
+            } else if (root->handle || root->next != end) {
+                auto* object = runtime.findObject(root->handle);
                 if (!object) {
-                    if (item.dynamic()) {
+                    assets.drop(root->key);
+                    if (root->dynamic()) {
                         drop(*link);
                         continue;
                     }
-                    if (auto s = scenes.releaseWorld(runtime, item.slot); !s) return s;
-                    item.handle = 0;
+                    if (auto s = release(root, runtime, scenes); !s) return s;
                 } else {
+                    for (auto* p = root->next; p != end; p = p->next) {
+                        if (!p->handle || runtime.findObject(p->handle)) continue;
+                        if (auto s = scenes.releaseWorld(runtime, p->slot); !s) return s;
+                        p->handle = 0;
+                    }
                     const auto point = object->transform().position;
-                    const unsigned region = item.destination(point, nearest);
+                    const unsigned region = root->destination(point, nearest);
                     if (region == none) return fail("Invalid traveller region");
                     if (!resident(region)) {
-                        Snapshot state;
-                        if (auto s = item.capture(*object, state, available()); !s) return s;
-                        if (auto s = item.release(runtime, scenes, item.handle); !s) return s;
-                        item.handle = 0;
-                        item.state.data = std::exchange(state.data, nullptr);
-                        item.state.size = state.size;
-                        bytes_ += state.size;
+                        if (auto s = sleep(root, runtime, scenes, region); !s) return s;
+                        assets.drop(root->key);
                     }
-                    item.region = region;
-                    item.position = point;
+                    root->region = region;
+                    root->position = point;
                 }
             }
-            link = &item.next;
+            do { link = &(*link)->next; } while (*link != end);
         }
-        for (auto* p = head_; p; p = p->next)
-            if (p->state.size && resident(p->region)) {
-                if (auto s = p->wake(runtime, scenes); !s) return s;
-                bytes_ -= p->state.size;
-                p->state.clear();
-            }
+        for (auto* root = head_; root; root = root->after())
+            if (root->state.size && resident(root->region))
+                if (auto s = wake(root, runtime, scenes, assets); !s) return s;
         return {};
     }
 
@@ -268,19 +424,21 @@ class WorldTravellers {
         for (auto* p = head_; p; p = p->next)
             if (!p->dynamic() || p->state.size || runtime.findObject(p->handle)) ++count;
         if (auto s = out.write(count); !s) return s;
+        bool deleted{};
         for (auto* p = head_; p; p = p->next) {
-            auto* object = p->handle ? runtime.findObject(p->handle) : nullptr;
-            if (!object && p->dynamic() && !p->state.size) continue;
+            auto* object = p->handle && !p->state.size ? runtime.findObject(p->handle) : nullptr;
+            if (!p->child()) deleted = !object && !p->state.size;
+            if (deleted && p->dynamic()) continue;
             unsigned region = p->region;
             Snapshot live;
-            if (object) {
-                region = p->destination(object->transform().position, nearest);
-                if (region == none) return fail("Invalid traveller region");
+            if (object && !deleted) {
+                if (!p->child()) region = p->destination(object->transform().position, nearest);
+                if (!p->child() && region == none) return fail("Invalid traveller region");
                 if (auto s = p->capture(*object, live, remaining); !s) return s;
                 remaining -= live.size;
             }
             const auto& state = object ? live : p->state;
-            if (!out.write(p->key, p->slot, region, state.size) || !out.writeBytes(state.data, state.size))
+            if (!out.tryWrite(p->key, p->slot, region, state.size) || !out.writeBytes(state.data, state.size))
                 return fail("Cannot store traveller");
         }
         return {};
@@ -289,19 +447,27 @@ class WorldTravellers {
         WorldTravellers pending;
         pending.limit(limit_);
         unsigned count{}, previous{};
-        if (!in.read(count) || count > limit_ / sizeof(Entry) || count > in.remaining() / (4 * sizeof(unsigned)))
+        if (!in.tryRead(count) || count > limit_ / sizeof(Entry) || count > in.remaining() / (4 * sizeof(unsigned)))
             return fail("Invalid traveller count");
-        // Registration keeps the list ordered, so dynamic saves load in a single pass.
+        // The reserved region value marks an authored descendant. Single
+        // object saves from earlier versions have the same wire format.
+        Entry* root{};
         auto** tail = &pending.head_;
         for (unsigned i = 0; i < count; ++i) {
             unsigned key{}, slot{}, region{}, size{};
-            if (!in.read(key, slot, region, size) || key <= previous || region == none ||
-                (!size && slot == none) || !validate(key, slot, region) || pending.owns(slot))
+            if (!in.tryRead(key, slot, region, size)) return fail("Truncated traveller entry");
+            const bool child = region == none;
+            if ((child && (!root || root->dynamic() || slot == none || (!root->state.size && size))) ||
+                (!child && key <= previous) || (!size && slot == none) ||
+                !validate(key, slot, child ? root->region : region) || pending.owns(slot))
                 return fail("Invalid traveller entry");
             auto entry = pending.insert(*tail, key, slot, region, 0);
             if (!entry) return fail(entry.error());
             tail = &(*entry)->next;
-            previous = key;
+            if (!child) {
+                root = *entry;
+                previous = key;
+            }
             if (!size) continue;
             auto bytes = in.readBytes(size);
             auto& state = (*entry)->state;

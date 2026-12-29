@@ -234,6 +234,40 @@ class SceneBehaviours {
         return enabled ? script.update(dt) : Status{};
     }
 
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
+    Status captureRegion(unsigned id, GameWriter& out) {
+        for (auto* e = head_; e; e = e->next) {
+            if (e->owner != id) continue;
+            const auto length = unsigned(std::strlen(e->path));
+            auto& script = e->lua.script_;
+            // Fresh defaults must be stable across VMs. The state table may
+            // contain the current handle or have a different iteration order.
+            if (!out.write(e->enabled, script.awake(), length) || !out.writeBytes(e->path, length))
+                return fail("Cannot write world Lua binding");
+            if (script.awake())
+                if (auto status = script.write(out); !status) return status;
+        }
+        return {};
+    }
+
+    Status restoreRegion(SceneObject& object, unsigned count, GameReader& in) {
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned length{};
+            bool enabled{}, awake{};
+            if (!in.read(enabled, awake, length) || !length) return fail("Invalid world Lua binding");
+            auto path = in.readBytes(length);
+            if (!path) return fail(path.error());
+            auto source = GameScripts::lookup(reinterpret_cast<const char*>(*path), length);
+            auto entry = attach(object, source, last_ + 1, enabled);
+            if (!entry) return fail(entry.error());
+            ++last_;
+            if (awake)
+                if (auto s = (*entry)->lua.script_.resumeRegion(in); !s) return s;
+        }
+        return {};
+    }
+#endif
+
     Status records(GameReader& in, SceneObjects* objects, const SceneOwners* owners, unsigned count, unsigned last) {
         unsigned previous = 0;
         for (unsigned i = 0; i < count; ++i) {
@@ -306,9 +340,16 @@ public:
             },
 #if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_GAME_WORLDS
             [](void* ctx, unsigned id) {
+                unsigned count{};
                 for (auto* e = static_cast<SceneBehaviours*>(ctx)->head_; e; e = e->next)
-                    if (e->owner == id) return true;
-                return false;
+                    count += e->owner == id;
+                return count;
+            },
+            [](void* ctx, unsigned id, GameWriter& out) {
+                return static_cast<SceneBehaviours*>(ctx)->captureRegion(id, out);
+            },
+            [](void* ctx, SceneObject& object, unsigned count, GameReader& in) {
+                return static_cast<SceneBehaviours*>(ctx)->restoreRegion(object, count, in);
             }
 #endif
         };

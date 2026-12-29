@@ -28,6 +28,8 @@ inline Status checkWorldDependencies(const std::filesystem::path& root, Scene sc
     auto deps = files.partition(bake);
     if (deps.assets.size() != 2 || deps.largestVram != 140 || deps.largestPsVram != 16)
         return fail("Incorrect world mesh or texture budget");
+    if (deps.materials.size() != 1 || deps.materials[0].first != "world-test.mat" || deps.materials[0].second != 1)
+        return fail("Missing material texture binding for moving actors");
     const auto forecast = World::Output::forecast(bake, deps);
     auto check = [&](const char* platform, const char* key, unsigned expected) {
         const auto* field = forecast.at(platform).find(key);
@@ -41,6 +43,7 @@ inline Status checkWorldDependencies(const std::filesystem::path& root, Scene sc
     bake.interests = {8,9};
     auto manifest = World::Output::manifest("WorldFixture", World::Draft{}, bake, deps);
     if (!manifest || !manifest->contains("WorldAssetPlan assets") || !manifest->contains("world-test.bmp") ||
+        !manifest->contains("WorldMaterialAsset materials") || !manifest->contains("world-test.mat") ||
         !manifest->contains("interests[]{8,9,}") || !manifest->contains("stateBudget") ||
         deps.costs.size() != 1 || deps.costs[0].psVram != 16)
         return fail("Missing generated world dependencies");

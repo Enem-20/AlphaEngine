@@ -20,6 +20,7 @@ struct WorldObject {
     // Optional authored walkable surface, in world space. Its box represents
     // the streaming extent only, not a horizontal navigation plane.
     std::vector<std::array<Vec3,3>> triangles;
+    bool scripted{}; // Remain resident until explicitly assigned Stream.
     Vec3 halfBounds() const {
         Levels::Basis b(pose.rotation);
         auto extent = [&](float a, float c, float d) {
@@ -342,7 +343,8 @@ class WorldBuilder {
             for (unsigned n : stack) features[n].root = root;
             const auto& f = features[i];
             if (f.object->persistent || f.object->focus || f.rule.residency == Residency::Always ||
-                (f.rule.residency == Residency::Auto && f.role == WalkRole::Floor && f.object->triangles.empty()))
+                (f.rule.residency == Residency::Auto &&
+                 (f.object->scripted || (f.role == WalkRole::Floor && f.object->triangles.empty()))))
                 pinned[root - 1] = true;
         }
         for (const auto& f : features) {

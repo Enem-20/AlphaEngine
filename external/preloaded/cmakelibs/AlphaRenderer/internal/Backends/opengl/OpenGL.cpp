@@ -231,8 +231,17 @@ struct GLWindow {
             SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1) &&
             SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, primary ? 1 : 0);
         if (auto status = require(configured, "SDL_GL_SetAttribute"); !status) return status;
-        window = SDL_CreateWindow(title, static_cast<int>(width), static_cast<int>(height),
-                                  SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+        const auto createWindow = [&] {
+            return SDL_CreateWindow(title, static_cast<int>(width), static_cast<int>(height),
+                                    SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+        };
+        window = createWindow();
+        // Some window systems expose only RGB visuals for opaque windows.
+        // Keep the requested depth, stencil and MSAA, and retain RGBA in render targets.
+        if (!window && SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0)) {
+            SDL_ClearError();
+            window = createWindow();
+        }
         if (window) context = SDL_GL_CreateContext(window);
         auto created = require(context != nullptr, window ? "SDL_GL_CreateContext" : "SDL_CreateWindow");
         if (primary) SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);

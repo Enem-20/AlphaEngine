@@ -187,7 +187,7 @@ template<class Payload> Status capture(const detail::ObjectState& object, Object
     return {};
 }
 
-template<class Payload> Status validate(detail::World& world, const Scene<Payload>& scene) {
+template<class Payload> Status validate(detail::World& world, Scene<Payload>& scene) {
     if (!scene.nextId || scene.nextId == std::numeric_limits<std::uint64_t>::max())
         return fail("Invalid next object ID");
     const bool ordered = std::ranges::none_of(scene.objects, [](const auto& o) { return !o.behaviours.empty(); }) &&
@@ -199,9 +199,9 @@ template<class Payload> Status validate(detail::World& world, const Scene<Payloa
             return fail("Invalid or duplicate object ID or behaviour handle");
         return {};
     };
-    for (const auto& object : scene.objects) {
+    for (auto& object : scene.objects) {
         if (auto status = checkId(object.id); !status) return status;
-        for (const auto& component : object.components) {
+        for (auto& component : object.components) {
             if (auto status = world.resolveComponent(component.kind); !status) return status;
         }
         for (const auto& script : object.behaviours) {
@@ -338,20 +338,29 @@ Status decodeExtension(std::string& text) {
 
 Status GameObject::captureRegion(FixedArchive<false>& out) const {
     if (auto s = state_->world.requireOwner(); !s) return s;
-    if (state_->scripted || !state_->behaviours.empty()) return fail("A scripted world object must be marked Always");
+#if !ALPHA_DOCUMENT_FORMATS
+    if (state_->scripted) return fail("Script component state unavailable. Mark this object Always");
+#endif
+    for (const auto& b : state_->behaviours) {
+        if (!b->instance || !b->instance->api->save || !b->instance->api->load)
+            return fail("Behaviour needs save and load for streaming: " + b->type);
+    }
     ObjectRecord<std::string> record{};
     if (auto s = capture(*state_, record); !s) return s;
     record.id = 0; // The stable key is the scene ID, not this incarnation's runtime handle.
+    for (auto& script : record.behaviours) script.handle = 0;
     auto data = serialize(record);
     if (!data) return fail(data.error());
     if (data->size() > ~0u || !out.write(unsigned(data->size()))) return fail("World object too large");
     return out.writeBytes(data->data(), unsigned(data->size()));
 }
 
-// Used only for freshly spawned, script-free defaults, before publication.
+// These defaults have never ticked. Release their storage without running events.
 void GameObject::discardRegionDefaults() {
-    if (state_->components.empty()) return;
+    if (state_->components.empty() && state_->behaviours.empty()) return;
+    state_->behaviours.clear();
     state_->components.clear();
+    state_->scripted = 0;
     ++state_->compositionRevision;
     state_->world.scene.invalidateMembership();
     state_->world.scene.invalidateSchedule();
@@ -366,23 +375,33 @@ Status GameObject::restoreRegion(FixedArchive<true>& in) {
     if (!data) return fail(data.error());
     auto record = deserialize<ObjectRecord<std::string>>(
         std::string_view(reinterpret_cast<const char*>(*data), size));
-    if (!record || record->name != state_->name || !record->behaviours.empty())
+    if (!record || record->id || record->name != state_->name)
         return fail("Invalid world object record");
-    return restoreData(state_->world, *state_, *record);
-}
-
-Status detail::World::resolveComponent(std::string_view type) {
-    if (codecs.contains(type)) return {};
-    const ComponentFactory* match = nullptr;
-    for (auto* entry = gameComponents; entry; entry = entry->next) {
-        if (!entry->type || type != entry->type) continue;
-        if (match && *match->make().identity != *entry->make().identity)
-            return fail("Conflicting component type: " + std::string(type));
-        match = entry;
+    auto& world = state_->world;
+    for (auto& component : record->components)
+        if (auto status = world.resolveComponent(component.kind); !status) return status;
+    auto next = world.scene.nextId;
+    for (auto& script : record->behaviours) {
+        const auto* api = world.modules.findBehaviour(script.kind);
+        if (script.handle || !api || !api->save || !api->load || script.argument.find('\0') != std::string::npos ||
+            next == std::numeric_limits<Handle>::max())
+            return fail("Invalid or unavailable world behaviour");
+        script.handle = next++;
     }
-    if (!match) return fail("Unknown component: " + std::string(type));
-    auto added = registerCodec(match->make());
-    if (!added) return std::unexpected(std::move(added).error());
+    if (auto s = restoreData(world, *state_, *record); !s) return s;
+    for (auto& data : state_->components)
+        if (data.script()) data.active = false;
+    if (record->behaviours.empty()) return {};
+    if (auto s = restoreScripts(*state_, *record); !s) return s;
+    // Eviction sent OnDisable. Let the first enabled tick send OnEnable,
+    // while preserving Awake and Start for scripts that already ran.
+    for (auto& b : state_->behaviours) {
+        if (!b->restoringState) continue;
+        b->restoringState = false;
+        b->instance->awake = b->instance->started = true;
+    }
+    world.scene.nextId = next;
+    world.scene.invalidateSchedule();
     return {};
 }
 

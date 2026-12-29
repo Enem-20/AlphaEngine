@@ -23,10 +23,11 @@ struct WorldScene {
             const bool rigid = has(body);
             const bool fixed = rigid && object.bits(body, "fixed", 0);
             const bool focus = has("PlayerInput") || has("CharacterController3D") || object.hasCamera();
-            const bool scripted = std::ranges::any_of(object.components, [](const auto& part) {
-                return part.type.starts_with("Lua/") || part.type.starts_with("UI/");
-            });
-            const bool persistent = scripted || focus || (rigid && !fixed);
+            auto prefix = [&](const char* name) {
+                return std::ranges::any_of(object.components, [&](const auto& part) { return part.type.starts_with(name); });
+            };
+            const bool scripted = prefix("Lua/");
+            const bool persistent = prefix("UI/") || focus || (rigid && !fixed);
             auto pose = object.placement().transform();
             if (flat) {
                 pose = {{pose.position.x, 0, pose.position.y},
@@ -49,14 +50,14 @@ struct WorldScene {
             const bool round = object.bits(body, flat ? "circle" : "sphere", 0);
             const bool capsule = object.bits(body, "capsule", 0);
             auto role = WalkRole::Ignore;
-            if (!persistent && (fixed || (!flat && object.renderable()))) {
+            if (!persistent && !scripted && (fixed || (!flat && object.renderable()))) {
                 const auto& d = pose.scale;
                 const bool floor = !flat && !round && !capsule && d.x >= 2 * d.y && d.z >= 2 * d.y &&
                                    std::abs(Levels::Basis(pose.rotation).up.y) > .5f;
                 role = floor ? WalkRole::Floor : WalkRole::Wall;
             }
             result.objects.push_back({unsigned(object.id), unsigned(object.parent), object.name, pose, role, fixed,
-                                      persistent, focus, round, capsule});
+                                      persistent, focus, round, capsule, {}, scripted});
         }
         // A cross-space parent cannot be made inactive with only one layer loaded.
         for (auto& object : result.objects) {

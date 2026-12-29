@@ -463,6 +463,9 @@ public:
     WorldStream& operator=(const WorldStream&) = delete;
     ~WorldStream() { close(); }
     StreamUsage usage() const { return usage_; }
+    // A change in mobile dependencies can alter which neighbours fit even
+    // when the observer stands still. Keep all completed reads and slots.
+    void refresh() { dirty_ = true; }
 
     // The manifest, paths and hook context must outlive this session. No file payloads
     // are allocated until update requests them.

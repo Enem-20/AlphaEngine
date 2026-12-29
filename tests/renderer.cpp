@@ -269,6 +269,15 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     sun->color = 0x0000ff;
     const auto blue = capture();
     CHECK(blue.blue > blue.red + 80);
+    quality->saturation = 0;
+    const auto gray = capture();
+    CHECK(gray.red == gray.green && gray.green == gray.blue);
+    quality->saturation = 1;
+    quality->volumeDensity = .55f;
+    const auto haze = capture();
+    CHECK(haze.blue > haze.red && haze.total != blue.total);
+    quality->volumeDensity = 0;
+    CHECK(capture().total == blue.total);
 
     // A small step between two adjacent front faces must darken the recessed
     // face when SSAO is enabled, even without light-space shadows.
@@ -281,6 +290,8 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     const auto flat = capture();
     quality->aoStrength = 4;
     CHECK(capture().total < flat.total);
+    quality->aoRadius = .001f;
+    CHECK(capture().total == flat.total);
 
     // A foreground occluder under an angled sun casts onto the background
     // cube outside its own screen-space outline.
@@ -322,10 +333,23 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     // A tiny horizontal cubemap has a green +Z face and black elsewhere.
     // A polished surface at the center of the screen must reflect that face.
     source->setActive(false);
-    MUST(left->addComponent(Surface3D{.metallic=1,.roughness=.08f}));
+    auto* mirror = MUST(left->addComponent(Surface3D{.metallic=1,.roughness=.08f}));
     *quality = {.perPixel=true,.environment="reflection.bmp"};
     const auto reflected = capture();
     CHECK(reflected.green > reflected.red + 100 && reflected.green > reflected.blue + 100);
+    // A polished floor sees the bright cube above it, even without a probe.
+    // The screen-space pass shares the camera depth texture with SSAO.
+    right->setActive(true);
+    right->transform() = {};
+    MUST(right->addComponent(Surface3D{.reflection=0,.emissive=3}));
+    left->transform().position = {0,-.7f,0};
+    left->transform().scale = {8,.1f,6};
+    *quality = {.perPixel=true,.ssao=true,.toneMap=true};
+    const auto floor = capture();
+    quality->screenReflections = 1;
+    CHECK(capture().total > floor.total + 100);
+    mirror->reflection = 0;
+    CHECK(capture().total == floor.total);
     CHECK(timings.gpuUnavailable() || timings.gpuHistory().count);
     checkGpuPasses(timings, backend);
 }

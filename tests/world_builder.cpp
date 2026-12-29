@@ -72,6 +72,12 @@ void packed() {
     source.objects[0].parent = 11;
     CHECK_ERROR(WorldBuilder::bake(source, settings));
     source.objects[0].parent = 0;
+    source.objects[1].scripted = true;
+    CHECK(!MUST(WorldBuilder::bake(source, settings)).managed);
+    settings.rules[154].residency = Residency::Stream;
+    CHECK(!MUST(WorldBuilder::bake(source, settings)).managed);
+    settings.rules[11].residency = Residency::Stream;
+    CHECK(MUST(WorldBuilder::bake(source, settings)).managed == 2);
     source.objects[1].persistent = true;
     CHECK(!MUST(WorldBuilder::bake(source, settings)).managed);
     settings.pitch = .0001f;

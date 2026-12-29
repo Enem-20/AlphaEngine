@@ -4,7 +4,11 @@
 #include <Alpha/Engine/WorldAssets.hpp>
 #include <Alpha/Engine/detail/WorldArchive.hpp>
 #include <Alpha/Engine/detail/StreamModels.hpp>
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <new>
+#include <utility>
 #if ALPHA_PLAY_MODULE
 #include <Alpha/Engine/FrameCapture.hpp>
 #endif
@@ -35,6 +39,35 @@ struct WorldDefinition {
 struct WorldRegionUsage {
     unsigned chunk{}, assets{}, vram{}, state{}, objects{};
     bool pending{}, resident{}, prepared{};
+};
+
+// Temporary scene storage for transactional level changes. On fixed-memory
+// platforms the inactive level occupies arena space only during restoration.
+template<class T> class WorldLevelStage {
+    T* value_{};
+public:
+    WorldLevelStage() = default;
+    WorldLevelStage(const WorldLevelStage&) = delete;
+    WorldLevelStage& operator=(const WorldLevelStage&) = delete;
+    ~WorldLevelStage() { reset(); }
+    T* get() const { return value_; }
+    T* create() {
+        static_assert(alignof(T) <= alignof(std::max_align_t));
+        if (value_) return nullptr;
+        auto* storage = detail::sceneArena().allocate(sizeof(T));
+        if (storage) value_ = ::new (storage) T{};
+        return value_;
+    }
+    void reset() {
+        if (!value_) return;
+        value_->~T();
+        detail::sceneArena().release(std::exchange(value_, nullptr));
+    }
+};
+
+struct WorldStateUsage {
+    unsigned active{}, history{}, budget{};
+    unsigned available() const { return budget - history - active; }
 };
 
 namespace detail {
@@ -132,10 +165,11 @@ class SceneWorld {
     [[no_unique_address]] std::conditional_t<lifecycle, detail::WorldHistory, Empty> history_;
     [[no_unique_address]] std::conditional_t<saves, detail::WorldArchive<RuntimeType>, Empty> archive_;
     std::span<const WorldDefinition> catalog_;
-    bool switching_{};
+    bool switching_{}, restored_{};
+    static constexpr unsigned stateLimit = GameLimits::worldStateBytes;
     detail::RegionBuffer eyes_;
     unsigned eyeCount_{};
-    [[no_unique_address]] std::conditional_t<WithAssets, WorldAssets<Slots, detail::StreamModels<RuntimeType>>, Empty>
+    [[no_unique_address]] std::conditional_t<WithAssets, WorldAssets<Slots, detail::StreamModels<RuntimeType>>, detail::NoWorldAssets>
         assets_;
     WorldStream<Slots, Reader> stream_;
     unsigned revision_{};
@@ -183,13 +217,14 @@ class SceneWorld {
                               },
                               [](void* p, unsigned i) { static_cast<SceneWorld*>(p)->activate(i, false); }};
             if constexpr (lifecycle) {
-                objects_.clear(found->stateBudget);
-                if (history_.bytes()) {
+                const unsigned available = stateLimit - history_.bytes();
+                if (!restored_) objects_.clear(std::min(available, found->stateBudget));
+                if (!restored_ && history_.bytes()) {
                     const auto key = detail::worldKey(*found);
                     auto stored = history_.get(key);
                     if (!stored.empty()) {
                         FixedReader in(stored.data(), unsigned(stored.size()), key);
-                        if (auto s = objects_.read(in, *found, bindings_, level); !s) return s;
+                        if (auto s = objects_.read(in, *found, bindings_, level, available, true); !s) return s;
                         if (auto s = in.finish(); !s) return s;
                     }
                 }
@@ -212,12 +247,15 @@ class SceneWorld {
                 return s;
             }
             world_ = found;
-            if constexpr (lifecycle)
+            if constexpr (lifecycle) {
                 if (history_.bytes()) history_.erase(detail::worldKey(*found));
+                objects_.resizeBudget(std::min(stateLimit - history_.bytes(), found->stateBudget));
+            }
             if constexpr (!lifecycle)
                 for (unsigned i = 0; i < found->regions.size(); ++i)
                     activate(i, false);
         }
+        restored_ = false;
         revision_ = scenes.revision();
         ready_ = true;
         return {};
@@ -266,6 +304,7 @@ class SceneWorld {
 
     void close() {
         ready_ = false;
+        restored_ = false;
         auto* scenes = scenes_;
         scenes_ = nullptr;
         stream_.close();
@@ -302,14 +341,20 @@ class SceneWorld {
     }
     Status stageSave(FixedReader& in) {
         if (auto s = ensure(); !s) return s;
-        return archive_.stage(in, *scenes_, world_, bindings_, catalog_);
+        return archive_.stage(in, *runtime_, *scenes_, world_, bindings_, catalog_, stateUsage().available());
     }
     void finishSave(bool commit) {
-        if (commit) {
+        if (commit && archive_.changingLevel()) {
+            close();
+            restored_ = true;
+        } else if (commit) {
+            if constexpr (WithAssets) assets_.resetTravellers();
             stream_.invalidate();
             eyeCount_ = 0;
         }
         archive_.finish(commit, *runtime_, *scenes_, objects_, history_);
+        if (commit && world_)
+            objects_.resizeBudget(std::min(stateLimit - history_.bytes(), world_->stateBudget));
     }
 
   public:
@@ -331,10 +376,12 @@ class SceneWorld {
         requires lifecycle {
         if (switching_) return fail("World transition already pending");
         if (auto s = connect(runtime, scenes, catalog); !s) return s;
+        if (restored_)
+            if (auto s = ensure(); !s) return s;
         if (world_) {
             auto s = history_.store(detail::worldKey(*world_), world_->stateBudget, [&](FixedWriter& out) {
                 return objects_.write(out, runtime, scenes, *world_, bindings_);
-            });
+            }, stateLimit - objects_.usage().bytes);
             if (!s) return s;
         }
         switching_ = true;
@@ -347,24 +394,15 @@ class SceneWorld {
         else if (world_) history_.erase(detail::worldKey(*world_));
     }
     unsigned historyBytes() const requires lifecycle { return history_.bytes(); }
+    WorldStateUsage stateUsage() const requires lifecycle {
+        return {objects_.usage().bytes, history_.bytes(), stateLimit};
+    }
 
     // Only opt-in travellers pay for position checks. Authored branches
     // stay atomic; their descendants cannot travel on their own.
     Status follow(unsigned sourceId) requires lifecycle {
         if (!world_ || switching_) return fail("No active world");
-        for (unsigned i = 0; i < world_->managed.size(); ++i) {
-            if (world_->managed[i] != sourceId) continue;
-            const unsigned slot = bindings_[i];
-            if constexpr (requires { scenes_->parent(slot); }) {
-                if (scenes_->parent(slot) >= 0) return fail("Traveller must be an independent object");
-                for (unsigned j = 0; j < scenes_->currentLevel().count; ++j)
-                    if (scenes_->parent(j) == int(slot)) return fail("Traveller has children");
-            }
-            auto* obj = scenes_->object(*runtime_, slot);
-            if (!obj) return fail("Traveller is not loaded");
-            return objects_.track(sourceId, slot, *obj, *world_);
-        }
-        return fail("Only streamed objects can follow regions");
+        return objects_.follow(sourceId, *runtime_, *scenes_, *world_, bindings_);
     }
     Status track(unsigned key, auto& object) requires lifecycle {
         if (!world_ || switching_) return fail("No active world");
@@ -386,10 +424,17 @@ class SceneWorld {
         if (auto s = connect(runtime, scenes, catalog); !s) return s;
         if (auto s = ensure(); !s) return s;
         if (!world_) return {};
+        if constexpr (lifecycle) {
+            if (auto s = objects_.sync(runtime, scenes, *world_, assets_); !s) return s;
+            if constexpr (WithAssets) if (assets_.changed()) stream_.refresh();
+        }
         auto result = observe(runtime, scenes, dt);
-        if constexpr (lifecycle)
-            if (result)
-                result = objects_.update(runtime, scenes, *world_, [&](unsigned i) { return !stream_.view(i).empty(); });
+        if constexpr (lifecycle) {
+            if constexpr (WithAssets)
+                if (result) result = assets_.advance(stream_.usage().pending || stream_.usage().transitions);
+            if (result) result = objects_.update(runtime, scenes, *world_,
+                [&](unsigned i) { return !stream_.view(i).empty(); }, assets_);
+        }
 #if ALPHA_PLAY_MODULE
         if constexpr (requires { FrameCapture::world(runtime.draw()); })
             if (result)
@@ -397,7 +442,11 @@ class SceneWorld {
 #endif
         return result;
     }
-    StreamUsage usage() const { return world_ ? stream_.usage() : StreamUsage{}; }
+    StreamUsage usage() const {
+        auto result = world_ ? stream_.usage() : StreamUsage{};
+        if constexpr (WithAssets && lifecycle) result.pending |= assets_.waiting();
+        return result;
+    }
     WorldObjectUsage objectUsage() const {
         if constexpr (lifecycle) return objects_.usage();
         return {};

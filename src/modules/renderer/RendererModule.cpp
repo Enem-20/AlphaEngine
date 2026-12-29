@@ -100,9 +100,12 @@ struct State {
                 q.perPixel = false;
                 q.shadowSize = 0;
                 q.environment.clear();
+                q.volumeDensity = q.screenReflections = 0;
             }
             if (!modern || (style && style->graph) || (choice && !choice->profile.postProcessing)) {
                 q.bloom = q.ssao = q.toneMap = false;
+                q.screenReflections = q.vignette = 0;
+                q.saturation = q.contrast = 1;
             }
         }
         for (auto& options : profiles) options.style.id = options.quality.id = 0;

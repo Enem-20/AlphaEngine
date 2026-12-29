@@ -166,6 +166,25 @@ template <class T> void properties(T& value, auto&& visit) {
         visit("lodDistance", value.lodDistance);
         visit("priority", value.priority);
         visit("environment", value.environment);
+#if !ALPHA_PS1
+        visit("aoRadius", value.aoRadius);
+        visit("aoBias", value.aoBias);
+        visit("screenReflections", value.screenReflections);
+        visit("reflectionDistance", value.reflectionDistance);
+        visit("volumeDensity", value.volumeDensity);
+        visit("volumeAnisotropy", value.volumeAnisotropy);
+        visit("volumeDistance", value.volumeDistance);
+        visit("contrast", value.contrast);
+        visit("saturation", value.saturation);
+        visit("vignette", value.vignette);
+#else
+        // Shared scene files can include desktop effects without reserving
+        // per-object storage for them on the fixed renderer.
+        float ignored{};
+        for (auto name : {"aoRadius","aoBias","screenReflections","reflectionDistance","volumeDensity",
+                          "volumeAnisotropy","volumeDistance","contrast","saturation","vignette"})
+            visit(name, ignored);
+#endif
     } else if constexpr (std::is_same_v<T, Camera3D>) {
         visit("priority", value.priority);
         visit("verticalFov", value.verticalFov);

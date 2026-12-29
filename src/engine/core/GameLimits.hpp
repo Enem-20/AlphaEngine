@@ -2,6 +2,12 @@
 
 namespace Alpha::Engine {
 
+struct WorldLimits {
+    unsigned streamBytes, worldStateBytes;
+};
+inline constexpr WorldLimits desktopWorldLimits{64 * 1024 * 1024, 64 * 1024 * 1024};
+inline constexpr WorldLimits ps1WorldLimits{32 * 1024, 96 * 1024};
+
 namespace detail {
 struct DefaultGameLimits {
 #if ALPHA_PS1
@@ -21,7 +27,9 @@ struct DefaultGameLimits {
     static constexpr unsigned luaInstances = 2;
     static constexpr unsigned resources = 32;
     static constexpr unsigned resourceBytes = 16384;
-    static constexpr unsigned streamBytes = dynamic ? 64 * 1024 * 1024 : 32 * 1024;
+    static constexpr auto world = dynamic ? desktopWorldLimits : ps1WorldLimits;
+    static constexpr unsigned streamBytes = world.streamBytes;
+    static constexpr unsigned worldStateBytes = world.worldStateBytes;
 };
 }
 

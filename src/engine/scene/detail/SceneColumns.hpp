@@ -86,6 +86,26 @@ struct SceneType {
     }
 };
 
+// Registered only by pools that explicitly accept a previous layout.
+// One lookup per mismatched column keeps the common component codec unchanged.
+struct SceneMigration {
+    inline static constinit SceneMigration* head{};
+    SceneMigration* next;
+    unsigned key, schema;
+    const SceneType* target;
+    Status (*restore)(GameReader&, void*);
+
+    static const SceneMigration* find(unsigned key, unsigned schema, const SceneType* registered) {
+        const SceneMigration* found{};
+        for (auto* entry = head; entry; entry = entry->next) {
+            if (entry->key != key) continue;
+            if (found || entry->schema != schema || (registered && registered != entry->target)) return nullptr;
+            found = entry;
+        }
+        return found;
+    }
+};
+
 struct SceneColumn {
     const SceneType* type{};
 #if ALPHA_PS1
@@ -334,6 +354,20 @@ struct ScenePool {
                    reserve, at, [](void* p) { static_cast<T*>(p)->~T(); }, save, restore} {
             type.token.slot = ++SceneType::count;
             SceneType::catalog = &type;
+            if constexpr (std::is_same_v<State, T> && binary::ComponentUpgrade<T>) {
+                using Previous = typename T::Previous;
+                static_assert(fixedSchema<Previous>() && schema, "Migration requires serializable layouts");
+                static constinit SceneMigration entry{};
+                entry = {SceneMigration::head, fixed_detail::name<Previous>(), fixedSchema<Previous>(), &type,
+                    [](GameReader& reader, void* pointer) -> Status {
+                        if (!pointer) return reader.verifyType<Previous>();
+                        Previous old{};
+                        if (auto result = reader.read(old); !result) return result;
+                        ::new (pointer) T(T::upgrade(static_cast<const Previous&>(old)));
+                        return {};
+                    }};
+                SceneMigration::head = &entry;
+            }
 #if ALPHA_PS1
             type.pageShift = std::countr_zero(width);
             type.pageBytes = sizeof(Page);

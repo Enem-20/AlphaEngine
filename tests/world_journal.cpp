@@ -36,7 +36,23 @@ struct JournalLevels {
     bool away{};
     unsigned version{}, color = 0x777777;
     std::vector<Id> handles = std::vector<Id>(6);
-    Level currentLevel() const { return {away ? "Room" : "City", ids, 6}; }
+    bool refuse{}, prepared{};
+    unsigned destination{};
+    const unsigned* order{ids};
+    auto worldLevels() const { return std::array<Level, 2>{{{"City", order, 6}, {"Room", ids, 6}}}; }
+    Level currentLevel() const { return worldLevels()[away]; }
+    Status stageWorldLevel(Runtime&, unsigned index, std::span<const Id> saved) {
+        CHECK(!prepared && index < 2 && index != unsigned(away));
+        destination = index;
+        prepared = true;
+        if (refuse || !reserveWorldHandles(unsigned(saved.size()))) return fail("Rejected load");
+        return {};
+    }
+    void finishWorldLevel(Runtime&, bool commit) {
+        CHECK(prepared);
+        if (commit) { away = destination; ++version; }
+        prepared = false;
+    }
     unsigned revision() const { return version; }
     unsigned objectCount() const { return unsigned(handles.size()); }
     int camera(Runtime&) const { return -1; }
@@ -148,13 +164,21 @@ std::string save(Game& g) {
     CHECK(g.get(3) && g.world.find(77));
     g.change();
     CHECK(g.world.historyBytes());
+    auto usage = g.world.stateUsage();
+    CHECK(usage.history && usage.history + usage.active + usage.available() == usage.budget);
+    g.scenes.refuse = true;
     CHECK_ERROR(g.r.deserializeGame(snapshot));
+    CHECK(g.scenes.away && !g.scenes.prepared && g.get(4) && g.world.historyBytes() == usage.history);
+    g.scenes.refuse = false;
     auto away = MUST(g.r.serializeGame());
-    g.change();
+    MUST(g.r.deserializeGame(snapshot));
+    CHECK(!g.scenes.away && !g.scenes.prepared);
+    g.move(0);
     CHECK(!g.world.historyBytes() && !g.get(2) && g.get(1)->transform().position.y == 75);
     g.get(1)->transform().position.y = -9;
-    g.change();
     MUST(g.r.deserializeGame(away));
+    CHECK(g.scenes.away);
+    g.tick();
     g.change();
     CHECK(g.get(1)->transform().position.y == 75);
     return snapshot;
@@ -195,6 +219,40 @@ void load(Game& g, const std::string& snapshot) {
 }
 
 int main(int, char** argv) {
+    {
+        // The original extension starts with an ordered level hash and the
+        // untagged number of slots. Reordering was not safe in this version.
+        JournalLevels levels;
+        unsigned hash = fixed_detail::mix(fixed_detail::hash("City"), detail::worldKey(catalog[0]));
+        for (auto id : ids) hash = fixed_detail::mix(hash, id);
+        unsigned char bytes[64]{};
+        FixedWriter out(bytes, sizeof bytes, 1);
+        MUST(out.write(hash, 6u));
+        FixedReader in(bytes, MUST(out.finish()), 1);
+        detail::WorldSaveLayout original;
+        MUST(original.read(in));
+        MUST(in.finish());
+        CHECK(!original.tagged && original.matches(levels.currentLevel(), catalog));
+        constexpr unsigned changed[]{10, 20, 30, 40, 60, 50};
+        levels.order = changed;
+        CHECK(!original.matches(levels.currentLevel(), catalog));
+    }
+    {
+        detail::WorldHistory history;
+        auto encode = [](FixedWriter& out) { return out.write(42u); };
+        MUST(history.store(1, 1024, encode));
+        auto one = history.bytes();
+        CHECK_ERROR(history.store(2, 1024, encode, 2 * one - 1));
+        CHECK(history.bytes() == one && !history.get(1).empty() && history.get(2).empty());
+        MUST(history.store(2, 1024, encode, 2 * one));
+        unsigned char bytes[256];
+        FixedWriter out(bytes, sizeof bytes, 1);
+        MUST(history.write(out));
+        FixedReader in(bytes, MUST(out.finish()), 1);
+        detail::WorldHistory pending;
+        CHECK_ERROR(pending.read(in, [](unsigned) { return 1024u; }, 2 * one - 1));
+        CHECK(pending.bytes() == one && history.bytes() == 2 * one);
+    }
     const Config config{.workers = 1, .headless = true};
     std::string snapshot;
     {
@@ -205,6 +263,15 @@ int main(int, char** argv) {
     }
     auto fresh = MUST(Runtime::create(config, argv[0]));
     Game game(fresh);
+    // Reorder the two always-resident scene objects between game builds.
+    constexpr unsigned reordered[]{10, 20, 30, 40, 60, 50};
+    game.scenes.order = reordered;
+    ++game.scenes.version;
+    MUST(fresh.deserializeGame(snapshot));
+    game.tick();
+    CHECK(game.get(5)->transform().position.x == 10 && game.get(4)->transform().position.x == 0);
+    game.scenes.order = ids;
+    ++game.scenes.version;
     load(game, snapshot);
     JournalLevels other;
     CHECK_ERROR(game.world.update(fresh, other, catalog));

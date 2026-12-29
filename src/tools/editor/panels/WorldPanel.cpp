@@ -221,7 +221,11 @@ void WorldPanel::draw(Surface& ui, Box box, bool recording) {
                                  "Red L0    Green L1    Blue L2    Grey = no mesh",
                                  "Collider bounds    Green names have colliders    Click a row to focus",
                                  "Green live    Blue prepared    Amber loading    Grey inactive"};
-    ui.text(info, help[mode_], Palette::secondary);
+    if (mode_ == Regions && usage.stateBudget) {
+        std::snprintf(text, sizeof text, "State %.1f + history %.1f / %.1f KiB",
+                      usage.activeState/1024., usage.history/1024., usage.stateBudget/1024.);
+        ui.text(info, text, Palette::secondary);
+    } else ui.text(info, help[mode_], Palette::secondary);
     Box body{box.x, box.y+header, box.w, box.h-header-21};
     if ((mode_ == Regions || frame_->items.empty()) && frame_->regions.empty()) {
         ui.text(body, mode_ == Regions ? "No streaming world in this scene." : "No render samples or colliders.",

@@ -44,6 +44,36 @@ struct Spin {
     void Update(FixedScriptContext& ctx, float) { ctx.transform().rotation.z += 90; }
 };
 
+void checkRegionScript() {
+    struct Guard {
+        unsigned state{};
+        void Awake() { state += 100; }
+        void Start() { state += 10; }
+        void OnEnable() { state += 1; }
+        void Update(FixedScriptContext& c, float) { c.transform().position.x = float(state); }
+    };
+    detail::SceneObjects scene;
+    GameJobs jobs;
+    auto* guard = MUST(scene.createObject("Guard"));
+    MUST(guard->addComponent<Guard>());
+    MUST(guard->addComponent<Spin>());
+    MUST(scene.tick(.1f, {}, jobs));
+    CHECK(guard->transform().position.x == 111);
+    unsigned char bytes[512]{};
+    GameWriter out(bytes, sizeof(bytes), 3);
+    MUST(guard->captureRegion(out));
+    MUST(scene.destroyObject(guard->id()));
+    guard = MUST(scene.createObject("Guard"));
+    GameReader in(bytes, MUST(out.finish()), 3);
+    MUST(guard->restoreRegion(in));
+    MUST(in.finish());
+    MUST(scene.tick(.1f, {}, jobs));
+    CHECK(guard->transform().position.x == 112 && guard->transform().rotation.z == 180);
+    MUST(guard->removeComponent<Guard>());
+    MUST(scene.tick(.1f, {}, jobs));
+    CHECK(guard->transform().rotation.z == 270);
+}
+
 void checkDeferredStorage() {
     using Scene = BasicScene<detail::ScenePolicy<32, false, 32, unsigned>, unsigned>;
     Scene scene;
@@ -812,6 +842,7 @@ void checkScene(detail::SceneObjects& scene) {
 }
 
 int main() {
+    checkRegionScript();
     checkArenas();
     checkPackedValueBuffer();
     checkRecycledPages();

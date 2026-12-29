@@ -169,6 +169,135 @@ void lifecycle() {
     CHECK(!limited.items[0] && !small.usage().resident && !small.objectUsage().bytes);
 }
 
+struct BranchReader : Reader {
+    Mock files;
+    BranchReader() {
+        Authoring::WorldRegionData entry{};
+        entry.objects = {101, 102, 103};
+        entry.cells = {{0, 0}};
+        files.files[0] = entry.encode(0, {});
+    }
+    Status index(Runtime&, auto entries, auto* records) { return Reader::index(files, entries, records); }
+    Status begin(Runtime&, const char* path, const auto& file, unsigned char* dest) {
+        return Reader::begin(files, path, file, dest);
+    }
+};
+struct BranchScene {
+    // A grandchild precedes both its parent and the root in the level.
+    static constexpr unsigned ids[]{102, 101, 103, 202, 303};
+    int parents[5]{2, -1, 1, -1, -1};
+    using Handle = decltype(std::declval<GameObject&>().id());
+    Handle handles[5]{};
+    unsigned rejectSpawn{~0u}, rejectRelease{~0u}, restored{};
+    Scenes::Level currentLevel() const { return {"Map", ids, 5}; }
+    unsigned objectCount() const { return 5; }
+    unsigned revision() const { return 1; }
+    int camera(Runtime&) const { return -1; }
+    int parent(unsigned i) const { return parents[i]; }
+    auto* object(Runtime& runtime, unsigned i) { return runtime.findObject(handles[i]); }
+    Status spawnWorld(Runtime& runtime, unsigned i, bool) {
+        CHECK(!handles[i]);
+        if (i == rejectSpawn) return fail("Spawn rejected");
+        handles[i] = MUST(runtime.createPersistentObject("member"))->id();
+        return {};
+    }
+    Status releaseWorld(Runtime& runtime, unsigned i) {
+        if (i == rejectRelease) return fail("Release rejected");
+        if (object(runtime, i)) MUST(runtime.destroyObject(handles[i]));
+        handles[i] = {};
+        return {};
+    }
+    void restoredWorld(Runtime&, unsigned) { ++restored; }
+    bool reserveWorldHandles(unsigned n) { return n == objectCount(); }
+    void bindWorldHandles(Runtime&, std::span<const Handle> saved) {
+        for (unsigned i = 0; i < saved.size(); ++i) handles[i] = saved[i];
+    }
+};
+
+void hierarchy() {
+    auto runtime = MUST(Runtime::create({.workers = 1, .headless = true}));
+    BranchScene scene;
+    MUST(scene.spawnWorld(runtime, 3, true));
+    SceneWorld<Runtime, BranchScene, 4, BranchReader, false> session;
+    constexpr unsigned members[]{101, 102, 103, 303}, ranges[]{0, 3, 4};
+    constexpr WorldRegion overlap[]{{"a", {}, 11, 12}, {"b", {20, 0, 0}, 11, 12}};
+    auto def = world;
+    def.regions = overlap;
+    def.managed = members;
+    def.offsets = ranges;
+    def.budget = 512;
+    auto get = [&](unsigned i) { return scene.object(runtime, i); };
+    auto tick = [&]() -> Status {
+        for (unsigned i = 0; i < 8; ++i) {
+            auto result = session.update(runtime, scene, {&def, 1});
+            if (!result || !session.usage().pending) return result;
+        }
+        return fail("Hierarchy did not settle");
+    };
+    MUST(tick());
+    CHECK_ERROR(session.follow(103));
+    const auto original = session.objectUsage().bytes;
+    scene.parents[3] = 2; // The observer is outside the streamed hierarchy.
+    CHECK_ERROR(session.follow(101));
+    CHECK(!session.tracked(101) && !session.tracked(103) && session.objectUsage().bytes == original);
+    scene.parents[3] = -1;
+    MUST(session.follow(101));
+    CHECK_ERROR(session.follow(101));
+    CHECK_ERROR(session.follow(102));
+    for (unsigned i : {0, 1, 2}) CHECK(session.find(scene.ids[i]) == get(i));
+    MUST(get(0)->addComponent(MeshTint{42}));
+    get(0)->transform().position.x = -10; // This wheel is nearer to the old region throughout.
+    get(2)->setActive(false);
+    get(1)->transform().position.x = 20;
+    const auto live = session.objectUsage().bytes;
+    scene.rejectRelease = 0;
+    CHECK_ERROR(tick());
+    CHECK(get(0) && get(1) && get(2) && !get(2)->active() && session.objectUsage().bytes == live);
+    scene.rejectRelease = ~0u;
+    MUST(tick());
+    CHECK(!get(0) && !get(1) && !get(2) && session.objectUsage().saved);
+    auto asleep = MUST(runtime.serializeGame());
+    scene.restored = 0;
+    scene.rejectSpawn = 0;
+    get(3)->transform().position.x = 20;
+    CHECK_ERROR(tick());
+    CHECK(!get(0) && !get(1) && !get(2) && !scene.restored);
+    scene.rejectSpawn = ~0u;
+    MUST(tick());
+    CHECK(scene.restored == 3 && session.regionUsage(1).objects == 4);
+    CHECK(get(0)->getComponent<MeshTint>()->rgb == 42 && !get(2)->active());
+    auto awake = MUST(runtime.serializeGame());
+    for (auto* saved : {&asleep, &awake}) {
+        MUST(runtime.deserializeGame(*saved));
+        MUST(tick());
+        CHECK(session.tracked(102));
+        if (saved == &asleep) CHECK(!session.find(102) && !get(0) && !get(1) && !get(2));
+        get(3)->transform().position.x = 20;
+        MUST(tick());
+        CHECK(session.regionUsage(1).objects == 4 && get(0)->getComponent<MeshTint>()->rgb == 42);
+        CHECK(get(0)->transform().position.x == -10 && !get(2)->active());
+    }
+    get(3)->transform().position.x = 10;
+    MUST(tick());
+    CHECK(session.usage().resident == 2 && session.regionUsage(0).objects == 0);
+    auto wheel = get(0)->id(), chassis = get(1)->id(), hub = get(2)->id();
+    get(1)->transform().position.x = 0;
+    MUST(tick());
+    CHECK(session.regionUsage(0).objects == 3 && session.regionUsage(1).objects == 1);
+    CHECK(get(0)->id() == wheel && get(1)->id() == chassis && get(2)->id() == hub);
+    get(1)->transform().position.x = 20;
+    MUST(runtime.destroyObject(get(0)->id()));
+    get(3)->transform().position.x = 0;
+    MUST(tick());
+    CHECK(!get(0) && !get(1) && !get(2) && session.regionUsage(0).objects == 0);
+    get(3)->transform().position.x = 20;
+    MUST(tick());
+    CHECK(!get(0) && get(1) && get(2) && session.regionUsage(1).objects == 3);
+    MUST(runtime.destroyObject(get(1)->id()));
+    MUST(tick());
+    CHECK(!get(1) && !get(2) && session.tracked(101) && session.tracked(103));
+}
+
 struct VariableObjects {
     struct Object {
         std::vector<unsigned char> bytes;
@@ -572,6 +701,7 @@ void invalid() {
 int main() {
     nativeArchive();
     lifecycle();
+    hierarchy();
     journalBudget();
     journalOverflow();
     journalBatch();

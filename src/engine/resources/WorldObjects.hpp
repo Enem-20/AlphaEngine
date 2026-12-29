@@ -87,7 +87,7 @@ class WorldObjects {
     };
     static Status capture(FixedWriter& out, Entry* buffer, auto& runtime, auto& scenes, auto slots, auto skip) {
         for (auto i : slots) {
-            if (!out.write(Byte{})) return fail("World baseline overflow");
+            if (!out.tryWrite(Byte{})) return fail("World baseline overflow");
             const auto before = out.remaining();
             if (!skip(i)) {
                 auto* object = scenes.object(runtime, i);
@@ -97,7 +97,7 @@ class WorldObjects {
             const unsigned size = before - out.remaining();
             // A small object costs one byte of framing. Extend the header
             // only when the actual payload does not fit in that byte.
-            if (size >= 255 && !out.write(0u)) return fail("World baseline overflow");
+            if (size >= 255 && !out.tryWrite(0u)) return fail("World baseline overflow");
             if (buffer) {
                 auto* header = buffer->data() + buffer->size - before - 1;
                 if (size < 255) *header = Byte(size);
@@ -156,21 +156,21 @@ class WorldObjects {
     // Most objects fit exactly in the original size. Only measure again if
     // adding a component or growing a variable-length field needs more room.
     static Result<Bytes> current(Scratch& scratch, auto& obj, unsigned expected) {
-        auto encode = [&]() -> Result<Bytes> {
+        for (bool retry = false;; retry = true) {
             auto* buffer = scratch.reserve(expected + FixedWriter::headerSize);
             if (!buffer) return fail("World object state budget exceeded");
             FixedWriter out(buffer, scratch.entry->size, 0);
-            if (auto s = obj.captureRegion(out); !s) return fail(s.error());
-            return Bytes{buffer + FixedWriter::headerSize, scratch.entry->size - out.remaining() - FixedWriter::headerSize};
-        };
-        auto result = encode();
-        if (result) return result;
-        auto measure = FixedWriter::measure(0);
-        if (auto s = obj.captureRegion(measure); !s) return fail(s.error());
-        auto size = measure.finish();
-        if (!size || *size <= expected + FixedWriter::headerSize) return result;
-        expected = *size - FixedWriter::headerSize;
-        return encode();
+            auto result = obj.captureRegion(out);
+            if (result)
+                return Bytes{buffer + FixedWriter::headerSize,
+                             scratch.entry->size - out.remaining() - FixedWriter::headerSize};
+            if (retry) return fail(result.error());
+            auto measure = FixedWriter::measure(0);
+            if (auto s = obj.captureRegion(measure); !s) return fail(s.error());
+            auto size = measure.finish();
+            if (!size || *size <= expected + FixedWriter::headerSize) return fail(result.error());
+            expected = *size - FixedWriter::headerSize;
+        }
     }
 
     static unsigned fingerprint(Bytes original) {
@@ -398,7 +398,7 @@ class WorldObjects {
     // Export is non-destructive, including when a later save stage fails.
     Result<unsigned> write(FixedWriter& out, auto& runtime, auto& scenes, auto region, auto skip) {
         auto emit = [&](Entry* e) -> Status {
-            if (e && (!out.write(e->region, e->size) || !out.writeBytes(e->data(), e->size)))
+            if (e && (!out.tryWrite(e->region, e->size) || !out.writeBytes(e->data(), e->size)))
                 return fail("Cannot write world journal");
             return {};
         };
@@ -426,9 +426,9 @@ class WorldObjects {
         if (live_ || saved_) return fail("World journal already populated");
         for (;;) {
             unsigned id{}, size{};
-            if (!in.read(id)) return fail("Truncated world journal");
+            if (!in.tryRead(id)) return fail("Truncated world journal");
             if (id == ~0u) return {};
-            if (id >= world.regions.size() || *find(saved_, id) || !in.read(size) || !size)
+            if (id >= world.regions.size() || *find(saved_, id) || !in.tryRead(size) || !size)
                 return fail("Invalid world region record");
             auto data = in.readBytes(size);
             if (!data) return fail(data.error());

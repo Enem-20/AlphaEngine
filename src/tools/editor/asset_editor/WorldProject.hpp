@@ -261,6 +261,12 @@ struct Output {
                 ends += std::to_string(n) + ",";
             }
             out += "};\ninline constexpr unsigned ends[]{" + ends + "};\n";
+            if (!files.materials.empty()) {
+                out += "inline constexpr Alpha::Engine::WorldMaterialAsset materials[]{\n";
+                for (const auto& [path, key] : files.materials)
+                    out += "    {" + quoted(path) + "," + std::to_string(key) + "},\n";
+                out += "};\n";
+            }
             const auto& s = draft.settings;
             out += "inline constexpr Alpha::Engine::WorldAssetPlan assets{resources,keys,ends,\n";
             auto budget = [](unsigned desktop, unsigned ps1) {
@@ -268,7 +274,8 @@ struct Output {
                        ")";
             };
             out += budget(s.ram, s.psRam) + ", " + budget(s.vram, s.psVram) + ", {" +
-                   std::to_string(s.assetOperations) + "," + std::to_string(s.assetMicros) + "}};\n";
+                   std::to_string(s.assetOperations) + "," + std::to_string(s.assetMicros) + "}" +
+                   (files.materials.empty() ? "" : ",materials") + "};\n";
         }
         std::string routes;
         unsigned corners = 0;

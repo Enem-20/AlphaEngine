@@ -91,6 +91,14 @@ template<class T> constexpr ComponentCodec componentCodec() {
         [](void* data) noexcept { delete static_cast<T*>(data); },
         [](const void* source) { return serialize(*static_cast<const T*>(source)); },
         [](std::string_view bytes) -> Result<void*> {
+            if constexpr (binary::ComponentUpgrade<T>) {
+                using Previous = typename T::Previous;
+                if (!bytes.starts_with(binary::archiveHeader<T>()) && bytes.starts_with(binary::archiveHeader<Previous>())) {
+                    auto old = deserialize<Previous>(bytes);
+                    if (!old) return std::unexpected(std::move(old).error());
+                    return new (std::nothrow) T(T::upgrade(std::as_const(*old)));
+                }
+            }
             auto value = deserialize<T>(bytes);
             if (!value) return std::unexpected(std::move(value).error());
             return new (std::nothrow) T(std::move(*value));
@@ -104,6 +112,13 @@ template<class T> constexpr ComponentCodec componentCodec() {
         },
         [](const Value& document) -> Result<void*> {
             auto value = fromValue<T>(document);
+            if constexpr (binary::ComponentUpgrade<T>) {
+                // Document records require an exact match of all field names.
+                // Prefer the current layout whenever both can read the input.
+                if (!value)
+                    if (auto old = fromValue<typename T::Previous>(document))
+                        return new (std::nothrow) T(T::upgrade(std::as_const(*old)));
+            }
             if (!value) return std::unexpected(std::move(value).error());
             return new (std::nothrow) T(std::move(*value));
         }

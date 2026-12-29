@@ -360,6 +360,63 @@ private:
     // transactional replacement during activation.
     Alpha::Engine::WorldSession<Runtime, Scenes, Worlds::streamAssets> world;
 
+    auto worldLevels() const { return std::span<const Layout::Level>{levels_, count_}; }
+private:
+    Alpha::Engine::WorldLevelStage<Instance> preparedLevel_;
+public:
+    Status stageWorldLevel(Runtime& runtime, unsigned index, std::span<const Id> ids) {
+        if (preparedLevel_.get() || retiring_ || index >= count_ || ids.size() < levels_[index].count)
+            return Alpha::Engine::fail("Invalid scene change during restore");
+        auto* staged = preparedLevel_.create();
+        if (!staged) return Alpha::Engine::fail("Insufficient memory to stage saved scene");
+        auto& next = *staged;
+        const auto& level = levels_[index];
+        next.index = index;
+        next.size = level.count;
+#if ALPHA_EDITOR
+        next.ids.resize(next.size);
+#endif
+        if (!next.connect(level) || !next.created.ids.ensure(unsigned(ids.size()) - next.size))
+            return Alpha::Engine::fail("Cannot prepare the saved hierarchy");
+#if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
+        for (unsigned i = 0; i < next.size; ++i) next.sprites |= level.objects[i].clip != nullptr;
+#endif
+#if ALPHA_SCENE_UI
+        // Hide the old screen namespace during mounting. A failing component
+        // cannot leave a partially published layout or mutate an old widget.
+        Alpha::Engine::UI::GameCanvas::Journal mounts;
+        return runtime.ui().withRollback(mounts, [&]() -> Status {
+            for (unsigned i = 0; i < next.size; ++i) {
+                if (!ids[i]) continue;
+                const auto& placement = level.objects[i];
+                for (unsigned j = 0; j < placement.componentCount; ++j) {
+                    const auto& part = placement.components[j];
+                    if (std::strncmp(part.name(), "UI/", 3)) continue;
+                    if (auto s = next.ui.mount(runtime, ids[i], part); !s) return s;
+                }
+            }
+            return {};
+        });
+#else
+        return {};
+#endif
+    }
+    void finishWorldLevel(Runtime& runtime, bool commit) {
+        if (!preparedLevel_.get()) return;
+        if (commit) {
+            // The runtime has already replaced the entire ECS. Old handles
+            // cannot be destroyed here as their IDs may have been reused.
+            if (active_.widgets.count) (void)active_.widgets.clear(runtime.ui());
+            active_ = std::move(*preparedLevel_.get());
+#if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
+            physics.reset();
+#endif
+            ++revision_;
+            loaded_ = true;
+        }
+        preparedLevel_.reset();
+    }
+
     bool reserveWorldHandles(unsigned count) {
         if (count < active_.size) return false;
         if constexpr (!Alpha::Engine::GameLimits::dynamic)

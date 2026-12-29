@@ -6,7 +6,7 @@ ProgramPtr filmProgram(FilmStage stage, std::uint64_t version) {
 #embed "Film.glsl"
         , 0
     };
-    static constexpr const char* names[]{"DEPTH","AMBIENT","THRESHOLD","BLUR","RESOLVE","COMBINE"};
+    static constexpr const char* names[]{"DEPTH","AMBIENT","THRESHOLD","BLUR","RESOLVE","COMBINE","REFLECT","GRADE"};
     static_assert(std::size(names)==std::size_t(FilmStage::Count));
     const auto index=std::size_t(stage);
     if(index>=std::size(names)) return {};
@@ -14,7 +14,7 @@ ProgramPtr filmProgram(FilmStage stage, std::uint64_t version) {
     program->version=version;
     program->path=std::string("AlphaEngine/Film/")+names[index];
     program->glsl=std::string("#define ALPHA_")+names[index]+"\n"+reinterpret_cast<const char*>(source);
-    if(stage==FilmStage::Ambient || stage==FilmStage::Combine) {
+    if(stage==FilmStage::Ambient || stage==FilmStage::Combine || stage==FilmStage::Reflect) {
         program->samplerCount=1;
         program->fields.push_back({"auxiliary",ShaderKind::Sampler,0});
     }
@@ -37,7 +37,15 @@ ProgramPtr filmProgram(FilmStage stage, std::uint64_t version) {
     static constexpr std::uint32_t combineCode[] =
 #include "COMBINE.frag.inc"
     ;
-    static constexpr std::span<const std::uint32_t> shaders[]{depthCode, ambientCode, thresholdCode, blurCode, resolveCode, combineCode};
+    static constexpr std::uint32_t reflectCode[] =
+#include "REFLECT.frag.inc"
+    ;
+    static constexpr std::uint32_t gradeCode[] =
+#include "GRADE.frag.inc"
+    ;
+    static constexpr std::span<const std::uint32_t> shaders[]{depthCode, ambientCode, thresholdCode, blurCode,
+        resolveCode, combineCode, reflectCode, gradeCode};
+    static_assert(std::size(shaders)==std::size_t(FilmStage::Count));
     program->spirv.assign(shaders[index].begin(),shaders[index].end());
 #endif
     return program;

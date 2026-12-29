@@ -17,6 +17,7 @@ struct WorldDependencies {
     };
     std::vector<Asset> assets;
     std::vector<std::vector<unsigned>> regions;
+    std::vector<std::pair<std::string, unsigned>> materials;
     struct Cost {
         std::uint64_t ram{}, vram{}, psRam{}, psVram{};
     };
@@ -34,7 +35,7 @@ class WorldFiles {
         std::set<unsigned> owners;
     };
     std::map<std::string, Input> inputs_;
-    std::map<std::string, std::string> materials_;
+    std::map<std::string, std::set<std::string>> materials_;
     std::set<std::string> external_;
     static unsigned measure(const std::filesystem::path& path, bool image) {
         std::ifstream stream(path, std::ios::binary);
@@ -81,7 +82,7 @@ class WorldFiles {
         }
         return 0;
     }
-    Status add(const std::filesystem::path& root, std::string key, unsigned owner, bool texture, bool detail = false) {
+    Status add(const std::filesystem::path& root, const std::string& key, unsigned owner, bool texture, bool detail = false) {
         if (key.empty()) return {};
         if (texture && (key.ends_with(".mat") || key.ends_with(".material.json"))) {
             auto [it, newKey] = materials_.try_emplace(key);
@@ -93,11 +94,19 @@ class WorldFiles {
                 auto json = Alpha::Json::Codec{}.parse(*source);
                 if (!json) return fail("Invalid material " + key);
                 if (auto* value = json->find("texture"); value && value->getIf<std::string>())
-                    it->second = *value->getIf<std::string>();
+                    it->second.insert(*value->getIf<std::string>());
+                if (auto* params = json->find("parameters"); params && params->getIf<Alpha::Json::Object>())
+                    for (const auto& [_, value] : *params->getIf<Alpha::Json::Object>())
+                        if (auto* path = value.getIf<std::string>()) it->second.insert(*path);
             }
-            key = it->second;
-            if (key.empty()) return {};
+            for (const auto& path : it->second)
+                if (auto s = file(root, path, owner, true, false); !s) return s;
+            return {};
         }
+        return file(root, key, owner, texture, detail);
+    }
+    Status file(const std::filesystem::path& root, const std::string& key, unsigned owner, bool texture, bool detail) {
+        if (key.empty()) return {};
         if (external_.contains(key)) return {};
         auto [it, inserted] = inputs_.try_emplace(key);
         if (inserted) {
@@ -166,6 +175,12 @@ class WorldFiles {
                 if (keys.empty() || keys.back() != key) keys.push_back(key);
             }
         }
+        for (const auto& [material, textures] : materials_)
+            for (const auto& path : textures) {
+                auto it = std::ranges::lower_bound(output.assets, path, {}, &WorldDependencies::Asset::path);
+                if (it != output.assets.end() && it->path == path)
+                    output.materials.emplace_back(material, unsigned(it - output.assets.begin()));
+            }
         for (const auto& keys : output.regions) {
             std::uint64_t ram = 0, vram = 0, ps = 0, psVideo = 0, transfer = 0;
             for (auto key : keys) {

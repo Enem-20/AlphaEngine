@@ -72,6 +72,9 @@ set(component_headers graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp gra
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS
         core/Export.hpp
+        core/Datagram.hpp
+        core/Authority.hpp
+        core/Replication.hpp
         core/detail/DesktopHost.hpp
         scene/detail/DesktopScene.hpp
         scene/detail/SceneArchive.hpp
@@ -237,6 +240,9 @@ target_compile_definitions(AlphaEngine PRIVATE ALPHA_DYNAMIC_MODULES=$<BOOL:${AL
 target_link_libraries(AlphaEngine
     PUBLIC AlphaSDK Threads::Threads Alpha::ResourceManagement
     PRIVATE Alpha::ThreadManagement)
+if(WIN32)
+    target_link_libraries(AlphaEngine INTERFACE ws2_32)
+endif()
 if(ALPHA_DYNAMIC_MODULES)
     target_link_libraries(AlphaEngine PRIVATE ${CMAKE_DL_LIBS})
 endif()

@@ -88,11 +88,21 @@ public:
         return bytes;
     }
 
+    // For callers that supply their own record-level diagnostic. Identical
+    // validation and sticky failure to read/write without a temporary Status.
+    template<class... T> [[nodiscard]] bool tryWrite(const T&... values) requires (!reading) {
+        return transferAll(values...);
+    }
+    template<class... T> [[nodiscard]] bool tryRead(T&... values) requires reading {
+        return transferAll(values...);
+    }
     template<class... T> [[nodiscard]] Status write(const T&... values) requires (!reading) {
-        return transferAll<true>(values...);
+        if (!tryWrite(values...)) return fail("Unsupported field or invalid archive");
+        return {};
     }
     template<class... T> [[nodiscard]] Status read(T&... values) requires reading {
-        return transferAll<true>(values...);
+        if (!tryRead(values...)) return fail("Unsupported field or invalid archive");
+        return {};
     }
     template<class... T> [[nodiscard]] Status verifyType() requires reading {
         valid_ = valid_ && (check<T>() && ...);
@@ -171,10 +181,9 @@ private:
         else return checkMembers(fixed_detail::Layout<T>{});
     }
 
-    template<bool Apply, class... T> Status transferAll(T&... values) {
-        valid_ = valid_ && (transfer<Apply>(values) && ...);
-        if (!valid_) return fail("Unsupported field or invalid archive");
-        return {};
+    template<class... T> bool transferAll(T&... values) {
+        valid_ = valid_ && (transfer<true>(values) && ...);
+        return valid_;
     }
 
     // Public entry points check validity before descending into fields.

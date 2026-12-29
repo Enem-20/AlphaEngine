@@ -20,6 +20,7 @@ struct WorldProfile {
         unsigned total{}, resident{}, prepared{}, stream{}, budget{};
         unsigned ram{}, vram{}, peakRam{}, peakVram{};
         float side{};
+        unsigned activeState{}, history{}, stateBudget{};
     };
     struct Cost {
         std::uint64_t id{};
@@ -41,8 +42,17 @@ struct WorldProfile {
         const auto assets = world.assetUsage();
         float side{};
         world.each([&](unsigned, const auto& chunk) { side = chunk.pitch() * chunk.side(); });
-        if (resources) resources(context, {plan.flat, unsigned(plan.regions.size()), stream.resident,
-            stream.prepared, stream.used, stream.budget, assets.ram, assets.vram, assets.peakRam, assets.peakVram, side});
+        if (resources) {
+            Resources totals{plan.flat, unsigned(plan.regions.size()), stream.resident,
+                stream.prepared, stream.used, stream.budget, assets.ram, assets.vram, assets.peakRam, assets.peakVram, side};
+            if constexpr (requires { world.stateUsage(); }) {
+                const auto state = world.stateUsage();
+                totals.activeState = state.active;
+                totals.history = state.history;
+                totals.stateBudget = state.budget;
+            }
+            resources(context, totals);
+        }
         if (region)
             for (unsigned i = 0; i < plan.regions.size(); ++i) {
                 const auto item = world.regionUsage(i);

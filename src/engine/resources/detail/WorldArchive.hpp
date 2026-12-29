@@ -1,7 +1,11 @@
 #pragma once
 #include <Alpha/Engine/SaveExtension.hpp>
 #include <Alpha/Engine/detail/WorldHistory.hpp>
-#include <Alpha/Engine/detail/WorldState.hpp>
+#include <Alpha/Engine/detail/WorldSaveLayout.hpp>
+#include <type_traits>
+#if !ALPHA_PS1
+#include <unordered_set>
+#endif
 #include <utility>
 
 namespace Alpha::Engine::detail {
@@ -17,6 +21,7 @@ class WorldArchive {
         WorldHistory history;
         WorldState state;
         unsigned count{};
+        unsigned level{~0u};
         Handle* ids() { return reinterpret_cast<Handle*>(this + 1); }
         unsigned char* streamed() { return reinterpret_cast<unsigned char*>(ids() + count); }
     };
@@ -28,13 +33,6 @@ class WorldArchive {
             sceneArena().release(pending_);
             pending_ = nullptr;
         }
-    }
-    static unsigned signature(const auto& level, const auto* world) {
-        auto key = fixed_detail::hash(level.name);
-        key = fixed_detail::mix(key, world ? worldKey(*world) : 0);
-        for (unsigned i = 0; i < level.count; ++i)
-            key = fixed_detail::mix(key, level.sourceIds ? level.sourceIds[i] : i);
-        return key;
     }
 public:
     WorldArchive() = default;
@@ -58,8 +56,9 @@ public:
                  const auto& bindings, WorldState& state, const WorldHistory& history) const {
         const auto& level = scenes.currentLevel();
         const unsigned count = scenes.objectCount();
-        if (!out.write(signature(level, world), count)) return fail("World save header");
+        if (auto s = WorldSaveLayout::write(out, level, world, count); !s) return s;
         for (unsigned i = 0; i < count; ++i) {
+            if (i < level.count && !out.write(WorldSaveLayout::source(level, i))) return fail("World source ID");
             auto* obj = scenes.object(runtime, i);
             const Handle id = obj ? obj->id() : Handle{};
             if (auto s = out.write(id); !s) return s;
@@ -73,13 +72,48 @@ public:
         if (world) return state.write(out, runtime, scenes, *world, bindings);
         return {};
     }
-    Status stage(FixedReader& in, auto& scenes, const auto* world, const auto& bindings, auto catalog) {
-        const auto& level = scenes.currentLevel();
-        unsigned key{}, count{};
-        if (!in.read(key, count) || key != signature(level, world))
-            return fail("Load this save in its original scene with the matching world layout");
+    bool changingLevel() const { return pending_ && pending_->level != ~0u; }
+    Status stage(FixedReader& in, RuntimeType& runtime, auto& scenes, const auto* world, const auto& bindings, auto catalog,
+                 unsigned capacity) {
+        WorldSaveLayout layout;
+        if (auto s = layout.read(in); !s) return s;
+        const auto& current = scenes.currentLevel();
+        if (layout.matches(current, world))
+            return decode(in, runtime, scenes, world, bindings, catalog, capacity, layout, current, ~0u);
+        if constexpr (requires { scenes.worldLevels(); scenes.finishWorldLevel(runtime, false);
+                                 scenes.stageWorldLevel(runtime, 0u, std::span<const Handle>{}); }) {
+            const auto levels = scenes.worldLevels();
+            unsigned target = ~0u;
+            for (unsigned i = 0; i < levels.size(); ++i) {
+                const auto& level = levels[i];
+                if (!level.name) continue;
+                auto* candidate = decltype(world){};
+                for (const auto& item : catalog)
+                    if (item.scene && !std::strcmp(level.name, item.scene)) {
+                        if (candidate) return fail("Ambiguous world catalog");
+                        candidate = &item;
+                    }
+                if (!layout.matches(level, candidate)) continue;
+                if (target != ~0u) return fail("Ambiguous saved scene");
+                target = i;
+                world = candidate;
+            }
+            if (target != ~0u) {
+                std::remove_cvref_t<decltype(bindings)> staged;
+                if (world)
+                    if (auto s = staged.bind(*world, levels[target]); !s) return s;
+                return decode(in, runtime, scenes, world, staged, catalog, capacity, layout, levels[target], target);
+            }
+        }
+        return fail("Missing scene or incompatible saved world layout");
+    }
+private:
+    Status decode(FixedReader& in, RuntimeType& runtime, auto& scenes, const auto* world, const auto& bindings, auto catalog,
+                  unsigned capacity, const WorldSaveLayout& layout, const auto& level, unsigned target) {
+        const unsigned count = layout.count;
         if (pending_ || count < level.count || count > in.remaining() / sizeof(Handle) ||
-            count > (~0u - sizeof(Pending)) / (sizeof(Handle) + 1) || !scenes.reserveWorldHandles(count))
+            count > (~0u - sizeof(Pending)) / (sizeof(Handle) + 1) ||
+            (!GameLimits::dynamic && count > GameLimits::objects))
             return fail("Invalid world handle count");
         void* memory = sceneArena().allocate(unsigned(sizeof(Pending) + count * (sizeof(Handle) + 1)));
         if (!memory) return fail("Cannot stage world handles");
@@ -91,35 +125,64 @@ public:
 #if !ALPHA_PS1
         std::unordered_set<Handle> unique;
 #endif
+        auto digest = fixed_detail::mix(layout.scene, layout.map);
+        bool remapped{};
         for (unsigned i = 0; i < count; ++i) {
-            auto& id = pending_->ids()[i];
+            unsigned slot = i;
+            if (layout.tagged && i < level.count) {
+                unsigned source{};
+                if (!in.read(source)) return fail("Missing saved object ID");
+                digest = fixed_detail::mix(digest, source);
+                slot = WorldSaveLayout::resolve(level, i, source);
+                remapped |= slot != i;
+                if (slot >= level.count || (pending_->streamed()[slot] & 2u))
+                    return fail("Unknown or duplicate saved object ID");
+            }
+            auto& id = pending_->ids()[slot];
             if (!in.read(id) || (id && !extension_.contains(id))) return fail("Invalid world object handle");
 #if ALPHA_PS1
             if (id)
-                for (unsigned j = 0; j < i; ++j)
-                    if (id == pending_->ids()[j]) return fail("Duplicate world object handle");
+                for (unsigned j = 0; j < count; ++j)
+                    if ((pending_->streamed()[j] & 2u) && id == pending_->ids()[j])
+                        return fail("Duplicate world object handle");
 #else
             if (id && !unique.insert(id).second) return fail("Duplicate world object handle");
 #endif
+            pending_->streamed()[slot] |= 2u;
             if (i < level.count) continue;
             bool stream{};
             if (!in.read(stream) || (stream && (!id || !world))) return fail("Invalid world actor");
-            pending_->streamed()[i] = stream;
+            pending_->streamed()[i] |= stream;
         }
+        if (layout.tagged && digest != layout.signature) return fail("Invalid saved ID sequence");
         auto limit = [&](unsigned id) -> unsigned {
             for (const auto& entry : catalog)
                 if (&entry != world && entry.scene && worldKey(entry) == id) return entry.stateBudget;
             return 0;
         };
-        if (auto s = pending_->history.read(in, limit); !s) return s;
-        if (world) return pending_->state.read(in, *world, bindings, level);
+        if (auto s = pending_->history.read(in, limit, capacity); !s) return s;
+        if (world)
+            if (auto s = pending_->state.read(in, *world, bindings, level, capacity - pending_->history.bytes(),
+                                              remapped); !s) return s;
+        if (target != ~0u) {
+            auto ids = std::span<const Handle>{pending_->ids(), count};
+            if constexpr (requires { scenes.stageWorldLevel(runtime, target, ids); }) {
+                pending_->level = target;
+                return scenes.stageWorldLevel(runtime, target, ids);
+            }
+            return fail("Scene does not support level changes");
+        }
+        if (!scenes.reserveWorldHandles(count)) return fail("Cannot reserve saved handles");
         return {};
     }
+public:
     void finish(bool commit, RuntimeType& runtime, auto& scenes, WorldState& state, WorldHistory& history) {
+        if constexpr (requires { scenes.finishWorldLevel(runtime, commit); })
+            if (changingLevel()) scenes.finishWorldLevel(runtime, commit);
         if (commit) {
             for (unsigned i = 0; i < pending_->count; ++i) {
                 auto& id = pending_->ids()[i];
-                if (id && pending_->streamed()[i]) {
+                if (id && (pending_->streamed()[i] & 1u)) {
                     (void)runtime.destroyObject(id);
                     id = {};
                 }

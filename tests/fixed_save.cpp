@@ -67,6 +67,17 @@ void wireLayout() {
     MUST(reader.finish());
     CHECK(small == 0x1234 && medium == 0x78563412u && large == 0x8877665544332211ull);
     CHECK(value == 1.f && flag);
+
+    // Boolean fast paths use the same wire format and sticky failure as
+    // status-returning operations, including invalid bool encodings.
+    FixedWriter shortWriter{bytes, FixedWriter::headerSize + 1, 4};
+    CHECK(shortWriter.tryWrite(std::uint8_t{2}));
+    auto length = MUST(shortWriter.finish());
+    CHECK(!shortWriter.tryWrite(true) && !shortWriter.valid());
+    CHECK_ERROR(shortWriter.finish());
+    FixedReader invalid{bytes, length, 4};
+    CHECK(!invalid.tryRead(flag) && !invalid.valid());
+    CHECK_ERROR(invalid.read(flag));
 }
 
 void packedRecords() {
