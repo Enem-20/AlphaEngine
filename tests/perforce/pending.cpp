@@ -21,12 +21,139 @@ template<class T> T require(Result<T> result, int line) {
     if (!result) check(false, line, result.error());
     return std::move(*result);
 }
+void require(Status result, int line) {
+    if (!result) check(false, line, result.error());
+}
 #define CHECK(expr) check(bool(expr), __LINE__, #expr)
 #define GET(expr) require((expr), __LINE__)
 
-std::string read(const std::string& path) {
+std::string read(const fs::path& path) {
     std::ifstream in(path);
     return {std::istreambuf_iterator<char>(in), {}};
+}
+const SyncFile& incoming(const SyncPlan& plan, const std::string& path) {
+    auto file = std::ranges::find(plan.files, path, &SyncFile::path);
+    check(file != plan.files.end(), __LINE__, "Missing incoming file " + path);
+    return *file;
+}
+void checkInitialSync(const fs::path& home) {
+    const auto root = home / "fresh";
+    Repository repo(root, Provider::Perforce);
+    const auto plan = GET(repo.previewSync());
+    CHECK(plan.client == "fresh" && plan.stream == "//Game/_Main");
+    CHECK(!plan.change.empty() && plan.files.size() == 283 && !plan.blocked());
+    CHECK(incoming(plan, "assets/level @#1").action == "add");
+    CHECK(incoming(plan, "story").revision == "2");
+    CHECK(!fs::exists(root / "assets") && !fs::exists(root / "story"));
+    Repository git(root, Provider::Git);
+    CHECK(!git.previewSync() && !git.sync(plan));
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    Repository stopped(root, Provider::Perforce, cancelled.get_token());
+    CHECK(!stopped.previewSync() && !stopped.sync(plan));
+
+    // A missing connection or different client after review must not start a transfer.
+    fs::rename(home / "p4d", home / "paused");
+    CHECK(!repo.previewSync() && !repo.sync(plan));
+    fs::rename(home / "paused", home / "p4d");
+    std::ofstream(root / ".p4fixture") << "P4CLIENT=writer\n";
+    CHECK(!repo.sync(plan));
+    std::ofstream(root / ".p4fixture") << "P4CLIENT=fresh\n";
+    CHECK(!fs::exists(root / "story"));
+
+    // The project can be a subtree of the workspace.
+    fs::create_directory(root / "assets");
+    Repository assets(root / "assets", Provider::Perforce);
+    const auto scoped = GET(assets.previewSync());
+    CHECK(!scoped.blocked() && scoped.files.size() == 281);
+    CHECK(incoming(scoped, "level @#1").action == "add");
+    CHECK(!assets.sync(plan));
+    fs::remove(root / "assets");
+    fs::create_directory(home / "outside");
+    fs::create_directory_symlink(home / "outside", root / "assets");
+    CHECK(!repo.sync(plan) && fs::is_empty(home / "outside"));
+    fs::remove(root / "assets");
+
+    // A new local file appeared after preview. Refuse the entire batch even
+    // if the file is read-only and Perforce would normally overwrite it.
+    std::ofstream(root / "story") << "local\n";
+    fs::permissions(root / "story", fs::perms::owner_read);
+    CHECK(!repo.sync(plan));
+    const auto conflict = GET(repo.previewSync());
+    CHECK(conflict.blocked() && !incoming(conflict, "story").conflict.empty());
+    CHECK(!repo.sync(conflict));
+    CHECK(read(root / "story") == "local\n" && !fs::exists(root / "assets"));
+    fs::remove(root / "story");
+    GET(repo.sync(GET(repo.previewSync())));
+    CHECK(GET(repo.previewSync()).files.empty());
+    CHECK(read(root / "story") == "next\n" && !fs::exists(root / "obsolete"));
+    CHECK(read(root / "assets/level @#1") == "new\n");
+    CHECK(read(root / "texture") == std::string("binary\0data", 11));
+    for (int i = 1; i <= 280; ++i)
+        CHECK(read(root / "assets" / ("asset " + std::to_string(i))) == std::to_string(i) + "\n");
+}
+void checkIncrementalSync(const fs::path& home) {
+    const auto root = home / "reader";
+    Repository repo(root, Provider::Perforce);
+    // p4 sync -n can report a checked-out file as an informational message.
+    // Never silently omit that conflict and apply the rest of the list.
+    const auto opened = GET(repo.previewSync());
+    CHECK(opened.blocked() && !incoming(opened, "story").conflict.empty() && !repo.sync(opened));
+    auto changes = GET(repo.status()).changes;
+    auto edit = std::ranges::find(changes, std::string("story"), &Change::path);
+    CHECK(edit != changes.end() && edit->staged);
+    GET(repo.revert(Files{*edit}));
+    const auto plan = GET(repo.previewSync());
+    CHECK(!plan.blocked() && plan.files.size() == 3);
+    CHECK(incoming(plan, "story").action == "update" && incoming(plan, "story").revision == "2");
+    CHECK(incoming(plan, "obsolete").action == "delete");
+    CHECK(incoming(plan, "assets/level @#1").action == "add");
+    CHECK(read(root / "story") == "base\n" && read(root / "obsolete") == "old\n");
+    CHECK(!fs::exists(root / "assets/level @#1"));
+    GET(repo.checkout(Files{{"assets/asset 1"}}, Checkout::Edit));
+    std::ofstream(root / "assets/asset 1") << "local work\n";
+
+    // Preserve local deletion and a local edit of a file the server deleted,
+    // even when the original size, timestamp and read-only mode still match.
+    fs::rename(root / "story", home / "removed-story");
+    const auto stamp = fs::last_write_time(root / "obsolete");
+    fs::permissions(root / "obsolete", fs::perms::owner_write, fs::perm_options::add);
+    std::ofstream(root / "obsolete") << "own\n";
+    fs::permissions(root / "obsolete", fs::perms::owner_write, fs::perm_options::remove);
+    fs::last_write_time(root / "obsolete", stamp);
+    CHECK(!repo.sync(plan));
+    const auto conflict = GET(repo.previewSync());
+    CHECK(conflict.blocked() && !incoming(conflict, "story").conflict.empty());
+    CHECK(!incoming(conflict, "obsolete").conflict.empty() && !repo.sync(conflict));
+    CHECK(!fs::exists(root / "story") && read(root / "obsolete") == "own\n");
+    CHECK(!fs::exists(root / "assets/level @#1"));
+    fs::rename(home / "removed-story", root / "story");
+    fs::permissions(root / "obsolete", fs::perms::owner_write, fs::perm_options::add);
+    std::ofstream(root / "obsolete") << "old\n";
+    fs::permissions(root / "obsolete", fs::perms::owner_write, fs::perm_options::remove);
+
+    // Simulate another submit between review and confirmation.
+    const auto reviewed = GET(repo.previewSync());
+    CHECK(!reviewed.blocked());
+    Repository writer(home / "writer", Provider::Perforce);
+    GET(writer.checkout(Files{{"story"}}, Checkout::Edit));
+    std::ofstream(home / "writer/story") << "latest\n";
+    auto advance = GET(writer.create("Advance during review", std::vector<std::string>{"story"}));
+    const auto submitted = GET(writer.publish(Publish::Submit, advance));
+    CHECK(submitted.submitted && !repo.sync(reviewed));
+    CHECK(read(root / "story") == "base\n" && read(root / "obsolete") == "old\n");
+    const auto latest = GET(repo.previewSync());
+    CHECK(latest.change == submitted.id && incoming(latest, "story").revision == "3");
+    std::ofstream(home / "interrupt-sync") << "stop\n";
+    CHECK(!repo.sync(latest) && fs::exists(home / "interrupted"));
+    CHECK(!repo.sync(latest));
+    const auto remaining = GET(repo.previewSync());
+    CHECK(remaining.files.size() == 2 && !remaining.blocked() && remaining.change == latest.change);
+    GET(repo.sync(remaining));
+    CHECK(GET(repo.previewSync()).files.empty());
+    CHECK(read(root / "story") == "latest\n" && !fs::exists(root / "obsolete"));
+    CHECK(read(root / "assets/level @#1") == "new\n");
+    CHECK(read(root / "assets/asset 1") == "local work\n");
 }
 bool waitFor(auto condition) {
     using namespace std::chrono_literals;
@@ -171,6 +298,9 @@ int main() {
     CHECK(std::getenv("P4PORT") && std::getenv("P4PORT") == "rsh:" + home + "/p4d -r " + home + "/db -L " + home +
                                                              "/log -i");
     CHECK(checkRepository());
+    checkInitialSync(home);
+    checkIncrementalSync(home);
+    std::cout << "Perforce stream Get Latest and conflict checks passed\n";
     Repository repo(root, Provider::Perforce);
     auto files = [&](std::initializer_list<std::string> paths) {
         const auto status = GET(repo.status());
@@ -182,6 +312,10 @@ int main() {
         }
         return result;
     };
+    const auto shelf = GET(repo.inspect("235"));
+    CHECK(shelf.shelved && shelf.paths.empty() && shelf.shelf.size() == 1);
+    CHECK(shelf.shelf.front().depot == "//depot/shelfOnly" && shelf.shelf.front().action == "add");
+    CHECK(!repo.publish(Publish::Submit, shelf) && GET(repo.inspect("235")) == shelf);
     auto target = GET(repo.inspect("233"));
     auto mixed = files({".gitignore", "default add", "new", "editMe", "deleteMe", "alternate"});
     auto stale = target;
@@ -195,6 +329,14 @@ int main() {
     const Changelist defaults{.id = "default"};
     CHECK(repo.moveTo(defaults, files({"new", "alternate"})));
     CHECK(files({"new"}).front().changelist == "default");
+    auto separate = GET(repo.create("Keep shelf while moving working files", std::vector<std::string>{"alternate"}));
+    auto shelved = GET(repo.publish(Publish::Shelve, separate));
+    CHECK(shelved.shelved && shelved.shelf.size() == 1 && shelved.paths.size() == 1);
+    CHECK(!repo.revert(files({"alternate"})) && !repo.moveTo(shelved, files({"new"})));
+    CHECK(repo.moveTo(defaults, files({"alternate"})));
+    auto preserved = GET(repo.inspect(shelved.id));
+    CHECK(preserved.paths.empty() && preserved.shelf == shelved.shelf && preserved.shelved);
+    CHECK(files({"alternate"}).front().changelist == "default" && read("alternate") == "alternate\n");
     auto ignored = GET(repo.ignoredAdds(GET(repo.status()).changes));
     CHECK(ignored.size() == 501 && repo.unopen(ignored));
     for (auto& file : ignored) CHECK(file.ignored && read(file.path) == "generated\n");

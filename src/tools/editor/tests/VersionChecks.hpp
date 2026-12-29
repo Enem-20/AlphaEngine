@@ -16,6 +16,7 @@
 #include "vcs/AccessHint.hpp"
 #include "vcs/FileReview.hpp"
 #include "vcs/RevertBackup.hpp"
+#include "vcs/SyncReview.hpp"
 
 namespace Editor::Vcs {
 inline Status checkProjectReview() {
@@ -43,6 +44,33 @@ inline Status checkProjectReview() {
         if (auto s = ui.finish(); !s) return s;
     }
     GameFrame frame;
+    {
+        SyncReview incoming;
+        SyncPlan plan{.client = "client", .change = "31", .stream = "//game/Main",
+                      .files = {{"src/Move.cpp", "update", "2", "//game/Main/src/Move.cpp", {}, "1"}}};
+        StudioFiles files;
+        auto clickSync = [&](SyncReview::Choice expected, bool escape = false) -> Status {
+            ui.begin(nullptr);
+            ui.width = 880;
+            ui.height = 430;
+            ui.mouse.inside = ui.mouse.pressed = true;
+            ui.mouse.x = 790;
+            ui.mouse.y = 384;
+            const auto result = incoming.draw(ui, plan, {}, escape);
+            if (auto s = ui.finish(); !s) return s;
+            if (result != expected) return fail("Incorrect Get Latest confirmation state");
+            return {};
+        };
+        incoming.prepare(plan, {}, files);
+        if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
+        if (auto s = clickSync(SyncReview::Choice::Apply); !s) return s;
+        if (auto s = clickSync(SyncReview::Choice::Cancel, true); !s) return s;
+        files.modified = [](const auto&) { return true; };
+        incoming.prepare(plan, {}, files);
+        if (!plan.blocked()) return fail("Get Latest did not show an unsaved edit");
+        if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
+        if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
+    }
     std::optional<Request> clicked;
     auto click = [&](int x, int y) {
         clicked.reset();
@@ -119,6 +147,9 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
     if (auto s = cache.store(path, "have", pixels); !s) return s;
     if (cache.load(path, "head") || cache.load(path, "have").value_or("") != pixels)
         return fail("Offline diff mixed up versions");
+    if (!cache.store(path, "head", pixels) || !cache.store(path, "#1", pixels) || !cache.forgetAliases(path) ||
+        cache.load(path, "head") || cache.load(path, "have") || cache.load(path, "#1").value_or("") != pixels)
+        return fail("Sync must invalidate moving aliases and preserve numbered revisions");
     Changelist sent;
     sent.id = "123";
     sent.owner = "dev";
@@ -193,14 +224,22 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
         send.list.paths = {"other.txt", "test.txt"};
         Request undo{.kind = Request::Kind::Files, .provider = Provider::Perforce,
                      .selected = {{"test.txt", "edit"}}, .operation = FileAction::Revert};
-        if (!FileReview::check(send, root, files) || !FileReview::check(undo, root, files))
+        Request sync{.kind = Request::Kind::Sync, .provider = Provider::Perforce};
+        if (Request::writes(Request::Kind::SyncPreview) || !Request::writes(sync.kind) ||
+            FileReview::check(sync, root, files))
+            return fail("A sync write requires a reviewed plan");
+        sync.sync = SyncPlan{.change = "42", .files = {{"test.txt", "update", "2"}}};
+        if (!FileReview::check(send, root, files) || !FileReview::check(undo, root, files) ||
+            !FileReview::check(sync, root, files))
             return fail("Review blocked a saved file");
         files.inUse = [&](const auto& file) { return file == root / "test.txt"; };
-        if (!FileReview::check(send, root, files) || FileReview::check(undo, root, files))
+        if (!FileReview::check(send, root, files) || FileReview::check(undo, root, files) ||
+            FileReview::check(sync, root, files))
             return fail("A saved graph tab should allow publishing but prevent replacing its source");
         files.inUse = {};
         draft = true;
-        if (FileReview::check(send, root, files) || FileReview::check(undo, root, files))
+        if (FileReview::check(send, root, files) || FileReview::check(undo, root, files) ||
+            FileReview::check(sync, root, files))
             return fail("A draft edited after review escaped the confirmation check");
         undo.operation = FileAction::Checkout;
         if (!FileReview::check(undo, root, files)) return fail("Cannot check out a read-only draft");

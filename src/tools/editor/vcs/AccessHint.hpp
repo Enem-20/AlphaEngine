@@ -54,7 +54,7 @@ struct AccessHint {
             if (file.reason == AccessReason::Locked)
                 return "Keep editing. Saves stay local until the owner releases the lock and you check out.";
             if (file.reason == AccessReason::Outdated)
-                return "Keep editing locally. Compare changes and sync before checking out.";
+                return "Review local changes, then use Version Control > Perforce > Get Latest before checking out.";
             return "Save locally now. The editor checks out automatically when online. Cannot shelve or submit local drafts.";
         }
         switch (file.state) {
@@ -70,7 +70,7 @@ struct AccessHint {
             switch (file.reason) {
             case AccessReason::Checkout: return "Choose Check out in the inspector or Files > Version Control.";
             case AccessReason::Locked: return "Ask the owner to submit, revert or unlock. Refresh and check out.";
-            case AccessReason::Outdated: return "Back up local changes, sync this file, then refresh and check out.";
+            case AccessReason::Outdated: return "Use Version Control > Perforce > Get Latest, then check out.";
             case AccessReason::Mapping: return "Open Version Control > Setup and check the workspace root and view.";
             case AccessReason::Pending: return "Review open files in Changes. Check the user and workspace in Setup.";
             default: return "Check the server, login and workspace in Version Control > Setup. Refresh.";

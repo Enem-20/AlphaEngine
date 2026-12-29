@@ -22,6 +22,15 @@ cat > "$work/p4" <<'P4'
 #!/usr/bin/env bash
 set -euo pipefail
 p4="$FIXTURE_ROOT/real-p4"
+# Lose the connection after Perforce has written one reviewed file and
+# updated its have list. Retrying must start with a fresh preview.
+if [[ -e "$FIXTURE_ROOT/interrupt-sync" && " $* " == *" sync -s "* ]]; then
+    IFS= read -r first
+    cat >/dev/null
+    printf '%s\n' "$first" | "$p4" "$@" >/dev/null
+    mv "$FIXTURE_ROOT/interrupt-sync" "$FIXTURE_ROOT/interrupted"
+    exit 1
+fi
 # Count each target even when several drafts share an edit command. A lost
 # acknowledgement must be resolved by a fresh read before applying the file.
 if [[ " $* " == *" edit "* ]]; then
@@ -98,6 +107,11 @@ for file in .gitignore alternate; do
     p4 add "$file"
     printf 'Change: new\nDescription:\n\tFixture\nFiles:\n\t//depot/%s\n' "$file" | p4 change -i
 done
+echo private > shelfOnly
+p4 add shelfOnly
+printf 'Change: new\nDescription:\n\tSaved review\nFiles:\n\t//depot/shelfOnly\n' | p4 change -i
+p4 shelve -c 235
+p4 revert -c 235 shelfOnly
 mkdir build
 for i in {1..500}; do echo generated > "build/file $i"; done
 echo generated > "build/file@0"
@@ -109,6 +123,34 @@ echo new > new
 chmod u+w editMe
 echo changed > editMe
 mv deleteMe ../removed
+
+# One empty and one out-of-date workspace on a separate stream. Run the
+# normal client CLI for every operation, including edits by a second client.
+printf 'Depot: Game\nType: stream\nMap: Game/...\nStreamDepth: //Game/1\n' | p4 depot -i
+printf 'Stream: //Game/_Main\nName: Main\nParent: none\nOwner: alice\nParentView: inherit\nType: mainline\nPaths:\n\tshare ...\n' | p4 stream -i
+for ws in writer reader fresh; do
+    mkdir "../$ws"
+    printf 'Client: %s\nRoot: %s\nStream: //Game/_Main\n' "$ws" "$(realpath "../$ws")" | p4 client -i
+    echo "P4CLIENT=$ws" > "../$ws/.p4fixture"
+done
+(
+    cd ../writer
+    mkdir assets
+    for i in {1..280}; do echo "$i" > "assets/asset $i"; done
+    echo base > story
+    echo old > obsolete
+    printf 'binary\0data' > texture
+    p4 add -t binary+l texture
+    p4 add assets/* story obsolete >/dev/null
+    p4 submit -d 'Seed stream project' >/dev/null
+    (cd ../reader && p4 sync ... >/dev/null && p4 edit story)
+    p4 edit story
+    echo next > story
+    p4 delete obsolete
+    echo new > 'assets/level @#1'
+    p4 add -f 'assets/level @#1'
+    p4 submit -d 'Add, update and delete' >/dev/null
+)
 ../check
 test -z "$(sort ../attempts | uniq -d)"
 printf '%s\n' autoExclusive autoLost autoPlain > ../expected

@@ -29,7 +29,7 @@ struct StudioFiles {
     Status checkReplacement(const Path& path) const {
         if (auto status = check(path); !status) return status;
         if (inUse && inUse(path))
-            return Alpha::Engine::fail("Close the tool using " + path.filename().string() + " before reverting it");
+            return Alpha::Engine::fail("Close the tool using " + path.filename().string() + " before replacing it");
         return {};
     }
     void written(const Path& path) {

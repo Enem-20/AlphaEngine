@@ -5,11 +5,20 @@
 #include "ProjectHistoryCache.hpp"
 #include "WorkspaceBinding.hpp"
 #include "RevertBackup.hpp"
+#include "../core/FileStamp.hpp"
 
 namespace Editor::Vcs {
 // Check once at review and again in the worker. Another tab can save
 // a draft while the confirmation dialog is open.
 Status Request::checkDrafts(const std::filesystem::path& root) const {
+    if (kind == Kind::Sync) {
+        if (provider != Provider::Perforce || !sync || sync->files.empty() || sync->blocked())
+            return Alpha::Engine::fail("Review the incoming files and resolve conflicts before syncing.");
+        for (const auto& file : sync->files)
+            if (OfflineEdits::drafted(root / revisionPath(file.path)))
+                return Alpha::Engine::fail("Review the local draft before syncing " + file.path);
+        return {};
+    }
     if (provider != Provider::Perforce || !writes(kind) || operation == FileAction::Unlock) return {};
     auto check = [&](const std::string& name) -> Status {
         if (!name.empty() && OfflineEdits::drafted(root / revisionPath(name)))
@@ -205,7 +214,7 @@ struct Session {
                 it->numbered())
                 return fail("Change no longer matches the selection. Refresh " + old.path);
             if (!it->staged) {
-                if (!it->needsReconcile()) return fail("Review this Perforce action in P4V: " + old.path);
+                if (!it->needsReconcile()) return fail("Review this action separately in Changes: " + old.path);
                 candidates.push_back(&*it);
             }
             paths.push_back(it->path);
@@ -254,8 +263,50 @@ struct Session {
         default: return fail("Invalid Perforce operation");
         }
     }
+    Status previewSync() {
+        auto result = repo.previewSync();
+        if (!result) return fail(result.error());
+        if (auto s = WorkspaceBinding::activateVerified(root); !s) return s;
+        output.incoming = std::move(*result);
+        return {};
+    }
+    Status syncWorkspace() {
+        if (auto s = query.checkDrafts(root); !s) return s;
+        if (!OfflineEdits::sameWorkspace(root)) return fail("Workspace changed. Review Get Latest again.");
+        const auto& plan = *query.sync;
+        const auto session = OfflineEdits::sessionToken();
+        OfflineEdits::CheckoutBatch claims(session);
+        // A failed transfer may have already written a subset of the files.
+        // Only notify open documents of replacements that actually happened.
+        auto stamp = [](const std::filesystem::path& path) {
+            std::error_code ec;
+            return std::pair{fileStamp(path, ec), std::filesystem::file_size(path, ec)};
+        };
+        std::vector<decltype(stamp(root))> before;
+        before.reserve(plan.files.size());
+        for (const auto& file : plan.files) {
+            if (stop.stop_requested()) return fail("Cancelled");
+            if (!claims.claim(file.path)) return fail("Checkout in progress or workspace changed. Review " + file.path);
+            before.push_back(stamp(root / revisionPath(file.path)));
+        }
+        if (auto s = query.checkDrafts(root); !s) return s;
+        if (session.stop_requested()) return fail("Workspace changed. Review Get Latest again.");
+        auto result = repo.sync(plan);
+        for (size_t i = 0; i < plan.files.size(); ++i) {
+            const auto& file = plan.files[i];
+            auto path = root / revisionPath(file.path);
+            if (!result && stamp(path) == before[i]) continue;
+            remember(archive.forgetAliases(file.path));
+            if (!session.stop_requested()) OfflineEdits::invalidate(path);
+            output.reload.push_back(std::move(path));
+        }
+        if (!result) return result;
+        output.synced = plan.change;
+        return afterWrite();
+    }
     Status execute(std::atomic<size_t>& completed) {
-        if (query.provider != Provider::Perforce || !Request::writes(query.kind)) return run(completed);
+        if (query.provider != Provider::Perforce || !Request::writes(query.kind) || query.kind == Request::Kind::Sync)
+            return run(completed);
         const bool closing = query.operation == FileAction::Revert || query.operation == FileAction::Unopen ||
                              (query.kind == Request::Kind::Publish && query.publish == Publish::Submit);
         const bool opening = query.opensForEdit();
@@ -290,6 +341,8 @@ struct Session {
     }
     Status run(std::atomic<size_t>& completed) {
         switch (query.kind) {
+        case Request::Kind::SyncPreview: return previewSync();
+        case Request::Kind::Sync: return syncWorkspace();
         case Request::Kind::Probe:
         case Request::Kind::Refresh:
             return refresh();

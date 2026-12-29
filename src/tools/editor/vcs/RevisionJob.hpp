@@ -14,6 +14,8 @@ struct Request {
     enum class Kind {
         Refresh,
         Probe,
+        SyncPreview,
+        Sync,
         History,
         Compare,
         Apply,
@@ -38,9 +40,10 @@ struct Request {
     std::size_t offset{};
     FileAction operation{};
     bool quick{};
+    std::optional<SyncPlan> sync;
     static bool writes(Kind kind) {
         return kind == Kind::Apply || kind == Kind::Create || kind == Kind::Publish ||
-               kind == Kind::Move || kind == Kind::Files;
+               kind == Kind::Move || kind == Kind::Files || kind == Kind::Sync;
     }
     bool opensForEdit() const {
         if (provider != Provider::Perforce) return false;
@@ -56,6 +59,8 @@ struct Request {
 };
 struct Response {
     std::optional<Snapshot> state;
+    std::optional<SyncPlan> incoming;
+    std::string synced;
     std::optional<Changelist> list;
     std::vector<Revision> history;
     std::vector<Change> changes;

@@ -2132,7 +2132,7 @@ class Workspace {
         inspector_.drawUnits(objectDoc(),input);
     }
     void reloadChanges(float dt) {
-        if (testing_) return;
+        if (testing_ || studio_.writing()) return;
         live_.poll(Editor::project.root);
         if (build_.running() || finder_.writing() || componentFiles_.busy() || conversion_.running()) return;
         auto& changes = live_.pending();
@@ -2173,6 +2173,10 @@ class Workspace {
             stages_.refreshAssets();
             script_.refreshSymbols();
             for (const auto& path : changes) {
+                const auto key = path.lexically_relative(Editor::project.root).generic_u8string();
+                if (key.starts_with(u8"src/") || key.starts_with(u8"include/") || key.starts_with(u8"assets/") ||
+                    key.starts_with(u8"cmake/") || key.ends_with(u8".cmake") || key == u8"CMakeLists.txt")
+                    moduleOutdated_ = true;
                 if (!graphMaterial_.empty() && path.extension()==".mat") graphMaterial_=path;
                 if (auto s = script_.fileRemoved(path); !s) report(std::move(s), {});
             }
@@ -2216,6 +2220,13 @@ class Workspace {
         }
         // Show the actual workspace under a dragged full-screen tab.
         const bool toolFrame = studio_.active() && !docks_.dragging();
+        // A detached or docked tool can start a write after docks_.begin().
+        // Keep drawing the workspace without accepting edits during replacement.
+        if (!toolFrame && studio_.writing()) {
+            window = nullptr;
+            ui_.mouse = {};
+            ui_.gestures = {};
+        }
         if (!toolFrame) docks_.route(ui_, window);
         else if (docks_.cancelled()) {
             window = nullptr;

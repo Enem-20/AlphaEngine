@@ -48,6 +48,10 @@ inline bool within(const fs::path& directory, const fs::path& path) {
     }
     return true;
 }
+inline bool localSettings(const fs::path& name) {
+    return within(ProjectConfig::name(), name) || within(".p4config", name) ||
+           within(".p4tickets", name) || within(".p4trust", name);
+}
 // Historical entries refer only to immutable repository objects. Their
 // working paths may be absent or have become directories or symlinks.
 inline bool safeRelative(const std::string& relative) {
@@ -128,13 +132,17 @@ inline std::string diagnostic(const Alpha::Json::Value& record) {
 
 struct CommandTimeout {
     int total, network;
-    static CommandTimeout forCommand(std::string_view tool, const Args& args) {
+    static CommandTimeout forCommand(std::string_view tool, const Args& args, bool batch = false) {
         if (tool != "p4") return {20, 0};
         const std::string_view op = args.empty() ? std::string_view{} : args.front();
         // Directory lookups run in the background. Allow the CLI time to
         // report network failures before the outer process deadline.
         if (op == "depots" || op == "clients" || op == "users") return {20, 15};
         if (op == "submit" || op == "shelve") return {120, 6};
+        // Get Latest can transfer large binary assets. Still bound network
+        // stalls separately, with no automatic replay after a partial sync.
+        if (op == "sync") return batch ? CommandTimeout{1800, 30} : CommandTimeout{120, 15};
+        if (op == "diff" || (batch && op == "fstat")) return {120, 15};
         return {6, 6};
     }
 };
@@ -145,8 +153,8 @@ struct Commands {
     const PerforceConfig* overrideConfig{};
     mutable std::optional<PerforceConfig> settings{};
 
-    Status verifyWorkspace() const {
-        const auto info = p4({"info"});
+    Status verifyWorkspace(Alpha::Json::Value* details = nullptr) const {
+        auto info = p4({"info"});
         if (!info) return fail(info.error());
         if (info->size() != 1) return fail("Cannot identify the Perforce workspace");
         const auto client = field(info->front(), "clientName");
@@ -170,7 +178,10 @@ struct Commands {
             if (row.find("unmap") || !field(row, "clientFile").starts_with(prefix) ||
                 !field(row, "depotFile").starts_with("//")) continue;
             const auto local = pathFromUtf8(field(row, "path")).lexically_normal();
-            if (within(root, local)) return {};
+            if (within(root, local)) {
+                if (details) *details = std::move(info->front());
+                return {};
+            }
         }
         return fail("Project not mapped in the Perforce workspace view");
     }
@@ -178,7 +189,7 @@ struct Commands {
                             std::string_view input = {}) const {
         if (stop.stop_requested()) return fail("Version control cancelled");
         Args command{name};
-        const auto timeout = CommandTimeout::forCommand(name, args);
+        const auto timeout = CommandTimeout::forCommand(name, args, !input.empty());
 #ifdef _WIN32
         wchar_t executable[32768];
         auto* path = _wgetenv(L"PATH");
@@ -244,9 +255,17 @@ struct Commands {
     Result<std::string> git(const Args& args) const {
         return run("git", {"--no-pager", "--literal-pathspecs", "--no-optional-locks", "-C", utf8(root)}, args);
     }
-    Result<Records> p4(const Args& args, bool tolerateMissing = false, std::size_t* missing = nullptr) const {
+    // An empty -x list must never become an unscoped workspace command.
+    Result<Records> p4Files(const Args& args, std::string_view files) const {
+        if (files.empty()) return fail("Expected a Perforce file list");
+        return p4(args, false, nullptr, files);
+    }
+    Result<Records> p4(const Args& args, bool tolerateMissing = false, std::size_t* missing = nullptr,
+                       std::string_view files = {}) const {
         if (missing) *missing = 0;
-        auto output = run("p4", {"-d", utf8(root), "-ztag", "-Mj"}, args, true);
+        Args options{"-d", utf8(root), "-ztag", "-Mj"};
+        if (!files.empty()) options.insert(options.end(), {"-x", "-"});
+        auto output = run("p4", std::move(options), args, true, files);
         if (!output) return fail(output.error());
         std::string_view lines = *output;
         Records records;

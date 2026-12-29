@@ -50,6 +50,9 @@ class WorkspaceBinding {
 
     static Status verify(const Path& root, Repository& repo) {
         if (auto s = repo.verifyWorkspace(); !s) return s;
+        return activateVerified(root);
+    }
+    static Status activateVerified(const Path& root) {
         if (OfflineEdits::sameWorkspace(root)) return {};
         auto status = OfflineEdits::set(root, true);
         if (!status) OfflineEdits::protectUnavailable(root);

@@ -6,6 +6,7 @@
 #include "ConnectionWatch.hpp"
 #include "WorkspaceBinding.hpp"
 #include "FileReview.hpp"
+#include "SyncReview.hpp"
 #include "RevisionMenu.hpp"
 #include "DraftPanel.hpp"
 
@@ -33,6 +34,7 @@ struct VersionStudio::State {
     std::unique_ptr<DiffView> comparison;
     std::optional<Changelist> list;
     std::optional<Request> confirm;
+    SyncReview incoming;
     RevisionMenu menu;
     DraftPanel drafts;
     DraftRefresh applied{OfflineEdits::appliedRevision()};
@@ -69,9 +71,11 @@ struct VersionStudio::State {
     void submit(Request request) {
         if (busy()) return;
         pending = request.kind;
-        if (pending == Kind::Refresh || Request::writes(pending) || pending == Kind::Inspect)
+        if (pending == Kind::Refresh || Request::writes(pending) || pending == Kind::Inspect || pending == Kind::SyncPreview)
             writeError.clear();
-        if (project) {
+        if (pending == Kind::SyncPreview || pending == Kind::Sync) {
+            connection.cancel();
+        } else if (project) {
             // Opening or refreshing always attempts a live read. Once the
             // server has failed, browse cached pairs while the probe retries.
             if (pending != Kind::ProjectHistory || request.offset) request.offline = offline;
@@ -228,7 +232,7 @@ struct VersionStudio::State {
             repo = std::move(*done->state);
             offline = done->offline;
             locked = false;
-            if (pending == Kind::Probe || pending == Kind::Refresh || checkedDrafts)
+            if (pending == Kind::Probe || pending == Kind::Refresh || pending == Kind::Sync || checkedDrafts)
                 retainSelection(selected, repo);
             else
                 selected.clear();
@@ -238,7 +242,7 @@ struct VersionStudio::State {
             auto savedTop = top;
             visible();
             if (pending == Kind::Probe || checkedDrafts) top = savedTop;
-            if (path.empty() && !repo.changes.empty()) path = repo.changes.front().path;
+            if (path.empty() && !repo.changes.empty() && pending != Kind::Sync) path = repo.changes.front().path;
         }
         if (project && p4() && !done->offline && done->error.empty()) offline = false;
         if (done->offline) {
@@ -274,19 +278,33 @@ struct VersionStudio::State {
             if (pending == Kind::Apply || pending == Kind::Create)
                 done->error += "  (" + std::to_string(done->completed) + " confirmed. Refresh before continuing.)";
             if (pending == Kind::Publish) done->error = "Verify CL " + unverified + " before retrying. " + done->error;
-            if (p4() && (locked || pending == Kind::Inspect)) {
+            if (p4() && (locked || pending == Kind::Inspect || pending == Kind::SyncPreview)) {
                 offline = true;
-                connection.start(pending != Kind::Inspect);
+                connection.start(pending != Kind::Inspect && pending != Kind::SyncPreview);
             }
             // Reconnection probes and the following history/diff reads must not
             // erase an actionable failure before it can be read or copied.
-            if (p4() && (Request::writes(pending) || pending == Kind::Inspect))
+            if (p4() && (Request::writes(pending) || pending == Kind::Inspect || pending == Kind::SyncPreview))
                 writeError = done->error;
             problem(std::move(done->error));
             if (pending == Kind::History && !closing) compare();
             return;
         }
-        if (pending == Kind::Probe && draftReview) {
+        if (pending == Kind::SyncPreview && done->incoming) {
+            auto& plan = *done->incoming;
+            if (offline) connection.start();
+            if (plan.files.empty()) {
+                message = plan.change.empty() ? "No submitted files mapped to " + plan.client + "."
+                                              : plan.client + " is up to date at CL " + plan.change + ".";
+                return;
+            }
+            incoming.prepare(plan, root, *files);
+            reviewError.clear();
+            confirm.emplace(Request{.kind = Kind::Sync, .provider = Provider::Perforce, .sync = std::move(plan)});
+        } else if (pending == Kind::Sync) {
+            if (!message.empty()) return;
+            message = "Synced " + std::to_string(done->reload.size()) + " files to CL " + done->synced + ".";
+        } else if (pending == Kind::Probe && draftReview) {
             reviewDrafts();
         } else if (pending == Kind::Probe && quick != FileAction::None) {
             auto action = std::exchange(quick, {});
@@ -413,6 +431,26 @@ struct VersionStudio::State {
     }
     void dialog(Surface& ui, const std::vector<TextInput::Input>& events, bool escape) {
         auto& q = *confirm;
+        if (q.kind == Kind::Sync) {
+            const auto choice = incoming.draw(ui, *q.sync, reviewError, escape);
+            if (choice == SyncReview::Choice::Wait) return;
+            if (choice == SyncReview::Choice::Apply) {
+                if (auto s = checkReview(q); !s) {
+                    reviewError = s.error();
+                    return;
+                }
+                project.reset();
+                list.reset();
+                comparison.reset();
+                drafts.open = false;
+                log.clear();
+                current.reset();
+                path.clear();
+                submit(std::move(q));
+            }
+            confirm.reset();
+            return;
+        }
         auto box = Box{std::max(12, (ui.width - 740) / 2), std::max(10, (ui.height - 440) / 2),
                        std::min(ui.width - 24, 740), std::min(ui.height - 20, 440)};
         auto [x, y, w, h] = box;
@@ -504,10 +542,21 @@ struct VersionStudio::State {
     void toolbar(Surface& ui, bool escape) {
         int width = ui.width;
         ui.fill({0, 0, width, 44}, Palette::panel);
-        ui.text({12, 6, 126, 30}, "Version Control", Palette::heading);
-        if (auto next = providerTabs(ui, repo.provider, {144, 8, 56, 28}, {204, 8, 93, 28}, !busy()))
+        const bool compact = p4() && width < 1090;
+        ui.text({12, 6, compact ? 42 : 126, 30}, compact ? "VCS" : "Version Control", Palette::heading);
+        int start = compact ? 58 : 144;
+        auto nextBox = [&](int size, int gap = 5) {
+            Box box{start, 8, size, 28};
+            start += size + gap;
+            return box;
+        };
+        const auto gitTab = nextBox(compact ? 48 : 56);
+        const auto p4Tab = nextBox(compact ? 86 : 93, 10);
+        if (auto next = providerTabs(ui, repo.provider, gitTab, p4Tab, !busy())) {
             refresh(*next);
-        if (ui.button({310, 8, 100, 28}, busy() ? "Cancel" : "Refresh")) {
+            return;
+        }
+        if (ui.button(nextBox(compact ? 82 : 100), busy() ? "Cancel" : "Refresh")) {
             if (busy())
                 job.cancel();
             else if (project)
@@ -515,7 +564,13 @@ struct VersionStudio::State {
             else
                 refresh(repo.provider);
         }
-        if (ui.button({424, 8, 91, 28}, "Changes", !project && !drafts.open, !busy())) {
+        if (p4() && ui.button(nextBox(compact ? 100 : 116, 10), "Get Latest", false,
+                              !busy() && unverified.empty())) {
+            filtering = false;
+            if (project) project->blur();
+            submit({.kind = Kind::SyncPreview, .provider = Provider::Perforce});
+        }
+        if (ui.button(nextBox(compact ? 82 : 91), "Changes", !project && !drafts.open, !busy())) {
             if (project) refresh(repo.provider);
             else if (drafts.open) {
                 drafts.open = false;
@@ -524,26 +579,20 @@ struct VersionStudio::State {
                 if (!current && !path.empty() && !list) select(path, true);
             }
         }
-        const bool compact = p4() && width < 976;
-        if (ui.button({519, 8, compact ? 103 : 143, 28}, compact ? "History" : "Project history",
+        if (ui.button(nextBox(compact ? 81 : 143), compact ? "History" : "Project history",
                       bool(project), !busy()) && !project) {
             drafts.open = false;
             showHistory();
         }
-        const int setupWidth = compact ? 74 : 88;
-        if (ui.button({compact ? 626 : 673, 8, setupWidth, 28}, "Setup...", false, !busy() && unverified.empty())) {
+        if (ui.button(nextBox(compact ? 74 : 88), "Setup...", false, !busy() && unverified.empty())) {
             connection.cancel();
             filtering = false;
             if (project) project->blur();
             setup.open(root, repo.provider);
         }
-        int start = 773;
         if (p4()) {
-            const auto count = drafts.count();
-            const int x = compact ? 704 : 769;
-            if (ui.button({x, 8, std::min(110, width - x - 95), 28}, "Drafts " + std::to_string(count),
-                          drafts.open, !project || !busy())) showDrafts();
-            start += 116;
+            if (ui.button(nextBox(compact ? 94 : 110), "Drafts " + std::to_string(drafts.count()),
+                          drafts.open, !busy())) showDrafts();
         }
         const char* state = connection.checking() ? "Checking server  /  " : offline ? "Local  /  " : "";
         if (width > start + 106) ui.text({start, 7, width - start - 106, 28}, state + repo.branch,
@@ -669,11 +718,26 @@ struct VersionStudio::State {
         }
         ui.text({x + 14, y + 44, w - 28, 30}, cl.description);
         Box paths{x + 12, y + 85, w - 24, h - 152};
-        int end = scroll(ui, paths, review, int(cl.paths.size()), 25);
+        const int opened = int(cl.paths.size());
+        const int rows = opened + (cl.shelved ? 1 + int(cl.shelf.size()) : 0);
+        int end = scroll(ui, paths, review, rows, 25);
         for (int i = review; i < end; ++i) {
             Box b{paths.x, paths.y + (i - review) * 25, paths.w - 14, 24};
+            if (i == opened) {
+                ui.text(b, "Shelved depot files    " + std::to_string(cl.shelf.size()) + "    /    Read only",
+                        Palette::heading);
+                continue;
+            }
+            if (i > opened) {
+                const auto& file = cl.shelf[i - opened - 1];
+                ui.text({b.x, b.y, 102, b.h}, file.action, statusColor(file.action));
+                ui.text({b.x + 104, b.y, b.w - 104, b.h}, tail(file.depot, b.w - 104));
+                continue;
+            }
             if (ui.hover(b)) ui.fill(b, Palette::hover);
-            ui.text(b, cl.paths[i]);
+            if (cl.shelved) ui.text({b.x, b.y, 102, b.h}, "Open", Palette::heading);
+            const int inset = cl.shelved ? 104 : 0;
+            ui.text({b.x + inset, b.y, b.w - inset, b.h}, cl.paths[i]);
             if (ui.click(b) && !busy()) {
                 auto file = cl.paths[i];
                 select(file);
@@ -691,7 +755,10 @@ struct VersionStudio::State {
                     problem(s.error());
             }
         } else if (cl.shelved || cl.submitted)
-            ui.text({x + 14, y + h - 49, w - 20, 28}, cl.submitted ? "Submitted" : "Shelf exists. Manage it in P4V.",
+            ui.text({x + 14, y + h - 49, w - 20, 28},
+                    cl.submitted ? "Submitted"
+                                 : "Read-only shelf    " + std::to_string(cl.shelf.size()) +
+                                   "    /    Open in workspace    " + std::to_string(opened),
                     Palette::success);
         else {
             bool ok = !busy() && !locked && !offline;
@@ -873,6 +940,8 @@ struct VersionStudio::State {
                     : draftReview && pending == Kind::Probe ? "Checking Perforce"
                     : draftReview && pending == Kind::Files ? "Checking out local drafts"
                     : pending == Kind::Publish ? "Sending"
+                    : pending == Kind::SyncPreview ? "Checking for incoming files"
+                    : pending == Kind::Sync ? "Syncing project files"
                     : pending == Kind::Apply || pending == Kind::Create
                         ? "Processing files   " + std::to_string(job.completed()) + " complete"
                         : "Reading changes") +

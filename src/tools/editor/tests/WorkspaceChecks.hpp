@@ -2183,6 +2183,10 @@ struct WorkspaceChecks {
     }
 
     Status check(const std::filesystem::path& file) {
+        // The synthetic documents under build/ are not the user's workspace.
+        // Keep normal project preparation protected, then isolate the fixtures
+        // from the live checkout session. The VCS checks bind their own roots.
+        Vcs::OfflineEdits::release();
         w.testing_ = true;
         w.ui_.requestedScale = 100;
         constexpr int playStop = -60, pause = 0, step = 60;

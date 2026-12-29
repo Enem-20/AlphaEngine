@@ -13,6 +13,11 @@ struct FileReview {
     // A checkout itself remains available to recover a read-only draft.
     static Status check(const Request& request, const std::filesystem::path& root, const auto& files) {
         if (auto s = request.checkDrafts(root); !s) return s;
+        if (request.kind == Kind::Sync) {
+            for (const auto& item : request.sync->files)
+                if (auto s = files.checkReplacement(root / revisionPath(item.path)); !s) return s;
+            return {};
+        }
         if (request.kind == Kind::Files && request.operation != A::Revert && request.operation != A::Unopen)
             return {};
         if (request.kind == Kind::Publish) {
@@ -89,7 +94,7 @@ struct FileReview {
         }
     }
     static std::string_view detail(const Request& q) {
-        if (q.kind == Kind::Move) return "Only listed files will move. Other files stay in their current changelists.";
+        if (q.kind == Kind::Move) return "Only listed working files will move. Shelved copies stay in the original changelist.";
         switch (q.operation) {
         case A::Lock: return "Other workspaces can still edit ordinary files, but cannot submit them.";
         case A::Unlock: return "Keep your checkout and file type. Release only your submit lock.";

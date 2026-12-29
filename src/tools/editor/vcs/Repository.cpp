@@ -1,6 +1,7 @@
 #include "Repository.hpp"
 #include "OfflineEdits.hpp"
 #include "PendingFiles.hpp"
+#include "PerforceSync.hpp"
 #include "RepositoryCommands.hpp"
 #include "ProjectHistory.hpp"
 #include <fstream>
@@ -140,10 +141,6 @@ struct Perforce {
         auto id = field(row, "change");
         if (id.empty() && !field(row, "action").empty()) return "default";
         return id;
-    }
-    static bool localSettings(const fs::path& name) {
-        return within(ProjectConfig::name(), name) || within(".p4config", name) ||
-               within(".p4tickets", name) || within(".p4trust", name);
     }
     static bool exclusive(std::string_view type) {
         const auto modifiers = type.find('+');
@@ -509,7 +506,7 @@ struct FileUpdate {
             if (file.staged && (Perforce::openedIn(row) != file.changelist || field(row, "actionOwner") != user ||
                                 bool(row.find("ourLock")) != file.locked))
                 return fail("Perforce open or owner changed. Refresh " + path);
-            if (op == "reconcile" && action == "add" && !path.contains('/') && Perforce::localSettings(local.filename()))
+            if (op == "reconcile" && action == "add" && !path.contains('/') && localSettings(local.filename()))
                 return fail("Do not add local Perforce credentials");
             auto current = file.staged ? Perforce::openStamp(local, row, &item.disk) : Perforce::stamp(local, row);
             if (file.staged && !current.empty()) current.insert(0, workspace);
@@ -603,20 +600,24 @@ struct Pending {
         auto mode = std::get_if<Checkout>(&operation);
         const bool lock = mode && (*mode == Checkout::LockSubmit || *mode == Checkout::ExclusiveType);
         FileUpdate update{cli, field(info->front(), "userName"), Perforce::identity(info->front()), lock};
+        auto destination = std::get_if<const Changelist*>(&operation);
+        auto target = destination ? *destination : nullptr;
         for (const auto& id : plan->sources) {
             auto source = cli.p4({"describe", "-s", id});
             if (!source) return fail(source.error());
             if (source->size() != 1 || field(source->front(), "change") != id ||
-                field(source->front(), "status") != "pending" || source->front().find("shelved") ||
+                field(source->front(), "status") != "pending" ||
                 field(source->front(), "user") != update.user ||
                 field(source->front(), "client") != field(info->front(), "clientName"))
-                return fail("Source CL " + id + " must be pending, unshelved and yours in this workspace");
+                return fail("Source CL " + id + " must be pending and yours in this workspace");
+            // reopen -c moves live opens only. It neither transfers the shelf
+            // nor changes any of its revisions, even when no opens remain.
+            if (source->front().find("shelved") && !target)
+                return fail("Move open files from CL " + id + " to default first. Its shelf will stay intact.");
         }
         for (auto& [command, batches] : plan->groups)
             for (auto& batch : batches)
                 if (auto s = update.prepare(command, batch); !s) return fail(s.error());
-        auto destination = std::get_if<const Changelist*>(&operation);
-        auto target = destination ? *destination : nullptr;
         const bool numbered = target && target->id != "default";
         if (numbered) {
             auto before = inspect(target->id);
@@ -714,15 +715,18 @@ struct Pending {
             cl.shelved = true;
             auto shelf = cli.p4({"describe", "-s", "-S", id});
             if (!shelf) return fail(shelf.error());
-            if (shelf->size() != 1) return fail("Cannot identify shelf");
+            if (shelf->size() != 1 || field(shelf->front(), "change") != id)
+                return fail("Cannot identify shelf");
+            const auto& contents = shelf->front();
             for (unsigned i = 0;; ++i) {
-                auto suffix = std::to_string(i), depot = field(shelf->front(), "depotFile" + suffix);
+                auto suffix = std::to_string(i), depot = field(contents, "depotFile" + suffix);
                 if (depot.empty()) break;
-                cl.shelfStamp += depot + "#" + field(shelf->front(), "rev" + suffix) + "/" +
-                                 field(shelf->front(), "action" + suffix) + "/" +
-                                 field(shelf->front(), "digest" + suffix) + "\n";
+                if (!depot.starts_with("//") || depot.find_first_of("\r\n\t") != depot.npos)
+                    return fail("Invalid shelved depot path");
+                cl.shelf.push_back({std::move(depot), field(contents, "action" + suffix),
+                                    field(contents, "rev" + suffix), field(contents, "digest" + suffix)});
             }
-            if (cl.shelfStamp.empty()) return fail("Cannot identify shelf");
+            if (cl.shelf.empty()) return fail("Cannot identify shelf");
         }
         auto files = opened(id);
         if (!files) return fail(files.error());
@@ -792,7 +796,7 @@ struct Pending {
         if (!current) return fail(current.error());
         if (current->submitted || current->paths.empty() || *current != expected)
             return fail("Changelist or workspace changed. Check and confirm again");
-        if (current->shelved) return fail("Existing shelf preserved. Manage it in P4V first");
+        if (current->shelved) return fail("Existing shelf preserved. Prepare a separate changelist for these files.");
         if (action != Publish::Submit && action != Publish::Shelve) return fail("Unknown change operation");
         // A successful submit closes checkouts, even if its reply never reaches
         // us. Preserve the guard first. A later fstat clears it for files still open.
@@ -837,6 +841,18 @@ Status Repository::verifyWorkspace() const {
     if (!root) return fail(root.error());
     Commands cli{*root, cancel_};
     return Perforce{cli}.verifyWorkspace();
+}
+Result<SyncPlan> Repository::previewSync() {
+    auto provider = resolve();
+    if (!provider) return fail(provider.error());
+    if (*provider != Provider::Perforce) return fail("Select Perforce");
+    return perforce::GetLatest{{root_, cancel_}}.preview();
+}
+Status Repository::sync(const SyncPlan& expected) {
+    auto provider = resolve();
+    if (!provider) return fail(provider.error());
+    if (*provider != Provider::Perforce) return fail("Select Perforce");
+    return perforce::GetLatest{{root_, cancel_}}.apply(expected);
 }
 Result<Changelist> Repository::inspect(const std::string& id) {
     auto provider = resolve();

@@ -32,8 +32,15 @@ struct Changelist {
     std::string id, owner, client, description, stamp;
     bool submitted{}, shelved{};
     std::vector<std::string> paths;
-    std::string shelfStamp, server;
+    std::string server;
     std::vector<std::string> actions;
+    // A shelf can outlive all opens and even the original client view.
+    // Depot paths must never be treated as local publication targets.
+    struct ShelvedFile {
+        std::string depot, action, revision, digest;
+        bool operator==(const ShelvedFile&) const = default;
+    };
+    std::vector<ShelvedFile> shelf;
     bool operator==(const Changelist&) const = default;
 };
 struct Change {
@@ -61,6 +68,20 @@ struct Snapshot {
     std::vector<Change> changes;
     std::vector<std::string> branches;
 };
+struct SyncFile {
+    std::string path, action, revision, depot, conflict, have;
+    bool operator==(const SyncFile&) const = default;
+};
+struct SyncPlan {
+    std::string client, change, identity, stream;
+    std::vector<SyncFile> files;
+    bool blocked() const {
+        for (const auto& file : files)
+            if (!file.conflict.empty()) return true;
+        return false;
+    }
+    bool operator==(const SyncPlan&) const = default;
+};
 
 class Repository {
     std::filesystem::path root_;
@@ -76,6 +97,10 @@ class Repository {
     // provider selection, local caches and offline editing permissions alone.
     Status verifyWorkspace() const;
     Result<Snapshot> status();
+    // Get Latest is scoped to this project. Revalidate the reviewed workspace
+    // and revisions before transferring. After interruption preview again.
+    Result<SyncPlan> previewSync();
+    Status sync(const SyncPlan& expected);
     Result<Changelist> inspect(const std::string& id);
     Result<Changelist> create(const std::string& description, std::span<const std::string> paths);
     // Use the reviewed numbered changelist or a target with id "default".

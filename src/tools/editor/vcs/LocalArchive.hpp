@@ -163,6 +163,17 @@ class LocalArchive {
     Result<std::string> load(const std::string& file, const std::string& revision) const {
         return read(key(file, revision));
     }
+    // A sync moves the Have/Head aliases. Numbered revisions remain valid.
+    Status forgetAliases(const std::string& file) const {
+        if (revisions_.empty()) return {};
+        std::error_code ec;
+        if (std::filesystem::is_symlink(revisions_, ec)) return Alpha::Engine::fail("Unsafe revision cache");
+        for (const auto* rev : {"have", "head"}) {
+            std::filesystem::remove(revisions_ / (id(key(file, rev)) + ".snapshot"), ec);
+            if (ec) return Alpha::Engine::fail("Could not invalidate cached revision for " + file);
+        }
+        return {};
+    }
     Status store(const Snapshot& info) const {
         std::ostringstream out;
         out << std::quoted(info.branch) << '\n';
