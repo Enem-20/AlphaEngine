@@ -69,7 +69,7 @@ class LspEdits {
             } else {
                 file = found->second;
                 if (file->doc.readOnly) return fail("Cannot edit a read-only file: " + name);
-                const auto disk = readDocumentFile(path);
+                const auto disk = Vcs::OfflineEdits::read(path);
                 if (!disk || *disk != file->doc.encode(file->doc.original()))
                     return fail("File changed on disk: " + name);
             }

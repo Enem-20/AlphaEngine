@@ -1,4 +1,5 @@
 #pragma once
+#include "vcs/OfflineEdits.hpp"
 #include <Alpha/Engine/Authoring/ShaderReflection.hpp>
 #include <Alpha/Engine/MaterialDocument.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -79,7 +80,7 @@ class MaterialDraft {
             shaderError_.clear();
             shader.fields.clear();
             if (!base.shader.empty()) {
-                auto bytes = readDocumentFile(assets / ShaderReflection::packet(base.shader));
+                auto bytes = Vcs::OfflineEdits::read(assets / ShaderReflection::packet(base.shader));
                 if (!bytes) shaderError_ = "Shader not built. Click Reload";
                 else if (auto result = ShaderReflection::decode(*bytes)) shader = std::move(*result);
                 else shaderError_ = result.error();

@@ -2,6 +2,9 @@
 #include "../project/Project.hpp"
 #include "../project/FileMoves.hpp"
 #include "OfflineEdits.hpp"
+#include "LocalDraftsChecks.hpp"
+#include "SceneDraftChecks.hpp"
+#include "../tests/DraftChecks.hpp"
 #include <atomic>
 #include <chrono>
 
@@ -19,7 +22,7 @@ inline Status checkOfflineTree(const std::filesystem::path& root, const std::fil
     };
     auto create = [&](const fs::path& path, std::string_view bytes) {
         if (!createDocumentFile(path, bytes)) return false;
-        OfflineEdits::confirmOpened(path);
+        if (!OfflineEdits::confirmOpened(path)) return false;
         fs::permissions(path, writers, fs::perm_options::remove, ec);
         return !ec && readOnly(path);
     };
@@ -35,7 +38,7 @@ inline Status checkOfflineTree(const std::filesystem::path& root, const std::fil
     if (!OfflineEdits::exclusive(root, blocked, false) || !OfflineEdits::exclusive(root, target, true) ||
         tree.move(first, dest, moved) || !readOnly(first) || !OfflineEdits::exclusive(root, target, false))
         return fail("Moved onto an absent but exclusive destination");
-    OfflineEdits::confirmOpened(blocked);
+    if (auto s = OfflineEdits::confirmOpened(blocked); !s) return s;
     FileMoves::Entry moves[]{{first, target}, {second, dest / second.filename()}};
     auto restored = [&] {
         return readOnly(first) && readOnly(second) && !fs::exists(target) &&
@@ -45,22 +48,22 @@ inline Status checkOfflineTree(const std::filesystem::path& root, const std::fil
     if (!OfflineEdits::exclusive(root, second, true) || FileMoves::apply(tree, moves) || !restored() ||
         !OfflineEdits::exclusive(root, second, false))
         return fail("Exclusive second file did not roll back a move");
-    OfflineEdits::confirmOpened(second);
+    if (auto s = OfflineEdits::confirmOpened(second); !s) return s;
     if (FileMoves::apply(tree, moves, []() -> Status { return fail("Simulated relinking failure"); }) || !restored())
         return fail("Failed reference update left a partial move");
     if (!tree.rename(first, "renamed.lua", moved) || moved != folder / "renamed.lua" || readOnly(moved) ||
         readDocumentFile(moved) != "one" || OfflineEdits::original(root, "source/one.lua", cache) != "one")
         return fail("Renaming a read-only file lost the local original");
-    OfflineEdits::confirmOpened(moved);
+    if (auto s = OfflineEdits::confirmOpened(moved); !s) return s;
     if (!tree.remove(second, false) || fs::exists(second) ||
         OfflineEdits::original(root, "source/two.lua", cache) != "two")
         return fail("Deleting a read-only file lost the local original");
     if (!create(second, "new") || !tree.move(folder, dest, moved) || !fs::exists(moved / "two.lua") ||
         OfflineEdits::original(root, "source/two.lua", cache) != "new")
         return fail("Moving a directory lost a local original");
-    OfflineEdits::confirmOpened(moved / "renamed.lua");
-    OfflineEdits::confirmOpened(moved / "two.lua");
-    OfflineEdits::confirmOpened(moved / "exclusive.txt");
+    if (auto s = OfflineEdits::confirmOpened(moved / "renamed.lua"); !s) return s;
+    if (auto s = OfflineEdits::confirmOpened(moved / "two.lua"); !s) return s;
+    if (auto s = OfflineEdits::confirmOpened(moved / "exclusive.txt"); !s) return s;
     if (!create(moved / "nested.lua", "keep") ||
         !tree.remove(moved, true) || fs::exists(moved) ||
         OfflineEdits::original(root, "dest/source/nested.lua", cache) != "keep")
@@ -87,7 +90,7 @@ inline Status checkOfflineScenes(const std::filesystem::path& root, const std::f
         !createDocumentFile(origin, "{}"))
         return fail("Offline scene setup");
     for (auto& path : {index, file, origin}) {
-        OfflineEdits::confirmOpened(path);
+        if (auto s = OfflineEdits::confirmOpened(path); !s) return s;
         fs::permissions(path, fs::perms::owner_write, fs::perm_options::remove, ec);
         if (ec) return fail("Offline scene permission setup");
     }
@@ -152,44 +155,50 @@ inline Status checkEditAccess(const std::filesystem::path& root) {
         return true;
     };
     auto idle = [&] { return wait([] { return !OfflineEdits::checkingAccess(); }); };
+    auto workspace = [](const auto& path) {
+        return OfflineEdits::workspaceWritable(OfflineEdits::access(path).state);
+    };
     hold = true;
     for (int frame = 0; frame < 5; ++frame)
         for (const auto& file : {open, locked, untracked})
             if (OfflineEdits::access(file).state != SaveState::Checking)
                 return fail("Allowed editing before Perforce status arrived");
-    if (!wait([&] { return running.load(); }) || OfflineEdits::write(open, "old", "bad") ||
+    if (!wait([&] { return running.load(); }) || !OfflineEdits::editable(open) || workspace(open) ||
+        !OfflineEdits::write(open, "old", "draft") || OfflineEdits::read(open) != "draft" ||
         readDocumentFile(open) != "old")
-        return fail("An in-flight access check permitted a write");
+        return fail("Save must work during a slow access check without touching the working file");
     hold = false;
-    if (!idle() || reads != 1 || !OfflineEdits::editable(open) || !OfflineEdits::editable(untracked) ||
-        OfflineEdits::editable(locked) || OfflineEdits::access(locked).reason != AccessReason::Locked ||
-        OfflineEdits::write(open, "stale", "bad") || OfflineEdits::write(locked, "old", "bad") ||
+    if (!idle() || reads != 1 || !workspace(open) || readDocumentFile(open) != "draft" || !workspace(untracked) ||
+        !OfflineEdits::editable(locked) || workspace(locked) || OfflineEdits::access(locked).reason != AccessReason::Locked ||
+        OfflineEdits::write(open, "stale", "bad") || !OfflineEdits::write(locked, "old", "private") ||
+        readDocumentFile(locked) != "old" || OfflineEdits::read(locked) != "private" ||
         !OfflineEdits::write(untracked, "old", "added"))
         return fail("Perforce access cache, batch or lock reason");
     disconnected = true;
-    OfflineEdits::confirmOpened(locked);
+    if (auto s = OfflineEdits::confirmOpened(locked); !s) return s;
     OfflineEdits::invalidate(untracked);
-    if (!OfflineEdits::editable(locked) || OfflineEdits::editable(untracked) || !idle() ||
+    if (!workspace(locked) || workspace(untracked) || !idle() ||
         !OfflineEdits::editable(open) || !OfflineEdits::access(locked).message.contains("offline") ||
-        !OfflineEdits::write(locked, "old", "edited") || OfflineEdits::write(untracked, "added", "bad") ||
-        OfflineEdits::access(untracked).state != SaveState::Offline || !OfflineEdits::takeNotice().contains("offline"))
+        !OfflineEdits::write(locked, "private", "edited") || !OfflineEdits::editable(untracked) ||
+        !OfflineEdits::write(untracked, "added", "local") || readDocumentFile(untracked) != "added" ||
+        !OfflineEdits::drafted(untracked) || !OfflineEdits::takeNotice().contains("offline"))
         return fail("Connection loss changed a confirmed checkout or unlocked an unverified file");
     auto count = reads.load();
     for (int i = 0; i < 100; ++i) OfflineEdits::preview(untracked);
     if (reads != count || OfflineEdits::checkingAccess()) return fail("Retry loop ignored the offline backoff");
     disconnected = false;
-    if (!wait([&] { return OfflineEdits::editable(untracked); }) || !idle())
-        return fail("Did not retry read access after reconnecting");
+    if (!wait([&] { return readDocumentFile(untracked) == "local"; }) || !idle() || !workspace(untracked))
+        return fail("Closed draft did not return to a verified untracked file after reconnecting");
     hold = true;
     const std::string files[]{"open.lua"};
     OfflineEdits::invalidate(files);
-    if (OfflineEdits::editable(open) || !wait([&] { return running.load(); }))
+    if (workspace(open) || !wait([&] { return running.load(); }))
         return fail("A reverted file retained its cached edit right");
     OfflineEdits::invalidate(files);
     disconnected = true;
     hold = false;
-    if (!wait([&] { return !running.load(); }) || OfflineEdits::editable(open) || !idle() ||
-        !OfflineEdits::editable(untracked))
+    if (!wait([&] { return !running.load(); }) || workspace(open) || !idle() ||
+        !workspace(untracked))
         return fail("A stale result restored edit rights or invalidated unrelated files");
     hold = true;
     OfflineEdits::invalidate(open);
@@ -197,7 +206,7 @@ inline Status checkEditAccess(const std::filesystem::path& root) {
     if (!wait([&] { return running.load(); })) return fail("Access cancellation fixture");
     OfflineEdits::cancelCheckouts();
     if (!wait([&] { return cancelled.load(); }) || OfflineEdits::checkingAccess() ||
-        readDocumentFile(open) != "old" || readDocumentFile(untracked) != "added")
+        readDocumentFile(open) != "draft" || readDocumentFile(untracked) != "local")
         return fail("A cancelled query changed the workspace");
     return {};
 }
@@ -250,11 +259,11 @@ inline Status checkOfflineEdits() {
         OfflineEdits::bound(base) || !readOnly(first) || !readOnly(other))
         return fail("Perforce workspace binding or permissions");
     auto original = [&]() { return OfflineEdits::original(root, "a.lua", cache); };
-    if (OfflineEdits::editable(first) || OfflineEdits::write(first, "original", "bad") || !readOnly(first) ||
+    if (!OfflineEdits::editable(first) || OfflineEdits::checkTarget(root, first) || !readOnly(first) ||
         original() || !OfflineEdits::editable(root / "new.lua"))
-        return fail("Unverified file became editable before a manual checkout");
-    OfflineEdits::confirmOpened(first);
-    ProjectChange changes[]{{first, "original", "new"}, {other, "locked", "conflict"}};
+        return fail("Unverified file allowed direct workspace writes");
+    if (auto s = OfflineEdits::confirmOpened(first); !s) return s;
+    ProjectChange changes[]{{first, "original", "new"}, {.path=other, .before="locked", .kind=ProjectChange::Kind::Remove}};
     if (ProjectChanges::commit(root, changes) || !readOnly(first) || !readOnly(other) ||
         readDocumentFile(first).value_or("") != "original" || original())
         return fail("Exclusive Perforce file did not roll back the batch");
@@ -272,17 +281,17 @@ inline Status checkOfflineEdits() {
         !OfflineEdits::enabled(root, cache) || !OfflineEdits::bound(root))
         return fail("Workspace release removed local data");
     fs::permissions(first, writers, fs::perm_options::remove, ec);
-    if (OfflineEdits::editable(first)) return fail("Checkout survived a workspace switch");
-    OfflineEdits::confirmOpened(first);
+    if (!OfflineEdits::draftMode(first)) return fail("Checkout survived a workspace switch");
+    if (auto s = OfflineEdits::confirmOpened(first); !s) return s;
     changes[0].before = "again";
     if (ec || ProjectChanges::commit(root, changes) || original().value_or("") != "original" || !readOnly(first) ||
         !OfflineEdits::write(first, "again", "local") || original().value_or("") != "again" ||
         readDocumentFile(blob).value_or("") != "original")
         return fail("A new read-only revision must advance only after commit");
     fs::permissions(other, fs::perms::owner_write, fs::perm_options::add, ec);
-    if (ec || OfflineEdits::write(other, "locked", "bad")) return fail("Writable exclusive file bypassed checkout");
+    if (ec || OfflineEdits::checkTarget(root, other)) return fail("Writable exclusive file bypassed checkout");
     if (!OfflineEdits::exclusive(root, other, false)) return fail("Exclusive lock metadata did not clear");
-    OfflineEdits::confirmOpened(other);
+    if (auto s = OfflineEdits::confirmOpened(other); !s) return s;
     if (!OfflineEdits::write(other, "locked", "ok"))
         return fail("Exclusive lock did not clear");
     auto link = root / "link";
@@ -290,7 +299,11 @@ inline Status checkOfflineEdits() {
     if (!ec && OfflineEdits::write(link, "local", "bad")) return fail("Accepted symbolic link");
     if (auto status = checkOfflineTree(root, cache); !status) return status;
     if (auto status = checkOfflineScenes(root, cache); !status) return status;
+    if (auto status = checkLocalDrafts(base); !status) return status;
+    if (auto status = checkSceneDrafts(root, cache); !status) return status;
     if (auto status = checkEditAccess(root); !status) return status;
+    if (auto status = checkDraftWorkflow(root, cache); !status) return status;
+    if (auto status = checkSlowCheckout(root); !status) return status;
     auto pointer = blob.parent_path() / (AssetFingerprint::hash("a.lua") + ".current");
     if (!fs::remove(first, ec) || original().value_or("") != "again" ||
         OfflineEdits::original(root, "../game/a.lua", cache) || OfflineEdits::original(root, first, cache) ||

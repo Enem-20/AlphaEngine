@@ -50,13 +50,15 @@ class DialogueGraphLocales {
         return s && !s->contains('\0') ? Text(*s) : Text{};
     }
     static Text content(Text source) { return source.starts_with(bom) ? source.substr(bom.size()) : source; }
-    static Result<std::string> read(const Path& path) {
+    static Result<std::string> read(const Path& path, DialogueProfile::Reader reader = readDocumentFile) {
         std::error_code ec;
         if (std::filesystem::is_symlink(path, ec) || ec || !std::filesystem::is_regular_file(path, ec) ||
             std::filesystem::file_size(path, ec) > limit || ec)
             return Alpha::Engine::fail("Missing, linked or oversized dialogue file " +
                                        path.filename().string());
-        return Alpha::Engine::readDocumentFile(path);
+        auto bytes = reader(path);
+        if (bytes && bytes->size() > limit) return Alpha::Engine::fail("Dialogue exceeds 2 MiB");
+        return bytes;
     }
 
     static Result<Graph> graph(const Value& root) {
@@ -317,13 +319,13 @@ class DialogueGraphLocales {
         }
     };
     static Result<Plan> prepare(const DialogueProfile& profile, const std::map<Path, Translation>& docs,
-                                auto encode) {
+                                auto encode, DialogueProfile::Reader reader = readDocumentFile) {
         Plan plan;
         std::map<Path, Draft> drafts;
         auto& changes = plan.changes;
         const Path* driver{};
         for (const auto& [path, doc] : docs) {
-            auto bytes = read(path);
+            auto bytes = read(path, reader);
             if (!bytes || *bytes != encode(path, doc.original))
                 return fail("Dialogue changed on disk / " + path.filename().string());
             auto encoded = encode(path, doc.text);
@@ -355,7 +357,7 @@ class DialogueGraphLocales {
                     if (other.losesEdits(draft.next, *matches))
                         return fail("Unsaved translation would be deleted / " + path.filename().string());
                 } else {
-                    auto bytes = read(path);
+                    auto bytes = read(path, reader);
                     if (!bytes) return fail(bytes.error());
                     change = {path, *bytes, std::move(*bytes)};
                 }

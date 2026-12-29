@@ -42,7 +42,9 @@ class Storage {
     }
     Result<std::string> read(const Path& file) const {
         if (!safe(file)) return fail("Invalid file or unsafe path");
-        return Alpha::Engine::readDocumentFile(file);
+        auto bytes = Vcs::OfflineEdits::read(file);
+        if (bytes && bytes->size() > 1024 * 1024) return fail("Oversized shader graph file");
+        return bytes;
     }
     static bool missing(const Path& file) {
         std::error_code ec;

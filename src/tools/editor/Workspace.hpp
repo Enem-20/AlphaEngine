@@ -25,7 +25,7 @@
 #include "EditorStyle.hpp"
 #include "HistoryPanel.hpp"
 #include "Commands.hpp"
-#include "ConsoleDock.hpp"
+#include "WorkspaceDock.hpp"
 #include "DebugTools.hpp"
 #include "DebugGeometry.hpp"
 #include "WorkspaceChrome.hpp"
@@ -79,6 +79,7 @@ class Workspace {
     TextInput input_;
     DebugTools debug_;
     ConsoleDock dock_{ui_, output_, Editor::project.root, Editor::project.build / "editor.dock"};
+    WorkspaceDock docks_{dock_, studio_};
     Commands commands_{output_, dock_.console()};
     std::string styleError_, previewError_, scriptInfo_;
     Creator creator_;
@@ -929,10 +930,15 @@ class Workspace {
             return;
         }
         if (debug_.show(key)) {
+            docks_.show(DockSite::Bottom);
             dock_.activate("Debug");
             return;
         }
-        if (dock_.activate(key)) return;
+        if (dock_.relocated(key) && docks_.activate(key)) return;
+        if (dock_.activate(key)) {
+            docks_.show(DockSite::Bottom);
+            return;
+        }
         if (key == "Example") {
             example();
             return;
@@ -1415,7 +1421,8 @@ class Workspace {
                             if (AssetMovePlan::fixed(path.lexically_relative(Editor::project.root).generic_string())) return true;
                             if (!Vcs::OfflineEdits::active()) return false;
                             std::error_code ec;
-                            return !std::filesystem::is_directory(path, ec) && !Vcs::OfflineEdits::editable(path);
+                            return !std::filesystem::is_directory(path, ec) &&
+                                   !Vcs::OfflineEdits::workspaceWritable(Vcs::OfflineEdits::access(path).state);
                         },
                         [&](const auto& path) { browse(path); },
                         [&](Status status) { report(std::move(status), componentFiles_.busy() ?
@@ -1514,19 +1521,30 @@ class Workspace {
         const auto path = inspectedPath();
         const auto access = Vcs::OfflineEdits::access(path);
         const bool writable = Vcs::AccessHint::writable(access);
-        ui_.fill(header, Palette::inset);
+        const bool draft = access.state == Vcs::SaveState::Draft;
+        const bool local = access.localSave;
+        const int bar = local ? 52 : 30;
+        ui_.fill({x,40,width,bar}, Palette::inset);
         const int right = ui_.width;
-        const bool show = !writable && width >= 222;
-        const Box label{x,40,width - (show ? 153 : 64),30};
+        const bool show = local && width >= 222;
+        const Box label{x,40,width - (show ? 165 : 64),30};
         Vcs::AccessHint::icon(ui_, {x+3,40,21,30}, access);
         ui_.text({x+26,41,label.w-26,28}, Vcs::AccessHint::title(access),
-                 writable ? Palette::heading : Palette::warning);
+                 writable && !draft ? Palette::heading : Palette::warning);
         if (ui_.hover(label)) accessHint_ = access;
-        if (show && ui_.button({right-149,43,86,23}, "Check out", false,
-            !assetsBusy() && !checkout_.running() && access.reason == Vcs::AccessReason::Checkout))
-            checkOut(path);
+        if (local) {
+            const bool conflict = !access.syncing && !Vcs::AccessHint::canCheckout(access);
+            const Box tip{x+7,70,width-12,20};
+            ui_.text(tip, Vcs::AccessHint::saveHint(access), draft || conflict ? Palette::warning : Palette::muted);
+            if (ui_.hover(tip)) accessHint_ = access;
+            if (show && ui_.button({right-161,43,98,23}, conflict ? "Review" : Vcs::AccessHint::checkoutLabel(access),
+                                    false, !access.syncing && !assetsBusy() && !checkout_.running())) {
+                if (conflict) openStudio("VersionStudio", path, {draft ? Vcs::FileAction::Drafts : Vcs::FileAction::Compare, {path}});
+                else checkOut(path);
+            }
+        }
         if (context || ui_.button({right-59,43,53,23}, "VCS v", false, !assetsBusy())) fileActions({path});
-        ui_.region({x,70,width,ui_.height-93}, x,40,ui_.width,ui_.height-30,[&] {
+        ui_.region({x,40+bar,width,ui_.height-63-bar}, x,40,ui_.width,ui_.height-bar,[&] {
             // Keep scrolling, selection and preview controls live while protecting edit controls.
             if (!script_.active && (!writable || (!stages_.field() && !asset_.active() && !editableScene()))) {
                 bool navigation = stages_.field() ? ui_.mouse.y < 128 :
@@ -1583,7 +1601,7 @@ class Workspace {
                 },
                 [&](const auto& path) {
                     openStudio("ShaderStudio",path);
-                    if (studio_.active()) graphMaterial_=path;
+                    if (studio_.has("ShaderStudio", path)) graphMaterial_=path;
                 }};
             stages_.visitPanel([&]<class T>(T& editor) {
                 editor.inspect(panel, std::get<typename T::Inspector>(contexts), actions);
@@ -1989,7 +2007,13 @@ class Workspace {
     void statusBar(bool overScene) {
         WorkspaceChrome::Status status{script_.pending(), document_.dirty, play_.playing(), DialogueGraph::editing(script_),
                                        viewedScene(), objects().view.transform.mode()};
-        WorkspaceChrome::statusBar(ui_, status, objects().view.navigation, overScene, dim, statusReserve());
+        const auto drafts = Vcs::OfflineEdits::draftCount();
+        const int space = drafts && ui_.width > statusReserve() + 300 ? 144 : 0;
+        const int reserve = statusReserve() + space;
+        WorkspaceChrome::statusBar(ui_, status, objects().view.navigation, overScene, dim, reserve);
+        if (space && ui_.button({ui_.width - reserve, ui_.height - 22, space-4, 22},
+                                "Local drafts " + std::to_string(drafts), true, !assetsBusy()))
+            openStudio("VersionStudio", {}, {Vcs::FileAction::Drafts, {}});
         if (ExtensionPanel::available(objectDoc()))
             extensions_.button(objectDoc(), ui_, ui_.width - ThemePicker::width, !play_.playing());
         themes_.button(ui_, !play_.playing());
@@ -2137,6 +2161,32 @@ class Workspace {
         }
         report(build_.start(), "C++ sources changed. Building module");
     }
+    // Collect saves and checkout requests after the last host has drawn and
+    // before inactive tabs can be removed by the next frame.
+    void studioUpdates() {
+        checkOut(studio_.takeCheckout());
+        auto changes = studio_.changes();
+        if (!changes.empty()) {
+            files_.assetsChanged();
+            stages_.closeFiles([&](const auto& file) { return changes.contains(file); });
+            if (asset_.active() && changes.contains(asset_.path)) asset_.close();
+            stages_.refreshAssets();
+            script_.refreshSymbols();
+            for (const auto& path : changes) {
+                if (!graphMaterial_.empty() && path.extension()==".mat") graphMaterial_=path;
+                if (auto s = script_.fileRemoved(path); !s) report(std::move(s), {});
+            }
+            if (!document_.dirty && std::ranges::any_of(changes, [&](const auto& file) { return document_.usesFile(file); })) {
+                closeStages();
+                if (auto status = document_.load(true); !status) report(std::move(status), {});
+                else {
+                    restoreHistory();
+                    select(-1);
+                }
+            }
+        }
+        if (!studio_.has("ShaderStudio") && !graphMaterial_.empty()) browse(std::exchange(graphMaterial_,{}));
+    }
     Status drawFrame(Window* window, float dt = 1.f / 60) {
         auto profileFrame = dock_.profile(runtime_);
         checkout_.poll([&](Status result, const auto& info) { report(std::move(result), info); });
@@ -2147,12 +2197,14 @@ class Workspace {
             files_.capturing() || themes_.active() || extensions_.active() || contextOpen() || dropdownOpen() ||
             components_.choicesOpen() || inspector_.numberDrag.active() || (stageField() && stageField()->choosing()) ||
             inspector_.playEdits.pending();
+        auto* mainWindow = window;
+        docks_.begin(ui_, window, modalWindow || studio_.writing());
         if (auto s = studio_.begin(ui_, runtime_, dt, !studio_.active() && (modalWindow || assetsBusy()), [&] {
                 if (!commit()) return false;
                 if (auto* field = stageField(); field && !field->finish()) return false;
                 syncStages();
                 return true;
-            }); !s) report(std::move(s), {});
+            }, &docks_.drag()); !s) report(std::move(s), {});
         if (auto s = dock_.drawFloating(runtime_, dt, modalWindow || build_.running() || studio_.writing()); !s)
             report(std::move(s), {});
         // Commands target the workspace even when issued from a detached console.
@@ -2162,37 +2214,22 @@ class Workspace {
                 execute(std::move(command), window);
             }
         }
-        const bool toolFrame = studio_.active();
+        // Show the actual workspace under a dragged full-screen tab.
+        const bool toolFrame = studio_.active() && !docks_.dragging();
+        if (!toolFrame) docks_.route(ui_, window);
+        else if (docks_.cancelled()) {
+            window = nullptr;
+            ui_.mouse = {};
+            ui_.gestures = {};
+        }
         if (toolFrame) {
             output_.flush();
             studio_.draw(ui_, input_.take(window), window, dt, runtime_.draw(), &runtime_);
         }
-        {
-            checkOut(studio_.takeCheckout());
-            auto changes = studio_.changes();
-            if (!changes.empty()) {
-                files_.assetsChanged();
-                stages_.closeFiles([&](const auto& file) { return changes.contains(file); });
-                if (asset_.active() && changes.contains(asset_.path)) asset_.close();
-                stages_.refreshAssets();
-                script_.refreshSymbols();
-                for (const auto& path : changes) {
-                    if (!graphMaterial_.empty() && path.extension()==".mat") graphMaterial_=path;
-                    if (auto s = script_.fileRemoved(path); !s) report(std::move(s), {});
-                }
-                if (!document_.dirty && std::ranges::any_of(changes, [&](const auto& file) { return document_.usesFile(file); })) {
-                    closeStages();
-                    if (auto status = document_.load(true); !status) report(std::move(status), {});
-                    else {
-                        restoreHistory();
-                        select(-1);
-                    }
-                }
-            }
-            if (!studio_.has("ShaderStudio") && !graphMaterial_.empty()) browse(std::exchange(graphMaterial_,{}));
-        }
         if (toolFrame) {
-            if (auto s = input_.listen(studio_.typing(), window); !s) return s;
+            studioUpdates();
+            if (auto s = docks_.finish(ui_, runtime_); !s) report(std::move(s), {});
+            if (auto s = input_.listen(studio_.typing(), mainWindow); !s) return s;
             if (auto s = ui_.finish(); !s) return s;
             return play_.tick(runtime_);
         }
@@ -2207,7 +2244,6 @@ class Workspace {
             action("CodeDebugger");
             source(file,line);
         }, [&](auto text) { output_.post(Output::Game,text); });
-        auto* mainWindow = window;
         const bool blocked = debug_.code.session.embedded() && (platforms_ || buildRequest_ || menu_.active() || history_.open || finder_.active() ||
             files_.capturing() || themes_.active() || extensions_.active() || contextOpen() || dropdownOpen() ||
             components_.choicesOpen() || inspector_.numberDrag.active() || (stageField() && stageField()->choosing()));
@@ -2440,7 +2476,18 @@ class Workspace {
             dock_.toggleTerminal();
         if (!custom)
             panels_.update(ui_, script_.active, script_.wide, window != nullptr);
-        auto scene = custom ? frame.pane("Scene") : nativeView();
+        const auto original = custom ? frame.pane("Scene") : nativeView();
+        const int footer = custom && frame.pane("StatusBar").h ? frame.pane("StatusBar").y : ui_.height-23;
+        const int split = custom ? original.y + original.h + 2 : panels_.bottom + 2;
+        auto bottomArea = custom ? frame.pane("DockArea") : Box{};
+        if (!bottomArea.w)
+            bottomArea = {original.x, split, original.w, std::max(0, footer - split)};
+        docks_.layout(custom ? frame.pane("Hierarchy") : Box{0,40,panels_.left,panels_.bottom-40},
+                      custom ? frame.pane("Project") : Box{0,split,panels_.left,footer-split},
+                      original, custom ? frame.pane("Inspector") : Box{panels_.right,40,ui_.width-panels_.right,footer-40},
+                      bottomArea);
+        if (play_.playing() || debug_.code.session.embedded()) docks_.show(DockSite::Scene);
+        auto scene = docks_.native(DockSite::Scene);
         const bool embedded = debug_.code.session.embedded();
         bool header = embedded || origin() || !custom || frame.drawing.sceneHeader ||
                       (script_.active && WidgetStage::supports(script_.document().path));
@@ -2497,15 +2544,12 @@ class Workspace {
         if (auto* widget = stages_.get<WidgetEditor>())
             widget->stage.readOnly = !Vcs::OfflineEdits::editable(widget->path());
         objects().view.beginToolbar();
-        if (custom) {
-            auto h = frame.pane("Hierarchy");
-            ui_.region(h, 0, 40, h.w, h.h + 63, [&] { hierarchy(h.w, h.h + 40); });
-            auto p = frame.pane("Project");
-            ui_.region(p, 0, 2, p.w, p.h + 25, [&] { project(p.w, 0, window); });
-        } else {
-            hierarchy(panels_.left, panels_.bottom);
-            project(panels_.left, panels_.bottom, window);
-        }
+        const auto h = docks_.native(DockSite::Hierarchy);
+        const auto p = docks_.native(DockSite::Project);
+        if (!custom && !docks_.grouped(DockSite::Hierarchy)) hierarchy(panels_.left, panels_.bottom);
+        else ui_.region(h, 0, 40, h.w, h.h + 63, [&] { hierarchy(h.w, h.h + 40); });
+        if (!custom && !docks_.grouped(DockSite::Project)) project(panels_.left, panels_.bottom, window);
+        else ui_.region(p, 0, 2, p.w, p.h + 25, [&] { project(p.w, 0, window); });
         styled_ = false;
         if (materialVersion_ != document_.history().head()) {
             materialVersion_ = document_.history().head();
@@ -2550,26 +2594,38 @@ class Workspace {
         const float zoom = rendered.scale * (rendered.area.h > 0 ? float(area.h) / rendered.area.h : 1.f);
         Camera2D camera = embedded ? Camera2D{} : Camera2D{-area.x / zoom, -area.y / zoom, zoom};
         themes_.beginFrame();
+        auto drawInspector = [&] {
+            auto i = docks_.native(DockSite::Inspector);
+            if (!custom && !docks_.grouped(DockSite::Inspector)) inspector(window);
+            else ui_.region(i, panels_.right, 40, panels_.right + i.w, i.h + 63, [&] { inspector(window); });
+        };
         if (custom) {
             WorkspaceChrome::controls(ui_, frame.drawing.items, frame.pane("CodeNavigation"), script_,
-                                      !modal && !play_.playing() && !frame.documentLocked);
-            auto i = frame.pane("Inspector");
-            ui_.region(i, panels_.right, 40, panels_.right + i.w, i.h + 63, [&] { inspector(window); });
-            dock_.drawPanes(frame, window, modal);
-            auto historyBox = frame.pane("History");
-            history_.draw(ui_, historyBox, document_, script_, !play_.playing() && editableScene(), [&] { restoreHistory(); });
+                                      !modal && !play_.playing() && !frame.documentLocked, docks_.coveredBottom());
+            drawInspector();
+            if (docks_.showing(DockSite::Bottom)) {
+                dock_.drawPanes(frame, window, modal);
+                auto historyBox = frame.pane("History");
+                history_.draw(ui_, historyBox, document_, script_, !play_.playing() && editableScene(), [&] { restoreHistory(); });
+            }
             auto s = frame.pane("StatusBar");
             const bool overScene = ui_.hover(scene);
             ui_.region(s, 0, 0, s.w, 22, [&] { statusBar(overScene); });
         } else {
-            inspector(window);
-            dock_.draw(panels_.left + 2, panels_.bottom + 2, panels_.right - panels_.left - 4, window,
+            drawInspector();
+            if (docks_.showing(DockSite::Bottom))
+                dock_.draw(panels_.left + 2, panels_.bottom + 2, panels_.right - panels_.left - 4, window,
                        style_, play_.playing(), script_.active, [&](auto key) { action(key); });
             statusBar(ui_.hover(scene));
             panels_.draw(ui_);
         }
         debug_.draw(ui_,dock_.debugBox(),modal ? nullptr : window,runtime_,play_,catalog_ && catalog_->customDraw,
                     !assetsBusy(),build_.running() && build_.debugging(),[&] { startDebug(); },source);
+        if (auto status = docks_.draw(ui_, runtime_, input_, dt, modal || scrubbing || fileMenu, assetsBusy()); !status)
+            report(std::move(status), {});
+        if (!reviewing && !finder_.writing()) {
+            if (auto command = dock_.takeCommand(); !command.empty()) execute(std::move(command), mainWindow);
+        }
         if (auto* field = stageField(); field && field->choosing()) {
             if (modal || play_.playing())
                 field->cancel();
@@ -2631,7 +2687,7 @@ class Workspace {
         diagnostic(dock_.finish());
         if (window && !testing_)
             if (auto saved = dock_.save(); !saved) report(std::move(saved), {});
-        if (auto status = input_.listen(debug_.code.game.focused() || (window && ((stageField() && stageField()->active()) ||
+        if (auto status = input_.listen(docks_.typing() || debug_.code.game.focused() || (window && ((stageField() && stageField()->active()) ||
                                                    dock_.focused() || debug_.ecs.typing() ||
                                                    script_.active || finder_.active() || files_.naming())),
                                         mainWindow);
@@ -2717,8 +2773,12 @@ class Workspace {
                 }
                 const auto* input = contextMenu ? window : nullptr;
                 if (revisionMenu_.active()) {
-                    auto action = revisionMenu_.draw(ui_, input, {.single = revisionPaths_.size() == 1});
-                    if (action != Vcs::FileAction::None) {
+                    const bool single = revisionPaths_.size() == 1;
+                    const bool draft = single && Vcs::OfflineEdits::drafted(revisionPaths_.front());
+                    auto action = revisionMenu_.draw(ui_, input, {.single = single, .draft = draft});
+                    if (action == Vcs::FileAction::Checkout && single && Vcs::OfflineEdits::active())
+                        checkOut(revisionPaths_.front());
+                    else if (action != Vcs::FileAction::None) {
                         auto file = revisionPaths_.front();
                         openStudio("VersionStudio", file, {action, std::move(revisionPaths_)});
                     }
@@ -2765,10 +2825,12 @@ class Workspace {
             confirmBuild(mainWindow);
         }
         const bool numeric = !modal && (inspector_.numberHover || inspector_.numberDrag.active());
+        if (auto s = docks_.finish(ui_, runtime_); !s) report(std::move(s), {});
         if (auto status = panels_.finishPointer(window, custom, numeric, ui_.cursor()); !status)
             report(std::move(status), {});
         if (auto result = ui_.finish(); !result)
             return result;
+        studioUpdates();
         if (mainWindow && camera != camera_) {
             if (auto result = mainWindow->setCamera(camera.x, camera.y, camera.zoom); !result)
                 return result;
@@ -2812,7 +2874,9 @@ class Workspace {
     Workspace(Runtime& runtime, std::filesystem::path path, PlayModules& modules)
         : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) {
         script_.debugMarkers(debug_.code.session.markers);
-        script_.onSaved([this](const auto& path) { live_.saved(Editor::project.root, path); });
+        script_.onSaved([this](const auto& path) {
+            if (!Vcs::OfflineEdits::drafted(path)) live_.saved(Editor::project.root, path);
+        });
     }
     auto takeCleanup() { return std::move(cleanupOnExit_); }
     ~Workspace() {

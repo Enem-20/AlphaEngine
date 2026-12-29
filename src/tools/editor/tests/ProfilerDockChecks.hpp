@@ -85,6 +85,33 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
     if (auto status = EditorStyle::checkFrame(oldLayout, legacy); !status) return status;
     if (!legacy.pane("Profiler").w || legacy.pane("Console").w)
         return fail("Saved profiler pane missing from an older layout");
+    {
+        // Simulate a prelude that does not know about hideConsole or dockTitle.
+        constexpr auto legacyRow = R"(
+            function Draw(e)
+                local active = e.state.dockTab
+                if e:button(25,50,57,24,"Con") then active="Console" end
+                if e:button(84,50,71,24,"Output") then active="Output" end
+                if e:button(157,50,80,24,"Term") then active="Terminal" end
+                if e:button(239,50,90,24,"Profiler") then active="Profiler" end
+                e.state.dockTab = active
+                e:button(331,50,60,24,"Other")
+            end
+        )";
+        for (int x : {30, 110}) {
+            click(x, 58);
+            auto compact = frame();
+            compact.hiddenDockTabs = {.console = true, .terminal = true};
+            if (auto status = EditorStyle::checkFrame(legacyRow, compact); !status) return status;
+            const auto& layout = compact.drawing;
+            auto output = layout.dockTitles.find("Output");
+            if (output == layout.dockTitles.end() || output->second.x != 25 || layout.dockTitles.size() != 1 ||
+                layout.dockTab != (x == 30 ? "Output" : "Profiler") ||
+                layout.items.empty() || layout.items.back().box.x != 331)
+                return fail("Legacy tab compaction lost hit targets or moved unrelated controls");
+        }
+        ui.begin(nullptr);
+    }
     auto shortcut = frame();
     shortcut.terminalToggle = true;
     if (auto status = refresh(shortcut); !status) return status;
@@ -95,6 +122,63 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
     restored.prepare(output);
     if (auto status = refresh(output); !status) return status;
     if (!output.pane("Output").w) return fail("Output action did not switch tabs");
+    {
+        ConsoleDock moved(ui, logs, path.parent_path(), path);
+        moved.activate("Console");
+        moved.relocated("Console", true);
+        auto remaining = frame();
+        moved.prepare(remaining);
+        if (auto status = refresh(remaining); !status) return status;
+        if (remaining.pane("Console").w || !remaining.pane("Output").w ||
+            remaining.drawing.dockTitles.contains("Console") || moved.activate("Console"))
+            return fail("A relocated console remained in its original panel");
+        bool sawOutput{}, sawTerminal{}, sawConsole{};
+        moved.trackTabs([&](std::string_view name, Box box) {
+            if (box.w <= 0 || box.h <= 0) return;
+            sawOutput |= name == "Output";
+            sawTerminal |= name == "Terminal";
+            sawConsole |= name == "Console";
+        });
+        moved.drawPanes(remaining, nullptr, false);
+        if (!sawOutput || !sawTerminal || sawConsole) return fail("Wrong set of movable tab headers");
+
+        constexpr Box area{30, 60, 450, 200};
+        click(area.x + 48, area.y + area.h - 12);
+        moved.drawRelocated("Console", area, nullptr, {}, false);
+        if (moved.focused() || !moved.relocatedTyping("Console")) return fail("Relocated console lost input focus");
+        const std::vector<TextInput::Input> command{{.text = "echo preserved"}, {.key = {.scancode = Key::Enter}}};
+        ui.begin(nullptr);
+        moved.begin(false, false);
+        moved.events(command, nullptr, false);
+        if (!moved.takeCommand().empty()) return fail("Original panel consumed relocated console input");
+        moved.drawRelocated("Console", area, nullptr, command, false);
+        if (moved.takeCommand() != "echo preserved" || !moved.takeCommand().empty())
+            return fail("Relocated console did not submit exactly once");
+        moved.drawRelocated("Console", area, nullptr, {{.text = "echo draft"}}, false);
+        moved.relocated("Console", false);
+        if (!moved.activate("Console")) return fail("Could not reattach console");
+        auto returned = frame();
+        moved.prepare(returned);
+        if (auto status = refresh(returned); !status) return status;
+        if (!returned.pane("Console").w || !returned.drawing.dockTitles.contains("Console"))
+            return fail("Returning the console did not restore its tab");
+        moved.events({{.key = {.scancode = Key::Enter}}}, nullptr, false);
+        if (moved.takeCommand() != "echo draft") return fail("Docking lost the console command draft");
+
+        moved.relocated("Output", true);
+        click(area.x + 14, area.y + 12);
+        moved.drawRelocated("Output", area, nullptr, {}, false);
+        if (moved.filtering() || !moved.relocatedTyping("Output"))
+            return fail("Relocated output filter was routed to the original panel");
+        moved.relocated("Terminal", true);
+        auto toggle = frame();
+        toggle.terminalToggle = true;
+        ui.begin(nullptr);
+        moved.prepare(toggle);
+        if (auto status = refresh(toggle); !status) return status;
+        if (toggle.terminalToggle || toggle.pane("Terminal").w || toggle.drawing.dockTitles.contains("Terminal"))
+            return fail("Shortcut reopened a relocated terminal in its original panel");
+    }
     if (!restored.activate("Profiler")) return fail("Profiler action was rejected");
     auto small = frame();
     restored.prepare(small);

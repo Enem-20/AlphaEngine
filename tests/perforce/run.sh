@@ -15,9 +15,59 @@ editor="$project/src/tools/editor"
 # Run through local pipes. No listener, real tickets, or inherited P4 settings.
 mkdir "$work"/{home,db,ws,other}
 ln -s "$(realpath "$(command -v "${P4D:-p4d}")")" "$work/p4d"
-ln -s "$(realpath "$(command -v p4)")" "$work/p4"
+ln -s "$(realpath "$(command -v p4)")" "$work/real-p4"
+# Let the real edit complete before dropping its reply or advancing the
+# second client. This makes races with the confirming fstat deterministic.
+cat > "$work/p4" <<'P4'
+#!/usr/bin/env bash
+set -euo pipefail
+p4="$FIXTURE_ROOT/real-p4"
+# Count each target even when several drafts share an edit command. A lost
+# acknowledgement must be resolved by a fresh read before applying the file.
+if [[ " $* " == *" edit "* ]]; then
+    for arg in "$@"; do
+        if [[ $arg == "$FIXTURE_ROOT/ws/auto"* ]]; then
+            echo "${arg##*/}" >> "$FIXTURE_ROOT/automatic"
+            if [[ " $* " == *" -t "* ]]; then echo unexpected-type >> "$FIXTURE_ROOT/automatic"; fi
+        fi
+    done
+    if [[ " $* " == *" $FIXTURE_ROOT/ws/autoLost "* ]]; then
+        "$p4" "$@" >/dev/null
+        mv "$FIXTURE_ROOT/p4d" "$FIXTURE_ROOT/lost-ack"
+        exit 1
+    fi
+fi
+case " $* " in
+    *" fstat -Ro "*" $FIXTURE_ROOT/ws/draftVerify "*)
+        "$p4" "$@" >/dev/null
+        exit 1 ;;
+    *" edit $FIXTURE_ROOT/ws/draft"*|*" edit -t +l $FIXTURE_ROOT/ws/draft"*)
+        name=$(basename "${!#}")
+        echo "$name" >> "$FIXTURE_ROOT/attempts"
+        case "$name" in
+            draftLost)   "$p4" "$@" >/dev/null; exit 1 ;;
+            draftSilent) "$p4" "$@" >/dev/null; exit 0 ;;
+            draftRace|draftLock|draftTypeRace)
+                "$p4" "$@"
+                cd "$FIXTURE_ROOT/other"
+                export P4USER=bob P4CLIENT=secondary
+                # A pending +l conversion still allows a second client to
+                # open the ordinary depot type before the submit lock.
+                "$p4" edit "$name" >/dev/null
+                if [[ "$name" == draftRace ]]; then
+                    echo newer > "$name"
+                    "$p4" submit -d 'Advance during checkout' "$name" >/dev/null
+                elif [[ "$name" == draftLock ]]; then
+                    "$p4" lock "$name" >/dev/null
+                fi
+                exit 0 ;;
+        esac ;;
+esac
+exec "$p4" "$@"
+P4
+chmod +x "$work/p4"
 cd "$work/ws"
-env -i PATH="$work:/usr/bin:/bin" HOME="$work/home" P4USER=alice P4CLIENT=primary \
+env -i FIXTURE_ROOT="$work" PATH="$work:/usr/bin:/bin" HOME="$work/home" P4USER=alice P4CLIENT=primary \
     P4PORT="rsh:$work/p4d -r $work/db -L $work/log -i" P4CONFIG=.p4fixture bash -eu <<'FIXTURE'
 touch .p4fixture
 mkdir ../other/.git
@@ -29,13 +79,16 @@ client() {
 client primary alice "$PWD"
 client secondary bob "$(realpath ../other)"
 client same-root alice "$PWD"
-for file in editMe deleteMe shared locked existing free missing stale; do echo "base $file" > "$file"; done
-p4 add -t text+l existing free
-p4 reconcile -a editMe deleteMe shared locked missing stale
+regular=(editMe deleteMe shared locked missing stale draftOK draftLost draftSilent draftVerify
+         draftRace draftLock draftType draftTypeRace autoPlain autoLost autoConflict autoLocked autoClean)
+exclusive=(existing free draftExclusive autoExclusive)
+for file in "${regular[@]}" "${exclusive[@]}"; do echo "base $file" > "$file"; done
+p4 add -t text+l "${exclusive[@]}"
+p4 reconcile -a "${regular[@]}"
 p4 submit -d 'Seed isolated test'
 p4 -c same-root sync -k shared
 p4 -c same-root edit shared
-(cd ../other && P4USER=bob P4CLIENT=secondary p4 sync shared locked existing free stale)
+(cd ../other && P4USER=bob P4CLIENT=secondary p4 sync shared locked existing free stale draftRace draftLock draftTypeRace autoLocked)
 p4 edit stale
 echo updated > stale
 p4 submit -d 'Advance stale in one client' stale
@@ -57,4 +110,7 @@ chmod u+w editMe
 echo changed > editMe
 mv deleteMe ../removed
 ../check
+test -z "$(sort ../attempts | uniq -d)"
+printf '%s\n' autoExclusive autoLost autoPlain > ../expected
+sort ../automatic | diff -u ../expected -
 FIXTURE

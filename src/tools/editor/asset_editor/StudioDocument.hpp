@@ -52,8 +52,9 @@ template <class T> class StudioDocument {
         }
         if (!ProjectChanges::inside(root, path) || std::filesystem::file_size(path, ec) > 1024 * 1024 || ec)
             return fail("Expected a project file up to 1 MiB");
-        auto bytes = readDocumentFile(path);
+        auto bytes = Vcs::OfflineEdits::read(path);
         if (!bytes) return fail(bytes.error());
+        if (bytes->size() > 1024 * 1024) return fail("Expected a project file up to 1 MiB");
         auto result = parse(*bytes);
         if (!result) return fail(result.error());
         file = std::move(path);

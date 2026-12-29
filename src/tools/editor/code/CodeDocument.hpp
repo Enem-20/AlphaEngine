@@ -485,7 +485,7 @@ class CodeDocument {
     }
     Status open(const std::filesystem::path& file, bool discard = false) {
         if (!discard && dirty()) return fail("Save or undo your file changes first");
-        auto bytes = readDocumentFile(file);
+        auto bytes = Vcs::OfflineEdits::read(file);
         if (!bytes) return fail(bytes.error());
         if (bytes->contains('\0')) return fail("Expected a text file");
         Vcs::OfflineEdits::preview(file);
@@ -535,7 +535,7 @@ class CodeDocument {
     Status write() {
         if (!editable()) return fail(readOnlyReason());
         if (path.empty()) return fail("No file selected");
-        auto file = readDocumentFile(path);
+        auto file = Vcs::OfflineEdits::read(path);
         if (!file || *file != encode(original_))
             return fail("File changed on disk. Copy your changes before reloading.");
         if (auto result = Vcs::OfflineEdits::write(path,*file,encode(text)); !result) return result;

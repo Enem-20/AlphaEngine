@@ -21,7 +21,7 @@ class WorldStudio {
     Authoring::WorldBudget pcBudget_{}, discBudget_{};
     Authoring::WorldRoute& route() { return doc_.value.routes[route_]; }
     void limits() {
-        auto data = readDocumentFile(doc_.root / "limits.json");
+        auto data = Vcs::OfflineEdits::read(doc_.root / "limits.json");
         if (!data) return;
         auto json = Alpha::Json::Codec{}.parse(*data);
         if (!json) return;

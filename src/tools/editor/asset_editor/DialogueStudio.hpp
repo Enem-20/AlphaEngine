@@ -31,7 +31,7 @@ class DialogueStudio {
         if (auto result = files.check(path); !result) return result;
         // Linked locales may be updated in the same transaction. Check the real write set
         // again on save in case the workspace has acquired a new draft in the meantime.
-        if (auto profile = DialogueProfile::load(path))
+        if (auto profile = DialogueProfile::load(path, Vcs::OfflineEdits::read))
             for (const auto& locale : profile->locales)
                 if (auto result = files.check(locale); !result) return result;
         editor_.singleFile([&files](const auto& file) {

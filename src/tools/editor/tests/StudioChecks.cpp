@@ -8,6 +8,7 @@
 #include "LivePanelSourcesChecks.hpp"
 #include "ShaderGraphChecks.hpp"
 #include "StudioTabs.hpp"
+#include "SpriteEditor.hpp"
 #include "WorldChecks.hpp"
 #include "TerrainChecks.hpp"
 #include "VersionChecks.hpp"
@@ -83,6 +84,31 @@ Status checkStudioAccess(const std::filesystem::path& base, Surface& ui, Runtime
         }
     } restore{std::exchange(project.root, root)};
     if (auto s = OfflineEdits::set(root, true, base / "cache"); !s) return s;
+    {
+        SpriteEditor sprite;
+        sprite.open("ui/test.png", 32, 16);
+        const auto assets = root / "assets";
+        const std::string key = "materials/sprites/Local.mat";
+        const auto meta = SpriteData::metadata(key);
+        std::filesystem::create_directories((assets / key).parent_path(), ec);
+        auto material = Authoring::SpriteFiles<SpriteClip>::encode(sprite.texture, 32, 16, sprite.region());
+        auto settings = SpriteData::encode(sprite.clip());
+        if (ec || !material || !settings || !writeDocumentFile(assets / key, *material) ||
+            !writeDocumentFile(assets / meta, *settings)) return fail("Failed to prepare a sprite draft");
+        Material paint;
+        paint.texture = sprite.texture;
+        paint.scaleU = paint.scaleV = 1;
+        if (!sprite.restore(key, paint, *material, assets) ||
+            !sprite.edit("Pivot X", "0.25")) return fail("Failed to edit a sprite locally");
+        auto result = sprite.save(assets, base / "mirrors", [](const auto&) { return false; },
+                                  [](const auto&) -> Status { return fail("Unexpected build mirror update"); });
+        if (!result || !OfflineEdits::drafted(assets / meta) || readDocumentFile(assets / key) != material ||
+            readDocumentFile(assets / meta) != settings || std::filesystem::exists(base / "mirrors"))
+            return fail("A sprite metadata draft touched working files or build mirrors");
+        sprite.open("ui/test.png", 32, 16);
+        if (!sprite.restore(key, paint, *material, assets) || sprite.settings().pivotX != 250)
+            return fail("Reopening a sprite ignored its metadata draft");
+    }
     StudioHost host;
     GameFrame frame;
     auto click = [&](int x, int y) {
@@ -92,25 +118,23 @@ Status checkStudioAccess(const std::filesystem::path& base, Surface& ui, Runtime
         host.draw(ui, {}, nullptr, 0, frame);
     };
     if (auto s = host.open("BehaviorStudio", path, {}, {}); !s) return s;
-    click(190, 64); // Add constant
-    click(ui.width-145, 15);
-    if (host.takeCheckout() != path || !host.takeCheckout().empty() || OfflineEdits::editable(path))
-        return fail("Studio checkout must be explicit and target the open graph");
-    click(ui.width-44, 15);
-    if (host.active()) return fail("Read-only graph accepted an edit before checkout");
-    if (auto s = host.open("BehaviorStudio", path, {}, {}); !s) return s;
-    OfflineEdits::confirmOpened(path);
-    click(190, 64);
+    click(190, 64); // Add constant while Perforce is still checking.
+    if (!host.dirty() || !OfflineEdits::editable(path) || OfflineEdits::drafted(path) || !host.takeCheckout().empty())
+        return fail("Opening or typing in a graph waited for checkout or wrote the file");
+    click(ui.width-54, ui.height-16);
+    if (host.takeCheckout() != path || !host.takeCheckout().empty() || !host.dirty())
+        return fail("Graph checkout must preserve the current edit");
+    if (auto s = OfflineEdits::confirmOpened(path); !s) return s;
     OfflineEdits::invalidate(path);
     click(ui.width-44, 15);
     if (!host.active()) return fail("Loss of checkout discarded an unsaved graph");
-    click(ui.width-155, 15);
+    click(470, 20); // Discard
     if (host.active() || readDocumentFile(path).value_or("") != *bytes)
-        return fail("Discarding a protected graph changed the file");
-    OfflineEdits::confirmOpened(path);
+        return fail("Discarding a local graph changed the working file");
+    if (auto s = OfflineEdits::confirmOpened(path); !s) return s;
     const auto second = path.parent_path() / "Other.ecs.json";
     if (auto result = writeDocumentFile(second, *bytes); !result) return result;
-    OfflineEdits::confirmOpened(second);
+    if (auto s = OfflineEdits::confirmOpened(second); !s) return s;
     StudioTabs tabs;
     auto press = [&](int x, int y, bool blocked = false, bool valid = true) -> Status {
         ui.begin(nullptr);
@@ -128,6 +152,14 @@ Status checkStudioAccess(const std::filesystem::path& base, Surface& ui, Runtime
     if (tabs.dirty() || !press(155,-1) || !tabs.dirty() || !press(310,-1) || tabs.dirty() ||
         !tabs.open("BehaviorStudio", path, {}, {}) || !tabs.dirty() || readDocumentFile(path).value_or("") != *bytes)
         return fail("Switching or reopening graph tabs lost or cross-applied a draft");
+    if (!tabs.place("tool:1", true) || tabs.active() || !tabs.dirty("tool:1") ||
+        !tabs.open("BehaviorStudio", path, {}, {}) || tabs.takeRequest() != "tool:1" || tabs.active())
+        return fail("Reopening a docked graph did not focus the same document");
+    ui.begin(nullptr);
+    tabs.drawPanel("tool:1", ui, {10,50,330,260}, {}, nullptr, 0, runtime);
+    if (!tabs.place("tool:1", false, "tool:2") || !tabs.dirty() || !press(310,-1) || tabs.dirty() ||
+        !press(155,-1) || !tabs.dirty() || readDocumentFile(path).value_or("") != *bytes)
+        return fail("Moving between an embedded panel and Workspace lost a draft or tab position");
     const auto dialogue = root / "assets/dialogues/en.json";
     const auto locale = root / "assets/dialogues/fr.json";
     std::filesystem::create_directories(dialogue.parent_path(), ec);
@@ -141,19 +173,43 @@ Status checkStudioAccess(const std::filesystem::path& base, Surface& ui, Runtime
         host.open("DialogueStudio", dialogue, {}, [](const auto&) { return true; }))
         return fail("Dialogue tab bypassed an unsaved workspace draft");
     bool conflict = false;
-    if (auto s = host.open("DialogueStudio", dialogue, {}, [&](const auto& path) {
+    auto openDialogue = [&] {
+        return host.open("DialogueStudio", dialogue, {}, [&](const auto& path) {
             return conflict && path == locale;
-        }); !s) return s;
-    click(176, 55); // Check out
-    if (host.takeCheckout() != dialogue || host.dirty() || host.editPath() != dialogue)
-        return fail("Dialogue tab checkout targeted the wrong document");
+        });
+    };
+    if (auto s = openDialogue(); !s) return s;
+    ui.begin(nullptr); // Restore the full viewport after the tab strip.
+    const int inspector = ui.width - std::clamp(ui.width / 3, 385, 650);
+    click(inspector-54, ui.height-37);
+    if (host.takeCheckout() != dialogue) return fail("Checkout at the bottom of the dialogue graph missed its file");
+    if (host.dirty() || host.editPath() != dialogue || !OfflineEdits::editable(dialogue) || OfflineEdits::drafted(dialogue))
+        return fail("Dialogue tab blocked editing or saved before the first edit");
+    std::string previous = text;
+    for (int i = 0; i < 2; ++i) {
+        if (i) {
+            if (auto s = openDialogue(); !s) return s;
+        }
+        click(176, 55); // Add node
+        click(inspector + 22, 80);
+        auto current = OfflineEdits::read(dialogue);
+        auto translated = OfflineEdits::read(locale);
+        if (host.dirty() || !current || !translated || *current == previous || *translated == text ||
+            !OfflineEdits::drafted(dialogue) || !OfflineEdits::drafted(locale) ||
+            readDocumentFile(dialogue).value_or("") != text || readDocumentFile(locale).value_or("") != text)
+            return fail("The dialogue draft and linked locale did not persist independently of the working files");
+        previous = std::move(*current);
+        (void)host.changes();
+        click(ui.width-52, 20);
+        if (host.active()) return fail("Saved local dialogue draft remained dirty");
+    }
     OfflineEdits::release();
+    if (auto s = openDialogue(); !s) return s;
     click(176, 55); // Add node
     if (!host.dirty()) return fail("Dialogue tab did not retain its graph edits");
     click(ui.width-52, 20);
     if (!host.active()) return fail("Closing a dialogue tab lost unsaved edits");
     click(434, 22); // Cancel
-    const int inspector = ui.width - std::clamp(ui.width / 3, 385, 650);
     conflict = true;
     click(inspector + 22, 80); // Save with a conflicting workspace draft
     if (!host.dirty() || !host.changes().empty() || readDocumentFile(dialogue).value_or("") != text ||

@@ -87,6 +87,7 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
         return fail("Unknown project tool");
     if (result) {
         files_.blocked.clear();
+        files_.localWrites.clear();
         checkout_.clear();
         state_ = std::move(next);
     }
@@ -144,11 +145,13 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                     tool.draw(ui, keys);
             };
             // The dialogue graph and its text inspector both support read-only navigation.
+            std::filesystem::path draft;
             if constexpr (requires { tool.editPath(); } && !std::is_same_v<std::decay_t<decltype(tool)>, DialogueStudio>) {
                 // The current document can change inside a studio, e.g. when opening a shader
                 // from a material. Always check the resolved source, never the launch argument.
                 const auto& path = tool.editPath();
                 const auto access = Vcs::OfflineEdits::access(path);
+                if (access.localSave) draft = path;
                 const bool readOnly = !Vcs::AccessHint::writable(access);
                 if (readOnly || state_->confirmDiscard) {
                     const auto pointer = ui.mouse;
@@ -177,7 +180,8 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                     Vcs::AccessHint::icon(ui, {8, 5, 18, 25}, access);
                     ui.text({30,5,start-36,25},std::string(Vcs::AccessHint::title(access)) + "    " +
                             path.filename().string(),Palette::warning);
-                    if (ui.button({ui.width-196,5,106,25},"Check out",true)) checkout_ = path;
+                    if (ui.button({ui.width-196,5,106,25}, Vcs::AccessHint::checkoutLabel(access),
+                                  false, Vcs::AccessHint::canCheckout(access))) checkout_ = path;
                     if (escape || ui.button({ui.width-85,5,77,25},"Close")) {
                         if (!tool.dirty() && !typing()) return false;
                         state_->confirmDiscard = true;
@@ -187,22 +191,46 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                 }
             }
             if (!files_.blocked.empty() && Vcs::OfflineEdits::editable(files_.blocked)) files_.blocked.clear();
-            // A generated companion can require a separate checkout at save time.
+            if constexpr (std::is_same_v<std::decay_t<decltype(tool)>, DialogueStudio>) {
+                // The graph already shows the checkout status of its primary locale.
+                const auto access = Vcs::OfflineEdits::access(tool.editPath());
+                if (!access.localSave)
+                    draft = files_.nextDraft();
+            } else if constexpr (requires { tool.editPath(); }) {
+                if (draft.empty()) draft = files_.nextDraft();
+            }
+            // A generated companion can still be waiting for its own checkout.
             Box notice{0,ui.height-34,ui.width,34};
-            const bool show = !files_.blocked.empty();
+            const bool show = !files_.blocked.empty() || !draft.empty();
             const auto pointer = ui.mouse;
             if (show && ui.hover(notice)) ui.mouse = {};
+            if (show) ui.height -= notice.h;
             render(events, window);
+            if (show) ui.height += notice.h;
             ui.mouse = pointer;
             if constexpr (requires { tool.takeCheckout(); }) checkout_ = tool.takeCheckout();
             if (!files_.blocked.empty()) {
                 ui.fill(notice,Palette::panel);
-                Vcs::AccessHint::icon(ui, {8, notice.y+4, 18, 26}, Vcs::OfflineEdits::access(files_.blocked));
+                const auto access = Vcs::OfflineEdits::access(files_.blocked);
+                Vcs::AccessHint::icon(ui, {8, notice.y+4, 18, 26}, access);
                 ui.text({30,notice.y+4,ui.width-225,26},"Required for save    " +
                         files_.blocked.lexically_relative(project.root).generic_string(),Palette::warning);
-                if (ui.button({ui.width-188,notice.y+4,106,26},"Check out",true,show)) checkout_ = files_.blocked;
+                if (ui.button({ui.width-188,notice.y+4,106,26}, Vcs::AccessHint::checkoutLabel(access),
+                              false, show && Vcs::AccessHint::canCheckout(access))) checkout_ = files_.blocked;
                 if (ui.button({ui.width-76,notice.y+4,68,26},"Hide",false,show)) files_.blocked.clear();
                 if (!files_.blocked.empty()) Vcs::AccessHint::draw(ui, files_.blocked, notice);
+            } else if (!draft.empty()) {
+                const auto access = Vcs::OfflineEdits::access(draft);
+                if (!access.localSave) return tool.active();
+                ui.fill(notice, Palette::panel);
+                const bool canCheckout = Vcs::AccessHint::canCheckout(access);
+                Vcs::AccessHint::icon(ui, {8, notice.y+4, 18, 26}, access);
+                ui.text({30, notice.y+4, ui.width-153, 26}, std::string(Vcs::AccessHint::saveHint(access)) +
+                        "    " + draft.lexically_relative(project.root).generic_string(),
+                        access.syncing || canCheckout ? Palette::heading : Palette::warning);
+                if (ui.button({ui.width-114, notice.y+4, 106, 26}, Vcs::AccessHint::checkoutLabel(access),
+                              false, canCheckout)) checkout_ = draft;
+                Vcs::AccessHint::draw(ui, draft, notice);
             }
             return tool.active();
         },

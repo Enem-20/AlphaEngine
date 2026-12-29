@@ -84,6 +84,8 @@ struct ProjectChanges {
         auto update = [&](ProjectChangePhase phase, std::size_t count) {
             if (progress) progress(context, phase, count, changes.size());
         };
+        using Access = Vcs::OfflineEdits;
+        const bool perforce = Access::active();
         auto matches = [&](const ProjectChange& change, ProjectChangeDirection way) {
             std::error_code error;
             if (change.creating(way)) {
@@ -95,6 +97,8 @@ struct ProjectChanges {
             }
             const auto& expected = change.source(way);
             if (!inside(root, change.path)) return false;
+            if (perforce && Access::drafted(change.path))
+                return change.kind == ProjectChange::Kind::Edit && Access::read(change.path) == expected;
             if (std::filesystem::file_size(change.path, error) != expected.size() || error) return false;
             auto current = readDocumentFile(change.path);
             return current && *current == expected;
@@ -108,22 +112,38 @@ struct ProjectChanges {
             if (!std::filesystem::remove(change.path, ec)) return fail("Cannot remove file");
             return {};
         };
-        const bool perforce = Vcs::OfflineEdits::active();
-        auto write = [&](const ProjectChange& change) {
+        auto changed = [&](const ProjectChange& change) {
             return !change.draft && !(perforce && change.kind == ProjectChange::Kind::Edit &&
                                       change.before == change.after);
         };
+        // A scene or graph can update several existing read-only companions.
+        // Keep their draft writes together and publish them last, so a failure
+        // rolls back the ordinary saves without ever opening a file on P4.
+        std::vector<Vcs::DraftSession::Update> drafts;
+        std::vector<bool> redirected;
+        bool structural{};
         update(ProjectChangePhase::Verify, 0);
         for (std::size_t i = 0; i < changes.size(); ++i) {
             if (stop.stop_requested()) return fail("Replacement cancelled");
             const auto& change = changes[i];
             if (!change.draft && !matches(change, direction))
                 return fail("File changed since preview: " + change.path.filename().string());
-            if (perforce && write(change) && !change.creating(direction))
-                Vcs::OfflineEdits::preview(change.path);
+            if (perforce && changed(change)) {
+                if (change.kind != ProjectChange::Kind::Edit) structural = true;
+                else if (Access::draftMode(change.path)) {
+                    if (redirected.empty()) redirected.resize(changes.size());
+                    redirected[i] = true;
+                    drafts.push_back({change.path, change.source(direction), change.target(direction)});
+                }
+            }
             update(ProjectChangePhase::Verify, i + 1);
         }
+        if (structural && !drafts.empty())
+            return fail("Check out the related files before creating or removing files.");
         std::size_t i = 0;
+        auto write = [&](std::size_t index) {
+            return changed(changes[index]) && (redirected.empty() || !redirected[index]);
+        };
         Vcs::OfflineEdits offline;
         Status status{};
         update(ProjectChangePhase::Write, 0);
@@ -133,7 +153,7 @@ struct ProjectChanges {
                 break;
             }
             const auto& change = changes[i];
-            if (write(change)) {
+            if (write(i)) {
                 if (!change.creating(direction))
                     status = offline.prepare(change.path, change.source(direction));
                 if (status) status = apply(change, direction);
@@ -144,6 +164,8 @@ struct ProjectChanges {
             }
             update(ProjectChangePhase::Write, i + 1);
         }
+        if (status && !drafts.empty())
+            status = stop.stop_requested() ? Status{fail("Replacement cancelled")} : Access::saveDrafts(drafts);
         if (!status && i) {
             const auto written = i;
             if (progress) progress(context, ProjectChangePhase::Rollback, 0, written);
@@ -151,7 +173,7 @@ struct ProjectChanges {
                 ProjectChangeDirection::Undo : ProjectChangeDirection::Replace;
             while (i) {
                 const auto& change = changes[--i];
-                if (write(change) && !apply(change, reverse))
+                if (write(i) && !apply(change, reverse))
                     status.error() += " / Cannot roll back " + change.path.filename().string();
                 if (progress) progress(context, ProjectChangePhase::Rollback, written - i, written);
             }

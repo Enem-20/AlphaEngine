@@ -40,7 +40,7 @@ class DocumentWriter {
         }
         auto plan = DialogueGraphLocales::prepare(profile, translations, [&](const Path& name, const auto& text) {
             return opened_.at(name)->doc.encode(text);
-        });
+        }, Vcs::OfflineEdits::read);
         if (!plan) return fail(plan.error());
         for (auto& [name, entry] : plan->changes)
             if (auto result = stage(name, std::move(entry.before), std::move(entry.after)); !result) return result;
@@ -63,7 +63,7 @@ class DocumentWriter {
         failed_ = path;
         if (path.empty()) return fail("No file selected");
         if (DialogueProfile::accepts(path)) {
-            auto profile = DialogueProfile::load(path);
+            auto profile = DialogueProfile::load(path, Vcs::OfflineEdits::read);
             if (!profile) return fail(profile.error());
             if (!profile->locales.empty()) return dialogue(path, *profile);
         }

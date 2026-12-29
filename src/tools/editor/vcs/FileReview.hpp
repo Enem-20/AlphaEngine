@@ -12,6 +12,7 @@ struct FileReview {
     // The user can edit a document in another tab after opening the review.
     // A checkout itself remains available to recover a read-only draft.
     static Status check(const Request& request, const std::filesystem::path& root, const auto& files) {
+        if (auto s = request.checkDrafts(root); !s) return s;
         if (request.kind == Kind::Files && request.operation != A::Revert && request.operation != A::Unopen)
             return {};
         if (request.kind == Kind::Publish) {

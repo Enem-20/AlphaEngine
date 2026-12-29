@@ -1,11 +1,33 @@
 #include "RevisionJob.hpp"
 #include "LocalArchive.hpp"
 #include "LocalChanges.hpp"
+#include "OfflineEdits.hpp"
 #include "ProjectHistoryCache.hpp"
 #include "WorkspaceBinding.hpp"
 #include "RevertBackup.hpp"
 
 namespace Editor::Vcs {
+// Check once at review and again in the worker. Another tab can save
+// a draft while the confirmation dialog is open.
+Status Request::checkDrafts(const std::filesystem::path& root) const {
+    if (provider != Provider::Perforce || !writes(kind) || operation == FileAction::Unlock) return {};
+    auto check = [&](const std::string& name) -> Status {
+        if (!name.empty() && OfflineEdits::drafted(root / revisionPath(name)))
+            return Alpha::Engine::fail("Local draft pending. Check out and review " + name + " first.");
+        return {};
+    };
+    if (kind == Kind::Publish) {
+        for (const auto& name : list.paths)
+            if (auto s = check(name); !s) return s;
+    } else {
+        for (const auto& file : selected) {
+            if (!grantsEdit(file))
+                if (auto s = check(file.path); !s) return s;
+            if (auto s = check(file.from); !s) return s;
+        }
+    }
+    return {};
+}
 namespace {
 using namespace Alpha::Engine;
 struct Session {
@@ -63,6 +85,11 @@ struct Session {
         // Absence in the local baseline is distinct from an unavailable depot revision.
         if (query.provider == Provider::Perforce && query.offline && rev == "local-add") return std::string{};
         const auto& path = rev == "head" && !query.from.empty() ? query.from : query.path;
+        if (rev == "draft" && query.provider == Provider::Perforce) {
+            const auto file = root / revisionPath(path);
+            if (!OfflineEdits::drafted(file)) return fail("Draft already applied. Refresh the comparison.");
+            return OfflineEdits::read(file);
+        }
         if (rev == "work") {
             // Reading a known deletion in offline mode must not query the depot.
             if (query.deleted || query.offline) {
@@ -231,26 +258,34 @@ struct Session {
         if (query.provider != Provider::Perforce || !Request::writes(query.kind)) return run(completed);
         const bool closing = query.operation == FileAction::Revert || query.operation == FileAction::Unopen ||
                              (query.kind == Request::Kind::Publish && query.publish == Publish::Submit);
-        const bool opening = query.operation == FileAction::Checkout || query.operation == FileAction::Exclusive ||
-                             query.operation == FileAction::Lock ||
-                             (query.kind == Request::Kind::Apply && query.action == Action::Edit);
-        if (!closing && (query.kind == Request::Kind::Publish || query.operation == FileAction::Unlock))
+        const bool opening = query.opensForEdit();
+        const auto session = OfflineEdits::sessionToken();
+        if (auto s = query.checkDrafts(root); !s) return s;
+        if (query.operation == FileAction::Unlock || (query.kind == Request::Kind::Publish && !closing))
             return run(completed);
         std::vector<std::string> paths;
         if (query.kind == Request::Kind::Publish)
             paths = query.list.paths;
         else {
-            // A submit lock on a pending deletion grants no edit right.
             // Moving existing opens between changelists preserves their rights.
             for (const auto& item : query.selected)
-                if (closing || (opening ? item.status != "delete" : !item.staged)) paths.push_back(item.path);
+                if (closing || (opening ? query.grantsEdit(item) : !item.staged)) paths.push_back(item.path);
         }
+        OfflineEdits::CheckoutBatch claims(session);
+        if (opening)
+            for (const auto& path : paths)
+                if (!claims.claim(path)) return fail("Checkout already in progress or workspace changed. Review " + path);
         // Do not discard confirmed checkouts on other files during an outage.
         if (closing && OfflineEdits::bound(root)) OfflineEdits::invalidate(paths);
         auto status = run(completed);
-        if (!OfflineEdits::bound(root)) return status;
-        if (status && opening) OfflineEdits::confirmOpened(paths);
-        else if (closing || status) OfflineEdits::invalidate(paths);
+        if (OfflineEdits::bound(root)) {
+            if (status && opening) {
+                // A successful checkout and a local conflict are distinct. Never
+                // replay the server write just because a draft could not apply.
+                if (auto s = OfflineEdits::confirmOpened(paths, root, session); !s) output.warning = s.error();
+            } else if (closing || status) OfflineEdits::invalidate(paths);
+        }
+        if (opening && status && !query.quick) return afterWrite();
         return status;
     }
     Status run(std::atomic<size_t>& completed) {
@@ -275,7 +310,7 @@ struct Session {
         case Request::Kind::Move:
         case Request::Kind::Files:
             if (auto s = worktree(); !s) return s;
-            if (query.quick) return {};
+            if (query.quick || query.opensForEdit()) return {};
             return afterWrite();
         case Request::Kind::Publish:
         case Request::Kind::Inspect: {
@@ -296,6 +331,7 @@ struct Session {
                 completed = ++output.completed;
             }
             // The only follow-up is a read. Never replay a partial batch.
+            if (query.opensForEdit()) return {};
             return afterWrite();
         }
         return fail("Unknown operation");

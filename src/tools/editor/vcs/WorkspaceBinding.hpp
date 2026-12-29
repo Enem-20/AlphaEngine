@@ -1,6 +1,6 @@
 #pragma once
 #include "LocalChanges.hpp"
-#include "OfflineEdits.hpp"
+#include "DraftSync.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <thread>
@@ -58,9 +58,7 @@ class WorkspaceBinding {
     // Once the editor is interactive all status checks run off the UI thread.
     void beginEdits(const Path& root) {
         access_ = {};
-        access_ = OfflineEdits::startAccess(root, [root](const auto& paths, std::stop_token stop) {
-            return Repository(root, Provider::Perforce, stop).editAccess(paths);
-        });
+        access_ = OfflineEdits::startAccess(root, DraftSync{root});
     }
 
     // A previous explicit Perforce binding survives restarts, including

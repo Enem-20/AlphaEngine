@@ -91,6 +91,14 @@ class LocalArchive {
     }
 
   public:
+    // Unshelved drafts are user data. Cleaning the revision cache must not
+    // remove the only copy of an edit.
+    static Path draftHome() {
+        if (auto p = std::getenv("LOCALAPPDATA"); p && Path(p).is_absolute()) return Path(p);
+        if (auto p = std::getenv("XDG_DATA_HOME"); p && Path(p).is_absolute()) return Path(p);
+        if (auto p = std::getenv("HOME"); p && Path(p).is_absolute()) return Path(p) / ".local/share";
+        return {};
+    }
     // Pending deliveries and local originals belong to the on-disk project.
     // Server snapshots, history and worktree baselines belong to one connection.
     const Path& folder() const { return directory_; }

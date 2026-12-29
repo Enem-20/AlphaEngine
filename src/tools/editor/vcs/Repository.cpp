@@ -132,6 +132,10 @@ struct Perforce {
     const Commands& cli;
     static constexpr const char* fileFields =
         "depotFile,clientFile,action,actionOwner,change,workRev,haveRev,headRev,type,headType,ourLock,otherLock,otherOpen";
+    static bool synced(const Alpha::Json::Value& row) {
+        const auto have = field(row, "haveRev");
+        return !have.empty() && have == field(row, "headRev");
+    }
     static std::string openedIn(const Alpha::Json::Value& row) {
         auto id = field(row, "change");
         if (id.empty() && !field(row, "action").empty()) return "default";
@@ -144,6 +148,12 @@ struct Perforce {
     static bool exclusive(std::string_view type) {
         const auto modifiers = type.find('+');
         return modifiers != type.npos && type.find('l', modifiers) != type.npos;
+    }
+    static bool exclusiveEdit(const Alpha::Json::Value& row) {
+        return exclusive(field(row, "headType")) || exclusive(field(row, "type"));
+    }
+    static bool lockedElsewhere(const Alpha::Json::Value& row) {
+        return row.find("otherLock") || (row.find("otherOpen") && exclusiveEdit(row));
     }
     static std::string identity(const Alpha::Json::Value& info) {
         return field(info, "serverID") + "/" + field(info, "serverAddress") + "/" +
@@ -400,10 +410,10 @@ struct SaveFiles {
             auto& out = *it->second.result;
             auto action = field(row, "action");
             auto have = field(row, "haveRev");
-            out.exclusive = Perforce::exclusive(field(row, "headType")) || Perforce::exclusive(field(row, "type"));
+            out.exclusive = Perforce::exclusiveEdit(row);
             std::error_code ec;
-            const bool synced = !have.empty() && have == field(row, "headRev");
-            if (row.find("otherLock") || (out.exclusive && row.find("otherOpen"))) {
+            const bool synced = Perforce::synced(row);
+            if (Perforce::lockedElsewhere(row)) {
                 out.message = "File locked by another Perforce workspace";
                 out.reason = AccessReason::Locked;
             } else if (!action.empty()) {
@@ -414,15 +424,17 @@ struct SaveFiles {
                 } else if (action == "edit" && !synced) {
                     out.message = "Review this edit against the current Perforce revision";
                     out.reason = AccessReason::Outdated;
-                } else
+                } else {
                     out.state = SaveState::Open;
+                    out.added = action != "edit";
+                }
             } else if (field(row, "headAction").ends_with("delete") && have.empty())
                 out.state = SaveState::Untracked;
             else if (!synced || !fs::is_regular_file(local, ec) || ec) {
                 out.message = "File not synced to the current Perforce revision";
                 out.reason = AccessReason::Outdated;
             } else {
-                out.message = "Check out this file before editing";
+                out.message = "Save starts a background checkout for this file.";
                 out.reason = AccessReason::Checkout;
             }
         }
@@ -484,11 +496,9 @@ struct FileUpdate {
             const auto action = field(row, "action");
             item.depot = std::move(depot);
             item.exclusive = Perforce::exclusive(field(row, "headType"));
-            if (((lock || op == "edit") && row.find("otherLock")) ||
-                (op == "edit" && item.exclusive && row.find("otherOpen")))
+            if ((lock || op == "edit") && Perforce::lockedElsewhere(row))
                 return fail("File locked by another Perforce workspace. Check " + path);
-            if ((op == "edit" || (lock && action == "edit")) &&
-                (field(row, "haveRev").empty() || field(row, "haveRev") != field(row, "headRev")))
+            if ((op == "edit" || (lock && action == "edit")) && !Perforce::synced(row))
                 return fail("Checkout requires the current synced revision. Check " + path);
             if (op == "edit") {
                 std::error_code ec;
@@ -564,6 +574,11 @@ struct FileUpdate {
             if (it == batch.items.end() || field(row, "depotFile") != it->second.depot)
                 return fail("Perforce mapping changed");
             const auto& old = *it->second.selected;
+            // Another client can submit between preflight and edit. Do not
+            // promote a local draft onto a stale or newly locked revision.
+            if ((op == "edit" || lock) && field(row, "action") == "edit" &&
+                (!Perforce::synced(row) || Perforce::lockedElsewhere(row)))
+                return fail("Revision or lock changed during checkout. Review " + path);
             const auto& id = op == "edit" ? std::string("default") : command[1] == "-t" ? old.changelist : command.back();
             if (Perforce::openedIn(row) != id || field(row, "actionOwner") != user ||
                 field(row, "action") != (op == "edit" ? "edit" : old.status) ||

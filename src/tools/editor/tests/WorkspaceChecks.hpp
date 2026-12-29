@@ -47,6 +47,9 @@
 #include "DebugToolsChecks.hpp"
 #include "DebugGameViewChecks.hpp"
 #include "ProfilerDockChecks.hpp"
+#include "DockViewportChecks.hpp"
+#include "DockDragChecks.hpp"
+#include "WorkspaceDockChecks.hpp"
 #include "RetainedCodeChecks.hpp"
 #include "MixedViewChecks.hpp"
 #include "HierarchyChecks.hpp"
@@ -2286,6 +2289,9 @@ struct WorkspaceChecks {
         if (auto status = checkEcsDebug(); !status) return status;
         if (auto status = checkFrameDebugger(w.ui_, w.runtime_); !status) return status;
         if (auto status = checkProfiler(w.runtime_); !status) return status;
+        if (auto s = checkDockDrag(w.ui_); !s) return s;
+        if (auto s = checkDockViewport(); !s) return s;
+        if (auto s = checkWorkspaceDock(w.ui_, w.runtime_, file.parent_path() / "hierarchy"); !s) return s;
         if (auto status = checkProfilerDock(w.ui_, w.runtime_, file.parent_path() / "hierarchy/editor.dock", [&] {
                 return EditorFrame(w.document_, w.components_, w.script_, w.ui_, w.play_, w.runtime_, nullptr);
             }); !status) return status;

@@ -94,8 +94,9 @@ class AnimationStorage {
             if (part == ".." || std::filesystem::is_symlink(source,ec) || ec) return fail("Cannot open animation asset");
         }
         if (std::filesystem::file_size(path,ec) > 16*1024*1024 || ec) return fail("Missing or oversized animation file");
-        auto bytes = readDocumentFile(path);
+        auto bytes = Vcs::OfflineEdits::read(path);
         if (!bytes) return fail(bytes.error());
+        if (bytes->size() > 16*1024*1024) return fail("Oversized animation file");
         auto parsed = Anim::File::decode(*bytes);
         if (!parsed) return fail(parsed.error());
         document.install(std::move(*parsed));
@@ -111,7 +112,7 @@ class AnimationStorage {
         if (!bytes) return fail(bytes.error());
         if (target == path_) {
             std::error_code ec;
-            auto current = readDocumentFile(path_);
+            auto current = Vcs::OfflineEdits::read(path_);
             if (!current || *current != original_ || std::filesystem::is_symlink(path_,ec) || ec)
                 return fail("File changed outside the editor. Use Save As");
             if (auto status = Vcs::OfflineEdits::write(path_,*current,*bytes); !status) return status;

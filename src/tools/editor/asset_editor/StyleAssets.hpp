@@ -1,4 +1,5 @@
 #pragma once
+#include "vcs/OfflineEdits.hpp"
 
 #include <Alpha/Engine/Authoring/JsonSource.hpp>
 #include <Alpha/Engine/PanelStyleSheet.hpp>
@@ -18,7 +19,7 @@ class StyleAssets {
     }
     Result<std::string> load(const Path& path) const {
         if (read_) return read_(path);
-        return Alpha::Engine::readDocumentFile(path);
+        return Vcs::OfflineEdits::read(path);
     }
 
   public:
@@ -34,7 +35,7 @@ class StyleAssets {
     void configure(const auto& documents) {
         read_ = [&documents](const Path& path) -> Result<std::string> {
             if (auto* draft = documents.draft(path)) return draft->text;
-            return Alpha::Engine::readDocumentFile(path);
+            return Vcs::OfflineEdits::read(path);
         };
     }
     void scan(const Path& assets) {

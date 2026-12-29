@@ -3,7 +3,8 @@
 #include "FloatingWindow.hpp"
 #include "FileSelection.hpp"
 #include "StudioHost.hpp"
-#include "TabDetach.hpp"
+#include "DockDrag.hpp"
+#include "DockViewport.hpp"
 
 namespace Editor {
 
@@ -12,10 +13,12 @@ namespace Editor {
 class StudioTabs {
     using Path = std::filesystem::path;
     struct Tab {
-        std::string key, title;
+        std::string id, key, title;
         Path source;
         StudioHost host;
         FloatingWindow window;
+        DockViewport viewport;
+        bool inPanel{};
 
         bool owns(const Path& path) const {
             return !path.empty() && key != "VersionStudio" &&
@@ -31,13 +34,24 @@ class StudioTabs {
     };
     std::vector<std::unique_ptr<Tab>> tabs_;
     Tab* selected_{};
-    TabDetach drag_;
+    unsigned serial_{};
+    std::string requested_;
     int first_{};
     bool reveal_{};
 
+    Tab* find(std::string_view id) const {
+        for (const auto& tab : tabs_)
+            if (tab->id == id && tab->host.active()) return tab.get();
+        return nullptr;
+    }
     Status select(Tab* tab) {
         if (tab)
             if (auto status = tab->window.dock(); !status) return status;
+        if (tab && tab->inPanel) {
+            requested_ = tab->id;
+            selected_ = nullptr;
+            return {};
+        }
         selected_ = tab;
         reveal_ = true;
         return {};
@@ -47,19 +61,23 @@ class StudioTabs {
         if (selected_ == &tab) selected_ = nullptr;
         return {};
     }
-    Status strip(Surface& ui, Runtime& runtime, bool blocked, auto&& leave) {
-        const int count = int(tabs_.size());
+    Status strip(Surface& ui, Runtime& runtime, bool blocked, auto&& leave, DockDrag* drag) {
+        const int count = int(std::ranges::count(tabs_, false, &Tab::inPanel));
         const int y = ui.height - 30;
         const int available = ui.width - 200;
         const bool scroll = count * 155 > available;
         const int slots = scroll ? std::max(1, (available - 54) / 155) : count;
         const int limit = count - slots;
         if (std::exchange(reveal_, false) && selected_) {
-            auto it = std::ranges::find(tabs_, selected_, [](auto& tab) { return tab.get(); });
-            int i = int(it - tabs_.begin());
+            int i{};
+            for (const auto& tab : tabs_) {
+                if (tab.get() == selected_) break;
+                if (!tab->inPanel) ++i;
+            }
             first_ = std::clamp(first_, i - slots + 1, i);
         }
         const Box area{0, y, ui.width, 30};
+        if (drag) drag->target(DockSite::Workspace, area);
         ui.fill(area, Palette::panel);
         ui.separator({0, y, ui.width, 1});
         const bool enabled = !blocked && !writing();
@@ -71,21 +89,23 @@ class StudioTabs {
                 first_ -= ui.gestures.rows;
         }
         first_ = std::clamp(first_, 0, limit);
-        int clicked = -1;
-        for (int i = 0; i < slots; ++i) {
-            const int index = i + first_;
-            auto& tab = *tabs_[index];
+        Tab* clicked{};
+        int visible = -first_;
+        for (auto& entry : tabs_) {
+            auto& tab = *entry;
+            if (tab.inPanel) continue;
+            const int i = visible++;
+            if (i < 0 || i >= slots) continue;
             Box box{(scroll ? 142 : 115) + i*155, y+3, 152, 25};
-            if (enabled && !tab.window.active()) drag_.begin(ui, box, index, area);
+            if (enabled && drag) drag->tab(DockSite::Workspace, tab.id, box, tab.title);
             if (ui.button(box, tab.host.dirty() ? "* " + tab.title : tab.title, selected_ == &tab, enabled))
-                clicked = index;
+                clicked = &tab;
             if (tab.window.active()) ui.outline({box.x+139, y+6, 9, 8}, Palette::heading);
         }
-        if (!enabled) drag_.cancel();
-        int detached = drag_.update(ui);
-        const bool button = ui.button({ui.width-82, y+3, 78,25}, "Detach", false, selected_ && enabled);
+        if (!count) ui.text({122, y+3, ui.width-130, 25}, "Drop a tool tab here to open it full size", Palette::muted);
+        const bool button = selected_ && ui.button({ui.width-82, y+3, 78,25}, "Detach", false, enabled);
         // Keep the press that changed documents out of both documents.
-        if (ui.hover(area) || detached >= 0) {
+        if (ui.hover(area)) {
             ui.mouse.inside = ui.mouse.pressed = ui.mouse.down = false;
             ui.gestures.pressed = ui.gestures.held = 0;
             ui.gestures.wheel = ui.gestures.horizontal = 0;
@@ -94,21 +114,57 @@ class StudioTabs {
         ui.height = y;
         if (button) return detach(runtime, *selected_);
         if (workspace) return select(nullptr);
-        if ((clicked >= 0 || detached >= 0) && !selected_ && !leave()) {
-            drag_.cancel();
+        if (clicked && !selected_ && !leave()) {
+            if (drag) drag->cancel();
             return {};
         }
-        if (detached >= 0 && detached < count) return detach(runtime, *tabs_[detached]);
-        if (clicked >= 0) return select(tabs_[clicked].get());
+        if (clicked) return select(clicked);
         return {};
     }
 
   public:
     bool active() const { return selected_ && selected_->host.active(); }
     bool dirty() const { return active() && selected_->host.dirty(); }
-    void workspace() {
-        selected_ = nullptr;
-        drag_.cancel();
+    void workspace() { selected_ = nullptr; }
+    std::string takeRequest() { return std::exchange(requested_, {}); }
+    std::string_view title(std::string_view id) const {
+        if (auto* tab = find(id)) return tab->title;
+        return {};
+    }
+    bool detached(std::string_view id) const {
+        auto* tab = find(id);
+        return tab && tab->window.active();
+    }
+    bool dirty(std::string_view id) const {
+        auto* tab = find(id);
+        return tab && tab->host.dirty();
+    }
+    Status detach(Runtime& runtime, std::string_view id) {
+        if (auto* tab = find(id)) return detach(runtime, *tab);
+        return fail("The tool has closed");
+    }
+    Status place(std::string_view id, bool panel, std::string_view before = {}) {
+        auto* tab = find(id);
+        if (!tab) return fail("The tool has closed");
+        if (auto s = tab->window.dock(); !s) return s;
+        tab->inPanel = panel;
+        selected_ = panel ? nullptr : tab;
+        if (!panel) {
+            auto at = std::ranges::find(tabs_, id, &Tab::id);
+            auto dest = std::ranges::find(tabs_, before, &Tab::id);
+            if (at < dest) std::rotate(at, at+1, dest);
+            else if (dest < at) std::rotate(dest, at, at+1);
+            reveal_ = true;
+        }
+        return {};
+    }
+    bool drawPanel(std::string_view id, Surface& ui, Box body, const std::vector<TextInput::Input>& input,
+                   Window* keys, float dt, Runtime& runtime) {
+        auto* tab = find(id);
+        if (!tab || !tab->inPanel || tab->window.active()) return false;
+        auto& frame = runtime.draw();
+        tab->viewport.draw(ui, body, frame, [&] { tab->host.draw(ui, input, keys, dt, frame, &runtime); });
+        return tab->host.typing();
     }
     bool typing() const { return active() && selected_->host.typing(); }
     bool has(std::string_view key, const Path& file = {}) const {
@@ -150,13 +206,14 @@ class StudioTabs {
         if (auto s = next->host.open(key, file, types, std::move(inUse), std::move(module), document,
                                      std::move(intent)); !s) return s;
         next->name(key, file);
+        next->id = "tool:" + std::to_string(++serial_);
         tabs_.push_back(std::move(next));
         return select(tabs_.back().get());
     }
-    Status begin(Surface& ui, Runtime& runtime, float dt, bool blocked, auto&& leave) {
+    Status begin(Surface& ui, Runtime& runtime, float dt, bool blocked, auto&& leave, DockDrag* drag = nullptr) {
         if (tabs_.empty()) return {};
         if (!active()) selected_ = nullptr;
-        if (std::erase_if(tabs_, [](auto& tab) { return !tab->host.active(); })) drag_.cancel();
+        if (std::erase_if(tabs_, [](auto& tab) { return !tab->host.active(); }) && drag) drag->cancel();
         if (tabs_.empty()) return {};
         for (auto& entry : tabs_) {
             auto& tab = *entry;
@@ -181,7 +238,7 @@ class StudioTabs {
                 return status;
             }
         }
-        return strip(ui, runtime, blocked, leave);
+        return strip(ui, runtime, blocked, leave, drag);
     }
     void draw(Surface& ui, const std::vector<TextInput::Input>& input, Window* window, float dt,
               GameFrame& frame, Runtime* runtime) {

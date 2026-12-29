@@ -31,8 +31,9 @@ struct Compiler {
             if (ec || std::filesystem::is_symlink(result.path, ec) || ec ||
                 std::filesystem::file_size(result.path, ec) > 1024 * 1024 || ec)
                 return fail("Unsafe system path");
-            auto old = Alpha::Engine::readDocumentFile(result.path);
+            auto old = Vcs::OfflineEdits::read(result.path);
             if (!old) return fail(old.error());
+            if (old->size() > 1024 * 1024) return fail("Oversized generated system");
             auto newline = old->find('\n');
             if (newline == std::string::npos ||
                 old->substr(0, newline) != "// Generated ECS graph " + name + " " +

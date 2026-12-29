@@ -118,8 +118,8 @@ struct Catalog {
                 if (!identifier(key) || !ProjectChanges::inside(src, file) || fs::file_size(file, ec) > 1024 * 1024 ||
                     ec)
                     continue;
-                auto bytes = Alpha::Engine::readDocumentFile(file);
-                if (!bytes) continue;
+                auto bytes = Vcs::OfflineEdits::read(file);
+                if (!bytes || bytes->size() > 1024 * 1024) continue;
                 if (graph) {
                     auto g = Graph::parse(*bytes);
                     if (!g || !g->library()) continue;

@@ -23,7 +23,8 @@ struct DialogueProfile {
         return path.extension() == ".json" && path.parent_path().filename() == "dialogues" &&
                path.parent_path().parent_path().filename() == "assets";
     }
-    static Alpha::Engine::Result<DialogueProfile> load(const Path& path) {
+    using Reader = Alpha::Engine::Result<std::string> (*)(const Path&);
+    static Alpha::Engine::Result<DialogueProfile> load(const Path& path, Reader read = readDocumentFile) {
         using namespace Alpha::Engine;
         DialogueProfile profile;
         if (!accepts(path)) return profile;
@@ -33,8 +34,9 @@ struct DialogueProfile {
         if (!std::filesystem::exists(file, ec) && !ec) return profile;
         if (std::filesystem::is_symlink(file, ec) || ec || std::filesystem::file_size(file, ec) > limit || ec)
             return fail("Invalid dialogue manifest");
-        auto bytes = readDocumentFile(file);
+        auto bytes = read(file);
         if (!bytes) return fail(bytes.error());
+        if (bytes->size() > limit) return fail("Oversized dialogue manifest");
         if (bytes->starts_with("\xef\xbb\xbf")) bytes->erase(0, 3);
         auto manifest = Alpha::Json::Codec{}.parse(*bytes);
         if (!manifest) return fail(manifest.error());

@@ -6,32 +6,65 @@
 namespace Editor::Vcs {
 struct AccessHint {
     static bool writable(const SaveCheckout& file) {
-        return OfflineEdits::allowed(file.state);
+        return OfflineEdits::editable(file);
+    }
+    static bool canCheckout(const SaveCheckout& file) {
+        return !file.syncing && !file.added && !OfflineEdits::workspaceWritable(file.state) &&
+               (file.reason == AccessReason::None || file.reason == AccessReason::Checkout);
+    }
+    static std::string_view checkoutLabel(const SaveCheckout& file) {
+        if (file.syncing) return "Checking...";
+        return file.state == SaveState::Draft ? "Retry" : "Check out";
+    }
+    static std::string_view saveHint(const SaveCheckout& file) {
+        if (file.syncing) return "Checking out in background";
+        const bool saved = file.state == SaveState::Draft;
+        if (file.added) return "Open for add. Review in Drafts";
+        if (file.reason == AccessReason::Locked) return "Locked by another user. Saves stay local";
+        if (file.reason == AccessReason::Outdated) return "Sync required. Saves stay local";
+        if (file.reason == AccessReason::Pending) return saved ? "Conflict. Compare in Drafts" : "Review existing open";
+        if (file.reason == AccessReason::Mapping) return "Check workspace settings";
+        return saved ? "Saved locally. Auto checkout pending" : "Auto checkout on save";
     }
     static std::string_view title(const SaveCheckout& file) {
+        if (file.syncing) return "Checking out...";
         switch (file.state) {
+        case SaveState::Draft: return file.reason == AccessReason::Pending ? "Draft / conflict" : "Local draft";
         case SaveState::Open:
             if (!file.message.empty()) return "Checked out / offline";
             return file.exclusive ? "Exclusive checkout" : "Checked out";
-        case SaveState::Offline: return "Read only / offline";
+        case SaveState::Offline: return file.localSave ? "Offline / local save" : "Offline";
         case SaveState::Untracked: return "Local file";
-        case SaveState::Checking: return "Checking Perforce...";
+        case SaveState::Checking: return file.localSave ? "Local save" : "Checking Perforce...";
         case SaveState::Blocked:
             switch (file.reason) {
-            case AccessReason::Locked: return "Locked by another workspace";
-            case AccessReason::Outdated: return "Sync required";
+            case AccessReason::Locked: return file.localSave ? "Locked / local save" : "Locked by another workspace";
+            case AccessReason::Outdated: return file.localSave ? "Outdated / local save" : "Sync required";
             case AccessReason::Mapping: return "Outside workspace";
             case AccessReason::Pending: return "Check existing open";
-            default: return file.exclusive ? "Read only (+l)" : "Read only";
+            default:
+                if (file.localSave) return file.exclusive ? "Local save (+l)" : "Local save";
+                return file.exclusive ? "Read only (+l)" : "Read only";
             }
         default: return {};
         }
     }
     static std::string_view help(const SaveCheckout& file) {
+        if (OfflineEdits::canDraft(file)) {
+            if (file.reason == AccessReason::Locked)
+                return "Keep editing. Saves stay local until the owner releases the lock and you check out.";
+            if (file.reason == AccessReason::Outdated)
+                return "Keep editing locally. Compare changes and sync before checking out.";
+            return "Save locally now. The editor checks out automatically when online. Cannot shelve or submit local drafts.";
+        }
         switch (file.state) {
+        case SaveState::Draft:
+            return file.reason == AccessReason::Pending ?
+                "Draft kept separately. Compare it with the working file in Version Control > Drafts before resolving." :
+                "Saved outside the workspace. Automatic checkout pending. Cannot shelve or submit until applied.";
         case SaveState::Checking: return "Wait for the workspace check. You can keep browsing.";
-        case SaveState::Offline: return "Reconnect and refresh Version Control. No checkout will run automatically.";
-        case SaveState::Untracked: return "Edit locally. Use Reconcile to include the file in a changelist.";
+        case SaveState::Offline: return "Check Perforce settings and the local data folder.";
+        case SaveState::Untracked: return "Saved to the working folder. Use Reconcile to include this file in a changelist.";
         case SaveState::Open: return "You can edit. Use Version Control to review or revert your work.";
         case SaveState::Blocked:
             switch (file.reason) {
@@ -49,7 +82,10 @@ struct AccessHint {
     static void icon(Surface& ui, Box box, const SaveCheckout& file) {
         const int x = box.x + (box.w - 12) / 2, y = box.y + (box.h - 14) / 2;
         if (file.state == SaveState::Unbound) return;
-        if (file.state == SaveState::Checking) {
+        if (file.state == SaveState::Draft) {
+            ui.outline({x+1, y, 11, 14}, Palette::warning);
+            for (int i : {4, 8}) ui.fill({x+4, y+i, 5, 2}, Palette::warning);
+        } else if (file.state == SaveState::Checking) {
             for (int i = 0; i != 3; ++i) ui.fill({x + i * 4, y + 6, 2, 2}, Palette::muted);
         } else if (file.state == SaveState::Untracked) {
             ui.fill({x + 5, y + 2, 2, 10}, Palette::heading);

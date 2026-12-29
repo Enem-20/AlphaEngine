@@ -24,7 +24,9 @@ class DirectCheckout {
     }
     void poll(auto&& report) {
         if (auto result = job_.take()) {
-            if (result->error.empty()) report(Status{}, "Checked out " + name_);
+            if (result->error.empty() && !result->warning.empty())
+                report(Status{Alpha::Engine::fail(result->warning)}, "");
+            else if (result->error.empty()) report(Status{}, "Checked out " + name_);
             else {
                 OfflineEdits::invalidate(revisionPath(name_));
                 report(Status{Alpha::Engine::fail("Checkout not confirmed: " + name_ + " / " + result->error)}, "");

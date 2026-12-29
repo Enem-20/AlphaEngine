@@ -7,6 +7,7 @@
 #include "WorkspaceBinding.hpp"
 #include "FileReview.hpp"
 #include "RevisionMenu.hpp"
+#include "DraftPanel.hpp"
 
 namespace Editor::Vcs {
 namespace {
@@ -33,6 +34,9 @@ struct VersionStudio::State {
     std::optional<Changelist> list;
     std::optional<Request> confirm;
     RevisionMenu menu;
+    DraftPanel drafts;
+    DraftRefresh applied{OfflineEdits::appliedRevision()};
+    std::optional<DraftCheckout> draftReview;
     FileReview::Paths targets;
     FileAction quick{};
     std::string recovery;
@@ -80,6 +84,7 @@ struct VersionStudio::State {
     }
     void refresh(Provider provider) {
         if (busy()) return;
+        if (provider != Provider::Perforce) drafts.open = false;
         if (provider == Provider::Perforce) OfflineEdits::refreshAccess();
         project.reset();
         filtering = false;
@@ -151,16 +156,53 @@ struct VersionStudio::State {
         request.list.id = std::move(id);
         submit(std::move(request));
     }
+    // Keep the selected file, scroll offset and comparison when another
+    // draft is applied. Indices can move as newly opened files appear.
+    void updateChanges(Snapshot next) {
+        auto found = std::ranges::find(next.changes, path, &Change::path);
+        std::optional<std::size_t> index;
+        if (found != next.changes.end()) index = std::size_t(found - next.changes.begin());
+        const bool changed = current.has_value() != index.has_value() ||
+                             (index && (change()->stamp != found->stamp || change()->from != found->from ||
+                                        change()->status != found->status));
+        repo = std::move(next);
+        retainSelection(selected, repo);
+        checked = PerforceSelection::checked(repo, selected);
+        const int saved = top;
+        visible();
+        top = saved;
+        current = index;
+        if (!changed && !path.empty()) return;
+        if (path.empty() && !repo.changes.empty()) path = repo.changes.front().path;
+        if (drafts.open) current.reset();
+        else if (!path.empty()) select(path, true);
+    }
     void receive() {
         auto done = job.take();
         if (!done) {
-            done = connection.poll(root, !busy() && !closing && !confirm && !menu.active() && !filtering && !setup.active() && p4());
+            const bool idle = p4() && !busy() && !closing && !confirm && !menu.active() && !filtering && !setup.active();
+            const bool update = p4() && applied.due(OfflineEdits::appliedRevision(), connection.checking()) &&
+                                idle && !project && !list && !draftReview && unverified.empty();
+            if (update) {
+                // A successful transfer can arrive during reconnect backoff.
+                connection.cancel();
+                connection.start();
+            }
+            done = connection.poll(root, idle);
+            if (update && connection.checking()) applied.started();
             if (!done) return;
+            const bool transferred = applied.finished();
             if (!done->state) {
+                if (transferred) offline = true;
                 // Do not replace the visible diff or an actionable error on a retry.
                 if (!failed) message = std::move(done->error);
                 return;
             }
+            if (transferred && !offline && !locked && !project && !list && unverified.empty()) {
+                updateChanges(std::move(*done->state));
+                return;
+            }
+            OfflineEdits::refreshAccess();
             if (project) {
                 offline = false;
                 if (!failed) message.clear();
@@ -180,11 +222,13 @@ struct VersionStudio::State {
             active = false;
             return;
         }
+        const bool checkedDrafts = pending == Kind::Files && draftReview.has_value();
+        if (checkedDrafts || !done->error.empty()) draftReview.reset();
         if (done->state) {
             repo = std::move(*done->state);
             offline = done->offline;
             locked = false;
-            if (pending == Kind::Probe || pending == Kind::Refresh)
+            if (pending == Kind::Probe || pending == Kind::Refresh || checkedDrafts)
                 retainSelection(selected, repo);
             else
                 selected.clear();
@@ -193,7 +237,7 @@ struct VersionStudio::State {
             if (!list) comparison.reset();
             auto savedTop = top;
             visible();
-            if (pending == Kind::Probe) top = savedTop;
+            if (pending == Kind::Probe || checkedDrafts) top = savedTop;
             if (path.empty() && !repo.changes.empty()) path = repo.changes.front().path;
         }
         if (project && p4() && !done->offline && done->error.empty()) offline = false;
@@ -203,6 +247,7 @@ struct VersionStudio::State {
         }
         if (done->refreshNeeded) locked = true;
         if (!done->warning.empty()) message = std::move(done->warning);
+        else if (checkedDrafts && done->error.empty()) message = "Checkout complete. Review applied drafts in Changes.";
         if (done->list) {
             list = std::move(*done->list);
             if (pending == Kind::Create) description.clear();
@@ -241,7 +286,9 @@ struct VersionStudio::State {
             if (pending == Kind::History && !closing) compare();
             return;
         }
-        if (pending == Kind::Probe && quick != FileAction::None) {
+        if (pending == Kind::Probe && draftReview) {
+            reviewDrafts();
+        } else if (pending == Kind::Probe && quick != FileAction::None) {
             auto action = std::exchange(quick, {});
             if (!unverified.empty()) return inspect(unverified);
             reviewFiles(action);
@@ -266,18 +313,56 @@ struct VersionStudio::State {
                 inspect(unverified);
             else if (pending == Kind::Probe && list && !list->submitted && !list->shelved)
                 inspect(list->id);
-            else if (pending != Kind::Probe || !list)
+            else if (!drafts.open && (pending != Kind::Probe || !list))
                 select(path, true);
             message = std::move(status);
         }
     }
+    Status checkReview(const Request& request) const {
+        if (auto s = FileReview::check(request, root, *files); !s) return s;
+        if (draftReview) {
+            auto s = draftReview->check(request, OfflineEdits::draftRevision(),
+                                         [&](const auto& file) { return draftAccess(file); });
+            if (!s) return s;
+            if (!OfflineEdits::sameWorkspace(root) || draftReview->revision != OfflineEdits::draftRevision())
+                return fail("Drafts or workspace changed. Cancel and review drafts again.");
+        } else if (request.provider == Provider::Perforce) {
+            for (const auto& item : request.selected) {
+                const auto access = draftAccess(item.path);
+                if (access.syncing) return fail("Automatic checkout is in progress for " + item.path);
+                if (request.opensForEdit() && access.reason == AccessReason::Pending)
+                    return fail("Resolve the conflict in Drafts before checking out " + item.path);
+            }
+        }
+        return {};
+    }
     void reviewRequest(Request request) {
-        if (auto s = FileReview::check(request, root, *files); !s) return problem(s.error());
+        if (auto s = checkReview(request); !s) return problem(s.error());
         describing = request.kind == Kind::Create;
         filtering = false;
         reviewError.clear();
         review = 0;
         confirm = std::move(request);
+    }
+    SaveCheckout draftAccess(const std::string& name) const {
+        auto file = root / revisionPath(name);
+        return OfflineEdits::drafted(file) ? OfflineEdits::access(file) : SaveCheckout{};
+    }
+    void reviewDrafts() {
+        draftReview->revision = OfflineEdits::draftRevision();
+        auto request = draftReview->prepare(repo, [&](const auto& file) { return draftAccess(file); });
+        if (!request) problem(request.error());
+        else reviewRequest(std::move(*request));
+        if (!confirm) draftReview.reset();
+    }
+    void checkoutDrafts(std::span<const Path> paths) {
+        if (busy() || !p4() || !unverified.empty() || paths.empty()) return;
+        auto& batch = draftReview.emplace();
+        batch.session = OfflineEdits::sessionToken();
+        for (const auto& file : paths) batch.paths.insert(textPath(file));
+        // A read-only probe can lead to a review, never directly to a write.
+        if (offline || locked) submit({.kind = Kind::Probe, .provider = Provider::Perforce});
+        else reviewDrafts();
     }
     void reviewFiles(FileAction action, const Changelist* target = nullptr) {
         if (busy() || locked || offline || !unverified.empty()) return problem("Refresh Perforce before continuing");
@@ -334,7 +419,9 @@ struct VersionStudio::State {
         ui.fill(box, Palette::panel);
         ui.outline(box, Palette::border);
         std::string title;
-        if (q.kind == Kind::Publish)
+        if (draftReview)
+            title = "Check out and apply local drafts";
+        else if (q.kind == Kind::Publish)
             title = std::string(q.publish == Publish::Submit ? "Submit" : "Shelve") + " CL " + q.list.id;
         else if (q.kind == Kind::Files || q.kind == Kind::Move)
             title = FileReview::title(q);
@@ -346,8 +433,8 @@ struct VersionStudio::State {
             title = "Reconcile selected workspace files";
         else
             title = q.action == Action::Stage ? "Stage files" : "Unstage files";
-        ui.text({x + 14, y + 8, w - 28, 28}, title + "    /    " + std::to_string(q.selected.size()) + " files",
-                Palette::heading);
+        ui.text({x + 14, y + 8, w - 28, 28}, title + "    /    " + std::to_string(q.selected.size()) +
+                (q.selected.size() == 1 ? " file" : " files"), Palette::heading);
         if (describing) {
             typeString(description, events);
             ui.fill({x + 14, y + 44, w - 28, 30}, Palette::inset);
@@ -355,18 +442,24 @@ struct VersionStudio::State {
                     Palette::text);
         } else
             ui.text({x + 14, y + 42, w - 28, 30},
-                    q.kind == Kind::Publish ? std::string_view(q.list.description) : FileReview::detail(q),
+                    draftReview ? "Checkout applies the saved drafts. Shelve and Submit are separate actions."
+                    : q.kind == Kind::Publish ? std::string_view(q.list.description) : FileReview::detail(q),
                     Palette::text);
         Box area{x + 14, y + 82, w - 28, h - 175};
         int end = scroll(ui, area, review, int(q.selected.size()), 23);
         for (int i = review; i < end; ++i) {
             const auto& c = q.selected[i];
             auto prefix = c.changelist.empty() ? "" : "CL " + c.changelist + "  ";
-            ui.text({area.x, area.y + (i - review) * 23, area.w - 12, 23}, prefix + c.status + "    " + c.path,
+            ui.text({area.x, area.y + (i - review) * 23, area.w - 12, 23},
+                    draftReview ? c.path : prefix + c.status + "    " + c.path,
                     c.status == "delete" ? Palette::warning : Palette::text);
         }
+        const auto skipped = draftReview ? draftReview->paths.size() - q.selected.size() : 0;
+        const auto draftNotice = skipped ? std::to_string(skipped) + " skipped. Already processing or unavailable."
+                                         : "If the working file has changed, your draft will stay separate.";
         ui.text({x + 14, y + h - 86, w - 30, 30},
                 !reviewError.empty() ? std::string_view(reviewError)
+                : draftReview ? std::string_view(draftNotice)
                 : q.kind == Kind::Publish ? "This sends files to Perforce. Check the changelist and the file list."
                 : q.operation == FileAction::Revert ? "This replaces local work. A recovery copy is required before reverting."
                 : q.operation == FileAction::Exclusive ? "This changes the file type. Use Lock submit for a temporary lock."
@@ -375,14 +468,16 @@ struct VersionStudio::State {
                 reviewError.empty() ? Palette::warning : Palette::error);
         if (escape || ui.button({x + w - 262, y + h - 43, 95, 30}, "Cancel")) {
             confirm.reset();
+            draftReview.reset();
             describing = false;
             return;
         }
         if (ui.button({x + w - 158, y + h - 43, 144, 30},
-                      q.kind == Kind::Publish ? (q.publish == Publish::Submit ? "Submit" : "Shelve")
+                      draftReview ? "Check out"
+                      : q.kind == Kind::Publish ? (q.publish == Publish::Submit ? "Submit" : "Shelve")
                       : q.operation == FileAction::Revert ? "Back up + revert" : "Confirm", true,
                       !describing || description.find_first_not_of(" \t") != std::string::npos)) {
-            if (auto s = FileReview::check(q, root, *files); !s) {
+            if (auto s = checkReview(q); !s) {
                 reviewError = s.error();
                 return;
             }
@@ -401,6 +496,11 @@ struct VersionStudio::State {
             confirm.reset();
         }
     }
+    void showDrafts(const Path& relative = {}) {
+        project.reset();
+        filtering = false;
+        drafts.focus(relative);
+    }
     void toolbar(Surface& ui, bool escape) {
         int width = ui.width;
         ui.fill({0, 0, width, 44}, Palette::panel);
@@ -415,19 +515,38 @@ struct VersionStudio::State {
             else
                 refresh(repo.provider);
         }
-        if (ui.button({424, 8, 91, 28}, "Changes", !project, !busy()) && project)
-            refresh(repo.provider);
-        if (ui.button({519, 8, 143, 28}, "Project history", bool(project), !busy()) && !project)
+        if (ui.button({424, 8, 91, 28}, "Changes", !project && !drafts.open, !busy())) {
+            if (project) refresh(repo.provider);
+            else if (drafts.open) {
+                drafts.open = false;
+                // Keep the current snapshot and checked rows. If a probe or
+                // checkout replaced the snapshot, rebuild only the inspector.
+                if (!current && !path.empty() && !list) select(path, true);
+            }
+        }
+        const bool compact = p4() && width < 976;
+        if (ui.button({519, 8, compact ? 103 : 143, 28}, compact ? "History" : "Project history",
+                      bool(project), !busy()) && !project) {
+            drafts.open = false;
             showHistory();
-        if (ui.button({673, 8, 88, 28}, "Setup...", false, !busy() && unverified.empty())) {
+        }
+        const int setupWidth = compact ? 74 : 88;
+        if (ui.button({compact ? 626 : 673, 8, setupWidth, 28}, "Setup...", false, !busy() && unverified.empty())) {
             connection.cancel();
             filtering = false;
             if (project) project->blur();
             setup.open(root, repo.provider);
         }
-        const int start = 773;
+        int start = 773;
+        if (p4()) {
+            const auto count = drafts.count();
+            const int x = compact ? 704 : 769;
+            if (ui.button({x, 8, std::min(110, width - x - 95), 28}, "Drafts " + std::to_string(count),
+                          drafts.open, !project || !busy())) showDrafts();
+            start += 116;
+        }
         const char* state = connection.checking() ? "Checking server  /  " : offline ? "Local  /  " : "";
-        ui.text({start, 7, width - start - 106, 28}, state + repo.branch,
+        if (width > start + 106) ui.text({start, 7, width - start - 106, 28}, state + repo.branch,
                 offline ? Palette::warning : Palette::text);
         if (escape || ui.button({width - 91, 8, 82, 28}, "Close")) {
             connection.cancel();
@@ -462,9 +581,15 @@ struct VersionStudio::State {
             checked = PerforceSelection::checked(repo, selected);
         }
         Box entries{x + 4, y + 37, w - 8, mid - y - 40};
+        if (const auto count = p4() ? OfflineEdits::draftCount() : 0) {
+            if (ui.button({x + 7, entries.y, w - 14, 27}, "Review local drafts    " + std::to_string(count)))
+                showDrafts(revisionPath(path));
+            entries.y += 33;
+            entries.h -= 33;
+        }
         auto end = scroll(ui, entries, top, int(shown.size()), 25);
         if (shown.empty())
-            ui.text({x + 10, y + 41, w - 20, 26}, busy() ? "Reading changes..." : "No matching changes",
+            ui.text({x + 10, entries.y + 4, w - 20, 26}, busy() ? "Reading changes..." : "No matching changes",
                     Palette::muted);
         for (int i = top; i < end; ++i) {
             const auto& c = repo.changes[shown[i]];
@@ -656,9 +781,12 @@ struct VersionStudio::State {
             if (c || count) {
                 if (ui.button({x + 332, bar + 7, 122, 28}, "Reconcile...", false, ready && !offline && reconcile))
                     ask(Action::Reconcile);
-            } else if (ui.button({x + 332, bar + 7, 122, 28}, "Edit...", false,
-                                 !busy() && !offline && !locked && !path.empty()))
-                ask(Action::Edit);
+            } else {
+                const auto access = draftAccess(path);
+                if (ui.button({x + 332, bar + 7, 122, 28}, access.syncing ? "Checking out..." : "Edit...", false,
+                              !busy() && !offline && !locked && !path.empty() && AccessHint::canCheckout(access)))
+                    ask(Action::Edit);
+            }
         } else {
             if (ui.button({x + 156, bar + 7, 106, 28}, "Stage...", false, ready && (count || c->unstaged)))
                 ask(Action::Stage);
@@ -711,7 +839,10 @@ struct VersionStudio::State {
         int width = std::clamp(ui.width / 4, 294, 430);
         const Box pane{0, 45, width, ui.height - 82};
         const Box view{width + 1, 45, ui.width - width - 1, ui.height - 82};
-        if (project) {
+        if (drafts.open && p4()) {
+            drafts.draw(ui, frame, pane, view, window, root, busy() || !unverified.empty(),
+                        [&](auto paths) { checkoutDrafts(paths); });
+        } else if (project) {
             project->draw(ui, frame, pane, view, events, busy(), [&](Request request) { submit(std::move(request)); });
         } else {
             sidebar(ui, pane, events);
@@ -739,6 +870,8 @@ struct VersionStudio::State {
         }
         if (busy())
             info = (closing                    ? "Stopping"
+                    : draftReview && pending == Kind::Probe ? "Checking Perforce"
+                    : draftReview && pending == Kind::Files ? "Checking out local drafts"
                     : pending == Kind::Publish ? "Sending"
                     : pending == Kind::Apply || pending == Kind::Create
                         ? "Processing files   " + std::to_string(job.completed()) + " complete"
@@ -750,6 +883,9 @@ struct VersionStudio::State {
             info = "Set A and B to compare the project. Click a revision to compare it with the next older entry.";
         else if (!unverified.empty())
             info = "Checking the last operation on CL " + unverified;
+        else if (drafts.open)
+            info = offline ? "Drafts are saved locally. Checkout resumes when Perforce reconnects."
+                           : "Checkout runs automatically on save. Use Check out or Check out all to retry manually.";
         else if (offline)
             info = "Working locally. Server status updates automatically.";
         else if (p4())
@@ -775,11 +911,16 @@ struct VersionStudio::State {
             ui.mouse = mouse;
             ui.gestures = gestures;
             if (!modal) ui.mouse.pressed = false;
-            const bool ready = !busy() && !offline && !locked && unverified.empty();
+            const bool syncing = OfflineEdits::draftCount() && std::ranges::any_of(targets, [&](const auto& file) {
+                return draftAccess(file).syncing;
+            });
+            const bool ready = !busy() && !offline && !locked && !syncing && unverified.empty();
+            const bool draft = targets.size() == 1 && OfflineEdits::drafted(root / revisionPath(*targets.begin()));
             auto result = menu.draw(ui, modal ? window : nullptr,
                 {targets.size() == 1, true, ready, ready && !PerforceSelection::checked(repo, targets).review.empty(),
-                 !targets.empty()});
-            if (result == FileAction::Compare) select(*targets.begin());
+                 !targets.empty(), draft});
+            if (result == FileAction::Drafts) showDrafts(revisionPath(*targets.begin()));
+            else if (result == FileAction::Compare) select(*targets.begin());
             else if (result != FileAction::None) reviewFiles(result);
             ui.mouse = mouse;
         }
@@ -799,9 +940,11 @@ Status VersionStudio::open(const Path& root, const Path& file, StudioFiles& file
     if (!file.empty() && !valid(file)) return fail("Invalid project file");
     if (intent.action != FileAction::None && intent.paths.empty() && !file.empty())
         intent.paths.push_back(file);
+    const bool showDrafts = intent.action == FileAction::Drafts;
     if ((intent.action == FileAction::Compare && intent.paths.size() != 1) ||
         (intent.action == FileAction::None && !intent.paths.empty()) ||
-        (intent.action != FileAction::None && intent.action != FileAction::IgnoredAdds && intent.paths.empty()) ||
+        (!showDrafts && intent.action != FileAction::None && intent.action != FileAction::IgnoredAdds &&
+         intent.paths.empty()) ||
         (!file.empty() && !intent.paths.empty() && !std::ranges::contains(intent.paths, file)))
         return fail("Invalid project selection");
     auto next = std::make_unique<State>();
@@ -814,8 +957,18 @@ Status VersionStudio::open(const Path& root, const Path& file, StudioFiles& file
     }
     if (!file.empty()) state.path = textPath(file.lexically_relative(root));
     else if (!intent.paths.empty()) state.path = textPath(intent.paths.front().lexically_relative(root));
+    if (showDrafts && active() && state_->root == root && state_->p4()) {
+        state_->files = &files;
+        state_->showDrafts(revisionPath(state.path));
+        return {};
+    }
     state.unverified = LocalArchive(root).delivery();
     state_ = std::move(next);
+    if (showDrafts) {
+        state.showDrafts(revisionPath(state.path));
+        state.refresh(Provider::Perforce);
+        return {};
+    }
     if (intent.action != FileAction::None && intent.action != FileAction::Compare) {
         state.repo.provider = Provider::Perforce;
         state.quick = intent.action;

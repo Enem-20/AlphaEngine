@@ -52,7 +52,7 @@ class OriginLibrary {
             if (auto draft = doc_.edit.origins.find(name); draft != doc_.edit.origins.end()) {
                 if (auto result = index(name, draft->second); !result) return result;
             } else {
-                auto bytes = readDocumentFile(it->path());
+                auto bytes = Vcs::OfflineEdits::read(it->path());
                 if (!bytes) return fail(bytes.error());
                 if (auto result = index(name, *bytes); !result) return result;
             }

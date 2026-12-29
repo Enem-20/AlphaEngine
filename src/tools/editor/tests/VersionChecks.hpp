@@ -4,6 +4,8 @@
 #include "vcs/RepositoryChecks.hpp"
 #include "vcs/LocalChangesChecks.hpp"
 #include "vcs/OfflineEditsChecks.hpp"
+#include "vcs/EditAccessChecks.hpp"
+#include "vcs/DraftCheckoutChecks.hpp"
 #include "vcs/RevisionJob.hpp"
 #include "vcs/ProjectReview.hpp"
 #include "vcs/TextDiffChecks.hpp"
@@ -100,6 +102,8 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
     if (auto s = checkImageDiff(); !s) return s;
     if (auto s = checkModelDiff(); !s) return s;
     if (auto s = checkLocalChanges(); !s) return s;
+    if (auto s = checkDraftCheckout(); !s) return s;
+    if (auto s = checkEditAccess(); !s) return s;
     if (auto s = checkOfflineEdits(); !s) return s;
     TextDiff text;
     text.load("a\nb\nc\nd\ne\n", "a\nnew\nb\nc\ne\n");

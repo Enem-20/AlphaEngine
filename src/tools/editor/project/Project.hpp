@@ -136,10 +136,20 @@ class Document {
         std::string initial, saved;
     };
     std::map<std::string, Version> versions_;
-    Status verifyOfflineScenes() {
+    Status verifySources() {
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path_, ec);
+        if (ec || exists != stamp_.has_value()) return fail("File changed on disk. Reload before saving.");
+        if (!exists) return {};
+        if (!Vcs::OfflineEdits::active()) {
+            if (std::filesystem::last_write_time(path_, ec) != *stamp_ || ec)
+                return fail("File changed on disk. Reload before saving.");
+            return {};
+        }
+        // Applying a draft on checkout updates the index timestamp while
+        // leaving its contents as seen by this document unchanged.
         // SceneFiles only writes changed scenes. Refuse a partial save after
         // external deletion of an untouched file in the open project.
-        if (!stamp_ || !Vcs::OfflineEdits::active()) return {};
         const auto root = std::filesystem::absolute(path_).parent_path().lexically_normal();
         Status result{};
         files_.visitSources([&](const auto& index, const auto& order) {
@@ -147,8 +157,8 @@ class Document {
                 result = fail("Scene index missing or invalid. Reload before saving.");
                 return;
             }
-            auto disk = readDocumentFile(path_);
-            if (!disk || *disk != index) {
+            auto current = Vcs::OfflineEdits::read(path_);
+            if (!current || *current != index) {
                 result = fail("Scene index changed on disk. Reload before saving.");
                 return;
             }
@@ -229,7 +239,7 @@ class Document {
         std::error_code ec;
         if (std::filesystem::canonical(file, ec) != file || ec)
             return fail("Missing or invalid Origin: " + name);
-        auto bytes = readDocumentFile(file);
+        auto bytes = Vcs::OfflineEdits::read(file);
         if (!bytes)
             return fail(bytes.error());
         Vcs::OfflineEdits::preview(file);
@@ -282,7 +292,7 @@ class Document {
         if (!std::filesystem::exists(path_, ec) && !ec && !stamp_)
             return {};
         SceneFiles files;
-        auto file = files.load<Project>(path_,validator(catalog));
+        auto file = files.load<Project>(path_, validator(catalog), Vcs::OfflineEdits::read);
         if (!file) return fail(file.error());
         const bool existing = stamp_.has_value() || dirty;
         if (auto result = syncStamp(); !result)
@@ -311,14 +321,9 @@ class Document {
     Status save(ProjectChanges::Progress progress = nullptr, void* context = nullptr) {
         if (auto result = edit.data.validate(validator(catalog)); !result)
             return result;
-        std::error_code ec;
-        const auto exists = std::filesystem::exists(path_, ec);
-        if (ec || exists != stamp_.has_value() ||
-            (exists && (std::filesystem::last_write_time(path_, ec) != *stamp_ || ec)))
-            return fail("File changed on disk. Reload before saving.");
-        if (auto result = verifyOfflineScenes(); !result) return result;
+        if (auto result = verifySources(); !result) return result;
         auto commit = [&](auto writes) { return commitFiles(writes, progress, context); };
-        if (auto result = files_.save(path_, edit.data, commit); !result)
+        if (auto result = files_.save(path_, edit.data, commit, Vcs::OfflineEdits::read); !result)
             return result;
         if (auto result = syncStamp(); !result)
             return result;

@@ -34,6 +34,31 @@ class EditorFrame {
     std::optional<Selection> copy_;
     std::string temporary_;
     bool modified_{};
+    bool layoutHidesTabs_{};
+    struct LegacyTabs {
+        bool active{}, hidden{};
+        Box previous{};
+        int offset{};
+    } legacyTabs_;
+    // Old project preludes emit the tab row between reading and writing dockTab.
+    // Use the actual spacing so narrow, scaled and custom-width tabs stay aligned.
+    void placeLegacyTab(std::string_view op, Box& box) {
+        auto& row = legacyTabs_;
+        if (!row.active) return;
+        const auto& prev = row.previous;
+        if (op != "Button" || box.h != 24 ||
+            (prev.h && (box.y != prev.y || std::abs(box.x - prev.x - prev.w - 2) > 1))) {
+            row.active = false;
+            return;
+        }
+        if (row.hidden) row.offset += box.x - prev.x;
+        row.previous = box;
+        box.x -= row.offset;
+        const std::string_view text = brush_.text;
+        row.hidden = hiddenDockTabs.contains(text) || (text == "Con" && hiddenDockTabs.console) ||
+                     (text == "Out" && hiddenDockTabs.output) || (text == "Term" && hiddenDockTabs.terminal);
+        if (row.hidden) box.w = 0;
+    }
     Selection& current() { return copy_ ? *copy_ : document_.edit; }
     Selection& change(bool dirty) {
         modified_ |= dirty;
@@ -46,6 +71,7 @@ class EditorFrame {
             return false;
         auto coord = [](float v) { return int(std::round(std::clamp(v, -65535.f, 65535.f))); };
         Box box{coord(brush_.x), coord(brush_.y), coord(brush_.w), coord(brush_.h)};
+        placeLegacyTab(op, box);
         if (op == "Button" || op == "Label" || op == "Fill" || op == "Outline" || op == "Field" ||
             op == "Divider") {
             drawing.items.push_back({std::string(op), box, brush_.text, brush_.color, brush_.active,
@@ -56,7 +82,7 @@ class EditorFrame {
         } else {
             if (op != "Hierarchy" && op != "Inspector" && op != "Scene" && op != "Project" &&
                 op != "Console" && op != "Output" && op != "Terminal" && op != "Profiler" && op != "Debug" && op != "StatusBar" &&
-                op != "Toolbar" && op != "History" && op != "MenuBar" && op != "CodeNavigation")
+                op != "Toolbar" && op != "History" && op != "MenuBar" && op != "CodeNavigation" && op != "DockArea")
                 return false;
             if (drawing.panes.contains(op))
                 return false;
@@ -232,19 +258,35 @@ class EditorFrame {
         auto& e = current();
         if (key == "terminalToggle" && !q.write)
             return q.number(terminalToggle, true);
+        if (key == "hideConsole" && !q.write) {
+            layoutHidesTabs_ = true;
+            legacyTabs_.active = false;
+            return q.number(hiddenDockTabs.console, true);
+        }
+        if (key == "hideOutput" && !q.write) return q.number(hiddenDockTabs.output, true);
+        if (key == "hideTerminal" && !q.write) return q.number(hiddenDockTabs.terminal, true);
         if (key == "dockTab") {
-            if (!q.write) return q.string(dockTab);
+            if (!q.write) {
+                legacyTabs_ = {.active = !layoutHidesTabs_ &&
+                    (hiddenDockTabs.console || hiddenDockTabs.output || hiddenDockTabs.terminal)};
+                return q.string(dockTab);
+            }
+            legacyTabs_.active = false;
             if (!q.text || q.input().size() > 64) return false;
             drawing.dockTab = q.input();
             // Existing projects can still be running an Editor.lua without dockTitle.
             // Only consider the row of tab buttons immediately preceding this selection.
             if (drawing.dockTitles.empty() && !drawing.items.empty()) {
                 const auto row = drawing.items.back().box;
-                for (const auto& item : drawing.items | std::views::reverse) {
+                for (auto& item : drawing.items | std::views::reverse) {
                     if (item.kind != "Button" || item.box.y != row.y || item.box.h != row.h) break;
-                    if (item.text == "Console" || item.text == "Con") drawing.dockTitles["Console"] = item.box;
-                    if (item.text == "Output" || item.text == "Out") drawing.dockTitles["Output"] = item.box;
-                    if (item.text == "Terminal" || item.text == "Term") drawing.dockTitles["Terminal"] = item.box;
+                    auto title = [&](const char* name, bool hidden) {
+                        if (hidden) item.kind.clear();
+                        else drawing.dockTitles[name] = item.box;
+                    };
+                    if (item.text == "Console" || item.text == "Con") title("Console", hiddenDockTabs.console);
+                    if (item.text == "Output" || item.text == "Out") title("Output", hiddenDockTabs.output);
+                    if (item.text == "Terminal" || item.text == "Term") title("Terminal", hiddenDockTabs.terminal);
                 }
             }
             return true;
@@ -253,6 +295,11 @@ class EditorFrame {
             return q.number(dockRequested, true);
         if (key == "dockTitle" && q.write && q.text && q.input().size() <= 64) {
             if (drawing.items.empty() || drawing.items.back().kind != "Button") return false;
+            if (hiddenDockTabs.contains(q.input())) {
+                legacyTabs_.hidden = true;
+                drawing.items.back().kind.clear();
+                return true;
+            }
             // The title may be localized or abbreviated. Keep the pane identity with its hit target.
             drawing.dockTitles.insert_or_assign(std::string(q.input()), drawing.items.back().box);
             return true;
@@ -468,10 +515,19 @@ class EditorFrame {
     struct Flags {
         bool grid{}, snap{}, building{}, error{}, dragging{}, preview{true};
     } flags;
+    struct HiddenDockTabs {
+        bool console{}, output{}, terminal{};
+        bool contains(std::string_view name) const {
+            return (name == "Console" && console) || (name == "Output" && output) ||
+                   (name == "Terminal" && terminal);
+        }
+        bool operator==(const HiddenDockTabs&) const = default;
+    } hiddenDockTabs;
     struct LayoutKey {
         int w, h, scene, selection;
         unsigned revision;
         bool code, wide, grid, snap, building, playing;
+        HiddenDockTabs hiddenDockTabs;
         bool operator==(const LayoutKey&) const = default;
     };
     std::optional<LayoutKey> cacheKey() const {
@@ -488,7 +544,8 @@ class EditorFrame {
                          flags.grid,
                          flags.snap,
                          flags.building,
-                         play_.playing()};
+                         play_.playing(),
+                         hiddenDockTabs};
     }
     struct Item {
         std::string kind;

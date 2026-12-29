@@ -73,6 +73,10 @@ class SceneFiles {
     }
 
   public:
+    // Use the same source for loading and for detecting changes before a
+    // custom commit, e.g. an editor that keeps drafts outside the workspace.
+    using Reader = Result<std::string> (*)(const std::filesystem::path&);
+
     struct Write {
         std::filesystem::path path;
         const std::string* before;
@@ -94,8 +98,8 @@ class SceneFiles {
     }
 
     template<class Project>
-    Result<Project> load(const std::filesystem::path& path, auto check) {
-        auto bytes = readDocumentFile(path);
+    Result<Project> load(const std::filesystem::path& path, auto check, Reader read = readDocumentFile) {
+        auto bytes = read(path);
         if (!bytes)
             return fail(bytes.error());
         auto json = decodeDocument(*bytes, "json");
@@ -110,7 +114,7 @@ class SceneFiles {
         Alpha::Json::Array* scenes = array(*json, "scenes");
         if (!scenes)
             return fail("Expected scenes");
-        if (auto result = resolve(path.parent_path(), *scenes); !result)
+        if (auto result = resolve(path.parent_path(), *scenes, read); !result)
             return fail(result.error());
         for (auto& scene : *scenes) {
             Alpha::Json::Array* objects = array(scene, "objects");
@@ -150,7 +154,8 @@ class SceneFiles {
         index_ = std::move(*bytes);
         return file;
     }
-    Alpha::Engine::Status resolve(const std::filesystem::path& root, Alpha::Json::Array& scenes) {
+    Alpha::Engine::Status resolve(const std::filesystem::path& root, Alpha::Json::Array& scenes,
+                                  Reader read = readDocumentFile) {
         using namespace Alpha::Engine;
         std::set<std::string> paths;
         for (auto& item : scenes) {
@@ -163,7 +168,7 @@ class SceneFiles {
                     std::filesystem::absolute(root / *ref).lexically_normal() ||
                 ec)
                 return fail("Invalid scene reference: " + *ref);
-            auto bytes = readDocumentFile(root / *ref);
+            auto bytes = read(root / *ref);
             if (!bytes)
                 return fail(bytes.error());
             auto scene = decodeDocument(*bytes, "json");
@@ -198,7 +203,8 @@ class SceneFiles {
             return {};
         });
     }
-    Alpha::Engine::Status save(const std::filesystem::path& path, const auto& project, auto&& commit) {
+    Alpha::Engine::Status save(const std::filesystem::path& path, const auto& project, auto&& commit,
+                               Reader read = readDocumentFile) {
         using namespace Alpha::Engine;
         std::vector<std::string> refs;
         std::map<std::string, File> changes;
@@ -220,7 +226,7 @@ class SceneFiles {
                     continue;
                 if (std::filesystem::canonical(root / file.path, error) != root / file.path || error)
                     return fail("Invalid scene path: " + file.path);
-                auto current = readDocumentFile(root / file.path);
+                auto current = read(root / file.path);
                 if (!current || *current != found->second.disk)
                     return fail("Scene changed on disk: " + file.path);
             } else {

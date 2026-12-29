@@ -4,7 +4,7 @@
 
 namespace Editor::Vcs {
 enum class FileAction {
-    None, Compare, Checkout, Lock, Unlock, Exclusive, Reconcile, Unopen, Revert, DefaultList, IgnoredAdds, Review
+    None, Compare, Checkout, Lock, Unlock, Exclusive, Reconcile, Unopen, Revert, DefaultList, IgnoredAdds, Review, Drafts
 };
 struct FileIntent {
     FileAction action{};

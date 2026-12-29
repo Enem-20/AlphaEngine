@@ -42,6 +42,17 @@ struct Request {
         return kind == Kind::Apply || kind == Kind::Create || kind == Kind::Publish ||
                kind == Kind::Move || kind == Kind::Files;
     }
+    bool opensForEdit() const {
+        if (provider != Provider::Perforce) return false;
+        if (kind == Kind::Apply) return action == Action::Edit;
+        return kind == Kind::Files && (operation == FileAction::Checkout ||
+                                      operation == FileAction::Exclusive || operation == FileAction::Lock);
+    }
+    // Locking a pending add or deletion does not grant an edit on an existing file.
+    bool grantsEdit(const Change& file) const {
+        return opensForEdit() && file.status != "delete" && (!file.staged || file.status == "edit");
+    }
+    Status checkDrafts(const std::filesystem::path& root) const;
 };
 struct Response {
     std::optional<Snapshot> state;

@@ -29,7 +29,7 @@ class SymbolRename {
         }
         Status sync(DocumentSession& session) {
             const auto& path = plan.declaration->path;
-            auto source = readDocumentFile(path);
+            auto source = Vcs::OfflineEdits::read(path);
             if (!source) return fail(source.error());
             if (source->starts_with("\xef\xbb\xbf")) source->erase(0, 3);
             std::erase(*source, '\r');

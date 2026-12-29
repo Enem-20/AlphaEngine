@@ -112,7 +112,7 @@ class PlatformProfiles {
         std::error_code error;
         if (!std::filesystem::exists(file_, error) && !error)
             return {};
-        auto source = readDocumentFile(file_);
+        auto source = Vcs::OfflineEdits::read(file_);
         if (!source)
             return fail(source.error());
         original_ = std::move(*source);
@@ -189,7 +189,7 @@ class PlatformProfiles {
         }
         std::error_code ec;
         if (original_) {
-            auto disk = readDocumentFile(file_);
+            auto disk = Vcs::OfflineEdits::read(file_);
             if (!disk || *disk != *original_)
                 return fail("Profiles changed on disk. Reopen Platforms.");
         } else if (std::filesystem::exists(file_, ec) || ec)

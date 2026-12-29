@@ -79,9 +79,12 @@ struct WorkspaceChrome {
         }
     }
 
-    static void controls(Surface& ui, const auto& items, Box nav, auto& script, bool enabled) {
+    static void controls(Surface& ui, const auto& items, Box nav, auto& script, bool enabled, Box covered = {}) {
         for (const auto& item : items) {
             auto b = item.box;
+            // A docked preview uses the frame layer below the editor UI.
+            // Do not paint the original Lua tabs or their background over it.
+            if (covered.w && covered.contains(b.x + b.w / 2, b.y + b.h / 2)) continue;
             const bool hover = ui.hover(b);
             if (item.kind == "Button") {
                 if (item.color < 0)

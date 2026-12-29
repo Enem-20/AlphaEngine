@@ -47,6 +47,8 @@ template<class Command> class ContextMenu {
     }
     Command draw(Surface& ui, Box area, std::span<const Item> items, int width = 212, int shortcut = 70) {
         if (!open_) return {};
+        area = ui.localVisible(area);
+        if (area.w <= 0 || area.h <= 0) { close(); return {}; }
         const int rows = std::clamp((area.h - 6) / row, 1, std::max(1, int(items.size())));
         int w = std::min(width, area.w), h = row * rows + 6;
         Box box{std::clamp(x_, area.x, area.x + area.w - w),

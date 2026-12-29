@@ -16,7 +16,7 @@ enum class Provider { Auto, Git, Perforce };
 enum class Action { Stage, Unstage, Edit, Add, Reconcile };
 enum class Checkout { Edit, LockSubmit, UnlockSubmit, ExclusiveType };
 enum class Publish { Shelve, Submit };
-enum class SaveState { Open, Untracked, Blocked, Offline, Checking, Unbound };
+enum class SaveState { Open, Untracked, Blocked, Offline, Checking, Unbound, Draft };
 enum class AccessReason { None, Checkout, Locked, Outdated, Mapping, Pending };
 struct SaveCheckout {
     std::string path;
@@ -24,6 +24,9 @@ struct SaveCheckout {
     std::string message;
     bool exclusive{};
     AccessReason reason{AccessReason::None};
+    bool added{}; // An open for add is not an edit of the synced file.
+    bool localSave{}; // Private storage is available independently of workspace permissions.
+    bool syncing{};   // A checkout is running. Local saves remain available.
 };
 struct Changelist {
     std::string id, owner, client, description, stamp;
@@ -81,7 +84,7 @@ class Repository {
     // Cancel only the specified opens, keeping the local files and edits.
     Status unopen(std::span<const Change> files);
     Status checkout(std::span<const Change> files, Checkout mode);
-    // Read only. Only an owned open or a confirmed untracked file is editable.
+    // Read only. Only an owned open or confirmed untracked file allows writing to the workspace.
     Result<std::vector<SaveCheckout>> editAccess(std::span<const std::string> paths);
     Result<std::vector<Change>> ignoredAdds(std::span<const Change> files);
     // Restore reviewed edits and deletions. New files stay on disk.

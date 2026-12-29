@@ -1,11 +1,14 @@
 #pragma once
 #include <Alpha/Engine/Authoring/ModelImport.hpp>
 #include <Alpha/Engine/Authoring/SpriteFiles.hpp>
+#include <Alpha/Engine/MaterialDocument.hpp>
 #include "Surface.hpp"
 #include "UndoTree.hpp"
 #include "Project.hpp"
+#include "ProjectChanges.hpp"
 #include "../vcs/OfflineEdits.hpp"
 #include <charconv>
+#include <optional>
 
 namespace Editor {
 using Alpha::Engine::Authoring::ModelImport;
@@ -18,6 +21,47 @@ class SpriteEditor {
     };
     UndoTree<State, 64> history_;
     Authoring::SpriteFiles<SpriteClip> files_;
+    struct Source {
+        std::string key, material;
+        std::optional<std::string> metadata;
+    } source_;
+    // The ordinary exporter also installs build mirrors. A local draft must touch neither
+    // the project files nor the mirrors, so stage just the existing source pair.
+    Result<std::string> saveDraft(const Path& assets, auto&& dirty, bool separate) {
+        const auto& key = source_.key;
+        if (grid || separate || key != "materials/sprites/" + name + ".mat")
+            return fail("Check out the sprite before exporting new files");
+        const Path file = assets / key, meta = assets / SpriteData::metadata(key);
+        if (dirty(file) || dirty(meta)) return fail("Save the open sprite documents first");
+        auto spec = clip();
+        if (!spec.count) return fail("Invalid sprite clip");
+        auto bytes = files_.encode(texture, width, height, spec.frames[0]);
+        if (!bytes) return fail(bytes.error());
+        std::vector<ProjectChange> changes{{file, source_.material, *bytes}};
+        if (source_.metadata) {
+            auto encoded = SpriteData::encode(spec);
+            if (!encoded) return fail(encoded.error());
+            changes.push_back({meta, *source_.metadata, std::move(*encoded)});
+        } else {
+            std::error_code ec;
+            if (spec.count > 1 || spec.settings != SpriteSettings{} || std::filesystem::exists(meta, ec) || ec)
+                return fail("Check out the sprite before creating its metadata");
+        }
+        // Give the ordinary exporter the new baseline too, for a checkout while the sprite stays open.
+        auto material = Alpha::Engine::MaterialDocument::decode(std::as_bytes(std::span(*bytes)));
+        auto next = files_;
+        SpriteData preview{texture, width, height, {}, {}};
+        if (!material || !next.restore(key, **material, *bytes, assets, preview, [&](const Path&) -> Result<std::string> {
+                if (changes.size() < 2) return fail("Sprite metadata changed");
+                return changes.back().after;
+            })) return fail("Invalid sprite draft or modified sprite metadata");
+        if (auto s = ProjectChanges::commit(assets.parent_path(), changes); !s) return fail(s.error());
+        files_ = std::move(next);
+        source_.material = std::move(*bytes);
+        if (source_.metadata) source_.metadata = std::move(changes.back().after);
+        history_.markSaved();
+        return key;
+    }
     SpriteCell draft_{};
     SpriteSettings guides_{};
     int drag_{}, startX_{}, startY_{};
@@ -71,6 +115,7 @@ class SpriteEditor {
     bool editing{}, grid{}, playing{}, stretched{};
     void open(std::string path, int w, int h) {
         files_.clear();
+        source_ = {};
         texture = std::move(path);
         name = ModelImport::clean(Path(texture).stem().string());
         width = w;
@@ -242,7 +287,13 @@ class SpriteEditor {
     Status draw(Surface &ui, Box frame, Box image);
     bool restore(const Path &key, const Material &paint, const std::string &bytes, const Path &assets = {}) {
         SpriteData data{texture, width, height, {}, {}};
-        if (!files_.restore(key, paint, bytes, assets, data)) return false;
+        Source source{key.generic_string(), bytes, {}};
+        if (!files_.restore(key, paint, bytes, assets, data, [&](const Path& path) {
+                auto raw = Vcs::OfflineEdits::read(path);
+                if (raw) source.metadata = *raw;
+                return raw;
+            })) return false;
+        source_ = std::move(source);
         state() = {std::move(data.frames), data.settings, 0};
         if (count() > 1) tab = Animation;
         measured_ = 0;
@@ -252,6 +303,10 @@ class SpriteEditor {
     }
     Result<std::string> save(const Path &assets, const Path &build, auto &&dirty, auto &&invalidate,
                              bool separate = false) {
+        if (!source_.key.empty() &&
+            (Vcs::OfflineEdits::draftMode(assets / source_.key) ||
+             (source_.metadata && Vcs::OfflineEdits::draftMode(assets / SpriteData::metadata(source_.key)))))
+            return saveDraft(assets, dirty, separate);
         SpriteFrames cells;
         if (grid) {
             auto result = SpriteSlicer::grid(width, height, region());
@@ -264,6 +319,12 @@ class SpriteEditor {
                                   [&](const Path& file, std::string_view before) { return edits.prepare(file, before); });
         if (result) {
             edits.commit();
+            if (!grid && !separate) {
+                const bool metadata = count() > 1 || settings() != SpriteSettings{} ||
+                                      (source_.key == *result && source_.metadata);
+                source_ = {*result, files_.encode(texture, width, height, state().frames.front()).value_or(""), {}};
+                if (metadata) source_.metadata = SpriteData::encode(clip()).value_or("");
+            }
             history_.markSaved();
         }
         return result;

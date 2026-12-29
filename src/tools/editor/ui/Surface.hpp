@@ -5,6 +5,7 @@
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/UIGroup.hpp>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <unordered_set>
 #include "EditorMouse.hpp"
@@ -44,6 +45,14 @@ class Surface {
         }
         if (!failure_.empty() || area.w <= 0 || area.h <= 0)
             return nullptr;
+        if (view_) {
+            area.x += view_->x;
+            area.y += view_->y;
+            const auto& b = view_->clip;
+            if (area.x >= b.x + b.w || area.x + area.w <= b.x ||
+                area.y >= b.y + b.h || area.y + area.h <= b.y)
+                return nullptr;
+        }
         if (used_ == elements_.size()) {
             auto built = runtime_.createObject("Editor");
             if (!built) {
@@ -59,15 +68,15 @@ class Surface {
                 failure_ = "Editor requires UI components";
                 return nullptr;
             }
-            (*rect)->parent = canvas_;
             elements_.push_back({*rect, *image, *label});
         }
         auto& node = elements_[used_++];
         area = pixels(area);
         auto& rect = *node.rect;
+        rect.parent = view_ ? view_->root : canvas_;
         rect.visible = true;
-        rect.x = area.x;
-        rect.y = area.y;
+        rect.x = area.x - (view_ ? view_->left : 0);
+        rect.y = area.y - (view_ ? view_->top : 0);
         rect.width = area.w;
         rect.height = area.h;
         rect.order = 10000 + int(used_);
@@ -89,6 +98,11 @@ class Surface {
     std::uint64_t canvas_{};
     // The main profiler and ECS view exclude controls in detached windows too.
     mutable std::shared_ptr<std::unordered_set<std::uint64_t>> secondary_;
+    struct ClipRoot { std::uint64_t id; UI::RectTransform* rect; };
+    struct View { std::uint64_t root; Box clip; int x, y, left, top; };
+    std::vector<ClipRoot> roots_;
+    unsigned usedRoots_{};
+    const View* view_{};
     void remember(std::uint64_t id) {
         owners_.insert(id);
         if (canvas_ && secondary_) secondary_->insert(id);
@@ -134,6 +148,8 @@ class Surface {
         canvas_ = 0;
         owners_.clear();
         elements_.clear();
+        roots_.clear();
+        usedRoots_ = 0;
         used_ = 0;
         revision_ = revision(runtime_);
     }
@@ -154,6 +170,7 @@ class Surface {
         if (revision_ != revision(runtime_))
             reset();
         used_ = 0;
+        usedRoots_ = 0;
         firstCommand_ = runtime_.draw().commandCount();
         mouse = window ? window->pointer().value_or(PointerState{}) : PointerState{};
         const int w = mouse.drawableWidth > 0 ? mouse.drawableWidth : window ? int(window->width().value_or(1280)) : 1360;
@@ -211,6 +228,38 @@ class Surface {
         width = w;
         height = h;
     }
+    // A studio owns its local coordinate system, including nested menus and
+    // preview quads. Clip glyphs at the parent without moving their baseline.
+    void viewport(Box area, Box content, auto&& draw) {
+        auto clip = visible(area);
+        if (clip.w <= 0 || clip.h <= 0) return;
+        const int parentX = view_ ? view_->x : 0, parentY = view_ ? view_->y : 0;
+        clip.x += parentX;
+        clip.y += parentY;
+        if (usedRoots_ == roots_.size()) {
+            auto object = runtime_.createObject("Editor");
+            if (!object) { failure_ = object.error(); return; }
+            remember((*object)->id());
+            auto rect = (*object)->addComponent<UI::RectTransform>();
+            if (!rect) { failure_ = rect.error(); return; }
+            roots_.push_back({(*object)->id(), *rect});
+        }
+        const auto [id, rect] = roots_[usedRoots_++];
+        const auto bounds = pixels(clip);
+        *rect = {.parent = canvas_, .x = float(bounds.x), .y = float(bounds.y),
+                 .width = float(bounds.w), .height = float(bounds.h), .clipChildren = true};
+        region(area, content.x, content.y, content.w, content.h, [&] {
+            const View view{id, clip, parentX + dx_, parentY + dy_, bounds.x, bounds.y};
+            const auto* previous = std::exchange(view_, &view);
+            const int dx = std::exchange(dx_, 0), dy = std::exchange(dy_, 0);
+            local_ = false;
+            draw();
+            local_ = true;
+            dx_ = dx;
+            dy_ = dy;
+            view_ = previous;
+        });
+    }
     Status finish() {
         display_.present(runtime_.draw(), firstCommand_);
         firstCommand_ = runtime_.draw().commandCount();
@@ -234,10 +283,26 @@ class Surface {
     }
     Box visible(Box box) const {
         box = absolute(box);
-        const auto clip = local_ ? clip_ : Box{0, 0, width, height};
+        auto clip = local_ ? clip_ : Box{0, 0, width, height};
+        if (view_) {
+            const auto& b = view_->clip;
+            const int x = b.x - view_->x, y = b.y - view_->y;
+            const int right = std::min(clip.x + clip.w, x + b.w), bottom = std::min(clip.y + clip.h, y + b.h);
+            clip.x = std::max(clip.x, x);
+            clip.y = std::max(clip.y, y);
+            clip.w = right - clip.x;
+            clip.h = bottom - clip.y;
+        }
         const int left = std::max(box.x, clip.x), top = std::max(box.y, clip.y);
         return {left, top, std::max(0, std::min(box.x + box.w, clip.x + clip.w) - left),
                            std::max(0, std::min(box.y + box.h, clip.y + clip.h) - top)};
+    }
+    Box localVisible(Box area) const {
+        const auto origin = absolute({});
+        auto box = visible(area);
+        box.x -= origin.x;
+        box.y -= origin.y;
+        return box;
     }
     bool click(Box box) const { return mouse.pressed && hover(box); }
     int horizontal(Box box) const { return box.contains(gestures.wheelX, gestures.wheelY) ? gestures.columns : 0; }

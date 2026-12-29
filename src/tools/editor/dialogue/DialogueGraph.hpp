@@ -141,7 +141,7 @@ class DialogueGraph {
         drag_ = -1;
         moved_ = false;
         linking_ = false;
-        auto profile = DialogueProfile::load(path_);
+        auto profile = DialogueProfile::load(path_, Vcs::OfflineEdits::read);
         if (!profile) {
             graph_.error = profile.error();
             return;
@@ -369,7 +369,9 @@ class DialogueGraph {
         }
         menuPin_ = hit;
         menu_.open(ui);
-        if (!editable_) menu_.add("Check out", Action::Checkout);
+        const auto access = Vcs::OfflineEdits::access(path_);
+        if (!editable_ || access.localSave)
+            menu_.add(Vcs::AccessHint::checkoutLabel(access), Action::Checkout, Vcs::AccessHint::canCheckout(access));
         if (pin_.node >= 0) menu_.add("Cancel connection", Action::Cancel, true, "Esc");
         if (hit.node >= 0) {
             selectTitle(editor, hit.node);
@@ -414,7 +416,12 @@ class DialogueGraph {
         linking_ = false;
         focus_ = Focus::Canvas;
         switch (action) {
-        case Action::Checkout: checkout_ = path_; break;
+        case Action::Checkout: {
+            // A background checkout can start or finish while this menu is open.
+            const auto access = Vcs::OfflineEdits::access(path_);
+            if ((!editable_ || access.localSave) && Vcs::AccessHint::canCheckout(access)) checkout_ = path_;
+            break;
+        }
         case Action::Fit: fitRequested_ = true; break;
         case Action::Auto: autoRequested_ = true; break;
         case Action::Destination: selectTitle(editor, index); focusRequested_ = true; break;
@@ -704,7 +711,9 @@ class DialogueGraph {
         return editor.active && matches(editor.document().path);
     }
     void draw(ScriptInspector& editor, Surface& ui, Box region, bool inTab = false) {
-        int w = region.w, h = std::max(1, region.h - 56);
+        const auto status = Vcs::OfflineEdits::access(editor.document().path);
+        const bool local = status.localSave;
+        int w = region.w, h = std::max(1, region.h - 56 - (local ? 26 : 0));
         refresh(editor, w, h);
         ui.fill(region, Palette::inset);
         int x = region.x + 4, y = region.y + 4;
@@ -722,9 +731,24 @@ class DialogueGraph {
                 return;
             }
         }
+        const auto checkoutLabel = Vcs::AccessHint::checkoutLabel(status);
+        const bool canCheckout = Vcs::AccessHint::canCheckout(status);
+        auto localNotice = [&] {
+            const int bottom = region.y + region.h - 26;
+            const Box notice{region.x, bottom, w, 26};
+            ui.fill(notice, Palette::panel);
+            Vcs::AccessHint::icon(ui, {region.x+4, bottom, 20, 26}, status);
+            // In the workspace the inspector already supplies the manual action.
+            ui.text({region.x+26, bottom, w-(inTab ? 128 : 32), 26}, Vcs::AccessHint::saveHint(status),
+                    status.syncing || canCheckout ? Palette::heading : Palette::warning);
+            if (inTab && ui.button({region.x+w-96, bottom+1, 91, 24}, checkoutLabel, false, canCheckout))
+                checkout_ = path_;
+            Vcs::AccessHint::draw(ui, path_, notice);
+        };
         if (!graph_.error.empty()) {
-            if (!editable_ && button(91, "Check out")) checkout_ = path_;
+            if (!editable_ && button(91, checkoutLabel, canCheckout)) checkout_ = path_;
             ui.text({region.x + 10, y + 32, w - 20, 25}, graph_.error, invalid);
+            if (local) localNotice();
             return;
         }
         int count = int(graph_.roots.size());
@@ -749,8 +773,7 @@ class DialogueGraph {
         }
         Box access{x, y, region.x + w - x, 23};
         if (!editable_) {
-            if (button(91, "Check out")) checkout_ = path_;
-            const auto status = Vcs::OfflineEdits::access(path_);
+            if (button(91, checkoutLabel, canCheckout)) checkout_ = path_;
             if (x + 20 <= region.x + w) Vcs::AccessHint::icon(ui, {x,y,20,23}, status);
             ui.text({x+24,y,region.x+w-x-28,23}, Vcs::AccessHint::title(status), Palette::warning);
         } else if (pin_.node >= 0) {
@@ -887,7 +910,8 @@ class DialogueGraph {
             ui.text({right - 142, bottom, 80, 26}, "Alternate", alternate);
             ui.text({right - 58, bottom, 54, 26}, std::to_string(int(zoom_ * 100)) + "%", Palette::secondary);
         }
-        if (!editable_) Vcs::AccessHint::draw(ui, path_, access);
+        if (local) localNotice();
+        else if (!editable_) Vcs::AccessHint::draw(ui, path_, access);
     }
 };
 }

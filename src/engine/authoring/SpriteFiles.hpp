@@ -28,7 +28,9 @@ class SpriteFiles {
                                                                   {"scaleU", double(b.w) / width},
                                                                   {"scaleV", double(b.h) / height}});
     }
-    bool restore(const Path &key, const auto &paint, const std::string &bytes, const Path &assets, Data &data) {
+    template<class Reader = decltype(&readDocumentFile)>
+    bool restore(const Path &key, const auto &paint, const std::string &bytes, const Path &assets, Data &data,
+                 Reader read = readDocumentFile) {
         auto& [texture,width,height,settings,frames] = data;
         if (width <= 0 || height <= 0) return false;
         if (!key.generic_string().starts_with("materials/sprites/") || key.extension() != ".mat" || paint.texture != texture ||
@@ -43,7 +45,7 @@ class SpriteFiles {
         auto meta = Data::metadata(key.generic_string());
         std::error_code ec;
         if (!assets.empty() && std::filesystem::exists(assets / meta, ec)) {
-            auto raw = readDocumentFile(assets / meta);
+            auto raw = read(assets / meta);
             if (!raw) return false;
             auto parsed = Data::decode(*raw);
             if (!parsed || parsed->texture != texture || parsed->width != width || parsed->height != height ||

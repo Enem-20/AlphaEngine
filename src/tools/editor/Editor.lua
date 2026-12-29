@@ -209,12 +209,14 @@ paint=function(n,x,y,w,h,depth)
     elseif kind=="Tabs" then
         local left=x
         local current=n.active or 1
-        local console,terminal,requested
+        local dock,console,terminal,requested
+        local hidden={Console=api.hideConsole,Output=api.hideOutput,Terminal=api.hideTerminal}
         local total=0
         local saved=api.dockTab
         for i=1,#n do
             local c=n[i]
-            c.show=visible(c)
+            if c.kind=="Console" then dock=true end
+            c.show=visible(c) and not hidden[c.kind]
             if c.show then
                 if c.kind=="Console" then console=i end
                 if c.kind=="Terminal" then terminal=i end
@@ -222,15 +224,23 @@ paint=function(n,x,y,w,h,depth)
                 total=total+(c.tabWidth or 85)+2
             end
         end
-        if console and requested and (not n.active or api.dockRequested) then current=requested end
+        local function neighbor(index)
+            for distance=1,#n do
+                if n[index-distance] and n[index-distance].show then return index-distance end
+                if n[index+distance] and n[index+distance].show then return index+distance end
+            end
+            return 0
+        end
+        if dock then editor:panel("DockArea",x,y,w,h) end
+        if dock and requested and (not n.active or api.dockRequested) then current=requested end
         if terminal then
             api.terminalDock=true
             if api.terminalToggle then
-                current=current==terminal and (console or current) or terminal
+                current=current==terminal and (console or neighbor(terminal)) or terminal
             end
         end
         local factor=total>w and w/total or 1
-        if not n[current] or not n[current].show then current=0 end
+        if not n[current] or not n[current].show then current=neighbor(current) end
         for i=1,#n do
             local c=n[i]
             if c.show then
@@ -246,7 +256,7 @@ paint=function(n,x,y,w,h,depth)
         end
         if current>0 then
             n.active=current
-            if console then api.dockTab=n[current].kind end
+            if dock then api.dockTab=n[current].kind end
             paint(n[current],x,y+26,w,h-26,depth+1)
         end
     elseif kind=="Button" then

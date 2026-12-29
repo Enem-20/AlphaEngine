@@ -25,17 +25,19 @@ class Dropdown {
     int draw(Surface& ui, std::span<const std::string_view> choices, int current, Window* window, auto&& decorate) {
         constexpr int row = 24, margin = 4;
         const int count = int(choices.size());
-        const int below = ui.height - margin - (anchor_.y + anchor_.h);
-        const int above = anchor_.y - margin;
+        const Box area = ui.localVisible({0, 0, ui.width, ui.height});
+        const int below = area.y + area.h - margin - (anchor_.y + anchor_.h);
+        const int above = anchor_.y - area.y - margin;
         const bool down = below >= count * row + 2 || below >= above;
         const int rows = std::min(count, std::max(0, ((down ? below : above) - 2) / row));
-        if (!rows || ui.width <= margin * 2) {
+        const auto anchor = ui.localVisible(anchor_);
+        if (!rows || area.w <= margin * 2 || !anchor.w || !anchor.h) {
             close();
             return -1;
         }
         const int reserveTrack = rows < count ? ScrollBar::thickness : 0;
-        const int width = std::min(std::max(145, anchor_.w) + reserveTrack, ui.width - margin * 2);
-        const Box box{std::clamp(anchor_.x, margin, ui.width - width - margin),
+        const int width = std::min(std::max(145, anchor_.w) + reserveTrack, area.w - margin * 2);
+        const Box box{std::clamp(anchor_.x, area.x + margin, area.x + area.w - width - margin),
                       down ? anchor_.y + anchor_.h : anchor_.y - rows * row - 2, width, rows * row + 2};
         if (window && window->isKeyPressed(Alpha::Engine::Key::Escape)) {
             close();

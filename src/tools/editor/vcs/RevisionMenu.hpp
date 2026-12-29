@@ -17,11 +17,13 @@ class RevisionMenu {
 
     struct Options {
         bool single{true}, changes{}, canWrite{true}, numbered{}, hasFiles{true};
+        bool draft{};
     };
     A draw(Surface& ui, const Alpha::Engine::Window* window, Options options) {
         if (!active()) return {};
         const bool write = options.canWrite && options.hasFiles;
         const Menu::Item actions[] {
+            {"View local draft", {}, A::Drafts, options.draft},
             {"Compare / History", {}, A::Compare, options.single && options.hasFiles},
             {"Check out", {}, A::Checkout, write},
             {"Check out + lock submit", {}, A::Lock, write},
@@ -34,7 +36,8 @@ class RevisionMenu {
             {"Review changelist", {}, A::Review, options.numbered},
             {"Clean ignored adds...", {}, A::IgnoredAdds, options.canWrite}
         };
-        return menu_.draw(ui, window, std::span(actions).first(options.changes ? std::size(actions) : 9), 270);
+        auto items = std::span(actions).first(options.changes ? std::size(actions) : std::size(actions) - 2);
+        return menu_.draw(ui, window, items.subspan(options.draft ? 0 : 1), 270);
     }
 };
 } // namespace Editor::Vcs

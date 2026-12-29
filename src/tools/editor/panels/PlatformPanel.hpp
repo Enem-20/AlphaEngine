@@ -278,7 +278,7 @@ class PlatformPanel {
         }
         const bool selected = !model_.builds.empty();
         const auto access = Vcs::OfflineEdits::access(root_ / "game.platforms.json");
-        const bool writable = Vcs::OfflineEdits::allowed(access.state);
+        const bool writable = Vcs::OfflineEdits::editable(access);
         if (ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
             auto project = Editor::project;
             project.root = root_;
