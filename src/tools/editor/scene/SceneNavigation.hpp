@@ -11,7 +11,7 @@ struct Navigation {
     enum Mode { Idle, Pan, Orbit, Look, Dolly } mode{};
     float dx{}, dy{}, wheel{}, x{}, y{};
     Vec3 travel{};
-    bool focus{}, reset{};
+    bool focus{}, reset{}, context{};
 
     bool moving() const { return mode != Idle; }
 };
@@ -20,12 +20,14 @@ class SceneMouse {
     Navigation::Mode mode_{};
     std::uint8_t button_{};
     float x_{}, y_{};
+    bool pendingContext_{};
     std::optional<Alpha::Engine::Window> relative_;
 
   public:
     ~SceneMouse() { cancel(); }
     void cancel() {
         mode_ = Navigation::Idle;
+        pendingContext_ = false;
         if (relative_) {
             (void)relative_->setRelativeMouseMode(false);
             relative_.reset();
@@ -54,6 +56,7 @@ class SceneMouse {
             } else if (g.pressed & RightButton) {
                 mode_ = spatial ? (g.alt ? Navigation::Dolly : Navigation::Look) : Navigation::Pan;
                 button_ = RightButton;
+                pendingContext_ = !g.alt;
             } else if (g.alt && (g.pressed & LeftButton)) {
                 mode_ = spatial ? Navigation::Orbit : Navigation::Pan;
                 button_ = LeftButton;
@@ -73,6 +76,32 @@ class SceneMouse {
             cancel();
             return {};
         }
+        if (mode_ == Navigation::Look && window) {
+            auto key = [&](Alpha::Engine::Key code) { return int(window->isKeyDown(code)); };
+            float speed = std::clamp(dt, 0.f, .1f) *
+                          (key(Alpha::Engine::Key::LeftShift) || key(Alpha::Engine::Key::RightShift) ? 16.f : 4.f);
+            nav.travel = {speed * (key(Alpha::Engine::Key::D) - key(Alpha::Engine::Key::A)),
+                          speed * (key(Alpha::Engine::Key::E) - key(Alpha::Engine::Key::Q)),
+                          speed * (key(Alpha::Engine::Key::S) - key(Alpha::Engine::Key::W))};
+        }
+        // Keep the cursor absolute until a drag or keyboard movement starts.
+        // Even a zero-delta Look would detach the view from the scene camera.
+        if (pendingContext_) {
+            if (window && !window->isFocused()) {
+                cancel();
+                return {};
+            }
+            pendingContext_ = !nav.wheel && !nav.travel.x && !nav.travel.y && !nav.travel.z &&
+                              !((g.held | g.pressed) & (LeftButton | MiddleButton)) &&
+                              std::abs(p.x - x_) < 4 && std::abs(p.y - y_) < 4;
+            if (pendingContext_) {
+                if (!(g.held & RightButton)) {
+                    nav.context = ui.hover(area);
+                    cancel();
+                }
+                return nav;
+            }
+        }
         nav.mode = mode_;
         nav.dx = p.x - x_;
         nav.dy = p.y - y_;
@@ -86,14 +115,6 @@ class SceneMouse {
                        window->setRelativeMouseMode(true)) {
                 relative_ = *window;
             }
-        }
-        if (mode_ == Navigation::Look && window) {
-            auto key = [&](Alpha::Engine::Key code) { return int(window->isKeyDown(code)); };
-            float speed = std::clamp(dt, 0.f, .1f) *
-                          (key(Alpha::Engine::Key::LeftShift) || key(Alpha::Engine::Key::RightShift) ? 16.f : 4.f);
-            nav.travel = {speed * (key(Alpha::Engine::Key::D) - key(Alpha::Engine::Key::A)),
-                          speed * (key(Alpha::Engine::Key::E) - key(Alpha::Engine::Key::Q)),
-                          speed * (key(Alpha::Engine::Key::S) - key(Alpha::Engine::Key::W))};
         }
         if (!(g.held & button_))
             cancel();

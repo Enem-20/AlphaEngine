@@ -215,6 +215,14 @@ class AudioStudio {
         return {};
     }
     bool active() const { return open_; }
+    auto editPath() const { return assets_.editPath(); }
+    bool dirty() const { return dirty_; }
+    void previewControls(Surface& ui, int x) {
+        if (ui.button({x+96,5,80,25},monitor_.active() ? "Stop" : "Play",false,clip_.rate != 0)) {
+            if (monitor_.active()) monitor_.stop();
+            else report(monitor_.play(clip_));
+        }
+    }
     void draw(Surface& ui, Window* window, float dt) {
         const int w = ui.width, h = ui.height;
         if (!ui.mouse.down && !ui.mouse.pressed) drag_ = -1;

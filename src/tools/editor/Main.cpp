@@ -51,7 +51,12 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
         Editor::EditorProject candidate;
         auto assets = [&](const auto& root) {
             versioning.start(root, interactive);
-            return Editor::ProjectAssets::synchronize(root);
+            auto status = Editor::ProjectAssets::synchronize(root);
+            if (!status && interactive && status.error().contains("Perforce read-only.")) {
+                std::cerr << "Asset synchronization deferred. " << status.error() << '\n';
+                return Status{};
+            }
+            return status;
         };
         if (!Editor::ProjectBuild{candidate}.open(directory, assets)) return false;
         project = std::move(candidate);
@@ -94,6 +99,7 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
             if (!std::filesystem::create_directory(path.parent_path(), ec))
                 return fail("Cannot create editor test directory");
         }
+        if (interactive) versioning.beginEdits(project.root);
         Editor::Workspace workspace(*game, path, modules);
         if (!check && !scenes)
             workspace.capture();

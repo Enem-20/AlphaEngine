@@ -47,7 +47,7 @@ class AnimationStates {
             d.play();
         }
         if (ui.button({x+72,y,54,23},"Delete"))
-            c.report(d.edit("Remove transition",[&](auto& a) { a.transitions.erase(a.transitions.begin()+index); }));
+            c.report(AnimationGraph::remove(d,index));
     }
 
   public:
@@ -57,6 +57,10 @@ class AnimationStates {
     }
     void cancel() { diagram_.cancel(); }
     bool linking() const { return diagram_.linking(); }
+    bool menuActive() const { return diagram_.menuActive(); }
+    void drawMenu(Surface& ui,const Window* window,AnimationDocument& d,AnimationControls& c) {
+        diagram_.drawMenu(ui,window,d,c,scroll_);
+    }
     void draw(Surface& ui, Box b, AnimationDocument& d, AnimationControls& c) {
         auto& asset = d.asset();
         int x = b.x+9, y = b.y+1;
@@ -97,8 +101,13 @@ class AnimationStates {
         ui.text({x+width+332,y+25,width,21},"To",Palette::heading);
         int rows = std::max(1,(b.h-48)/29);
         scroll_ = std::clamp(scroll_+ui.scroll(b),0,std::max(0,total-rows));
-        for (int i=0; i<rows && i+scroll_<int(d.asset().transitions.size()); ++i)
-            edge(ui,{x,y+47+i*29,b.w-18,27},d,c,unsigned(i+scroll_));
+        int hit = -1;
+        for (int i=0; i<rows && i+scroll_<int(d.asset().transitions.size()); ++i) {
+            Box row{x,y+47+i*29,b.w-18,27};
+            if (graphContext(ui) && ui.hover(row) && !c.field.active()) hit = i + scroll_;
+            edge(ui,row,d,c,unsigned(i+scroll_));
+        }
+        if (hit >= 0) diagram_.edgeMenu(ui,d,hit,scroll_);
     }
 };
 }

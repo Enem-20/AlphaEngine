@@ -1,5 +1,6 @@
 #pragma once
 #include "InspectorRows.hpp"
+#include "vcs/OfflineEdits.hpp"
 #include "MaterialDraft.hpp"
 #include <cctype>
 #include <Alpha/Engine/Authoring/PropertyAccess.hpp>
@@ -60,7 +61,8 @@ class MaterialStage {
                                    std::max(0,int(shaders.size())-rows));
         for (int i=shaderScroll_; i<std::min(int(shaders.size()),shaderScroll_+rows); ++i) {
             const auto& key = shaders[i];
-            if (ui.button({5,first+25*(i-shaderScroll_),width-10,23},Path(key).filename().string(),model_.base.shader==key)) {
+            if (ui.button({5,first+25*(i-shaderScroll_),width-10,23},Path(key).filename().string(),
+                          model_.base.shader==key, Vcs::OfflineEdits::editable(path))) {
                 if (auto s = update(model_.edit("shader",key)); !s) field.error = s.error();
                 else field.error.clear();
             }

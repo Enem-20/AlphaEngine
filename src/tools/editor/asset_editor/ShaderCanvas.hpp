@@ -1,9 +1,16 @@
 #pragma once
 #include "ShaderGraph.hpp"
 #include "GraphViewport.hpp"
+#include "GraphMenu.hpp"
 
 namespace Editor::Shaders {
 class Canvas {
+  public:
+    enum class Action { None, Group, Insert, Label, Duplicate, Delete, Connect, Disconnect, Cancel, Focus, Output, Reset };
+    GraphMenu<Action> menu;
+
+  private:
+    Box context_{};
     static constexpr int width = 144;
     static constexpr int header = 26;
     static constexpr int row = 21;
@@ -14,9 +21,10 @@ class Canvas {
     int drag_{};
     bool moved_{};
     float px_{}, py_{};
-    static void cable(Surface& ui, int x, int y, int end, int top, unsigned color) {
-        auto h = [&](int a, int b, int t) { ui.fill({std::min(a, b), t - 1, std::abs(a - b) + 2, 2}, color); };
-        auto v = [&](int a, int b, int t) { ui.fill({t - 1, std::min(a, b), 2, std::abs(a - b) + 2}, color); };
+    static bool cable(Surface& ui, int x, int y, int end, int top, unsigned color) {
+        bool hit{};
+        auto h = [&](int a, int b, int t) { hit |= graphStroke(ui, {std::min(a, b), t - 1, std::abs(a - b) + 2, 2}, color); };
+        auto v = [&](int a, int b, int t) { hit |= graphStroke(ui, {t - 1, std::min(a, b), 2, std::abs(a - b) + 2}, color); };
         if (end - x >= 16) {
             int k = (end + x) / 2;
             h(x, k, y);
@@ -30,11 +38,44 @@ class Canvas {
             v(k, top, end - 12);
             h(end - 12, end, top);
         }
+        return hit;
+    }
+    void choices(const Graph& graph, Op first, Op last) {
+        for (int i = int(first); i <= int(last); ++i)
+            menu.add(spec(Op(i)).name, Action::Insert, canAdd(graph, Op(i)), {}, i);
+    }
+    void openMenu(Surface& ui, const Graph& graph, int id, int port) {
+        context_ = {view_.units(ui.mouse.x - view_.x), view_.units(ui.mouse.y - view_.y), ui.width, ui.height};
+        menu.open(ui);
+        selected = id;
+        if (wire) menu.add("Cancel connection", Action::Cancel, true, "Esc");
+        if (auto* n = graph.get(id)) {
+            if (port >= 0 && n->inputs[port]) menu.add("Disconnect input", Action::Disconnect, true, {}, port);
+            if (!terminal(n->op) && wire != id) menu.add("Connect output", Action::Connect);
+            menu.add("Focus node", Action::Focus);
+            menu.add("Edit label", Action::Label);
+            menu.add("Duplicate", Action::Duplicate, canAdd(graph, n->op));
+            menu.add("Delete node", Action::Delete, !terminal(n->op), "Del");
+        } else {
+            if (passes) choices(graph, Op::Depth, Op::Occlusion);
+            else {
+                menu.add("Add input  >", Action::Group, true, {}, int(Op::Color));
+                menu.add("Add operation  >", Action::Group, true, {}, int(Op::Add));
+                menu.add("Add shader  >", Action::Group, true, {}, int(Op::PBR));
+                menu.add("Add expression or graph  >", Action::Group, true, {}, int(Op::Custom));
+            }
+            menu.add("Go to output", Action::Output);
+            menu.add("Reset view", Action::Reset);
+        }
     }
 
   public:
     int selected{}, wire{};
     bool passes{};
+    static bool canAdd(const Graph& graph, Op op) {
+        return graph.nodes.size() < Graph::limit && !terminal(op) &&
+               ((op != Op::Depth && op != Op::Scene) || !graph.first(op));
+    }
     void reset(bool tab) {
         *this = {};
         passes = tab;
@@ -52,6 +93,9 @@ class Canvas {
     void insert(Graph& graph, Op op, Box region, auto edit) {
         int x = view_.units(region.w * .5 - view_.x) - width / 2;
         int y = view_.units(region.h * .5 - view_.y) - height(op) / 2;
+        insertAt(graph, op, x, y, edit);
+    }
+    void insertAt(Graph& graph, Op op, int x, int y, auto edit) {
         while (std::ranges::any_of(graph.nodes, [&](auto& n) {
             return render(n.op) == passes && std::abs(n.x - x) < 20 && std::abs(n.y - y) < 20;
         })) {
@@ -64,6 +108,44 @@ class Canvas {
             if (wire && selected && !spec(op).ports[0].empty()) (void)graph.link(wire, selected, 0);
             wire = 0;
         });
+    }
+    void apply(GraphMenu<Action>::Choice choice, Graph& graph, auto edit) {
+        auto* n = graph.get(selected);
+        switch (choice.action) {
+        case Action::Group: {
+            menu.reopen();
+            Op first = Op(choice.index);
+            choices(graph, first, first == Op::Color ? Op::Checker : first == Op::Add ? Op::Fresnel :
+                                  first == Op::PBR ? Op::Shadow : Op::InputB);
+            break;
+        }
+        case Action::Insert: {
+            Op op = Op(choice.index);
+            insertAt(graph, op, context_.x - width / 2, context_.y - height(op) / 2, edit);
+            break;
+        }
+        case Action::Output:
+            if (auto* output = graph.first(passes ? Op::Screen : Op::Material)) focus(*output, context_);
+            break;
+        case Action::Reset: resetView(); break;
+        case Action::Cancel: wire = 0; break;
+        case Action::Focus: if (n) focus(*n, context_); break;
+        case Action::Connect: if (n) wire = selected; break;
+        case Action::Disconnect:
+            if (n) edit([&] { (void)graph.link(0, selected, choice.index); wire = 0; });
+            break;
+        case Action::Duplicate:
+            if (n && canAdd(graph, n->op)) edit([&] {
+                auto copy = *n;
+                copy.x = std::min(copy.x + 24, 32768);
+                copy.y = std::min(copy.y + height(copy.op) + 12, 32768);
+                selected = copy.id = graph.add(copy.op, copy.x, copy.y);
+                graph.nodes.back() = std::move(copy);
+                wire = 0;
+            });
+            break;
+        default: break;
+        }
     }
     void draw(Surface& ui, Box area, Graph& graph, std::string& message, auto edit, auto remember) {
         ui.fill(area, Palette::inset);
@@ -139,13 +221,17 @@ class Canvas {
                                 Palette::secondary);
                 }
             };
+            int edge{}, port = -1;
             for (auto& n : graph.nodes)
                 if (render(n.op) == passes)
                     for (int i = 0; i < 2; ++i)
                         if (auto* parent = graph.get(n.inputs[i])) {
                             auto to = input(n, i), from = output(*parent);
-                            cable(ui, from.x + from.w / 2, from.y + from.h / 2, to.x + to.w / 2, to.y + to.h / 2,
-                                  n.id == selected || parent->id == selected ? Palette::focus : Palette::axisZ);
+                            if (cable(ui, from.x + from.w / 2, from.y + from.h / 2, to.x + to.w / 2, to.y + to.h / 2,
+                                      n.id == selected || parent->id == selected ? Palette::focus : Palette::axisZ)) {
+                                edge = n.id;
+                                port = i;
+                            }
                         }
             if (auto* n = graph.get(wire)) {
                 auto from = output(*n);
@@ -155,9 +241,17 @@ class Canvas {
                 if (render(n.op) == passes && selected != n.id) draw(n);
             auto* active = graph.get(selected);
             if (active && render(active->op) == passes) draw(*active);
-            if (pan || !ui.mouse.pressed || !ui.mouse.inside) return;
+            const bool context = graphContext(ui) && !drag_;
+            if (pan || !(ui.mouse.pressed || context) || !ui.mouse.inside) return;
             auto hit = [&](const Node& n) {
                 if (render(n.op) != passes || !ui.hover(card(n))) return false;
+                if (context) {
+                    int pin = -1;
+                    for (int i = 0; i < 2; ++i)
+                        if (!spec(n.op).ports[i].empty() && ui.hover(input(n, i))) pin = i;
+                    openMenu(ui, graph, n.id, pin);
+                    return true;
+                }
                 selected = n.id;
                 if (!terminal(n.op) && ui.hover(output(n))) {
                     wire = wire == n.id ? 0 : n.id;
@@ -181,6 +275,7 @@ class Canvas {
             if (active && hit(*active)) return;
             for (auto it = graph.nodes.rbegin(); it != graph.nodes.rend(); ++it)
                 if (hit(*it)) return;
+            if (context) return openMenu(ui, graph, edge, port);
             wire = selected = 0;
             start(-1, view_.x, view_.y);
         });

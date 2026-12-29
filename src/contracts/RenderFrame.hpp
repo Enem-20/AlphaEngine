@@ -121,7 +121,13 @@ struct DrawCommand {
     DrawSurface surface{};
     TriangleUV mapping{};
 #if !ALPHA_PS1 || ALPHA_SCENE_MIXED
-    enum class Layer : unsigned char { Default, Projected, Canvas };
+    enum class Layer : unsigned char {
+        Default, Projected, Canvas,
+#if !ALPHA_PS1
+        // Screen coordinates of the UI::Canvas window supplied by surface.components.
+        Window,
+#endif
+    };
     Layer layer{};
 #endif
     bool textured() const noexcept { return w != 0; }

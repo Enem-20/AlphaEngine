@@ -64,6 +64,9 @@ class DisplayScale {
     void present(auto& frame, unsigned first) const {
         if (identity()) return;
         frame.filterFrom(first, [&](auto& command) {
+            // A detached surface has already converted its own commands to drawable pixels.
+            if constexpr (requires { command.layer; })
+                if (command.layer == decltype(command.layer)::Window) return true;
             for (auto& p : command.points) {
                 p.x = vertex(p.x, x_);
                 p.y = vertex(p.y, y_);

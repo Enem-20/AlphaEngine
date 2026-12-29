@@ -2,6 +2,7 @@
 #include "StudioFiles.hpp"
 #include "TextInput.hpp"
 #include "Repository.hpp"
+#include "FileActions.hpp"
 #include <unordered_set>
 
 namespace Editor::Vcs {
@@ -40,8 +41,12 @@ class VersionStudio {
   public:
     VersionStudio();
     ~VersionStudio();
-    Status open(const std::filesystem::path& root, const std::filesystem::path& file, StudioFiles& files);
+    Status open(const std::filesystem::path& root, const std::filesystem::path& file, StudioFiles& files,
+                FileIntent intent = {});
     bool active() const;
+    bool writing() const;
+    bool canRetarget() const;
+    void poll();
     bool typing() const;
     void draw(Surface&, const std::vector<TextInput::Input>&, Window*, float, GameFrame&);
 };

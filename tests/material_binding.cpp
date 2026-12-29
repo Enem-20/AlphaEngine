@@ -511,6 +511,25 @@ int main() {
     MUST(portable.append(host, scene, materials, 2));
     CHECK(scene.collect()[1].overlayWindow == 7);
     {
+        UI::Canvas target{.window = 9};
+        auto& preview = commands[1];
+        preview.layer = DrawCommand::Layer::Window;
+        preview.surface.components = {&target, [](const void* p, const char* type) noexcept {
+            return ComponentView{std::string_view(type) == UI::Canvas::type ? p : nullptr};
+        }};
+        MUST(portable.append(host, scene, materials, 2));
+        auto separate = scene.collect();
+        CHECK(separate.size() == 2 && separate[0].overlayWindow == 7);
+        CHECK(separate[1].overlayWindow == 9 && separate[1].texture == old && separate[1].pass == UINT32_MAX);
+        target.visible = false;
+        MUST(portable.append(host, scene, materials));
+        CHECK(scene.collect().size() == 1);
+        preview.surface.components = {};
+        CHECK_ERROR(portable.append(host, scene, materials));
+        scene.discard();
+        preview.layer = DrawCommand::Layer::Default;
+    }
+    {
         MeshDraw model{};
         auto& items = scene.shards.front().quads;
         items.push_back(Quad{.z = -4, .id = 41, .xy = {7, 8, 16, 8, 16, 18, 7, 18}, .pass = 1});

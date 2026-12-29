@@ -3,7 +3,9 @@
 
 #include <Alpha/Engine/Authoring/DialogueGraphData.hpp>
 #include "DialogueGraphLayout.hpp"
+#include "GraphMenu.hpp"
 #include "ScriptInspector.hpp"
+#include "vcs/AccessHint.hpp"
 #include <cmath>
 
 namespace Editor {
@@ -24,8 +26,13 @@ class DialogueGraph {
         bool operator==(const Pin&) const = default;
     };
     enum class Focus { Inspector, Title, Canvas };
+    enum class Action { None, Add, Reply, RemoveReply, Delete, Focus, Fit, Auto, Destination, EditReply, Link, Unlink, Cancel, Checkout };
+    GraphMenu<Action> menu_;
+    std::filesystem::path checkout_, openTab_;
+    bool editable_{true};
+    Pin menuPin_;
     Focus focus_{};
-    bool afterDelete_{}, fitRequested_{}, focusRequested_{};
+    bool afterDelete_{}, fitRequested_{}, focusRequested_{}, autoRequested_{}, panned_{};
     int pageStep_{};
     std::uint8_t panButton_{};
     Data graph_;
@@ -108,8 +115,18 @@ class DialogueGraph {
     }
     void refresh(ScriptInspector& editor, int w, int h) {
         const auto& doc = editor.document();
+        const bool writable = editor.editable();
+        if (writable != editable_) {
+            editable_ = writable;
+            closeMenu();
+            drag_ = -1;
+            pin_ = {};
+            linking_ = moved_ = autoRequested_ = false;
+        }
         bool changed = path_ != doc.path;
         if (!changed && revision_ == doc.history().head()) return;
+        closeMenu();
+        panButton_ = 0;
         if (changed) {
             blur();
             afterDelete_ = false;
@@ -161,22 +178,26 @@ class DialogueGraph {
     int outputY(int i, int k) const {
         return py(i, 38 + (int(graph_.nodes[i].lines.size()) + k) * row + row / 2);
     }
-    static void wire(Surface& ui, int x, int y, int u, int v, unsigned color) {
+    static bool wire(Surface& ui, int x, int y, int u, int v, unsigned color) {
+        bool hit{};
+        auto stroke = [&](Box box) { hit |= graphStroke(ui, box, color); };
         int mid = x + (u - x) / 2;
         if (u < x + 10) {
             int top = std::min(y, v) - 27;
-            ui.fill({x, y, 13, 2}, color);
-            ui.fill({x + 12, top, 2, y - top + 2}, color);
-            ui.fill({u - 13, top, x - u + 26, 2}, color);
-            ui.fill({u - 13, top, 2, v - top + 2}, color);
-            ui.fill({u - 13, v, 13, 2}, color);
+            stroke({x, y, 13, 2});
+            stroke({x + 12, top, 2, y - top + 2});
+            stroke({u - 13, top, x - u + 26, 2});
+            stroke({u - 13, top, 2, v - top + 2});
+            stroke({u - 13, v, 13, 2});
         } else {
-            ui.fill({x, y, mid - x + 1, 2}, color);
-            ui.fill({mid, std::min(y, v), 2, std::abs(v - y) + 2}, color);
-            ui.fill({mid, v, u - mid, 2}, color);
+            stroke({x, y, mid - x + 1, 2});
+            stroke({mid, std::min(y, v), 2, std::abs(v - y) + 2});
+            stroke({mid, v, u - mid, 2});
         }
+        return hit;
     }
-    void edges(Surface& ui) const {
+    Pin edges(Surface& ui) const {
+        Pin hit;
         for (int i : visible_) {
             auto& node = graph_.nodes[i];
             for (int k = 0; k < int(node.outputs.size()); ++k) {
@@ -190,13 +211,14 @@ class DialogueGraph {
                     if (std::max(x, u) < -16 || std::min(x, u) > ui.width + 16 || std::max(y, v) < 0 ||
                         std::min(y, v) > ui.height + 30)
                         continue;
-                    wire(ui, x, y, u, v, alt ? alternate : line);
+                    if (wire(ui, x, y, u, v, alt ? alternate : line)) hit = {i, k, alt};
                 }
             }
         }
         if (pin_.node >= 0 && shown_[pin_.node] && ui.mouse.inside)
             wire(ui, px(pin_.node, width), outputY(pin_.node, pin_.option), int(ui.mouse.x), int(ui.mouse.y),
                  pin_.alternate ? alternate : line);
+        return hit;
     }
     void select(ScriptInspector& editor, int i, const Data::Label& label) {
         selected_ = i;
@@ -208,6 +230,7 @@ class DialogueGraph {
         focus_ = Focus::Title;
     }
     void eraseSelected(ScriptInspector& editor) {
+        if (!editor.editable()) return;
         auto reason = graph_.removalBlock(selected_);
         if (!reason.empty()) {
             editor.info = reason;
@@ -225,6 +248,7 @@ class DialogueGraph {
         editor.info = "Node and incoming links removed    Ctrl + Z   Undo";
     }
     void connect(ScriptInspector& editor, std::string_view target) {
+        if (!editor.editable()) return;
         auto& output = graph_.nodes[pin_.node].outputs[pin_.option];
         graph_.connect(changes(editor), output, target, pin_.alternate);
         pin_ = {};
@@ -259,7 +283,7 @@ class DialogueGraph {
         }
         if (ui.click(title)) {
             selectTitle(editor, i);
-            drag_ = i;
+            if (editable_) drag_ = i;
             moved_ = false;
             grab_ = {ui.mouse.x - box.x, ui.mouse.y - box.y};
         }
@@ -287,7 +311,7 @@ class DialogueGraph {
                 Box action{box.x + box.w - 71, y - 10, 66, 20};
                 if (ui.hover(action)) ui.fill(action, Palette::hover);
                 ui.text(action, shorten(caption, 9), Palette::warning, true);
-                if (ui.click(action)) {
+                if (editable_ && ui.click(action)) {
                     selected_ = i;
                     pin_ = {i, k, false};
                     linking_ = true;
@@ -305,7 +329,7 @@ class DialogueGraph {
                         ui.outline(port, color);
                     else
                         ui.fill(port, color);
-                    if (ui.click(hit)) {
+                    if (editable_ && ui.click(hit)) {
                         selected_ = i;
                         pin_ = pin;
                         linking_ = true;
@@ -315,7 +339,101 @@ class DialogueGraph {
         }
     }
 
+    void add(ScriptInspector& editor, bool reply) {
+        if (!editor.editable()) return;
+        if (!graph_.addNode(changes(editor), selected_, reply)) {
+            editor.info = "Dialogue exceeds 2 MiB";
+            return;
+        }
+        selected_ = int(graph_.nodes.size());
+        recenter_ = true;
+    }
+    void openMenu(ScriptInspector& editor, Surface& ui, Pin hit) {
+        // Cards are painted over wires, with the last visible card on top.
+        for (auto it = visible_.rbegin(); it != visible_.rend(); ++it) {
+            auto b = bounds(*it);
+            if (!ui.hover(b)) continue;
+            hit = {*it};
+            if (zoom_ >= .55f) {
+                const auto& outputs = graph_.nodes[*it].outputs;
+                for (int k = 0; k < int(outputs.size()); ++k) {
+                    int y = outputY(*it, k);
+                    if (!ui.hover({b.x, y-9, b.w, 18})) continue;
+                    hit.option = k;
+                    hit.alternate = !outputs[k].automatic && !outputs[k].target.empty() &&
+                                    ui.hover({b.x + b.w - 38, y - 9, 18, 18});
+                    break;
+                }
+            }
+            break;
+        }
+        menuPin_ = hit;
+        menu_.open(ui);
+        if (!editable_) menu_.add("Check out", Action::Checkout);
+        if (pin_.node >= 0) menu_.add("Cancel connection", Action::Cancel, true, "Esc");
+        if (hit.node >= 0) {
+            selectTitle(editor, hit.node);
+            const auto& node = graph_.nodes[hit.node];
+            if (hit.option >= 0) {
+                const auto& out = node.outputs[hit.option];
+                const auto& target = hit.alternate ? out.alternate : out.target;
+                if (auto to = graph_.ids.find(target); to != graph_.ids.end())
+                    menu_.add("Go to destination", Action::Destination, true, {}, to->second);
+                if (!out.automatic) menu_.add("Select reply text", Action::EditReply);
+                menu_.add(hit.alternate ? "Connect alternate" : "Connect to node", Action::Link, editable_);
+                if (hit.alternate || out.automatic)
+                    menu_.add("Disconnect", Action::Unlink, editable_ && !target.empty());
+            } else {
+                menu_.add("Focus node", Action::Focus, true, "F");
+                menu_.add("Add reply", Action::Reply, editable_ && graph_.canReply(node));
+                menu_.add("Remove last reply", Action::RemoveReply, editable_ && graph_.canRemoveChoice(node));
+                menu_.add("Delete node", Action::Delete, editable_ && graph_.removalBlock(hit.node).empty(), "Del");
+            }
+        } else {
+            focus_ = Focus::Canvas;
+            menu_.add("Add node", Action::Add, editable_);
+            menu_.add("Auto layout", Action::Auto, editable_);
+        }
+        menu_.add("Fit graph", Action::Fit, true, "Home");
+    }
+
   public:
+    bool menuActive() const { return menu_.active(); }
+    auto takeCheckout() { return std::exchange(checkout_, {}); }
+    auto takeOpenTab() { return std::exchange(openTab_, {}); }
+    void closeMenu() { menu_.close(); }
+    void drawMenu(ScriptInspector& editor, Surface& ui, const Window* window) {
+        if (!editing(editor) || path_ != editor.document().path || revision_ != editor.document().history().head() ||
+            editable_ != editor.editable()) {
+            closeMenu();
+            return;
+        }
+        auto [action, index] = menu_.draw(ui, window);
+        if (action == Action::None) return;
+        pin_ = {};
+        linking_ = false;
+        focus_ = Focus::Canvas;
+        switch (action) {
+        case Action::Checkout: checkout_ = path_; break;
+        case Action::Fit: fitRequested_ = true; break;
+        case Action::Auto: autoRequested_ = true; break;
+        case Action::Destination: selectTitle(editor, index); focusRequested_ = true; break;
+        case Action::EditReply:
+            select(editor, menuPin_.node, graph_.nodes[menuPin_.node].outputs[menuPin_.option].label);
+            blur();
+            break;
+        case Action::Focus: focusRequested_ = true; break;
+        case Action::Add: case Action::Reply: add(editor, action == Action::Reply); break;
+        case Action::Delete: eraseSelected(editor); break;
+        case Action::RemoveReply:
+            graph_.removeChoice(changes(editor), graph_.nodes[selected_]);
+            recenter_ = true;
+            break;
+        case Action::Link: pin_ = menuPin_; break;
+        case Action::Unlink: pin_ = menuPin_; connect(editor, ""); break;
+        default: break;
+        }
+    }
     void blur() { focus_ = Focus::Inspector; }
     bool handle(ScriptInspector& editor, const TextInput::Input& event) {
         const auto& key = event.key;
@@ -373,7 +491,7 @@ class DialogueGraph {
             eraseSelected(editor);
         return true;
     }
-    static Status check(const std::filesystem::path& root) {
+    static Status check(const std::filesystem::path& root, Surface& ui) {
         DialogueGraphLayout saved, restored;
         DialogueGraphLayout::Position position;
         if (!saved.open(root / "positions", "test.json")) return fail("Cannot initialize graph positions");
@@ -495,6 +613,54 @@ class DialogueGraph {
         if (!view.graph_.error.empty() || view.graph_.removalBlock(0).empty() ||
             view.graph_.canReply(view.graph_.nodes.front()) || view.graph_.canRemoveChoice(view.graph_.nodes[1]))
             return fail("Cannot protect only entry");
+        constexpr Box region{80,80,720,536};
+        auto frame = [&](int x,int y,bool right,bool held) {
+            ui.begin(nullptr);
+            ui.mouse = {.x=float(x), .y=float(y), .inside=true};
+            ui.gestures.pressed = right ? RightButton : 0;
+            ui.gestures.held = held ? RightButton : 0;
+            view.draw(linked,ui,region);
+        };
+        auto before = view.pan_;
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(region.x+90), .y=float(region.y+13), .pressed=true, .inside=true};
+        view.draw(linked,ui,region);
+        if (view.takeOpenTab() != linked.document().path || !view.takeOpenTab().empty())
+            return fail("Dialogue tab request did not preserve its source path");
+        frame(90,120,true,true);
+        frame(110,146,false,true);
+        frame(110,146,false,false);
+        if (view.menuActive() || view.pan_.x != before.x+20 || view.pan_.y != before.y+26)
+            return fail("Dialogue panning opened a context menu or lost the drag");
+        auto entry = view.bounds(0);
+        int portX = region.x+entry.x+entry.w-10, portY = region.y+30+view.outputY(0,0);
+        frame(portX,portY,true,false);
+        ui.mouse = {.x=float(portX+12), .y=float(portY+12), .pressed=true, .inside=true};
+        ui.gestures = {};
+        view.drawMenu(linked,ui,nullptr);
+        if (!view.focusRequested_ || view.selected_!=1 || linked.document().text!=source)
+            return fail("Dialogue reply menu failed to navigate to its destination");
+        frame(0,0,false,false);
+        view.fitRequested_ = true;
+        frame(0,0,false,false);
+        auto remove = [&](int i) {
+            auto card = view.bounds(i);
+            int x = region.x+card.x+16, y = region.y+30+card.y+9;
+            frame(x,y,true,false);
+            if (!view.menuActive() || view.selected_!=i) return false;
+            ui.mouse = {.x=float(x+12), .y=float(y+3*22+12), .pressed=true, .inside=true};
+            ui.gestures = {};
+            view.drawMenu(linked,ui,nullptr);
+            return !view.menuActive();
+        };
+        if (!remove(0) || linked.document().text!=source) return fail("Dialogue menu deleted the only entry");
+        if (!remove(1) || linked.document().text.contains("node_16")) return fail("Dialogue menu missed its node");
+        view.refresh(linked,720,480);
+        linked.undo(false);
+        if (linked.document().text!=source) return fail("Dialogue menu deletion was not undoable");
+        view.refresh(linked,720,480);
+        view.blur();
+        ui.begin(nullptr);
         TextInput::Input del{};
         del.key.scancode = Alpha::Engine::Key::Delete;
         if (view.handle(linked, del)) return fail("Delete captured from inspector");
@@ -537,7 +703,7 @@ class DialogueGraph {
     static bool editing(const ScriptInspector& editor) {
         return editor.active && matches(editor.document().path);
     }
-    void draw(ScriptInspector& editor, Surface& ui, Box region) {
+    void draw(ScriptInspector& editor, Surface& ui, Box region, bool inTab = false) {
         int w = region.w, h = std::max(1, region.h - 56);
         refresh(editor, w, h);
         ui.fill(region, Palette::inset);
@@ -546,11 +712,18 @@ class DialogueGraph {
             x += size + 3;
             return x <= region.x + w && ui.button({x - size - 3, y, size, 23}, caption, false, enabled);
         };
-        if (button(58, "Scene")) {
-            editor.hide();
-            return;
+        if (!inTab) {
+            if (button(58, "Scene")) {
+                editor.hide();
+                return;
+            }
+            if (button(78, "Open tab")) {
+                openTab_ = path_;
+                return;
+            }
         }
         if (!graph_.error.empty()) {
+            if (!editable_ && button(91, "Check out")) checkout_ = path_;
             ui.text({region.x + 10, y + 32, w - 20, 25}, graph_.error, invalid);
             return;
         }
@@ -574,7 +747,13 @@ class DialogueGraph {
             pan_ = {w * .5f - (positions_[selected_].x + width * .5f) * zoom_,
                     h * .5f - (positions_[selected_].y + height(node) * .5f) * zoom_};
         }
-        if (pin_.node >= 0) {
+        Box access{x, y, region.x + w - x, 23};
+        if (!editable_) {
+            if (button(91, "Check out")) checkout_ = path_;
+            const auto status = Vcs::OfflineEdits::access(path_);
+            if (x + 20 <= region.x + w) Vcs::AccessHint::icon(ui, {x,y,20,23}, status);
+            ui.text({x+24,y,region.x+w-x-28,23}, Vcs::AccessHint::title(status), Palette::warning);
+        } else if (pin_.node >= 0) {
             auto& out = graph_.nodes[pin_.node].outputs[pin_.option];
             if (button(64, "Cancel")) {
                 pin_ = {};
@@ -595,15 +774,10 @@ class DialogueGraph {
                     }
             }
         } else {
-            bool add = button(64, "+ Node");
+            bool create = button(64, "+ Node");
             bool reply = button(68, "+ Reply", graph_.canReply(node));
-            if (add || reply) {
-                if (!graph_.addNode(changes(editor), selected_, reply)) {
-                    editor.info = "Dialogue exceeds 2 MiB";
-                    return;
-                }
-                selected_ = int(graph_.nodes.size());
-                recenter_ = true;
+            if (create || reply) {
+                add(editor, reply);
                 return;
             }
             if (button(64, "- Reply", graph_.canRemoveChoice(node))) {
@@ -615,7 +789,7 @@ class DialogueGraph {
                 eraseSelected(editor);
                 return;
             }
-            if (button(43, "Auto")) {
+            if (button(43, "Auto") || std::exchange(autoRequested_, false)) {
                 for (int i : visible_)
                     saved_.reset(graph_.nodes[i].name.text);
                 layoutIssue_ = !saved_.save();
@@ -636,13 +810,17 @@ class DialogueGraph {
             auto pan = ui.gestures.pressed & (Editor::MiddleButton | Editor::RightButton);
             if (pan && m.inside && !m.down) {
                 panButton_ = pan;
+                panned_ = false;
                 grab_ = {m.x - pan_.x, m.y - pan_.y};
             }
+            bool context{};
             if (panButton_) {
-                if (ui.gestures.held & panButton_)
-                    pan_ = {m.x - grab_.x, m.y - grab_.y};
-                else
+                panned_ |= std::abs(m.x - grab_.x - pan_.x) > 3 || std::abs(m.y - grab_.y - pan_.y) > 3;
+                if (!(ui.gestures.held & panButton_)) {
+                    context = panButton_ == Editor::RightButton && !panned_ && m.inside && !m.down && !m.pressed;
                     panButton_ = 0;
+                } else if (panned_ || panButton_ == Editor::MiddleButton)
+                    pan_ = {m.x - grab_.x, m.y - grab_.y};
             }
             if (m.pressed && m.inside &&
                 std::ranges::none_of(visible_, [&](int i) { return ui.hover(bounds(i)); })) {
@@ -674,9 +852,10 @@ class DialogueGraph {
                 ui.fill({a, 0, 1, h}, Palette::surface);
             for (int b = int(pan_.y) % grid; b < h; b += grid)
                 ui.fill({0, b, w, 1}, Palette::surface);
-            edges(ui);
+            auto edge = edges(ui);
             for (int i : visible_)
                 card(ui, editor, i);
+            if (context) openMenu(editor, ui, edge);
             if (!m.down) linking_ = false;
         });
         int bottom = canvas.y + h;
@@ -689,7 +868,7 @@ class DialogueGraph {
         if (layoutIssue_) {
             ui.fill({region.x, bottom, w, 26}, Palette::surface);
             ui.text({region.x + 9, bottom, w - 16, 26}, "Cannot load or save node positions", invalid);
-        } else if (focus_ == Focus::Title) {
+        } else if (focus_ == Focus::Title && editable_) {
             auto reason = graph_.removalBlock(selected_);
             ui.fill({region.x, bottom, w, 26}, Palette::surface);
             ui.text({region.x + 9, bottom, w - 16, 26},
@@ -708,6 +887,7 @@ class DialogueGraph {
             ui.text({right - 142, bottom, 80, 26}, "Alternate", alternate);
             ui.text({right - 58, bottom, 54, 26}, std::to_string(int(zoom_ * 100)) + "%", Palette::secondary);
         }
+        if (!editable_) Vcs::AccessHint::draw(ui, path_, access);
     }
 };
 }

@@ -73,7 +73,7 @@ class SymbolRename {
         r.index = std::move(index);
         r.before = std::move(before);
         r.after = std::move(after);
-        if (d.readOnly) return fail("Read-only file");
+        if (!d.editable()) return fail(d.readOnlyReason());
         if (hit) {
             if (!r.index || hit->name != r.before) return fail("Symbol index changed");
             if (auto status = r.plan.prepare(*r.index, *hit, r.after); !status) return status;

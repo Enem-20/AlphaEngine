@@ -10,7 +10,7 @@ namespace Editor::Vcs {
 // missing git executable alone must never make unrelated files writable.
 class WorkspaceBinding {
     using Path = std::filesystem::path;
-    std::jthread startup_;
+    std::jthread startup_, access_;
 
     static bool declaresClient(const Path& file) {
         namespace fs = std::filesystem;
@@ -50,22 +50,42 @@ class WorkspaceBinding {
 
     static Status verify(const Path& root, Repository& repo) {
         if (auto s = repo.verifyWorkspace(); !s) return s;
-        return OfflineEdits::bound(root) ? Status{} : OfflineEdits::set(root, true);
+        if (OfflineEdits::sameWorkspace(root)) return {};
+        auto status = OfflineEdits::set(root, true);
+        if (!status) OfflineEdits::protectUnavailable(root);
+        return status;
+    }
+    // Once the editor is interactive all status checks run off the UI thread.
+    void beginEdits(const Path& root) {
+        access_ = {};
+        access_ = OfflineEdits::startAccess(root, [root](const auto& paths, std::stop_token stop) {
+            return Repository(root, Provider::Perforce, stop).editAccess(paths);
+        });
     }
 
-    // Run before asset synchronisation. No server round trip in the open,
-    // edit or save path. A previous successful binding survives restarts.
+    // A previous explicit Perforce binding survives restarts, including
+    // projects with a Git checkout alongside their Perforce configuration.
     void start(const Path& root, bool background = true) {
         // Project changes must finish cancellation before the old worker
         // could reactivate a previous workspace.
+        access_ = {};
         if (startup_.joinable()) startup_ = std::jthread{};
         auto hint = local(root);
-        if (hint == Provider::Git) {
+        bool known = OfflineEdits::enabled(root);
+        if (!known && hint == Provider::Git) {
             OfflineEdits::release();
             return;
         }
-        bool known = OfflineEdits::enabled(root);
-        if (!known && hint == Provider::Perforce) known = bool(OfflineEdits::set(root, true));
+        if (!known && hint == Provider::Perforce) {
+            known = bool(OfflineEdits::set(root, true));
+            if (!known) OfflineEdits::protectUnavailable(root);
+        }
+        // Non-interactive synchronisation may verify a pending write before
+        // a UI exists. Reading a file never requests a checkout.
+        if (known && !background)
+            OfflineEdits::startupCheck([](const Path& directory, std::span<const std::string> files) {
+                return Repository(directory, Provider::Perforce).editAccess(files);
+            });
         if (!background) return;
         startup_ = std::jthread([root, known](std::stop_token stop) {
             if (!known) {

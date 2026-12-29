@@ -1,0 +1,106 @@
+#pragma once
+
+#include "OfflineEdits.hpp"
+#include "Surface.hpp"
+
+namespace Editor::Vcs {
+struct AccessHint {
+    static bool writable(const SaveCheckout& file) {
+        return OfflineEdits::allowed(file.state);
+    }
+    static std::string_view title(const SaveCheckout& file) {
+        switch (file.state) {
+        case SaveState::Open:
+            if (!file.message.empty()) return "Checked out / offline";
+            return file.exclusive ? "Exclusive checkout" : "Checked out";
+        case SaveState::Offline: return "Read only / offline";
+        case SaveState::Untracked: return "Local file";
+        case SaveState::Checking: return "Checking Perforce...";
+        case SaveState::Blocked:
+            switch (file.reason) {
+            case AccessReason::Locked: return "Locked by another workspace";
+            case AccessReason::Outdated: return "Sync required";
+            case AccessReason::Mapping: return "Outside workspace";
+            case AccessReason::Pending: return "Check existing open";
+            default: return file.exclusive ? "Read only (+l)" : "Read only";
+            }
+        default: return {};
+        }
+    }
+    static std::string_view help(const SaveCheckout& file) {
+        switch (file.state) {
+        case SaveState::Checking: return "Wait for the workspace check. You can keep browsing.";
+        case SaveState::Offline: return "Reconnect and refresh Version Control. No checkout will run automatically.";
+        case SaveState::Untracked: return "Edit locally. Use Reconcile to include the file in a changelist.";
+        case SaveState::Open: return "You can edit. Use Version Control to review or revert your work.";
+        case SaveState::Blocked:
+            switch (file.reason) {
+            case AccessReason::Checkout: return "Choose Check out in the inspector or Files > Version Control.";
+            case AccessReason::Locked: return "Ask the owner to submit, revert or unlock. Refresh and check out.";
+            case AccessReason::Outdated: return "Back up local changes, sync this file, then refresh and check out.";
+            case AccessReason::Mapping: return "Open Version Control > Setup and check the workspace root and view.";
+            case AccessReason::Pending: return "Review open files in Changes. Check the user and workspace in Setup.";
+            default: return "Check the server, login and workspace in Version Control > Setup. Refresh.";
+            }
+        default: return {};
+        }
+    }
+    // Simple shapes also work with projects that don't include icon fonts.
+    static void icon(Surface& ui, Box box, const SaveCheckout& file) {
+        const int x = box.x + (box.w - 12) / 2, y = box.y + (box.h - 14) / 2;
+        if (file.state == SaveState::Unbound) return;
+        if (file.state == SaveState::Checking) {
+            for (int i = 0; i != 3; ++i) ui.fill({x + i * 4, y + 6, 2, 2}, Palette::muted);
+        } else if (file.state == SaveState::Untracked) {
+            ui.fill({x + 5, y + 2, 2, 10}, Palette::heading);
+            ui.fill({x + 1, y + 6, 10, 2}, Palette::heading);
+        } else if (file.state == SaveState::Open) {
+            for (int i = 0; i < 3; ++i) ui.fill({x + i, y + 6 + i, 2, 3}, Palette::success);
+            for (int i = 0; i < 8; ++i) ui.fill({x + 3 + i, y + 9 - i, 2, 3}, Palette::success);
+        } else {
+            const unsigned color = file.state == SaveState::Offline ? Palette::error : Palette::warning;
+            ui.outline({x + 2, y, 8, 8}, color);
+            ui.fill({x, y + 5, 12, 9}, color);
+            ui.fill({x + 5, y + 8, 2, 4}, Palette::panel);
+        }
+    }
+    static void tooltip(Surface& ui, const SaveCheckout& file) {
+        if (file.state == SaveState::Unbound) return;
+        int width = std::min(ui.width - 12, 650);
+        auto lines = [&](std::string_view text, auto consume) {
+            int cols = std::max(1, (width - 24) / 9);
+            while (!text.empty()) {
+                size_t n = std::min<size_t>(text.size(), cols);
+                if (n < text.size()) {
+                    auto word = text.rfind(' ', n);
+                    if (word != text.npos && word > n/2) n = word;
+                    while (n && (text[n] & 0xc0) == 0x80) --n;
+                    if (!n) return;
+                }
+                consume(text.substr(0,n));
+                text.remove_prefix(n);
+                while (text.starts_with(' ')) text.remove_prefix(1);
+            }
+        };
+        const auto advice = help(file);
+        int h = 37;
+        for (std::string_view value : {std::string_view(file.message), advice})
+            lines(value,[&](auto) {h += 22;});
+        int x = std::clamp(int(ui.mouse.x) + 12, 6, ui.width - width - 6);
+        int y = int(ui.mouse.y) + 19;
+        if (y + h > ui.height - 6) y = std::max(6, int(ui.mouse.y) - h - 8);
+        ui.fill({x,y,width,h}, Palette::surface);
+        ui.outline({x,y,width,h}, Palette::divider);
+        ui.text({x + 10,y + 4,width - 20,24}, "Perforce   /   " + std::string(title(file)), Palette::heading);
+        y += 29;
+        for (std::string_view value : {std::string_view(file.message), advice})
+            lines(value,[&](auto line) {
+                ui.text({x+10,y,width-20,22}, line, Palette::text);
+                y += 22;
+            });
+    }
+    static void draw(Surface& ui, const std::filesystem::path& path, Box box) {
+        if (ui.hover(box)) tooltip(ui, OfflineEdits::access(path));
+    }
+};
+} // namespace Editor::Vcs

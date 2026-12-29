@@ -238,6 +238,9 @@ paint=function(n,x,y,w,h,depth)
                 local span=((c.tabWidth or 85)+2)*factor
                 local caption=span<63 and not c.text and shortTab[c.kind] or title(c)
                 if editor:button(left,y,span-2,24,caption,current==i) then current=i end
+                if c.kind=="Console" or c.kind=="Output" or c.kind=="Terminal" then
+                    api.dockTitle=c.kind
+                end
                 left=left+span
             end
         end

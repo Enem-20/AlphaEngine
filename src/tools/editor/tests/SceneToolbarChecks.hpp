@@ -99,6 +99,28 @@ inline Status checkSceneToolbar(Surface& ui) {
     if (gesture(LeftButton, true) != Navigation::Orbit || gesture(RightButton, true) != Navigation::Dolly ||
         gesture(RightButton, false) != Navigation::Look || gesture(MiddleButton, false) != Navigation::Pan)
         return fail("Missing 3D camera gesture");
+    auto right = [&](float x, bool press, bool held, bool spatial) {
+        ui.begin(nullptr);
+        ui.mouse = {.x = x, .y = 120, .inside = true};
+        ui.gestures = {.pressX = 120, .pressY = 120, .pressed = std::uint8_t(press ? RightButton : 0),
+                       .held = std::uint8_t(held ? RightButton : 0)};
+        return scene.mouse.read(ui, {0, 0, 320, 240}, spatial, nullptr, .016f);
+    };
+    for (bool spatial : {false, true}) {
+        auto pending = right(120, true, true, spatial);
+        auto released = right(122, false, false, spatial);
+        if (pending.moving() || pending.context || released.moving() || !released.context ||
+            !right(120, true, false, spatial).context)
+            return fail("Scene menu must wait for a stationary right release");
+        right(120, true, true, spatial);
+        auto drag = right(130, false, true, spatial);
+        if (drag.mode != (spatial ? Navigation::Look : Navigation::Pan) || drag.dx != 10 ||
+            right(120, false, false, spatial).context)
+            return fail("Right drag opened a menu or lost the initial motion");
+        right(120, true, true, spatial);
+        scene.mouse.cancel();
+        if (right(120, false, false, spatial).context) return fail("Cancelled scene menu still opened");
+    }
     ui.begin(nullptr);
     return {};
 }

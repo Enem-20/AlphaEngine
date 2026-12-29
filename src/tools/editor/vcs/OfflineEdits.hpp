@@ -1,5 +1,7 @@
 #pragma once
 #include "LocalArchive.hpp"
+#include "EditAccess.hpp"
+#include "../core/ToolProcess.hpp"
 #include <fstream>
 #include <mutex>
 #include <set>
@@ -13,9 +15,13 @@ class OfflineEdits {
     using Perms = std::filesystem::perms;
     struct Project {
         Path root, folder;
+        std::string connection;
     };
     inline static std::mutex mutex_;
     inline static Project active_;
+    inline static EditAccess checkouts_;
+    using Check = Result<std::vector<SaveCheckout>> (*)(const Path&, std::span<const std::string>);
+    inline static Check startupCheck_{};
     inline static std::set<Path> exclusiveFiles_;
     struct Modified {
         Path file;
@@ -41,7 +47,7 @@ class OfflineEdits {
         auto folder = archive.folder() / "edits";
         auto relative = folder.lexically_relative(canonical);
         if (!relative.empty() && *relative.begin() != "..") return {};
-        return {canonical, folder};
+        return {canonical, folder, LocalArchive::connection(canonical)};
     }
     static bool ordinary(const Path& file) {
         namespace fs = std::filesystem;
@@ -93,6 +99,13 @@ class OfflineEdits {
     }
     static bool optedIn(const Project& p) {
         return safeDirectory(p.folder, false) && equal(p.folder / "enabled", utf8(p.root));
+    }
+    static bool current() {
+        return !active_.root.empty() && !active_.connection.empty() &&
+               LocalArchive::connection(active_.root) == active_.connection && optedIn(active_);
+    }
+    static bool configured() {
+        return !active_.root.empty() && active_.root == checkouts_.root;
     }
     static Path lock(const Project& p, const Path& relative) {
         return p.folder / (AssetFingerprint::hash(utf8(relative)) + ".exclusive");
@@ -148,8 +161,135 @@ class OfflineEdits {
     }
     static void release() {
         std::scoped_lock guard(mutex_);
+        checkouts_.cancel();
+        startupCheck_ = nullptr;
         active_ = {};
         exclusiveFiles_.clear();
+    }
+    static void cancelCheckouts() {
+        std::scoped_lock guard(mutex_);
+        checkouts_.cancel();
+    }
+    static void refreshAccess() {
+        std::scoped_lock guard(mutex_);
+        checkouts_.refresh();
+    }
+    static bool checkingAccess() {
+        std::scoped_lock guard(mutex_);
+        return checkouts_.busy();
+    }
+    static std::string takeNotice() {
+        std::unique_lock guard(mutex_, std::try_to_lock);
+        return guard ? checkouts_.takeNotice() : std::string{};
+    }
+    static bool sameWorkspace(const Path& root) {
+        std::scoped_lock guard(mutex_);
+        return active_.root == root && current();
+    }
+    static void protectUnavailable(const Path& root) {
+        std::scoped_lock guard(mutex_);
+        checkouts_.cancel();
+        active_ = {root, {}, {}};
+    }
+  private:
+    static Path key(const Path& file) {
+        return file.is_absolute() ? file.lexically_relative(active_.root) : file;
+    }
+    static void changeAccess(const Path& file, bool opened) {
+        if (active_.root.empty()) return;
+        const auto relative = key(file);
+        if (!valid(relative)) return;
+        if (!opened) return checkouts_.invalidate(utf8(relative));
+        if (auto s = rememberExclusive(active_.root, relative, false); s)
+            checkouts_.opened(utf8(relative));
+        else
+            checkouts_.invalidate(utf8(relative));
+    }
+    static Status remember(const SaveCheckout& file) {
+        if (file.state == SaveState::Offline || (file.state == SaveState::Blocked && !file.exclusive)) return {};
+        return rememberExclusive(active_.root, Editor::pathFromUtf8(file.path), file.state == SaveState::Blocked);
+    }
+    static Status permission(const Path& relative, std::unique_lock<std::mutex>& guard) {
+        using Alpha::Engine::fail;
+        if (!current()) return fail("Perforce read-only. Workspace changed. Refresh before editing.");
+        const auto path = utf8(relative);
+        auto result = checkouts_.access(path, configured());
+        if (startupCheck_ && !configured() && result.state == SaveState::Checking) {
+            const auto check = startupCheck_;
+            const auto root = active_.root;
+            const auto token = checkouts_.token();
+            guard.unlock();
+            auto response = check(root, {&path, 1});
+            guard.lock();
+            if (token.stop_requested() || !current()) return fail("Perforce read-only. Workspace changed.");
+            if (!response || response->size() != 1 || response->front().path != path)
+                return fail("Perforce read-only. Cannot verify edit access.");
+            result = response->front();
+            if (auto s = remember(result); !s) return s;
+        }
+        if (allowed(result.state)) return {};
+        return fail("Perforce read-only. " + path + " / " +
+                    (result.message.empty() ? "Check out this file before editing." : result.message));
+    }
+
+  public:
+    static bool allowed(SaveState state) {
+        return state == SaveState::Open || state == SaveState::Untracked || state == SaveState::Unbound;
+    }
+    static void invalidate(const Path& file) {
+        std::scoped_lock guard(mutex_);
+        changeAccess(file, false);
+    }
+    static void invalidate(std::span<const std::string> paths) {
+        std::scoped_lock guard(mutex_);
+        for (const auto& path : paths) changeAccess(Editor::pathFromUtf8(path), false);
+    }
+    static void confirmOpened(const Path& file) {
+        std::scoped_lock guard(mutex_);
+        if (current()) changeAccess(file, true);
+    }
+    static void confirmOpened(std::span<const std::string> paths) {
+        std::scoped_lock guard(mutex_);
+        if (current())
+            for (const auto& path : paths) changeAccess(Editor::pathFromUtf8(path), true);
+    }
+    static SaveCheckout access(const Path& file) {
+        std::scoped_lock guard(mutex_);
+        if (active_.root.empty() || file.empty()) return {{}, SaveState::Unbound};
+        const auto relative = key(file);
+        if (!valid(relative)) return {{}, SaveState::Blocked, "File outside the Perforce project", false,
+                                      AccessReason::Mapping};
+        const auto path = utf8(relative);
+        if (active_.connection.empty())
+            return {path, SaveState::Blocked, "Perforce settings or user cache unavailable. Open Setup.", false,
+                    AccessReason::Mapping};
+        if (!checkouts_.known(path)) {
+            std::error_code ec;
+            auto status = std::filesystem::symlink_status(active_.root / relative, ec);
+            if (status.type() == std::filesystem::file_type::not_found)
+                return {path, SaveState::Untracked};
+            if (ec || !std::filesystem::is_regular_file(status))
+                return {path, SaveState::Blocked, "Expected a regular project file"};
+        }
+        return checkouts_.access(path, configured());
+    }
+    static bool editable(const Path& file) { return allowed(access(file).state); }
+    static void preview(const Path& file) { (void)access(file); }
+    static void startupCheck(Check check) {
+        std::scoped_lock guard(mutex_);
+        startupCheck_ = check;
+    }
+    static std::jthread startAccess(const Path& root, auto execute) {
+        std::scoped_lock guard(mutex_);
+        startupCheck_ = nullptr;
+        checkouts_.cancel();
+        checkouts_.root = root;
+        return std::jthread([run = std::move(execute)](std::stop_token stop) mutable {
+            std::stop_callback cancel(stop, [] { cancelCheckouts(); });
+            checkouts_.run(mutex_, stop, current, run, remember);
+            std::scoped_lock lock(mutex_);
+            checkouts_.root.clear();
+        });
     }
     // A local original is not a depot revision. Its source may since have
     // been removed. Never resolve a path from the contents of a cache file.
@@ -177,6 +317,8 @@ class OfflineEdits {
     }
     static bool enabled(const Path& root, const Path& cache = {}) {
         std::scoped_lock guard(mutex_);
+        startupCheck_ = nullptr;
+        checkouts_.cancel();
         auto p = project(root, cache);
         if (!optedIn(p)) {
             active_ = {};
@@ -189,14 +331,16 @@ class OfflineEdits {
         using namespace Alpha::Engine;
         namespace fs = std::filesystem;
         std::scoped_lock guard(mutex_);
+        startupCheck_ = nullptr;
         auto p = project(root, cache);
         if (p.folder.empty()) return fail("Choose a project and a user cache outside it");
         auto marker = p.folder / "enabled";
+        checkouts_.cancel();
         if (!on) {
-            active_ = {};
-            if (!exists(marker)) return {};
             std::error_code ec;
-            if (!optedIn(p) || !fs::remove(marker, ec) || ec) return fail("Cannot remove offline edits preference");
+            if (exists(marker) && (!optedIn(p) || !fs::remove(marker, ec) || ec))
+                return fail("Cannot remove Perforce workspace binding");
+            active_ = {};
             return {};
         }
         if (!safeDirectory(p.folder, true)) return fail("Cannot create private Perforce edits folder");
@@ -210,9 +354,14 @@ class OfflineEdits {
         return {};
     }
     static Status exclusive(const Path& root, const Path& file, bool locked) {
+        std::scoped_lock guard(mutex_);
+        if (locked && active_.root == root) changeAccess(file, false);
+        return rememberExclusive(root, file, locked);
+    }
+  private:
+    static Status rememberExclusive(const Path& root, const Path& file, bool locked) {
         using namespace Alpha::Engine;
         namespace fs = std::filesystem;
-        std::scoped_lock guard(mutex_);
         auto relative = file.is_absolute() ? file.lexically_relative(root) : file;
         if (!valid(relative)) return fail("Invalid Perforce path");
         if (locked)
@@ -228,12 +377,16 @@ class OfflineEdits {
             return fail("Perforce lock metadata changed on disk");
         return {};
     }
+  public:
     // A destination can be absent locally yet still be locked in the depot.
     static Status checkTarget(const Path& root, const Path& file) {
-        std::scoped_lock guard(mutex_);
+        std::unique_lock guard(mutex_);
         if (active_.root != root) return Alpha::Engine::fail("Perforce workspace changed. Refresh before editing.");
         auto relative = file.lexically_relative(root);
         if (!valid(relative) || file != root / relative) return Alpha::Engine::fail("Invalid Perforce path");
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(std::filesystem::symlink_status(file, ec)))
+            if (auto s = permission(relative, guard); !s) return s;
         return checkLock(active_, relative);
     }
     Status prepare(const Path& file, std::string_view original) {
@@ -255,7 +408,9 @@ class OfflineEdits {
             return fail("Offline edit requires a regular project file without links");
         auto mode = fs::status(absolute, ec).permissions();
         if (ec || mode == Perms::unknown) return fail("Cannot check file permissions");
+        if (auto s = permission(relative, guard); !s) return s;
         if (auto s = checkLock(p, relative); !s) return s;
+        const auto session = checkouts_.token();
         if (writable(mode)) return {};
         // Do not hold the workspace mutex while copying or validating image/model data.
         guard.unlock();
@@ -272,8 +427,10 @@ class OfflineEdits {
         if (auto s = capture(blob, original); !s) return s;
         if (!equal(absolute, original)) return fail("File changed before offline edit");
         guard.lock();
-        if (p.root != active_.root || p.folder != active_.folder)
+        if (p.root != active_.root || p.folder != active_.folder || session.stop_requested())
             return fail("Perforce workspace changed. Refresh before editing.");
+        if (!startupCheck_)
+            if (auto s = permission(relative, guard); !s) return s;
         if (auto s = checkLock(p, relative); !s) return s;
         if (!ordinary(absolute) || fs::status(absolute, ec).permissions() != mode || ec)
             return fail("File changed before offline edit");
@@ -297,7 +454,11 @@ class OfflineEdits {
     }
     static Status write(const Path& file, std::string_view original, std::string_view after) {
         OfflineEdits guard;
-        if (auto s = guard.prepare(file, original); !s) return s;
+        const bool unchanged = original == after && active();
+        if (!unchanged)
+            if (auto s = guard.prepare(file, original); !s) return s;
+        if (active() && !equal(file, original)) return Alpha::Engine::fail("File changed before save");
+        if (unchanged) return {};
         auto status = Alpha::Engine::writeDocumentFile(file, after);
         if (status) guard.commit();
         return status;

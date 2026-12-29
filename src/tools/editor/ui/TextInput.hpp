@@ -143,6 +143,8 @@ class TextInput {
         using Alpha::Engine::Key;
         using Alpha::Engine::KeyModifier;
         const bool shift = Alpha::Engine::hasModifier(modifiers, KeyModifier::Shift);
+        if ((code == Key::Backspace || code == Key::Delete) && !d.editable())
+            return Alpha::Engine::fail(d.readOnlyReason());
         if (Alpha::Engine::hasModifier(modifiers, KeyModifier::Control)) {
             if (code == Key::Home || code == Key::End)
                 d.move(code == Key::Home ? 0 : d.text.size(), shift);

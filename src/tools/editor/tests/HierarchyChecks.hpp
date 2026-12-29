@@ -61,6 +61,15 @@ inline Status checkHierarchyTree(Surface& ui) {
     context(150);
     if (edit.selection().size() != 2 || choose(150 + 6 * 22 + 10) != Action::Duplicate)
         return fail("Opening a hierarchy menu broke group selection");
+    menu.openView(80, 120, edits, true, false);
+    edit.select({2}, 2);
+    if (choose(120 + 6 * 22 + 10) != Action::None || menu.active())
+        return fail("Scene menu acted on a stale group");
+    edit.select({1, 2}, 1);
+    menu.openScenes(80, 120, doc, true);
+    if (choose(120 + 4 * 22 + 10) != Action::None) return fail("Scene menu removed the only scene");
+    menu.openScenes(80, 120, doc, false);
+    if (choose(120 + 22 + 10) != Action::NewScene3D) return fail("Missing scene creation menu");
     auto drag = [&](int from, int to) {
         pointer(68, from);
         ui.mouse.pressed = ui.mouse.down = true;
@@ -92,6 +101,8 @@ inline Status checkHierarchyTree(Surface& ui) {
     edits.rootIndex = 0;
     context(106);
     if (choose(106 + 6 * 22 + 10) != Action::None) return fail("Origin root duplication in context menu");
+    menu.openView(80, 106, edits, true, false);
+    if (choose(106 + 9 * 22 + 10) != Action::None) return fail("Deleted Origin root in viewport menu");
     const auto protectedHead = doc.history().head();
     drag(106, 172);
     if (doc.history().head() != protectedHead) return fail("Origin root drag");

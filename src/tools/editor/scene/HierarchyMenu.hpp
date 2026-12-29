@@ -7,8 +7,11 @@ class HierarchyMenu {
   public:
     enum class Action {
         None, New, Empty2D, Empty3D, Child, Focus, Rename, Duplicate, Detach, Delete,
-        CreateOrigin, ViewOrigin, ApplyOrigin, RevertOrigin, UnpackOrigin
+        CreateOrigin, ViewOrigin, ApplyOrigin, RevertOrigin, UnpackOrigin, AddComponent,
+        ResetView, ToggleGrid, ToggleSnap, NewScene2D, NewScene3D, RenameScene, DeleteScene,
+        ViewUI, IsolateUI, OpenSource, Versions
     };
+    struct Point { int x, y; };
 
   private:
     ContextMenu<Action> menu_;
@@ -16,9 +19,22 @@ class HierarchyMenu {
     const Document* document_{};
     std::uint64_t revision_{};
     int page_{}, index_{};
+    std::vector<int> selection_;
+    std::optional<Point> placement_;
+
+    void begin(int x, int y, Document& doc) {
+        document_ = &doc;
+        revision_ = doc.revision();
+        page_ = doc.edit.page;
+        index_ = doc.edit.index;
+        selection_ = doc.edit.selection();
+        placement_.reset();
+        menu_.open(x, y);
+    }
 
   public:
     bool active() const { return menu_.active(); }
+    auto placement() const { return placement_; }
     void close() { menu_.close(); }
     static Action shortcut(auto pressed, bool control, bool shift) {
         if (!control && pressed(Key::Insert)) return shift ? Action::Child : Action::New;
@@ -29,20 +45,41 @@ class HierarchyMenu {
         }
         return {};
     }
+    void openScenes(int x, int y, Document& doc, bool row) {
+        begin(x, y, doc);
+        items_ = {{"New 2D scene", {}, Action::NewScene2D}, {"New 3D scene", {}, Action::NewScene3D}};
+        if (row) {
+            items_.push_back({"New object", "Ins", Action::New});
+            items_.push_back({"Rename scene", {}, Action::RenameScene});
+            items_.push_back({"Delete scene", {}, Action::DeleteScene, doc.edit.data.scenes.size() > 1});
+        }
+    }
+    void openWidget(int x, int y, Document& doc) {
+        begin(x, y, doc);
+        items_ = {{"Isolate widget", {}, Action::IsolateUI}, {"View UI", {}, Action::ViewUI},
+                  {"Open source", {}, Action::OpenSource}};
+    }
+    void openView(int x, int y, const SceneEdits& edits, bool grid, bool snap) {
+        if (edits.document_.edit.object()) return open(x, y, edits);
+        begin(x, y, edits.document_);
+        placement_ = Point{x, y};
+        const bool spatial = edits.document_.edit.scene().spatial();
+        items_ = {{"New object here", {}, Action::New},
+                  {"Empty 2D here", {}, Action::Empty2D},
+                  {"Empty 3D here", {}, Action::Empty3D},
+                  {spatial ? "Reset camera" : "Fit canvas", "Home", Action::ResetView}};
+        if (!spatial) items_.push_back({grid ? "Hide grid" : "Show grid", {}, Action::ToggleGrid});
+        items_.push_back({snap ? "Disable snap" : "Enable snap", "S", Action::ToggleSnap});
+    }
     void open(int x, int y, const SceneEdits& edits) {
-        auto& doc = edits.document_;
-        auto& edit = doc.edit;
-        document_ = &doc;
-        revision_ = doc.revision();
-        page_ = edit.page;
-        index_ = edit.index;
-        menu_.open(x, y);
+        auto& edit = edits.document_.edit;
+        begin(x, y, edits.document_);
         items_ = {{"New object", "Ins", Action::New},
                   {"Empty 2D", "Ctrl+2", Action::Empty2D},
                   {"Empty 3D", "Ctrl+3", Action::Empty3D}};
         auto* object = edit.object();
         if (!object) return;
-        const auto selected = edit.selection();
+        const auto& selected = selection_;
         const bool single = selected.size() == 1;
         const bool movable = !edits.protectedSelection();
         const bool scene = edits.rootIndex < 0;
@@ -55,6 +92,7 @@ class HierarchyMenu {
         items_.push_back({"Rename", "F2", Action::Rename, single});
         items_.push_back({"Duplicate", "Ctrl+D", Action::Duplicate, movable});
         items_.push_back({"Move to root", "Ctrl+U", Action::Detach, movable && nested});
+        if (single) items_.push_back({"Add component", {}, Action::AddComponent});
         if (single && !object->origin.empty()) {
             items_.push_back({"View Origin", {}, Action::ViewOrigin});
             if (scene) {
@@ -67,20 +105,26 @@ class HierarchyMenu {
         }
         items_.push_back({"Delete", "Del", Action::Delete, movable && edit.scene().canErase(selected)});
     }
-    Action draw(Surface& ui, Document& doc, const Window* window) {
+    static bool writes(Action action) {
+        switch (action) {
+        case Action::Focus: case Action::ResetView: case Action::ToggleGrid: case Action::ToggleSnap:
+        case Action::ViewOrigin: case Action::ViewUI: case Action::IsolateUI: case Action::OpenSource:
+        case Action::Versions: case Action::None: return false;
+        default: return true;
+        }
+    }
+    Action draw(Surface& ui, Document& doc, const Window* window, bool readOnly = false, bool versions = false) {
         if (document_ != &doc || revision_ != doc.revision() || page_ != doc.edit.page || index_ != doc.edit.index ||
-            (ui.gestures.pressed & Editor::RightButton)) {
+            selection_ != doc.edit.selection() || (ui.gestures.pressed & Editor::RightButton)) {
             close();
             return {};
         }
-        if (window) {
-            if (window->isKeyPressed(Key::Escape)) return menu_.key(MenuKey::Cancel, items_);
-            if (window->isKeyPressed(Key::Up)) menu_.key(MenuKey::Up, items_);
-            if (window->isKeyPressed(Key::Down)) menu_.key(MenuKey::Down, items_);
-            if (window->isKeyPressed(Key::Enter) || window->isKeyPressed(Key::NumpadEnter))
-                return menu_.key(MenuKey::Accept, items_);
-        }
-        return menu_.draw(ui, {0, 0, ui.width, ui.height}, items_);
+        if (versions && (items_.empty() || items_.back().action != Action::Versions))
+            items_.push_back({"Version Control", ">", Action::Versions});
+        if (readOnly)
+            for (auto& item : items_)
+                if (writes(item.action)) item.enabled = false;
+        return menu_.draw(ui, window, items_);
     }
 };
 }

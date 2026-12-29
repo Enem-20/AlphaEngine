@@ -1,11 +1,14 @@
 #pragma once
 
 #include "AnimationDocument.hpp"
+#include "GraphMenu.hpp"
 #include "Surface.hpp"
 #include "InspectorNumber.hpp"
 
 namespace Editor {
 class AnimationTimeline {
+    enum class Action { None, Add, Curve, Remove, Play, Reset };
+    GraphMenu<Action> menu_;
     int scroll_{};
     float zoom_{1}, first_{}, down_{}, original_{};
     bool dragging_{}, scrubbing_{};
@@ -24,6 +27,25 @@ class AnimationTimeline {
     bool dragging() const { return dragging_ || scrubbing_; }
     void cancel() { dragging_ = scrubbing_ = false; }
     void zoom(float factor) { zoom_ = std::clamp(zoom_*factor,1.f,256.f); }
+    bool menuActive() const { return menu_.active(); }
+    Status drawMenu(Surface& ui,const Window* window,AnimationDocument& d) {
+        auto choice = menu_.draw(ui,window);
+        switch (choice.action) {
+        case Action::Add: return d.set(Anim::component(d.pose[d.bone].local,d.channel));
+        case Action::Remove: return d.removeKey();
+        case Action::Curve:
+            if (d.key()) {
+                auto key = *d.key();
+                key.curve = Anim::Curve(choice.index);
+                return d.changeKey(key);
+            }
+            break;
+        case Action::Play: d.play(); break;
+        case Action::Reset: reset(); break;
+        default: break;
+        }
+        return {};
+    }
     Status draw(Surface& ui, Box b, AnimationDocument& d) {
         if (d.tree() || b.w < 220 || b.h < 55) return {};
         if (revision_ != d.revision() || target_ != d.player.target) {
@@ -77,11 +99,14 @@ class AnimationTimeline {
             ui.text({std::min(tick,b.x+b.w-52),b.y,52,18},std::to_string(f),Palette::muted);
         }
         bool picked{};
+        const bool context = graphContext(ui) && ui.hover(b) && !dragging();
+        float at = ui.mouse.x < x-8 ? d.player.time : time(ui.mouse.x);
         for (int n = 0; n < rows && n+scroll_ < int(tracks.size()); ++n) {
             auto& track = tracks[n+scroll_];
             const int y = top+step*n;
-            bool clicked = ui.click({b.x,y,b.w,step});
-            if (clicked) {
+            Box row{b.x,y,b.w,step};
+            bool clicked = ui.click(row);
+            if (clicked || (context && ui.hover(row))) {
                 d.channel = track.channel;
                 d.bone = track.bone;
                 d.rest = false;
@@ -97,6 +122,7 @@ class AnimationTimeline {
                 const bool selected = d.channel == track.channel && d.bone == track.bone;
                 const bool held = dragging_ && selected && original_ == k->time;
                 Box hit{keyX-6,y+3,13,19};
+                if (context && ui.hover(hit)) at = k->time;
                 if (ui.click(hit)) {
                     d.seek(k->time);
                     down_ = ui.mouse.x;
@@ -113,6 +139,18 @@ class AnimationTimeline {
                 d.seek(time(ui.mouse.x));
                 return d.set(Anim::component(d.pose[d.bone].local,d.channel));
             }
+        }
+        if (context) {
+            d.rest = false;
+            d.seek(at);
+            menu_.open(ui);
+            if (auto* key = d.key()) {
+                for (int i=0; i<int(std::size(Anim::curves)); ++i)
+                    menu_.add(Anim::curves[i],Action::Curve,int(key->curve)!=i,{},i);
+                menu_.add("Remove key",Action::Remove,true,"Del");
+            } else menu_.add("Add key",Action::Add,true,"K");
+            menu_.add("Play from here",Action::Play,true,"Space");
+            menu_.add("Fit timeline",Action::Reset);
         }
         if (ui.click({x-7,b.y,span+15,b.h}) && !picked) scrubbing_ = true;
         const auto mouseX = ui.mouse.released && ui.mouse.hasEdgePositions ? ui.mouse.releaseX : ui.mouse.x;

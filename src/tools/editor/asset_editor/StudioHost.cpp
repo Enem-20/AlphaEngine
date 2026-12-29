@@ -2,11 +2,13 @@
 #include "AnimationStudio.hpp"
 #include "AudioStudio.hpp"
 #include "BehaviorStudio.hpp"
+#include "DialogueStudio.hpp"
 #include "EditorProject.hpp"
 #include "EffectStudio.hpp"
 #include "ShaderStudio.hpp"
 #include "WorldStudio.hpp"
 #include "TerrainStudio.hpp"
+#include "vcs/AccessHint.hpp"
 #include "vcs/VersionStudio.hpp"
 #include <variant>
 
@@ -25,7 +27,9 @@ constexpr StudioType types[]{{".anim.json", "AnimationStudio"},
 } // namespace
 
 struct StudioHost::Active {
-    std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio, WorldStudio, TerrainStudio, AudioStudio, Vcs::VersionStudio> studio;
+    std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio, WorldStudio, TerrainStudio,
+                 AudioStudio, DialogueStudio, Vcs::VersionStudio> studio;
+    bool confirmDiscard{};
 };
 StudioHost::StudioHost() = default;
 StudioHost::~StudioHost() = default;
@@ -36,20 +40,23 @@ std::string_view StudioHost::command(const std::filesystem::path& file) {
     return {};
 }
 bool StudioHost::handles(std::string_view key) {
-    return key == "VersionStudio" || std::ranges::any_of(types, [&](auto& t) { return key == t.key; });
+    return key == "VersionStudio" || key == "DialogueStudio" ||
+           std::ranges::any_of(types, [&](auto& t) { return key == t.key; });
 }
 Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
                         std::span<const ComponentSource> sources,
                         std::function<bool(const std::filesystem::path&)> modified,
-                        std::shared_ptr<const PlayApi> module, Document* document) {
+                        std::shared_ptr<const PlayApi> module, Document* document, Vcs::FileIntent intent) {
     if (active()) return fail("Finish the open tool first");
     auto next = std::make_unique<Active>();
     files_.modified = std::move(modified);
-    if (!path.empty())
+    if (!path.empty() && key != "VersionStudio")
         if (auto s = files_.check(path); !s) return s;
     Status result;
     if (key == "VersionStudio") {
-        result = next->studio.emplace<Vcs::VersionStudio>().open(project.root, path, files_);
+        result = next->studio.emplace<Vcs::VersionStudio>().open(project.root, path, files_, std::move(intent));
+    } else if (key == "DialogueStudio") {
+        result = next->studio.emplace<DialogueStudio>().open(path, files_);
     } else if (key == "AnimationStudio") {
         auto& animation = std::get<AnimationStudio>(next->studio);
         animation.files(&files_);
@@ -79,9 +86,36 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
     } else
         return fail("Unknown project tool");
     if (result) {
+        files_.blocked.clear();
+        checkout_.clear();
         state_ = std::move(next);
     }
     return result;
+}
+bool StudioHost::dirty() const {
+    return active() && std::visit([](const auto& tool) {
+        if constexpr (requires { tool.dirty(); }) return tool.dirty();
+        else return false;
+    }, state_->studio);
+}
+std::filesystem::path StudioHost::editPath() const {
+    if (!state_) return {};
+    return std::visit([](const auto& tool) -> std::filesystem::path {
+        if constexpr (requires { tool.editPath(); }) return tool.editPath();
+        else return {};
+    }, state_->studio);
+}
+void StudioHost::poll() {
+    if (auto* vcs = active() ? std::get_if<Vcs::VersionStudio>(&state_->studio) : nullptr) vcs->poll();
+}
+bool StudioHost::writing() const {
+    auto* vcs = active() ? std::get_if<Vcs::VersionStudio>(&state_->studio) : nullptr;
+    return vcs && vcs->writing();
+}
+Status StudioHost::review(const std::filesystem::path& path, Vcs::FileIntent intent) {
+    auto* vcs = active() ? std::get_if<Vcs::VersionStudio>(&state_->studio) : nullptr;
+    if (!vcs || !vcs->canRetarget()) return fail("Finish the current Version Control operation first");
+    return vcs->open(project.root, path, files_, std::move(intent));
 }
 bool StudioHost::typing() const {
     return active() && std::visit(
@@ -97,19 +131,86 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                       GameFrame& frame, Runtime* runtime) {
     const bool keep = std::visit(
         [&](auto& tool) {
-            if constexpr (requires { tool.draw(ui, events, window, dt, frame, runtime); })
-                tool.draw(ui, events, window, dt, frame, runtime);
-            else if constexpr (requires { tool.draw(ui, events, window, dt, frame); })
-                tool.draw(ui, events, window, dt, frame);
-            else if constexpr (requires { tool.draw(ui, events, window, dt); })
-                tool.draw(ui, events, window, dt);
-            else if constexpr (requires { tool.draw(ui, window, dt); })
-                tool.draw(ui, window, dt);
-            else
-                tool.draw(ui, window);
+            auto render = [&](const std::vector<TextInput::Input>& input, Window* keys) {
+                if constexpr (requires { tool.draw(ui, input, keys, dt, frame, runtime); })
+                    tool.draw(ui, input, keys, dt, frame, runtime);
+                else if constexpr (requires { tool.draw(ui, input, keys, dt, frame); })
+                    tool.draw(ui, input, keys, dt, frame);
+                else if constexpr (requires { tool.draw(ui, input, keys, dt); })
+                    tool.draw(ui, input, keys, dt);
+                else if constexpr (requires { tool.draw(ui, keys, dt); })
+                    tool.draw(ui, keys, dt);
+                else
+                    tool.draw(ui, keys);
+            };
+            // The dialogue graph and its text inspector both support read-only navigation.
+            if constexpr (requires { tool.editPath(); } && !std::is_same_v<std::decay_t<decltype(tool)>, DialogueStudio>) {
+                // The current document can change inside a studio, e.g. when opening a shader
+                // from a material. Always check the resolved source, never the launch argument.
+                const auto& path = tool.editPath();
+                const auto access = Vcs::OfflineEdits::access(path);
+                const bool readOnly = !Vcs::AccessHint::writable(access);
+                if (readOnly || state_->confirmDiscard) {
+                    const auto pointer = ui.mouse;
+                    const auto gestures = ui.gestures;
+                    ui.mouse.pressed = ui.mouse.down = ui.mouse.released = false;
+                    ui.gestures.pressed &= MiddleButton;
+                    ui.gestures.held &= MiddleButton | RightButton;
+                    ui.gestures.twice = ui.gestures.thrice = false;
+                    if constexpr (requires { tool.cancelDrag(); }) tool.cancelDrag();
+                    render({}, nullptr);
+                    ui.mouse = pointer;
+                    ui.gestures = gestures;
+                    ui.fill({0,0,ui.width,35},Palette::panel);
+                    const bool escape = window && window->isKeyPressed(Key::Escape);
+                    if (state_->confirmDiscard) {
+                        ui.text({10,5,ui.width-225,25},"Discard unsaved changes?",Palette::warning);
+                        if (ui.button({ui.width-209,5,98,25},"Discard")) return false;
+                        if (escape || ui.button({ui.width-106,5,96,25},"Cancel")) state_->confirmDiscard = false;
+                        return true;
+                    }
+                    int start = ui.width-202;
+                    if constexpr (requires { tool.previewControls(ui,0); }) {
+                        start -= 182;
+                        if (start > 140) tool.previewControls(ui,start);
+                    }
+                    Vcs::AccessHint::icon(ui, {8, 5, 18, 25}, access);
+                    ui.text({30,5,start-36,25},std::string(Vcs::AccessHint::title(access)) + "    " +
+                            path.filename().string(),Palette::warning);
+                    if (ui.button({ui.width-196,5,106,25},"Check out",true)) checkout_ = path;
+                    if (escape || ui.button({ui.width-85,5,77,25},"Close")) {
+                        if (!tool.dirty() && !typing()) return false;
+                        state_->confirmDiscard = true;
+                    }
+                    if (ui.hover({0, 0, start, 35})) Vcs::AccessHint::tooltip(ui, access);
+                    return true;
+                }
+            }
+            if (!files_.blocked.empty() && Vcs::OfflineEdits::editable(files_.blocked)) files_.blocked.clear();
+            // A generated companion can require a separate checkout at save time.
+            Box notice{0,ui.height-34,ui.width,34};
+            const bool show = !files_.blocked.empty();
+            const auto pointer = ui.mouse;
+            if (show && ui.hover(notice)) ui.mouse = {};
+            render(events, window);
+            ui.mouse = pointer;
+            if constexpr (requires { tool.takeCheckout(); }) checkout_ = tool.takeCheckout();
+            if (!files_.blocked.empty()) {
+                ui.fill(notice,Palette::panel);
+                Vcs::AccessHint::icon(ui, {8, notice.y+4, 18, 26}, Vcs::OfflineEdits::access(files_.blocked));
+                ui.text({30,notice.y+4,ui.width-225,26},"Required for save    " +
+                        files_.blocked.lexically_relative(project.root).generic_string(),Palette::warning);
+                if (ui.button({ui.width-188,notice.y+4,106,26},"Check out",true,show)) checkout_ = files_.blocked;
+                if (ui.button({ui.width-76,notice.y+4,68,26},"Hide",false,show)) files_.blocked.clear();
+                if (!files_.blocked.empty()) Vcs::AccessHint::draw(ui, files_.blocked, notice);
+            }
             return tool.active();
         },
         state_->studio);
-    if (!keep) state_.reset();
+    if (!keep) {
+        state_.reset();
+        checkout_.clear();
+        files_.blocked.clear();
+    }
 }
 } // namespace Editor

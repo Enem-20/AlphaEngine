@@ -49,7 +49,7 @@ class SceneView {
     }
     Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Document& document,
                 TransformTool& transform, const Navigation& nav, PreviewTiles& tiles, auto&& select,
-                auto&& selectGroup, auto&& surface, bool blocked, auto&& collectOverlay) {
+                auto&& selectGroup, auto&& surface, bool blocked, auto&& collectOverlay, bool readOnly = false) {
         using namespace Alpha::Engine::Levels;
         auto& edit = document.edit;
         active_ = true;
@@ -146,7 +146,7 @@ class SceneView {
         const bool pointing = !blocked && ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
-        if (transform.gizmoEnabled() && pointing && selected3D() &&
+        if (!readOnly && !nav.context && transform.gizmoEnabled() && pointing && selected3D() &&
             edit.selected(edit.index) &&
             edit.object()->parts.legacyCamera == false) {
             const int axis = TransformTool::hit3D(ui.mouse.x, ui.mouse.y, *edit.object(), eye, camera, frame,
@@ -160,7 +160,7 @@ class SceneView {
         auto marker = [](const Object& object) {
             return object.spatial() && !object.renderable() && object.parts.legacyCamera == false;
         };
-        if (!gizmoHit && pointing && ui.mouse.pressed) {
+        if (!gizmoHit && pointing && (ui.mouse.pressed || nav.context)) {
             auto pick = [&]() -> Result<int> {
                 for (int i = int(scene.objects.size()); i-- > 0;) {
                     const auto& object = scene.objects[i];
@@ -173,15 +173,15 @@ class SceneView {
             auto hit = pick();
             if (!hit) return fail(hit.error());
             const bool wasSelected = *hit >= 0 && edit.selected(*hit);
-            const bool modified = ui.gestures.control || ui.gestures.shift;
+            const bool modified = !nav.context && (ui.gestures.control || ui.gestures.shift);
             auto originalSelection = modified ? edit.selection() : std::vector<int>{};
             if (*hit >= 0 || !modified)
                 select(*hit, modified);
-            if (wasSelected && !modified && !ui.gestures.twice && !transform.gizmoEnabled() && edit.selected(*hit)) {
+            if (!readOnly && !nav.context && wasSelected && !modified && !ui.gestures.twice && !transform.gizmoEnabled() && edit.selected(*hit)) {
                 transform.selectAxis(0);
                 transform.begin(document, ui.mouse.x, ui.mouse.y);
             }
-            if (!wasSelected) marquee_.begin(ui.mouse, *hit, std::move(originalSelection));
+            if (!nav.context && !wasSelected) marquee_.begin(ui.mouse, *hit, std::move(originalSelection));
             if (ui.mouse.pressed && ui.gestures.twice && edit.object()) eye = update({.focus = true});
         }
         auto collect = [&](float left, float top, float right, float bottom, auto include) {
@@ -228,7 +228,7 @@ class SceneView {
             TransformTool::collider3D(runtime.draw(), frame, *edit.object(), eye, camera);
         if (!animation_.error().empty())
             ui.text({frame.x+6,frame.y+4,frame.w-12,23},animation_.error(),Palette::error);
-        if (transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
+        if (!readOnly && transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
             edit.object()->parts.legacyCamera == false)
             TransformTool::draw3D(ui, frame, *edit.object(), eye, camera, transform.mode(), transform.activeAxis());
         return result;

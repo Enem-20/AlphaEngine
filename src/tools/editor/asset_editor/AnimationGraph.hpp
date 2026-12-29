@@ -12,6 +12,10 @@ class AnimationGraph {
     int drag_{-1}, offsetX_{}, offsetY_{};
     bool middle_{};
     int link_{-1}, selected_{-1};
+    enum class Action { None, Auto, Reset, Cancel, Link, Play, Edit, Copy, Delete, Clip, Tree,
+                        Start, End, Remove, Earlier, Later };
+    GraphMenu<Action> menu_;
+    Node insertion_{};
     static int index(Anim::Target target, unsigned clips) {
         return int(target.index + (target.tree ? clips : 0));
     }
@@ -22,8 +26,7 @@ class AnimationGraph {
         bool hit{};
         auto stroke = [&](int x,int y,int dx,int dy) {
             auto line = view_.project({x,y,dx,dy});
-            ui.fill(line,color);
-            hit |= ui.click({line.x-3,line.y-3,line.w+6,line.h+6});
+            hit |= graphStroke(ui,line,color);
         };
         int x = from.x+width, y = from.y+height/2;
         int end = to.x-10, row = to.y+height/2;
@@ -43,21 +46,103 @@ class AnimationGraph {
         ui.textWithFont(view_.project({end-3,row-11,14,22}),">",color,"",14*view_.scale,true);
         return hit;
     }
+    void reset() {
+        nodes_.clear();
+        view_ = {};
+        cancel();
+    }
+    void openMenu(Surface& ui, AnimationDocument& d, int hit, int x, int y) {
+        const auto& asset = d.asset();
+        const bool clips = asset.clips.size() < Anim::File::maxClips;
+        menu_.open(ui);
+        if (linking()) menu_.add("Cancel transition",Action::Cancel,true,"Esc");
+        if (hit >= 0) {
+            auto state = target(hit,unsigned(asset.clips.size()));
+            if (state != d.player.target) d.select(state);
+            menu_.add("Start transition",Action::Link,
+                      nodes_.size()>1 && asset.transitions.size()<Anim::File::maxTransitions,{},hit);
+            menu_.add("Play from start",Action::Play);
+            menu_.add(state.tree ? "Edit blend tree" : "Edit clip",Action::Edit);
+            if (!state.tree) {
+                insertion_ = {nodes_[hit].x+24,nodes_[hit].y+height+12};
+                menu_.add("Duplicate clip",Action::Copy,clips);
+            }
+            menu_.add(state.tree ? "Delete blend tree" : "Delete clip",Action::Delete,bool(d.canRemoveTarget()),{},hit);
+        } else {
+            insertion_ = {x-width/2,y-height/2};
+            menu_.add("Add clip",Action::Clip,clips);
+            menu_.add("Add blend tree",Action::Tree,asset.blends.size()<Anim::File::maxBlends);
+            menu_.add("Auto layout",Action::Auto);
+            menu_.add("Reset view",Action::Reset);
+        }
+    }
 public:
     void cancel() { drag_=link_=-1; }
     bool linking() const { return link_>=0; }
+    bool menuActive() const { return menu_.active(); }
+    void edgeMenu(Surface& ui, const AnimationDocument& d, int edge, int& scroll) {
+        scroll = selected_ = edge;
+        menu_.open(ui);
+        menu_.add("Play from source",Action::Start);
+        menu_.add("Select destination",Action::End);
+        menu_.add("Move earlier",Action::Earlier,edge>0);
+        menu_.add("Move later",Action::Later,edge+1<int(d.asset().transitions.size()));
+        menu_.add("Delete transition",Action::Remove);
+    }
+    static Status remove(AnimationDocument& d, int i) {
+        return d.edit("Remove transition",[&](auto& a) { a.transitions.erase(a.transitions.begin()+i); });
+    }
+    void drawMenu(Surface& ui,const Window* window,AnimationDocument& d,AnimationControls& c,int& scroll) {
+        auto choice = menu_.draw(ui,window);
+        if (choice.action == Action::None) return;
+        cancel();
+        switch (choice.action) {
+        case Action::Auto: reset(); break;
+        case Action::Reset: view_ = {}; break;
+        case Action::Link: link_ = choice.index; break;
+        case Action::Play: d.seek(0); d.play(); break;
+        case Action::Edit: d.machine = false; break;
+        case Action::Delete:
+            c.report(d.removeTarget());
+            if (!c.failed) nodes_.erase(nodes_.begin()+choice.index);
+            break;
+        case Action::Clip: case Action::Tree: case Action::Copy: {
+            c.report(choice.action == Action::Tree ? d.addTree() : d.addClip(choice.action == Action::Copy));
+            if (!c.failed) {
+                const int i = index(d.player.target,unsigned(d.asset().clips.size()));
+                nodes_.insert(nodes_.begin()+i,insertion_);
+            }
+            break;
+        }
+        case Action::Start:
+            d.select(d.asset().transitions[selected_].from);
+            d.seek(0);
+            d.play();
+            break;
+        case Action::End: d.select(d.asset().transitions[selected_].to); break;
+        case Action::Earlier: case Action::Later: {
+            const int next = selected_ + (choice.action == Action::Earlier ? -1 : 1);
+            c.report(d.edit("Transition priority",[&](auto& a) {
+                std::swap(a.transitions[selected_],a.transitions[next]);
+            }));
+            if (!c.failed) scroll = selected_ = next;
+            break;
+        }
+        case Action::Remove:
+            c.report(remove(d,selected_));
+            selected_ = -1;
+            break;
+        default: break;
+        }
+    }
     void draw(Surface& ui,Box bounds,AnimationDocument& d,AnimationControls& c,unsigned input,int& scroll) {
         unsigned clips=unsigned(d.asset().clips.size()), count=clips+unsigned(d.asset().blends.size());
         if (nodes_.size()!=count) { cancel(); nodes_.clear(); }
         Box body{bounds.x,bounds.y+30,bounds.w,bounds.h-30};
-        if (ui.button({bounds.x+7,bounds.y+3,55,22},"Auto")) {
-            nodes_.clear();
-            view_ = {};
-            cancel();
-        }
+        if (ui.button({bounds.x+7,bounds.y+3,55,22},"Auto")) reset();
         if (linking() && ui.button({bounds.x+66,bounds.y+3,60,22},"Cancel")) cancel();
         ui.text({bounds.x+133,bounds.y+3,bounds.w-138,22},linking() ?
-            "Select a destination state" : "Wheel zoom    MMB pan    + to connect    Click a line to edit",Palette::secondary);
+            "Select a destination state" : "RMB menu    Wheel zoom    MMB pan    + to connect",Palette::secondary);
         if (nodes_.empty()) {
             const int columns=std::max(1,bounds.w/(width+80));
             for (int i=0;i<int(count);++i)
@@ -83,9 +168,10 @@ public:
             if (drag_>=0) nodes_[drag_] = {x-offsetX_,y-offsetY_};
             auto plus = [&](Node p) { return view_.project({p.x+width-29,p.y+13,25,24}); };
             int hit=-1;
+            const bool context = graphContext(ui) && !c.field.active() && drag_==-1;
             for (int i=0;i<int(count);++i) {
                 auto p=nodes_[i];
-                if (ui.click(view_.project({p.x,p.y,width,height}))) hit=i;
+                if ((context || ui.mouse.pressed) && ui.hover(view_.project({p.x,p.y,width,height}))) hit=i;
             }
             auto& edges=d.asset().transitions;
             if (selected_>=int(edges.size())) selected_=-1;
@@ -113,7 +199,10 @@ public:
                 ui.textWithFont(plus(p),"+",Palette::text,"",font,true);
                 if (active) ui.fill(view_.project({p.x,p.y+height-3,int(width*d.player.time/d.duration()),3}),Palette::handle);
             }
-            if (hit>=0) {
+            if (context) {
+                if (hit<0 && edgeHit>=0) edgeMenu(ui,d,edgeHit,scroll);
+                else openMenu(ui,d,hit,x,y);
+            } else if (hit>=0) {
                 auto p=nodes_[hit];
                 if (linking() && link_!=hit) {
                     scroll=selected_=int(edges.size());
@@ -128,7 +217,7 @@ public:
                     offsetX_=x-p.x;
                     offsetY_=y-p.y;
                 }
-            } else if (edgeHit>=0) scroll=selected_=edgeHit;
+            } else if (edgeHit>=0 && ui.mouse.pressed) scroll=selected_=edgeHit;
             else if (ui.mouse.pressed) {
                 cancel();
                 startPan(false);

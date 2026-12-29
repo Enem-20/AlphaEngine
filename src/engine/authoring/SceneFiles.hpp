@@ -79,6 +79,10 @@ class SceneFiles {
         const std::string& after;
     };
 
+    std::string_view sourcePath(const std::string& name) const {
+        const auto file = saved_.find(name);
+        return file == saved_.end() ? std::string_view{} : std::string_view(file->second.path);
+    }
     bool references(std::string_view path) const {
         return std::ranges::any_of(order_, [&](std::string_view ref) {
             return ref.starts_with(path) && (ref.size() == path.size() || ref[path.size()] == '/');

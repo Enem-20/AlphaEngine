@@ -7,7 +7,7 @@
 #include "LiveReload.hpp"
 #include "LivePanelSourcesChecks.hpp"
 #include "ShaderGraphChecks.hpp"
-#include "StudioHost.hpp"
+#include "StudioTabs.hpp"
 #include "WorldChecks.hpp"
 #include "TerrainChecks.hpp"
 #include "VersionChecks.hpp"
@@ -65,7 +65,113 @@ Status effects(const std::filesystem::path& root) {
     return {};
 }
 
-Status behaviors(const std::filesystem::path& root) {
+Status checkStudioAccess(const std::filesystem::path& base, Surface& ui, Runtime& runtime) {
+    using Vcs::OfflineEdits;
+    auto root = base / "game";
+    auto path = root / "src/systems/Locked.ecs.json";
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    Behavior::Graph graph;
+    graph.nodes = {{Behavior::Constant}};
+    auto bytes = graph.encode();
+    if (ec || !bytes || !writeDocumentFile(path, *bytes)) return fail("Failed to prepare a protected ECS graph");
+    struct Restore {
+        std::filesystem::path previous;
+        ~Restore() {
+            OfflineEdits::release();
+            project.root = std::move(previous);
+        }
+    } restore{std::exchange(project.root, root)};
+    if (auto s = OfflineEdits::set(root, true, base / "cache"); !s) return s;
+    StudioHost host;
+    GameFrame frame;
+    auto click = [&](int x, int y) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=float(y), .pressed=true, .inside=true};
+        ui.gestures.pressed = LeftButton;
+        host.draw(ui, {}, nullptr, 0, frame);
+    };
+    if (auto s = host.open("BehaviorStudio", path, {}, {}); !s) return s;
+    click(190, 64); // Add constant
+    click(ui.width-145, 15);
+    if (host.takeCheckout() != path || !host.takeCheckout().empty() || OfflineEdits::editable(path))
+        return fail("Studio checkout must be explicit and target the open graph");
+    click(ui.width-44, 15);
+    if (host.active()) return fail("Read-only graph accepted an edit before checkout");
+    if (auto s = host.open("BehaviorStudio", path, {}, {}); !s) return s;
+    OfflineEdits::confirmOpened(path);
+    click(190, 64);
+    OfflineEdits::invalidate(path);
+    click(ui.width-44, 15);
+    if (!host.active()) return fail("Loss of checkout discarded an unsaved graph");
+    click(ui.width-155, 15);
+    if (host.active() || readDocumentFile(path).value_or("") != *bytes)
+        return fail("Discarding a protected graph changed the file");
+    OfflineEdits::confirmOpened(path);
+    const auto second = path.parent_path() / "Other.ecs.json";
+    if (auto result = writeDocumentFile(second, *bytes); !result) return result;
+    OfflineEdits::confirmOpened(second);
+    StudioTabs tabs;
+    auto press = [&](int x, int y, bool blocked = false, bool valid = true) -> Status {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=float(y < 0 ? ui.height - 16 : y), .pressed=true, .inside=true};
+        ui.gestures.pressed = LeftButton;
+        if (auto status = tabs.begin(ui, runtime, 0, blocked, [&] { return valid; }); !status) return status;
+        if (tabs.active()) tabs.draw(ui, {}, nullptr, 0, frame, &runtime);
+        return {};
+    };
+    if (auto result = tabs.open("BehaviorStudio", path, {}, {}); !result) return result;
+    if (!press(190,64) || !tabs.dirty() || !press(32,-1,true) || !tabs.active() ||
+        !press(32,-1) || tabs.active() || !tabs.owns(path) || !press(155,-1,false,false) || tabs.active())
+        return fail("Studio tab bypassed a modal, discarded a draft or left an invalid field");
+    if (auto result = tabs.open("BehaviorStudio", second, {}, {}); !result) return result;
+    if (tabs.dirty() || !press(155,-1) || !tabs.dirty() || !press(310,-1) || tabs.dirty() ||
+        !tabs.open("BehaviorStudio", path, {}, {}) || !tabs.dirty() || readDocumentFile(path).value_or("") != *bytes)
+        return fail("Switching or reopening graph tabs lost or cross-applied a draft");
+    const auto dialogue = root / "assets/dialogues/en.json";
+    const auto locale = root / "assets/dialogues/fr.json";
+    std::filesystem::create_directories(dialogue.parent_path(), ec);
+    constexpr auto text = R"({"characters":[{"id":"p","name":"P"}],"nodes":[
+        {"id":"a","characterId":"p","sentences":["Hello"],"nextId":null,"options":[]}]})";
+    if (ec || !writeDocumentFile(dialogue, text) || !writeDocumentFile(locale, text) ||
+        !writeDocumentFile(root / "assets/dialogue.json",
+                           R"({"entry":"a","locales":["dialogues/en.json","dialogues/fr.json"]})"))
+        return fail("Failed to prepare a dialogue tab");
+    if (!StudioHost::handles("DialogueStudio") || !StudioHost::command(dialogue).empty() ||
+        host.open("DialogueStudio", dialogue, {}, [](const auto&) { return true; }))
+        return fail("Dialogue tab bypassed an unsaved workspace draft");
+    bool conflict = false;
+    if (auto s = host.open("DialogueStudio", dialogue, {}, [&](const auto& path) {
+            return conflict && path == locale;
+        }); !s) return s;
+    click(176, 55); // Check out
+    if (host.takeCheckout() != dialogue || host.dirty() || host.editPath() != dialogue)
+        return fail("Dialogue tab checkout targeted the wrong document");
+    OfflineEdits::release();
+    click(176, 55); // Add node
+    if (!host.dirty()) return fail("Dialogue tab did not retain its graph edits");
+    click(ui.width-52, 20);
+    if (!host.active()) return fail("Closing a dialogue tab lost unsaved edits");
+    click(434, 22); // Cancel
+    const int inspector = ui.width - std::clamp(ui.width / 3, 385, 650);
+    conflict = true;
+    click(inspector + 22, 80); // Save with a conflicting workspace draft
+    if (!host.dirty() || !host.changes().empty() || readDocumentFile(dialogue).value_or("") != text ||
+        readDocumentFile(locale).value_or("") != text)
+        return fail("Dialogue tab overwrote another draft");
+    conflict = false;
+    click(inspector + 22, 80);
+    auto changed = host.changes();
+    if (host.dirty() || !changed.contains(dialogue) || !changed.contains(locale) ||
+        readDocumentFile(dialogue).value_or("") == text || readDocumentFile(locale).value_or("") == text)
+        return fail("Dialogue tab did not save or report all changed locales");
+    click(ui.width-52, 20);
+    if (host.active()) return fail("Clean dialogue tab did not close");
+    ui.begin(nullptr);
+    return {};
+}
+
+Status behaviors(const std::filesystem::path& root, Surface& ui) {
     using namespace Behavior;
     ComponentSource source;
     source.value.type = "Stats";
@@ -100,6 +206,27 @@ Status behaviors(const std::filesystem::path& root) {
     auto header = root / "src/systems/Behavior1System.hpp";
     if (!files.changes.contains(path) || !files.changes.contains(header) || editor.dirty())
         return fail("Graph and system were not saved together");
+    auto click = [&](int x, int y, bool right=false) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=float(y), .pressed=!right, .inside=true};
+        ui.gestures.pressed = right ? RightButton : LeftButton;
+        editor.draw(ui, {}, nullptr, 0);
+    };
+    click(298,199,true); // Wire from Read to Write
+    click(310,211);
+    if (!editor.dirty() || editor.save()) return fail("ECS wire menu missed the connected input");
+    click(610,240,true);
+    click(245,18); // Outside click dismisses the menu without pressing Undo.
+    if (!editor.dirty()) return fail("ECS menu click reached the toolbar");
+    click(245,18);
+    if (editor.dirty()) return fail("ECS menu disconnect was not one undo step");
+    click(610,240,true);
+    click(625,252);
+    click(625,274);
+    if (!editor.dirty()) return fail("ECS menu did not insert a constant");
+    click(245,18);
+    if (editor.dirty()) return fail("ECS menu insertion was not one undo step");
+    ui.begin(nullptr);
     BehaviorStudio next;
     if (auto s = next.open(root, path, {&source, 1}); !s) return s;
     if (!next.save() || !writeDocumentFile(header, "manual") || next.save() ||
@@ -171,7 +298,7 @@ Status reload(const std::filesystem::path& root) {
     return {};
 }
 } // namespace
-Status checkStudios(const std::filesystem::path& root) {
+Status checkStudios(const std::filesystem::path& root, Surface& ui, Runtime& runtime) {
     if (StudioHost::command("Foo.anim.json") != "AnimationStudio" ||
         StudioHost::command("main.mixer.json") != "AudioStudio" ||
         StudioHost::command("Foo.shadergraph.json") != "ShaderStudio" ||
@@ -181,6 +308,7 @@ Status checkStudios(const std::filesystem::path& root) {
         StudioHost::command("Foo.fx.json") != "EffectStudio" || !StudioHost::command("other.json").empty())
         return fail("Studio file routing mismatch");
     if (auto s = checkAnimation(root / "animation"); !s) return s;
+    if (auto s = checkAnimationMenus(ui); !s) return s;
     if (auto s = checkAudioAssets(root / "audio"); !s) return s;
     if (auto s = checkShaderGraph(root / "shaders"); !s) return s;
     if (auto s = checkRecentProjects(); !s) return s;
@@ -189,7 +317,8 @@ Status checkStudios(const std::filesystem::path& root) {
     if (auto s = checkTerrainStudio(root / "terrain"); !s) return s;
     if (auto s = checkWorldEditor(root / "world"); !s) return s;
     if (auto s = effects(root); !s) return s;
-    if (auto s = behaviors(root); !s) return s;
+    if (auto s = behaviors(root,ui); !s) return s;
+    if (auto s = checkStudioAccess(root / "studio-access", ui, runtime); !s) return s;
     if (auto s = checkBehaviorLogic(); !s) return s;
     if (auto s = checkLivePanelSources(root); !s) return s;
     return reload(root / "reload");

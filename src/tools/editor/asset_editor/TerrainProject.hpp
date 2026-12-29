@@ -66,6 +66,8 @@ class TerrainProject {
     Status apply() {
         if (!document_ || document_->edit.page != page_ || document_->revision() != revision_)
             return fail("Scene changed. Reopen terrain to apply it");
+        if (draft.files)
+            if (auto s = draft.files->requireEdit(document_->sceneFile()); !s) return s;
         auto bytes = draft.value.encode();
         if (!bytes) return fail(bytes.error());
         const auto assets = draft.root / "assets";

@@ -201,6 +201,11 @@ class Document {
     bool dirty{};
     explicit Document(std::filesystem::path path, bool draft = false) : path_(std::move(path)), draft_(draft) {}
     const std::filesystem::path& path() const { return path_; }
+    std::filesystem::path sceneFile() const {
+        if (edit.page < 0 || std::size_t(edit.page) >= edit.data.scenes.size()) return {};
+        auto ref = files_.sourcePath(edit.data.scenes[edit.page].name);
+        return ref.empty() ? std::filesystem::path{} : path_.parent_path() / ref;
+    }
     bool usesFile(const std::filesystem::path& entry) const {
         if (path_.empty()) return false;
         const auto index = path_.lexically_relative(entry);
@@ -227,6 +232,7 @@ class Document {
         auto bytes = readDocumentFile(file);
         if (!bytes)
             return fail(bytes.error());
+        Vcs::OfflineEdits::preview(file);
         auto& version = versions_.try_emplace(name, *bytes, *bytes).first->second;
         if (version.saved != *bytes)
             return fail("Origin changed on disk. Reopen the project before applying.");
@@ -290,6 +296,10 @@ class Document {
         const auto page = edit.page;
         edit = {std::move(*file)};
         if (schemaChanged && page >= 0 && std::size_t(page) < edit.data.scenes.size()) edit.page = page;
+        if (Vcs::OfflineEdits::active()) {
+            Vcs::OfflineEdits::preview(path_);
+            Vcs::OfflineEdits::preview(sceneFile());
+        }
         ++revision_;
         for (const auto& [name, version] : versions_)
             if (version.initial != version.saved)

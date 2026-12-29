@@ -35,6 +35,11 @@ class CanvasView {
     Status draw(GameFrame& frame, const Navigation& navigation, Options options, bool& styled,
                 auto select, auto selectGroup, auto spriteFor, auto previewSurface, Backdrop backdrop = {}) {
         const auto [view, area, fit, snap, grid, dialogue, readOnly, shared] = options;
+        if (readOnly) {
+            transform.cancel();
+            dragging_ = false;
+            movingBranch_.clear();
+        }
         constexpr bool overlay = !std::is_same_v<Backdrop, std::nullptr_t>;
         auto& marquee = shared ? *shared : marquee_;
         const int cw = document.edit.scene().canvasWidth, ch = document.edit.scene().canvasHeight;
@@ -79,7 +84,7 @@ class CanvasView {
                               !marquee.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
-        if (!readOnly && transform.gizmoEnabled() && pointing && ui.hover(visible) && selected2D() &&
+        if (!readOnly && !navigation.context && transform.gizmoEnabled() && pointing && ui.hover(visible) && selected2D() &&
             edit.selected(edit.index)) {
             const auto& active = *edit.object();
             const float cx = originX + active.x * scale, cy = originY + active.y * scale;
@@ -92,7 +97,7 @@ class CanvasView {
             }
         }
         int hit = -1;
-        if (!gizmoHit && pointing && ui.mouse.pressed) {
+        if (!gizmoHit && pointing && (ui.mouse.pressed || navigation.context)) {
             auto originalSelection = edit.selection();
             for (int i = int(objects.size()) - 1; ui.hover(visible) && i >= 0; --i) {
                 auto& o = objects[i];
@@ -101,6 +106,7 @@ class CanvasView {
                                    : !marker(o).contains(ui.mouse.x, ui.mouse.y))
                     continue;
                 hit = i;
+                if (navigation.context) break;
                 const bool wasSelected = edit.selected(i);
                 if (wasSelected && !ui.gestures.control && !ui.gestures.shift)
                     selectGroup(edit.selection(), i, edit.index);
@@ -133,7 +139,9 @@ class CanvasView {
                 dragging_ = true;
                 break;
             }
-            if ((!overlay || hit >= 0) && (hit < 0 || !std::ranges::contains(originalSelection, hit))) {
+            if (navigation.context) {
+                if (!overlay || hit >= 0) select(hit, false);
+            } else if ((!overlay || hit >= 0) && (hit < 0 || !std::ranges::contains(originalSelection, hit))) {
                 const bool additive = ui.gestures.control || ui.gestures.shift;
                 if (hit < 0 && !additive) select(-1, false);
                 if (!additive) originalSelection.clear();

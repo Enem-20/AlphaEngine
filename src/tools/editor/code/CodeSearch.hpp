@@ -65,8 +65,8 @@ class CodeSearch {
         locate(d, back ? std::min(d.cursor, d.anchor) : std::max(d.cursor, d.anchor), back, empty);
     }
     void replace(CodeDocument& d, bool all) {
-        if (d.readOnly) {
-            error_ = "Read-only file";
+        if (!d.editable()) {
+            error_ = d.readOnlyReason();
             return;
         }
         refresh(d);

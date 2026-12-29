@@ -34,6 +34,10 @@ inline Status checkDisplayScale() {
     if (result.count != 2 || result.commands[0].points[0].x != 11 ||
         result.commands[1].points[0].x != 30 || result.commands[1].points[2].y != 240)
         return fail("Scale affected commands outside the editor preview");
+    frame.setLayer(1, DrawCommand::Layer::Window);
+    scale.present(frame, 0);
+    if (result.commands[0].points[0].x != 17 || result.commands[1].points[0].x != 30)
+        return fail("Main window rescaled a detached preview");
     return {};
 }
 

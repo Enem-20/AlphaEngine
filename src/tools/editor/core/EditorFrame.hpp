@@ -6,6 +6,7 @@
 #include "ScriptInspector.hpp"
 #include <Alpha/Engine/Authoring/PropertyAccess.hpp>
 #include <map>
+#include <ranges>
 
 namespace Editor {
 
@@ -235,10 +236,27 @@ class EditorFrame {
             if (!q.write) return q.string(dockTab);
             if (!q.text || q.input().size() > 64) return false;
             drawing.dockTab = q.input();
+            // Existing projects can still be running an Editor.lua without dockTitle.
+            // Only consider the row of tab buttons immediately preceding this selection.
+            if (drawing.dockTitles.empty() && !drawing.items.empty()) {
+                const auto row = drawing.items.back().box;
+                for (const auto& item : drawing.items | std::views::reverse) {
+                    if (item.kind != "Button" || item.box.y != row.y || item.box.h != row.h) break;
+                    if (item.text == "Console" || item.text == "Con") drawing.dockTitles["Console"] = item.box;
+                    if (item.text == "Output" || item.text == "Out") drawing.dockTitles["Output"] = item.box;
+                    if (item.text == "Terminal" || item.text == "Term") drawing.dockTitles["Terminal"] = item.box;
+                }
+            }
             return true;
         }
         if (key == "dockRequested" && !q.write)
             return q.number(dockRequested, true);
+        if (key == "dockTitle" && q.write && q.text && q.input().size() <= 64) {
+            if (drawing.items.empty() || drawing.items.back().kind != "Button") return false;
+            // The title may be localized or abbreviated. Keep the pane identity with its hit target.
+            drawing.dockTitles.insert_or_assign(std::string(q.input()), drawing.items.back().box);
+            return true;
+        }
         if (key == "terminalDock" && q.write && !q.text && q.boolean && *q.boolean) {
             drawing.terminalDock = q.value != 0;
             return true;
@@ -508,6 +526,7 @@ class EditorFrame {
         CodeReads reads;
         std::vector<Item> items;
         std::map<std::string, Box, std::less<>> panes;
+        std::map<std::string, Box, std::less<>> dockTitles;
         bool sceneHeader{true};
         bool terminalDock{};
         std::string dockTab;

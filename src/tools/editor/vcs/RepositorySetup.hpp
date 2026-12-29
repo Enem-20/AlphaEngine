@@ -168,10 +168,14 @@ class RepositorySetup {
             else
                 result.status = workspace.apply(commands, *p4, task != Task::Test, task == Task::Create);
             if (result.status && task != Task::Load && task != Task::Test) {
-                OfflineEdits::release();
-                if (task != Task::Git && !OfflineEdits::set(root, true))
+                if (task == Task::Git) {
+                    if (OfflineEdits::bound(root)) result.status = OfflineEdits::set(root, false);
+                    if (result.status) OfflineEdits::release();
+                } else if (!OfflineEdits::set(root, true)) {
+                    OfflineEdits::protectUnavailable(root);
                     result.status =
                         Alpha::Engine::fail("Workspace saved. Check user cache permissions and reopen Setup");
+                }
             }
             response_ = std::move(result);
             done_.store(true, std::memory_order_release);
@@ -198,6 +202,7 @@ class RepositorySetup {
 
   public:
     bool active() const { return bool(form_); }
+    bool writing() const { return worker_.joinable() && task_ != Task::Load && task_ != Task::Test; }
     bool typing() const { return active() && form_->focus != None; }
     void open(const Path& root, Provider provider) {
         if (active()) return;
@@ -285,6 +290,9 @@ class RepositorySetup {
             ui.text({x, y + 193, 746, 24}, "Keep passwords and tokens out of URLs. Use Git's credential manager.",
                     Palette::muted);
             ui.text({x, y + 221, 746, 24}, "No files will be staged, committed or pushed.", Palette::muted);
+            if (OfflineEdits::bound(form.root))
+                ui.text({x, y + 249, 746, 24}, "Saving Git settings will turn off Perforce checkout protection.",
+                        Palette::warning);
         }
         if (form.confirm) {
             const auto action = *form.confirm;

@@ -275,7 +275,21 @@ class AnimationDocument {
         if (status) select({unsigned(asset().blends.size()-1),true});
         return status;
     }
-    Status removeTarget() {
+    Status addBranch() {
+        auto status = edit("Add input",[&](auto& a) {
+            auto& list = a.blends[player.target.index].branches;
+            list.push_back({list.back().threshold+1,{}});
+        });
+        if (status) branch = unsigned(blend().branches.size()-1);
+        return status;
+    }
+    Status removeBranch() {
+        return edit("Remove input",[&](auto& a) {
+            auto& list = a.blends[player.target.index].branches;
+            list.erase(list.begin()+branch);
+        });
+    }
+    Status canRemoveTarget() const {
         auto target = player.target;
         for (const auto& layer : asset().layers)
             if (!target.tree && layer.clip==target.index) return Alpha::Engine::fail("Remove the layer first");
@@ -285,6 +299,11 @@ class AnimationDocument {
         for (auto& b : asset().blends)
             for (auto& child : b.branches)
                 if (child.target == target) return Alpha::Engine::fail("Still used by " + b.name);
+        return {};
+    }
+    Status removeTarget() {
+        if (auto valid = canRemoveTarget(); !valid) return valid;
+        auto target = player.target;
         auto result = edit("Remove motion",[&](Asset& data){
             if (!target.tree)
                 for (auto& layer : data.layers) if (layer.clip>target.index) --layer.clip;

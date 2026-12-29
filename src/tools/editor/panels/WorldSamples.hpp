@@ -72,7 +72,7 @@ private:
         using namespace Alpha::Engine::Physics;
         const auto scale = obj.transform().scale;
         if (auto* body = obj.getComponent<RigidBody2D>()) {
-            auto* r = obj.getComponent<Rectangle>();
+            auto* r = obj.getComponent<Alpha::Engine::Rectangle>();
             auto size = ColliderSize::forObject(obj, {r ? r->width : 1.f, r ? r->height : 1.f, 1.f});
             sample.extent = {size.x * scale.x, size.y * scale.y, 0};
             sample.collider = body->circle ? "Circle" : body->capsule ? "Capsule" : "Box 2D";

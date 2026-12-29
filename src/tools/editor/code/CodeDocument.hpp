@@ -97,6 +97,14 @@ class CodeDocument {
   public:
     std::filesystem::path path;
     bool readOnly{};
+    bool editable() const { return !readOnly && (path.empty() || Vcs::OfflineEdits::editable(path)); }
+    std::string readOnlyReason() const {
+        if (!readOnly) {
+            auto status = Vcs::OfflineEdits::access(path);
+            if (!status.message.empty()) return status.message;
+        }
+        return "Read-only file";
+    }
     std::string text;
     std::size_t cursor{}, anchor{};
     std::vector<std::string> choices;
@@ -202,7 +210,7 @@ class CodeDocument {
         move(atColumn(lineStart(row(cursor) + dir), column(cursor)), extend);
     }
     void indent(bool remove) {
-        if (readOnly) return;
+        if (!editable()) return;
         if (!remove && cursor == anchor) {
             replace(std::string(4 - column(cursor) % 4, ' '));
             return;
@@ -238,7 +246,7 @@ class CodeDocument {
         }
     }
     void newline() {
-        if (readOnly) return;
+        if (!editable()) return;
         const auto from = std::min(cursor, anchor), to = std::max(cursor, anchor);
         auto start = begin(from), i = start;
         while (i < from && (text[i] == ' ' || text[i] == '\t')) ++i;
@@ -271,7 +279,7 @@ class CodeDocument {
         return text.substr(std::min(anchor, cursor), std::max(anchor, cursor) - std::min(anchor, cursor));
     }
     void replace(std::string value) {
-        if (readOnly) return;
+        if (!editable()) return;
         if (value.empty() && cursor == anchor) return;
         auto pos = std::min(cursor, anchor);
         auto before = selection();
@@ -291,13 +299,13 @@ class CodeDocument {
         commit(TextChange{pos, std::move(before), std::move(value)}, std::move(label));
     }
     void commit(TextChange change, std::string label) {
-        if (readOnly || change.empty()) return;
+        if (!editable() || change.empty()) return;
         auto& stored = history_.append(std::move(label), std::move(change));
         replay(stored, true, history_.head());
     }
     const auto& history() const { return history_; }
     void checkout(unsigned id) {
-        if (readOnly) return;
+        if (!editable()) return;
         history_.visit(id, [&](const TextChange& change, bool forward) { replay(change, forward, id); });
     }
     void undo(bool redo = false) { checkout(history_.target(redo)); }
@@ -308,6 +316,7 @@ class CodeDocument {
     void suggest(bool force = false) {
         choices.clear();
         semantic_.clear();
+        if (!editable()) return;
         schemaChoices_ = false;
         contextKind_ = CodeKind::Unknown;
         choice = 0;
@@ -356,7 +365,7 @@ class CodeDocument {
     }
     void suggestions(std::vector<CodeSuggestion> items) {
         // Keep SDK-specific completions that the general language server cannot infer.
-        if (items.empty() || choice != 0 || cursor < prefix_ || anchor != cursor) return;
+        if (!editable() || items.empty() || choice != 0 || cursor < prefix_ || anchor != cursor) return;
         std::set<std::string_view> seen;
         std::vector<std::string> merged;
         for (const auto& item : items) {
@@ -438,6 +447,7 @@ class CodeDocument {
         return signature;
     }
     void accept() {
+        if (!editable()) return choices.clear();
         if (choices.empty()) return;
         if (std::size_t(choice) < semantic_.size() && !semantic_[choice].imports.empty()) {
             const auto& selected = semantic_[choice];
@@ -478,6 +488,7 @@ class CodeDocument {
         auto bytes = readDocumentFile(file);
         if (!bytes) return fail(bytes.error());
         if (bytes->contains('\0')) return fail("Expected a text file");
+        Vcs::OfflineEdits::preview(file);
         bool same = file == path;
         crlf_ = bytes->contains("\r\n");
         bom_ = bytes->starts_with("\xef\xbb\xbf");
@@ -522,7 +533,7 @@ class CodeDocument {
         dictionary();
     }
     Status write() {
-        if (readOnly) return fail("Read-only file");
+        if (!editable()) return fail(readOnlyReason());
         if (path.empty()) return fail("No file selected");
         auto file = readDocumentFile(path);
         if (!file || *file != encode(original_))

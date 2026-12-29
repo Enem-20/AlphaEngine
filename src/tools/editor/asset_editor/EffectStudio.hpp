@@ -70,6 +70,7 @@ class EffectStudio {
         return status;
     }
     bool active() const { return doc_.active(); }
+    auto editPath() const { return doc_.editPath(); }
     bool dirty() const { return doc_.dirty(); }
     Status save() { return doc_.commit(File::encode(doc_.value)); }
     void draw(Surface& ui, Window* window, float dt) {

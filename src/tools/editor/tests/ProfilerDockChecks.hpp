@@ -5,6 +5,35 @@
 #include "WorldProfileChecks.hpp"
 
 namespace Editor {
+inline Status checkTabDetach(Surface& ui, const EditorFrame& frame) {
+    auto it = frame.drawing.dockTitles.find("Console");
+    if (it == frame.drawing.dockTitles.end() || !frame.drawing.dockTitles.contains("Output") ||
+        !frame.drawing.dockTitles.contains("Terminal")) return fail("Missing dock tab hit targets");
+    Box tab = it->second;
+    TabDetach gesture;
+    auto drag = [&](float dx, float dy) {
+        ui.mouse = {.x=float(tab.x+3), .y=float(tab.y+3), .down=true, .pressed=true, .inside=true};
+        gesture.begin(ui, tab, 7);
+        if (gesture.update(ui) != -1) return -2;
+        ui.mouse = {.x=ui.mouse.x+dx, .y=ui.mouse.y+dy, .released=true, .inside=true};
+        return gesture.update(ui);
+    };
+    if (drag(0, 0) != -1 || drag(0,-5) != -1 || drag(105,0) != -1 || drag(0,-45) != 7 ||
+        gesture.update(ui) != -1) return fail("Tab click, drag threshold or release mismatch");
+    ui.mouse = {.pressed=true, .released=true, .pressX=float(tab.x+7), .pressY=float(tab.y+4),
+                .releaseX=-45, .releaseY=float(tab.y+4), .hasEdgePositions=true, .pressInside=true};
+    gesture.begin(ui, tab, 2);
+    if (gesture.update(ui) != 2) return fail("Missed quick tab drag beyond the editor window");
+    ConsoleWindows windows;
+    ui.mouse = {.x=float(tab.x+3), .y=float(tab.y+3), .inside=true};
+    ui.gestures.pressed = RightButton;
+    windows.tab(ui, "Console", tab);
+    if (!windows.menuActive()) return fail("Right-clicking the Console tab did not open its menu");
+    windows.closeMenu();
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesystem::path& path, auto frame) {
     if (auto result = checkWorldProfiler(); !result) return result;
     ui.begin(nullptr);
@@ -15,6 +44,7 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
     if (auto status = layout.open(*source, &initial); !status) return status;
     auto refresh = [&](EditorFrame& current) { return layout.update(1.f / 60, &current); };
     if (auto status = refresh(initial); !status) return status;
+    if (auto status = checkTabDetach(ui, initial); !status) return status;
     auto tab = std::ranges::find_if(initial.drawing.items, [](const auto& item) {
         return item.kind == "Button" && item.text == "Profiler";
     });

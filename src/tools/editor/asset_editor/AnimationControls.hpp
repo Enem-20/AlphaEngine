@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationDocument.hpp"
+#include "GraphMenu.hpp"
 #include "StageField.hpp"
 
 namespace Editor {
@@ -54,6 +55,8 @@ class AnimationControls {
 };
 
 class AnimationBlendPanel {
+    enum class Action { None, Preview, Open, Add, Remove };
+    GraphMenu<Action> menu_;
     int scroll_{};
     bool moving_{};
     float preview_{};
@@ -64,6 +67,21 @@ class AnimationBlendPanel {
   public:
     bool dragging() const { return moving_; }
     void cancel() { moving_ = false; }
+    bool menuActive() const { return menu_.active(); }
+    void drawMenu(Surface& ui, const Window* window, AnimationDocument& d, AnimationControls& c) {
+        switch (menu_.draw(ui,window).action) {
+        case Action::Preview:
+            c.report(d.edit("Blend value",[&](auto& a) {
+                auto& blend = a.blends[d.player.target.index];
+                blend.value = blend.branches[d.branch].threshold;
+            }));
+            break;
+        case Action::Open: d.select(d.blend().branches[d.branch].target); break;
+        case Action::Add: c.report(d.addBranch()); break;
+        case Action::Remove: c.report(d.removeBranch()); break;
+        default: break;
+        }
+    }
     void draw(Surface& ui, Box b, AnimationDocument& d, AnimationControls& c) {
         if (b.h < 85 || b.w < 355) return;
         auto& tree = d.blend();
@@ -105,6 +123,8 @@ class AnimationBlendPanel {
         ui.fill({b.x+9,mid-17,nodeW,34},Palette::selection);
         ui.text({b.x+11,mid-16,nodeW-4,32},tree.name,Palette::heading,true);
         ui.fill({x-38,mid,20,2},Palette::focus);
+        const bool context = graphContext(ui) && ui.hover(b) && !c.field.active();
+        bool hit{};
         for (int n = 0; n < rows && n+scroll_ < int(items.size()); ++n) {
             int i = scroll_+n, topY = top+n*row;
             auto& item = items[i];
@@ -118,11 +138,24 @@ class AnimationBlendPanel {
             ui.fill({x-20,std::min(h,mid),2,std::abs(h-mid)+2},Palette::muted);
             ui.fill({x-20,h,20,2},color);
             Box node{x,topY,b.w-nodeW-54,row-2};
+            if (context && ui.hover({x-20,topY,node.w+20,node.h})) {
+                d.branch = unsigned(i);
+                hit = true;
+            }
             if (ui.button(node,"",unsigned(i)==d.branch)) d.branch = unsigned(i);
             ui.text({x+8,topY+2,67,row-6},InspectorNumber::text(item.threshold,true),Palette::secondary);
             ui.text({x+75,topY+2,node.w-130,row-6},d.name(item.target),Palette::heading);
             ui.text({x+node.w-53,topY+2,50,row-6},std::to_string(int(weight*100+.5f))+"%",Palette::text,true);
             ui.fill({x,topY+row-5,int(node.w*weight),3},Palette::success);
+        }
+        if (context) {
+            menu_.open(ui);
+            if (hit) {
+                menu_.add("Set blend to input",Action::Preview,items[d.branch].threshold != tree.value);
+                menu_.add("Open source",Action::Open);
+            }
+            menu_.add("Add input",Action::Add,items.size()<64);
+            if (hit) menu_.add("Remove input",Action::Remove,items.size()>1);
         }
     }
 };

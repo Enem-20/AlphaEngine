@@ -340,6 +340,21 @@ class AnimationStudio {
         return load(*requested.begin() == "assets" ? project.root/requested : project.root/"assets"/requested);
     }
     bool active() const { return active_; }
+    const Path& editPath() const { return storage_.path(); }
+    void cancelDrag() {
+        preview_.cancel();
+        timeline_.cancel();
+        tree_.cancel();
+        states_.cancel();
+        resizing_ = false;
+    }
+    void previewControls(Surface& ui, int x) {
+        if (ui.button({x,5,80,25}, document_.player.playing ? "Pause" : "Play")) document_.play();
+        if (ui.button({x+84,5,92,25}, document_.machine ? "Timeline" : "States")) {
+            document_.machine = !document_.machine;
+            states_.graph = true;
+        }
+    }
     bool dirty() const { return active_ && document_.dirty(); }
     bool typing() const { return active_ && controls_.field.active() && !controls_.field.choosing(); }
     Status save() {
@@ -355,10 +370,11 @@ class AnimationStudio {
         }
         auto& field = controls_.field;
         field.modifiers(window);
-        events(input,window);
+        const bool menu = states_.menuActive() || tree_.menuActive() || timeline_.menuActive();
+        if (!menu) events(input,window);
         if (!active_) return;
-        bool blocked = pending_ != Pending::None || field.choosing();
-        if (!blocked && field.active() && ui.mouse.pressed && !field.inside(ui.mouse))
+        bool blocked = menu || pending_ != Pending::None || field.choosing();
+        if (!blocked && field.active() && (ui.mouse.pressed || graphContext(ui)) && !field.inside(ui.mouse))
             blocked = !field.finish();
         auto pointer = ui.mouse;
         auto gestures = ui.gestures;
@@ -374,7 +390,12 @@ class AnimationStudio {
         } else ui.mouse.pressed = false;
         if (pending_ != Pending::None) confirm(ui);
         else if (field.choosing()) field.choices(ui,blocked ? window : nullptr);
-        else field.drawError(ui,std::max(0,ui.width-360));
+        else if (states_.menuActive()) states_.drawMenu(ui,menu ? window : nullptr,document_,controls_);
+        else if (tree_.menuActive()) tree_.drawMenu(ui,menu ? window : nullptr,document_,controls_);
+        else if (timeline_.menuActive()) {
+            if (auto result = timeline_.drawMenu(ui,menu ? window : nullptr,document_); !result)
+                controls_.report(std::move(result));
+        } else field.drawError(ui,std::max(0,ui.width-360));
         ui.mouse = pointer;
     }
 };

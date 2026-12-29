@@ -104,6 +104,7 @@ class LinkedHistory {
     }
     Result<bool> checkout(std::span<OpenFile* const> opened, unsigned id) {
         auto& doc = opened.front()->doc;
+        if (!doc.editable()) return fail(doc.readOnlyReason());
         const auto& history = doc.history();
         if (id == history.head() || !history.contains(id)) return false;
         const auto docs = linked(opened);
@@ -138,7 +139,7 @@ class LinkedHistory {
             for (const auto& step : group->second->steps) {
                 auto* other = step.resolve(docs);
                 if (!other) return fail("Cannot change the whole rename because a linked file lost its history");
-                if (other->readOnly) return fail("Cannot change a rename with a read-only file");
+                if (!other->editable()) return fail("Cannot change a rename with a read-only file");
                 const auto& from = redo ? step.before : step.after;
                 const auto& to = redo ? step.after : step.before;
                 if (other == &doc) {

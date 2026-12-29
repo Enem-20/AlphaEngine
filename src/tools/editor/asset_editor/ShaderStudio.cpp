@@ -524,9 +524,7 @@ struct ShaderStudio::State {
         for (int i = first + scroll; i < std::min(last, first + scroll + rows); ++i) {
             // Keep the numeric shader preview ABI independent from the visual palette order.
             Op op = !canvas.passes && i>=int(Op::Material) ? extensions[i-int(Op::Material)] : Op(i);
-            bool unique = op == Op::Depth || op == Op::Scene;
-            if (ui.button({x, top, w, 23}, spec(op).name, false,
-                          doc.graph.nodes.size() < Graph::limit && (!unique || !doc.graph.first(op)))) {
+            if (ui.button({x, top, w, 23}, spec(op).name, false, canvas.canAdd(doc.graph, op))) {
                 canvas.insert(doc.graph, op, board, [&](auto fn) { edit(fn); });
                 page = 0;
                 if (op==Op::Subgraph) choose(true);
@@ -579,7 +577,7 @@ struct ShaderStudio::State {
         if (ui.button({545,36,74,25}, "HDR", doc.graph.hdr))
             edit([&] { doc.graph.hdr = !doc.graph.hdr; });
         if (w > 690) ui.text({628, 36, 57, 25}, std::to_string(canvas.percent()) + "%", Palette::secondary);
-        if (w > 885) ui.text({686, 36, w - 694, 25}, "Wheel   Zoom     MMB   Pan     Output → input", Palette::muted);
+        if (w > 885) ui.text({686, 36, w - 694, 25}, "RMB menu    Wheel zoom    MMB pan    Output → input", Palette::muted);
         palette(ui, {0, 68, leftWidth, board.h}, board);
         int selected = canvas.selected;
         canvas.draw(ui, board, doc.graph, message, [&](auto fn) { edit(fn); }, [&] { remember(); });
@@ -628,6 +626,18 @@ Status ShaderStudio::open(const std::filesystem::path& file) {
 bool ShaderStudio::active() const {
     return state_ && state_->open;
 }
+std::filesystem::path ShaderStudio::editPath() const {
+    if (!active() || state_->doc.original.empty()) return {};
+    return state_->storage.source(state_->doc.name);
+}
+void ShaderStudio::previewControls(Surface& ui, int x) {
+    auto& s = *state_;
+    const bool shader = ui.button({x,5,84,25},"Shader",!s.canvas.passes);
+    if (ui.button({x+88,5,88,25},"Render",s.canvas.passes) || shader) {
+        s.canvas.reset(!shader);
+        s.scroll = s.page = s.inspectorScroll = 0;
+    }
+}
 bool ShaderStudio::dirty() const {
     return active() && state_->dirty();
 }
@@ -637,7 +647,22 @@ bool ShaderStudio::typing() const {
 void ShaderStudio::draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float,
                         GameFrame& frame, Runtime* runtime) {
     if (!active()) return;
-    state_->keys(events, window);
-    if (active()) state_->draw(ui, frame, runtime);
+    auto& s = *state_;
+    auto& canvas = s.canvas;
+    if (!canvas.menu.active()) s.keys(events, window);
+    if (!active()) return;
+    auto choice = canvas.menu.overlay(ui, window, [&](Window*) { s.draw(ui, frame, runtime); });
+    using Action = Shaders::Canvas::Action;
+    if (choice.action == Action::None) return;
+    if (choice.action == Action::Delete) s.remove();
+    else if (choice.action == Action::Label) {
+        if (auto* node = s.doc.graph.get(canvas.selected))
+            s.text(State::Mode::Label, "Node caption (blank for default)", node->label);
+    } else {
+        int selected = canvas.selected;
+        canvas.apply(choice, s.doc.graph, [&](auto fn) { s.edit(fn); });
+        if (selected != canvas.selected) s.page = s.inspectorScroll = 0;
+        if (choice.action == Action::Insert && Op(choice.index) == Op::Subgraph) s.choose(true);
+    }
 }
 }

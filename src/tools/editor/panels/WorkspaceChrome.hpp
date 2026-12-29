@@ -19,7 +19,7 @@ struct WorkspaceChrome {
         }
         const char* hint(const Navigation& navigation) const {
             if (graph)
-                return "MMB   Pan     Wheel   Zoom     F   Focus     Home   Fit     PgUp / PgDn   Dialogue";
+                return "RMB  Menu    MMB  Pan    Wheel  Zoom    F  Focus    Home  Fit    PgUp / PgDn  Dialogue";
             if (!navigation.moving() && mode == TransformTool::Mode::Rotate)
                 return scene.spatial() ? "Rotate gizmo   X / Y / Z   Axis   W / R   Move / Scale   T   Gizmo   S   Snap   [ ]   Step"
                                : "Rotate gizmo   W / R   Move / Scale   T   Gizmo   S   Snap   [ ]   Step";
@@ -28,9 +28,8 @@ struct WorkspaceChrome {
             if (navigation.mode == Navigation::Look)
                 return "WASD   Move      Q / E   Down / Up      Shift   Fast      Release RMB   Exit";
             if (scene.spatial())
-                return "Wheel   Zoom      MMB   Pan      Alt + LMB / Shift + MMB   Orbit      RMB   Fly      "
-                       "F   Focus      T   Gizmo      S   Snap      [ ]   Step      Home   Reset";
-            return "Wheel   Zoom      MMB / RMB   Pan      F   Focus      T   Gizmo      S   Snap      [ ]   Step      Home   Fit";
+                return "RMB  Menu    RMB drag  Fly    MMB  Pan    Alt + LMB  Orbit    Wheel  Zoom    F  Focus    Home  Reset";
+            return "RMB  Menu    MMB / RMB drag  Pan    Wheel  Zoom    F  Focus    T  Gizmo    S  Snap    [ ]  Step    Home  Fit";
         }
     };
 

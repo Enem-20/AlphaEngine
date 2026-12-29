@@ -25,6 +25,7 @@ class ScriptInspector {
         return !relative.empty() && *relative.begin() != "..";
     }
     DocumentSession session_;
+    bool singleFile_{};
     auto& doc(this auto& self) { return self.session_.current(); }
     CodeSearch search_;
     using Cmd = EditorCommand;
@@ -123,28 +124,45 @@ class ScriptInspector {
             changed(reply.edits.size(), std::move(result));
         } else showLocations(reply.action, std::move(reply.targets));
     }
+    static bool writes(Cmd command) {
+        return command == Cmd::Cut || command == Cmd::Paste || command == Cmd::Replace ||
+               command == Cmd::Save || command == Cmd::Undo || command == Cmd::Redo ||
+               command == Cmd::Complete || command == Cmd::RenameSymbol || command == Cmd::QuickFix ||
+               command == Cmd::FormatDocument;
+    }
     auto actions() const {
+        const bool writable = editable();
         std::array<Menu::Item, std::size(EditorKeys::editing) + 8> items{};
         bool selection = doc().anchor != doc().cursor;
         for (size_t i = 0; i < std::size(EditorKeys::editing); ++i) {
             const auto& action = EditorKeys::editing[i];
-            items[i] = {action.title, action.shortcut, action.command, !action.selection || selection};
+            items[i] = {action.title, action.shortcut, action.command,
+                        (!action.selection || selection) && (writable || !writes(action.command))};
         }
         auto next = std::size(EditorKeys::editing);
         const bool enabled = services_.canNavigate();
         const bool lookup = enabled || symbols_.atCaret(doc()).has_value() || CrossSymbols::shared().busy();
         items[next++] = {"Go to definition", "F12", Cmd::Definition, lookup || doc().includeAt(doc().cursor).has_value()};
         items[next++] = {"Find references", "Shift+F12", Cmd::References, lookup};
-        items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, lookup && !doc().readOnly};
-        items[next++] = {"Quick fix", "Ctrl+.", Cmd::QuickFix, enabled && !doc().readOnly};
-        items[next++] = {"Format document", "Shift+Alt+F", Cmd::FormatDocument, enabled && !doc().readOnly};
+        items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, lookup && writable};
+        items[next++] = {"Quick fix", "Ctrl+.", Cmd::QuickFix, enabled && writable};
+        items[next++] = {"Format document", "Shift+Alt+F", Cmd::FormatDocument, enabled && writable};
         items[next++] = {services_.hintsEnabled() ? "Hide type hints" : "Show type hints", "", Cmd::InlayHints, enabled};
         items[next++] = {"Go back", "Alt+Left", Cmd::NavigateBack, canTravel(false)};
         items[next] = {"Go forward", "Alt+Right", Cmd::NavigateForward, canTravel(true)};
+        if (singleFile_)
+            for (size_t i = std::size(EditorKeys::editing); i < items.size(); ++i) items[i].enabled = false;
         return items;
     }
     void runAction(Cmd command, Alpha::Engine::Window* window) {
         if (command == Cmd::None) return;
+        if (singleFile_ && (command == Cmd::Definition || command == Cmd::References || command == Cmd::RenameSymbol ||
+                            command == Cmd::QuickFix || command == Cmd::FormatDocument || command == Cmd::InlayHints))
+            return;
+        if (writes(command) && !editable()) {
+            info = doc().readOnlyReason();
+            return;
+        }
         symbols_.cancel();
         if (command != Cmd::Definition && command != Cmd::NavigateBack && command != Cmd::NavigateForward)
             viewport_.reveal = true;
@@ -171,7 +189,6 @@ class ScriptInspector {
             break;
         case Cmd::QuickFix:
         case Cmd::FormatDocument:
-            if (d.readOnly) return language_.message("Read-only file");
             cancelQuery();
             language_.clear();
             d.choices.clear();
@@ -187,7 +204,6 @@ class ScriptInspector {
             cancelQuery();
             if (command == Cmd::Definition)
                 if (auto include = d.includeAt(d.cursor)) return openHeader(*include);
-            if (command == Cmd::RenameSymbol && d.readOnly) return language_.message("Read-only file");
             language_.clear();
             CrossSymbols::shared().observe(session_);
             if (command == Cmd::RenameSymbol) {
@@ -329,12 +345,12 @@ class ScriptInspector {
         } else if (handleSearch(event, window)) {
             viewport_.reveal = true;
         } else if (event.text.empty()) key(event.key, window);
-        else if (!doc().readOnly) {
+        else if (editable()) {
             doc().replace(CodeDocument::normalize(event.text));
             doc().suggest();
             services_.typed(doc(), event.text.back());
             viewport_.reveal = true;
-        }
+        } else info = doc().readOnlyReason();
     }
 
   private:
@@ -355,6 +371,7 @@ class ScriptInspector {
         if (load(file, cycle)) navigation_.record(std::move(previous), doc());
     }
     bool load(const Path& file, bool cycle = false) {
+        if (singleFile_ && !doc().path.empty() && file != doc().path) return false;
         const auto access = HeaderNavigation::access(file);
         if (access != HeaderNavigation::Access::ReadOnly && !session_.permits(file)) {
             info = "Stop Play to open this file";
@@ -380,8 +397,10 @@ class ScriptInspector {
         if (access != HeaderNavigation::Access::Denied)
             doc().readOnly = access == HeaderNavigation::Access::ReadOnly;
         browser_.reveal(doc().path);
-        services_.observe(session_);
-        CrossSymbols::shared().observe(session_);
+        if (!singleFile_) {
+            services_.observe(session_);
+            CrossSymbols::shared().observe(session_);
+        }
         search_.close();
         diagnostics_ = {};
         active = true;
@@ -416,6 +435,11 @@ class ScriptInspector {
     bool active{}, wide{}, scripts{};
     void limitWrites(bool (*filter)(const Path&)) { session_.limitWrites(filter); }
     void onSaved(DocumentWriter::Saved saved) { session_.onSaved(std::move(saved)); }
+    // An asset studio owns one file. Project-wide navigation and refactors belong to the workspace.
+    void singleFile(DocumentWriter::Validate validate) {
+        singleFile_ = true;
+        session_.validateSave(std::move(validate));
+    }
     std::string info;
     bool canTravel(bool forward) const { return active && navigation_.available(forward); }
     void travel(bool forward) {
@@ -429,6 +453,7 @@ class ScriptInspector {
             return true;
         });
     }
+    bool editable() const { return doc().editable(); }
     bool dirty() const { return doc().dirty() || menu_.dirty(); }
     bool modified(const Path& path) const {
         if (!doc().path.empty() && containsPath(path, doc().path) && dirty()) return true;
@@ -481,7 +506,11 @@ class ScriptInspector {
         if (!active && !doc().path.empty()) open(doc().path);
         else if (auto next = session_.next(reverse); !next.empty()) open(next, !reverse);
     }
-    bool finishField() { return menu_.finish(doc()); }
+    bool finishField() {
+        if (menu_.finish(doc())) return true;
+        if (!editable()) info = doc().readOnlyReason();
+        return false;
+    }
     bool press() { return menu_.press(doc()); }
     void hide() {
         context_.close();
@@ -497,11 +526,15 @@ class ScriptInspector {
     }
     void save() {
         discard_ = false;
+        if (!editable()) {
+            info = doc().readOnlyReason();
+            return;
+        }
         if (!finishField()) return;
         show(session_.save(), "Saved " + doc().path.filename().string());
     }
     void checkout(unsigned id) {
-        if (doc().path.empty()) return;
+        if (doc().path.empty() || !editable()) return;
         language_.clear();
         cancelQuery();
         menu_.reveal();
@@ -517,12 +550,13 @@ class ScriptInspector {
         viewport_.reveal = true;
     }
     void splice(std::size_t begin, std::size_t end, std::string text) {
+        if (!editable()) return;
         selectText(begin, end);
         doc().replace(std::move(text));
         viewport_.reveal = true;
     }
     void replaceAll(const std::string& text) {
-        if (doc().text == text) return;
+        if (!editable() || doc().text == text) return;
         menu_.reveal();
         doc().move(0);
         doc().move(doc().text.size(), true);
@@ -530,6 +564,7 @@ class ScriptInspector {
         viewport_.reveal = true;
     }
     void undo(bool redo) {
+        if (!editable()) return;
         language_.clear();
         cancelQuery();
         menu_.reveal();
@@ -673,28 +708,33 @@ class ScriptInspector {
     }
     void draw(Surface& ui, int right, Alpha::Engine::Window* window = nullptr) {
         auto& d = doc();
+        const bool writable = editable();
+        if (!writable) d.choices.clear();
         int w = ui.width - right;
         ui.fill({right, 40, w, ui.height - 63}, Palette::surface);
         ui.text({right + 10, 40, w - 183, 27},
-                "Inspector    /    " + d.path.filename().string() + (d.readOnly ? "  [read-only]" : dirty() ? " *" : ""));
+                "Inspector    /    " + d.path.filename().string() + (dirty() ? " *" : "") +
+                (writable ? "" : "  [read-only]"));
         if (!menu()) {
             if (ui.button({ui.width - 174, 43, 54, 22}, "Wrap", viewport_.wrap)) viewport_.toggleWrap();
             if (ui.button({ui.width - 116, 43, 44, 22}, "Find")) runAction(Cmd::Find, window);
-            if (ui.button({ui.width - 70, 43, 64, 22}, "Replace")) runAction(Cmd::Replace, window);
+            if (ui.button({ui.width - 70, 43, 64, 22}, "Replace", false, writable)) runAction(Cmd::Replace, window);
             if (ui.click({right, 40, w, 27})) viewport_.reveal = true;
         }
-        if (ui.button({right + 6, 71, 56, 23}, "Save", false, dirty())) save();
-        if (ui.button({right + 65, 71, 56, 23}, "Undo", false, !d.readOnly)) undo(false);
-        if (ui.button({right + 124, 71, 56, 23}, "Redo", false, !d.readOnly)) undo(true);
+        if (ui.button({right + 6, 71, 56, 23}, "Save", false, writable && dirty())) save();
+        if (ui.button({right + 65, 71, 56, 23}, "Undo", false, writable)) undo(false);
+        if (ui.button({right + 124, 71, 56, 23}, "Redo", false, writable)) undo(true);
         if (ui.button({right + 183, 71, 65, 23}, dirty() ? (discard_ ? "Confirm" : "Discard") : "Reload")) {
             if (dirty()) discard();
             else open(d.path);
         } else if (ui.mouse.pressed) discard_ = false;
         int top = 100;
-        CrossSymbols::shared().observe(session_);
-        resolveSymbols();
-        if (auto reply = services_.tick(session_)) receive(std::move(*reply));
-        if (auto reply = rename_.poll(session_)) receive(std::move(*reply));
+        if (!singleFile_) {
+            CrossSymbols::shared().observe(session_);
+            resolveSymbols();
+            if (auto reply = services_.tick(session_)) receive(std::move(*reply));
+            if (auto reply = rename_.poll(session_)) receive(std::move(*reply));
+        }
         if (services_.supported()) {
             const auto y = w >= 303 ? 71 : top;
             if (ui.button({ui.width - 51, y, 45, 23}, "LSP", services_.enabled())) {

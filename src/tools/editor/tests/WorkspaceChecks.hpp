@@ -1167,6 +1167,40 @@ struct WorkspaceChecks {
         if (auto status = gesture(0, 0, {}); !status)
             return status;
         const float cx = w.scene_.view.area.x + w.scene_.view.area.w * .5f, cy = w.scene_.view.area.y + w.scene_.view.area.h * .5f;
+        auto& doc = w.document_;
+        const auto count = doc.edit.scene().objects.size();
+        const auto head = doc.history().head();
+        if (auto status = gesture(cx, cy, {.pressX = cx, .pressY = cy, .pressed = RightButton, .held = RightButton}); !status)
+            return status;
+        if (w.contextOpen()) return fail("Scene menu opened before right release");
+        if (auto status = gesture(cx, cy, {}); !status) return status;
+        if (!w.hierarchyMenu_.active() || doc.edit.index != (spatial ? 1 : 0) ||
+            w.scene_.view.world.camera().detached() || w.objects().dragging())
+            return fail("Right click did not select the object without moving the camera");
+        if (auto status = gesture(cx + 10, cy + 6 * 22 + 10, {}, true); !status) return status;
+        if (w.contextOpen() || doc.edit.scene().objects.size() != count + 1)
+            return fail("Scene menu duplicate failed");
+        doc.undo();
+        if (doc.history().head() != head || doc.edit.scene().objects.size() != count)
+            return fail("Scene menu duplicate must undo in one step");
+        const float x = cx - w.scene_.view.area.w * .3f, y = cy - w.scene_.view.area.h * .25f;
+        if (auto status = gesture(x, y, {.pressX = x, .pressY = y, .pressed = RightButton}); !status) return status;
+        if (!w.hierarchyMenu_.active() || doc.edit.object()) return fail("Scene background menu kept the object target");
+        if (auto status = gesture(x + 8, y + 10, {}, true); !status) return status;
+        const auto* created = doc.edit.object();
+        if (!created || created->spatial() != spatial || (spatial ? created->x >= 0 || created->y <= 0 :
+            std::abs(created->x - 64) > 4 || std::abs(created->y - 60) > 4))
+            return fail("Scene menu lost the original click coordinates");
+        w.selectGroup({spatial ? 1 : 0, doc.edit.index}, doc.edit.index);
+        if (auto status = gesture(cx, cy, {.pressX = cx, .pressY = cy, .pressed = RightButton}); !status) return status;
+        if (!w.contextOpen() || doc.edit.selection().size() != 2)
+            return fail("Scene context lost multi-selection");
+        if (auto status = gesture(10, 105, {}, true); !status) return status;
+        if (w.contextOpen() || doc.edit.selection().size() != 2)
+            return fail("Dismissal click reached the hierarchy behind the menu");
+        doc.undo();
+        if (doc.history().head() != head || doc.edit.scene().objects.size() != count || doc.edit.object())
+            return fail("Scene placement was not a single undoable change");
         if (auto status = gesture(cx, cy, {.wheel = 3, .wheelX = cx, .wheelY = cy}); !status)
             return status;
         if (spatial) {
@@ -2006,10 +2040,12 @@ struct WorkspaceChecks {
         auto checkStage = [&](const CodeDocument& doc) -> Status {
             WidgetStage stage;
             if (auto result = stage.open({0, {}, doc.path, {}}, doc, view); !result) return result;
-            auto render = [&](int x, int y) -> Status {
+            auto render = [&](int x, int y, bool context = false) -> Status {
                 frame.begin();
                 w.ui_.begin(nullptr);
-                w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
+                w.ui_.mouse.inside = true;
+                w.ui_.mouse.pressed = !context;
+                if (context) w.ui_.gestures.pressed = RightButton;
                 w.ui_.mouse.x = x;
                 w.ui_.mouse.y = y;
                 bool close = false;
@@ -2026,6 +2062,18 @@ struct WorkspaceChecks {
             std::vector<std::string> edits;
             const auto initialCount = stage.items().size();
             stage.bind([&](const auto& updated) { edits.push_back(updated); });
+            if (auto result = render(40, 80, true); !result) return result;
+            if (!stage.menuActive()) return fail("Missing UI hierarchy menu");
+            w.ui_.begin(nullptr);
+            w.ui_.mouse = {.x = 60, .y = 80 + 2 * 22 + 10, .pressed = true, .inside = true};
+            if (stage.drawMenu(w.ui_, nullptr) || stage.menuActive() || edits.size() != 1 ||
+                stage.items().size() != initialCount + 1)
+                return fail("UI menu root creation failed " + stage.field.error);
+            if (!stage.change(doc.text, false)) return fail("UI menu edit did not replay");
+            edits.clear();
+            if (auto result = render(230, 89, true); !result) return result;
+            if (!stage.menuActive() || !stage.cancel() || stage.menuActive() || !edits.empty())
+                return fail("Widget menu cancellation edited the source");
             if (auto result = render(40, 430); !result) return result;
             if (edits.size() != 1) return fail("UI root creation failed " + stage.field.error);
             if (auto result = render(140, 405); !result) return result;
@@ -2037,6 +2085,8 @@ struct WorkspaceChecks {
             if (!stage.change(doc.text, false)) return fail("Failed to restore original layout");
             if (auto result = render(230, 89); !result) return result;
             if (auto result = render(300, 54); !result) return result;
+            if (auto result = render(230, 89, true); !result) return result;
+            if (stage.menuActive()) return fail("Widget editing menu is active in test mode");
             if (auto result = render(230, 89); !result) return result;
             return render(300, 54);
         };
@@ -2246,7 +2296,8 @@ struct WorkspaceChecks {
         if (auto status = checkSceneComposition(file.parent_path() / "hierarchy/composition"); !status) return status;
         if (auto status = checkAssetMoves(file.parent_path() / "hierarchy" / "moves"); !status) return status;
         if (auto status = checkSchemas(file.parent_path() / "hierarchy" / "schemas"); !status) return status;
-        if (auto status = checkStudios(file.parent_path() / "hierarchy" / "studios"); !status) return status;
+        if (auto status = checkStudios(file.parent_path() / "hierarchy" / "studios", w.ui_, w.runtime_); !status)
+            return status;
         if (auto status = checkCrossSymbols(file.parent_path() / "hierarchy" / "symbols"); !status) return status;
         if (auto status = checkAssetFingerprint(file.parent_path() / "hierarchy" / "fingerprints"); !status) return status;
         if (auto status = checkExternalAssets(file.parent_path() / "hierarchy" / "external"); !status) return status;
@@ -2300,7 +2351,7 @@ struct WorkspaceChecks {
         }
         if (auto result = TransformTool::check(file.parent_path() / "hierarchy" / "transforms" / "scenes.json"); !result)
             return result;
-        if (auto result = DialogueGraph::check(file.parent_path() / "hierarchy" / "graph"); !result)
+        if (auto result = DialogueGraph::check(file.parent_path() / "hierarchy" / "graph", w.ui_); !result)
             return result;
         if (auto result = checkCodeTools(file); !result) return result;
         if (auto result = w.script_.check(file); !result)

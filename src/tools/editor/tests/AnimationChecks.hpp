@@ -3,6 +3,57 @@
 #include "AnimationMotionChecks.hpp"
 
 namespace Editor {
+inline Status checkAnimationMenus(Surface& ui) {
+    AnimationDocument doc;
+    doc.install(AnimationDocument::create(true));
+    AnimationGraph graph;
+    AnimationControls controls;
+    int scroll{};
+    auto pointer = [&](int x, int y, bool right=false) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=float(y), .pressed=!right, .inside=true};
+        ui.gestures.pressed = right ? RightButton : LeftButton;
+    };
+    auto diagram = [&](int x, int y, bool right=false) {
+        pointer(x,y,right);
+        if (graph.menuActive()) graph.drawMenu(ui,nullptr,doc,controls,scroll);
+        else graph.draw(ui,{40,50,720,260},doc,controls,0,scroll);
+    };
+    doc.select({1});
+    diagram(90,112,true);
+    if (!graph.menuActive() || doc.player.target.index!=0) return fail("State menu selected the wrong clip");
+    diagram(102,124);
+    diagram(320,120);
+    if (doc.asset().transitions.size()!=1 || doc.asset().transitions.front().to.index!=1)
+        return fail("State menu did not connect the clicked states");
+    diagram(240,129,true);
+    diagram(252,129+4*22+12);
+    if (!doc.asset().transitions.empty()) return fail("Transition menu did not remove the selected edge");
+    doc.undo(false);
+    if (doc.asset().transitions.size()!=1) return fail("Transition removal was not undoable");
+    AnimationBlendPanel tree;
+    doc.select({0,true});
+    pointer(300,144,true);
+    tree.draw(ui,{12,50,700,190},doc,controls);
+    if (!tree.menuActive() || doc.branch!=1) return fail("Blend input menu missed the clicked branch");
+    pointer(312,144+3*22+12);
+    tree.drawMenu(ui,nullptr,doc,controls);
+    if (doc.blend().branches.size()!=1 || doc.blend().branches.front().threshold!=0)
+        return fail("Blend input menu removed the wrong branch");
+    doc.undo(false);
+    AnimationTimeline timeline;
+    doc.select({});
+    pointer(461,67,true);
+    if (!timeline.draw(ui,{12,30,720,150},doc) || !timeline.menuActive() || !doc.key() || doc.player.time!=1)
+        return fail("Timeline menu did not target the clicked key");
+    pointer(473,67+4*22+12);
+    if (!timeline.drawMenu(ui,nullptr,doc) || doc.key()) return fail("Timeline menu failed to remove a key");
+    doc.undo(false);
+    if (!doc.key()) return fail("Timeline menu removal was not undoable");
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Status checkAnimation(const std::filesystem::path& root) {
     if (auto status = checkAnimationMotion(root/"Motion"); !status) return status;
     using enum Anim::Channel;

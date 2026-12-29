@@ -1,6 +1,7 @@
 #pragma once
 #include "DiffView.hpp"
 #include "Repository.hpp"
+#include "FileActions.hpp"
 #include <atomic>
 #include <optional>
 #include <thread>
@@ -16,6 +17,9 @@ struct Request {
         History,
         Compare,
         Apply,
+        Files,
+        FindIgnored,
+        Move,
         Inspect,
         Create,
         Publish,
@@ -32,12 +36,20 @@ struct Request {
     Changelist list;
     Publish publish{};
     std::size_t offset{};
+    FileAction operation{};
+    bool quick{};
+    static bool writes(Kind kind) {
+        return kind == Kind::Apply || kind == Kind::Create || kind == Kind::Publish ||
+               kind == Kind::Move || kind == Kind::Files;
+    }
 };
 struct Response {
     std::optional<Snapshot> state;
     std::optional<Changelist> list;
     std::vector<Revision> history;
     std::vector<Change> changes;
+    std::vector<std::filesystem::path> reload;
+    std::filesystem::path backup;
     bool hasMore{};
     std::unique_ptr<DiffView> comparison;
     std::string error, warning;

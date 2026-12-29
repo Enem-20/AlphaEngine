@@ -4,6 +4,7 @@
 #include "GraphicsPlan.hpp"
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Engine/Camera3D.hpp>
+#include <Alpha/Engine/UI.hpp>
 #include <cstring>
 #include <limits>
 
@@ -127,6 +128,12 @@ public:
         quads.reserve(quads.size() + frame.count);
         for (unsigned i = 0; i < frame.count; ++i) {
             const auto& draw = frame.commands[i];
+            const auto* canvas = draw.layer == DrawCommand::Layer::Window
+                ? component<UI::Canvas>(draw.surface.components) : nullptr;
+            if (draw.layer == DrawCommand::Layer::Window) {
+                if (!canvas || !canvas->window) return fail("Window draw requires a target canvas");
+                if (!canvas->visible) continue;
+            }
             const auto slot = draw.surface.page;
             const auto* page = draw.textured() ? frame.texture(slot) : nullptr;
             if (draw.textured()) {
@@ -173,10 +180,10 @@ public:
                 }
                 return {};
             };
-            if (draw.layer == DrawCommand::Layer::Default) {
+            if (draw.layer == DrawCommand::Layer::Default || canvas) {
                 auto& quad = quads.emplace_back();
-                quad.pass = pass;
-                quad.overlayWindow = target;
+                quad.pass = canvas ? UINT32_MAX : pass;
+                quad.overlayWindow = canvas ? canvas->window : target;
                 if (auto status = emit(quad); !status) return status;
             } else if (auto status = route(draw, passes, quads, emit); !status) return status;
         }

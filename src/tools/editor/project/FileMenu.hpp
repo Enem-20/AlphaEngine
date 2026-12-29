@@ -35,7 +35,7 @@ private:
         {"Import Settings", {}, Action::ImportSettings},
         {"Convert UI", ">", Action::Convert},
         {"Copy GUID", {}, Action::CopyGuid},
-        {"Version Control", {}, Action::Compare}
+        {"Version Control", ">", Action::Compare}
     };
 public:
     bool active() const { return menu_.active(); }
@@ -78,11 +78,17 @@ public:
         size_t count = 8;
         if (convertible) ++count;
         if (guid) items[count++] = items[9];
-        if (entries.size() == 1 && std::ranges::any_of(rows, [&](const auto& row) {
-                return row.path == entries.front() && !row.folder && !row.link;
-            }))
-            items[count++] = items[10];
-        auto action = menu_.draw(ui, area, std::span(items).first(count));
+        if (!entries.empty() && std::ranges::all_of(entries, [&](const Path& path) {
+                auto row = std::ranges::find(rows, path, &Row::path);
+                return row != rows.end() && !row->folder && !row->link;
+            })) {
+            if (int(count + 1) * 22 + 6 > area.h) {
+                std::move_backward(items.begin(), items.begin() + count, items.begin() + count + 1);
+                items[0] = fileActions_[10];
+            } else items[count] = fileActions_[10];
+            ++count;
+        }
+        auto action = menu_.draw(ui, area, std::span(items).first(count), 212, 18);
         if (action == Action::Convert) {
             formats_ = true;
             menu_.open(int(ui.mouse.x) - 8, int(ui.mouse.y));

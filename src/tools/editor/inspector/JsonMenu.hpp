@@ -90,7 +90,7 @@ class JsonMenu {
         }
         if (reveal_) {
             selected_ = data_.reveal(doc.cursor);
-            if (startEditing_ && selected_ >= 0) {
+            if (startEditing_ && selected_ >= 0 && doc.editable()) {
                 auto& field = data_.items[selected_];
                 if (field.kind == Kind::String && field.choices == Choices::None) begin(selected_);
             }
@@ -173,6 +173,10 @@ class JsonMenu {
     }
     static inline const std::string empty_;
     bool apply(CodeDocument& doc, int i, const std::string& text, bool clear = false) {
+        if (!doc.editable()) {
+            issue_ = doc.readOnlyReason();
+            return false;
+        }
         auto status = JsonMenuData::assign(doc, data_.items[i], text, clear);
         if (!status) {
             issue_ = status.error();
@@ -259,6 +263,7 @@ class JsonMenu {
             cancel();
             return;
         }
+        if (!doc.editable()) return;
         if (popup_ >= 0) {
             options_.key(code);
             if (code == Alpha::Engine::Key::Enter || code == Alpha::Engine::Key::NumpadEnter) confirmOption_ = true;
@@ -300,6 +305,8 @@ class JsonMenu {
             if (found != rows_.end()) scroll_ = found->y - area.h / 4;
             reveal_ = false;
         }
+        const bool writable = doc.editable();
+        if (!writable) popup_ = -1;
         bool modal = popup_ >= 0;
         if (!modal) scroll_ += ui.scroll(area) * 24;
         scroll_ = std::clamp(scroll_, 0, std::max(0, total_ - area.h));
@@ -325,6 +332,7 @@ class JsonMenu {
                 }
                 continue;
             }
+            click &= writable;
             bool active = i == focus_;
             ui.fill(row, i == selected_ ? Palette::selection : ui.hover(row) ? Palette::section : Palette::panel);
             int splitX = area.x + split(field, area.w);
@@ -348,7 +356,7 @@ class JsonMenu {
                 continue;
             }
             bool combo = !data_.choices(field).empty();
-            if (!combo && popup_ < 0) ui.cursor(value, CursorShape::Text);
+            if (writable && !combo && popup_ < 0) ui.cursor(value, CursorShape::Text);
             ui.fill(value, Palette::field);
             ui.outline(value, active ? (issue_.empty() ? Palette::focus : Palette::error) : Palette::border);
             if (combo) {

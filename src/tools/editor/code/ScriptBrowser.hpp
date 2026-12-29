@@ -50,7 +50,7 @@ class ScriptBrowser {
         if (ui.button(hud, "+ HUD")) {
             std::error_code ec;
             if (!std::filesystem::exists(layout, ec) && !ec) {
-                auto result = writeDocumentFile(
+                auto result = createDocumentFile(
                     layout, "ui:mount(Canvas{\n    referenceWidth=320,\n    referenceHeight=240,\n    "
                             "Label{x=12, y=12, text=\"Hello\"}\n})\n");
                 if (!result) {

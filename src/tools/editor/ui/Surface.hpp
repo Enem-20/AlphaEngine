@@ -4,6 +4,7 @@
 
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/UIGroup.hpp>
+#include <memory>
 #include <vector>
 #include <unordered_set>
 #include "EditorMouse.hpp"
@@ -50,6 +51,7 @@ class Surface {
                 return nullptr;
             }
             auto* owner = *built;
+            remember(owner->id());
             auto rect = owner->addComponent<UI::RectTransform>();
             auto image = owner->addComponent<UI::Image>();
             auto label = owner->addComponent<UI::Text>();
@@ -57,8 +59,8 @@ class Surface {
                 failure_ = "Editor requires UI components";
                 return nullptr;
             }
+            (*rect)->parent = canvas_;
             elements_.push_back({*rect, *image, *label});
-            owners_.insert(owner->id());
         }
         auto& node = elements_[used_++];
         area = pixels(area);
@@ -84,6 +86,13 @@ class Surface {
   private:
     DisplayScale display_;
     unsigned firstCommand_{};
+    std::uint64_t canvas_{};
+    // The main profiler and ECS view exclude controls in detached windows too.
+    mutable std::shared_ptr<std::unordered_set<std::uint64_t>> secondary_;
+    void remember(std::uint64_t id) {
+        owners_.insert(id);
+        if (canvas_ && secondary_) secondary_->insert(id);
+    }
   public:
     int scalePercent() const { return display_.percent(); }
     Box pixels(Box area) const { return display_.pixels(area); }
@@ -94,12 +103,51 @@ class Surface {
         else
             return 0;
     }
-    bool owns(std::uint64_t id) const { return owners_.contains(id); }
+    bool owns(std::uint64_t id) const { return owners_.contains(id) || (secondary_ && secondary_->contains(id)); }
+    void inherit(const Surface& main) {
+        projectColors = main.projectColors;
+        preset = main.preset;
+        requestedScale = main.requestedScale;
+        if (!main.secondary_) main.secondary_ = std::make_shared<std::unordered_set<std::uint64_t>>();
+        if (secondary_ != main.secondary_) {
+            secondary_ = main.secondary_;
+            secondary_->insert(owners_.begin(), owners_.end());
+        }
+    }
+    Status target(WindowId window) {
+        if (canvas_) return {};
+        auto root = runtime_.createObject("Editor");
+        if (!root) return fail(root.error());
+        auto canvas = (*root)->addComponent<UI::Canvas>();
+        if (!canvas) {
+            (void)runtime_.destroyObject((*root)->id());
+            return fail(canvas.error());
+        }
+        canvas_ = (*root)->id();
+        remember(canvas_);
+        (*canvas)->window = window;
+        return {};
+    }
     void reset() {
+        if (canvas_ && secondary_)
+            for (auto id : owners_) secondary_->erase(id);
+        canvas_ = 0;
         owners_.clear();
         elements_.clear();
         used_ = 0;
         revision_ = revision(runtime_);
+    }
+    Status release() {
+        if (owners_.empty()) return {};
+        Status result;
+        if (revision_ == revision(runtime_)) {
+            for (auto id : owners_) {
+                auto status = runtime_.destroyObject(id);
+                if (!status && result) result = std::move(status);
+            }
+        }
+        reset();
+        return result;
     }
     void begin(Window* window, int minWidth = 1024, int minHeight = 600) {
         cursor_ = CursorShape::Arrow;

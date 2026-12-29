@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Console.hpp"
+#include "ConsoleWindows.hpp"
 #include "DockPreference.hpp"
 #include "ProfilerPanel.hpp"
 #include "TerminalPanel.hpp"
@@ -10,8 +11,9 @@ class ConsoleDock {
     using Window = Alpha::Engine::Window;
     Surface& ui_;
     std::filesystem::path directory_, path_;
-    ConsolePanel console_;
+    ConsolePanel console_, output_;
     TerminalPanel terminal_;
+    ConsoleWindows windows_;
     std::string pendingCommand_;
     ProfilerPanel profiler_;
     Box debugBox_{};
@@ -25,15 +27,18 @@ class ConsoleDock {
     }
     void select(std::string_view tab) {
         tab_ = tab;
-        if (tab == "Terminal") terminal_.activate();
+        if (tab == "Terminal" && !windows_.detached(tab)) terminal_.activate();
     }
     void drawConsole(Box box, bool output, Window* window) {
-        queue(console_.draw(ui_, box, output, window));
+        if (!windows_.placeholder(ui_, output ? "Output" : "Console", box))
+            queue((output ? output_ : console_).draw(ui_, box, output, window));
     }
     void content(Box box, Window* window) {
         if (tab_ == "Debug") debugBox_ = box;
         else if (tab_ == "Profiler") profiler_.draw(ui_, box);
-        else if (tab_ == "Terminal") terminal_.draw(ui_, box, directory_);
+        else if (tab_ == "Terminal") {
+            if (!windows_.placeholder(ui_, tab_, box)) terminal_.draw(ui_, box, directory_);
+        }
         else drawConsole(box, tab_ == "Output", window);
     }
     void standalone(Box box, Window* window, bool terminal, bool profiler) {
@@ -44,7 +49,9 @@ class ConsoleDock {
         const int width = std::min(84, (box.w - 3) / (2 + int(terminal) + int(profiler)) - 3);
         int x = box.x + 3;
         auto button = [&](std::string_view name) {
-            if (ui_.button({x, box.y + 2, width, 22}, name, tab_ == name)) select(name);
+            const Box title{x, box.y + 2, width, 22};
+            if (ui_.button(title, name, tab_ == name)) select(name);
+            windows_.tab(ui_, name, title);
             x += width + 3;
         };
         if (tab_ != "Debug" && !(terminal && tab_ == "Terminal") && !(profiler && tab_ == "Profiler")) tab_ = "Console";
@@ -57,20 +64,71 @@ class ConsoleDock {
 
 public:
     ConsoleDock(Surface& ui, Output& output, const std::filesystem::path& directory, std::filesystem::path preference)
-        : ui_(ui), directory_(directory), path_(std::move(preference)), console_(output),
+        : ui_(ui), directory_(directory), path_(std::move(preference)), console_(output), output_(output),
           saved_(DockPreference::load(path_)), tab_(saved_.tab) {
         profiler_.restore(saved_.view, saved_.hottest);
     }
 
     void builds(const BuildReport& report) { profiler_.builds(report); }
     ConsolePanel& console() { return console_; }
+    ConsolePanel& output() { return output_; }
+    bool menuActive() const { return windows_.menuActive(); }
+    void closeMenu() { windows_.closeMenu(); }
+    void drawMenu(const Window* window) { windows_.drawMenu(ui_, window); }
+    bool filtering() const {
+        return (!windows_.detached("Console") && console_.filtering()) ||
+               (!windows_.detached("Output") && output_.filtering());
+    }
+    void drawFilters(Window* window) {
+        if (!windows_.detached("Console")) console_.drawFilters(ui_, window);
+        if (!windows_.detached("Output")) output_.drawFilters(ui_, window);
+    }
+    Status drawFloating(Runtime& runtime, float dt, bool blocked) {
+        auto content = [&](std::string_view name, Surface& ui, Window* window, const auto& events) {
+            const Box area{0, 0, ui.width, ui.height};
+            if (blocked) {
+                ui.mouse = {};
+                ui.gestures = {};
+                window = nullptr;
+            }
+            if (name == "Terminal") {
+                terminal_.begin(!window || ui.mouse.pressed);
+                if (window) terminal_.events(events, window);
+                terminal_.draw(ui, area, directory_);
+                terminal_.finish();
+                return;
+            }
+            auto& panel = name == "Output" ? output_ : console_;
+            const bool picking = panel.filtering();
+            panel.begin(!window || ui.mouse.pressed);
+            if (window && !picking) queue(panel.events(events, window));
+            const auto pointer = ui.mouse;
+            auto gestures = ui.gestures;
+            if (picking) {
+                ui.mouse = {};
+                ui.gestures = {};
+            }
+            queue(panel.draw(ui, area, name == "Output", window));
+            if (panel.filtering()) {
+                ui.mouse = pointer;
+                ui.gestures = std::move(gestures);
+                if (!picking) ui.mouse.pressed = false;
+                panel.drawFilters(ui, picking ? window : nullptr);
+            }
+            panel.finish();
+        };
+        return windows_.draw(runtime, ui_, dt, content, [&](auto name) { activate(name); });
+    }
     Box debugBox() const { return debugBox_; }
     [[nodiscard]] auto profile(Alpha::Engine::Runtime& runtime) { return profiler_.frame(runtime); }
     auto profilePlay(Alpha::Engine::Runtime& runtime, const auto& play, auto&& tick) {
         return profiler_.world().tick(ui_, runtime, play.playing(), !play.paused || play.step, tick);
     }
-    bool terminalFocused() const { return terminal_.focused(); }
-    bool focused() const { return terminalFocused() || console_.focused(); }
+    bool terminalFocused() const { return !windows_.detached("Terminal") && terminal_.focused(); }
+    bool focused() const {
+        return terminalFocused() || (!windows_.detached("Console") && console_.focused()) ||
+               (!windows_.detached("Output") && output_.focused());
+    }
     void prepare(auto& frame) {
         frame.dockTab = tab_;
         frame.dockRequested = requested_ || native_;
@@ -89,19 +147,25 @@ public:
     void begin(bool modal, bool terminalShortcut) {
         debugBox_ = {};
         const bool blur = modal || ui_.mouse.pressed;
-        terminal_.begin(blur || terminalShortcut);
-        console_.begin(blur);
+        if (!windows_.detached("Terminal")) terminal_.begin(blur || terminalShortcut);
+        if (!windows_.detached("Console")) console_.begin(blur);
+        if (!windows_.detached("Output")) output_.begin(blur);
     }
     void events(const std::vector<TextInput::Input>& input, Window* window, bool terminalShortcut) {
         if (terminalFocused())
             terminal_.events(input, window);
-        else if (!terminalShortcut && console_.focused())
+        else if (!terminalShortcut && !windows_.detached("Console") && console_.focused())
             queue(console_.events(input, window));
+        else if (!terminalShortcut && !windows_.detached("Output") && output_.focused())
+            queue(output_.events(input, window));
     }
     std::string takeCommand() { return std::exchange(pendingCommand_, {}); }
     std::string finish() {
-        console_.finish();
-        terminal_.finish();
+        windows_.finish(ui_);
+        if (!windows_.detached("Console")) console_.finish();
+        if (!windows_.detached("Output")) output_.finish();
+        if (!windows_.detached("Terminal")) terminal_.finish();
+        if (auto message = output_.takeDiagnostic(); !message.empty()) return message;
         return console_.takeDiagnostic();
     }
     void toggleTerminal() { activate(tab_ == "Terminal" ? "Console" : "Terminal"); }
@@ -111,6 +175,8 @@ public:
         const auto& active = frame.drawing.dockTab;
         if (frame.dockRequested) requested_ = false;
         if (!requested_ && DockPreference::valid(active)) tab_ = active;
+        for (const auto& [name, title] : frame.drawing.dockTitles)
+            windows_.tab(ui_, name, title);
         const auto terminalBox = frame.pane("Terminal");
         const auto profilerBox = frame.pane("Profiler");
         debugBox_ = frame.pane("Debug");
@@ -121,7 +187,7 @@ public:
         else drawConsole(consoleBox, false, window);
         drawConsole(frame.pane("Output"), true, window);
         profiler_.draw(ui_, profilerBox);
-        if (terminalVisible) {
+        if (terminalVisible && !windows_.placeholder(ui_, "Terminal", terminalBox)) {
             if (!dockedTerminal_ && !modal)
                 terminal_.activate();
             terminal_.draw(ui_, terminalBox, directory_);
@@ -141,7 +207,9 @@ public:
         const int width = std::min(84, (w - 3 - (reload ? 76 : 0)) / count - 3);
         int left = x + 3;
         auto button = [&](std::string_view title, bool active) {
-            const bool hit = ui_.button({left, y + 2, width, 22}, title, active);
+            const Box box{left, y + 2, width, 22};
+            const bool hit = ui_.button(box, title, active);
+            windows_.tab(ui_, title, box);
             left += width + 3;
             return hit;
         };

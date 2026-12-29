@@ -83,6 +83,27 @@ inline Status checkCodeUndo() {
     if (!doc.dirty()) return fail("Undo did not update the dirty marker");
     doc.acceptSaved("xyz");
     if (doc.dirty()) return fail("Saving a same-size edit kept the dirty marker");
+    doc.move(3);
+    doc.replace("!");
+    const auto draft = doc.history().head();
+    doc.readOnly = true;
+    doc.undo();
+    doc.replace("?");
+    doc.newline();
+    doc.indent(false);
+    doc.choices = {"replacement"};
+    doc.accept();
+    doc.suggest(true);
+    doc.move(0);
+    doc.move(3, true);
+    if (doc.text != "xyz!" || doc.history().head() != draft || !doc.dirty() || !doc.choices.empty() ||
+        doc.selection() != "xyz")
+        return fail("A read-only code document lost the draft, history or selection");
+    doc.readOnly = false;
+    doc.undo();
+    doc.readOnly = true;
+    doc.undo(true);
+    if (doc.text != "xyz") return fail("Redo changed a read-only document");
 
     UndoTree<TextChange, 256, 4096> tree;
     for (int i = 0; i < 30; ++i) {

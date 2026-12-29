@@ -95,18 +95,22 @@ class LocalArchive {
     // Server snapshots, history and worktree baselines belong to one connection.
     const Path& folder() const { return directory_; }
     const Path& revisions() const { return revisions_; }
-    explicit LocalArchive(const Path& root, Path base = cache()) {
-        if (!base.is_absolute() || root.empty()) return;
-        const auto name = root.generic_u8string();
-        directory_ = base / "AlphaEngine" / "perforce" / id(std::string(name.begin(), name.end()));
+    static std::string connection(const Path& root) {
         auto settings = ProjectConfig::read(root, true);
-        if (!settings) return;
+        if (!settings) return {};
         auto value = [](const std::string& configured, const char* variable) {
             const char* env = std::getenv(variable);
             return configured.empty() && env ? std::string(env) : configured;
         };
         auto& p = settings->config;
-        auto key = value(p.port, "P4PORT") + "\n" + value(p.client, "P4CLIENT") + "\n" + value(p.user, "P4USER");
+        return value(p.port, "P4PORT") + "\n" + value(p.client, "P4CLIENT") + "\n" + value(p.user, "P4USER");
+    }
+    explicit LocalArchive(const Path& root, Path base = cache()) {
+        if (!base.is_absolute() || root.empty()) return;
+        const auto name = root.generic_u8string();
+        directory_ = base / "AlphaEngine" / "perforce" / id(std::string(name.begin(), name.end()));
+        auto key = connection(root);
+        if (key.empty()) return;
         revisions_ = key == "\n\n" ? directory_ : directory_ / ("workspace-" + id(key));
     }
     static std::string identity(const Changelist& list) {

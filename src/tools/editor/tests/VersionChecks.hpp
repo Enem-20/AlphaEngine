@@ -11,6 +11,9 @@
 #include "vcs/RepositorySetup.hpp"
 #include "vcs/VersionStudio.hpp"
 #include "vcs/WorkspaceBinding.hpp"
+#include "vcs/AccessHint.hpp"
+#include "vcs/FileReview.hpp"
+#include "vcs/RevertBackup.hpp"
 
 namespace Editor::Vcs {
 inline Status checkProjectReview() {
@@ -142,6 +145,25 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
                      {"numbered", "add", {}, true, false, "42"},
                      {"fresh", "add", {}, false, true}};
     auto checked = [&](std::unordered_set<std::string> paths) { return PerforceSelection::checked(mixed, paths); };
+    Changelist destination{.id = "42"};
+    auto move = FileReview::prepare(mixed, {"open", "numbered", "fresh"}, FileAction::None, &destination);
+    auto cleanup = FileReview::prepare(mixed, {}, FileAction::IgnoredAdds);
+    auto unopened = FileReview::prepare(mixed, {"open","fresh"}, FileAction::Unopen);
+    auto checkout = FileReview::prepare(mixed, {"a.cpp","b.cpp"}, FileAction::Checkout);
+    if (!move || move->kind != Request::Kind::Move || move->selected.size() != 2 ||
+        move->selected[0].path != "open" || move->selected[1].path != "fresh" ||
+        !cleanup || cleanup->kind != Request::Kind::FindIgnored || cleanup->selected.size() != 1 ||
+        cleanup->selected[0].path != "numbered" || !unopened || unopened->selected.size() != 1 ||
+        unopened->selected.front().path != "open" || !checkout || checkout->selected.size() != 2 ||
+        FileReview::prepare(mixed, {"fresh"}, FileAction::Revert) ||
+        FileReview::prepare(mixed, {"open", "missing"}, FileAction::Revert))
+        return fail("Perforce file review targeted the wrong selection");
+    for (auto reason : {AccessReason::Checkout, AccessReason::Locked, AccessReason::Mapping,
+                        AccessReason::Pending, AccessReason::Outdated}) {
+        SaveCheckout access{.state=SaveState::Blocked, .reason=reason};
+        if (AccessHint::writable(access) || AccessHint::title(access).empty() || AccessHint::help(access).empty())
+            return fail("Read-only state has no actionable Perforce hint");
+    }
     if (checked({"open"}).reconcile || checked({"numbered"}).reconcile ||
         checked({"numbered"}).review != "42" || !checked({"open","numbered","fresh"}).reconcile ||
         !checked({"open","numbered"}).review.empty() || mixed.changes[0].needsReconcile())
@@ -154,6 +176,43 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
     std::error_code ec;
     std::filesystem::create_directories(root, ec);
     if (ec || !writeDocumentFile(root / "test.txt", "first\n")) return fail("Missing diff input");
+    {
+        VersionStudio studio;
+        StudioFiles files;
+        if (!studio.canRetarget() || studio.writing() || studio.open(root, root.parent_path() / "outside", files) ||
+            studio.open(root, {}, files, {FileAction::Checkout, {}}) ||
+            studio.open(root, {}, files, {FileAction::Compare, {root / "one", root / "two"}}) || studio.active())
+            return fail("Invalid Version Control selection replaced the previous state");
+        bool draft{};
+        files.modified = [&](const auto& file) { return draft && file == root / "test.txt"; };
+        Request send{.kind = Request::Kind::Publish, .provider = Provider::Perforce};
+        send.list.paths = {"other.txt", "test.txt"};
+        Request undo{.kind = Request::Kind::Files, .provider = Provider::Perforce,
+                     .selected = {{"test.txt", "edit"}}, .operation = FileAction::Revert};
+        if (!FileReview::check(send, root, files) || !FileReview::check(undo, root, files))
+            return fail("Review blocked a saved file");
+        files.inUse = [&](const auto& file) { return file == root / "test.txt"; };
+        if (!FileReview::check(send, root, files) || FileReview::check(undo, root, files))
+            return fail("A saved graph tab should allow publishing but prevent replacing its source");
+        files.inUse = {};
+        draft = true;
+        if (FileReview::check(send, root, files) || FileReview::check(undo, root, files))
+            return fail("A draft edited after review escaped the confirmation check");
+        undo.operation = FileAction::Checkout;
+        if (!FileReview::check(undo, root, files)) return fail("Cannot check out a read-only draft");
+    }
+    {
+        const auto dir = root / "backup-source";
+        std::filesystem::create_directories(dir, ec);
+        if (ec || !writeDocumentFile(dir / "edited", "contents")) return fail("Cannot create revert input");
+        const Change changes[]{{"edited", "edit"}, {"gone", "delete"}, {"new", "add"}};
+        const Change unsafe[]{{"../test.txt", "edit"}};
+        auto backup = RevertBackup::save(dir, root / "backup-cache", changes);
+        if (!backup || readDocumentFile(*backup / "edited") != "contents" ||
+            std::filesystem::exists(*backup / "new") || std::filesystem::exists(*backup / "gone") ||
+            RevertBackup::save(dir, dir, changes) || RevertBackup::save(dir, root / "backup-cache", unsafe))
+            return fail("Restore backup escaped its scope or did not preserve an edit");
+    }
     auto nested = root / "git-test" / "game";
     std::filesystem::create_directories(nested, ec);
     if (ec || !writeDocumentFile(nested.parent_path() / ".git", "gitdir: ../worktrees/project") ||

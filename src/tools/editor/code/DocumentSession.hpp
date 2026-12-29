@@ -12,6 +12,7 @@ class DocumentSession {
     std::vector<OpenFile> recent_;
     bool (*writeFilter_)(const Path&){};
     DocumentWriter::Saved saved_;
+    DocumentWriter::Validate validate_;
     std::uint64_t draftsRevision_{1};
     static bool changed(const OpenFile& file) {
         auto& doc = file.doc;
@@ -38,7 +39,7 @@ class DocumentSession {
             if (!permits(file->doc.path)) return fail("Stop Play to save " + file->doc.path.filename().string());
             if (auto status = writer.prepare(file->doc); !status) return status;
         }
-        if (auto status = writer.commit(project.root, progress, context, saved_); !status) return status;
+        if (auto status = writer.commit(project.root, progress, context, saved_, validate_); !status) return status;
         batch.saved();
         draftsChanged();
         return {};
@@ -50,6 +51,7 @@ class DocumentSession {
 
   public:
     void onSaved(DocumentWriter::Saved saved) { saved_ = std::move(saved); }
+    void validateSave(DocumentWriter::Validate validate) { validate_ = std::move(validate); }
     void limitWrites(bool (*filter)(const Path&)) { writeFilter_ = filter; }
     bool permits(const Path& path) const { return !writeFilter_ || writeFilter_(path); }
     auto& current(this auto& self) { return self.current_.doc; }
@@ -60,6 +62,7 @@ class DocumentSession {
         draftsChanged();
     }
     Status checkout(unsigned id) {
+        if (!current_.doc.editable()) return fail(current_.doc.readOnlyReason());
         if (linked_.empty() || !current_.identity) {
             current_.doc.checkout(id);
             return {};
@@ -143,6 +146,7 @@ class DocumentSession {
             if (change.draft) {
                 if (!file || file->doc.text != source)
                     return fail("Unsaved editor text changed since preview: " + change.path.filename().string());
+                if (!file->doc.editable()) return fail(file->doc.readOnlyReason());
             } else if (file && (file->doc.dirty() || file->doc.text != ProjectChanges::normalized(source))) {
                 return fail("Open file changed since preview: " + change.path.filename().string());
             }

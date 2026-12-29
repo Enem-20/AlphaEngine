@@ -4,6 +4,7 @@
 #include "CanvasView.hpp"
 #include "SceneShortcuts.hpp"
 #include "SceneToolbar.hpp"
+#include "SceneEdits.hpp"
 #include "DropdownButton.hpp"
 
 namespace Editor {
@@ -32,7 +33,7 @@ public:
     Navigation navigation;
     Box area{};
     float scale{1.f};
-    bool grid{true}, snap{};
+    bool grid{true}, snap{}, readOnly{};
 
     SceneController(Document& document, Surface& ui)
         : document_(document), ui_(ui), canvasView(document, ui, transform) {}
@@ -59,6 +60,35 @@ public:
         auto& edit = document_.edit;
         const auto* object = edit.object();
         return object ? object->spatial() : edit.scene().spatial();
+    }
+
+    void placeNewObject(Object& object, int x, int y) {
+        const auto& scene = document_.edit.scene();
+        if (object.spatial()) {
+            auto project = [&](const Object& camera) {
+                return TransformTool::point(world.camera().eye(camera), camera, area, x, y);
+            };
+            const int camera = scene.camera();
+            // An Origin gets its temporary preview camera on the next sync.
+            auto position = camera >= 0 ? project(scene.objects[camera]) : project(SceneEdits::camera());
+            const float step = snap ? transform.snapMove3D() : .01f;
+            auto coordinate = [step](float v) {
+                return int(std::round(std::clamp(std::round(v / step) * step * 100.f, -100000.f, 100000.f)));
+            };
+            object.x = coordinate(position.x);
+            object.y = coordinate(position.y);
+            object.z = coordinate(position.z);
+        } else {
+            auto camera = canvasView.canvas;
+            camera.update({}, nullptr, area, scale, scene.canvasWidth, scene.canvasHeight);
+            const float pixels = scale * camera.zoom;
+            const int step = snap ? transform.snapMove2D() : 1;
+            auto coordinate = [pixels, step](float value, float origin, int limit) {
+                return int(std::clamp(std::round((value - std::round(origin)) / pixels / step) * step, 0.f, float(limit)));
+            };
+            object.x = coordinate(x, area.x + area.w * .5f - camera.x * pixels, scene.canvasWidth);
+            object.y = coordinate(y, area.y + area.h * .5f - camera.y * pixels, scene.canvasHeight);
+        }
     }
 
     bool shortcut(auto pressed) {
@@ -89,8 +119,8 @@ public:
         if (bar.collider.w && ui_.button(bar.collider, "Collider", transform.mode() == Mode::Collider))
             transform.setMode(transform.mode() == Mode::Collider ? Mode::Move : Mode::Collider);
         if (!bar.bake.w) bakeMessage_.clear();
-        if (bar.bake.w && ui_.button(bar.bake,"Bake")) bake(false);
-        if (bar.clearBake.w && ui_.button(bar.clearBake,"Clear bake")) bake(true);
+        if (bar.bake.w && ui_.button(bar.bake,"Bake",false,!readOnly)) bake(false);
+        if (bar.clearBake.w && ui_.button(bar.clearBake,"Clear bake",false,!readOnly)) bake(true);
         if (bar.focus.w && ui_.button(bar.focus, bar.focus.w > 22 ? "Focus" : "F", false, document_.edit.object()))
             navigation.focus = true;
         if (bar.dialogue.w && dialogueToolbar(bar.dialogue)) return;
@@ -141,16 +171,17 @@ public:
         auto& edit = document_.edit;
         const auto& scene = edit.scene();
         const bool spatial = spatialNavigation();
+        if (readOnly && transform.dragging()) transform.cancel();
         if (spatial && transform.dragging())
             transform.update(document_, ui_.mouse, snap, area, world.camera().eye(scene.objects[scene.camera()]));
-        const Navigation idle{};
+        const Navigation idle{.context = navigation.context};
         auto backdrop = [&](bool blocked, auto collect) {
             return world.draw(runtime, ui_, view, document_, transform, spatial ? navigation : idle, tiles,
-                              select, group, material, blocked, collect);
+                              select, group, material, blocked, collect, readOnly);
         };
         auto status = !scene.mixed() ? backdrop(false, [](float, float, float, float, auto) {}) :
             canvasView.draw(runtime.draw(), spatial ? idle : navigation,
-                               {area, area, scale, snap, !spatial && overlayGrid_, false, false, &world.marquee()},
+                               {area, area, scale, snap, !spatial && overlayGrid_, false, readOnly, &world.marquee()},
                                styled, select, group, sprite, material, backdrop);
         if (!bakeMessage_.empty()) ui_.text({area.x+8,area.y+30,area.w-16,22},bakeMessage_,Palette::error);
         return status;
@@ -158,7 +189,7 @@ public:
 
     Status drawCanvas(GameFrame& frame, Box region, bool dialogue, bool& styled,
                       auto select, auto group, auto sprite, auto material) {
-        return canvasView.draw(frame, navigation, {area, region, scale, snap, grid, dialogue},
+        return canvasView.draw(frame, navigation, {area, region, scale, snap, grid, dialogue, readOnly},
                            styled, select, group, sprite, material);
     }
 };

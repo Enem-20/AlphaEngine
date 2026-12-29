@@ -6,6 +6,7 @@
 #include "WidgetInspector.hpp"
 #include "WidgetHierarchy.hpp"
 #include "StyleAssets.hpp"
+#include "ContextMenu.hpp"
 
 namespace Editor {
 class WidgetStage {
@@ -19,6 +20,9 @@ class WidgetStage {
     std::unique_ptr<PanelStage> panel_;
     unsigned selected_{}, root_{};
     WidgetHierarchy tree_;
+    enum class Action { None, Isolate, ShowAll, AddChild, AddRoot, Remove, Source };
+    ContextMenu<Action> menu_;
+    int treeBottom_{};
     WidgetInspector inspector_;
     bool testing_{}, mapped_{}, layoutOnly_{};
     void mapSource() {
@@ -76,12 +80,68 @@ class WidgetStage {
 
   private:
     const Page::Widget* find(unsigned id) const { return panel_ ? panel_->find(id) : canvas_->find(id); }
+    void openMenu(Surface& ui, unsigned id) {
+        if (testing_ || field.active() || tree_.dragging() || drag_.dragging() || ui.mouse.down ||
+            (ui.gestures.held & MiddleButton)) return;
+        const auto point = ui.absolute({int(ui.mouse.x), int(ui.mouse.y), 0, 0});
+        inspector_.reset();
+        selected_ = id;
+        if (panel_ && id) panel_->remember(id, view_);
+        menu_.open(point.x, point.y);
+    }
+    void editTree(Result<std::string> result, int added = -1) {
+        commit(std::move(result), true);
+        if (!field.error.empty()) return;
+        inspector_.reset();
+        if (panel_) layoutOnly_ = true;
+        if (added >= 0)
+            for (int row = 0; row < int(items().size()); ++row)
+                if (index(items()[row].id) == added) {
+                    selected_ = items()[row].id;
+                    tree_.reveal(row, treeBottom_);
+                    break;
+                }
+    }
 
   public:
     StageField field;
+    bool readOnly{};
+    bool menuActive() const { return menu_.active(); }
+    void closeMenu() { menu_.close(); }
+    bool drawMenu(Surface& ui, const Window* window) {
+        if (!menuActive()) return false;
+        const int current = index(selected_);
+        const bool editable = !readOnly && (mapped_ || panel_) && model_.valid(0);
+        const auto type = tree_.type(model_);
+        const ContextMenu<Action>::Item commands[]{
+            {root_ ? "Show all" : "Isolate widget", {}, root_ ? Action::ShowAll : Action::Isolate, root_ || selected_},
+            {"Add child", type, Action::AddChild, editable && model_.valid(current)},
+            {"Add root", type, Action::AddRoot, editable},
+            {"Open source", {}, Action::Source},
+            {"Delete tree", {}, Action::Remove, editable && model_.canRemove(current)}
+        };
+        auto action = menu_.draw(ui, window, commands, 240, 110);
+        switch (action) {
+        case Action::Isolate: root_ = selected_; break;
+        case Action::ShowAll: root_ = 0; break;
+        case Action::Source: return true;
+        case Action::AddChild:
+        case Action::AddRoot:
+            tree_.add(model_, current, action == Action::AddChild,
+                      [&](auto result, int added) { editTree(std::move(result), added); });
+            break;
+        case Action::Remove: editTree(model_.remove(current)); break;
+        case Action::None: break;
+        }
+        return false;
+    }
     void reader(const auto& documents) { assets_.configure(documents); }
     void bind(auto fn) { publish_ = std::move(fn); }
     bool cancel() {
+        if (menuActive()) {
+            closeMenu();
+            return true;
+        }
         if (field.cancel()) return true;
         if (drag_.dragging() || tree_.dragging()) {
             drag_.cancel();
@@ -109,6 +169,7 @@ class WidgetStage {
     Status change(Result<std::string> next, bool publish = true) {
         if (!next) return fail(next.error());
         if (code_ == *next) return previewChange(std::move(next));
+        closeMenu();
         const bool prepared = previewCode_ == *next;
         auto oldPreview = std::move(previewCode_);
         previewCode_.clear();
@@ -162,7 +223,8 @@ class WidgetStage {
     }
     const auto& source() const { return source_; }
     void hierarchy(Surface& ui, int width, int bottom) {
-        tree_.draw(ui, width, bottom, items(), model_, testing_, mapped_ || panel_, selected_,
+        treeBottom_ = bottom;
+        tree_.draw(ui, width, bottom, items(), model_, testing_, !readOnly && (mapped_ || panel_), selected_,
                    [this](unsigned id) { return index(id); },
                    [this](unsigned id) { return find(id); },
                    [&](unsigned id) {
@@ -170,19 +232,8 @@ class WidgetStage {
                        selected_ = id;
                        if (root_ || ui.gestures.twice) root_ = selected_;
                    },
-                   [this, bottom](auto result, int added = -1) {
-                       commit(std::move(result), true);
-                       if (!field.error.empty()) return;
-                       inspector_.reset();
-                       if (panel_) layoutOnly_ = true;
-                       if (added >= 0)
-                           for (int row = 0; row < int(items().size()); ++row)
-                               if (index(items()[row].id) == added) {
-                                   selected_ = items()[row].id;
-                                   tree_.reveal(row, bottom);
-                                   break;
-                               }
-                   });
+                   [this](auto result, int added = -1) { editTree(std::move(result), added); },
+                   [&](unsigned id) { openMenu(ui, id); });
     }
     bool inspector(Surface& ui, int x, int w, int footer = 26) {
         ui.text({x, 44, w, 24}, "UI Components", Palette::heading);
@@ -264,7 +315,7 @@ class WidgetStage {
             if (!mouse.inside) pointer.x = pointer.y = -1;
             auto box = [&](auto& item) { return isolation_.screen(area(item)); };
             auto begin = [&](auto* item, bool corners) {
-                return item && !item->canvas && model_.valid(index(item->id)) && !model_.managed(index(item->id)) && model_.kind(index(item->id)) != "Column" &&
+                return !readOnly && item && !item->canvas && model_.valid(index(item->id)) && !model_.managed(index(item->id)) && model_.kind(index(item->id)) != "Column" &&
                        drag_.begin(ui, box(*item), index(item->id), scale() * isolation_.scale(), corners,
                                    root_ != 0);
             };
@@ -278,6 +329,10 @@ class WidgetStage {
                     selected_ = clicked->id;
                     event_ = "Clicked  " + (clicked->text.empty() ? clicked->components : clicked->text);
                 }
+            } else if ((ui.gestures.pressed & RightButton) && mouse.inside &&
+                       (root_ || view.contains(mouse.x, mouse.y))) {
+                auto* hit = page.hit(pointer.x, pointer.y, root_);
+                openMenu(ui, hit ? hit->id : 0);
             } else if (!begin(page.find(selected_), true) && pointer.pressed) {
                 if (auto* hit = page.hit(pointer.x, pointer.y, root_)) {
                     selected_ = hit->id;
@@ -312,7 +367,7 @@ class WidgetStage {
             }
             if (auto* item = page.find(selected_); item && !testing_ && !(root_ ? item->area : item->visible).empty()) {
                 auto clip = isolation_.viewport();
-                if (!item->canvas && model_.valid(index(item->id)) && !model_.managed(index(item->id)) && model_.kind(index(item->id)) != "Column")
+                if (!readOnly && !item->canvas && model_.valid(index(item->id)) && !model_.managed(index(item->id)) && model_.kind(index(item->id)) != "Column")
                     drag_.update(
                         ui, box(*item), model_, [&](auto result) { pending = std::move(result); },
                         root_ ? &clip : nullptr);

@@ -51,18 +51,11 @@ class AnimationInspector {
             return status;
         });
         if (ui.button({10,176,w/2-2,23},"+ Input",false,tree.branches.size() < 64)) {
-            c.report(d.edit("Add input",[&](auto& a) {
-                auto& list = a.blends[index].branches;
-                list.push_back({list.back().threshold+1,{}});
-            }));
-            d.branch = unsigned(d.blend().branches.size()-1);
+            c.report(d.addBranch());
             return;
         }
         if (ui.button({12+w/2,176,w/2-2,23},"Remove",false,tree.branches.size() > 1))
-            c.report(d.edit("Remove input",[&](auto& a) {
-                auto& list = a.blends[index].branches;
-                list.erase(list.begin()+selected);
-            }));
+            c.report(d.removeBranch());
         ui.text({10,220,w,19},"Drag the parameter to mix clips.",Palette::muted);
         ui.text({10,241,w,19},"Select a node to change its input.",Palette::muted);
     }

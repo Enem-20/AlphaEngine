@@ -244,7 +244,8 @@ struct Commands {
     Result<std::string> git(const Args& args) const {
         return run("git", {"--no-pager", "--literal-pathspecs", "--no-optional-locks", "-C", utf8(root)}, args);
     }
-    Result<Records> p4(const Args& args, bool tolerateMissing = false) const {
+    Result<Records> p4(const Args& args, bool tolerateMissing = false, std::size_t* missing = nullptr) const {
+        if (missing) *missing = 0;
         auto output = run("p4", {"-d", utf8(root), "-ztag", "-Mj"}, args, true);
         if (!output) return fail(output.error());
         std::string_view lines = *output;
@@ -256,7 +257,10 @@ struct Commands {
             if (!record) return fail("Invalid response from p4. Check P4PORT and P4CLIENT");
             auto severity = field(*record, "severity");
             if (!severity.empty()) {
-                if (tolerateMissing && field(*record, "generic") == "17" && severity == "2") continue;
+                if (tolerateMissing && field(*record, "generic") == "17" && severity == "2") {
+                    if (missing) ++*missing;
+                    continue;
+                }
                 if (severity >= "2") return fail(diagnostic(*record));
             }
             records.push_back(std::move(*record));

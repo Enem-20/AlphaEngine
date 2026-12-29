@@ -139,6 +139,8 @@ class TerrainStudio {
         return {};
     }
     bool active() const { return project_.draft.active(); }
+    auto editPath() const { return project_.draft.editPath(); }
+    bool dirty() const { return project_.draft.dirty(); }
     void draw(Surface& ui, const std::vector<TextInput::Input>&, Window* window, float, GameFrame& frame) {
         auto& doc = project_.draft;
         if (!doc.chrome(ui, window, "Terrain Editor", [&] { return project_.save(); }, [&] { reset(); }, false)) return;

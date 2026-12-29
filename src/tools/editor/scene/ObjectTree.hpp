@@ -103,7 +103,7 @@ class ObjectTree {
         page_ = -1;
     }
     void draw(Surface& ui, int width, int bottom, Document& doc, bool edit, auto&& select, auto&& context,
-              auto&& attach, int rootIndex = -1, int hiddenId = -1) {
+              auto&& attach, int rootIndex = -1, int hiddenId = -1, bool readOnly = false) {
         auto& scene = doc.edit.scene();
         const int count = int(scene.objects.size());
         bool changed = revision_ != doc.revision() || page_ != doc.edit.page ||
@@ -114,7 +114,7 @@ class ObjectTree {
             page_ = doc.edit.page;
         }
         bool reveal = changed || selected_ != doc.edit.index;
-        if (changed || (!edit && drag_ >= 0))
+        if (changed || ((!edit || readOnly) && drag_ >= 0))
             cancel();
         if (changed) {
             if (!links_.resolve(scene.objects))
@@ -199,7 +199,7 @@ class ObjectTree {
                         order.push_back(visibleRow.index);
                 }
                 select(i, ui.gestures.control, ui.gestures.shift, order);
-                if (edit && i != rootIndex && (rootIndex < 0 || !doc.edit.selected(rootIndex)) && doc.edit.selected(i)) {
+                if (edit && !readOnly && i != rootIndex && (rootIndex < 0 || !doc.edit.selected(rootIndex)) && doc.edit.selected(i)) {
                     drag_ = i;
                     grabX_ = mouse.x;
                     grabY_ = mouse.y;

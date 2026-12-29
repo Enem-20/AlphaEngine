@@ -69,7 +69,7 @@ class PlatformPanel {
             }
         }
     }
-    void targets(Surface& ui, Box box) {
+    void targets(Surface& ui, Box box, bool writable) {
         int size = 0;
         tree_.visit([&](const auto&) { ++size; });
         int capacity = std::max(1, box.h / 29);
@@ -90,9 +90,9 @@ class PlatformPanel {
                 plan_->recipes.at(model_.profiles.at(row.id).base).error.empty());
             Box check{x + 2, y + 4, 17, 17};
             ui.fill(check, checked ? Palette::accent : Palette::inset);
-            ui.outline(check, enabled ? Palette::focus : Palette::divider);
+            ui.outline(check, writable && enabled ? Palette::focus : Palette::divider);
             if (checked) ui.text(check, checked == row.profiles.size() ? "x" : "-", Palette::text, true);
-            if (enabled && ui.click({x, y, 22, 25})) {
+            if (writable && enabled && ui.click({x, y, 22, 25})) {
                 row.toggle(model_);
                 changed();
             }
@@ -110,11 +110,11 @@ class PlatformPanel {
             }
         });
     }
-    void settings(Surface &ui, Box box) {
+    void settings(Surface &ui, Box box, bool writable) {
         int side = std::clamp(box.w / 3, 215, 316);
         ui.fill({box.x, box.y, side, box.h}, Palette::surface);
         ui.text({box.x + 10, box.y + 4, side - 16, 26}, "Build targets", Palette::heading);
-        targets(ui, {box.x, box.y + 36, side, box.h - 184});
+        targets(ui, {box.x, box.y + 36, side, box.h - 184}, writable);
         auto &base = model_.profiles.at(selected_).base;
         auto &target = model_.target(selected_);
         int foot = box.y + box.h;
@@ -123,7 +123,7 @@ class PlatformPanel {
         if (ui.mouse.pressed)
             typing_ = ui.hover(field);
         typing_ = TextInput::field(ui, field, name_, left_, typing_, "new_id");
-        if (ui.button({box.x + 7, foot - 86, side - 14, 26}, "+ Add profile", false, !name_.text.empty())) {
+        if (ui.button({box.x + 7, foot - 86, side - 14, 26}, "+ Add profile", false, writable && !name_.text.empty())) {
             if (model_.clone(selected_, name_.text)) {
                 selected_ = name_.text;
                 changed();
@@ -145,11 +145,11 @@ class PlatformPanel {
         ui.text({box.x + 10, foot - 26, side - 12, 24}, "Check targets to build", Palette::muted);
         int x = box.x + side + 20, w = box.w - side - 20;
         bool active = model_.active.at(base) == selected_;
-        if (ui.button({x + w - 254, box.y, 142, 26}, active ? "CLI default" : "Set CLI default", active, !active)) {
+        if (ui.button({x + w - 254, box.y, 142, 26}, active ? "CLI default" : "Set CLI default", active, writable && !active)) {
             model_.active[base] = selected_;
             changed();
         }
-        if (ui.button({x + w - 104, box.y, 104, 26}, "Defaults")) {
+        if (ui.button({x + w - 104, box.y, 104, 26}, "Defaults", false, writable)) {
             model_.profiles.at(selected_).overrides.clear();
             changed();
         }
@@ -176,7 +176,7 @@ class PlatformPanel {
                 continue;
             auto &option = target.options.at(key);
             const auto &mode = model_.mode(selected_, key);
-            bool on = mode != "OFF", edit = option.toggleable();
+            bool on = mode != "OFF", edit = writable && option.toggleable();
             Box hit{x + 6, y - 29, std::min(245, w / 2), 26};
             if (edit && ui.hover(hit))
                 ui.fill(hit, Palette::section);
@@ -195,7 +195,7 @@ class PlatformPanel {
             if (option.accepts("PORTABLE")) {
                 auto& menu = modeMenu_.active() && key != modeKey_ ? inactive : modeMenu_;
                 menu.button(ui, {detail, y - 28, 100, 23}, modes, mode != "ON", {}, false,
-                            on && option.accepts("ON"));
+                            writable && on && option.accepts("ON"));
                 if (menu.active() && modeKey_ != key) modeKey_ = key;
                 detail += 110;
             }
@@ -277,6 +277,8 @@ class PlatformPanel {
             offset_ = 0;
         }
         const bool selected = !model_.builds.empty();
+        const auto access = Vcs::OfflineEdits::access(root_ / "game.platforms.json");
+        const bool writable = Vcs::OfflineEdits::allowed(access.state);
         if (ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
             auto project = Editor::project;
             project.root = root_;
@@ -289,8 +291,9 @@ class PlatformPanel {
         }
         bool start = ui.button({x + width - 184, ui.height - 38, 184, 27},
             std::string(dirty_ ? "Apply & Build" : "Build Game") + " (" + std::to_string(model_.builds.size()) + ")",
-            false, selected);
-        if (ui.button({x + width - 198, 12, 88, 26}, "Apply", false, dirty_ && selected) || (start && dirty_)) {
+            false, selected && (writable || !dirty_));
+        if (ui.button({x + width - 198, 12, 88, 26}, "Apply", false, dirty_ && selected && writable) ||
+            (start && dirty_)) {
             auto result = model_.save();
             if (result) {
                 saved_ = true;
@@ -318,12 +321,14 @@ class PlatformPanel {
         else if (comparison_)
             compare(ui, box);
         else
-            settings(ui, box);
+            settings(ui, box, writable);
         auto& recipe = plan_->recipes.at(model_.profiles.at(selected_).base);
         auto hint = !selected ? std::string("Select at least one build target") :
                     showingResults_ ? "Linked RAM includes code and static data. Runtime peaks are separate." :
                     !recipe.error.empty() ? recipe.error : !recipe.bootstrap.empty() ?
                     "First build will prepare " + recipe.bootstrap : "Check targets to build. Select a name to configure it.";
+        if (!writable && !comparison_ && !showingResults_)
+            hint = "game.platforms.json   /   " + access.message;
         ui.text({x, ui.height - 38, width - 290, 30}, message_.empty() ? hint : message_,
                 error_ ? Palette::error : Palette::secondary);
         if (choosing || modeMenu_.active()) {
@@ -331,7 +336,7 @@ class PlatformPanel {
             ui.gestures.rows = scroll;
             if (!choosing) ui.mouse.pressed = false;
             const int selectedMode = modeMenu_.draw(ui, choosing ? window : nullptr);
-            if (selectedMode >= 0 && model_.set(selected_, modeKey_, selectedMode ? "PORTABLE" : "ON"))
+            if (writable && selectedMode >= 0 && model_.set(selected_, modeKey_, selectedMode ? "PORTABLE" : "ON"))
                 changed();
             ui.mouse.pressed = false;
         }

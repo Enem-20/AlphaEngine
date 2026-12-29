@@ -33,6 +33,7 @@ template <class T> class StudioDocument {
     StudioFiles* files{};
     Path file, root;
     bool active() const { return active_; }
+    Path editPath() const { return saved_ ? file : Path{}; }
     bool dirty() const { return !saved_ || *saved_ != value; }
     Status open(Path project, Path path, const Path& folder, std::string_view stem, std::string_view extension,
                 auto&& parse, std::string_view companion = {}) {
@@ -56,6 +57,7 @@ template <class T> class StudioDocument {
         auto result = parse(*bytes);
         if (!result) return fail(result.error());
         file = std::move(path);
+        Vcs::OfflineEdits::preview(file);
         original_ = std::move(*bytes);
         value = std::move(*result);
         saved_ = value;

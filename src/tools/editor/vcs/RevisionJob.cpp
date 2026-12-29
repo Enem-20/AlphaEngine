@@ -3,6 +3,7 @@
 #include "LocalChanges.hpp"
 #include "ProjectHistoryCache.hpp"
 #include "WorkspaceBinding.hpp"
+#include "RevertBackup.hpp"
 
 namespace Editor::Vcs {
 namespace {
@@ -192,7 +193,67 @@ struct Session {
         output.list = std::move(*result);
         return afterWrite();
     }
+    Status worktree() {
+        if (query.provider != Provider::Perforce || query.offline) return fail("Refresh Perforce first");
+        if (query.kind == Request::Kind::FindIgnored) {
+            if (auto s = repo.verifyWorkspace(); !s) return s;
+            auto ignored = repo.ignoredAdds(query.selected);
+            if (!ignored) return fail(ignored.error());
+            output.changes = std::move(*ignored);
+            return {};
+        }
+        if (query.kind == Request::Kind::Move) {
+            auto updated = repo.moveTo(query.list, query.selected);
+            if (!updated) return fail(updated.error());
+            if (query.list.id != "default") output.list = std::move(*updated);
+            return {};
+        }
+        switch (query.operation) {
+        case FileAction::Checkout: return repo.checkout(query.selected, Checkout::Edit);
+        case FileAction::Lock: return repo.checkout(query.selected, Checkout::LockSubmit);
+        case FileAction::Unlock: return repo.checkout(query.selected, Checkout::UnlockSubmit);
+        case FileAction::Exclusive: return repo.checkout(query.selected, Checkout::ExclusiveType);
+        case FileAction::Unopen: return repo.unopen(query.selected);
+        case FileAction::Revert: {
+            if (auto s = repo.verifyWorkspace(); !s) return s;
+            auto backup = RevertBackup::save(root, archive.folder(), query.selected, stop);
+            if (!backup) return fail(backup.error());
+            output.backup = std::move(*backup);
+            // A batch can be partially applied if the connection is lost.
+            for (const auto& item : query.selected)
+                if (item.status != "add") output.reload.emplace_back(root / revisionPath(item.path));
+            return repo.revert(query.selected);
+        }
+        default: return fail("Invalid Perforce operation");
+        }
+    }
     Status execute(std::atomic<size_t>& completed) {
+        if (query.provider != Provider::Perforce || !Request::writes(query.kind)) return run(completed);
+        const bool closing = query.operation == FileAction::Revert || query.operation == FileAction::Unopen ||
+                             (query.kind == Request::Kind::Publish && query.publish == Publish::Submit);
+        const bool opening = query.operation == FileAction::Checkout || query.operation == FileAction::Exclusive ||
+                             query.operation == FileAction::Lock ||
+                             (query.kind == Request::Kind::Apply && query.action == Action::Edit);
+        if (!closing && (query.kind == Request::Kind::Publish || query.operation == FileAction::Unlock))
+            return run(completed);
+        std::vector<std::string> paths;
+        if (query.kind == Request::Kind::Publish)
+            paths = query.list.paths;
+        else {
+            // A submit lock on a pending deletion grants no edit right.
+            // Moving existing opens between changelists preserves their rights.
+            for (const auto& item : query.selected)
+                if (closing || (opening ? item.status != "delete" : !item.staged)) paths.push_back(item.path);
+        }
+        // Do not discard confirmed checkouts on other files during an outage.
+        if (closing && OfflineEdits::bound(root)) OfflineEdits::invalidate(paths);
+        auto status = run(completed);
+        if (!OfflineEdits::bound(root)) return status;
+        if (status && opening) OfflineEdits::confirmOpened(paths);
+        else if (closing || status) OfflineEdits::invalidate(paths);
+        return status;
+    }
+    Status run(std::atomic<size_t>& completed) {
         switch (query.kind) {
         case Request::Kind::Probe:
         case Request::Kind::Refresh:
@@ -209,6 +270,13 @@ struct Session {
             return projectCompare();
         case Request::Kind::Create:
             return prepareList(completed);
+        case Request::Kind::FindIgnored:
+            return worktree();
+        case Request::Kind::Move:
+        case Request::Kind::Files:
+            if (auto s = worktree(); !s) return s;
+            if (query.quick) return {};
+            return afterWrite();
         case Request::Kind::Publish:
         case Request::Kind::Inspect: {
             bool sending = query.kind == Request::Kind::Publish;

@@ -108,12 +108,19 @@ struct ProjectChanges {
             if (!std::filesystem::remove(change.path, ec)) return fail("Cannot remove file");
             return {};
         };
+        const bool perforce = Vcs::OfflineEdits::active();
+        auto write = [&](const ProjectChange& change) {
+            return !change.draft && !(perforce && change.kind == ProjectChange::Kind::Edit &&
+                                      change.before == change.after);
+        };
         update(ProjectChangePhase::Verify, 0);
         for (std::size_t i = 0; i < changes.size(); ++i) {
             if (stop.stop_requested()) return fail("Replacement cancelled");
             const auto& change = changes[i];
             if (!change.draft && !matches(change, direction))
                 return fail("File changed since preview: " + change.path.filename().string());
+            if (perforce && write(change) && !change.creating(direction))
+                Vcs::OfflineEdits::preview(change.path);
             update(ProjectChangePhase::Verify, i + 1);
         }
         std::size_t i = 0;
@@ -126,8 +133,9 @@ struct ProjectChanges {
                 break;
             }
             const auto& change = changes[i];
-            if (!change.draft) {
-                if (!change.creating(direction)) status=offline.prepare(change.path,change.source(direction));
+            if (write(change)) {
+                if (!change.creating(direction))
+                    status = offline.prepare(change.path, change.source(direction));
                 if (status) status = apply(change, direction);
                 if (!status) {
                     status.error() += " / " + change.path.filename().string();
@@ -143,7 +151,7 @@ struct ProjectChanges {
                 ProjectChangeDirection::Undo : ProjectChangeDirection::Replace;
             while (i) {
                 const auto& change = changes[--i];
-                if (!change.draft && !apply(change, reverse))
+                if (write(change) && !apply(change, reverse))
                     status.error() += " / Cannot roll back " + change.path.filename().string();
                 if (progress) progress(context, ProjectChangePhase::Rollback, written - i, written);
             }

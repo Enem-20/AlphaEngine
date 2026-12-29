@@ -1,5 +1,6 @@
 #pragma once
 #include "Repository.hpp"
+#include "PendingFiles.hpp"
 #include "ProjectHistory.hpp"
 
 namespace Editor::Vcs {
@@ -42,6 +43,54 @@ inline Status checkProjectComparison() {
     }
     return {};
 }
+inline Status checkPendingFiles(const std::filesystem::path& root) {
+    using cli::fail;
+    using pending::Cancel;
+    using pending::Plan;
+    using Files = std::vector<Change>;
+    Changelist target{.id = "233", .stamp = "reviewed", .paths = {"old"}, .actions = {"add"}};
+    const Files mixed{{"old", "add", {}, true, false, "233"},
+                      {"build/out", "add", {}, true, false, "default", {}, true},
+                      {"moved", "edit", {}, true, false, "234", "edit-stamp"},
+                      {"new", "add"}, {"edited", "edit"}, {"lost", "delete"}};
+    auto plan = Plan::make(root, &target, mixed);
+    if (!plan || plan->groups.size() != 4 || !plan->sources.contains("234") ||
+        !plan->groups.contains({"reopen", "-c", "233"}) ||
+        plan->groups.at({"reopen", "-c", "233"}).front().paths.size() != 2 ||
+        !plan->groups.contains({"reconcile", "-a", "-c", "233"}) ||
+        !plan->groups.contains({"reconcile", "-e", "-c", "233"}) ||
+        !plan->groups.contains({"reconcile", "-d", "-c", "233"}))
+        return fail("Perforce file selection included an existing file or lost a pending action");
+    auto result = target;
+    for (std::size_t i = 1; i < mixed.size(); ++i) {
+        result.paths.push_back(mixed[i].path);
+        result.actions.push_back(mixed[i].status);
+    }
+    if (!plan->matches(result) || plan->matches(target)) return fail("Incorrect target changelist verification");
+    result.paths[0] = result.paths[1];
+    if (plan->matches(result)) return fail("Duplicate path accepted as a valid changelist");
+    const auto open = std::span(mixed).subspan(1, 2);
+    auto keep = Plan::make(root, Cancel::Keep, open);
+    auto restore = Plan::make(root, Cancel::Restore, open);
+    if (!keep || !restore || !keep->groups.contains({"revert", "-k", "-c", "234"}) ||
+        !restore->groups.contains({"revert", "-c", "234"}) ||
+        !restore->groups.contains({"revert", "-k", "-c", "default"}))
+        return fail("Unopen or revert can discard local additions");
+    target.shelved = true;
+    if (Plan::make(root, &target, open) || Plan::make(root, Cancel::Keep, mixed) ||
+        Plan::make(root, Cancel::Restore, Files{{"x", "edit", {}, true, false, "default"}}) ||
+        Plan::make(root, Cancel::Keep, Files{{"x", "move/add", {}, true, false, "default"}}) ||
+        Plan::make(root, Checkout::Edit, Files{{"x"}, {"x"}}) ||
+        Plan::make(root, Checkout::LockSubmit, Files{{"unsafe/..."}}))
+        return fail("Unsafe pending file operation accepted");
+    const Files paths{{"special#@%"}};
+    auto checkout = Plan::make(root, Checkout::ExclusiveType, paths);
+    if (!checkout || !checkout->groups.contains({"edit", "-t", "+l"}) ||
+        !checkout->groups.begin()->second.front().paths.front().ends_with("special%23%40%25") ||
+        cli::escape("a*b") != "a%2Ab")
+        return fail("Checkout lost the file type or expanded a wildcard");
+    return {};
+}
 // Run without opening the user's repository or making any server requests.
 inline Status checkRepository() {
     std::stop_source source;
@@ -50,7 +99,9 @@ inline Status checkRepository() {
     if (cancelled.verifyWorkspace() || cancelled.status() || cancelled.read("file", "head") ||
         cancelled.history("file") || cancelled.projectHistory() || cancelled.changes("@1", "@2") ||
         cancelled.compare({}, "@1", "@2") || cancelled.apply(Action::Stage, "file") || cancelled.inspect("1") ||
-        cancelled.create("Scoped", {}) || cancelled.publish(Publish::Submit, {}))
+        cancelled.create("Scoped", {}) || cancelled.publish(Publish::Submit, {}) || cancelled.moveTo({}, {}) ||
+        cancelled.unopen({}) || cancelled.revert({}) || cancelled.checkout({}, Checkout::Edit) ||
+        cancelled.ignoredAdds({}) || cancelled.editAccess({}))
         return Alpha::Engine::fail("Cancelled version control request started");
     std::error_code ec;
     auto folder = std::filesystem::current_path(ec);
@@ -70,6 +121,7 @@ inline Status checkRepository() {
             repo.inspect("default") || repo.create("empty", {}) || repo.publish(Publish::Shelve, {}))
             return Alpha::Engine::fail("Unsafe version control input");
     }
+    if (auto s = checkPendingFiles(folder); !s) return s;
     return checkProjectComparison();
 }
 } // namespace Editor::Vcs

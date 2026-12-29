@@ -14,7 +14,17 @@ using Alpha::Engine::Status;
 
 enum class Provider { Auto, Git, Perforce };
 enum class Action { Stage, Unstage, Edit, Add, Reconcile };
+enum class Checkout { Edit, LockSubmit, UnlockSubmit, ExclusiveType };
 enum class Publish { Shelve, Submit };
+enum class SaveState { Open, Untracked, Blocked, Offline, Checking, Unbound };
+enum class AccessReason { None, Checkout, Locked, Outdated, Mapping, Pending };
+struct SaveCheckout {
+    std::string path;
+    SaveState state{SaveState::Blocked};
+    std::string message;
+    bool exclusive{};
+    AccessReason reason{AccessReason::None};
+};
 struct Changelist {
     std::string id, owner, client, description, stamp;
     bool submitted{}, shelved{};
@@ -27,11 +37,11 @@ struct Change {
     std::string path, status, from;
     bool staged{}, unstaged{};
     std::string changelist, stamp;
+    bool ignored{}, locked{}, exclusive{};
     bool numbered() const { return !changelist.empty() && changelist != "default"; }
+    bool simpleAction() const { return status == "add" || status == "edit" || status == "delete"; }
     // fstat -Ro reports an actual open, reconcile -n only proposes an action.
-    bool needsReconcile() const {
-        return !staged && !numbered() && (status == "add" || status == "edit" || status == "delete");
-    }
+    bool needsReconcile() const { return !staged && !numbered() && simpleAction(); }
 };
 struct Revision {
     std::string id, author, date, message;
@@ -65,6 +75,17 @@ class Repository {
     Result<Snapshot> status();
     Result<Changelist> inspect(const std::string& id);
     Result<Changelist> create(const std::string& description, std::span<const std::string> paths);
+    // Use the reviewed numbered changelist or a target with id "default".
+    // Only a numbered target returns a changelist suitable for publishing.
+    Result<Changelist> moveTo(const Changelist& target, std::span<const Change> files);
+    // Cancel only the specified opens, keeping the local files and edits.
+    Status unopen(std::span<const Change> files);
+    Status checkout(std::span<const Change> files, Checkout mode);
+    // Read only. Only an owned open or a confirmed untracked file is editable.
+    Result<std::vector<SaveCheckout>> editAccess(std::span<const std::string> paths);
+    Result<std::vector<Change>> ignoredAdds(std::span<const Change> files);
+    // Restore reviewed edits and deletions. New files stay on disk.
+    Status revert(std::span<const Change> files);
     Result<Changelist> publish(Publish action, const Changelist& expected);
     Result<std::vector<Revision>> history(const std::string& path);
     // Project history is scoped to the active branch or submitted changelists.

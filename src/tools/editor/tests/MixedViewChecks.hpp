@@ -20,11 +20,11 @@ inline Status checkMixedView(Runtime& runtime, Surface& ui) {
     SceneController view(document, ui);
     PreviewTiles tiles;
     view.area = {0, 0, 320, 240};
-    auto frame = [&](float x, float y, bool press, bool held, bool release, float wheel = 0) {
+    auto frame = [&](float x, float y, bool press, bool held, bool release, float wheel = 0, bool context = false) {
         runtime.draw().begin();
         ui.begin(nullptr);
         ui.mouse = {.x = x, .y = y, .down = held, .pressed = press, .released = release, .inside = true};
-        view.navigation = {.wheel = wheel, .x = x, .y = y};
+        view.navigation = {.wheel = wheel, .x = x, .y = y, .context = context};
         bool styled{};
         auto select = [&](int i, bool) {
             view.transform.cancel();
@@ -60,10 +60,24 @@ inline Status checkMixedView(Runtime& runtime, Surface& ui) {
     for (unsigned i = 0; i < masked.count; ++i)
         if (masked.commands[i].color == 0xe5b390) return fail("Camera mask did not hide the overlay");
     scene.objects[0].components.front().fields.front().value = 3;
+    auto menu = [&](float x, float y, int expected) -> Status {
+        if (auto status = frame(x, y, false, false, false, 0, true); !status) return status;
+        if (edit.index != expected || view.transform.dragging() || view.canvasView.dragging() ||
+            view.world.marquee().active() || view.world.camera().detached())
+            return fail("Mixed scene context picked the wrong layer or started a drag");
+        return {};
+    };
+    if (auto status = menu(160, 120, 2); !status) return status;
+    if (auto status = menu(160, 120, 2); !status) return status;
+    if (auto status = menu(235, 120, 4); !status) return status;
+    if (auto status = menu(30, 40, 3); !status) return status;
+    if (auto status = menu(300, 200, -1); !status) return status;
     if (auto status = tap(160, 120, 2); !status) return status;
     if (view.spatialNavigation()) return fail("Overlay selected 3D navigation");
     view.transform.toggleGizmo();
     scene.objects[2].x = 85;
+    if (auto status = menu(160, 120, 1); !status) return status;
+    if (auto status = menu(160, 120, 1); !status) return status;
     if (auto status = tap(160, 120, 1); !status) return status;
     if (!view.spatialNavigation()) return fail("Cube selected 2D navigation");
     if (auto status = tap(30, 40, 3); !status) return status;

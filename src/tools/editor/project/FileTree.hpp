@@ -7,6 +7,7 @@
 #include "ComponentPatch.hpp"
 
 #include "FileMenu.hpp"
+#include "vcs/AccessHint.hpp"
 #include "DropdownButton.hpp"
 #include "ScrollBar.hpp"
 #include "TextInput.hpp"
@@ -32,6 +33,7 @@ class FileTree {
     enum class Transfer { None, Cut, Copy };
     using Action = FileMenu::Action;
     FileMenu menu_;
+    std::optional<Vcs::SaveCheckout> hoverAccess_;
     DropdownButton visibility_;
     Path destination_;
     std::vector<Path> transfer_, pendingDelete_, dragSources_, deleted_;
@@ -114,8 +116,12 @@ class FileTree {
     }
     void beginFrame() {
         visibility_.beginFrame();
+        hoverAccess_.reset();
         dropArea_ = {};
         released_.clear();
+    }
+    void drawAccessHint(Surface& ui) const {
+        if (hoverAccess_ && !capturing() && !ui.mouse.down) Vcs::AccessHint::tooltip(ui, *hoverAccess_);
     }
     bool filtering() const { return visibility_.active(); }
     void drawFilters(Surface& ui, Window* window) {
@@ -193,7 +199,8 @@ class FileTree {
     }
     void draw(Surface& ui, int width, int top, Alpha::Engine::Window* window,
               auto&& modified, auto&& locked, auto&& open, auto&& report, auto&& moved,
-              auto&& removed, auto&& convert, auto&& component, std::function<void(const Path&)> compare = {}) {
+              auto&& removed, auto&& convert, auto&& component,
+              std::function<void(const std::vector<Path>&)> versions = {}) {
         auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
         if (naming()) {
             bool renaming = creating_ == Action::Rename;
@@ -282,7 +289,7 @@ class FileTree {
                 first_ = std::clamp(first_, std::max(0, index - count + 1), index);
             }
         }
-        if (!ui.gestures.shift) first_ += ui.scroll(area);
+        if (!ui.gestures.shift && !menu_.active()) first_ += ui.scroll(area);
         horizontal_.horizontal(ui, {0, top, listWidth, area.h}, std::max(1, listWidth / 9), columns, left_);
         vertical_.vertical(ui, {0, top, width, count * 21}, count, total, first_);
         if (!menu_.active()) {
@@ -315,6 +322,7 @@ class FileTree {
         }
         Path dropDestination;
         bool dropTarget{};
+        const bool perforce = Vcs::OfflineEdits::active();
         for (int i = first_; i < std::min(int(rows.size()), first_ + count); ++i) {
             const auto& row = rows[i];
             Box box{3, top + 21 * (i - first_), listWidth - 6, 21};
@@ -324,6 +332,12 @@ class FileTree {
             int x = 7 + std::min(row.depth * 14, 90) - left_ * 9;
             if (row.folder && x >= 0)
                 ui.text({x, box.y, 15, 21}, row.expanded ? "-" : "+", Palette::warning);
+            else if (perforce && !row.folder && !row.link && x >= 0 && x + 15 < listWidth) {
+                auto access = Vcs::OfflineEdits::access(row.path);
+                Box icon{x, box.y, 15, 21};
+                Vcs::AccessHint::icon(ui, icon, access);
+                if (ui.hover(icon)) hoverAccess_ = std::move(access);
+            }
             auto name = std::string_view(row.name);
             int label = x + 15;
             while (label < 0 && !name.empty()) {
@@ -382,7 +396,7 @@ class FileTree {
                        AssetRegistry::managed(file.lexically_relative(model_.root()));
             });
             auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, guid, convert);
-            if (action == Action::Compare && compare && entries.size()==1) { compare(entries.front()); return; }
+            if (action == Action::Compare && versions) { versions(entries); return; }
             if (action == Action::ImportSettings) {
                 const auto file = model_.root()/"import.settings.json";
                 std::error_code ec;

@@ -370,6 +370,8 @@ class WorldStudio {
         return {};
     }
     bool active() const { return doc_.active(); }
+    auto editPath() const { return doc_.editPath(); }
+    bool dirty() const { return doc_.dirty(); }
     Status save() {
         if (!bake_) return fail(bake_.error());
         if (!pcBudget_.fitsOne()) return fail("Increase Budget or use smaller chunks");

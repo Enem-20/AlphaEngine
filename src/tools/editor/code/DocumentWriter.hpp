@@ -20,7 +20,7 @@ class DocumentWriter {
         if (!staged_.insert(path).second) return fail("Duplicate document in save operation");
         if (auto it = opened_.find(path); it != opened_.end()) {
             const auto& doc = it->second->doc;
-            if (doc.readOnly) return fail("Read-only file");
+            if (!doc.editable()) return fail(doc.readOnlyReason());
             if (!doc.dirty() && doc.encode(doc.original()) != before)
                 return fail("Open translation changed on disk");
         }
@@ -53,6 +53,7 @@ class DocumentWriter {
 
   public:
     using Saved = std::function<void(const Path&)>;
+    using Validate = std::function<Status(const Path&)>;
     DocumentWriter(std::span<OpenFile* const> opened, Path& failed) : failed_(failed) {
         for (auto* file : opened) opened_.emplace(file->doc.path, file);
     }
@@ -68,8 +69,15 @@ class DocumentWriter {
         }
         return stage(path, doc.encode(doc.original()), doc.encode(doc.text));
     }
-    Status commit(const Path& projectRoot, ProjectChanges::Progress progress, void* context, const Saved& saved = {}) {
+    Status commit(const Path& projectRoot, ProjectChanges::Progress progress, void* context, const Saved& saved = {},
+                  const Validate& validate = {}) {
         if (changes_.empty()) return {};
+        if (validate)
+            for (const auto& change : changes_) {
+                if (change.before == change.after) continue;
+                failed_ = change.path;
+                if (auto status = validate(change.path); !status) return status;
+            }
         struct Tracker {
             DocumentWriter& plan;
             ProjectChanges::Progress progress;

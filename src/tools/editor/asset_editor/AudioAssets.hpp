@@ -28,6 +28,11 @@ class AudioAssets {
     }
 
   public:
+    Path editPath() const {
+        for (const auto& file : pair_)
+            if (file.kind == Change::Kind::Edit) return file.path;
+        return {};
+    }
     Status open(Path project, const Path& file, StudioFiles* files, Mixer& mixer) {
         using namespace Alpha::Engine;
         namespace fs = std::filesystem;
