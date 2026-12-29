@@ -119,6 +119,20 @@ struct ScriptProvider {
     bool validService(bool) const noexcept { return !language.empty(); }
 };
 
+// A language can stage a source edit for all matching behaviours between
+// ticks. The scene owns the native write journal, the provider owns the VMs.
+struct ScriptReloadProvider {
+    static constexpr auto serviceId = "Alpha.ScriptReload.v1";
+    struct Target {
+        void* instance;
+        Object object;
+    };
+    void* (*stage)(void*, const char*, std::string_view, std::span<Target>, float) noexcept;
+    void (*finish)(void*, bool) noexcept;
+    void (*clear)(void*, bool pin) noexcept;
+    bool validService(bool stateful) const noexcept { return stateful && stage && finish && clear; }
+};
+
 enum class ObjectScheduling : std::uint8_t { Independent, Grouped };
 
 struct Module {

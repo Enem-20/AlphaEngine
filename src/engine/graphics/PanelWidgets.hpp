@@ -3,6 +3,9 @@
 #include <Alpha/Engine/Display2D.hpp>
 #include <Alpha/Engine/WidgetTree.hpp>
 #include <optional>
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+#include <Alpha/Engine/LivePanels.hpp>
+#endif
 
 #if ALPHA_HAS_STATIC_REFLECTION || ALPHA_DOCUMENT_FORMATS
 namespace Alpha::Engine::UI {
@@ -11,10 +14,16 @@ class PanelWidgets {
     struct Source {
         WidgetArea area{};
         unsigned text{}, color{};
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+        float size{};
+#endif
         float progress{-1};
         Source() noexcept {}
     };
     mutable std::optional<WidgetTree> tree_;
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+    std::shared_ptr<LivePanels::Mount> mount_;
+#endif
     detail::GameBuffer<Source, GameLimits::dynamic ? 0 : GameLimits::widgets> sources_;
     Source& source(GameCanvas::Object& object) {
         return sources_[tree_->ordinal(object.id())];
@@ -27,10 +36,17 @@ public:
         float size;
     };
     bool mount(GameCanvas& canvas, std::string_view screen, auto&& build) {
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+        mount_ = std::make_shared<LivePanels::Mount>(canvas);
+        LivePanels::Capture capture(*mount_);
+#endif
         auto& tree = tree_.emplace(canvas);
         tree.customPainter();
         if (tree.create(Canvas{}) && tree.publish(screen) && build(*this)) return true;
         tree_.reset();
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+        mount_.reset();
+#endif
         return false;
     }
     bool add(std::string_view name, const auto&... properties) {
@@ -38,7 +54,12 @@ public:
         auto id = tree_->create(RectTransform{.parent = tree_->at(0)->id(), .width=0, .height=0}, properties...);
         if (!id) return false;
         sources_[tree_->size() - 1] = Source{};
-        if (tree_->name(id, name)) return true;
+        if (tree_->name(id, name)) {
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+            LivePanels::bind(mount_, id, name);
+#endif
+            return true;
+        }
         tree_->destroy(id);
         return false;
     }
@@ -94,8 +115,14 @@ public:
         unsigned hash = 2166136261u;
         for (unsigned char c : value.substr(0, length)) hash = (hash ^ c) * 16777619u;
         if (!hash) hash = 1;
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+        if (label->size == (last.text ? last.size : Label{}.size)) label->size = size;
+        if (label->color == (last.text ? last.color : Label{}.color)) label->color = color;
+        last.size = size;
+#else
         if (!last.text && label->size == Label{}.size) label->size = size;
         if (last.color != color && (last.text || label->color == Label{}.color)) label->color = color;
+#endif
         if (last.text != hash && (last.text || !label->text[0])) {
             if (length) std::memcpy(label->text, value.data(), length);
             label->text[length] = 0;

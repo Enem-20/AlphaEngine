@@ -76,9 +76,9 @@ class WorkspaceMenu {
         const bool edit = !state.playing;
         switch (group_) {
         case File:
-            return list({{"Save all", "Ctrl+Shift+S", "Save", edit},
+            return list({{edit ? "Save all" : "Save play sources", "Ctrl+Shift+S", "Save", edit || state.hasFile},
                          {"Find file", "Ctrl+O", "FindFile", edit},
-                         {"Close file", "Ctrl+W", "CloseFile", edit && state.hasFile},
+                         {"Close file", "Ctrl+W", "CloseFile", state.hasFile},
                          {"Export JSON schemas", {}, "ExportSchemas", edit && !state.building},
                          {"Refresh files", {}, "Refresh", edit}});
         case Edit:

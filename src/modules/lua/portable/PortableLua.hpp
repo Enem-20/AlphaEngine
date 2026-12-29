@@ -24,6 +24,7 @@ class PortableLua {
     static int prepare(lua_State*);
     [[nodiscard]] Status event(Event, float dt = 0);
     [[nodiscard]] Status failure();
+    template<bool KeepDefaults = false>
     [[nodiscard]] Status readTable(FixedArchive<true>&, bool complete);
     [[nodiscard]] Status writeTable(FixedArchive<false>&);
     void release();
@@ -70,9 +71,17 @@ public:
                               const Bindings* deferred, const Widgets* widgets);
     [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                               const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links);
+    struct LiveState {
+        const void* bytes{};
+        unsigned size{};
+    };
 #if !defined(ALPHA_PS1)
+    [[nodiscard]] Status mergeLiveState(const LiveState&);
     [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                               const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links, SourcePath path);
+    [[nodiscard]] Status open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                              const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links, SourcePath path,
+                              const LiveState* live);
 #endif
     [[nodiscard]] Status setEnabled(bool enabled);
     [[nodiscard]] Status update(float dt);

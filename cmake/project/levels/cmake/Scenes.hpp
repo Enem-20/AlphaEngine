@@ -27,6 +27,9 @@
 #include <vector>
 #if ALPHA_EDITOR
 #include <Alpha/Engine/SaveFile.hpp>
+#if ALPHA_PLAY_MODULE
+#include <Alpha/Engine/LiveScreen.hpp>
+#endif
 #endif
 #define ALPHA_SCENE_UI 1
 #endif
@@ -41,9 +44,13 @@ class Scenes {
     struct Screens {
         struct Screen {
             Id owner;
+#if ALPHA_PLAY_MODULE && ALPHA_EDITOR
+            Alpha::Engine::UI::LiveScreen live;
+#else
             std::unique_ptr<Alpha::Engine::UI::LuaScreen> script;
 #if !ALPHA_PS1
             std::unique_ptr<Alpha::Engine::UI::JsonScreen> layout;
+#endif
 #endif
         };
         std::vector<Screen> screens;
@@ -64,6 +71,10 @@ class Scenes {
                 return Alpha::Engine::fail("Missing UI component");
             const std::string_view code(source);
 #endif
+#if ALPHA_PLAY_MODULE && ALPHA_EDITOR
+            Screen screen{owner, Alpha::Engine::UI::LiveScreen{std::string("src/ui/") + (name + 3), component.surface()}};
+            if (auto result = screen.live.open(runtime.ui(), code); !result) return result;
+#else
             Screen screen{owner, {}};
 #if !ALPHA_PS1
             if (std::string_view(name).ends_with(".json")) {
@@ -81,6 +92,7 @@ class Scenes {
                 if (auto result = screen.script->open(code.data(), unsigned(code.size()), {"src/ui/", name + 3}); !result) return result;
 #endif
             }
+#endif
             screens.push_back(std::move(screen));
             return {};
         }
@@ -90,9 +102,13 @@ class Scenes {
                     it = screens.erase(it);
                     continue;
                 }
+#if ALPHA_PLAY_MODULE && ALPHA_EDITOR
+                if (auto status = it->live.update(dt); !status) return status;
+#else
                 if (it->script) {
                     if (auto status = it->script->update(dt); !status) return status;
                 }
+#endif
                 ++it;
             }
             return {};
@@ -841,6 +857,15 @@ public:
         return Alpha::Engine::fail("Unknown level");
     }
 
+#if ALPHA_PLAY_MODULE && ALPHA_EDITOR && ALPHA_SCENE_UI
+    Alpha::Engine::Result<unsigned> reloadUI(Runtime& runtime, std::string_view path, std::string_view source, float dt) {
+        using Alpha::Engine::UI::LiveScreen;
+        std::vector<LiveScreen*> targets;
+        for (auto& screen : active_.ui.screens)
+            if (screen.live.matches(path) && runtime.findObject(screen.owner)) targets.push_back(&screen.live);
+        return LiveScreen::reload(runtime.ui(), targets, source, dt);
+    }
+#endif
     template<class HandlesVelocity = std::nullptr_t>
     Status updateSystems(Runtime& runtime, float dt, HandlesVelocity handles = nullptr) {
         using namespace Alpha::Engine;

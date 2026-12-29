@@ -55,6 +55,9 @@ struct WidgetLink {
 };
 
 class WidgetNames {
+#if ALPHA_EDITOR && !ALPHA_PS1
+    friend class LiveWidgets;
+#endif
     struct Entry {
         std::string key;
         unsigned id;

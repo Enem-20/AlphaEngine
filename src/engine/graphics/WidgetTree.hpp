@@ -15,6 +15,27 @@ class WidgetTree {
     friend struct WidgetLink;
     WidgetStorage storage_;
     WidgetLayoutPolicy layout_;
+#if ALPHA_EDITOR && !ALPHA_PS1
+    friend class LiveWidgets;
+    // A retired Lua screen may still run OnDisable / OnDestroy before clear().
+    bool retiring_{};
+    struct InitialValue {
+        unsigned id;
+        float value;
+        bool slider;
+    };
+    std::vector<InitialValue> initial_;
+    void rememberValues() {
+        initial_.clear();
+        for (unsigned i = 0; i < size(); ++i) {
+            auto* item = at(i);
+            if (auto* slider = item->getComponent<Slider>())
+                initial_.push_back({item->id(), slider->value, true});
+            if (auto* progress = item->getComponent<ProgressBar>())
+                initial_.push_back({item->id(), progress->value, false});
+        }
+    }
+#endif
     GameCanvas::Object* linked(const WidgetLink& link) {
         return storage_.canvas().lookup(link.screen, link.key, link.outgoing);
     }
@@ -32,7 +53,13 @@ public:
         explicit Mount(WidgetTree& tree) : tree_(tree) { tree_.layout_.column = &column_; }
         Mount(const Mount&) = delete;
         ~Mount() { tree_.layout_.column = nullptr; tree_.layout_.root = 0; }
-        bool finish() { return tree_.layout_.finish(tree_.storage_, column_); }
+        bool finish() {
+            if (!tree_.layout_.finish(tree_.storage_, column_)) return false;
+#if ALPHA_EDITOR && !ALPHA_PS1
+            tree_.rememberValues();
+#endif
+            return true;
+        }
     };
 
     unsigned size() const { return storage_.size(); }
@@ -43,14 +70,26 @@ public:
     bool destroy(unsigned id) { return storage_.destroy(id); }
     GameCanvas::Object* find(unsigned id) { return storage_.find(id); }
     GameCanvas::Object* at(unsigned index) { return storage_.at(index); }
-    bool publish(std::string_view screen) { return storage_.publish(screen); }
+    bool publish(std::string_view screen) {
+#if ALPHA_EDITOR && !ALPHA_PS1
+        if (retiring_) return false;
+#endif
+        return storage_.publish(screen);
+    }
     bool name(unsigned id, std::string_view key) { return storage_.name(id, key); }
     GameCanvas::Object* widget(std::string_view key) { return storage_.lookup(key); }
     GameCanvas::Object* widget(std::string_view screen, std::string_view key) {
+#if ALPHA_EDITOR && !ALPHA_PS1
+        if (retiring_) return nullptr;
+#endif
         return storage_.canvas().widget(screen, key);
     }
     WidgetTree* access(unsigned id) {
-        return find(id) ? this : static_cast<WidgetTree*>(storage_.publishedOwner(id));
+        if (find(id)) return this;
+#if ALPHA_EDITOR && !ALPHA_PS1
+        if (retiring_) return nullptr;
+#endif
+        return static_cast<WidgetTree*>(storage_.publishedOwner(id));
     }
     bool attach(unsigned id, unsigned parent) {
         return access(id) && storage_.canvas().reparent(id, parent);
@@ -75,7 +114,12 @@ public:
     }
     [[nodiscard]] Status setMaterial(const char* source) { return storage_.setMaterial(source); }
     void clear() {
-        if (storage_.clear()) layout_.saved = {};
+        if (!storage_.clear()) return;
+        layout_.saved = {};
+#if ALPHA_EDITOR && !ALPHA_PS1
+        initial_.clear();
+        retiring_ = false;
+#endif
     }
     int ordinal(unsigned id) { return storage_.ordinal(id); }
 #if !ALPHA_PS1

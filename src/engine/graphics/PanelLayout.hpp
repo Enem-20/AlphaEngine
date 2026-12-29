@@ -132,7 +132,11 @@ template <class Definition> class PanelLayout {
 #if ALPHA_PS1
         return (active ? node.highlighted : node.normal) >> 8;
 #else
+#if ALPHA_PLAY_MODULE
+        const auto& spec = layout_.buttonSpec(node.name, true);
+#else
         const auto& spec = layout_[node.name];
+#endif
         return (active ? spec.highlighted : spec.normal) >> 8;
 #endif
     }

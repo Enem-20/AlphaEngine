@@ -103,7 +103,7 @@ struct Script {
     std::shared_ptr<LuaBindings::Machine> machine;
     int active = LUA_NOREF;
     int slot = LUA_NOREF;
-    bool missing{}, faulted{}, preparing{};
+    bool missing{}, faulted{}, preparing{}, updated{};
     std::uint64_t id{};
 
     Script(LuaBindings::VmPool& pool, const char* asset) : pool(pool), file(pool.services().source, asset) {}
@@ -197,6 +197,7 @@ struct Script {
             auto env = prepare(*code);
             if (env == LUA_NOREF) return false;
             publish(env);
+            pool.pinLoaded(file, code);
         }
         if (slot == LUA_NOREF) {
             machine->pushSlot();
@@ -228,14 +229,12 @@ struct Script {
         return snapshot(append, &saved);
     }
 
-    bool reload(Object& object, Event event, float dt) noexcept {
-        auto source = readSource();
-        if (!source) return false;
+    bool stage(Object& object, const std::string& source, Event event, float dt) noexcept {
         std::string saved;
         if (active != LUA_NOREF && !snapshot(saved)) return false;
         auto& transform = machine->context.transform;
         transform = *object.transform;
-        const int candidate = prepare(*source, saved);
+        const int candidate = prepare(source, saved);
         if (candidate == LUA_NOREF) return false;
         const int previous = active;
         active = candidate;
@@ -247,6 +246,14 @@ struct Script {
             return false;
         }
         *object.transform = transform;
+        return true;
+    }
+
+    bool reload(Object& object, Event event, float dt) noexcept {
+        auto source = readSource();
+        const int previous = active;
+        if (!source || !stage(object, *source, event, dt)) return false;
+        pool.pinLoaded(file, source);
         finish(true);
         if (previous != LUA_NOREF) {
             emit(previous, Event::OnDisable);
@@ -258,6 +265,10 @@ struct Script {
     }
 
     void dispatch(Object& object, Event event, float dt) noexcept {
+        if (updated) {
+            updated = false;
+            if (event == Event::Update) return;
+        }
         if (event == Event::Awake || event == Event::Update) {
             if (reload(object, event, dt)) return;
             finish(false);
@@ -298,6 +309,75 @@ struct Callback {
     }
 };
 
+// A preview can fail after some instances have already run their candidate
+// Update. Keep their old environments alive, including the peer proxy slots.
+struct SourceEdit {
+    LuaBindings::VmPool& pool;
+    std::string path;
+    std::shared_ptr<const std::string> source;
+    struct Previous {
+        Script* script;
+        int environment;
+    };
+    std::vector<Previous> previous;
+
+    ~SourceEdit() {
+        for (auto& [script, env] : previous) script->publish(env);
+    }
+
+    bool checkSyntax() const {
+        std::unique_ptr<lua_State, decltype(&lua_close)> vm(luaL_newstate(), lua_close);
+        if (!vm) return false;
+        if (!luaL_loadbufferx(vm.get(), source->data(), source->size(), path.c_str(), "t")) return true;
+        const auto* error = lua_tostring(vm.get(), -1);
+        pool.services().report(error ? error : "Invalid Lua script");
+        return false;
+    }
+
+    bool prepare(std::span<ScriptReloadProvider::Target> targets, float dt) {
+        if (targets.empty()) return checkSyntax();
+        previous.reserve(targets.size());
+        for (auto& [instance, object] : targets) {
+            auto& script = *static_cast<Script*>(instance);
+            if (!script.bind(object)) return false;
+            Callback callback(script, object);
+            const int old = script.active;
+            if (!script.stage(object, *source, Event::Update, dt)) return false;
+            previous.push_back({&script, old});
+        }
+        return true;
+    }
+
+    void commit() {
+        pool.publish(path, std::move(source));
+        for (auto& [script, env] : previous) {
+            luaL_unref(script->machine->state, LUA_REGISTRYINDEX, env);
+            script->file.acceptPreview();
+            script->missing = script->faulted = false;
+            script->updated = true;
+        }
+        previous.clear();
+    }
+};
+
+void* stageSource(void* context, const char* path, std::string_view source,
+                  std::span<ScriptReloadProvider::Target> targets, float dt) noexcept {
+    if (source.empty() || source.size() > 16 * 1024 * 1024) return nullptr;
+    std::unique_ptr<SourceEdit> edit(new (std::nothrow) SourceEdit{
+        *static_cast<LuaBindings::VmPool*>(context), path, std::make_shared<const std::string>(source), {}});
+    if (!edit || !edit->prepare(targets, dt)) return nullptr;
+    return edit.release();
+}
+
+void finishSource(void* transaction, bool commit) noexcept {
+    std::unique_ptr<SourceEdit> edit(static_cast<SourceEdit*>(transaction));
+    if (commit) edit->commit();
+}
+
+void clearSources(void* context, bool pin) noexcept {
+    static_cast<LuaBindings::VmPool*>(context)->clearPreviews(pin);
+}
+
 void onEvent(void* script, Object* object, Event event, float dt) noexcept {
     auto& instance = *static_cast<Script*>(script);
     if (!instance.bind(*object)) return;
@@ -319,6 +399,7 @@ bool load(void* script, Object* object, const char* bytes, std::size_t size) noe
     const auto env = instance.prepare(*source, {bytes, size});
     if (env == LUA_NOREF) return false;
     instance.publish(env);
+    instance.pool.pinLoaded(instance.file, source);
     return true;
 }
 
@@ -355,9 +436,10 @@ const Behaviour lua{"Lua", create, destroy, onEvent, save, load,
 
 ALPHA_MODULE const Module* alphaModule() noexcept {
     static constexpr ScriptProvider language{"Lua", LuaBindings::dispatchComponent};
+    static constexpr ScriptReloadProvider reload{stageSource, finishSource, clearSources};
     static const Module api{.name = "AlphaLua", .create = LuaBindings::createPool,
                             .destroy = LuaBindings::destroyPool, .behaviours = &lua,
-                            .behaviourCount = 1, .services = exportServices<language>,
+                            .behaviourCount = 1, .services = exportServices<language, reload>,
                             .scheduling = ObjectScheduling::Grouped};
     return &api;
 }

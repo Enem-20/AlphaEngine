@@ -148,18 +148,23 @@ int reserveState(lua_State* vm) {
     return 0;
 }
 
+template<bool KeepDefaults>
 void restore(lua_State* vm, int dst, int src) {
-    lua_pushnil(vm);
-    while (lua_next(vm, dst)) {
-        lua_pop(vm, 1);
-        lua_pushvalue(vm, -1);
-        lua_rawget(vm, src);
-        if (lua_isnil(vm, -1)) {
-            lua_pushvalue(vm, -2);
-            lua_pushnil(vm);
-            lua_rawset(vm, dst);
+    // A saved game is authoritative. A Play reload overlays the live values
+    // onto the new script, retaining newly declared keys at every depth.
+    if constexpr (!KeepDefaults) {
+        lua_pushnil(vm);
+        while (lua_next(vm, dst)) {
+            lua_pop(vm, 1);
+            lua_pushvalue(vm, -1);
+            lua_rawget(vm, src);
+            if (lua_isnil(vm, -1)) {
+                lua_pushvalue(vm, -2);
+                lua_pushnil(vm);
+                lua_rawset(vm, dst);
+            }
+            lua_pop(vm, 1);
         }
-        lua_pop(vm, 1);
     }
     lua_pushnil(vm);
     while (lua_next(vm, src)) {
@@ -167,7 +172,7 @@ void restore(lua_State* vm, int dst, int src) {
         lua_rawget(vm, dst);
         if (lua_istable(vm, -1) && lua_istable(vm, -2)) {
             const int old = lua_gettop(vm);
-            restore(vm, old, old - 1);
+            restore<KeepDefaults>(vm, old, old - 1);
         } else {
             lua_pushvalue(vm, -3);
             lua_pushvalue(vm, -3);
@@ -204,6 +209,16 @@ Status PortableLua::loadState(const void* bytes, unsigned size) {
     return readTable(in, true);
 }
 
+#if !defined(ALPHA_PS1)
+Status PortableLua::mergeLiveState(const LiveState& live) {
+    if (!vm_) return fail("Lua state is closed");
+    FixedReader in{live.bytes, live.size, stateSchema};
+    if (!in.valid()) return fail("Invalid Lua checkpoint");
+    return readTable<true>(in, true);
+}
+#endif
+
+template<bool KeepDefaults>
 Status PortableLua::readTable(FixedReader& in, bool complete) {
     StateReader input{in, complete};
     if (lua_cpcall(vm_, [](lua_State* vm) {
@@ -217,7 +232,15 @@ Status PortableLua::readTable(FixedReader& in, bool complete) {
             reserveKeys(vm, 3, 4, true);
             return lua_error(vm);
         }
-        restore(vm, 3, 4);
+        restore<KeepDefaults>(vm, 3, 4);
+        if constexpr (KeepDefaults) {
+            lua_getfield(vm, LUA_REGISTRYINDEX, "restoreBindings");
+            if (lua_isfunction(vm, -1)) {
+                lua_pushnil(vm);
+                lua_setfield(vm, LUA_REGISTRYINDEX, "restoreBindings");
+                lua_call(vm, 0, 0);
+            }
+        }
         return 0;
     }, &input)) return failure();
     return {};

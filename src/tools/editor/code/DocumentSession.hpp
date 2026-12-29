@@ -10,6 +10,8 @@ class DocumentSession {
     LinkedHistory linked_;
     OpenFile current_;
     std::vector<OpenFile> recent_;
+    bool (*writeFilter_)(const Path&){};
+    DocumentWriter::Saved saved_;
     std::uint64_t draftsRevision_{1};
     static bool changed(const OpenFile& file) {
         auto& doc = file.doc;
@@ -25,15 +27,18 @@ class DocumentSession {
         auto docs = documents();
         LinkedHistory::Batch batch;
         for (auto* file : docs)
-            if (all ? changed(*file) : file == &current_) batch.files.insert(file);
+            if (all ? changed(*file) && permits(file->doc.path) : file == &current_) batch.files.insert(file);
         if (batch.files.empty()) return {};
         failed = current_.doc.path;
         if (auto status = linked_.expand(batch, docs); !status) return status;
         DocumentWriter writer(docs, failed);
-        for (auto* file : docs)
-            if (batch.files.contains(file))
-                if (auto status = writer.prepare(file->doc); !status) return status;
-        if (auto status = writer.commit(project.root, progress, context); !status) return status;
+        for (auto* file : docs) {
+            if (!batch.files.contains(file)) continue;
+            // A linked rename is indivisible, including files outside the current write scope.
+            if (!permits(file->doc.path)) return fail("Stop Play to save " + file->doc.path.filename().string());
+            if (auto status = writer.prepare(file->doc); !status) return status;
+        }
+        if (auto status = writer.commit(project.root, progress, context, saved_); !status) return status;
         batch.saved();
         draftsChanged();
         return {};
@@ -44,6 +49,9 @@ class DocumentSession {
     }
 
   public:
+    void onSaved(DocumentWriter::Saved saved) { saved_ = std::move(saved); }
+    void limitWrites(bool (*filter)(const Path&)) { writeFilter_ = filter; }
+    bool permits(const Path& path) const { return !writeFilter_ || writeFilter_(path); }
     auto& current(this auto& self) { return self.current_.doc; }
     auto draftsRevision() const { return draftsRevision_; }
     void draftsChanged() { ++draftsRevision_; }

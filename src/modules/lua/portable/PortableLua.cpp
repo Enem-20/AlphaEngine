@@ -475,6 +475,19 @@ int loadWidgets(lua_State* vm) {
     return 0;
 }
 
+#if !defined(ALPHA_PS1)
+int loadLiveBindings(lua_State* vm) {
+    static constexpr unsigned char code[] = {
+#embed "LiveBindings.lua"
+    };
+    Source input{reinterpret_cast<const char*>(code), sizeof(code)};
+    if (lua_load(vm, readSource, &input, "live widget state")) return lua_error(vm);
+    lua_call(vm, 0, 1);
+    lua_setfield(vm, LUA_REGISTRYINDEX, "restoreBindings");
+    return 0;
+}
+#endif
+
 int cacheHooks(lua_State* vm) {
     lua_getfield(vm,LUA_REGISTRYINDEX,"widgets");
     if (!lua_isnil(vm,-1)) {
@@ -673,6 +686,11 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
 
 Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                          const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links, SourcePath path) {
+    return open(memory, capacity, source, size, target, deferred, widgets, links, path, nullptr);
+}
+Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
+                         const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links, SourcePath path,
+                         const LiveState* live) {
 #else
 Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
                          const Bindings* deferred, const Widgets* widgets, const WidgetLinks* links) {
@@ -709,7 +727,20 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
     }
 #endif
     installHook(vm_);
-    if (lua_cpcall(vm_, prepare, &instance) || (widgets && lua_cpcall(vm_,loadWidgets,nullptr)) ||
+    const bool failed = lua_cpcall(vm_, prepare, &instance) || (widgets && lua_cpcall(vm_,loadWidgets,nullptr));
+#if !defined(ALPHA_PS1)
+    // The first mount and its bindings must already see the previous values.
+    if (!failed && live && live->size) {
+        if (auto saved = loadState(live->bytes, live->size); !saved) {
+            release();
+            return saved;
+        }
+    }
+#endif
+    if (failed ||
+#if !defined(ALPHA_PS1)
+        (live && widgets && lua_cpcall(vm_, loadLiveBindings, nullptr)) ||
+#endif
         lua_load(vm_, readSource, &input, name) ||
         lua_pcall(vm_, 0, 0, 0) || lua_cpcall(vm_, cacheHooks, nullptr)) {
         auto result = failure();

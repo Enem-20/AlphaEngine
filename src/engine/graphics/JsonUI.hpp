@@ -66,6 +66,7 @@ class JsonScreen {
 public:
     explicit JsonScreen(GameCanvas& canvas) : tree_(canvas) {}
 #if ALPHA_EDITOR
+    friend class LiveScreen;
     void palettes(std::span<const WidgetStyle> colors) { tree_.previewStyles = colors; }
 #endif
     [[nodiscard]] Status open(std::string_view source, std::string_view theme = {}) {

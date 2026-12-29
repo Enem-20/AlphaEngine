@@ -5,6 +5,7 @@
 #include <Alpha/Engine/Runtime.hpp>
 #include <memory>
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace Alpha::Engine::Authoring {
@@ -33,6 +34,21 @@ class PlaySession {
         return i < level.count ? level.objects[i].clip : nullptr;
     }
     void view(typename Layout::View value) { api_->view(game_.get(), value); }
+    Result<unsigned> reloadPanels(Runtime& runtime, std::span<const std::pair<std::string, std::string>> panels) {
+        if (!playing()) return fail("No active Play session");
+        if (!api_->reloadPanels) return fail("This game module does not support panel reload");
+        if (auto status = runtime.jobs().waitIdle(); !status) return fail(status.error());
+        return api_->reloadPanels(game_.get(), panels);
+    }
+    Result<unsigned> reloadSource(Runtime& runtime, std::string_view path, std::string_view source, float dt) {
+        if (!playing()) return fail("No active Play session");
+        if (auto status = runtime.jobs().waitIdle(); !status) return fail(status.error());
+        constexpr std::string_view scripts = "src/scripts/lua/";
+        if (path.starts_with(scripts))
+            return runtime.reloadLuaBehaviour(path.substr(scripts.size()), source, dt);
+        if (!api_->reloadUI) return fail("This game module does not support UI reload");
+        return api_->reloadUI(game_.get(), runtime, path, source, dt);
+    }
     Status replaceCode(Runtime& runtime, const SceneProject<Layout>& project, const typename Modules::Lease& next) {
         if (!playing()) return fail("No active Play session");
         if (!next || !next->compatible()) return fail("Incompatible game module");
@@ -76,7 +92,8 @@ class PlaySession {
         if (auto status = runtime.beginGameScope(); !status) return status;
         api_ = std::move(api);
         game_ = std::move(instance);
-        auto started = api_->start(game_.get(), runtime);
+        auto started = runtime.clearLuaBehaviourSources(true);
+        if (started) started = api_->start(game_.get(), runtime);
         if (!started) {
             if (auto cleanup = stop(runtime); !cleanup) return cleanup;
         }
@@ -87,10 +104,11 @@ class PlaySession {
         if (auto status = runtime.jobs().waitIdle(); !status) return status;
         if (auto status = runtime.deserializeGame(empty_); !status) return status;
         game_.reset();
+        auto cleared = runtime.clearLuaBehaviourSources();
         if (auto status = runtime.endGameScope(); !status) return status;
         api_.reset();
         generationOwners_.clear();
-        return {};
+        return cleared;
     }
     void systems(auto& out) const {
         if (playing() && api_->systems) api_->systems(game_.get(), out);

@@ -21,6 +21,9 @@ class Source {
         std::mutex refresh;
         std::atomic_uint64_t checked{}, version{};
         Text text;
+        Text preview;
+        std::uint64_t generation{};
+        std::atomic_bool published{};
 
         static void receive(void* data, const char* bytes, std::size_t size, std::uint64_t id) noexcept {
             auto& file = *static_cast<File*>(data);
@@ -40,6 +43,7 @@ class Source {
     static inline std::mutex registry;
     Registry::iterator entry;
     std::optional<std::uint64_t> seen;
+    bool fromPreview{};
 
 public:
     Source(const ResourceAccess& host, const char* path) {
@@ -56,8 +60,32 @@ public:
 
     const char* path() const noexcept { return entry->first.second.c_str(); }
 
+    // A worker may publish the first successful load. Once published, only
+    // the owner may change or clear the preview, in a gap between ticks.
+    bool published() const noexcept { return entry->second.published.load(std::memory_order_acquire); }
+    void publish(Text source) noexcept {
+        auto& file = entry->second;
+        file.preview = std::move(source);
+        ++file.generation;
+        if (!file.preview) file.checked.store(0, std::memory_order_release);
+        file.published.store(bool(file.preview), std::memory_order_release);
+    }
+    void acceptPreview() noexcept {
+        seen = entry->second.generation;
+        fromPreview = true;
+    }
+
     std::expected<Text, const char*> read(bool restore = false) noexcept {
         auto& file = entry->second;
+        if (published()) {
+            if (!restore && fromPreview && seen == file.generation) return Text{};
+            acceptPreview();
+            return file.preview;
+        }
+        if (fromPreview) {
+            fromPreview = false;
+            seen.reset();
+        }
         const auto& host = file.source;
         auto epoch = host.revision();
         if (!restore && epoch && seen && *seen && file.checked.load(std::memory_order_acquire) == epoch &&

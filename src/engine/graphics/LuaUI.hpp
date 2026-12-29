@@ -13,6 +13,7 @@ class LuaScreen {
 public:
     explicit LuaScreen(GameCanvas& canvas) : tree_(canvas) {}
 #if ALPHA_EDITOR
+    friend class LiveScreen;
     void palettes(std::span<const WidgetStyle> colors) { tree_.previewStyles = colors; }
 #endif
 #if !ALPHA_PS1
@@ -29,7 +30,8 @@ public:
     }
 
 #if ALPHA_HAS_STATIC_REFLECTION
-    [[nodiscard]] Status open(const char* source, unsigned size, PortableLua::SourcePath path = {}) {
+    [[nodiscard]] Status open(const char* source, unsigned size, PortableLua::SourcePath path = {},
+                              const PortableLua::LiveState* checkpoint = nullptr) {
         if (script_.active()) return fail("UI script already open");
         PortableLua::Widgets widgets{
             &tree_,
@@ -74,7 +76,7 @@ public:
             [](void* p, const char* key) { return static_cast<WidgetTree*>(p)->publish(key); },
             [](void* p, unsigned id, unsigned parent) { return static_cast<WidgetTree*>(p)->attach(id, parent); }};
         WidgetTree::Mount mount(tree_);
-        auto result = script_.open(source, size, target_, widgets, 256 * 1024, &links, path);
+        auto result = script_.open(source, size, target_, widgets, 256 * 1024, &links, path, checkpoint);
         if (result && !mount.finish()) {
             (void)close();
             return fail("Invalid UI column");

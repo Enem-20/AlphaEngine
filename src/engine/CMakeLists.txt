@@ -85,6 +85,9 @@ foreach(header IN ITEMS
         graphics/UILayout.hpp
         graphics/FrameCapture.hpp
         graphics/WorldProfile.hpp
+        graphics/LiveWidgets.hpp
+        graphics/LiveScreen.hpp
+        graphics/LivePanels.hpp
         graphics/detail/GpuLight2D.hpp
         graphics/detail/FramePixels.hpp
         graphics/detail/LightPasses2D.hpp

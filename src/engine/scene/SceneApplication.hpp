@@ -400,6 +400,15 @@ class SceneApplication {
     auto& debugSystems() noexcept { return systems_; }
 #endif
 #if ALPHA_PLAY_MODULE
+    Result<unsigned> reloadUI(Runtime& runtime, std::string_view path, std::string_view source, float dt) {
+        if (path == "src/ui.lua") {
+            if constexpr (requires { hud_.reloadUI(runtime, source, dt); })
+                return hud_.reloadUI(runtime, source, dt);
+        } else if constexpr (requires { scenes.reloadUI(runtime, path, source, dt); }) {
+            return scenes.reloadUI(runtime, path, source, dt);
+        }
+        return 0;
+    }
     void rebindSystems() noexcept {
         if constexpr (requires { scenes.bindSystems(systems_); })
             systems_.template bind<Settings>(scenes);

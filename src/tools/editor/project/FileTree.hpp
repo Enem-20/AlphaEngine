@@ -45,6 +45,7 @@ class FileTree {
     int first_{}, left_{}, longest_{};
     ScrollBar horizontal_, vertical_;
     bool reveal_{};
+    bool browseOnly_{};
     bool dragging_{};
     bool contextEntry_{}, pendingDeleteFolder_{}, componentEntry_{};
     bool changed_{};
@@ -106,6 +107,11 @@ class FileTree {
     explicit FileTree(Path root = Editor::project.root, FileOperations::Check check = {})
         : model_(std::move(root)), check_(std::move(check)) {}
     bool active{};
+    void browseOnly(bool value) {
+        if (value == browseOnly_) return;
+        cancel();
+        browseOnly_ = value;
+    }
     void beginFrame() {
         visibility_.beginFrame();
         dropArea_ = {};
@@ -252,7 +258,7 @@ class FileTree {
         }
         const int bottom = ui.height - 51;
         Box area{0, top, width, bottom - top};
-        const bool context = (ui.gestures.pressed & Editor::RightButton) && ui.hover(area);
+        const bool context = !browseOnly_ && (ui.gestures.pressed & Editor::RightButton) && ui.hover(area);
         if (context) {
             destination_ = model_.root();
             contextEntry_ = false;
@@ -288,7 +294,7 @@ class FileTree {
             dragSources_.clear();
             dragging_ = deferClick_ = false;
         }
-        if (!menu_.active() && dragSource_.empty() && (ui.gestures.pressed & Editor::LeftButton)) {
+        if (!browseOnly_ && !menu_.active() && dragSource_.empty() && (ui.gestures.pressed & Editor::LeftButton)) {
             for (int i = first_; i < std::min(int(rows.size()), first_ + count); ++i) {
                 const auto& row = rows[i];
                 Box box{3, top + 21 * (i - first_), listWidth - 6, 21};

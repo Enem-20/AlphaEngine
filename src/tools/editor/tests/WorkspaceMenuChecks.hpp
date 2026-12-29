@@ -28,6 +28,12 @@ inline Status checkWorkspaceMenu(Surface& ui) {
         y += 22;
     }
     click(15, 10);
+    if (click(20, 42, {.playing=true, .hasFile=true}) != "Save")
+        return fail("Cannot save Play sources from File");
+    click(15, 10);
+    if (click(20, 88, {.playing=true, .hasFile=true}) != "CloseFile")
+        return fail("Cannot return to Play from File");
+    click(15, 10);
     click(166, 10);
     if (click(210, 42) != "Profiler") return fail("Cannot switch from File to View / Profiler");
     y = 42;

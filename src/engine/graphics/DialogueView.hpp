@@ -29,7 +29,9 @@ struct DialogueView {
     bool mount(GameCanvas& canvas, std::string_view screen, const Dialogue& story) {
         keys.clear();
         const auto count = story.maxChoices();
+#if !ALPHA_PLAY_MODULE || ALPHA_PS1
         const auto& item = layout[roles.item];
+#endif
         return widgets.mount(canvas, screen, [&](PanelWidgets& ui) {
             if (!ui.add(roles.panel, Group{.background=layout[roles.panel].color}) ||
                 !ui.add(roles.name, Label{}) || !ui.add(roles.words, Label{}) ||
@@ -38,6 +40,9 @@ struct DialogueView {
             for (size_t i = 0; i < count; ++i) {
                 auto suffix = i ? std::to_string(i + 1) : std::string{};
                 auto& key = keys.emplace_back(roles.item + suffix, roles.caption + suffix);
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+                const auto& item = layout.buttonSpec(roles.item);
+#endif
                 if (!ui.add(key.item, Button{.normal=item.normal, .highlight=item.highlighted,
                                              .active=item.pressed, .disabled=item.disabled}) ||
                     !ui.add(key.caption, Label{})) return false;

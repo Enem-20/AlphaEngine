@@ -2,6 +2,9 @@
 
 #include "PlayApi.hpp"
 #include <Alpha/Engine/GameApplication.hpp>
+#if ALPHA_PLAY_MODULE
+#include <Alpha/Engine/LivePanels.hpp>
+#endif
 #include <new>
 
 namespace Editor {
@@ -16,6 +19,10 @@ class PlayAdapter {
         game.scenes.source(levels, count, first);
     };
 
+#if ALPHA_PLAY_MODULE
+    using Panels = Alpha::Engine::UI::LivePanels;
+    Panels panels_;
+#endif
     Game game_{};
     const Level* levels_;
     unsigned count_, first_;
@@ -28,6 +35,21 @@ class PlayAdapter {
     static PlayAdapter& instance(void* data) { return *static_cast<PlayAdapter*>(data); }
 
 public:
+#if ALPHA_PLAY_MODULE
+    static Panels& panels(void* data) { return instance(data).panels_; }
+    static Alpha::Engine::Result<unsigned> reloadPanels(void* data,
+                                                        std::span<const std::pair<std::string, std::string>> texts) {
+        return panels(data).reload(texts);
+    }
+    static Alpha::Engine::Result<unsigned> reloadUI(void* data, Runtime& runtime, std::string_view path,
+                                                    std::string_view source, float dt) {
+        Panels::Scope scope(panels(data));
+        auto& game = instance(data).game_;
+        if constexpr (requires { game.reloadUI(runtime, path, source, dt); })
+            return game.reloadUI(runtime, path, source, dt);
+        return 0;
+    }
+#endif
     static Game& debugGame(void* data) { return instance(data).game_; }
     static void* create(const Level* levels, unsigned count, unsigned first) {
         if (count && (!levels || first >= count)) return nullptr;
@@ -39,8 +61,18 @@ public:
         auto& game = instance(data).game_;
         if constexpr (requires { { game.rebindSystems() } noexcept -> std::same_as<void>; }) game.rebindSystems();
     }
-    static Status start(void* data, Runtime& runtime) { return instance(data).game_.start(runtime); }
-    static Status frame(void* data, Runtime& runtime, float dt) { return instance(data).game_.frame(runtime, dt); }
+    static Status start(void* data, Runtime& runtime) {
+#if ALPHA_PLAY_MODULE
+        Panels::Scope scope(panels(data));
+#endif
+        return instance(data).game_.start(runtime);
+    }
+    static Status frame(void* data, Runtime& runtime, float dt) {
+#if ALPHA_PLAY_MODULE
+        Panels::Scope scope(panels(data));
+#endif
+        return instance(data).game_.frame(runtime, dt);
+    }
 
     static unsigned index(void* data) {
         auto& app = instance(data);
@@ -69,6 +101,9 @@ public:
         if constexpr (requires { game.scenes.view = value; }) game.scenes.view = value;
     }
     static Status paint(void* data, Runtime& runtime) {
+#if ALPHA_PLAY_MODULE
+        Panels::Scope scope(panels(data));
+#endif
         auto& game = instance(data).game_;
         if constexpr (requires { { game.paint(runtime) } -> std::same_as<Status>; })
             return game.paint(runtime);

@@ -6,6 +6,9 @@
 #include <optional>
 #if ALPHA_EDITOR
 #include <Alpha/Engine/SaveFile.hpp>
+#if ALPHA_PLAY_MODULE
+#include <Alpha/Engine/LiveScreen.hpp>
+#endif
 #endif
 #endif
 
@@ -17,7 +20,20 @@ struct EmptyHud {
 
 #if ALPHA_SCREEN || (defined(ALPHA_SCREEN_PATH) && __has_include(<Alpha/Engine/LuaUI.hpp>))
 class LuaHud {
+#if ALPHA_PLAY_MODULE && ALPHA_EDITOR
+    std::optional<LiveScreen> screen_;
+public:
+    Result<unsigned> reloadUI(Runtime& runtime, std::string_view source, float dt) {
+        const bool creating = !screen_;
+        if (creating) screen_.emplace("src/ui.lua");
+        auto* target = &*screen_;
+        auto result = LiveScreen::reload(runtime.ui(), {&target, 1}, source, dt);
+        if (!result && creating) screen_.reset();
+        return result;
+    }
+#else
     std::optional<LuaScreen> screen_;
+#endif
 public:
     Status start(Runtime& runtime) {
 #if ALPHA_EDITOR
@@ -26,7 +42,11 @@ public:
         if (!std::filesystem::exists(ALPHA_SCREEN_PATH, ec) && !ec) return {};
         auto source = readDocumentFile(ALPHA_SCREEN_PATH);
         if (!source) return fail(source.error());
+#if ALPHA_PLAY_MODULE
+        return screen_.emplace("src/ui.lua").open(runtime.ui(), *source);
+#else
         return screen_.emplace(runtime.ui()).open(source->data(), unsigned(source->size()), {"src/", "ui.lua"});
+#endif
 #else
         return openHud(screen_.emplace(runtime.ui()));
 #endif

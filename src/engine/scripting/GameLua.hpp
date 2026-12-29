@@ -61,7 +61,8 @@ private:
     [[nodiscard]] Status start(const char* source, unsigned size, Transform& target, const PortableLua::Bindings* bindings,
                                [[maybe_unused]] PortableLua::SourcePath path = {},
                                const PortableLua::Widgets* widgets = nullptr, unsigned screenBytes = 256 * 1024,
-                               const PortableLua::WidgetLinks* links = nullptr) {
+                               const PortableLua::WidgetLinks* links = nullptr,
+                               [[maybe_unused]] const PortableLua::LiveState* checkpoint = nullptr) {
         if (active()) return fail("Lua state already open");
         if (!source || !size) return fail("Expected Lua source");
         const auto bytes = widgets && GameLimits::dynamic && capacity() < screenBytes ? screenBytes : capacity();
@@ -69,6 +70,8 @@ private:
         if (!memory) return fail("Cannot allocate Lua memory");
 #if ALPHA_PS1
         auto status = script_.open(memory, bytes, source, size, target, bindings, widgets, links);
+#elif ALPHA_PLAY_MODULE
+        auto status = script_.open(memory, bytes, source, size, target, bindings, widgets, links, path, checkpoint);
 #else
         auto status = script_.open(memory, bytes, source, size, target, bindings, widgets, links, path);
 #endif
@@ -88,8 +91,8 @@ public:
 
     [[nodiscard]] Status open(const char* source, unsigned size, Transform& target, const PortableLua::Widgets& widgets,
                               unsigned screenBytes = 256 * 1024, const PortableLua::WidgetLinks* links = nullptr,
-                              PortableLua::SourcePath path = {}) {
-        return start(source, size, target, nullptr, path, &widgets, screenBytes, links);
+                              PortableLua::SourcePath path = {}, const PortableLua::LiveState* checkpoint = nullptr) {
+        return start(source, size, target, nullptr, path, &widgets, screenBytes, links, checkpoint);
     }
 
     [[nodiscard]] Status update(float dt) { return script_.update(dt); }
@@ -109,6 +112,11 @@ public:
     [[nodiscard]] Status loadState(const void* bytes, unsigned size) {
         return script_.loadState(bytes, size);
     }
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1
+    [[nodiscard]] Status mergeLiveState(const PortableLua::LiveState& live) {
+        return script_.mergeLiveState(live);
+    }
+#endif
 #else
 private:
     static constexpr auto disabled = "Lua is disabled in this build";

@@ -13,6 +13,9 @@ public:
     explicit DesktopScene(World& world) noexcept : world_(&world) {}
     [[nodiscard]] Status beginGameScope();
     [[nodiscard]] Status endGameScope();
+    [[nodiscard]] Result<unsigned> reloadBehaviour(std::string_view language, std::string_view path,
+                                                   std::string_view source, float dt);
+    [[nodiscard]] Status clearBehaviourSources(std::string_view language, bool pin);
     [[nodiscard]] Result<std::uint64_t> revision() const;
     [[nodiscard]] Result<std::uint64_t> membershipRevision() const;
     using CreationScope = ObjectCreations<std::uint64_t>::Scope;

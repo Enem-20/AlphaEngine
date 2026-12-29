@@ -33,6 +33,7 @@
 #include "ObjectTree.hpp"
 #include "HierarchyMenu.hpp"
 #include "FileTree.hpp"
+#include "PlaySources.hpp"
 #include "AssetReferences.hpp"
 #include "ProjectAssets.hpp"
 #include "ProjectSearch.hpp"
@@ -41,6 +42,7 @@
 #include "ShaderWatch.hpp"
 #include "StudioHost.hpp"
 #include "LiveReload.hpp"
+#include "LiveSources.hpp"
 #include "SceneEdits.hpp"
 #include "FieldInput.hpp"
 #include <set>
@@ -308,10 +310,18 @@ class Workspace {
     void selectGroup(std::vector<int> indices, int active, int anchor = -1) {
         selectionChanged(std::move(indices), active, anchor);
     }
+    static bool playSource(const std::filesystem::path& path) {
+        return PlaySources::accepts(Editor::project.root, path);
+    }
+    void playEditing(bool playing) {
+        files_.browseOnly(playing);
+        script_.limitWrites(playing ? playSource : nullptr);
+    }
     void stop() {
         debug_.stopPlay();
         if (play_.playing() && !commit()) inspector_.cancel();
         auto result = play_.stop(runtime_);
+        playEditing(play_.playing());
         restoreSelection();
         ui_.reset();
         report(std::move(result), "Stopped");
@@ -365,6 +375,7 @@ class Workspace {
         select(savedIndex_);
         auto result = reloadModule();
         if (result) result = play_.play(runtime_, document_.edit.data, document_.edit.page, catalog_);
+        if (result) playEditing(true);
         if (!result && play_.playing())
             stop();
         report(std::move(result), "Playing");
@@ -700,7 +711,7 @@ class Workspace {
                 report(fail("C++ hot reload is disabled for this module"), {});
                 return;
             }
-            if (!commit()) return;
+            if (!commit() || (script_.active && !savePlaySources())) return;
             report(build_.start(), "Building C++ changes for Play");
             return;
         }
@@ -725,7 +736,13 @@ class Workspace {
         else if (*index >= 0)
             selectionChanged(objectDoc().edit.selection(), *index);
     }
+    bool savePlaySources() {
+        if (script_.saveAll("Play sources saved")) return true;
+        report(fail(script_.info), {});
+        return false;
+    }
     bool save() {
+        if (play_.playing()) return savePlaySources();
         if (!commit()) return false;
         if (auto* field = stageField(); field && !field->finish()) return false;
         syncStages();
@@ -843,7 +860,7 @@ class Workspace {
     void action(std::string_view key) {
         if (key == "LiveReload") {
             live_.toggle();
-            report({}, live_.enabled() ? "Watching project assets and C++ sources" : "Live reload off");
+            report({}, live_.enabled() ? "Live reload on for C++, Lua, UI and assets" : "Live reload off");
             return;
         }
         if (StudioHost::handles(key)) {
@@ -870,6 +887,12 @@ class Workspace {
         }
         if (play_.playing()) {
             if (key == "Build" || key == "ReloadCode") dispatch(Cmd::Build);
+            if (key == "Files") {
+                files_.active = true;
+                files_.refresh();
+            }
+            if (key == "CloseFile") dispatch(Cmd::Close);
+            if (key == "Save" && script_.active) dispatch(Cmd::SaveAll);
             if (key == "Pause")
                 play_.paused = !play_.paused;
             if (key == "Step")
@@ -1148,6 +1171,8 @@ class Workspace {
     }
     void browse(const std::filesystem::path& path, bool fromSearch = false, std::string_view query = {},
                 std::size_t offset = 0, SearchOptions options = {}) {
+        if (play_.playing() && !playSource(path))
+            return report(fail("Only C++, Lua and UI sources can be opened during Play"), {});
         auto request = AssetOpening::resolve(Editor::project.root,path,fromSearch,!query.empty(),
                                                 !build_.running() && !play_.playing(), AssetStages::supports);
         using Kind=AssetOpening::Kind;
@@ -1241,7 +1266,7 @@ class Workspace {
         ui_.fill({0, bottom + 2, width, ui_.height - bottom - 25}, panel);
         const bool idle = !play_.playing();
         const bool scripts = idle && script_.scripts && !files_.active;
-        const bool files = idle && files_.active;
+        const bool files = files_.active;
         const bool narrow = width < 260;
         const int createWidth = width < 204 ? 25 : narrow ? 55 : 76;
         const int tabs = std::min(174, width - createWidth - 12);
@@ -1251,21 +1276,25 @@ class Workspace {
                        width < 204 ? "+" : narrow ? "Create" : "+ Create", creator_.active,
                        idle && !build_.running()))
             beginCreate();
-        if (ui_.button({4, bottom + 5, first - 2, 22}, "Scenes", !files && !scripts, idle))
+        if (ui_.button({4, bottom + 5, first - 2, 22}, "Scenes", !files && !scripts))
             files_.active = script_.scripts = false;
         if (ui_.button({4 + first, bottom + 5, second - first - 2, 22}, "Scripts", scripts, idle)) {
             files_.active = false;
             script_.scripts = true;
             script_.refresh();
         }
-        if (ui_.button({4 + second, bottom + 5, tabs - second, 22}, "Files", files, idle)) {
+        if (ui_.button({4 + second, bottom + 5, tabs - second, 22}, "Files", files)) {
             files_.active = true;
             files_.refresh();
         }
-        if (idle && files_.active) {
+        if (files_.active) {
             int half = (width - 10) / 2;
-            if (ui_.button({4, bottom + 31, half, 22}, "Find File")) dispatch(Cmd::FindFile);
-            if (ui_.button({6 + half, bottom + 31, half, 22}, "Find Text")) dispatch(Cmd::FindText);
+            if (idle) {
+                if (ui_.button({4, bottom + 31, half, 22}, "Find File")) dispatch(Cmd::FindFile);
+                if (ui_.button({6 + half, bottom + 31, half, 22}, "Find Text")) dispatch(Cmd::FindText);
+            } else if (script_.active) {
+                if (ui_.button({4, bottom + 31, width - 8, 22}, "Back to game   Ctrl+W")) dispatch(Cmd::Close);
+            } else ui_.text({5, bottom + 31, width - 10, 22}, "Open C++, Lua or UI", dim);
             auto within = [](const auto& path, const auto& file) {
                 auto relative = file.lexically_relative(path);
                 return !relative.empty() && *relative.begin() != "..";
@@ -1279,7 +1308,7 @@ class Workspace {
                 if (within(path, pendingPreview_)) pendingPreview_.clear();
             };
             int fileTop = bottom + 56;
-            if (componentFiles_.available(false) || componentFiles_.available(true)) {
+            if (idle && (componentFiles_.available(false) || componentFiles_.available(true))) {
                 for (bool redo : {false, true})
                     if (ui_.button({redo ? 6 + half : 4, fileTop, half, 22}, redo ? "Redo files" : "Undo files",
                                    false, !build_.running() && componentFiles_.available(redo)))
@@ -1721,7 +1750,7 @@ class Workspace {
                         !build_.running() && !catalog_->reloadKey.empty())) dispatch(Cmd::Build);
                 const int offset = menu_.visible() ? 78 : 234;
                 if (w >= offset + 130)
-                    ui_.text({a + offset, region.y, 130, 31}, build_.running() ? "Building..." :
+                    ui_.text({a + offset, region.y, 130, 31}, script_.active ? "Editing / paused" : build_.running() ? "Building..." :
                              std::to_string(cw) + " x " + std::to_string(ch), dim);
             }
             if (!spatial && !play_.playing() && left >= 285 && !dialogue_.source().empty() &&
@@ -1922,11 +1951,22 @@ class Workspace {
         debug_.drawMenus(ui_,input);
         inspector_.drawUnits(objectDoc(),input);
     }
-    void reloadChanges() {
+    void reloadChanges(float dt) {
         if (testing_) return;
         live_.poll(Editor::project.root);
         if (build_.running() || finder_.writing() || componentFiles_.busy() || conversion_.running()) return;
         auto& changes = live_.pending();
+        if (!changes.sources.empty()) {
+            for (const auto& path : changes.sources) {
+                if (path.starts_with("assets/ui/")) moduleOutdated_ = true;
+                if (!play_.playing()) continue;
+                auto result = LiveSources::apply(Editor::project.root, path, play_, runtime_, std::clamp(dt, 0.f, .1f));
+                if (!result) report(fail("Kept previous version of " + path + ". " + result.error()), {});
+                else if (*result) report({}, "Reloaded " + path + " (" + std::to_string(*result) + ")");
+                else report({}, "No active instances of " + path);
+            }
+            changes.sources.clear();
+        }
         if (!changes.assets.empty()) shaders_.invalidateAssets(changes.assets);
         if (shaders_.poll(Editor::project.root / "assets")) {
             if (auto s=build_.reloadAssets(); !s) report(std::move(s), {});
@@ -2043,6 +2083,7 @@ class Workspace {
         if (ui_.mouse.pressed && ui_.mouse.y > 38) componentFocus_ = false;
         const int page = document_.edit.page;
         const bool wasPlaying = play_.playing();
+        const bool editingPlaySource = wasPlaying && script_.active;
         if (asset_.slicing()) asset_.sprites.advance(dt);
         if (!asset_.warning.empty()) report(fail(std::exchange(asset_.warning,{})),{});
         if (conversion_.ready()) {
@@ -2056,7 +2097,7 @@ class Workspace {
         if (!testing_ && play_.playing() && !build_.running() && inspector_.activeKey.empty() &&
             !components_.choicesOpen() && !inspector_.numberDrag.active() && modules_.replacementReady())
             replaceCode();
-        reloadChanges();
+        reloadChanges(dt);
         if (inspector_.editingField() && ui_.mouse.pressed && !commit()) {
             ui_.mouse = {};
             ui_.gestures = {};
@@ -2511,9 +2552,17 @@ class Workspace {
             if (index < scenes.size())
                 DebugGeometry::playing(*debug_.geometry.current(),runtime_,play_,scenes[index]);
         };
+        // Keep drawing the game, but don't feed it typing, editor clicks or the close shortcut.
+        const bool hold = play_.playing() && (editingPlaySource || script_.active);
+        const bool paused = play_.paused;
+        if (hold) {
+            play_.paused = true;
+            play_.step = false;
+        }
         auto result = dock_.profilePlay(runtime_, play_, [&] {
             return debug_.tick(runtime_, play_, overlay);
         });
+        if (hold) play_.paused = paused;
         if (!result && (play_.playing() || styled_)) {
             if (play_.playing())
                 stop();
@@ -2528,7 +2577,10 @@ class Workspace {
 
   public:
     Workspace(Runtime& runtime, std::filesystem::path path, PlayModules& modules)
-        : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) { script_.debugMarkers(debug_.code.session.markers); }
+        : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules,Editor::project.root / "assets"), ui_(runtime) {
+        script_.debugMarkers(debug_.code.session.markers);
+        script_.onSaved([this](const auto& path) { live_.saved(Editor::project.root, path); });
+    }
     auto takeCleanup() { return std::move(cleanupOnExit_); }
     ~Workspace() {
         debug_.stopPlay();

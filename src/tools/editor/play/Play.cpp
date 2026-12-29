@@ -21,6 +21,7 @@ template<class Adapter>
 static Alpha::Engine::Status debugFrame(void* data, Alpha::Engine::Runtime& runtime, float dt, bool hold,
                                          Alpha::Engine::Authoring::DebugDraw& draw,
                                          const std::function<void()>& fallback) {
+    Alpha::Engine::UI::LivePanels::Scope scope(Adapter::panels(data));
     auto& game = Adapter::debugGame(data);
     auto paint = [&] {
 #ifdef ALPHA_EDITOR_DEBUG_DRAW
@@ -105,7 +106,7 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
 #else
         false,
 #endif
-        Alpha::Engine::BehaviorTrace::recorder
+        Alpha::Engine::BehaviorTrace::recorder, Game::reloadUI, Game::reloadPanels
     };
     return &api;
 }

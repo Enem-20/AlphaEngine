@@ -5,6 +5,7 @@
 #include "BehaviorChecks.hpp"
 #include "EffectStudio.hpp"
 #include "LiveReload.hpp"
+#include "LivePanelSourcesChecks.hpp"
 #include "ShaderGraphChecks.hpp"
 #include "StudioHost.hpp"
 #include "WorldChecks.hpp"
@@ -107,7 +108,7 @@ Status behaviors(const std::filesystem::path& root) {
     return {};
 }
 
-Status reload() {
+Status reload(const std::filesystem::path& root) {
     LiveReload::Changes changes;
     LiveReload::Files files;
     files["src/components/X.cpp"].second = 7;
@@ -128,6 +129,45 @@ Status reload() {
     changes.observe(files);
     changes.observe(files);
     if (!changes.pending.code || !changes.pending.assets.contains("a.png")) return fail("Missed resource removal");
+    changes.pending = {};
+    constexpr auto behaviour = "src/scripts/lua/npc.lua";
+    constexpr auto hud = "src/ui.lua";
+    constexpr auto menu = "src/ui/Pause.json";
+    constexpr auto panel = "assets/ui/Help.ui.json";
+    constexpr auto style = "assets/ui/styles/Day.style.json";
+    const std::set<std::string> sources{behaviour, hud, menu, panel, style};
+    for (const auto& key : sources) files[key].second = 1;
+    files["src/ui/Panel.lua"].second = 2;
+    changes.observe(files);
+    files["src/ui/Panel.lua"].second = 5;
+    changes.observe(files);
+    if (changes.pending.code || changes.pending.sources != sources) return fail("Play sources triggered a module build");
+    changes.pending = {};
+    changes.observe(files);
+    if (changes.pending.sources != std::set<std::string>{"src/ui/Panel.lua"}) return fail("Partial UI source reload");
+    changes.pending = {};
+    files.erase(behaviour);
+    changes.observe(files);
+    changes.observe(files);
+    if (!changes.pending.sources.contains(behaviour) || changes.pending.code) return fail("Missed script removal");
+
+    LiveReload watcher;
+    for (auto key : {behaviour, hud, menu, panel, style, "include/Test.hpp", "src/ignored.json", "editor/ui.lua"}) {
+        std::error_code ec;
+        std::filesystem::create_directories((root / key).parent_path(), ec);
+        if (ec) return fail(ec.message());
+        if (auto status = writeDocumentFile(root / key, "saved"); !status) return status;
+        watcher.saved(root, root / key);
+    }
+    auto scanned = LiveReload::scan(root);
+    if (!scanned || scanned->size() != sources.size() + 1 || !scanned->contains("include/Test.hpp") ||
+        watcher.pending().code || !watcher.pending().sources.empty()) return fail("Invalid source watch scope");
+    watcher.toggle();
+    for (const auto& [key, stamp] : *scanned) watcher.saved(root, root / key);
+    if (watcher.pending().sources != sources || !watcher.pending().code) return fail("Missed editor save");
+    watcher.toggle();
+    if (!watcher.pending().sources.empty() || watcher.pending().code || !watcher.pending().assets.empty())
+        return fail("Disabled watcher retained pending writes");
     return {};
 }
 } // namespace
@@ -151,6 +191,7 @@ Status checkStudios(const std::filesystem::path& root) {
     if (auto s = effects(root); !s) return s;
     if (auto s = behaviors(root); !s) return s;
     if (auto s = checkBehaviorLogic(); !s) return s;
-    return reload();
+    if (auto s = checkLivePanelSources(root); !s) return s;
+    return reload(root / "reload");
 }
 } // namespace Editor

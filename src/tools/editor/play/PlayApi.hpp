@@ -7,6 +7,7 @@
 #include <Alpha/Engine/BehaviorTrace.hpp>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace Editor {
@@ -61,7 +62,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 20;
+    static constexpr unsigned revision = 21;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -90,6 +91,8 @@ struct PlayApi {
     Status (*debugFrame)(void*, Runtime&, float, bool, Alpha::Engine::Authoring::DebugDraw&, const std::function<void()>&){};
     bool customDraw{};
     Alpha::Engine::BehaviorTrace::Recorder& (*graphTrace)() noexcept{};
+    Alpha::Engine::Result<unsigned> (*reloadUI)(void*, Runtime&, std::string_view, std::string_view, float){};
+    Alpha::Engine::Result<unsigned> (*reloadPanels)(void*, std::span<const std::pair<std::string, std::string>>){};
     Status canReplaceWith(const PlayApi& next) const {
         if (reloadKey.empty() || next.reloadKey.empty() || !next.rebind)
             return Alpha::Engine::fail("C++ hot reload is disabled for this module");

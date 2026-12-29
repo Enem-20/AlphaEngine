@@ -8,6 +8,7 @@
 #include "BuildSelectionChecks.hpp"
 #include "PlayEditsChecks.hpp"
 #include "PlayReloadChecks.hpp"
+#include "PlaySourceChecks.hpp"
 #include "AssetRegressionChecks.hpp"
 #include "NestedOriginChecks.hpp"
 #include "MaterialChecks.hpp"
@@ -1566,6 +1567,13 @@ struct WorkspaceChecks {
         };
         if (!visibility(508, true) || !visibility(110, true) || !visibility(484, false))
             return fail("File visibility menu failed in a clipped project panel");
+        tree.browseOnly(true);
+        frame(160, RightButton);
+        if (tree.capturing()) return fail("File context actions enabled in Play");
+        frame(181, LeftButton);
+        frame(160);
+        if (!fs::exists(root / "a.txt")) return fail("File moved while browsing in Play");
+        tree.browseOnly(false);
         frame(160, RightButton);
         constexpr int convertUI = 160 + 3 + 8 * 22 + 10;
         click(convertUI);
@@ -2201,6 +2209,7 @@ struct WorkspaceChecks {
         if (auto status = checkCodeLayout(); !status) return status;
         if (auto status = checkCodeHighlight(); !status) return status;
         if (auto status = checkLinkedSave(file.parent_path() / "hierarchy"); !status) return status;
+        if (auto status = checkPlaySources(file.parent_path() / "hierarchy/play-sources"); !status) return status;
         if (auto status = checkCodeCall(); !status) return status;
         if (auto status = checkIncludeDirective(); !status) return status;
         if (auto status = checkCodeNavigation(w.ui_, file.parent_path() / "hierarchy"); !status) return status;
@@ -2369,10 +2378,23 @@ struct WorkspaceChecks {
             return fail("Component round trip failed");
         if (!w.document_.catalog->assign(block, health, {"hp", 7}) || hp() != 7)
             return fail("Cannot edit live component");
+        auto checkHeld = [&](bool paused) -> Status {
+            const auto frames = w.play_.frames;
+            w.action("Files");
+            w.browse(Editor::project.root / "src/Game.hpp");
+            if (!w.files_.active || !w.script_.active) return fail("Source unavailable during Play");
+            if (auto result = w.frame(); !result) return result;
+            w.action("CloseFile");
+            if (w.script_.active || w.play_.paused != paused || w.play_.frames != frames || hp() != 7)
+                return fail("Play advanced or lost pause state while editing code");
+            return {};
+        };
+        if (auto status = checkHeld(false); !status) return status;
         if (auto result = clickToolbar(pause, true); !result)
             return result;
         if (w.play_.frames != 1)
             return fail("Pause failed");
+        if (auto status = checkHeld(true); !status) return status;
         if (auto result = clickToolbar(step, true); !result)
             return result;
         if (w.play_.frames != 2)

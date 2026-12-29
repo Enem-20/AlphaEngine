@@ -59,7 +59,7 @@ class LspEdits {
                                (path.extension() == ".json" || path.extension() == ".mat");
             if ((!asset && lspLanguage(path) == LspLanguage::None) || !ProjectChanges::inside(base, path))
                 return fail("Expected a project source file: " + name);
-            if (editable && !editable(path)) return fail("Cannot edit a read-only file: " + name);
+            if (!session.permits(path) || (editable && !editable(path))) return fail("Cannot edit a read-only file: " + name);
             auto found = opened.find(path);
             OpenFile* file;
             if (found == opened.end()) {

@@ -356,6 +356,10 @@ class ScriptInspector {
     }
     bool load(const Path& file, bool cycle = false) {
         const auto access = HeaderNavigation::access(file);
+        if (access != HeaderNavigation::Access::ReadOnly && !session_.permits(file)) {
+            info = "Stop Play to open this file";
+            return false;
+        }
         if (access == HeaderNavigation::Access::Denied && !session_.draft(file)) {
             info = "File missing or outside the project, SDK and system include directories";
             return false;
@@ -410,6 +414,8 @@ class ScriptInspector {
 
   public:
     bool active{}, wide{}, scripts{};
+    void limitWrites(bool (*filter)(const Path&)) { session_.limitWrites(filter); }
+    void onSaved(DocumentWriter::Saved saved) { session_.onSaved(std::move(saved)); }
     std::string info;
     bool canTravel(bool forward) const { return active && navigation_.available(forward); }
     void travel(bool forward) {
@@ -460,7 +466,7 @@ class ScriptInspector {
         return {};
     }
     bool pending() const { return dirty() || session_.pending(); }
-    bool saveAll() {
+    bool saveAll(std::string_view message = "All assets saved") {
         if (!finishField()) return false;
         Path failed;
         if (auto result = session_.saveAll(failed); !result) {
@@ -468,7 +474,7 @@ class ScriptInspector {
             info = failed.filename().string() + " / " + result.error();
             return false;
         }
-        info = "All assets saved";
+        info = message;
         return true;
     }
     void cycle(bool reverse) {

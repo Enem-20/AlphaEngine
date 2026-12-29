@@ -7,6 +7,9 @@
 namespace Alpha::Engine::UI {
 
 class WidgetStorage {
+#if ALPHA_EDITOR && !ALPHA_PS1
+    friend class LiveWidgets;
+#endif
     GameCanvas& canvas_;
     GameCanvas::Handles tree_;
     Brush defaults_{};
@@ -17,7 +20,7 @@ public:
         tree_.changed = changed;
     }
     unsigned create() {
-        if (!canvas_.writable(tree_) || !tree_.ids.ensure(tree_.count + 1)) return 0;
+        if (!canvas_.canResize(tree_) || !tree_.ids.ensure(tree_.count + 1)) return 0;
         auto* object = canvas_.createObject();
         if (!object) return 0;
         if (defaults_.material[0] && !object->addComponent(defaults_)) {
@@ -91,7 +94,7 @@ public:
     void customPainter() { if (empty()) tree_.custom = true; }
     bool accessed() const { return tree_.accessed; }
     bool clear() {
-        if (!canvas_.writable(tree_)) return false;
+        if (!canvas_.canResize(tree_)) return false;
         canvas_.release(tree_);
         return true;
     }

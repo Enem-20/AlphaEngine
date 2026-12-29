@@ -69,8 +69,18 @@ class GameCanvas {
     };
     using Creations = detail::ObjectCreations<unsigned, GameLimits::dynamic ? 0 : GameLimits::widgets>;
     Creations creations_;
+#if ALPHA_EDITOR && !ALPHA_PS1
+    friend class LiveWidgets;
+#endif
     Handles* trees_{};
-    struct Entry { Position position; bool removed{}, custom{}; Entry() noexcept : position{} {} };
+    struct Entry {
+        Position position;
+        bool removed{}, custom{};
+#if ALPHA_EDITOR && !ALPHA_PS1
+        bool locked{};
+#endif
+        Entry() noexcept : position{} {}
+    };
     detail::GameBuffer<Entry, GameLimits::dynamic ? 0 : GameLimits::widgets> positions_;
     Position& position(unsigned id) { return positions_[Page::slot(id)].position; }
     Page page_;
@@ -175,6 +185,13 @@ class GameCanvas {
         return !tree.count || !creations_.hidden(tree.ids[0]);
     }
 
+    bool canResize(const Handles& tree) const {
+#if ALPHA_EDITOR && !ALPHA_PS1
+        if (tree.count && positions_[Page::slot(tree.ids[0])].locked) return false;
+#endif
+        return writable(tree);
+    }
+
     Pixels viewport_{};
     FixedUI<GameLimits::dynamic ? 0 : GameLimits::widgets> layout_;
 public:
@@ -230,6 +247,9 @@ public:
     [[nodiscard]] bool destroyObject(Object& object) noexcept {
         const auto id = object.id();
         if (findObject(id) != &object) return false;
+#if ALPHA_EDITOR && !ALPHA_PS1
+        if (positions_[Page::slot(id)].locked) return false;
+#endif
         const unsigned i = position(id);
         for (auto* tree = trees_; tree; tree = tree->next) {
             if (i >= tree->count || tree->ids[i] != id) continue;

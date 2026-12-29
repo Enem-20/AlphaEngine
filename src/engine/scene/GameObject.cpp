@@ -1,7 +1,9 @@
 #include "core/World.hpp"
+#include "ScriptReload.hpp"
 #include <Alpha/Engine/detail/DesktopScene.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace Alpha::Engine {
@@ -284,6 +286,38 @@ void SceneStore::restore(Objects& pending, std::uint64_t next) {
 Result<std::uint64_t> DesktopScene::membershipRevision() const {
     if (auto status = world_->requireOwner(); !status) return fail(status.error());
     return world_->scene.membershipRevision();
+}
+
+Result<unsigned> DesktopScene::reloadBehaviour(std::string_view language, std::string_view path,
+                                               std::string_view source, float dt) {
+    if (auto status = world_->access.requireIdle(); !status) return fail(status.error());
+    if (!std::isfinite(dt) || dt < 0) return fail("Invalid script delta time");
+    for (auto rest = path;;) {
+        auto slash = rest.find('/');
+        auto part = rest.substr(0, slash);
+        if (part.empty() || part == ".." || part == "." || part.contains('\0') || part.find_first_of("\\:") != part.npos)
+            return fail("Invalid script path");
+        if (slash == rest.npos) break;
+        rest.remove_prefix(slash + 1);
+    }
+    for (const auto& [_, plugin] : world_->modules.entries()) {
+        const auto* type = plugin->find(language);
+        if (!type) continue;
+        const auto* provider = plugin->api->service<ScriptReloadProvider>();
+        if (!provider) return fail("Script reload is not supported by this module");
+        ScriptReloadBatch batch;
+        for (auto& object : world_->scene.objects) batch.collect(*object->state_, *type, path);
+        return batch.apply(*world_, *plugin, *provider, std::string(path), source, dt);
+    }
+    return 0u;
+}
+
+Status DesktopScene::clearBehaviourSources(std::string_view language, bool pin) {
+    if (auto status = world_->access.requireIdle(); !status) return status;
+    for (const auto& [_, plugin] : world_->modules.entries())
+        if (plugin->find(language))
+            if (const auto* provider = plugin->api->service<ScriptReloadProvider>()) provider->clear(plugin->state, pin);
+    return {};
 }
 
 void DesktopScene::eachObject(void* context, void (*visit)(void*, GameObject&)) {

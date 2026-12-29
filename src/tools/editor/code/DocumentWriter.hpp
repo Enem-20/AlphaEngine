@@ -2,6 +2,7 @@
 
 #include "OpenFile.hpp"
 #include "ProjectChanges.hpp"
+#include <functional>
 #include <map>
 #include <set>
 
@@ -51,6 +52,7 @@ class DocumentWriter {
     }
 
   public:
+    using Saved = std::function<void(const Path&)>;
     DocumentWriter(std::span<OpenFile* const> opened, Path& failed) : failed_(failed) {
         for (auto* file : opened) opened_.emplace(file->doc.path, file);
     }
@@ -66,7 +68,7 @@ class DocumentWriter {
         }
         return stage(path, doc.encode(doc.original()), doc.encode(doc.text));
     }
-    Status commit(const Path& projectRoot, ProjectChanges::Progress progress, void* context) {
+    Status commit(const Path& projectRoot, ProjectChanges::Progress progress, void* context, const Saved& saved = {}) {
         if (changes_.empty()) return {};
         struct Tracker {
             DocumentWriter& plan;
@@ -83,6 +85,7 @@ class DocumentWriter {
             !status) return status;
         for (auto& plan : locales_) plan.remember(opened_.at(plan.driver)->locales);
         for (auto& change : changes_) {
+            if (saved && change.before != change.after) saved(change.path);
             const auto found = opened_.find(change.path);
             if (found == opened_.end()) continue;
             auto& entry = *found->second;

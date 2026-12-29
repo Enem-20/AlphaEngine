@@ -62,6 +62,18 @@ public:
     [[nodiscard]] Status invalidateResource(const Name& path) { return resources().invalidateResource(path); }
 
     [[nodiscard]] auto sceneRevision() const { return services_.scene().revision(); }
+#if !ALPHA_PS1 && !ALPHA_PACKED_GAME
+    // Call between ticks. Live instances run their first updated frame here.
+    // New instances read the accepted source until the session is cleared.
+    [[nodiscard]] Result<unsigned> reloadLuaBehaviour(std::string_view path, std::string_view source, float dt) {
+        return services_.scene().reloadBehaviour("Lua", path, source, dt);
+    }
+    // At Play start, pin the first successful load so asset sync cannot
+    // replace a running script behind the editor's live reload switch.
+    [[nodiscard]] Status clearLuaBehaviourSources(bool pin = false) {
+        return services_.scene().clearBehaviourSources("Lua", pin);
+    }
+#endif
     using CreationScope = typename detail::RuntimeTransaction<Services>::Scope;
     template<class F> requires detail::SceneTransactions<Services>
     [[nodiscard]] Status withObjectRollback(F action, CreationScope scope = {}) {

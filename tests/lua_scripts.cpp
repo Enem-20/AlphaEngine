@@ -11,6 +11,121 @@ namespace {
 
 constexpr float dt = 1.f / 64;
 
+struct ReloadCounter {
+    static constexpr auto type = "ReloadCounter";
+    int value{};
+};
+
+void pinnedSource(Runtime& game, const fs::path& root) {
+    constexpr auto path = "stats/Pinned.lua";
+    constexpr auto deployed = "function Update() self.setPosition(7,0,0) end";
+    constexpr auto changed = "function Update() self.setPosition(42,0,0) end";
+    MUST(writeDocumentFile(root / path, deployed));
+    MUST(game.clearLuaBehaviourSources(true));
+    auto spawn = [&] {
+        auto* object = MUST(game.createObject("pinned"));
+        MUST(object->addBehaviour("Lua", path));
+        return object;
+    };
+    std::vector<GameObject*> owners;
+    for (int i = 0; i < 32; ++i) owners.push_back(spawn());
+    MUST(game.tick(dt));
+    // Simulate deployment of Lua assets as a side effect of a shader build.
+    MUST(writeDocumentFile(root / path, changed));
+    MUST(game.invalidateResource(path));
+    MUST(game.tick(dt));
+    for (auto* owner : owners) {
+        CHECK(owner->transform().position.x == 7);
+        MUST(game.destroyObject(owner->id()));
+    }
+    // Pinning survives a scene transition with no live script instances.
+    auto* next = spawn();
+    MUST(game.tick(dt));
+    CHECK(next->transform().position.x == 7);
+    CHECK_ERROR(game.reloadLuaBehaviour(path, "function Update() error('rejected') end", dt));
+    MUST(game.invalidateResource(path));
+    MUST(game.tick(dt));
+    CHECK(next->transform().position.x == 7);
+    MUST(game.clearLuaBehaviourSources());
+    MUST(game.tick(dt));
+    CHECK(next->transform().position.x == 42);
+    MUST(writeDocumentFile(root / path, deployed));
+    MUST(game.invalidateResource(path));
+    MUST(game.tick(dt));
+    CHECK(next->transform().position.x == 7);
+    MUST(game.destroyObject(next->id()));
+}
+
+void liveSource(Runtime& game, const fs::path& root) {
+    constexpr auto path = "stats/Preview.lua";
+    constexpr auto initial = R"(
+        local s, t = self.state, self.getComponent("Transform")
+        function Update()
+            s.n = (s.n or 0) + 1
+            t.position.x, t.position.y = s.n, t.position.y + 1
+        end
+    )";
+    MUST(writeDocumentFile(root / path, initial));
+    CHECK_ERROR(game.reloadLuaBehaviour("../bad.lua", initial, dt));
+    CHECK_ERROR(game.reloadLuaBehaviour(path, "function Update(", dt));
+    CHECK(MUST(game.reloadLuaBehaviour(path, initial, dt)) == 0);
+    auto spawn = [&](const char* name) {
+        auto* owner = MUST(game.createObject(name));
+        MUST(owner->addComponent(ReloadCounter{}));
+        MUST(owner->addBehaviour("Lua", path));
+        return owner;
+    };
+    auto* first = spawn("first");
+    MUST(first->addBehaviour("Lua", path));
+    auto* last = spawn("last");
+    MUST(game.tick(dt));
+    auto check = [&](int n, int updates) {
+        CHECK(first->transform().position.x == n && last->transform().position.x == n);
+        CHECK(first->transform().position.y == updates * 2 && last->transform().position.y == updates);
+    };
+    check(1, 1);
+    auto bad = game.reloadLuaBehaviour(path, R"(
+        self.state.n = -99
+        self.setPosition(99, 0, 0)
+        function Update()
+            local counter = self.getComponent("ReloadCounter")
+            if counter then counter.value = 99 end
+            if self.name == "last" then error("late rejection") end
+        end
+    )", dt);
+    CHECK(!bad && bad.error().contains("late rejection"));
+    check(1, 1);
+    CHECK(first->getComponent<ReloadCounter>()->value == 0 && last->getComponent<ReloadCounter>()->value == 0);
+    MUST(game.tick(dt));
+    check(2, 2);
+    auto accepted = MUST(game.reloadLuaBehaviour(path, R"(
+        local s, t = self.state, self.getComponent("Transform")
+        function Update(dt)
+            assert(dt == 1/64)
+            s.n = (s.n or 0) + 10
+            t.position.x, t.position.y = s.n, t.position.y + 2
+            local counter = self.getComponent("ReloadCounter")
+            if counter then counter.value = counter.value + 1 end
+        end
+    )", dt));
+    CHECK(accepted == 3);
+    check(12, 4);
+#if ALPHA_HAS_STATIC_REFLECTION
+    CHECK(first->getComponent<ReloadCounter>()->value == 2 && last->getComponent<ReloadCounter>()->value == 1);
+#endif
+    MUST(game.invalidateResource(path));
+    auto* next = spawn("new");
+    MUST(game.tick(dt));
+    check(12, 4); // The transaction already simulated these instances for this tick.
+    CHECK(next->transform().position.x == 10);
+    MUST(game.tick(dt));
+    check(22, 6);
+    MUST(game.clearLuaBehaviourSources());
+    MUST(game.tick(dt));
+    check(23, 7); // Back to the deployed file, preserving self.state.
+    for (auto* object : {first, last, next}) MUST(game.destroyObject(object->id()));
+}
+
 void scriptComponent(Runtime& game, const fs::path& root) {
     const auto source = root / "stats" / "Health.lua";
     MUST(writeDocumentFile(source, R"(
@@ -252,6 +367,8 @@ int main(int argc, char** argv) {
     auto game = MUST(Runtime::create({.workers = 2, .assetRoot = root, .headless = true}));
     MUST(game.loadModule(argv[1]));
     MUST(game.loadModule(argv[2]));
+    pinnedSource(game, root);
+    liveSource(game, root);
     scriptComponent(game, root);
     changeAttachments(game, root);
     namedComponents(game, root);
