@@ -11,11 +11,6 @@ constexpr Model triangle{vertices,indices};
 constexpr Transform pose{};
 constexpr Vec3 camera{0,0,4};
 
-unsigned sample(const Texture& image,unsigned x,unsigned y) {
-    CHECK(x < image.width && y < image.height);
-    const auto* p=image.pixels.data()+4*(x+image.width*y);
-    return (unsigned(p[0])<<16) | (unsigned(p[1])<<8) | p[2];
-}
 
 Host host() {
     return {.nextResourceVersion=[](void*) noexcept {
@@ -26,31 +21,68 @@ Host host() {
 
 void depth() {
     pbr::ShadowAtlas atlas;
-    auto grid=pbr::ShadowGrid::layout(1,64);
-    pbr::Caster mesh{pose,&triangle,11};
-    pbr::ShadowProjection tile{{0,0,2},{0,0,-1},2,.1f,false};
-    auto render=[&]{return atlas.prepare(host(),grid,{&tile,1},{&mesh,1});};
+    auto grid=pbr::ShadowGrid::layout(2,64);
+    auto model=MUST(Asset<Model>::take({Model::assetType,sizeof(Model),alignof(Model),&triangle,11}));
+    pbr::Caster mesh{pose,&model,{0,0,0},1.5f};
+    pbr::ShadowProjection maps[]{{{0,0,2},{0,0,-1},2,.1f,false},{{10,0,2},{0,0,-1},2,.1f,false}};
+    auto render=[&]{return atlas.prepare(host(),grid,maps,{&mesh,1});};
     auto first=MUST(render());
-    CHECK(first->width==64 && first->height==64);
-    CHECK(sample(*first,32,32)<0xffffff);
-    CHECK(sample(*first,20,45)==0xffffff); // Inside the bounds but outside the triangle.
-    CHECK(MUST(render()).version()==first.version());
-    mesh.pose.position.x=3;
+    CHECK(first->side==64 && first->tiles.size()==2 && first->models.size()==1);
+    CHECK(first->tiles[0].draws.size()==1 && first->tiles[1].draws.empty());
+    const auto& draw=first->tiles[0].draws[0];
+    CHECK(draw.modelIndex==0 && draw.rowDepth[3]==.7f && draw.rowW[3]==1);
+    CHECK(MUST(render())==first);
+
+    mesh.pose.position.x=mesh.center.x=1;
     auto moved=MUST(render());
-    CHECK(moved.version()!=first.version() && sample(*moved,32,32)==0xffffff);
-    CHECK(sample(*first,32,32)<0xffffff);
-    mesh.pose=pose;
-    tile.perspective=true;
-    tile.extent=1;
+    CHECK(moved->id==first->id);
+    CHECK(moved->tiles[0].version!=first->tiles[0].version);
+    CHECK(moved->tiles[1].version==first->tiles[1].version);
+    CHECK(draw.rowX[3]==0 && moved->tiles[0].draws[0].rowX[3]==-.5f);
+    mesh.pose.position.x=mesh.center.x=10;
+    auto crossed=MUST(render());
+    CHECK(crossed->tiles[0].draws.empty() && crossed->tiles[1].draws.size()==1);
+    for (auto i:{0,1}) CHECK(crossed->tiles[i].version!=moved->tiles[i].version);
+    maps[1].perspective=true;
     auto point=MUST(render());
-    CHECK(sample(*point,32,32)<0xffffff);
-    tile.forward={0,0,1};
-    CHECK(sample(*MUST(render()),32,32)==0xffffff);
+    CHECK(point->tiles[1].draws[0].rowW[3]==2 && point->tiles[1].draws[0].rowDepth[3]==.2f);
+    maps[1].forward={0,0,1};
+    CHECK(MUST(render())->tiles[1].draws.empty());
+    maps[1].forward={0,0,-1};
     static constexpr unsigned invalid[]{0,1,5};
-    constexpr Model broken{vertices,invalid};
-    ++mesh.version;
-    mesh.geometry=&broken;
+    static constexpr Model broken{vertices,invalid};
+    model=MUST(Asset<Model>::take({Model::assetType,sizeof(Model),alignof(Model),&broken,12}));
     CHECK_ERROR(render());
+    CHECK(first->models[0].get()==&triangle);
+    CHECK(!MUST(atlas.prepare(host(),{}, {},{})));
+}
+
+void clusters() {
+    pbr::LightSet set;
+    for (unsigned i=0;i<8;++i)
+        MUST(set.add(Transform{.position={100,0,0}},Light3D{.kind=Light3D::Point}, {},camera,32,false));
+    CHECK(set.clustered().empty());
+    MUST(set.add(pose,Light3D{.kind=Light3D::Spot,.range=1}, {},camera,32,false));
+    MUST(set.add(pose,Light3D{}, {},camera,32,false));
+    CHECK(set.clustered().size()==10);
+    pbr::LightVolume volume;
+    volume.include({},6);
+    pbr::LightGrid grid;
+    pbr::LightRecord header{};
+    auto table=MUST(grid.prepare(host(),volume,set.clustered(),header));
+    auto load=[&](unsigned i){
+        auto p=table->pixels.subspan(i*4,4);
+        return p[0]|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);
+    };
+    CHECK(header[0][3]==12 && header[1][3]==12 && header[2][3]==12);
+    CHECK(load(1)-load(0)==1); // Only the directional light reaches this corner.
+    const unsigned center=6+12*(6+12*6);
+    CHECK(load(center+1)-load(center)==2);
+    CHECK(std::bit_cast<float>(load(load(load(center))+3))==float(Light3D::Spot));
+    CHECK(MUST(grid.prepare(host(),volume,set.clustered(),header)).version()==table.version());
+    volume.include({100,0,0},1);
+    CHECK(MUST(grid.prepare(host(),volume,set.clustered(),header)).version()!=table.version());
+    CHECK_ERROR(grid.prepare(host(),{},set.clustered(),header));
 }
 
 void cascades() {
@@ -71,26 +103,8 @@ void cascades() {
     CHECK(set.maps().size()==5 && set.maps()[4].perspective);
     MUST(set.add(pose,Light3D{.kind=Light3D::Point},ultra,camera,32,true));
     CHECK(set.maps().size()==11 && set.maps()[5].forward.x==1 && set.maps()[10].forward.z==-1);
-    CHECK_ERROR(set.add(pose,Light3D{.kind=Light3D::Point},ultra,camera,32,true));
-    // Issue the same views through the host job API and the sequential fallback.
-    // Different completion orders must produce exactly the same packed depths.
-    const auto grid=pbr::ShadowGrid::layout(unsigned(set.maps().size()),128);
-    pbr::ShadowAtlas parallel,serial;
-    pbr::Caster mesh{pose,&triangle,11,{0,0,0},2};
-    auto engine=host();
-    std::size_t scheduled{};
-    engine.jobs={&scheduled,[](void* state,std::size_t count,ParallelTask task,
-                              void* context,std::size_t) noexcept -> Status {
-        *static_cast<std::size_t*>(state)+=count;
-        while (count) task(context,--count);
-        return {};
-    },4};
-    const auto result=MUST(parallel.prepare(engine,grid,set.maps(),{&mesh,1}));
-    CHECK(scheduled==set.maps().size());
-    const auto single=MUST(serial.prepare(host(),grid,set.maps(),{&mesh,1}));
-    CHECK(std::ranges::equal(single->pixels,result->pixels));
-    CHECK(MUST(parallel.prepare(engine,grid,set.maps(),{&mesh,1})).version()==result.version());
-    CHECK(scheduled==set.maps().size());
+    MUST(set.add(pose,Light3D{.kind=Light3D::Point},ultra,camera,32,true));
+    CHECK(set.maps().size()==11 && set.data.lights[3][3][3]==0);
     const auto max=pbr::ShadowGrid::layout(16,2048);
     CHECK(max.side*max.columns<=4096 && max.side*max.rows<=4096);
 }
@@ -124,11 +138,11 @@ void draws() {
     MUST(lighting.finish(scene,host(),high,each));
     CHECK(item.shader && item.shader->words.size()==pbr::words);
     CHECK(item.shader->program->extended && item.shader->program->samplerCount==2);
-    CHECK(item.shader->textures[0]->get()->width==high.shadowSize*2);
+    CHECK(item.shader->shadows && item.shader->shadows->columns==2);
     CHECK(item.color[3]==.25f);
     auto* previous=item.shader;
     lighting.clear();
-    CHECK(previous->textures[0]->get()->height==high.shadowSize);
+    CHECK(previous->shadows->side==high.shadowSize);
     lighting.collect(0,sun,false);
     MUST(lighting.prepare(1,[](unsigned){return ~0u;},[&](auto visit){visit(0,item,pose,bounds);}));
     MUST(lighting.finish(scene,host(),high,each));
@@ -149,6 +163,37 @@ void draws() {
     scene.shaders.clear();
     next(0xff0000);
     CHECK(data==item.shader->words.data()); // A released snapshot permits buffer reuse.
+}
+
+void stableBudgets() {
+    MeshLighting lighting(2);
+    Lamp lamps[3];
+    Transform poses[3]{};
+    for (unsigned i=0;i<3;++i) {
+        lamps[i].id=i+1;
+        lamps[i].light.kind=Light3D::Point;
+        poses[i].position={float(i),0,2};
+        lamps[i].transform=&poses[i];
+    }
+    Snapshot scene(2);
+    MeshBounds bounds;
+    bounds.update(triangle);
+    auto model=MUST(Asset<Model>::take({Model::assetType,sizeof(Model),alignof(Model),&triangle,1}));
+    MeshDraw mesh{&model};
+    Quad item{.id=5,.mesh=&mesh};
+    auto render=[&](unsigned offset) {
+        lighting.clear();
+        for (unsigned i=0;i<3;++i) lighting.collect((i+offset)%2,lamps[i],false);
+        item.shader=nullptr;
+        MUST(lighting.prepare(1,[](unsigned){return ~0u;},[](auto){CHECK(false);},true));
+        MUST(lighting.finish(scene,host(),RenderQuality::preset(RenderQuality::Preset::High),
+            [&](auto visit){visit(0,item,pose,bounds,triangle,camera);}));
+        CHECK(item.shader && item.shader->shadows && item.shader->shadows->tiles.size()==12);
+        return item.shader;
+    };
+    auto* a=render(0);
+    auto* b=render(1);
+    CHECK(a->shadows==b->shadows && std::ranges::equal(a->words,b->words));
 }
 
 void environment() {
@@ -176,7 +221,9 @@ void environment() {
 
 int main() {
     depth();
+    clusters();
     cascades();
     draws();
+    stableBudgets();
     environment();
 }

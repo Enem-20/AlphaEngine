@@ -2,6 +2,7 @@
 
 #include "DrawList.hpp"
 #include "SpritePass.hpp"
+#include "../GpuTimeline.hpp"
 
 namespace Alpha::Engine::Render::GL {
 
@@ -12,6 +13,7 @@ struct ScenePass {
     SpriteStaging& staging;
     int width, height;
     SpriteStream* instances;
+    std::span<const GLuint> shadowAtlases;
 
     void clearTarget(const auto& gl, const std::array<float, 4>& bg) const {
         gl.clearColor(bg[0], bg[1], bg[2], bg[3]);
@@ -64,7 +66,8 @@ struct ScenePass {
                 const auto count = static_cast<GLuint>(range.shader->textures.size());
                 highestUnit = std::max(highestUnit, count);
                 for (GLuint i = 0; i < count; ++i)
-                    bind(i + 1, samplers[range.firstSampler + i]);
+                    bind(i + 1, !i && range.shader->shadows ? shadowAtlases[range.shadowSlot]
+                                                            : samplers[range.firstSampler + i]);
                 gl.programs.upload(*linked, *range.shader);
             }
             gl.setBlend(range.blend);
@@ -99,6 +102,7 @@ struct ScenePass {
         std::size_t first = start;
         for (const auto& range : selected) {
             const auto& item = sorted[first];
+            if (gl.timer.active()) gl.timer.pass(drawPass(item));
             auto state = item.state;
             if (state.depth == Compare::Auto) state.depth = item.world() ? Compare::LessEqual : Compare::Off;
             if (state.depthWrite < 0)

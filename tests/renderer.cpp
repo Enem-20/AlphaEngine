@@ -88,6 +88,22 @@ void writeGraphics(const std::filesystem::path& root) {
 #endif
 }
 
+void checkGpuPasses(const FrameProfiler& timings, GraphicsBackend backend) {
+    const auto& frame = timings.gpuHistory();
+    const auto count = timings.gpuHistory(GpuPass::Geometry).count;
+    if (backend == GraphicsBackend::Vulkan) CHECK(count == frame.count);
+    CHECK(count <= frame.count);
+    for (unsigned i = 0; i < count; ++i) {
+        float sum{};
+        for (unsigned pass = 0; pass < static_cast<unsigned>(GpuPass::Count); ++pass) {
+            const auto& series = timings.gpuHistory(static_cast<GpuPass>(pass));
+            CHECK(series.count == count && series[i] >= 0);
+            sum += series[i];
+        }
+        CHECK(std::abs(sum - frame[frame.count - count + i]) < .002f);
+    }
+}
+
 // Read every pixel, including the first and last ranges of each upload. A
 // successful swap or a correct total sample count can still hide stale UI.
 void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& root, char** argv) {
@@ -223,7 +239,10 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     auto* settings = MUST(runtime.createObject("quality"));
     auto* quality = MUST(settings->addComponent(RenderQuality{}));
     struct Sample { unsigned red{}, green{}, blue{}, total{}; };
+    FrameProfiler timings;
+    timings.record(true);
     auto capture = [&] {
+        auto frame = timings.frame(runtime);
         encoder.begin({white,1,1,10});
         MUST(runtime.tick(.01f,encoder.frame()));
         std::span<const std::uint8_t> pixels;
@@ -273,8 +292,27 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     CHECK(capture().total + 100 < unshadowed.total);
     source->transform().rotation = {};
 
-
     right->setActive(false);
+    // Eight lights outside the receiver, plus one local light. Move the latter
+    // between cells and cross the inline/clustered boundary without reloading.
+    sun->intensity=0;
+    std::vector<GameObject*> extras;
+    for (unsigned i=0;i<8;++i) {
+        auto* lamp=MUST(runtime.createObject("local"+std::to_string(i)));
+        MUST(lamp->addComponent(Light3D{.kind=Light3D::Point,.color=0x00ff00,.intensity=6,.range=4,.shadows=false}));
+        lamp->transform().position={100,0,2};
+        extras.push_back(lamp);
+    }
+    const auto dark=capture();
+    extras.back()->transform().position.x=0;
+    const auto local=capture();
+    CHECK(local.green>dark.green+60 && local.green>local.red+60);
+    extras.front()->setActive(false);
+    CHECK(capture().green==local.green);
+    extras.front()->setActive(true);
+    extras.back()->transform().position.x=100;
+    CHECK(capture().green==dark.green);
+    for (auto* lamp:extras) lamp->setActive(false);
     sun->color = 0xff0000;
     sun->intensity = 5.f;
     sun->shadows = true;
@@ -288,6 +326,8 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     *quality = {.perPixel=true,.environment="reflection.bmp"};
     const auto reflected = capture();
     CHECK(reflected.green > reflected.red + 100 && reflected.green > reflected.blue + 100);
+    CHECK(timings.gpuUnavailable() || timings.gpuHistory().count);
+    checkGpuPasses(timings, backend);
 }
 
 void checkSpriteBatches(Runtime& runtime) {
@@ -708,6 +748,7 @@ int main(int argc, char** argv) {
         if (config.headless) CHECK(!timings.gpuHistory().count);
         else CHECK(timings.gpuUnavailable() || timings.gpuHistory().count > 0);
         if (timings.gpuHistory().count) CHECK(timings.gpuHistory().count < 16 && timings.gpuHistory().p95() >= 0);
+        checkGpuPasses(timings, info.backend);
         if (!generation && mode.starts_with("gl")) {
             profile->postProcessing = false;
             checkSpriteBatches(runtime);

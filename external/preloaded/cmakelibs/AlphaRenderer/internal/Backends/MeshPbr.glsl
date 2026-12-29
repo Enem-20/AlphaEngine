@@ -2,6 +2,9 @@
 uniform vec4 params[60];
 uniform sampler2D depthAtlas;
 uniform sampler2D skyCube;
+#ifdef ALPHA_CLUSTERED
+uniform sampler2D lightGrid;
+#endif
 #endif
 
 vec3 linearize(vec3 c) {
@@ -12,6 +15,30 @@ vec3 encode(vec3 c) {
 }
 vec3 safeUnit(vec3 v) { return v * inversesqrt(max(1e-18,dot(v,v))); }
 float sat(float x) { return clamp(x,0.0,1.0); }
+// The inline variant reads the std140 block. Larger views use a compact
+// [cell offsets | light addresses | records] table in an RGBA8 data texture.
+#ifdef ALPHA_CLUSTERED
+int gridWord(int address) {
+    // LightTable stores 1024 words per row, except for single short rows.
+    ivec4 b=ivec4(texelFetch(lightGrid,ivec2(address&1023,address>>10),0)*255.0+.5);
+    return b.x | (b.y<<8) | (b.z<<16) | (b.w<<24);
+}
+vec4 lightRow(int address, int row) {
+    int i=address+4*row;
+    return intBitsToFloat(ivec4(gridWord(i),gridWord(i+1),gridWord(i+2),gridWord(i+3)));
+}
+ivec2 lightRange(vec3 point) {
+    ivec3 dims=ivec3(params[20].w,params[21].w,params[22].w);
+    ivec3 cell=ivec3(clamp((point-params[20].xyz)*params[21].xyz,vec3(0),vec3(dims-1)));
+    int i=cell.x+dims.x*(cell.y+dims.y*cell.z);
+    return ivec2(gridWord(i),gridWord(i+1));
+}
+int lightAt(int i) { return gridWord(i); }
+#else
+vec4 lightRow(int address, int row) { return params[address+row]; }
+ivec2 lightRange(vec3 point) { return ivec2(0,int(params[12].x)); }
+int lightAt(int i) { return 20+5*i; }
+#endif
 
 // Face order is +X, -X, +Y, -Y, +Z, -Z. Keep the major-axis rule identical for
 // reflection lookup and point-shadow projection.
@@ -48,24 +75,23 @@ float depthTap(int tile,vec2 uv,float depth) {
     float lit=0.0;
     for(int y=-radius;y<=radius;++y) for(int x=-radius;x<=radius;++x) {
         ivec2 p=origin+clamp(base+ivec2(x,y),ivec2(0),ivec2(res-1));
-        vec3 bytes=texelFetch(depthAtlas,p,0).rgb;
-        float z=dot(bytes,vec3(65536,256,1)*(255.0/16777215.0));
+        float z=texelFetch(depthAtlas,p,0).r;
         lit+=depth<=z ? 1.0 : 0.0;
     }
     return lit/float((2*radius+1)*(2*radius+1));
 }
 float visibility(int i, vec3 p, float nl) {
-    vec4 cones=params[i+3];
+    vec4 cones=lightRow(i,3);
     if(cones.w<.5 || params[5].z<.5) return 1.0;
-    int kind=int(params[i].w), count=int(cones.w), first=int(cones.z);
-    vec3 delta=p-params[i].xyz;
+    int kind=int(lightRow(i,0).w), count=int(cones.w), first=int(cones.z);
+    vec3 delta=p-lightRow(i,0).xyz;
     int face=kind==1 ? cubeFace(delta) : 0;
-    vec3 direction=kind==1 ? faceAxis(face) : -params[i+1].xyz;
+    vec3 direction=kind==1 ? faceAxis(face) : -lightRow(i,1).xyz;
     vec3 right=safeUnit(cross(abs(direction.y)<.99?vec3(0,1,0):vec3(1,0,0),direction));
     vec3 up=cross(direction,right);
     vec2 xy=vec2(dot(delta,right),dot(delta,up));
     float z=dot(delta,direction);
-    vec4 bounds=params[i+4];
+    vec4 bounds=lightRow(i,4);
     float d=kind==0 ? .5+z*bounds.y : z*bounds.y;
     if(d<=0.0 || d>=1.0) return 1.0;
     float slope=(.35+1.25*(1.0-nl))/params[13].x;
@@ -97,18 +123,18 @@ vec3 schlick(vec3 f0,float cosine) {
     return mix(f0,vec3(1),k2*k2*k);
 }
 vec3 shadeLight(int i,vec3 p,vec3 n,vec3 view,vec3 base,vec3 f0,float metal,float rough) {
-    vec3 l=params[i+1].xyz;
+    vec3 l=lightRow(i,1).xyz;
     float energy=1.0;
-    if (params[i].w>.5) {
-        vec3 offset=params[i].xyz-p;
+    if (lightRow(i,0).w>.5) {
+        vec3 offset=lightRow(i,0).xyz-p;
         float d2=dot(offset,offset);
-        float u=1.0-d2*params[i+1].w;
+        float u=1.0-d2*lightRow(i,1).w;
         if(u<=0.0 || d2<=1e-10) return vec3(0);
         l=offset*inversesqrt(d2);
         energy=u*u/(1.0+d2);
-        if(params[i].w>1.5) {
-            float a=dot(params[i+1].xyz,l);
-            float high=params[i+3].x,low=params[i+3].y;
+        if(lightRow(i,0).w>1.5) {
+            float a=dot(lightRow(i,1).xyz,l);
+            float high=lightRow(i,3).x,low=lightRow(i,3).y;
             energy*=high<=low ? step(low,a) : smoothstep(low,high,a);
         }
     }
@@ -121,7 +147,7 @@ vec3 shadeLight(int i,vec3 p,vec3 n,vec3 view,vec3 base,vec3 f0,float metal,floa
     vec3 f=schlick(f0,dot(h,view));
     vec3 specular=f*(a2/max(1e-10,t*t*4.0*(nl*(1.0-k)+k)*(nv*(1.0-k)+k)));
     vec3 diffuse=base*(1.0-f)*(1.0-metal);
-    return (specular+diffuse)*params[i+2].rgb*(energy*nl*visibility(i,p,nl));
+    return (specular+diffuse)*lightRow(i,2).rgb*(energy*nl*visibility(i,p,nl));
 }
 vec3 environment(vec3 p,vec3 r,float rough) {
     vec3 result=vec3(0);
@@ -163,9 +189,10 @@ vec4 shade(vec2 uv,vec4 tint) {
                         weights.z*params[n.z>=0.0?10:11].rgb;
         color+=base*irradiance*(1.0-metal);
     }
-    for(int i=0;i<int(params[12].x);++i) {
-        int j=20+5*i;
-        if(params[5].w>.5 && params[j+2].w>.5) continue;
+    ivec2 range=lightRange(p);
+    for(int i=range.x;i<range.y;++i) {
+        int j=lightAt(i);
+        if(params[5].w>.5 && lightRow(j,2).w>.5) continue;
         color+=shadeLight(j,p,n,view,base,f0,metal,rough);
     }
     if(params[5].y>0.0)

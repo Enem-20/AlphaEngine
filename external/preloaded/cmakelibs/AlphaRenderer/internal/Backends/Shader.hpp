@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ShadowPlan.hpp"
 #include <Alpha/Contracts/ComponentView.hpp>
 #include <Alpha/Contracts/Transform.hpp>
 #include <Alpha/Contracts/Host.hpp>
@@ -61,7 +62,7 @@ struct ShaderProgram {
     std::vector<ShaderField> fields;
     std::size_t samplerCount{};
     std::string path;
-    bool extended{};
+    bool extended{}, lighting{};
     std::size_t wordCount{}, uniformWords{};
     ShaderStage vertex, geometry, hull, domain;
     std::vector<ShaderAttribute> attributes;
@@ -77,6 +78,7 @@ struct ShaderDraw {
     const ShaderProgram* program{};
     std::span<std::uint32_t> words;
     std::span<const Asset<Texture>*> textures;
+    const ShadowPlan* shadows{};
 
     std::span<const std::uint32_t> pushConstants() const noexcept {
         return words.subspan(program->uniformWords);
@@ -94,6 +96,7 @@ struct ShaderPacket {
     std::map<std::string, Asset<Texture>, std::less<>> images;
     std::vector<std::uint32_t> words;
     std::vector<const Asset<Texture>*> textures;
+    std::shared_ptr<const ShadowPlan> shadows;
 
     Status prepare(ProgramPtr, std::size_t count);
 };

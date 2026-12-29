@@ -48,6 +48,7 @@ public:
 
     explicit Pipeline(VkDevice device) : device_(device) {}
     static Status colorPass(VkDevice, VkFormat, VkRenderPass&);
+    static Status makeShadow(VkDevice, VkRenderPass, VkPipelineLayout, VkPipeline&);
     static Status makeLayout(VkDevice, std::span<const VkDescriptorSetLayout>, VkPipelineLayout&);
     Status init(VkFormat format, VkDescriptorSetLayout textures, VkFormat depth,
                 VkSampleCountFlagBits samples, bool offscreen, bool sprites = true);

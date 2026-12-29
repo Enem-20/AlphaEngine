@@ -88,8 +88,15 @@ class FrameSubmission {
                 const auto slot = node && node->selectiveTextures ? q.renderTexture : 0;
                 if (node && slot < node->inputs.size()) draw.textures.push_back({input(*graph, *node, slot)});
                 else draw.textures.push_back(image(q.texture));
-                if (q.shader)
-                    for (auto* texture : q.shader->textures) draw.textures.push_back(image(texture));
+                if (q.shader) {
+                    auto textures=q.shader->textures;
+                    if (const auto* atlas=q.shader->shadows) {
+                        draw.textures.push_back({"depthAtlas",atlas->id,
+                                                 atlas->side*atlas->columns,atlas->side*atlas->rows});
+                        textures=textures.subspan(1);
+                    }
+                    for (auto* texture:textures) draw.textures.push_back(image(texture));
+                }
                 ranges.push_back({first, end, stage});
                 first = end;
             }

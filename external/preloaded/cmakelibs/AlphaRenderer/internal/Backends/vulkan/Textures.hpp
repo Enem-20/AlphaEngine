@@ -3,6 +3,7 @@
 #include "Presentation.hpp"
 #include <Alpha/Contracts/GpuProfile.hpp>
 #include "ReusePool.hpp"
+#include "ShadowCache.hpp"
 #include "../RenderTypes.hpp"
 
 #include <array>
@@ -50,6 +51,7 @@ public:
     TextureBatch(const TextureBatch&) = delete;
     TextureBatch& operator=(const TextureBatch&) = delete;
     void upload(VkCommandBuffer command) const;
+    const vulkan::ShadowCache::Batch& shadows() const noexcept { return shadows_; }
     std::span<const VkDescriptorSet> descriptors() const { return descriptors_; }
     std::span<const std::shared_ptr<SampledImage>> images() const { return images_; }
     bool hasTransfers() const { return !copies_.empty() || !geometryCopies_.empty(); }
@@ -70,6 +72,7 @@ private:
         VkBufferImageCopy region;
     };
     std::shared_ptr<vulkan::MappedBuffer> staging_;
+    vulkan::ShadowCache::Batch shadows_;
     std::vector<Copy> copies_;
     std::vector<std::shared_ptr<SampledImage>> images_;
     std::vector<VkDescriptorSet> descriptors_;
@@ -98,6 +101,7 @@ public:
 
 private:
     const VulkanDevice& gpu_;
+    vulkan::ShadowCache shadows_{gpu_};
     VkPhysicalDeviceMemoryProperties memory_{};
     std::uint32_t maxSize_{};
     std::uint32_t maxIndex_{};

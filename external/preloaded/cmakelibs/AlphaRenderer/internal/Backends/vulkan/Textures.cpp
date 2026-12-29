@@ -129,6 +129,7 @@ struct SampledImage {
 GpuMemory Textures::memory() const noexcept {
     GpuMemory result;
     vulkan::readMemoryBudget(result, gpu_, memory_);
+    result.targets = shadows_.bytes();
     result.cachedTextures = recycled_.bytes();
     for (const auto& [_, image] : images_) result.textures += image->bytes;
     for (const auto& [_, mesh] : models_)
@@ -429,16 +430,21 @@ struct Textures::GeometryPlan {
         return slot.get();
     }
 
+    Result<MeshBuffer*> modelBuffer(const Asset<Model>& asset) {
+        if (!asset) return fail("Missing Vulkan model");
+        const auto& model = *asset;
+        if (model.vertices.empty() || model.indices.empty() || model.indices.size() % 3 ||
+            model.indices.size() > UINT32_MAX || model.vertices.size() > UINT32_MAX)
+            return fail("Invalid Vulkan model geometry");
+        return geometryBuffer(asset.version(), {std::as_bytes(model.vertices), model.indices});
+    }
+
     Status bind(const Quad& quad, std::size_t i, std::size_t count) {
         if (quad.mesh) {
             if (batch.meshes_.empty()) batch.meshes_.resize(count);
             const auto* asset = quad.mesh->model;
-            if (!asset || !*asset) return fail("Missing Vulkan model");
-            const auto& model = **asset;
-            if (model.vertices.empty() || model.indices.empty() || model.indices.size() % 3 ||
-                model.indices.size() > UINT32_MAX || model.vertices.size() > UINT32_MAX)
-                return fail("Invalid Vulkan model geometry");
-            auto buffer = geometryBuffer(asset->version(), {std::as_bytes(model.vertices), model.indices});
+            if (!asset) return fail("Missing Vulkan model");
+            auto buffer = modelBuffer(*asset);
             if (!buffer) return std::unexpected(std::move(buffer).error());
             batch.meshes_[i] = *buffer;
         }
@@ -473,8 +479,10 @@ struct Textures::MaterialPlan {
     decltype(Textures::layouts_)& layouts;
     decltype(Textures::arenas_)& arenas;
     const ShaderLimits& limits;
+    vulkan::ShadowCache& shadows;
+    GeometryPlan& geometry;
 
-    using Key = std::tuple<std::uint64_t, VkDeviceSize, MaterialFilter, std::vector<std::uint64_t>>;
+    using Key = std::tuple<std::uint64_t, VkDeviceSize, MaterialFilter, const ShadowPlan*, std::vector<std::uint64_t>>;
     struct Group {
         std::shared_ptr<const MaterialLayout> layout;
         VkDeviceSize page, range;
@@ -497,10 +505,11 @@ struct Textures::MaterialPlan {
         const auto stride = (size + alignment - 1) & ~(alignment - 1);
         if (stride > SIZE_MAX - bytes) return fail("Vulkan material buffer size overflow");
         bytes += stride;
-        auto& [version, page, filter, sources] = key;
+        auto& [version, page, filter, plan, sources] = key;
         version = program.version;
         page = offset & ~VkDeviceSize{UINT32_MAX};
         filter = quad.filter;
+        plan = draw.shadows;
         sources.clear();
         for (const auto* texture : draw.textures) sources.push_back(texture->version());
         const auto [it, unique] = lookup.try_emplace(key, groups.size());
@@ -519,7 +528,12 @@ struct Textures::MaterialPlan {
         batch.layouts_.try_emplace(version, layout);
         auto& group = groups.emplace_back(Group{layout, page, size, {}});
         group.images.reserve(sources.size());
-        for (const auto* asset : draw.textures) {
+        if (plan) {
+            auto atlas = shadows.bind(batch.shadows_, *plan, [&](const auto& model) { return geometry.modelBuffer(model); });
+            if (!atlas) return std::unexpected(std::move(atlas).error());
+            group.images.push_back({samplers[1], *atlas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+        }
+        for (const auto* asset : draw.textures.subspan(plan ? 1 : 0)) {
             auto texture = resolve(asset);
             if (!texture) return std::unexpected(std::move(texture).error());
             group.images.push_back({samplers[filter == MaterialFilter::Nearest], (*texture)->view,
@@ -558,6 +572,7 @@ struct Textures::MaterialPlan {
         if (!quad.shader) return {};
         const auto& draw = *quad.shader;
         if (!draw.program || draw.program->samplerCount != draw.textures.size() ||
+            (draw.shadows && (!draw.program->extended || draw.textures.empty())) ||
             draw.program->wordCount != draw.words.size() || draw.program->uniformWords > draw.words.size() ||
             draw.pushConstants().size_bytes() > Pipeline::parameterBytes)
             return fail("Invalid Vulkan material parameter layout");
@@ -604,10 +619,11 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
     UploadPlan upload;
     ImagePlan images{*batch, upload, gpu_.device, memory_, samplers_, layout_, maxSize_, images_, recycled_};
     GeometryPlan geometry{*batch, upload, gpu_.device, memory_, limits_, maxIndex_, models_};
-    MaterialPlan materials{gpu_.device, memory_, layout_, alignment_, samplers_, layouts_, arenas_, limits_};
+    MaterialPlan materials{gpu_.device, memory_, layout_, alignment_, samplers_, layouts_, arenas_, limits_, shadows_, geometry};
     auto reject = [&](Status status) {
         images_.clear();
         models_.clear();
+        shadows_.finish({});
         return std::unexpected(std::move(status).error());
     };
     for (std::size_t i = 0; i < quads.size(); ++i) {
@@ -624,6 +640,7 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
     images.finish();
     if (auto status = upload.stage(*batch, gpu_.device, memory_, uploads_); !status)
         return reject(std::move(status));
+    shadows_.finish(batch->shadows_);
     return batch;
 }
 

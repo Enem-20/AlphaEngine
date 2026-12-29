@@ -160,7 +160,13 @@ inline Status attach(GLuint program, GLenum stage, const char* version, const ch
     return call<PFNGLATTACHSHADERPROC>("glAttachShader", program, *shader);
 }
 
-inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram* shader = nullptr, bool lighting = false) {
+struct StageSource {
+    const char* source;
+    const char* version{}; // Null for a complete GLSL stage with its own #version.
+};
+
+inline Result<GLuint> buildProgram(const Profile& profile, StageSource vertex, StageSource fragment,
+                                  bool lighting = false, std::span<const ShaderAttribute> attributes = {}) {
     PFNGLDELETEPROGRAMPROC release{};
     if (auto status = load(release, "glDeleteProgram"); !status)
         return std::unexpected(std::move(status).error());
@@ -168,20 +174,9 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
     if (!program) return std::unexpected(std::move(program).error());
     if (!*program) return fail("Cannot create OpenGL program");
     Pending pending{*program, release};
-    using enum GraphicsBackend;
-    const auto index = profile.backend == OpenGL21 ? 0 : profile.backend == OpenGL30 ? 1 :
-                       profile.backend == OpenGL32 ? 2 : 3;
-    const bool customVertex = shader && !shader->vertex.spirv.empty();
-    const auto* vertex = customVertex ? shader->vertex.profiles[index].c_str() : vertexSource;
-    if (auto status = attach(*program, GL_VERTEX_SHADER, customVertex ? nullptr : profile.glsl, vertex, lighting); !status)
+    if (auto status = attach(*program, GL_VERTEX_SHADER, vertex.version, vertex.source, lighting); !status)
         return std::unexpected(std::move(status).error());
-    const char* source = shader ? shader->glsl.c_str() : defaultShader;
-    auto version = profile.glsl;
-    if (shader && !shader->profiles.front().empty()) {
-        source = shader->profiles[index].c_str();
-        version = nullptr;
-    }
-    if (auto status = attach(*program, GL_FRAGMENT_SHADER, version, source, lighting); !status)
+    if (auto status = attach(*program, GL_FRAGMENT_SHADER, fragment.version, fragment.source, lighting); !status)
         return std::unexpected(std::move(status).error());
     PFNGLBINDATTRIBLOCATIONPROC bind{};
     if (auto status = load(bind, "glBindAttribLocation"); !status)
@@ -198,8 +193,8 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
     if (lighting) {
         bind(*program, 9, "alphaLightXY");
         bind(*program, 10, "alphaLightZ");
-    } else if (customVertex) {
-        for (const auto& a : shader->attributes) {
+    } else {
+        for (const auto& a : attributes) {
             const auto name = "alphaExtra" + std::to_string(a.location - 3);
             bind(*program, a.location + 6, name.c_str());
         }
@@ -222,6 +217,21 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
     }
     pending.id = 0;
     return program;
+}
+
+inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram* shader = nullptr, bool lighting = false) {
+    using enum GraphicsBackend;
+    const auto index = profile.backend == OpenGL21 ? 0 : profile.backend == OpenGL30 ? 1 :
+                       profile.backend == OpenGL32 ? 2 : 3;
+    StageSource vertex{vertexSource, profile.glsl};
+    StageSource fragment{shader ? shader->glsl.c_str() : defaultShader, profile.glsl};
+    std::span<const ShaderAttribute> attributes;
+    if (shader && !shader->vertex.spirv.empty()) {
+        vertex = {shader->vertex.profiles[index].c_str()};
+        attributes = shader->attributes;
+    }
+    if (shader && !shader->profiles.front().empty()) fragment = {shader->profiles[index].c_str()};
+    return buildProgram(profile, vertex, fragment, lighting, attributes);
 }
 
 }

@@ -33,7 +33,7 @@
     X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) \
     X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkResetCommandPool) X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) \
-    X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindPipeline) X(vkCmdPushConstants) \
+    X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindPipeline) X(vkCmdPushConstants) X(vkCmdClearAttachments) \
     X(vkCmdSetStencilReference) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilCompareMask) \
     X(vkCreateComputePipelines) X(vkCmdDispatch) \
     X(vkCmdDraw) X(vkCmdExecuteCommands)

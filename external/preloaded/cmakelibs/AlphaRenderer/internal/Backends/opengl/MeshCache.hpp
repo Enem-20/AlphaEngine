@@ -74,18 +74,24 @@ public:
         GLuint attributes{};
     };
 
-    Result<Binding> resolve(const auto& gl, const MeshDraw& draw, ShaderLimits limits, bool& uploaded) {
-        auto* model = draw.model;
-        if (!model || !*model || !model->version()) return fail("Invalid OpenGL mesh draw");
-        auto found = geometry_.find(model->version());
+    Result<const Geometry*> resolve(const auto& gl, const Asset<Model>& model, bool& uploaded) {
+        if (!model || !model.version()) return fail("Invalid OpenGL mesh draw");
+        auto found = geometry_.find(model.version());
         if (found == geometry_.end()) {
-            auto value = upload(gl, **model);
+            auto value = upload(gl, *model);
             if (!value) return std::unexpected(std::move(value).error());
-            found = geometry_.emplace(model->version(), *value).first;
+            found = geometry_.emplace(model.version(), *value).first;
             uploaded = true;
         }
         found->second.used = true;
-        Binding result{&found->second};
+        return &found->second;
+    }
+
+    Result<Binding> resolve(const auto& gl, const MeshDraw& draw, ShaderLimits limits, bool& uploaded) {
+        if (!draw.model) return fail("Invalid OpenGL mesh draw");
+        auto geometry = resolve(gl, *draw.model, uploaded);
+        if (!geometry) return std::unexpected(std::move(geometry).error());
+        Binding result{*geometry};
         if (draw.stream) {
             auto id = resolveStream(gl, *draw.stream, limits, uploaded);
             if (!id) return std::unexpected(std::move(id).error());

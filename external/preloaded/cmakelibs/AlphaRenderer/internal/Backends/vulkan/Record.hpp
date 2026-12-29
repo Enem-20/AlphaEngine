@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphTargets.hpp"
+#include "GpuTimer.hpp"
 #include "Textures.hpp"
 #include "SpriteStream.hpp"
 #include "VulkanCheck.hpp"
@@ -16,7 +17,8 @@ struct DrawSource {
 };
 
 inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
-                        const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs) {
+                        const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs,
+                        vulkan::GpuTimer::DrawStamps timestamps = {}) {
     const auto& [window, quads, textures, instances, meshOffset] = source;
     const auto extent = target.extent;
     const VkViewport viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
@@ -35,6 +37,7 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
     const float scale[]{2.f / width, 2.f / height};
     bool bound = false, meshBound = false;
     for (const auto& [i, instance, count] : runs) {
+        timestamps.before(cmd, i);
         const auto& quad = quads[i];
         const auto variant = programs.draws.empty() ? pipeline.sprite(std::to_underlying(quad.blend))
                                                     : programs[i];
@@ -128,7 +131,8 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
 }
 
 inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
-                          const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs) {
+                          const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs,
+                          vulkan::GpuTimer::DrawStamps timestamps = {}) {
     VkCommandBufferInheritanceInfo inheritance{};
     inheritance.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
     inheritance.renderPass = pipeline.renderPass;
@@ -138,7 +142,7 @@ inline Status recordBatch(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTa
         &inheritance};
     if (auto status = check(vkBeginCommandBuffer(cmd, &begin), "Begin secondary command buffer"); !status)
         return status;
-    recordDraws(cmd, pipeline, target, programs, source, runs);
+    recordDraws(cmd, pipeline, target, programs, source, runs, timestamps);
     return check(vkEndCommandBuffer(cmd), "End secondary command buffer");
 }
 

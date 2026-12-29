@@ -12,6 +12,18 @@ class MaterialResources {
     std::vector<TextureCache::Key> last_;
     std::vector<GLuint> selected_;
 
+    Status casters(const auto& gl, DrawList& list, bool& uploaded) {
+        // Casters outside the camera frustum may have no visible mesh draw.
+        for (const auto* plan : list.shadows()) {
+            for (const auto& model : plan->models) {
+                auto geometry = meshes_.resolve(gl, model, uploaded);
+                if (!geometry) return std::unexpected(std::move(geometry).error());
+                list.addCaster(*geometry);
+            }
+        }
+        return {};
+    }
+
     Status bind(const auto& device, const Quad& quad, ShaderLimits limits, bool shared, bool& uploaded) {
         auto resolve = [&](std::size_t unit, const Asset<Texture>* asset) -> Status {
             if ((unit && !asset) || (asset && (!*asset || !asset->version())))
@@ -64,6 +76,7 @@ public:
             if (!status) break;
             i = list.append(sorted, i, selected_, binding.mesh, binding.attributes);
         }
+        if (status) status = casters(gl, list, uploaded);
         images_.collect(gl);
         meshes_.collect(gl);
         if (uploaded && shared) gl.finish();

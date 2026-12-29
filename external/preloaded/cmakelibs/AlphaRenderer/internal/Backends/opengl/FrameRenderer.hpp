@@ -2,12 +2,14 @@
 
 #include "PostProcess.hpp"
 #include "ScenePass.hpp"
+#include "ShadowPass.hpp"
 
 namespace Alpha::Engine::Render::GL {
 
 class FrameRenderer {
     PostProcess post;
     GraphTargets targets;
+    ShadowPass shadows;
     std::vector<GLuint> sceneTextures_;
 
     void drawGraph(auto& gl, const ScenePass& scene, const FrameStyle& style) {
@@ -19,6 +21,7 @@ class FrameRenderer {
         bool quadReady = false;
         for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
             const auto& node = graph.nodes[i];
+            gl.timer.pass(node.kind == GraphKind::Fullscreen ? GpuPass::PostProcess : GpuPass::Geometry);
             targets.begin(gl, node, scene.width, scene.height);
             if (node.kind != GraphKind::Fullscreen) {
                 quadReady = false;
@@ -59,17 +62,19 @@ class FrameRenderer {
     }
 
 public:
-    std::uint64_t targetBytes() const noexcept { return targets.bytes() + post.bytes(); }
+    std::uint64_t targetBytes() const noexcept { return targets.bytes() + post.bytes() + shadows.bytes(); }
     explicit FrameRenderer(const Framebuffers& fb) : post(fb) {}
 
     void retire(auto& pending) {
         post.retire(pending);
         targets.retire(pending);
+        shadows.retire(pending);
     }
 
     void release(const auto& gl) {
         post.release(gl.deleteTextures);
         targets.release(gl);
+        shadows.release(gl);
     }
 
     Status draw(auto& gl, const Host& host, std::span<const Quad> sorted, const DrawList& list,
@@ -90,18 +95,23 @@ public:
         }
         gl.programs.collect();
         if (!prepared) return prepared;
+        if (auto status = shadows.draw(gl, list); !status) return status;
         const auto ranges = list.ranges();
         const auto overlay = OverlayRange::select(ranges, view.id, [&](const DrawRange& range) {
             return sorted[range.end - 1].overlayWindow;
         });
         const ScenePass scene{sorted, ranges.first(overlay.sceneEnd), list.samplers(), staging, width, height,
-                              gl.instances.enabled() ? &gl.instances : nullptr};
+                              gl.instances.enabled() ? &gl.instances : nullptr, shadows.bindings()};
         if (style.graph) drawGraph(gl, scene, style);
         else {
+            gl.timer.pass(GpuPass::Geometry);
             gl.viewport(0, 0, width, height);
             scene.clearTarget(gl, style.background);
             scene.draw(gl);
-            if (!style.effects.empty()) post.draw(gl, style.effects);
+            if (!style.effects.empty()) {
+                gl.timer.pass(GpuPass::PostProcess);
+                post.draw(gl, style.effects);
+            }
         }
         if (overlay.first != overlay.end) {
             const auto first = overlay.first ? ranges[overlay.first - 1].end : 0;

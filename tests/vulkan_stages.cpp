@@ -372,6 +372,74 @@ void fullscreenOverlay(const VulkanDevice& gpu, bool masked) {
     target.destroy(device);
 }
 
+void shadowTiles(const VulkanDevice& gpu) {
+    Textures textures(gpu);
+    MUST(textures.init());
+    const ModelVertex points[]{{-.8f, -.8f}, {.8f, -.8f}, {0, .8f}};
+    const std::uint32_t indices[]{0, 1, 2};
+    const Model model{points, indices};
+    ShadowPlan plan{1, 64, 2, 1};
+    plan.models.push_back(MUST(Asset<Model>::take({"Model", sizeof(Model), alignof(Model), &model, 1})));
+    auto caster = [&](float depth) {
+        return ShadowDraw{0, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 1}, {0, 0, 0, depth}};
+    };
+    plan.tiles = {{1, {caster(-.1f), caster(.25f), caster(.75f)}}, {2, {caster(.5f)}}};
+    const std::uint8_t data[]{0, 123, 45, 255};
+    const Texture image{1, 1, data};
+    auto asset = MUST(Asset<Texture>::take({"Texture", sizeof(Texture), alignof(Texture), &image, 2}));
+    const Asset<Texture>* inputs[]{&asset, &asset, &asset};
+    const auto shader = program("vk-vulkan_shadow", textures.limits());
+    ShaderDraw material{shader.get(), {}, inputs, &plan};
+    const Quad quads[]{{.xy = {0, 0, 128, 0, 128, 128, 0, 128}, .color = {1, 1, 1, 1}, .shader = &material}};
+
+    Attachment target;
+    MUST(target.create(gpu, size, color, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT));
+    vulkan::WindowPass pass(gpu, size, color, VK_FORMAT_UNDEFINED, 1);
+    MUST(pass.init(textures.layout(), true));
+    const auto output = MUST(pass.output(0, target.view));
+    vulkan::SpriteStream sprites(gpu.device);
+    SpritePacking packing;
+    const auto render = [&](bool changed, int left, int right) {
+        const auto batch = MUST(textures.prepare(quads));
+        CHECK(batch->shadows().dirty == changed);
+        CHECK(textures.memory().targets >= plan.side * plan.side * 2 * 2);
+        Pipeline::Batch programs;
+        MUST(pass.pipeline.prepare(quads, *batch, programs));
+        MUST(sprites.prepare(gpu.physical, quads, batch->descriptors(), {1, 1, 1}, packing));
+        const auto rgba = capture(gpu, target.image, [&](VkCommandBuffer cmd, auto) {
+            batch->upload(cmd);
+            if (changed) batch->shadows().record(cmd);
+            VkClearValue clear{};
+            const VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, output.pass,
+                output.framebuffer, {{0, 0}, size}, 1, &clear};
+            vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+            recordDraws(cmd, pass.pipeline, {size, {}, {}}, programs, {size, quads, *batch, sprites.buffer()},
+                        sprites.draws().runs());
+            vkCmdEndRenderPass(cmd);
+        });
+        const auto sample = [&](unsigned x, int expected) {
+            const auto* pixel = rgba.data() + 4 * (64 * size.width + x);
+            CHECK(std::abs(pixel[0] - expected) <= 1 && pixel[1] == 123 && pixel[2] == 45);
+        };
+        sample(32, left);
+        sample(96, right);
+        sample(1, 255);
+    };
+    render(true, 64, 128);
+    render(false, 64, 128);
+    plan.tiles[0].draws.clear(); // Unchanged version must keep the previous depth.
+    plan.tiles[1] = {3, {caster(.75f)}};
+    render(true, 64, 191);
+    plan.tiles[1] = {4, {}};
+    render(true, 64, 255);
+    plan.side = 32;
+    render(true, 255, 255);
+    MUST(textures.prepare({}));
+    CHECK(!textures.memory().targets);
+    target.destroy(gpu.device);
+}
+
 void windowCommands(const VulkanDevice& gpu) {
     Textures textures(gpu);
     MUST(textures.init());
@@ -577,6 +645,7 @@ int main() {
     {
         VulkanDevice gpu;
         open(instance, gpu);
+        shadowTiles(gpu);
         windowCommands(gpu);
         fullscreenOverlay(gpu, false);
         fullscreenOverlay(gpu, true);

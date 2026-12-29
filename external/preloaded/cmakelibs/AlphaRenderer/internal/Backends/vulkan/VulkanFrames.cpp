@@ -121,7 +121,8 @@ struct VulkanFrames::Frame {
                 if (!cmd) return std::unexpected(std::move(cmd).error());
                 const auto [scene, first, end] = jobs[index];
                 const auto& pass = scenes[scene];
-                auto status = recordBatch(*cmd, *pass.pipeline, pass.view, *pass.variants, source, runs.subspan(first, end - first));
+                auto status = recordBatch(*cmd, *pass.pipeline, pass.view, *pass.variants, source,
+                                          runs.subspan(first, end - first), timer.job(index));
                 if (!status) return status;
                 secondary[index] = *cmd;
             }
@@ -474,6 +475,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         record();
         recording_.observe(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
     };
+    frame.timer.prepare(gpu_, profile, frame.jobs, runs, quads);
     if (count > 1) {
         Status status;
         timed([&] { status = frame.recordSecondary(gpu_, jobs_, source); });
@@ -501,10 +503,17 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, flags, nullptr};
     if (auto status = check(vkBeginCommandBuffer(frame.command, &begin), "Begin primary command buffer"); !status)
         return status;
-    if (profile) frame.timer.begin(gpu_, frame.command, profile);
-    if (upload) textures->upload(frame.command);
+    if (profile) frame.timer.begin(frame.command);
+    if (upload) {
+        textures->upload(frame.command);
+        if (textures->shadows().dirty) {
+            if (profile) frame.timer.pass(frame.command, GpuPass::Shadow);
+            textures->shadows().record(frame.command);
+        }
+    }
     const auto color = clearColor(colorFormat_, background);
     const auto execute = [&](const Frame::Scene& scene) {
+        if (profile) frame.timer.scene(frame.command, scene.first, scene.count);
         VkClearValue values[]{color, {}};
         values[1].depthStencil = {1.f, 0};
         if (scene.depth) values[0].color = {{1, 1, 1, 1}};
@@ -516,7 +525,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
             const auto& job = frame.jobs.front();
             timed([&] {
                 recordDraws(frame.command, *scene.pipeline, scene.view, *scene.variants, source,
-                            runs.subspan(job.first, job.end - job.first));
+                            runs.subspan(job.first, job.end - job.first), frame.timer.job(0));
             });
         } else if (scene.count) {
             vkCmdExecuteCommands(frame.command, static_cast<std::uint32_t>(scene.count), frame.secondary.data() + scene.first);
@@ -524,8 +533,10 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         vkCmdEndRenderPass(frame.command);
     };
     const auto overlay = [&](VkCommandBuffer cmd, VkExtent2D extent) {
-        if (!draws.overlays().empty())
+        if (!draws.overlays().empty()) {
+            if (profile) frame.timer.pass(cmd, GpuPass::UI);
             recordDraws(cmd, *overlayPipeline, {extent, {}, {}}, frame.overlayPrograms, source, draws.overlays());
+        }
     };
     const Fullscreen::Final final{output, overlay};
     if (graph_) {
@@ -533,8 +544,10 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         std::size_t scene{};
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             if (nodes[i].kind == GraphKind::Fullscreen) {
+                if (profile) frame.timer.pass(frame.command, GpuPass::PostProcess);
                 if (auto status = graph_->fullscreen(frame.command, i, frame.effects, final); !status) return status;
             } else if (nodes[i].kind == GraphKind::Compute) {
+                if (profile) frame.timer.pass(frame.command, GpuPass::PostProcess);
                 graph_->dispatch(frame.command, i);
             } else {
                 execute(frame.scenes[scene++]);
@@ -545,10 +558,11 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         execute(frame.scenes.front());
     }
     if (post_) {
+        if (profile) frame.timer.pass(frame.command, GpuPass::PostProcess);
         auto status = post_->record(frame.command, *pipeline_, *image_, *style, frame.effects, final);
         if (!status) return status;
     }
-    if (profile) frame.timer.end(frame.command);
+    if (profile) frame.timer.end(frame.command, profile);
     if (display_.embedded) display_.embedded->record(frame.command);
     if (auto status = check(vkEndCommandBuffer(frame.command), "End primary command buffer"); !status) return status;
     if (plan.reusable) frame.cached.store(*image_, frame.command);

@@ -60,12 +60,15 @@ endfunction()
 foreach(shader IN ITEMS quad.vert quad.frag mesh.vert pbr.frag)
     alpha_vulkan_shader("${shader}" "${shader}")
 endforeach()
+alpha_vulkan_shader(pbr.frag pbr_cluster.frag "-DALPHA_CLUSTERED=1")
 foreach(effect IN ITEMS DEPTH AMBIENT THRESHOLD BLUR RESOLVE COMBINE)
     alpha_vulkan_shader(film.frag "${effect}.frag" "-DALPHA_${effect}=1")
 endforeach()
 alpha_vulkan_shader(quad.vert sprite.vert -DALPHA_SPRITE_INSTANCES=1)
 alpha_vulkan_shader(mesh.vert instances.vert -DALPHA_MESH_INSTANCES=1)
 alpha_vulkan_shader(quad.frag instances.frag -DALPHA_MESH_INSTANCES=1)
+alpha_vulkan_shader(shadow.vert shadow.vert)
+alpha_vulkan_shader(shadow.frag shadow.frag)
 
 
 target_sources(AlphaRendererCore PRIVATE
@@ -75,6 +78,7 @@ target_sources(AlphaRendererCore PRIVATE
     internal/Backends/vulkan/VulkanBackend.cpp
     internal/Backends/vulkan/VulkanFrames.cpp
     internal/Backends/vulkan/Textures.cpp
+    internal/Backends/vulkan/ShadowCache.cpp
     internal/Backends/vulkan/Pipeline.cpp
     internal/Backends/vulkan/PostProcess.cpp
     internal/Backends/vulkan/GraphTargets.cpp

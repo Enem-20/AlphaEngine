@@ -32,6 +32,12 @@ constexpr std::uint32_t instanceFragment[] =
 constexpr std::uint32_t meshCode[] =
 #include "mesh.vert.inc"
 ;
+constexpr std::uint32_t shadowVertex[] =
+#include "shadow.vert.inc"
+;
+constexpr std::uint32_t shadowFragment[] =
+#include "shadow.frag.inc"
+;
 constexpr std::uint32_t fragmentCode[] =
 #include "quad.frag.inc"
 ;
@@ -102,7 +108,7 @@ Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCoun
     return createHandle(pass, "vkCreateRenderPass", vkCreateRenderPass, device, &info);
 }
 
-enum class Geometry { Sprite, Effect, ScreenMesh, WorldMesh };
+enum class Geometry { Sprite, Effect, ScreenMesh, WorldMesh, Shadow };
 
 VkCompareOp comparison(Compare value) {
     switch (value) {
@@ -170,7 +176,8 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
                        VkRenderPass pass, VkPipelineLayout layout, std::span<const std::uint32_t> code,
                        Geometry geometry, std::span<VkPipeline> pipelines, std::size_t firstBlend = 0,
                        const ShaderProgram* shader = nullptr, const RasterState& state = {}) {
-    const bool mesh = geometry == Geometry::ScreenMesh || geometry == Geometry::WorldMesh;
+    const bool shadow = geometry == Geometry::Shadow;
+    const bool mesh = geometry == Geometry::ScreenMesh || geometry == Geometry::WorldMesh || shadow;
     const bool world = geometry == Geometry::WorldMesh;
     const bool tessellate = shader && !shader->hull.spirv.empty();
     if (shader && tessellate != !shader->domain.spirv.empty())
@@ -196,6 +203,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         code = instanceFragment;
     }
     if (geometry == Geometry::Sprite) vs = spriteCode;
+    if (shadow) vs = shadowVertex;
     if (shader && !shader->vertex.spirv.empty()) vs = shader->vertex.spirv;
     if (auto status = addStage(vertex, VK_SHADER_STAGE_VERTEX_BIT, vs); !status) return status;
     if (tessellate) {
@@ -212,7 +220,8 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     const VkBool32 decode = isSrgb(format);
     const VkSpecializationMapEntry entry{0, 0, sizeof(decode)};
     const VkSpecializationInfo specialization{1, &entry, sizeof(decode), &decode};
-    if (auto status = addStage(fragment, VK_SHADER_STAGE_FRAGMENT_BIT, code, &specialization); !status) return status;
+    if (auto status = addStage(fragment, VK_SHADER_STAGE_FRAGMENT_BIT, code, shadow ? nullptr : &specialization); !status)
+        return status;
 
     VkPipelineVertexInputStateCreateInfo vertices{};
     vertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -238,7 +247,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     } else if (mesh) {
         vertices.vertexBindingDescriptionCount = 1;
         vertices.pVertexBindingDescriptions = bindings;
-        vertices.vertexAttributeDescriptionCount = std::size(base);
+        vertices.vertexAttributeDescriptionCount = shadow ? 1 : std::size(base);
         vertices.pVertexAttributeDescriptions = base;
         if (instanced) {
             bindings[1] = {vulkan::SpriteStream::meshBinding, sizeof(MeshInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
@@ -311,7 +320,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         const auto mode = static_cast<MaterialBlend>(firstBlend + i);
         colors[i] = colorState(mode, state.colorMask);
         blends[i].sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        blends[i].attachmentCount = 1;
+        blends[i].attachmentCount = shadow ? 0 : 1;
         blends[i].pAttachments = &colors[i];
         variants[i].pColorBlendState = &blends[i];
         depths[i] = depthState(state, world, mode);
@@ -342,6 +351,14 @@ struct Pipeline::Program {
 
 Status Pipeline::colorPass(VkDevice device, VkFormat format, VkRenderPass& pass) {
     return createPass(device, format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, true, pass);
+}
+
+Status Pipeline::makeShadow(VkDevice device, VkRenderPass pass, VkPipelineLayout layout, VkPipeline& result) {
+    RasterState state;
+    state.depth = Compare::Less;
+    state.depthWrite = 1;
+    return createPipelines(device, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowFragment,
+                           Geometry::Shadow, {&result, 1}, std::to_underlying(MaterialBlend::Opaque), nullptr, state);
 }
 
 Status Pipeline::makeLayout(VkDevice device, std::span<const VkDescriptorSetLayout> sets,

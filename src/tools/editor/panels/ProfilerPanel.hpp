@@ -16,6 +16,7 @@ class ProfilerPanel {
     bool hottest_{};
     int offset_{};
     BuildReport targets_;
+    void gpu(Surface&, Box);
     void memory(Surface&, Box);
     void chart(Surface& ui, Box box, const Profiler::History& history) const;
     void systems(Surface& ui, Box box);

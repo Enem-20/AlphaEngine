@@ -13,8 +13,10 @@ namespace Alpha::Engine::Render {
 // Workers gather only authored inputs. After the barrier the lighting pass is
 // immutable so geometry batches can be projected in parallel.
 class MeshLighting {
-    struct Lamp { Transform pose; Light3D value; unsigned mask; };
-    struct Probe { Transform pose; ReflectionProbe3D value; unsigned mask; };
+    template<class T>
+    struct Source { Transform pose; T value; unsigned mask; std::uint64_t id; };
+    using Lamp = Source<Light3D>;
+    using Probe = Source<ReflectionProbe3D>;
     struct Finish { std::uint64_t id; Surface3D material; };
     struct alignas(64) Inputs {
         std::vector<Lamp> lamps;
@@ -22,6 +24,22 @@ class MeshLighting {
         std::vector<Finish> surfaces;
     };
     std::vector<Inputs> inputs_;
+    // A worker may receive a different shard every frame. Stable ordering
+    // makes shadow budgets, light indices and texture versions deterministic.
+    struct Sources {
+        std::vector<const Lamp*> lamps;
+        std::vector<const Probe*> probes;
+        void gather(std::span<const Inputs> bins) {
+            lamps.clear();
+            probes.clear();
+            for (const auto& bin:bins) {
+                for (const auto& light:bin.lamps) lamps.push_back(&light);
+                for (const auto& probe:bin.probes) probes.push_back(&probe);
+            }
+            std::ranges::sort(lamps,{},&Lamp::id);
+            std::ranges::sort(probes,{},&Probe::id);
+        }
+    } sources_;
     struct Pass {
         unsigned mask;
         Lighting3D lights;
@@ -31,7 +49,7 @@ class MeshLighting {
     unsigned used_{};
     bool enabled_{}, advanced_{};
     std::vector<pbr::Pass> advancedPasses_;
-    ProgramPtr perPixel_;
+    pbr::Programs programs_;
 
     const Surface3D& surface(unsigned worker,std::uint64_t id) const {
         static constexpr Surface3D fallback{};
@@ -69,8 +87,8 @@ public:
         const unsigned mask=visibility ? visibility->bits : 1;
         if (!mask) return;
         auto& bin=inputs_[worker];
-        if (lamp) bin.lamps.push_back({*object.transform,*lamp,mask});
-        if (probe) bin.probes.push_back({*object.transform,*probe,mask});
+        if (lamp) bin.lamps.push_back({*object.transform,*lamp,mask,object.id});
+        if (probe) bin.probes.push_back({*object.transform,*probe,mask,object.id});
         if (mat) bin.surfaces.push_back({object.id,*mat});
     }
 
@@ -101,13 +119,14 @@ public:
             auto& lights=data.lights;
             lights.clear();
             data.mask=mask;
+            if (perPixel) continue; // The per-view PBR pass builds and validates its own light set.
             for (auto& bin:inputs_) {
                 for (auto& l:bin.lamps)
                     if ((mask&l.mask) && !lights.add(l.pose,l.value)) return fail("Invalid Light3D");
                 for (auto& p:bin.probes)
                     if ((mask&p.mask) && !lights.add(p.pose,p.value)) return fail("Invalid ReflectionProbe3D");
             }
-            if (perPixel || !lights.castsShadows()) continue;
+            if (!lights.castsShadows()) continue;
             bool valid=true;
             forEachMesh([&](unsigned worker,const Quad& item,const Transform& pose,const MeshBounds& box) {
                 if ((item.visibility&mask) && surface(worker,item.id).castShadows)
@@ -124,30 +143,26 @@ public:
     [[nodiscard]] Status finish(Snapshot& scene,const Host& host,const RenderQuality& quality,auto forEachMesh) {
         if (!quality.advanced() || (!enabled_ && quality.environment.empty())) return {};
         if (!quality.valid()) return fail("Invalid RenderQuality for 3D lighting");
-        if (!perPixel_) {
-            const auto version=host.nextResourceVersion?host.nextResourceVersion(host.context):0;
-            if (!version) return fail("Missing per-pixel lighting program version");
-            perPixel_=pbr::makeProgram(version);
-        }
         advanced_=true;
         unsigned count{};
         forEachMesh([&](unsigned worker,Quad& quad,const Transform& pose,const MeshBounds& bounds,
-                        const Model& model,Vec3 eye) {
+                        const Model&,Vec3 eye) {
             if (!quad.world()) return;
             if (enabled_ && !(passes_[slots_[quad.pass]].mask & quad.visibility)) return;
             count=std::max(count,quad.pass+1);
             if (advancedPasses_.size()<count) advancedPasses_.resize(count);
-            advancedPasses_[quad.pass].record(quad,pose,bounds,model,eye,surface(worker,quad.id));
+            advancedPasses_[quad.pass].record(quad,pose,bounds,eye,surface(worker,quad.id));
         });
         advancedPasses_.resize(count);
         if (!count) return {};
         pbr::Environment environment;
         if (auto status=environment.load(host.resources(),quality); !status) return status;
+        sources_.gather(inputs_);
         for (unsigned i=0;i<count;++i) {
             auto& pass=advancedPasses_[i];
             if (pass.empty()) continue;
             const auto mask=enabled_?passes_[slots_[i]].mask:~0u;
-            if (auto status=pass.publish(host,quality,environment,inputs_,mask,perPixel_,scene); !status)
+            if (auto status=pass.publish(host,quality,environment,sources_,mask,programs_,scene); !status)
                 return status;
         }
         return {};

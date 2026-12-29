@@ -96,6 +96,7 @@ private:
     Memory memory_;
     Time nextMemory_{};
     History history_, gpuHistory_, allocationHistory_;
+    std::array<History, static_cast<unsigned>(GpuPass::Count)> gpuPasses_{};
     std::array<History, limit> systemHistory_{};
     unsigned current_{};
     std::uint32_t session_{};
@@ -198,10 +199,14 @@ private:
                 device_->profiler_ = nullptr;
                 if (const auto usage = device_->gpu.takeMemory(); usage && profiler_->recording_ && !profiler_->cancelled_)
                     profiler_->memory_.update(*usage);
-                auto gpu = device_->gpu.finish();
+                auto gpu = device_->gpu.finishTimings();
                 if (gpu && profiler_->recording_ && !profiler_->cancelled_) {
-                    profiler_->unavailable_ = *gpu == GpuProfile::unavailable;
-                    if (!profiler_->unavailable_) profiler_->gpuHistory_.push(*gpu / 1000000.f);
+                    profiler_->unavailable_ = gpu->total == GpuProfile::unavailable;
+                    if (!profiler_->unavailable_) profiler_->gpuHistory_.push(gpu->total / 1000000.f);
+                    if (gpu->breakdown && !profiler_->unavailable_) {
+                        for (unsigned i = 0; i < gpu->ns.size(); ++i)
+                            profiler_->gpuPasses_[i].push(gpu->ns[i] / 1000000.f);
+                    } else if (profiler_->gpuPasses_.front().count) profiler_->gpuPasses_ = {};
                 }
             }
             if (!profiler_->recording_ || profiler_->cancelled_) return;
@@ -240,6 +245,7 @@ public:
         memory_ = {};
         nextMemory_ = {};
         gpuHistory_ = {};
+        gpuPasses_ = {};
         allocationHistory_ = {};
         history_ = {};
         frames_[current_] = {};
@@ -247,6 +253,8 @@ public:
     const Memory& memory() const { return memory_; }
     const History& history() const { return history_; }
     const History& gpuHistory() const { return gpuHistory_; }
+    // Each complete GPU sample includes a zero for passes skipped that frame.
+    const History& gpuHistory(GpuPass pass) const { return gpuPasses_[static_cast<unsigned>(pass)]; }
     const History& allocationHistory() const { return allocationHistory_; }
     bool gpuUnavailable() const { return unavailable_; }
     const History& systemHistory(unsigned index) const { return systemHistory_[index]; }

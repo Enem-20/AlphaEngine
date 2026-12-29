@@ -216,7 +216,7 @@ struct VulkanBackend::Impl {
                 if (!status) return status;
                 if (profile.sampleMemory) {
                     auto usage = textures.memory();
-                    usage.targets = primary.frames->targetBytes();
+                    usage.targets += primary.frames->targetBytes();
                     for (const auto& [_, output] : additional)
                         if (output->frames) usage.targets += output->frames->targetBytes();
                     profile.publishMemory(usage);

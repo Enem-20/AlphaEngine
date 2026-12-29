@@ -96,7 +96,7 @@ struct State {
             q = quality->profile;
             const auto& caps = renderer.limits();
             const bool modern = renderer.backend() == GraphicsBackend::OpenGL33 || renderer.usesSpirv();
-            if (!modern || caps.words < pbr::words || caps.samplers < 2) {
+            if (!modern || caps.words < pbr::words || caps.samplers < 3) {
                 q.perPixel = false;
                 q.shadowSize = 0;
                 q.environment.clear();

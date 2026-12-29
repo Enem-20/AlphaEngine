@@ -275,6 +275,7 @@ Status ShaderPacket::prepare(ProgramPtr next, std::size_t count) {
         return fail("Shader data exceeds addressable memory");
     program = std::move(next);
     draws.clear();
+    shadows.reset();
     streams.clear();
     draws.reserve(count);
     images.clear();

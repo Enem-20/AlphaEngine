@@ -23,6 +23,79 @@ void ProfilerPanel::chart(Surface& ui, Box box, const Profiler::History& history
     if (target) ui.fill({box.x, box.y + box.h - height(target), box.w, 1}, Palette::focus);
 }
 
+void ProfilerPanel::gpu(Surface& ui, Box box) {
+    using Alpha::Engine::GpuPass;
+    const auto& history = profiler_.gpuHistory();
+    const bool detailed = profiler_.gpuHistory(GpuPass::Geometry).count != 0;
+    const bool split = detailed && box.w >= 710;
+    const int width = split ? box.w - std::clamp(box.w / 2, 310, 480) : box.w;
+    int y = box.y;
+    const int end = box.y + box.h;
+    char label[128];
+    auto line = [&](std::string_view text, unsigned color = Palette::heading) {
+        if (y + 19 <= end) ui.text({box.x + 2, y, width - 4, 19}, text, color);
+        y += 21;
+    };
+    if (profiler_.gpuUnavailable() || !history.count) {
+        line(profiler_.gpuUnavailable() ? "GPU timers unavailable" : "Waiting for a GPU result from the main window", Palette::muted);
+        return;
+    }
+    const float total = history[history.count - 1];
+    std::snprintf(label, sizeof(label), "GPU %.2f ms    p50 %.2f    p95 %.2f    p99 %.2f    %u samples",
+                  total, history.percentile(50), history.p95(), history.percentile(99), history.count);
+    line(label);
+    const int spare = split || !detailed ? 0 : 7 * 18;
+    if (end - y >= spare + 21) {
+        unsigned late60{}, late120{};
+        for (unsigned i = 0; i < history.count; ++i) {
+            late60 += history[i] > 1000.f/60;
+            late120 += history[i] > 1000.f/120;
+        }
+        std::snprintf(label, sizeof(label), "Over budget     60 Hz   %u / %u      120 Hz   %u / %u",
+                      late60, history.count, late120, history.count);
+        line(label, late60 ? Palette::warning : Palette::secondary);
+    }
+    if (end - y >= spare + 21)
+        line(detailed ? "Main window, delayed results. Excludes swap and present."
+                      : "Only total GPU time is available for this sample.", Palette::muted);
+    if (end - y >= spare + 16) {
+        chart(ui, {box.x, y, width, end - y - spare - 3}, history);
+        y = end - spare;
+    }
+    if (!detailed) return;
+    const int x = split ? box.x + width + 8 : box.x;
+    if (split) y = box.y;
+    if (end - y < 36) return;
+    const int right = box.x + box.w, w = right - x;
+    const bool wide = w >= 265;
+    const int name = w - (wide ? 138 : 70);
+    static constexpr std::string_view names[]{
+        "Setup / uploads", "Shadows", "Geometry", "Lit geometry + lighting", "Post-processing", "UI"
+    };
+    static_assert(std::size(names) == static_cast<unsigned>(GpuPass::Count));
+    const int rows = (end - y) / 18 - 1;
+    const int last = std::max(0, int(std::size(names)) - rows);
+    offset_ = std::clamp(offset_ + ui.scroll(box), 0, last);
+    ui.fill({x, y, w, 18}, Palette::section);
+    ui.text({x + 4, y, name - 4, 18}, last ? "Pass (scroll)" : "Pass", Palette::secondary);
+    if (wide) ui.text({right - 134, y, 66, 18}, "p95 ms", Palette::secondary);
+    ui.text({right - 66, y, 66, 18}, "Last ms", Palette::secondary);
+    for (int i = offset_; i < int(std::size(names)) && i < offset_ + rows; ++i) {
+        y += 18;
+        const auto& times = profiler_.gpuHistory(static_cast<GpuPass>(i));
+        const float value = times[times.count - 1];
+        if ((i - offset_) % 2 == 0) ui.fill({x, y, w, 18}, Palette::surface);
+        if (total > 0 && value > 0) ui.fill({x, y, int(name * value / total), 18}, Palette::selection);
+        ui.text({x + 4, y, name - 4, 18}, names[i]);
+        if (wide) {
+            std::snprintf(label, sizeof(label), "%.3f", times.p95());
+            ui.text({right - 134, y, 66, 18}, label, Palette::secondary);
+        }
+        std::snprintf(label, sizeof(label), "%.3f", value);
+        ui.text({right - 66, y, 66, 18}, label, Palette::heading);
+    }
+}
+
 void ProfilerPanel::memory(Surface& ui, Box box) {
     const auto& data = profiler_.memory();
     const auto& gpu = data.graphics;
@@ -204,32 +277,14 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         memory(ui, {x, y, width, end - y});
         return;
     }
+    if (view_ == View::GPU) {
+        gpu(ui, {x, y, width, end - y});
+        return;
+    }
     const auto& gpu = profiler_.gpuHistory();
     const auto& cpu = profiler_.history();
     const auto& memory = profiler_.allocationHistory();
-    const auto& series = view_ == View::GPU ? gpu : view_ == View::CPU ? cpu : memory;
-    if (view_ == View::GPU) {
-        if (profiler_.gpuUnavailable() || !gpu.count) {
-            line(profiler_.gpuUnavailable() ? "GPU timers unavailable" : "Waiting for a GPU result from the main window", Palette::muted);
-            return;
-        }
-        std::snprintf(label, sizeof(label), "GPU %.2f ms    p50 %.2f    p95 %.2f    p99 %.2f    %u samples",
-                      gpu[gpu.count - 1], gpu.percentile(50), gpu.p95(), gpu.percentile(99), gpu.count);
-        line(label);
-        if (end - y >= 54) {
-            unsigned late60{}, late120{};
-            for (unsigned i = 0; i < gpu.count; ++i) {
-                late60 += gpu[i] > 1000.f/60;
-                late120 += gpu[i] > 1000.f/120;
-            }
-            std::snprintf(label,sizeof(label),"GPU over budget     60 Hz   %u / %u      120 Hz   %u / %u",
-                          late60, gpu.count, late120, gpu.count);
-            line(label, late60 ? Palette::warning : Palette::secondary);
-        }
-        line("Main window, delayed GPU results. Excludes swap and present.", Palette::muted);
-        if (end - y >= 12) chart(ui, {x, y, width, end - y}, gpu);
-        return;
-    }
+    const auto& series = view_ == View::CPU ? cpu : memory;
     if (view_ == View::Sizes) {
 #if ALPHA_PROFILE_ALLOCATIONS
         std::snprintf(label, sizeof(label), "Frame thread     %llu requests    %.2f KiB    Largest %.2f KiB",
