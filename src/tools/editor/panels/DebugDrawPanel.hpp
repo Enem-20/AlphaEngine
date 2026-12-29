@@ -18,6 +18,9 @@ class DebugDrawPanel {
 
 public:
     bool enabled() const { return mask_ != 0; }
+    bool enabled(Draw::Layer layer) const { return (mask_ & layer) != 0; }
+    void toggle(Draw::Layer layer) { mask_ ^= layer; }
+    bool selectedOnly() const { return selected_; }
     void clear() {
         lastCount_ = prepared_ ? draw_.size() : 0;
         prepared_ = false;
@@ -54,9 +57,10 @@ public:
         int n = 0;
         for (auto [layer,name,compact] : items) {
             Box b{area.x+(n%cols)*w,area.y+(n/cols)*h,w-3,h-2};
-            const bool supported = custom || layer == Draw::Bounds || layer == Draw::Colliders;
+            const bool supported = custom || layer == Draw::Bounds || layer == Draw::Colliders ||
+                                   (playing && layer == Draw::Paths);
             const auto title = w >= 88 ? name : w >= 47 ? compact : name.substr(0,1);
-            if (ui.button(b,title,(mask_ & layer) != 0,supported)) mask_ ^= layer;
+            if (ui.button(b,title,enabled(layer),supported)) toggle(layer);
             ui.fill({b.x+3,b.y+4,3,b.h-8},Draw::color(layer));
             ++n;
         }

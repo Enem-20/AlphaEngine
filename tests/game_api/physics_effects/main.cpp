@@ -85,4 +85,7 @@ int main(int, char** argv) {
     right->connected = 500;
     MUST(simulate(step));
     CHECK(!object(7)->active() && object(8)->active() && object(9)->active() && !crate()->pendingDamage);
+    actor()->recover();
+    MUST(simulate(step));
+    CHECK(!actor()->released && !actor()->pending && body(4)->fixed && body(5)->fixed && body(6)->fixed);
 }

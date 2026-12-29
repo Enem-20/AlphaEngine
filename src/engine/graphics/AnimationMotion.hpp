@@ -52,11 +52,12 @@ inline bool displacement(const auto& asset, Target target, unsigned bone, float 
 struct Controller {
     Player player;
     Vec3 delta{};
+    template<bool FollowTransitions = true>
     bool update(const auto& asset, float dt, std::span<Pose> pose, std::span<const float> inputs = {},
                 const Matrix& root = {}) {
         delta = {};
         if (!(dt >= 0) || !std::isfinite(dt) || !std::isfinite(player.speed) ||
-            !changeState(asset,player,pose,inputs)) return false;
+            (FollowTransitions && !changeState(asset,player,pose,inputs))) return false;
         const int joint = asset.motionRoot;
         if (joint >= 0 && player.playing &&
             !displacement(asset,player.target,unsigned(joint),player.time,

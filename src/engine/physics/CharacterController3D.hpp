@@ -21,15 +21,36 @@ struct CharacterController3D {
     template<bool Indexed>
     CharacterMotion3D move(const PhysicsQueries<3, Indexed>& world, Vec3 start, Vec3 displacement,
                            QueryFilter filter = {}) const {
+        return moveOn(world, start, displacement, filter);
+    }
+    // Scene adapters can combine primitive sweeps with mesh and convex casts.
+    CharacterMotion3D moveOn(const auto& world, Vec3 start, Vec3 displacement, QueryFilter filter = {}) const {
         using namespace query;
         CharacterMotion3D out{start};
-        if (!valid() || !std::isfinite(length(displacement)) || !std::isfinite(length(start))) {
+        if (!valid() || !std::isfinite(dot(displacement, displacement)) || !std::isfinite(dot(start, start))) {
             out.blocked = true;
             return out;
         }
+        if constexpr (requires { world.flatMotion(*this, start, displacement, filter, out); })
+            if (world.flatMotion(*this, start, displacement, filter, out)) return out;
         const float walkable = std::cos(slopeLimit * Levels::Basis::rad);
         auto cast = [&](Vec3 from, Vec3 delta) { return world.capsuleCast(from, delta, radius, height, filter, true); };
-        auto ground = [&](Vec3 p, float distance) { return cast(p, {0, -distance, 0}); };
+        auto ground = [&](Vec3 p, float distance, float lift) {
+            auto hit = cast(p, {0, -distance, 0});
+            if (!hit || !stepHeight || hit.normal.y <= 0 || hit.normal.y >= walkable) return hit;
+            // At small time steps the bottom hemisphere first touches the
+            // steep edge of a stair. Verify a walkable tread one radius in,
+            // but advance the feet only as far as the requested displacement.
+            const Vec3 inward{-hit.normal.x, 0, -hit.normal.z};
+            const Vec3 ahead = mul(inward, (radius + skin) / length(inward));
+            const Vec3 up{0, lift, 0}, raised = add(p, up);
+            if ((lift && cast(p, up)) || cast(raised, ahead)) return hit;
+            const auto tread = cast(add(raised, ahead), {0, -lift - hit.distance - skin, 0});
+            if (tread && tread.index == hit.index && tread.id == hit.id && tread.normal.y >= walkable &&
+                tread.distance >= skin && lift + hit.distance - tread.distance <= stepHeight + skin)
+                hit.normal = tread.normal;
+            return hit;
+        };
         auto& p = out.position;
         // Resolve spawns inside geometry before consuming motion. Refuse impossible fits.
         for (int iteration = 0;; ++iteration) {
@@ -42,8 +63,8 @@ struct CharacterController3D {
             }
             p = add(p, mul(hit.normal, hit.penetration + skin));
         }
-        auto support = ground(p, snapDistance + skin);
-        const bool walking = displacement.y <= 0 && support && support.normal.y >= walkable;
+        const auto support = displacement.y <= 0 ? ground(p, snapDistance + skin, stepHeight + skin) : QueryHit<3>{};
+        const bool walking = support && support.normal.y >= walkable;
         auto remaining = displacement;
         for (int iteration = 0; iteration < 5; ++iteration) {
             const float magnitude = length(remaining);
@@ -65,7 +86,7 @@ struct CharacterController3D {
                     Vec3 up{0, stepHeight + skin, 0}, across{remaining.x, 0, remaining.z};
                     const Vec3 raised = add(p, up), end = add(raised, across);
                     if (!cast(p, up) && !cast(raised, across)) {
-                        const auto floor = ground(end, up.y + snapDistance + skin);
+                        const auto floor = ground(end, up.y + snapDistance + skin, 0);
                         if (floor && floor.normal.y >= walkable && floor.distance >= skin) {
                             p = end;
                             p.y -= floor.distance - skin;
@@ -79,13 +100,18 @@ struct CharacterController3D {
                     n.y = 0;
                     n = mul(n, 1 / length(n));
                 }
+            } else if (remaining.y < 0) {
+                // A walkable floor absorbs the vertical fall. Project only
+                // horizontal input onto a ramp, or idle actors drift downhill.
+                remaining.y = 0;
+                if (dot(remaining, n) >= 0) continue;
             }
             const float into = dot(remaining, n);
             if (into >= -1.e-6f) break;
             remaining = sub(remaining, mul(n, into));
         }
         if (displacement.y <= 0) {
-            auto hit = ground(p, (walking ? snapDistance : 0.f) + 2 * skin);
+            auto hit = ground(p, (walking ? snapDistance : 0.f) + 2 * skin, stepHeight + skin);
             if (hit && hit.normal.y >= walkable) {
                 p.y -= hit.distance - skin;
                 out.grounded = true;

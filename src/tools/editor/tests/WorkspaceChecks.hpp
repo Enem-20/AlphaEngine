@@ -43,6 +43,7 @@
 #include "ProfilerChecks.hpp"
 #include "EcsDebugChecks.hpp"
 #include "FrameDebuggerChecks.hpp"
+#include "SimulationDebuggerChecks.hpp"
 #include "NativeDebuggerChecks.hpp"
 #include "DebugToolsChecks.hpp"
 #include "DebugGameViewChecks.hpp"
@@ -483,6 +484,8 @@ struct WorkspaceChecks {
             return status;
         if (leaf->transform().position.x != 151)
             return fail("Play hierarchy translation");
+        if (auto result = checkSimulationPlayback(w.play_, w.runtime_); !result)
+            return result;
         if (auto result = w.play_.stop(w.runtime_); !result)
             return result;
         w.ui_.reset();
@@ -2288,6 +2291,7 @@ struct WorkspaceChecks {
         if (auto status = checkAssetRegistry(file.parent_path() / "hierarchy" / "registry"); !status) return status;
         if (auto status = checkAssetRelinker(); !status) return status;
         if (auto status = checkDebugTools(w.ui_,w.runtime_,w.play_); !status) return status;
+        if (auto status = checkSimulationDebugger(w.ui_,w.runtime_); !status) return status;
         if (auto status = checkDebugGameView(w.ui_,file.parent_path()); !status) return status;
         if (auto status = checkNativeDebugger(); !status) return status;
         if (auto status = checkEcsDebug(); !status) return status;

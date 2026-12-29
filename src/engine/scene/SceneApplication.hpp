@@ -2,7 +2,7 @@
 
 #include <Alpha/Engine/detail/GameArenas.hpp>
 #include <Alpha/Engine/Game.hpp>
-#if ALPHA_SCENE_FIXED_HZ
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
 #include <Alpha/Engine/Simulation.hpp>
 #endif
 #include <Alpha/Engine/SceneResources.hpp>
@@ -376,13 +376,19 @@ class SceneApplication {
 
   private:
     Input input_;
+    decltype(auto) sampleInput(Runtime& runtime) {
+#if !ALPHA_PS1
+        auto zone = FrameProfiler::zone(runtime, "Input", "Sample");
+#endif
+        return scene_detail::sample(input_, runtime, scenes);
+    }
     using Commands = scene_detail::Commands<Input, Scenes>;
     using Step = SceneStep<Scenes, Settings, Commands>;
     using Pipeline = std::conditional_t<sizeof...(Systems) == 0, SystemPipeline<>,
                                         typename SystemRegistry<Step, Systems...>::Pipeline>;
     Pipeline systems_;
     [[no_unique_address]] typename UI::HudFor<Settings>::Type hud_;
-#if ALPHA_SCENE_FIXED_HZ
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
     SceneSimulation<Commands> simulation_;
 #endif
 
@@ -407,8 +413,17 @@ class SceneApplication {
     }
 
   public:
-#if ALPHA_SCENE_FIXED_HZ
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
     auto& simulation() noexcept { return simulation_; }
+    Status advanceSimulation(Runtime& runtime, float dt) {
+        return simulation_.advance(runtime, scenes, dt,
+           [&]() -> decltype(auto) { return sampleInput(runtime); },
+           [&](float step, const Commands& commands) { return update(runtime, step, commands); },
+           [&](StateDigest& digest) {
+               if constexpr (requires { Settings::audit(digest, runtime, scenes); })
+                   Settings::audit(digest, runtime, scenes);
+           });
+    }
 #endif
 #if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
     auto& debugSystems() noexcept { return systems_; }
@@ -429,7 +444,7 @@ class SceneApplication {
     }
 #endif
     Status start(Runtime& runtime) {
-#if ALPHA_SCENE_FIXED_HZ
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
         simulation_.reset();
 #if ALPHA_SCENE_INTERPOLATION
         if constexpr (requires { Settings::teleportDistance; })
@@ -464,25 +479,21 @@ class SceneApplication {
     }
     Status frameWithOverlay(Runtime& runtime, float dt, auto&& overlay) {
 #endif
-        auto sample = [&]() -> decltype(auto) {
-#if !ALPHA_PS1
-            auto input = FrameProfiler::zone(runtime, "Input", "Sample");
-#endif
-            return scene_detail::sample(input_, runtime, scenes);
-        };
 #if ALPHA_SCENE_FIXED_HZ
-        auto result = simulation_.advance(runtime, scenes, dt, sample,
-            [&](float step, const Commands& commands) { return update(runtime, step, commands); },
-            [&](StateDigest& digest) {
-                if constexpr (requires { Settings::audit(digest, runtime, scenes); })
-                    Settings::audit(digest, runtime, scenes);
-            });
-        if (!result) return result;
         constexpr bool tickScripts = false;
+#elif ALPHA_PLAY_MODULE
+        const bool tickScripts = !simulation_.replay.playing() && !simulation_.replay.recording();
 #else
-        if (auto result = update(runtime, dt, sample()); !result) return result;
         constexpr bool tickScripts = true;
 #endif
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
+        if (!tickScripts) {
+            if (auto s = advanceSimulation(runtime, dt); !s) return s;
+        } else
+#endif
+        {
+            if (auto result = update(runtime, dt, sampleInput(runtime)); !result) return result;
+        }
 #if !ALPHA_PS1
         auto hud = FrameProfiler::zone(runtime, "Rendering", "HUD");
 #endif

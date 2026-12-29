@@ -1,6 +1,7 @@
 #include "ComponentAccess.hpp"
 #include "PlayAdapter.hpp"
 #include "PlayDebug.hpp"
+#include <Alpha/Engine/Authoring/SimulationBinding.hpp>
 #include <Scenes.hpp>
 #include "Game.hpp"
 #include "Surface.hpp"
@@ -25,6 +26,9 @@ static Alpha::Engine::Status debugFrame(void* data, Alpha::Engine::Runtime& runt
     auto& game = Adapter::debugGame(data);
     auto paint = [&] {
 #ifdef ALPHA_EDITOR_DEBUG_DRAW
+        // Project overlays may change the projection. Draw engine NPC routes
+        // in camera space first, without duplicating project collider outlines.
+        if (fallback) draw.withLayers(Alpha::Engine::Authoring::DebugDraw::Paths, fallback);
         AlphaEditorDebug::draw(game, runtime, draw);
 #else
         if (fallback) fallback();
@@ -106,7 +110,8 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
 #else
         false,
 #endif
-        Alpha::Engine::BehaviorTrace::recorder, Game::reloadUI, Game::reloadPanels
+        Alpha::Engine::BehaviorTrace::recorder, Game::reloadUI, Game::reloadPanels,
+        Alpha::Engine::Authoring::simulationBinding<Game>(), Editor::PlayDebug<Game>::routes
     };
     return &api;
 }

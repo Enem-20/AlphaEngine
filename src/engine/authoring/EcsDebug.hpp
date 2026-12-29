@@ -32,6 +32,16 @@ struct EcsDebug {
     };
     using System = SystemInfo;
 
+    template<class Resource>
+    static void visitResource(auto& game, auto&& visit) {
+        withPipeline(game, [&](auto& pipeline) {
+            if constexpr (requires { pipeline.template debugResource<Resource>(); }) {
+                if (auto* value = pipeline.template debugResource<Resource>()) visit(*value);
+            }
+            return true;
+        });
+    }
+
     static void systems(auto& game, std::vector<System>& out) {
         out.clear();
         withPipeline(game, [&](const auto& pipeline) {

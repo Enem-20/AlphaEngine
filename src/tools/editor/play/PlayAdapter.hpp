@@ -36,6 +36,7 @@ class PlayAdapter {
 
 public:
 #if ALPHA_PLAY_MODULE
+    using PanelScope = Panels::Scope;
     static Panels& panels(void* data) { return instance(data).panels_; }
     static Alpha::Engine::Result<unsigned> reloadPanels(void* data,
                                                         std::span<const std::pair<std::string, std::string>> texts) {

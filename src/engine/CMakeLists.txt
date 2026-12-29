@@ -42,6 +42,9 @@ foreach(header IN ITEMS
         authoring/ModelPlacement.hpp
         authoring/Origin.hpp
         authoring/PlaySession.hpp
+        authoring/SimulationInfo.hpp
+        authoring/SimulationBinding.hpp
+        authoring/SimulationTimeline.hpp
         authoring/PreviewModel.hpp
         authoring/PreviewTiles.hpp
         authoring/PropertyAccess.hpp

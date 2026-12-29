@@ -161,7 +161,10 @@ class SceneEffects {
                 }
             }
             if (used != n + 1) return fail("Missing or cyclic ragdoll parent");
-            if (actor.pending) {
+            if (actor.pending && actor.released) {
+                if (!actor.freeze(parts)) return fail("Invalid ragdoll recovery");
+                actor.pending = actor.released = false;
+            } else if (actor.pending) {
                 unsigned hit{};
                 if (actor.hitId)
                     while (hit < used && parts[hit].id != actor.hitId) ++hit;

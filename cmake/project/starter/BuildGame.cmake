@@ -100,6 +100,13 @@ if(component_header)
 endif()
 file(GLOB game_headers CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/components/*.hpp")
+# Match the fallback in SceneComponents.hpp. Templates without their own
+# component library also need the definitions of the SDK defaults.
+if((ALPHA_GAME_SCENES OR ALPHA_EDITOR) AND NOT "components/SceneComponents.hpp" IN_LIST game_headers
+   AND NOT "components/Spin.hpp" IN_LIST game_headers)
+    file(GLOB default_sources CONFIGURE_DEPENDS "${alpha_levels}/defaults/*.cpp")
+    list(APPEND alpha_component_sources ${default_sources})
+endif()
 set(component_includes "")
 foreach(header IN LISTS game_headers)
     if(header MATCHES "^components/[A-Za-z][A-Za-z0-9_]*[.]hpp$")

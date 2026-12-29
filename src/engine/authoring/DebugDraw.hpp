@@ -95,6 +95,13 @@ public:
         count_ = 0;
     }
     void projection(Point origin, Point scale) { origin_ = origin; scale_ = scale; }
+    void withLayers(unsigned layers, auto&& draw) {
+        if (!(mask_ & layers)) return;
+        const auto before = mask_;
+        mask_ &= layers;
+        draw();
+        mask_ = before;
+    }
     bool enabled(Layer layer) const { return (mask_ & layer) != 0; }
     bool accepts(std::uint64_t id) const { return !selection_ || selection_ == id; }
     int x() const { return int(min_.x)-1; }

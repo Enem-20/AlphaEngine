@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/AI.hpp>
+#include <Alpha/Engine/CharacterController3D.hpp>
 
 namespace Alpha::Engine::AI {
 
@@ -20,6 +21,13 @@ struct Npc {
     Observation focus{};
     Vec3 velocity{};
     Mode mode{};
+
+    Physics::CharacterController3D capsule(const auto& object) const {
+        if (auto* shape = object.template getComponent<Physics::CharacterController3D>()) return *shape;
+        Physics::CharacterController3D shape{radius, height};
+        shape.skin = std::min(shape.skin, radius * .5f);
+        return shape;
+    }
 
     static constexpr void editorFields(auto& v, auto&& visit) {
         visit("speed", v.speed);

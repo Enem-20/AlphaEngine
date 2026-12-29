@@ -6,6 +6,9 @@
 #include <components/SceneExit.hpp>
 #endif
 #include <Alpha/Engine/SceneApplication.hpp>
+#if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
+#include <Alpha/Engine/CharacterMotor.hpp>
+#endif
 #if !ALPHA_PS1
 #include <vector>
 #endif
@@ -143,6 +146,18 @@ struct LevelMovementSystem {
             const auto keys = frame.read(port);
             const int dx = keys.held(GameButton::Right) - keys.held(GameButton::Left);
             const int dy = keys.held(GameButton::Down) - keys.held(GameButton::Up);
+#if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
+            if (auto* motor = player->getComponent<Physics::CharacterMotor>()) {
+                motor->drive(float(dx), float(dy), keys.down(GameButton::Cross));
+                // Like NPC steering, the starter faces local -Z down the
+                // requested path before sampling the world-space root delta.
+                if (dx || dy) {
+                    const float yaw = dy < 0 ? 45.f : dy > 0 ? 135.f : 90.f;
+                    player->transform().rotation.y = dx ? -dx * yaw : dy > 0 ? 180.f : 0.f;
+                }
+                continue;
+            }
+#endif
 #if ALPHA_PORTABLE_2D
             if (auto* rigid = player->getComponent<Components::RigidBody2D>()) {
                 if (rigid->fixed) continue;

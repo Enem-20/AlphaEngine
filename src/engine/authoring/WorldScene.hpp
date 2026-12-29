@@ -22,7 +22,7 @@ struct WorldScene {
             const auto body = flat ? "RigidBody2D" : "RigidBody3D";
             const bool rigid = has(body);
             const bool fixed = rigid && object.bits(body, "fixed", 0);
-            const bool focus = has("PlayerInput") || has("CharacterController3D") || object.hasCamera();
+            const bool focus = has("PlayerInput") || has("CharacterController3D") || has("CharacterMotor") || object.hasCamera();
             auto prefix = [&](const char* name) {
                 return std::ranges::any_of(object.components, [&](const auto& part) { return part.type.starts_with(name); });
             };

@@ -4,6 +4,8 @@
 #include <Alpha/Engine/Authoring/DebugDraw.hpp>
 #include <Alpha/Engine/Authoring/LevelFormat.hpp>
 #include <Alpha/Engine/Authoring/MeshTarget.hpp>
+#include <Alpha/Engine/CharacterMotor.hpp>
+#include <Alpha/Engine/NpcComponents.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
 #include <array>
 #include <unordered_map>
@@ -147,10 +149,18 @@ class DebugGeometry {
                     else camera.box(pose, Draw::Bounds);
                     if (p.secondary) camera.box(p.primitiveTransform(), Draw::Bounds);
                 }
-                if (body("CharacterController3D")) {
+                if (body("CharacterController3D") || body("CharacterMotor")) {
                     auto upright = pose;
                     upright.rotation = {};
-                    camera.collider(upright, ColliderTool::size(item), false, true);
+                    Alpha::Engine::Physics::CharacterController3D shape;
+                    if (auto* npc = ColliderTool::component(item, "Npc")) {
+                        shape.radius = ColliderTool::get(*npc, "radius", Alpha::Engine::AI::Npc{}.radius);
+                        shape.height = ColliderTool::get(*npc, "height", Alpha::Engine::AI::Npc{}.height);
+                    }
+                    auto size = body("CharacterController3D") ? ColliderTool::size(item)
+                        : Vec3{2 * shape.radius, shape.height, 2 * shape.radius};
+                    if (body("CharacterMotor") || body("Npc")) upright.position.y += .5f * size.y;
+                    camera.collider(upright, size, false, true);
                 } else if (body("RigidBody3D")) {
                     camera.collider(pose, ColliderTool::size(item), item.bits("RigidBody3D", "sphere", 0),
                                     item.bits("RigidBody3D", "capsule", 0));
@@ -160,7 +170,7 @@ class DebugGeometry {
     }
     static void playing(Draw& draw, Runtime& runtime, auto& play, const auto& scene) {
         using namespace Alpha::Engine;
-        if (done(draw)) return;
+        if (done(draw) && !draw.enabled(Draw::Paths)) return;
         const auto scale = std::min(float(draw.width()) / scene.canvasWidth, float(draw.height()) / scene.canvasHeight);
         const Canvas canvas{draw, {float(draw.x()), float(draw.y())}, scale};
         std::unordered_map<std::uint64_t, const Sprite*> clips;
@@ -187,6 +197,20 @@ class DebugGeometry {
         });
         const Camera camera(draw, lens ? lens->transform() : Transform{},
                             lens ? lens->getComponent<Camera3D>()->verticalFov : 60.f);
+        if constexpr (requires { play.npcRoutes([](auto, auto) {}); }) {
+            if (lens && draw.enabled(Draw::Paths)) play.npcRoutes([&](std::uint64_t id, std::span<const Vec3> path) {
+                if (!draw.accepts(id) || draw.size() >= Draw::capacity) return;
+                const auto* actor = runtime.findObject(id);
+                if (!actor || !actor->active()) return;
+                auto from = camera.local(actor->transform().position);
+                for (auto point : path) {
+                    const auto to = camera.local(point);
+                    camera.line(from, to, Draw::color(Draw::Paths));
+                    from = to;
+                }
+            });
+        }
+        if (done(draw)) return;
         runtime.each<GameObject>([&](const Object& item) {
             if (done(draw) || !item.active() || !draw.accepts(item.id())) return;
             const auto& pose = item.transform();
@@ -217,11 +241,16 @@ class DebugGeometry {
                 }
             }
             if (draw.enabled(Draw::Colliders)) {
-                if (auto* controller = item.getComponent<Physics::CharacterController3D>()) {
+                const auto* controller = item.getComponent<Physics::CharacterController3D>();
+                const auto* motor = item.getComponent<Physics::CharacterMotor>();
+                if (controller || motor) {
                     auto upright = pose;
                     upright.rotation = {};
-                    const float diameter = 2.f * controller->radius;
-                    camera.collider(upright, {diameter, controller->height, diameter}, false, true);
+                    const auto* npc = item.getComponent<AI::Npc>();
+                    const auto shape = npc ? npc->capsule(item) : controller ? *controller : Physics::CharacterController3D{};
+                    if (motor || npc) upright.position.y += shape.height * .5f;
+                    const float diameter = 2.f * shape.radius;
+                    camera.collider(upright, {diameter, shape.height, diameter}, false, true);
                 } else if (auto* body = item.getComponent<Physics::RigidBody3D>()) {
                     camera.collider(pose, Physics::ColliderSize::forObject(item, pose.scale), body->sphere, body->capsule);
                 }

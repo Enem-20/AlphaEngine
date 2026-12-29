@@ -15,7 +15,7 @@
 #endif
 
 #include <Alpha/Engine/GameHud.hpp>
-#if ALPHA_GAME_SCENES && ALPHA_SCENE_FIXED_HZ
+#if ALPHA_GAME_SCENES && (ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE)
 #include <Alpha/Engine/Simulation.hpp>
 #endif
 
@@ -26,7 +26,7 @@ struct StarterGame {
 #if ALPHA_GAME_SCENES
     Scenes scenes;
     StarterSchedule<GameSystems> controls;
-#if ALPHA_SCENE_FIXED_HZ
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
     struct Commands {
         LevelInputSystem::Resource frame;
 #if ALPHA_GAME_DIALOGUE
@@ -92,6 +92,9 @@ struct StarterGame {
     }
 
     Alpha::Engine::Status start([[maybe_unused]] Alpha::Engine::Runtime& runtime) {
+#if ALPHA_GAME_SCENES && (ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE)
+        fixed.reset();
+#endif
         if (auto result = hud.start(runtime); !result) return result;
 #if ALPHA_GAME_DIALOGUE
         auto face = DialogueAssets::font();
@@ -106,8 +109,8 @@ struct StarterGame {
 #endif
     }
 
-    Alpha::Engine::Status frame(Alpha::Engine::Runtime& runtime, float dt) {
-#if ALPHA_GAME_SCENES && ALPHA_SCENE_FIXED_HZ
+#if ALPHA_GAME_SCENES && (ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE)
+    Alpha::Engine::Status advanceSimulation(Alpha::Engine::Runtime& runtime, float dt) {
         if (!fixed.replay.playing()) {
 #if ALPHA_GAME_DIALOGUE
             sampled.dialogue = Alpha::Engine::UI::DialogueInput::read(runtime);
@@ -127,14 +130,39 @@ struct StarterGame {
             return controls.update(runtime, scenes, step,
                                    [&](unsigned port) { return commands.frame.read(port); });
         };
-        if (auto result = fixed.advance(runtime, scenes, dt, [&]() -> const Commands& { return sampled; },
-                                        update, [](auto&) {}); !result) return result;
-        if (auto result = hud.update(runtime, dt, scenes); !result) return result;
-        return runtime.tick(dt, false, [&] {
-            fixed.prepare(runtime, scenes);
-            return paint(runtime);
-        });
-#else
+        return fixed.advance(runtime, scenes, dt, [&]() -> const Commands& { return sampled; },
+                             update, [](auto&) {});
+    }
+#endif
+    Alpha::Engine::Status frame(Alpha::Engine::Runtime& runtime, float dt) {
+#if ALPHA_PLAY_MODULE
+        return frameWithOverlay(runtime, dt, [] {});
+    }
+    Alpha::Engine::Status frameWithOverlay(Alpha::Engine::Runtime& runtime, float dt, auto&& overlay) {
+#endif
+#if ALPHA_GAME_SCENES || ALPHA_GAME_DIALOGUE
+        auto render = [&] {
+            auto status = paint(runtime);
+#if ALPHA_PLAY_MODULE
+            if (status) overlay();
+#endif
+            return status;
+        };
+#endif
+#if ALPHA_GAME_SCENES && (ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE)
+#if !ALPHA_SCENE_FIXED_HZ
+        if (fixed.replay.recording() || fixed.replay.playing())
+#endif
+        {
+            if (auto result = advanceSimulation(runtime, dt); !result) return result;
+            if (auto result = hud.update(runtime, dt, scenes); !result) return result;
+            return runtime.tick(dt, false, [&] {
+                fixed.prepare(runtime, scenes);
+                return render();
+            });
+        }
+#endif
+#if !ALPHA_GAME_SCENES || !ALPHA_SCENE_FIXED_HZ
 #if ALPHA_GAME_DIALOGUE
         auto input = Alpha::Engine::UI::DialogueInput::read(runtime);
 #if ALPHA_GAMEPAD && !ALPHA_PS1
@@ -147,7 +175,7 @@ struct StarterGame {
         bool active = dialogue.active();
         panel.update(dialogue, input, input.use, viewport(runtime), dt);
         if (active || dialogue.active())
-            return runtime.tick(dt, true, [&] { return paint(runtime); });
+            return runtime.tick(dt, true, render);
 #endif
 #if ALPHA_GAME_SCENES
         if (auto result = controls.update(runtime, scenes, dt); !result)
@@ -159,7 +187,7 @@ struct StarterGame {
 #if ALPHA_GAME_SCENES
         return runtime.tick(dt,true,[&]{
             scenes.sync(runtime);
-            return paint(runtime);
+            return render();
         });
 #else
         return runtime.tick(dt);

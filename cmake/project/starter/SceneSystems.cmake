@@ -46,15 +46,12 @@ function(alpha_scene_systems root output optional result implementations)
         endif()
     endforeach()
     if(actors)
-        string(APPEND includes "#include <Scenes.hpp>\nnamespace Gameplay {\n"
-            "struct CharacterAnimationSystem {\n"
-            "    static constexpr auto phase = Alpha::Engine::Game::Phase::Animation;\n"
-            "    Alpha::Engine::Animation::Actors<Scenes> actors;\n"
-            "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {\n"
-            "        static constexpr Alpha::Engine::Animation::Character catalog[]{\n${actors}        };\n"
-            "        return actors.update(runtime, scenes, dt, catalog);\n    }\n};\n}\n")
+        string(APPEND includes "#define ALPHA_SCENE_CHARACTER_RIGS 1\nnamespace Gameplay {\n"
+            "inline constexpr Alpha::Engine::Animation::Character characterRigs[]{\n${actors}};\n}\n")
         list(APPEND systems CharacterAnimationSystem)
     endif()
+    string(APPEND includes "#if ALPHA_GAME_SCENES || ALPHA_EDITOR || ALPHA_SCENE_CHARACTER_RIGS\n"
+        "#include <CharacterSystems.hpp>\n#endif\n")
     file(GLOB worlds CONFIGURE_DEPENDS RELATIVE "${root}" "${root}/worlds/*.hpp")
     set(stream_assets false)
     set(definitions "")
@@ -137,20 +134,9 @@ namespace Gameplay {
 using BaseGameSystems = Alpha::Engine::Game::SystemRegistry<${types}>;
 }
 #endif
-#if ALPHA_SCENE_NPCS || ALPHA_EDITOR
-#define ALPHA_SCENE_SYSTEMS (ALPHA_SCENE_BASE_SYSTEMS + 1)
-#include <Scenes.hpp>
-#include <Alpha/Engine/NpcSystem.hpp>
-namespace Gameplay {
-struct NpcSimulationSystem {
-    static constexpr auto phase = Alpha::Engine::Game::Phase::Simulation;
-    Alpha::Engine::AI::NpcSystem<> agents;
-    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {
-        return agents.update(runtime, scenes, dt);
-    }
-};
-using GameSystems = BaseGameSystems::Prepend<NpcSimulationSystem>;
-}
+#if ALPHA_GAME_SCENES || ALPHA_EDITOR || ALPHA_SCENE_CHARACTER_RIGS
+#define ALPHA_SCENE_SYSTEMS (ALPHA_SCENE_BASE_SYSTEMS + ALPHA_CHARACTER_SYSTEM_COUNT)
+namespace Gameplay { using GameSystems = WithCharacters<BaseGameSystems>; }
 #else
 #define ALPHA_SCENE_SYSTEMS ALPHA_SCENE_BASE_SYSTEMS
 namespace Gameplay { using GameSystems = BaseGameSystems; }

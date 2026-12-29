@@ -25,6 +25,7 @@ class SceneLighting {
         return object.spatial() && object.renderable() &&
             std::ranges::none_of(object.components,[&](const auto& c) {
                 return c.type=="SkinnedMeshRenderer" || c.type=="PlayerInput" || c.type=="CharacterController3D" ||
+                       c.type=="CharacterMotor" ||
                        c.type=="Spin" || c.type=="Velocity" || c.type=="Animator" ||
                        (c.type=="RigidBody3D" && !object.bits("RigidBody3D","fixed",0));
             });

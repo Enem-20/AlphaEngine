@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneBuild.hpp"
+#include "SimulationTimeline.hpp"
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <memory>
@@ -17,9 +18,26 @@ class PlaySession {
     Modules& modules_;
     typename Modules::Lease api_;
     std::vector<typename Modules::Lease> generationOwners_;
+    SimulationTimeline timeline_;
     std::unique_ptr<void, void (*)(void*)> game_{nullptr, [](void*) {}};
+    unsigned first_{};
+    typename Layout::View view_{};
+    bool hasView_{};
     std::string empty_;
     Alpha::Engine::FrameClock clock_;
+
+    Status restart(Runtime& runtime) {
+        const auto& levels = build_.levels();
+        decltype(game_) next{api_->create(levels.data(), unsigned(levels.size()), first_), api_->destroy};
+        if (!next) return fail("Cannot restart game instance");
+        if (auto status = runtime.jobs().waitIdle(); !status) return status;
+        if (auto status = runtime.deserializeGame(empty_); !status) return status;
+        game_ = std::move(next);
+        if (auto status = api_->start(game_.get(), runtime); !status) return status;
+        if (hasView_) api_->view(game_.get(), view_);
+        frames = 0;
+        return {};
+    }
 
   public:
     explicit PlaySession(Modules& modules,std::filesystem::path assets) : assets_(std::move(assets)), modules_(modules) {}
@@ -33,7 +51,23 @@ class PlaySession {
         const auto& level = build_.levels()[scene()];
         return i < level.count ? level.objects[i].clip : nullptr;
     }
-    void view(typename Layout::View value) { api_->view(game_.get(), value); }
+    void view(typename Layout::View value) {
+        view_ = value;
+        hasView_ = true;
+        api_->view(game_.get(), value);
+    }
+    SimulationInfo simulation() const { return playing() ? timeline_.info(api_->simulation, game_.get()) : SimulationInfo{}; }
+    Status recordSimulation(Runtime&) { return timeline_.record(simulation()); }
+    Status replaySimulation(Runtime&) { return timeline_.replay(simulation()); }
+    Status seekSimulation(Runtime&, unsigned tick) { return timeline_.seek(simulation(), tick); }
+    Status endSimulation() {
+        if (playing()) timeline_.clear(api_->simulation, game_.get());
+        step = false;
+        return {};
+    }
+    void npcRoutes(const auto& visit) const {
+        if (playing() && api_->routes) api_->routes(game_.get(), visit);
+    }
     Result<unsigned> reloadPanels(Runtime& runtime, std::span<const std::pair<std::string, std::string>> panels) {
         if (!playing()) return fail("No active Play session");
         if (!api_->reloadPanels) return fail("This game module does not support panel reload");
@@ -56,6 +90,7 @@ class PlaySession {
         if (auto status = api_->canReplaceWith(*next); !status) return status;
         if (auto status = project.validate(next->validate); !status) return status;
         if (auto status = runtime.jobs().waitIdle(); !status) return status;
+        if (timeline_.active()) return fail("End simulation recording or replay before reloading C++");
         generationOwners_.push_back(std::move(api_));
         api_ = next;
         api_->rebind(game_.get());
@@ -85,6 +120,8 @@ class PlaySession {
         if (auto status = build_.prepare(project, assets_); !status) return status;
         const auto& levels = build_.levels();
         paused = step = false;
+        first_ = first;
+        hasView_ = false;
         frames = 0;
         decltype(game_) instance{api->create(levels.data(), unsigned(levels.size()), first), api->destroy};
         if (!instance)
@@ -103,6 +140,7 @@ class PlaySession {
         if (!playing()) return {};
         if (auto status = runtime.jobs().waitIdle(); !status) return status;
         if (auto status = runtime.deserializeGame(empty_); !status) return status;
+        timeline_.clear(api_->simulation, game_.get());
         game_.reset();
         auto cleared = runtime.clearLuaBehaviourSources();
         if (auto status = runtime.endGameScope(); !status) return status;
@@ -120,7 +158,27 @@ class PlaySession {
     Status tick(Runtime& runtime, DebugDraw* overlay = nullptr, const std::function<void()>& fallback = {}) {
         if (!playing())
             return runtime.tick(0.f, false);
+        const bool debugging = timeline_.active();
+        if (debugging) {
+            if (auto s = timeline_.prepare(api_->simulation, game_, runtime, paused, step,
+                                           [&] { return restart(runtime); }); !s) return s;
+            if (simulation().atEnd()) { paused = true; step = false; }
+        }
         float dt = clock_.tick(!frames || paused);
+        if (paused && step) {
+            const auto info = simulation();
+            if (info.hz) dt = 1.f / info.hz;
+        }
+        auto result = present(runtime, dt, overlay, fallback);
+        if (debugging) {
+            const auto info = simulation();
+            if (info.atEnd()) paused = true;
+            if (!result && info.mismatch) return present(runtime, 0.f, overlay, fallback);
+        }
+        return result;
+    }
+private:
+    Status present(Runtime& runtime, float dt, DebugDraw* overlay, const std::function<void()>& fallback) {
         if constexpr (requires { api_->debugFrame; }) {
             if (overlay && api_->debugFrame) {
                 const bool hold = paused && !step;

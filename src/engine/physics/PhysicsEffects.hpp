@@ -189,7 +189,7 @@ struct Ragdoll3D {
     static constexpr auto type = "Alpha.Ragdoll3D.v1";
     unsigned iterations{4};
     unsigned bones{}; // Expected count excluding the root, zero discovers all attached bones
-    bool pending{}, released{};
+    bool pending{}, released{}; // Pending switches the entire group at the next physics step.
     unsigned hitId{};
     Vec3 velocity{}, kick{};
 
@@ -199,7 +199,7 @@ struct Ragdoll3D {
         visit("trigger", v.pending);
     }
     bool valid() const {
-        return iterations && iterations <= 32 && !(pending && released) &&
+        return iterations && iterations <= 32 &&
                query::finite(velocity) && query::finite(query::add(velocity, kick));
     }
 
@@ -209,6 +209,20 @@ struct Ragdoll3D {
         hitId = hit;
         kick = impulse;
         pending = true;
+        return true;
+    }
+
+    // Cancel a queued fall or wait for the complete streamed group before
+    // reattaching it. Keep each body's final pose for the animation fade.
+    void recover() { pending = released; }
+
+    static bool freeze(std::span<const RagdollPart3D> parts) {
+        if (!valid(parts)) return false;
+        for (const auto& part : parts) {
+            auto& body = *part.body;
+            body.fixed = true;
+            body.vx = body.vy = body.vz = 0;
+        }
         return true;
     }
 

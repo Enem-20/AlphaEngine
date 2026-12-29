@@ -10,6 +10,12 @@
 #include <Alpha/Engine/PhysicsEffects.hpp>
 #endif
 #include <Alpha/Engine/CharacterController3D.hpp>
+#if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
+#include <Alpha/Engine/CharacterMotor.hpp>
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_MOTION_LINK
+#include <Alpha/Engine/AnimationMotionLink.hpp>
+#endif
 #include <Alpha/Engine/MeshLod.hpp>
 #include <Alpha/Engine/RenderQuality.hpp>
 #include <Alpha/Engine/LightingFields.hpp>
@@ -28,6 +34,12 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
+    visit.template operator()<Alpha::Engine::Physics::CharacterMotor>("CharacterMotor");
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_MOTION_LINK
+    visit.template operator()<Alpha::Engine::Animation::MotionLink>("MotionLink");
+#endif
 #if ALPHA_EDITOR || ALPHA_SCENE_NPCS
     visit.template operator()<Alpha::Engine::AI::Npc>("Npc");
     visit.template operator()<Alpha::Engine::AI::Patrol>("Patrol");

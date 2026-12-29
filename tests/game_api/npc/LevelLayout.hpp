@@ -9,11 +9,14 @@ inline constexpr Property patrol[]{{"count", 2}, {"x1", 2}, {"x2", -2}, {"pingPo
 inline constexpr Property target[]{{"layer", 2}};
 inline constexpr Property fixed[]{{"fixed", 1}};
 inline constexpr Component guard[]{{"Npc", settings, 4}, {"Patrol", patrol, 4}};
-inline constexpr Component player[]{{"NpcTarget", target, 1}};
+inline constexpr Property motion[]{{"gravity", 0}, {"speed", 1}};
+inline constexpr Property animator[]{{"rig", "Hero"}};
+inline constexpr Component player[]{{"NpcTarget", target, 1}, {"CharacterMotor", motion, 2},
+                                    {"Animator", animator, 1}, {"MotionLink", nullptr, 0}};
 inline constexpr Component wall[]{{"RigidBody3D", fixed, 1}};
 inline constexpr Placement objects[]{
     {.name="Guard", .role=Role::Empty3D, .components=guard, .componentCount=2},
-    {.name="Player", .role=Role::Empty3D, .components=player, .componentCount=1},
+    {.name="Player", .role=Role::Empty3D, .components=player, .componentCount=4},
     {.name="Wall", .role=Role::Empty3D, .components=wall, .componentCount=1}
 };
 inline constexpr unsigned ids[]{20, 40, 60};

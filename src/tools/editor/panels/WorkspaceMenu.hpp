@@ -96,7 +96,8 @@ class WorkspaceMenu {
         case View:
             return list({{"Profiler", {}, "Profiler"}, {"ECS Debugger", {}, "ECSDebugger"},
                          {"Frame Debugger", {}, "FrameDebugger"}, {"Debug Draw", {}, "DebugDraw"},
-                         {"Code Debugger", {}, "CodeDebugger"}, {"Editor UI", "F9", "EditorUI", edit},
+                         {"Code Debugger", {}, "CodeDebugger"}, {"Simulation Debugger", {}, "SimulationDebugger"},
+                         {"Editor UI", "F9", "EditorUI", edit},
                          {"Theme", "F4", "Theme", edit},
                          {"Extensions", "F1", "Extensions", edit && state.extensions}});
         case Tools: {

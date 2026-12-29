@@ -2364,8 +2364,8 @@ class Workspace {
             syncStages();
         }
         const bool reviewing = !play_.playing() && inspector_.playEdits.pending();
-        if (ui_.mouse.pressed || choosing || reviewing) debug_.ecs.blur();
-        auto* shortcuts = reviewing || debug_.ecs.typing() || dock_.terminalFocused() || choosing || scrubbing || finder_.writing() || files_.naming()
+        if (ui_.mouse.pressed || choosing || reviewing) debug_.blur();
+        auto* shortcuts = reviewing || debug_.typing() || dock_.terminalFocused() || choosing || scrubbing || finder_.writing() || files_.naming()
             ? nullptr : window;
         if (shortcuts && !fileMenu && !history_.open && !finder_.active() && !play_.playing() &&
             !themes_.active() && window->isKeyPressed(Alpha::Engine::Key::F1))
@@ -2454,12 +2454,12 @@ class Workspace {
         const bool terminalShortcut = window && !modal && !choosing && !scrubbing && window->isKeyPressed(Alpha::Engine::Key::Grave) &&
             (window->isKeyDown(Alpha::Engine::Key::LeftCtrl) || window->isKeyDown(Alpha::Engine::Key::RightCtrl));
         dock_.begin(modal, terminalShortcut);
-        bool typing = fileMenu || choosing || scrubbing || terminalShortcut || dock_.focused() || debug_.ecs.typing() || historyAtFrameStart;
+        bool typing = fileMenu || choosing || scrubbing || terminalShortcut || dock_.focused() || debug_.typing() || historyAtFrameStart;
         if (files_.naming() && !modal) {
             typing = true;
             files_.input(events, window, [&](Status status) { report(std::move(status), "File operation complete"); });
         } else {
-            if (debug_.ecs.typing()) debug_.ecs.events(events,window);
+            if (debug_.typing()) debug_.events(events,window);
             else dock_.events(events, window, terminalShortcut);
         }
         if (!reviewing && !finder_.writing()) {
@@ -2699,7 +2699,7 @@ class Workspace {
         if (window && !testing_)
             if (auto saved = dock_.save(); !saved) report(std::move(saved), {});
         if (auto status = input_.listen(docks_.typing() || debug_.code.game.focused() || (window && ((stageField() && stageField()->active()) ||
-                                                   dock_.focused() || debug_.ecs.typing() ||
+                                                   dock_.focused() || debug_.typing() ||
                                                    script_.active || finder_.active() || files_.naming())),
                                         mainWindow);
             !status)

@@ -1,10 +1,45 @@
 #pragma once
 
 #include "DebugTools.hpp"
+#include "DebugGeometry.hpp"
 #include "GameBuildPlan.hpp"
 
 namespace Editor {
+inline Status checkRouteOverlay() {
+    using Draw = Alpha::Engine::Authoring::DebugDraw;
+    auto runtime = Runtime::create(Config{.workers=1, .headless=true});
+    if (!runtime) return fail(runtime.error());
+    auto actor = runtime->createObject("Walker");
+    auto lens = runtime->createObject("Camera");
+    if (!actor || !lens || !(*lens)->addComponent<Alpha::Engine::Camera3D>() ||
+        !(*actor)->addComponent<Alpha::Engine::Physics::CharacterMotor>())
+        return fail("Cannot build the route overlay scene");
+    (*actor)->transform().position = {0,0,-5};
+    struct Replay {
+        std::uint64_t id;
+        void npcRoutes(const std::function<void(std::uint64_t, std::span<const Vec3>)>& visit) const {
+            constexpr Vec3 route[]{{1,0,-5}, {1,1,-5}};
+            visit(id, route);
+        }
+    } replay{(*actor)->id()};
+    struct { int canvasWidth{320}, canvasHeight{240}; } scene;
+    GameFrame frame;
+    frame.begin();
+    Draw draw;
+    auto paint = [&] { DebugGeometry::playing(draw, *runtime, replay, scene); };
+    draw.begin(frame, 0, 0, 320, 240, Draw::Paths | Draw::Colliders);
+    draw.withLayers(Draw::Paths, paint);
+    if (draw.size() != 2 || !draw.enabled(Draw::Colliders)) return fail("NPC route or layer mask lost");
+    draw.withLayers(Draw::Colliders, paint);
+    if (draw.size() <= 2) return fail("Motor capsule missing from overlay");
+    draw.begin(frame, 0, 0, 320, 240, Draw::Paths, (*lens)->id());
+    paint();
+    if (draw.size()) return fail("Route ignored the entity filter");
+    return {};
+}
+
 inline Status checkDebugTools(Surface& ui, Runtime& runtime, auto& play) {
+    if (auto result = checkRouteOverlay(); !result) return result;
     using Draw = Alpha::Engine::Authoring::DebugDraw;
     GameFrame frame;
     frame.begin();
@@ -46,7 +81,7 @@ inline Status checkDebugTools(Surface& ui, Runtime& runtime, auto& play) {
         for (auto p : content.commands[i].points)
             if (p.x < 30 || p.x >= 190 || p.y < 70 || p.y >= 170) return fail("Geometry leaked outside the viewport");
     DebugTools tools;
-    for (auto key : {"CodeDebugger","DebugDraw","ECSDebugger","FrameDebugger"})
+    for (auto key : {"CodeDebugger","DebugDraw","ECSDebugger","FrameDebugger","SimulationDebugger"})
         if (!tools.show(key)) return fail("Debugger menu command not handled");
     auto& points = tools.code.session.markers;
     points.toggle("x.cpp",3);

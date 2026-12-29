@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/NpcSystem.hpp>
+#include <Alpha/Engine/CharacterMotorSystem.hpp>
 #include <Alpha/Engine/SceneWorld.hpp>
 
 using namespace Alpha::Engine;
@@ -96,6 +97,51 @@ void sceneQueries(char* executable) {
     CHECK(npc->velocity.x < 0 && npcs.plans() == 1);
 }
 
+void motorControl(char* executable) {
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
+    struct Level { struct Physics { int solid{}; } physics; } scene;
+    System npcs;
+    CharacterMotorSystem<4, 4> motors;
+    auto* guard = MUST(game.createObject("Guard"));
+    auto* npc = MUST(guard->addComponent(Npc{.speed = 2}));
+    auto* motor = MUST(guard->addComponent<CharacterMotor>());
+    auto* route = MUST(guard->addComponent<Patrol>());
+    route->points[0] = {2, 0, 0};
+    route->count = 1;
+    route->pause = .3f;
+    auto* floor = MUST(game.createObject("Floor"));
+    floor->transform() = {{0, -.5f, 0}, {}, {12, 1, 8}};
+    MUST(floor->addComponent(RigidBody3D{.fixed = true}));
+    auto* step = MUST(game.createObject("Step"));
+    step->transform() = {{2, .1f, 0}, {}, {2, .2f, 4}};
+    MUST(step->addComponent(RigidBody3D{.fixed = true}));
+    constexpr float dt = 1.f / 60;
+    MUST(npcs.update(game, scene, dt));
+    CHECK(guard->transform().position.x == 0 && motor->desiredVelocity.x == 2 && !npc->velocity.x);
+    unsigned routes{};
+    npcs.visitRoutes([&](auto id, std::span<const Vec3> path) {
+        CHECK(id == guard->id() && path.size() == 1 && path[0].x == 2);
+        ++routes;
+    });
+    CHECK(routes == 1);
+    motor->addRootMotion({.01f, 0, 0});
+    MUST(motors.update(game, scene, dt));
+    CHECK(std::abs(npc->velocity.x - .6f) < .001f && motor->velocity.x == npc->velocity.x);
+    bool stepped{};
+    for (unsigned i = 0; i < 95 && npc->mode != Npc::Mode::Waiting; ++i) {
+        MUST(npcs.update(game, scene, dt));
+        MUST(motors.update(game, scene, dt));
+        stepped |= motor->stepped;
+    }
+    CHECK(stepped && motor->ground == step->id() && guard->transform().position.x > 1.99f);
+    CHECK(npc->mode == Npc::Mode::Waiting && !motor->desiredVelocity.x && !npc->velocity.x);
+    npcs.visitRoutes([](auto, auto) { CHECK(false); });
+    motor->jumpRequested = true;
+    MUST(npcs.update(game, scene, dt));
+    MUST(motors.update(game, scene, dt));
+    CHECK(!motor->grounded && npc->velocity.y > 0);
+}
+
 void meshQueries(char* executable) {
     auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
     auto* guard = MUST(game.createObject("Guard"));
@@ -127,6 +173,14 @@ void meshQueries(char* executable) {
         CHECK(system.plans() <= 1);
     }
     CHECK(second->transform().position.x > .1f && guard->transform().position.x < 1.7f);
+    unsigned routes{};
+    system.visitRoutes([&](auto id, std::span<const Vec3> path) {
+        CHECK((id == guard->id() || id == second->id()) && !path.empty());
+        ++routes;
+    });
+    CHECK(routes == 2);
+    system.invalidate();
+    system.visitRoutes([](auto, auto) { CHECK(false); });
     NpcSystem<1, 1, 8> tiny;
     CHECK_ERROR(tiny.step(game, mesh, .1f));
 }
@@ -262,6 +316,7 @@ void regions(char* executable) {
 int main(int, char** argv) {
     controls(argv[0]);
     sceneQueries(argv[0]);
+    motorControl(argv[0]);
     meshQueries(argv[0]);
     regions(argv[0]);
 }

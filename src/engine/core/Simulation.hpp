@@ -41,24 +41,38 @@ public:
 // Hash logical values only. Handles and padding can change after a reload.
 class StateDigest {
     unsigned value_{2166136261u};
+    void layout(unsigned bits) {
+        add(bits);
+#if ALPHA_PLAY_MODULE
+        ReplayAudit::mix(audit.layout, bits);
+#endif
+    }
 public:
+#if ALPHA_PLAY_MODULE
+    ReplayAudit audit;
+#endif
     void add(unsigned bits) noexcept { value_ = (value_ ^ bits) * 16777619u; }
     void scalar(float n) noexcept { add(n == 0 ? 0u : __builtin_bit_cast(unsigned, n)); }
     void vector(Vec3 v) noexcept { scalar(v.x); scalar(v.y); scalar(v.z); }
     unsigned value() const noexcept { return value_; }
 
     void scene(auto& runtime, auto& scenes) {
-        if constexpr (requires { scenes.index(); }) add(scenes.index());
+        if constexpr (requires { scenes.index(); }) layout(scenes.index());
         if constexpr (requires { scenes.objectCount(); scenes.object(runtime, 0); }) {
             const auto count = scenes.objectCount();
-            add(count);
+            layout(count);
             for (unsigned i = 0; i < count; ++i) {
                 auto* object = scenes.object(runtime, i);
-                if constexpr (requires { scenes.sourceId(i); }) add(scenes.sourceId(i));
-                if constexpr (requires { scenes.parent(i); }) add(unsigned(scenes.parent(i)));
-                add(!object ? 0u : (object->active() ? 2u : 1u));
+                if constexpr (requires { scenes.sourceId(i); }) layout(scenes.sourceId(i));
+                if constexpr (requires { scenes.parent(i); }) layout(unsigned(scenes.parent(i)));
+                layout(!object ? 0u : (object->active() ? 2u : 1u));
                 if (!object) continue;
                 const auto& pose = object->transform();
+#if ALPHA_PLAY_MODULE
+                ReplayAudit::vector(audit.position, pose.position);
+                ReplayAudit::vector(audit.rotation, pose.rotation);
+                ReplayAudit::vector(audit.scale, pose.scale);
+#endif
                 vector(pose.position);
                 vector(pose.rotation);
                 vector(pose.scale);
@@ -108,7 +122,7 @@ public:
             StateDigest digest;
             digest.scene(runtime, scenes);
             audit(digest);
-            return digest.value();
+            return digest;
         };
         auto tick = [&](const Commands& commands, GameInput pad) -> Status {
             if constexpr (Smooth) {
@@ -128,7 +142,12 @@ public:
                 sampled_ = false;
             }
             return {};
-        }, [&] { return !replay.finished(); });
+        }, [&] {
+#if ALPHA_PLAY_MODULE
+            if (replay.full()) return false;
+#endif
+            return !replay.finished();
+        });
     }
     void prepare(auto& runtime, auto& scenes) {
         if constexpr (Smooth) {
@@ -138,9 +157,15 @@ public:
     }
 };
 
+#if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
 #if ALPHA_SCENE_FIXED_HZ
+inline constexpr unsigned sceneTickHz = ALPHA_SCENE_FIXED_HZ;
+#else
+// A variable-step game only uses this clock during a Play recording or replay.
+inline constexpr unsigned sceneTickHz = 60;
+#endif
 template<class Commands>
-using SceneSimulation = FixedSimulation<Commands, ALPHA_SCENE_FIXED_HZ,
+using SceneSimulation = FixedSimulation<Commands, sceneTickHz,
 #if ALPHA_SCENE_INTERPOLATION
                                         true>;
 #else

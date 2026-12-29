@@ -6,6 +6,23 @@
 
 namespace Alpha::Engine::Game {
 
+#if ALPHA_PLAY_MODULE
+struct ReplayAudit {
+    unsigned layout{}, position{}, rotation{}, scale{};
+    static void mix(unsigned& sum, unsigned bits) { sum = (sum ^ bits) * 16777619u; }
+    static void vector(unsigned& sum, const auto& v) {
+        for (float n : {v.x, v.y, v.z}) mix(sum, n == 0 ? 0u : __builtin_bit_cast(unsigned, n));
+    }
+    const char* difference(const ReplayAudit& actual) const {
+        if (layout != actual.layout) return "Scene, hierarchy or activation changed";
+        if (position != actual.position) return "Object position changed";
+        if (rotation != actual.rotation) return "Object rotation changed";
+        if (scale != actual.scale) return "Object scale changed";
+        return "Game audit values changed";
+    }
+};
+#endif
+
 // Override for commands with transient inputs other than GameInput::pressed.
 // A sample can span zero, one or several simulation steps.
 template<class T>
@@ -62,9 +79,15 @@ public:
         Commands commands{};
         GameInput input{};
         unsigned state{};
+#if ALPHA_PLAY_MODULE
+        ReplayAudit audit{};
+#endif
     };
     struct Mismatch {
         unsigned tick{}, expected{}, actual{};
+#if ALPHA_PLAY_MODULE
+        const char* reason{};
+#endif
         explicit operator bool() const { return tick != 0; }
     };
     static constexpr unsigned frequency = Hz;
@@ -91,8 +114,10 @@ public:
     }
     bool playing() const { return !input_.empty(); }
     bool recording() const { return !output_.empty(); }
+    bool full() const { return recording() && cursor_ == output_.size(); }
     bool finished() const { return playing() && cursor_ == input_.size(); }
     unsigned position() const { return cursor_; }
+    unsigned length() const { return playing() ? unsigned(input_.size()) : cursor_; }
     Mismatch mismatch() const { return mismatch_; }
     std::span<const Entry> recorded() const { return output_.first(recording() ? cursor_ : 0u); }
 
@@ -108,12 +133,24 @@ public:
         const Entry* entry = playing() ? &input_[cursor_] : nullptr;
         if (auto status = run(entry ? entry->commands : live, entry ? entry->input : pad); !status) return status;
         if (entry || recording()) {
-            const unsigned state = fingerprint();
+            const auto digest = fingerprint();
+            const unsigned state = [&] {
+                if constexpr (requires { digest.value(); }) return digest.value();
+                else return digest;
+            }();
             if (entry && entry->state != state) {
                 mismatch_ = {cursor_ + 1, entry->state, state};
+#if ALPHA_PLAY_MODULE
+                if constexpr (requires { digest.audit; }) mismatch_.reason = entry->audit.difference(digest.audit);
+#endif
                 return fail("Replay state diverged");
             }
-            if (!entry) output_[cursor_].state = state;
+            if (!entry) {
+                output_[cursor_].state = state;
+#if ALPHA_PLAY_MODULE
+                if constexpr (requires { digest.audit; }) output_[cursor_].audit = digest.audit;
+#endif
+            }
             ++cursor_;
         }
         return {};

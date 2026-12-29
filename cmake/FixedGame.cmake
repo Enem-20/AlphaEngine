@@ -50,6 +50,7 @@ function(alpha_fixed_headers sdk)
             scene/SpatialIndex.hpp scene/SceneSpatial.hpp physics/PhysicsQueries.hpp physics/CharacterController3D.hpp physics/NavMesh.hpp
             physics/AdvancedPhysics.hpp physics/CollisionIndex.hpp physics/CollisionGeometry.hpp physics/PhysicsJoints.hpp physics/PhysicsComponents.hpp
             physics/AI.hpp physics/NpcComponents.hpp physics/NpcSystem.hpp physics/PhysicsEffects.hpp physics/SceneEffects.hpp
+            physics/CharacterMotor.hpp physics/CharacterMotorSystem.hpp graphics/AnimationMotionLink.hpp
             core/Simulation.hpp core/InputReplay.hpp graphics/RenderInterpolation.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp

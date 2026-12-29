@@ -1,5 +1,6 @@
 #include "../../Check.hpp"
 #include <Scenes.hpp>
+#include <GameSystems.hpp>
 #include <Alpha/Engine/NpcSystem.hpp>
 
 using namespace Alpha::Engine;
@@ -38,4 +39,16 @@ int main(int, char** argv) {
     player->setActive(false);
     for (unsigned i = 0; i < 24; ++i) tick();
     CHECK(npc->mode == Npc::Mode::Patrol && !npc->focus);
+
+    // Exercise the real generated order with an imported rig. The root moves
+    // twice as fast as the motor request and must be applied exactly once.
+    player->setActive(true);
+    auto* motor = player->getComponent<Physics::CharacterMotor>();
+    CHECK(motor && motor->gravity == 0 && motor->speed == 1 && player->getComponent<Animation::MotionLink>());
+    motor->drive(1, 0);
+    Gameplay::GameSystems::Pipeline pipeline;
+    MUST(pipeline.sync(game, scenes));
+    MUST(pipeline.update(game, scenes, .1f, GameInput{}));
+    CHECK(motor->initialized && !motor->hasRootMotion);
+    CHECK(std::abs(player->transform().position.x - .2f * player->transform().scale.x) < .001f);
 }
