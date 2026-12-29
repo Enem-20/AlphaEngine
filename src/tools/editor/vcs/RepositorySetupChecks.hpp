@@ -12,11 +12,16 @@ inline Status checkDirectory() {
     const PerforceConfig form{saved.port, "bob", ""};
     auto user = DirectoryQuery::make(Users, form, saved, "bo");
     auto workspace = DirectoryQuery::make(Workspaces, form, saved, "test");
-    auto depot = DirectoryQuery::make(Depots, form, saved, "//ga");
+    constexpr std::string_view view = "//ga/project/...";
+    auto prefix = DepotView::prefixAt(view, 4);
+    if (prefix != "ga" || DepotView::prefixAt(view, 5) || DepotView::prefixAt(view, view.size()) ||
+        DepotView::prefixAt("//depot/...", 2) != "" || DepotView::prefixAt("//garden/...", 4) != "ga" ||
+        DepotView(view).complete("Game") != "//Game/project/..." || DepotView("ga").complete("Game") != "//Game/...")
+        return fail("Depot completion lost the name prefix or changed the project path");
+    auto depot = DirectoryQuery::make(Depots, form, saved, *prefix);
     if (user.user != "alice" || user.arguments() != cli::Args{"users", "-m", "201", "bo*"} ||
         workspace.arguments() != cli::Args{"clients", "-m", "201", "-u", "bob", "-E", "test*"} ||
-        depot.arguments() != cli::Args{"depots"} || depot.prefix != "ga" ||
-        !DirectoryQuery::depotPrefix("//ga") || DirectoryQuery::depotPrefix("//game/project/..."))
+        depot.arguments() != cli::Args{"depots"} || depot.prefix != "ga")
         return fail("Perforce completion used unfinished credentials or an unscoped lookup");
     cli::Records rows;
     for (auto raw : {R"({"User":"bob","client":"test-1","name":"Game","type":"local"})",
@@ -26,10 +31,14 @@ inline Status checkDirectory() {
         if (!record) return fail(record.error());
         rows.push_back(std::move(*record));
     }
-    if (DirectoryPage::select(user, rows).names != cli::Args{"bob"} ||
-        DirectoryPage::select(workspace, rows).names != cli::Args{"test-1"} ||
-        DirectoryPage::select(depot, rows).names != cli::Args{"//Game/..."})
+    using Options = std::vector<DirectoryPage::Option>;
+    if (DirectoryPage::select(user, rows).options != Options{{"bob"}} ||
+        DirectoryPage::select(workspace, rows).options != Options{{"test-1"}} ||
+        DirectoryPage::select(depot, rows).options != Options{{"Game"}, {"game-stream", true}})
         return fail("Unexpected Perforce autocomplete option");
+    depot.prefix = "game-s";
+    if (DirectoryPage::select(depot, rows).options != Options{{"game-stream", true}})
+        return fail("Stream-only depot search appeared empty");
     user.prefix = "-x";
     if (DirectoryPage::read({}, user, {})) return fail("Invalid Perforce directory filter accepted");
     return {};
@@ -51,7 +60,11 @@ inline Status checkRepositorySetup() {
     if (!ws.config.validate() || !ws.mapping() || PerforceConfig::endpoint("rsh:command") ||
         PerforceConfig::endpoint("ssl:server:70000") || PerforceConfig::identifier("other\nRoot: /"))
         return fail("Invalid workspace credentials or server address");
-    for (const char* invalid : {"//depot/... //client/...", "//depot/../...", "//depot/*", "//depot///..."}) {
+    ws.depot = "//игра+art/уровни/...";
+    if (!ws.mapping() || PerforceConfig::identifier("игра+art"))
+        return fail("Depot View validation must be independent from login validation");
+    for (const char* invalid : {"//depot/... //client/...", "//depot/../...", "//depot/*", "//depot///...",
+                               "//bad\nView:/...", "//depot/#head/...", "//depot/./..."}) {
         ws.depot = invalid;
         if (ws.mapping()) return fail("Invalid Perforce view accepted");
     }

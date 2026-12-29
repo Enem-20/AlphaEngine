@@ -1,4 +1,5 @@
 #pragma once
+#include "DepotView.hpp"
 #include "RepositoryCommands.hpp"
 #include <algorithm>
 #include <atomic>
@@ -15,19 +16,14 @@ struct DirectoryQuery {
     std::string port, user, prefix;
     bool operator==(const DirectoryQuery&) const = default;
 
-    static bool depotPrefix(std::string_view value) {
-        if (value.starts_with("//")) value.remove_prefix(2);
-        return value == "/" || !value.contains('/');
+    bool validName(std::string_view value) const {
+        return kind == DirectoryKind::Depots ? DepotView::validSegment(value) : PerforceConfig::identifier(value);
     }
     static DirectoryQuery make(DirectoryKind kind, const PerforceConfig& connection, const PerforceConfig& saved,
                                std::string_view input) {
         DirectoryQuery result{kind, connection.port, connection.user, std::string(input)};
         if (kind == DirectoryKind::Users)
             result.user = connection.port == saved.port ? saved.user : std::string{};
-        if (kind == DirectoryKind::Depots) {
-            while (input.starts_with('/')) input.remove_prefix(1);
-            result.prefix = input.substr(0, input.find('/'));
-        }
         return result;
     }
     static constexpr unsigned limit = 200;
@@ -47,7 +43,12 @@ struct DirectoryQuery {
 };
 
 struct DirectoryPage {
-    std::vector<std::string> names;
+    struct Option {
+        std::string name;
+        bool stream{};
+        bool operator==(const Option&) const = default;
+    };
+    std::vector<Option> options;
     bool more{};
     static bool matches(std::string_view value, std::string_view prefix) {
         auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : int(c); };
@@ -58,23 +59,29 @@ struct DirectoryPage {
         DirectoryPage page;
         const bool depot = query.kind == DirectoryKind::Depots;
         const std::string key = depot ? "name" : query.kind == DirectoryKind::Users ? "User" : "client";
-        for (const auto& row : records) {
-            auto name = cli::field(row, key);
-            if (!PerforceConfig::identifier(name) || !matches(name, query.prefix)) continue;
-            // A stream client requires a Stream spec instead of the classic View we create here.
-            if (depot && cli::field(row, "type") != "local") continue;
-            page.names.push_back(depot ? "//" + name + "/..." : std::move(name));
-            if (page.names.size() > DirectoryQuery::limit) { page.more = true; break; }
-        }
-        std::ranges::sort(page.names);
-        page.names.erase(std::unique(page.names.begin(), page.names.end()), page.names.end());
-        if (page.names.size() > DirectoryQuery::limit) page.names.resize(DirectoryQuery::limit);
+        auto append = [&](bool stream) {
+            for (const auto& row : records) {
+                if (depot && cli::field(row, "type") != (stream ? "stream" : "local")) continue;
+                auto name = cli::field(row, key);
+                if (!query.validName(name) || !matches(name, query.prefix)) continue;
+                page.options.push_back({std::move(name), stream});
+                if (page.options.size() > DirectoryQuery::limit) { page.more = true; break; }
+            }
+        };
+        append(false);
+        // Stream depots are informative only. Keep the limited page available to classic Views first.
+        if (depot && !page.more) append(true);
+        std::ranges::sort(page.options, [](const Option& a, const Option& b) {
+            return a.stream != b.stream ? !a.stream : a.name < b.name;
+        });
+        page.options.erase(std::unique(page.options.begin(), page.options.end()), page.options.end());
+        if (page.options.size() > DirectoryQuery::limit) page.options.resize(DirectoryQuery::limit);
         return page;
     }
     static Result<DirectoryPage> read(const std::filesystem::path& root, const DirectoryQuery& query, std::stop_token stop) {
         if (!PerforceConfig::endpoint(query.port)) return cli::fail("Enter a server such as ssl:host:1666");
         if (!query.user.empty() && !PerforceConfig::identifier(query.user)) return cli::fail("Enter a valid user");
-        if (!query.prefix.empty() && !PerforceConfig::identifier(query.prefix)) return cli::fail("Invalid name prefix");
+        if (!query.prefix.empty() && !query.validName(query.prefix)) return cli::fail("Invalid name prefix");
         cli::Commands commands{root, stop, nullptr, PerforceConfig{query.port, query.user, {}}};
         auto records = commands.p4(query.arguments(), true);
         if (!records) return cli::fail(records.error());

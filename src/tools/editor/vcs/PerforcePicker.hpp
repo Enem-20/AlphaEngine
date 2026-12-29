@@ -12,15 +12,15 @@ class PerforcePicker {
     std::string status_;
     Box bounds_{};
     static constexpr int row = 22;
-    void choose(CodeDocument& field, std::string value) const {
-        if (owns(DirectoryKind::Depots) && field.text.starts_with("//")) {
-            const auto split = field.text.find('/', 2);
-            if (split != std::string::npos && split + 1 < field.text.size())
-                value.replace(value.size() - 4, 4, field.text, split);
-        }
+    void choose(CodeDocument& field, int index) {
+        if (index < 0 || index >= int(page_.options.size())) return close();
+        const auto& option = page_.options[index];
+        if (option.stream) return;
+        const auto value = owns(DirectoryKind::Depots) ? DepotView(field.text).complete(option.name) : option.name;
         field.move(0);
         field.move(field.text.size(), true);
         field.replace(value);
+        close();
     }
   public:
     bool active() const { return kind_.has_value(); }
@@ -43,11 +43,10 @@ class PerforcePicker {
         if (!active()) return false;
         switch (key) {
         case Key::Up: case Key::Down: case Key::PageUp: case Key::PageDown:
-            list_.navigate(key, (bounds_.h - 2) / row - 1, int(page_.names.size()));
+            list_.navigate(key, (bounds_.h - 2) / row - 1, int(page_.options.size()));
             return true;
         case Key::Enter: case Key::NumpadEnter:
-            if (list_.highlighted() < int(page_.names.size())) choose(field, page_.names[list_.highlighted()]);
-            close();
+            choose(field, list_.highlighted());
             return true;
         default: return false;
         }
@@ -58,15 +57,19 @@ class PerforcePicker {
             if (!*response) status_ = response->error();
             else {
                 page_ = std::move(**response);
-                auto at = std::ranges::find(page_.names, field.text);
-                list_.open(at == page_.names.end() ? 0 : int(at - page_.names.begin()));
+                std::string_view current = field.text;
+                if (owns(DirectoryKind::Depots)) current = DepotView(current).name;
+                auto at = std::ranges::find(page_.options, current, &DirectoryPage::Option::name);
+                list_.open(at == page_.options.end() || at->stream ? 0 : int(at - page_.options.begin()));
                 if (page_.more) status_ = "First 200 results. Type a longer prefix to narrow the list.";
-                else if (!page_.names.empty()) status_ = "Up / Down    Enter to select    Esc to dismiss";
-                else status_ = owns(DirectoryKind::Depots) ? "No matching local depots. Enter a view manually."
+                else if (!page_.options.empty() && page_.options.front().stream)
+                    status_ = "Choose an existing stream workspace in the Workspace field above.";
+                else if (!page_.options.empty()) status_ = "Up / Down    Enter to select    Esc to dismiss";
+                else status_ = owns(DirectoryKind::Depots) ? "No matching depots. Enter a view manually."
                                                            : "No matches. You can enter a name manually.";
             }
         }
-        const int count = int(page_.names.size());
+        const int count = int(page_.options.size());
         const int rows = std::min({6, count, std::max(1, (ui.height - anchor.y - anchor.h - 2) / row - 1)});
         bounds_ = {anchor.x, anchor.y + anchor.h, anchor.w, (rows + 1) * row + 2};
         if (bounds_.y + bounds_.h > ui.height) bounds_.y = anchor.y - bounds_.h;
@@ -79,10 +82,15 @@ class PerforcePicker {
         for (int i = list_.first(); i < list_.first() + rows; ++i) {
             Box item{content.x, content.y + (i - list_.first()) * row, content.w, row};
             if (i == list_.highlighted()) ui.fill(item, Palette::accent);
-            ui.text({item.x + 7, item.y, item.w - 14, row}, page_.names[i]);
+            const auto& option = page_.options[i];
+            const int labelWidth = owns(DirectoryKind::Depots) ? 266 : 0;
+            ui.text({item.x + 7, item.y, item.w - 14 - labelWidth, row}, option.name,
+                    option.stream ? Palette::muted : Palette::text);
+            if (labelWidth)
+                ui.text({item.x + item.w - labelWidth, item.y, labelWidth, row},
+                        option.stream ? "Stream - use existing workspace" : "Local", Palette::muted);
             if (ui.click(item)) {
-                choose(field, page_.names[i]);
-                close();
+                choose(field, i);
                 return;
             }
         }

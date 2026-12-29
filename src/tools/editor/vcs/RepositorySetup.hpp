@@ -66,20 +66,32 @@ class RepositorySetup {
         }
         void suggest(bool typing) {
             if (!perforce || focus < User || focus >= None) return;
-            // Completing a depot must not replace an already typed subdirectory.
-            if (typing && focus == View && !DirectoryQuery::depotPrefix(fields[View].text))
-                return picker.close();
+            std::string_view input;
+            if (typing) {
+                input = fields[focus].text;
+                if (focus == View) {
+                    auto prefix = DepotView::prefixAt(input, fields[View].cursor);
+                    if (!prefix) return picker.close();
+                    input = *prefix;
+                }
+            }
             const auto kind = focus == User ? DirectoryKind::Users :
                               focus == Client ? DirectoryKind::Workspaces : DirectoryKind::Depots;
-            picker.show(DirectoryQuery::make(kind, workspace().config, p4->config,
-                                            typing ? std::string_view(fields[focus].text) : std::string_view{}), typing);
+            picker.show(DirectoryQuery::make(kind, workspace().config, p4->config, input), typing);
         }
         void edit(const std::vector<TextInput::Input>& events, Window* window) {
             for (const auto& event : events) {
                 if (event.key.scancode == Key::Tab) {
                     picker.close();
                     focus = !perforce ? Origin : focus == None || focus == View ? Port : Field(focus + 1);
-                    fields[focus].move(fields[focus].text.size());
+                    auto& field = fields[focus];
+                    if (focus == View) {
+                        const DepotView view(field.text);
+                        const auto end = field.text.size() - view.suffix.size();
+                        field.move(end - view.name.size());
+                        field.move(end, true);
+                        suggest(false);
+                    } else field.move(field.text.size());
                     continue;
                 }
                 if (focus == None) continue;
@@ -98,12 +110,13 @@ class RepositorySetup {
             }
         }
         void field(Surface& ui, int x, int y, Field id, std::string_view label, std::string_view hint) {
-            Box area{x + 156, y, 590, 28};
+            const Box area{x + 156, y, 590, 28};
             ui.text({x, y, 150, 28}, label, Palette::muted);
             if (confirm) {
                 ui.fill(area, Palette::field);
                 TextInput::value(ui, area, fields[id].text);
             } else {
+                auto input = area;
                 if (id >= User) {
                     const bool opened = picker.active() && focus == id;
                     if (ui.button({area.x + area.w - 28, y, 28, 28}, opened ? "^" : "v", opened)) {
@@ -111,14 +124,15 @@ class RepositorySetup {
                         if (opened) picker.close();
                         else suggest(false);
                     }
-                    if (focus == id) anchor = area;
-                    area.w -= 31;
+                    input.w -= 31;
                 }
-                if (ui.click(area)) {
-                    picker.close();
+                if (ui.click(input)) {
                     focus = id;
+                    if (id == View) suggest(false);
+                    else picker.close();
                 }
-                TextInput::field(ui, area, fields[id], offsets[id], focus == id, hint);
+                if (focus == id) anchor = area;
+                TextInput::field(ui, input, fields[id], offsets[id], focus == id, hint);
             }
         }
     };

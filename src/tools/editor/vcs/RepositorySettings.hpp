@@ -1,4 +1,5 @@
 #pragma once
+#include "DepotView.hpp"
 #include "RepositoryCommands.hpp"
 #include <algorithm>
 
@@ -110,7 +111,7 @@ struct WorkspaceSettings {
         if (parts.empty() || parts.ends_with('/')) return false;
         while (!parts.empty()) {
             auto name = cli::next(parts, '/');
-            if (name == "." || !PerforceConfig::identifier(name)) return false;
+            if (!DepotView::validSegment(name)) return false;
         }
         return true;
     }
