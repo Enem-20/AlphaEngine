@@ -172,6 +172,12 @@ void retained() {
     draw();
     CHECK(ui.quads.size() == 3 && ui.quads[1].width == 8 && ui.quads.back().width == 4);
     CHECK(ui.quads.back().color == text.color && ui.quads.back().du == .2f);
+    text.cellWidth = 6.75f;
+    draw();
+    CHECK(ui.quads.size() == 3 && ui.quads.back().x == 27 && ui.quads.back().width == 5);
+    text.cellWidth = 0;
+    draw();
+    CHECK(ui.quads.size() == 3 && ui.quads.back().x == 28 && ui.quads.back().width == 4);
     text.text = "B";
     text.align = "right";
     draw();

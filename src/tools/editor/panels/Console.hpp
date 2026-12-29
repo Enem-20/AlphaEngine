@@ -269,8 +269,7 @@ class ConsolePanel {
             auto text = std::string_view(l.text).substr(row.start, row.end - row.start);
             if (l.tableColumns) {
                 const int cell = std::clamp((w - 24) / int(l.tableColumns), 7, 9);
-                ui.textWithFont({x + 10, area.y, w - 20, 18}, text, l.heading ? Palette::heading : Palette::text,
-                                MonoFont::path, MonoFont::sizeFor(cell));
+                ui.monoText({x + 10, area.y, w - 20, 18}, text, l.heading ? Palette::heading : Palette::text, cell);
                 continue;
             }
             auto color = l.level == Output::Error      ? Palette::error

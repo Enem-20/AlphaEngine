@@ -3,6 +3,37 @@
 #include "ThemePicker.hpp"
 
 namespace Editor {
+inline Status checkCompactText() {
+    auto runtime = Runtime::create(Config{.workers = 1, .headless = true});
+    if (!runtime) return fail(runtime.error());
+    Surface ui(*runtime);
+    for (int percent : {75, 90, 100}) {
+        ui.requestedScale = percent;
+        ui.begin(nullptr);
+        // The syntax run starts between physical pixels at both compact scales.
+        constexpr int x = 13;
+        ui.text({x, 10, 1000, 20}, "&&", Palette::text, false, true);
+        if (auto result = ui.finish(); !result) return result;
+        bool matched{};
+        runtime->each<UI::Text, UI::RectTransform>([&](const UI::Text& text, const UI::RectTransform& rect) {
+            if (text.text != "&&") return;
+            const float expected = percent == 75 ? 11.f : percent == 90 ? 13.f : MonoFont::size;
+            if (text.size != expected) return;
+            if (percent == 100) {
+                matched = text.cellWidth == 0 && text.font == MonoFont::path;
+                return;
+            }
+            for (int col = 0; col < 100; ++col) {
+                const auto caret = ui.pixels({x + col * MonoFont::advance, 10, 1, 20});
+                if (std::round(rect.x + col * text.cellWidth) != caret.x) return;
+            }
+            matched = true;
+        });
+        if (!matched) return fail("Scaled monospace text drifted from the editor caret");
+    }
+    return {};
+}
+
 inline Status checkDisplayScale() {
     DisplayScale scale;
     for (auto [w, h, percent] : {std::array{1280, 720, 100}, {1920, 1080, 100},
@@ -38,7 +69,7 @@ inline Status checkDisplayScale() {
     scale.present(frame, 0);
     if (result.commands[0].points[0].x != 17 || result.commands[1].points[0].x != 30)
         return fail("Main window rescaled a detached preview");
-    return {};
+    return checkCompactText();
 }
 
 inline Status checkThemes(Surface& ui, const std::filesystem::path& file) {

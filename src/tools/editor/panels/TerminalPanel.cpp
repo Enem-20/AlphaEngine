@@ -201,7 +201,7 @@ void TerminalPanel::draw(Surface& ui, Box box, const std::filesystem::path& dire
             Box run{body.x + start * cellWidth, body.y + row * cellHeight, (end - start) * cellWidth, cellHeight};
             if (paint.bg != background) ui.fill(run, paint.bg);
             if (text.find_first_not_of(' ') != std::string::npos)
-                ui.textWithFont(run, text, paint.fg, MonoFont::path, MonoFont::size);
+                ui.monoText(run, text, paint.fg);
             text.clear();
         };
         for (int column = 0; column < columns;) {

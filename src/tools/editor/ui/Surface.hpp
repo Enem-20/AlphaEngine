@@ -32,7 +32,7 @@ class Surface {
     bool local_{};
     // Keep the existing offsets of fields shared with previously built preview modules.
     CursorShape cursor_{CursorShape::Arrow};
-    Element* take(Box area) {
+    Element* take(Box area, bool gridText = false) {
         if (local_) {
             area.x += dx_;
             area.y += dy_;
@@ -71,13 +71,16 @@ class Surface {
             elements_.push_back({*rect, *image, *label});
         }
         auto& node = elements_[used_++];
+        const int logicalX = area.x;
         area = pixels(area);
         auto& rect = *node.rect;
         rect.parent = view_ ? view_->root : canvas_;
         rect.visible = true;
-        rect.x = area.x - (view_ ? view_->left : 0);
+        // Adjacent syntax runs must retain the same fractional column origin.
+        const float left = gridText ? display_.horizontal(logicalX) : float(area.x);
+        rect.x = left - (view_ ? view_->left : 0);
         rect.y = area.y - (view_ ? view_->top : 0);
-        rect.width = area.w;
+        rect.width = area.x + area.w - left;
         rect.height = area.h;
         rect.order = 10000 + int(used_);
         return &node;
@@ -341,20 +344,38 @@ class Surface {
         fill({b.x, b.y, 1, b.h}, color);
         fill({b.x + b.w - 1, b.y, 1, b.h}, color);
     }
-    void textWithFont(Box area, std::string_view text, unsigned color, std::string_view font, float size,
-                      bool center = false) {
-        if (auto* el = take(area)) {
+  private:
+    void label(Box area, std::string_view text, unsigned color, std::string_view font, float pixels,
+               bool center, float cellWidth = 0) {
+        if (auto* el = take(area, cellWidth > 0)) {
             el->image->color = 0;
             el->label->text = text;
             el->label->align = center ? "center" : "left";
             el->label->font = font;
-            el->label->size = size * display_.factor();
+            el->label->size = pixels;
+            el->label->cellWidth = cellWidth;
             el->label->color = colors().resolve(color) << 8 | 255;
+        }
+    }
+  public:
+    void textWithFont(Box area, std::string_view text, unsigned color, std::string_view font, float size,
+                      bool center = false) {
+        label(area, text, color, font, size * display_.factor(), center);
+    }
+    void monoText(Box area, std::string_view text, unsigned color, int advance = MonoFont::advance,
+                  bool center = false) {
+        const float cell = display_.horizontal(advance);
+        if (display_.percent() < 100 && cell >= 6.5f) {
+            const auto strike = MonoFont::compact(cell);
+            label(area, text, color, strike.font, strike.pixels, center, cell);
+        } else {
+            textWithFont(area, text, color, MonoFont::path, MonoFont::sizeFor(advance), center);
         }
     }
     void text(Box area, std::string_view text, unsigned color = Palette::text, bool center = false,
               bool mono = false) {
-        textWithFont(area, text, color, mono ? MonoFont::path : "", mono ? MonoFont::size : 14.f, center);
+        if (mono) monoText(area, text, color, MonoFont::advance, center);
+        else textWithFont(area, text, color, "", 14.f, center);
     }
     bool button(Box b, std::string_view title, bool active = false, bool enabled = true) {
         fill(b, active ? Palette::focus : Palette::border);

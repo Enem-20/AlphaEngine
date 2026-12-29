@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -16,6 +17,16 @@ namespace fs = std::filesystem;
 struct Glyph {
     unsigned code, index, width, height, x{}, y{};
 };
+// Terminal graphs use the eight-dot block even when the source face lacks it.
+bool braille(unsigned code) { return code >= 0x2800 && code <= 0x28ff; }
+bool dot(unsigned code, unsigned x, unsigned y, unsigned w, unsigned h) {
+    constexpr unsigned bits[4][2]{{0, 3}, {1, 4}, {2, 5}, {6, 7}};
+    const unsigned col = 2 * x / w, row = 4 * y / h;
+    const unsigned size = std::max(1u, std::min(w / 3, h / 6));
+    return (code & (1u << bits[row][col])) &&
+           x - ((col * 2 + 1) * w / 4 - size / 2) < size &&
+           y - ((row * 2 + 1) * h / 8 - size / 2) < size;
+}
 [[noreturn]] void fail(const char* reason) {
     std::fprintf(stderr, "AlphaBitmapFont: %s\n", reason);
     std::exit(1);
@@ -49,9 +60,9 @@ void extra(std::set<unsigned>& codes, const char* file) {
 
 int main(int argc, char** argv) {
     if (argc < 3 || fs::path(argv[2]).extension() != ".fnt")
-        fail("FONT.ttf OUTPUT.fnt [--size 36] [--width 512] [--extra CHARS.txt] [--no-kerning]");
+        fail("FONT.ttf OUTPUT.fnt [--size 36] [--width 512] [--extra CHARS.txt] [--no-kerning] [--terminal]");
     unsigned size = 36, width = 512;
-    bool kerning = true;
+    bool kerning = true, terminal = false;
     std::set<unsigned> codes;
     for (unsigned c = 32; c <= 126; ++c)
         codes.insert(c);
@@ -63,6 +74,8 @@ int main(int argc, char** argv) {
         std::string_view option(argv[i]);
         if (option == "--no-kerning")
             kerning = false;
+        else if (option == "--terminal")
+            terminal = true;
         else if (++i >= argc)
             fail("Missing option argument");
         else if (option == "--size")
@@ -78,7 +91,26 @@ int main(int argc, char** argv) {
     FT_Face face{};
     if (FT_Init_FreeType(&lib) || FT_New_Face(lib, argv[1], 0, &face) || FT_Set_Pixel_Sizes(face, 0, size))
         fail("Cannot load font");
-    auto render = [&](unsigned index) {
+    if (terminal) {
+        if (!FT_IS_FIXED_WIDTH(face)) fail("Terminal fonts must be monospaced");
+        kerning = false;
+        for (auto [first, last] : {std::pair{0xa0, 0x17f}, {0x370, 0x4ff}, {0x2000, 0x205f},
+                                  {0x2190, 0x23ff}, {0x2500, 0x28ff}})
+            for (int c = first; c <= last; ++c)
+                if (braille(c) || FT_Get_Char_Index(face, c)) codes.insert(c);
+    }
+    const unsigned cell = face->size->metrics.max_advance / 64;
+    const unsigned line = (face->size->metrics.ascender - face->size->metrics.descender) / 64;
+    unsigned rasterWidth = size;
+    auto render = [&](unsigned code, unsigned index) {
+        // Leave a bearing between neighbouring operators at compact widths.
+        // Box drawing, blocks and underscores must still join across cells.
+        const bool join = code == '_' || (code >= 0x2500 && code <= 0x259f);
+        const unsigned pixels = terminal && !join && size > 1 ? size - 1 : size;
+        if (pixels != rasterWidth) {
+            if (FT_Set_Pixel_Sizes(face, pixels, size)) fail("Cannot set glyph width");
+            rasterWidth = pixels;
+        }
         if (FT_Load_Glyph(face, index, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP) ||
             face->glyph->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY)
             fail("Cannot rasterize glyph");
@@ -87,7 +119,11 @@ int main(int argc, char** argv) {
     std::vector<Glyph> glyphs;
     for (auto code : codes) {
         auto index = FT_Get_Char_Index(face, code);
-        auto& bitmap = render(index)->bitmap;
+        if (terminal && braille(code)) {
+            glyphs.push_back({code, index, cell, line});
+            continue;
+        }
+        auto& bitmap = render(code, index)->bitmap;
         glyphs.push_back({code, index, bitmap.width, bitmap.rows});
     }
     std::stable_sort(glyphs.begin(), glyphs.end(), [](auto a, auto b) { return a.height > b.height; });
@@ -121,14 +157,16 @@ int main(int argc, char** argv) {
         << " scaleH=" << height << " pages=1 packed=0\npage id=0 file=\"" << page.filename().string()
         << "\"\nchars count=" << glyphs.size() << '\n';
     for (auto g : glyphs) {
-        auto slot = render(g.index);
-        auto& mask = slot->bitmap;
-        for (unsigned j = 0; j < g.height; ++j)
+        auto slot = terminal && braille(g.code) ? nullptr : render(g.code, g.index);
+        for (unsigned j = 0; j < g.height; ++j) {
+            const auto* row = slot ? slot->bitmap.buffer + std::ptrdiff_t(j) * slot->bitmap.pitch : nullptr;
             for (unsigned i = 0; i < g.width; ++i)
-                pixels[4 * ((g.y + j) * width + g.x + i) + 3] = mask.buffer[std::ptrdiff_t(j) * mask.pitch + i];
+                pixels[4 * ((g.y + j) * width + g.x + i) + 3] = row ? row[i] : 255 * dot(g.code, i, j, g.width, g.height);
+        }
+        const auto advance = terminal ? cell : slot->advance.x / 64;
         out << "char id=" << g.code << " x=" << g.x << " y=" << g.y << " width=" << g.width << " height=" << g.height
-            << " xoffset=" << slot->bitmap_left << " yoffset=" << base - slot->bitmap_top
-            << " xadvance=" << slot->advance.x / 64 << " page=0 chnl=15\n";
+            << " xoffset=" << (slot ? slot->bitmap_left : 0) << " yoffset=" << (slot ? base - slot->bitmap_top : 0)
+            << " xadvance=" << advance << " page=0 chnl=15\n";
     }
     struct Pair {
         unsigned a, b;

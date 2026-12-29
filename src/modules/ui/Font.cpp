@@ -48,8 +48,10 @@ Result<const Fonts::Face*> Fonts::get(const ResourceAccess& host, Token path) {
 }
 
 Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output, const OverlayQuad& bounds,
-                   Token font, Token text, float size, Token align, bool wrapText) {
+                   Token font, Token text, float size, Token align, bool wrapText, float cellWidth) {
     if (text.empty()) return {};
+    if (!std::isfinite(cellWidth) || cellWidth < 0 || cellWidth > 65535)
+        return fail("Invalid UI text cell width");
     if (!(size > 0) || !std::isfinite(size) || size > 65535 ||
         !std::isfinite(bounds.x + bounds.width) || !std::isfinite(bounds.y + bounds.height))
         return fail("Invalid UI text bounds or font size");
@@ -60,23 +62,46 @@ Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
     const auto& face = (*loaded)->font;
     const float scale = size / face.em;
     const float advance = face.lineHeight * scale;
+    const bool grid = cellWidth > 0;
+    const float xMin = grid ? std::round(bounds.x) : bounds.x;
+    const float xMax = grid ? std::round(bounds.x + bounds.width) : bounds.x + bounds.width;
+    // Wrapping and painting must use identical advances, including for spaces,
+    // fallback characters and kerning pairs spanning multi-byte code points.
+    struct Pen {
+        float width{};
+        std::size_t cells{};
+        std::uint32_t previous = UINT32_MAX;
+    };
+    auto place = [&](Pen& pen, std::uint32_t code) -> Letter {
+        if (code == '\r') return {};
+        auto it = face.glyphs.find(code);
+        if (it == face.glyphs.end()) it = face.glyphs.find('?');
+        const auto* glyph = it == face.glyphs.end() ? nullptr : &it->second;
+        if (grid) {
+            const float x = pen.width;
+            pen.width = ++pen.cells * cellWidth;
+            return {glyph, x};
+        }
+        if (!glyph) return {};
+        if (!face.kerning.empty()) {
+            if (auto k = face.kerning.find(pair(pen.previous, it->first)); k != face.kerning.end())
+                pen.width += k->second * scale;
+        }
+        const float x = pen.width;
+        pen.width += glyph->advance * scale;
+        pen.previous = it->first;
+        return {glyph, x};
+    };
     auto split = [&](Token line) -> Status {
         do {
             Token remaining = line;
             std::size_t count = 0, separator = 0;
-            float width = 0;
-            std::uint32_t previous = UINT32_MAX;
+            Pen pen;
             while (!remaining.empty()) {
                 std::uint32_t code;
                 if (!decode(remaining, code)) return fail("Invalid UTF-8 in UI text");
-                auto glyph = face.glyphs.find(code);
-                if (glyph == face.glyphs.end()) glyph = face.glyphs.find('?');
-                if (code != '\r' && glyph != face.glyphs.end()) {
-                    auto kerning = face.kerning.find(pair(previous, glyph->first));
-                    width += (glyph->second.advance + (kerning == face.kerning.end() ? 0 : kerning->second)) * scale;
-                    previous = glyph->first;
-                }
-                if (count && width > bounds.width) break;
+                place(pen, code);
+                if (count && pen.width > bounds.width) break;
                 count = line.size() - remaining.size();
                 if (code == ' ' || code == '\t') separator = count;
             }
@@ -104,31 +129,26 @@ Status Fonts::draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
     while (wrapText ? index < wrapped_.size() : !text.empty()) {
         Token line = wrapText ? wrapped_[index++] : pop(text, '\n');
         line_.clear();
-        float pen = 0;
-        std::uint32_t previous = UINT32_MAX;
+        Pen pen;
         while (!line.empty()) {
             std::uint32_t code;
             if (!decode(line, code)) {
                 output.resize(start);
                 return fail("Invalid UTF-8 in UI text");
             }
-            if (code == '\r') continue;
-            auto it = face.glyphs.find(code);
-            if (it == face.glyphs.end()) it = face.glyphs.find('?');
-            if (it == face.glyphs.end()) continue;
-            const auto& g = it->second;
-            if (auto k = face.kerning.find(pair(previous, it->first)); k != face.kerning.end())
-                pen += k->second * scale;
-            if (g.width && g.height) line_.push_back({&g, pen});
-            pen += g.advance * scale;
-            previous = it->first;
+            const auto letter = place(pen, code);
+            if (letter.glyph && letter.glyph->width && letter.glyph->height) line_.push_back(letter);
         }
-        const float x = bounds.x + (bounds.width - pen) * (align == "left" ? 0.f : align == "center" ? .5f : 1.f);
+        const float x = bounds.x + (bounds.width - pen.width) * (align == "left" ? 0.f : align == "center" ? .5f : 1.f);
+        const float baseline = grid ? std::floor(y) : y;
         for (auto letter : line_) {
             const auto& g = *letter.glyph;
-            const float gx = x + letter.x + g.offsetX * scale, gy = y + g.offsetY * scale;
-            const float left = std::max(gx, bounds.x), top = std::max(gy, bounds.y);
-            const float right = std::min(gx + g.width * scale, bounds.x + bounds.width);
+            // Round the absolute column position only. Rounding the advance or
+            // the start of each coloured run changes spacing further along the line.
+            const float column = grid ? std::round(x + letter.x) : x + letter.x;
+            const float gx = column + g.offsetX * scale, gy = baseline + g.offsetY * scale;
+            const float left = std::max(gx, xMin), top = std::max(gy, bounds.y);
+            const float right = std::min(gx + g.width * scale, xMax);
             const float bottom = std::min(gy + g.height * scale, bounds.y + bounds.height);
             if (right <= left || bottom <= top) continue;
             auto& q = output.emplace_back(bounds);

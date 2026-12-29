@@ -14,7 +14,8 @@ struct ResourcesStub {
         "info face=\"Demo size=99\" size=10\n"
         "common lineHeight=10 scaleW=100 scaleH=50 pages=1 packed=0\n"
         "page id=0 file=\"Atlas one.png\"\n"
-        "chars count=3\n"
+        "chars count=4\n"
+        "char id=32 x=0 y=0 width=0 height=0 xoffset=0 yoffset=0 xadvance=6 page=0\n"
         "char id=65 x=5 y=1 width=6 height=10 xoffset=0 yoffset=0 xadvance=6 page=0\n"
         "char id=1040 x=11 y=1 width=6 height=10 xoffset=0 yoffset=0 xadvance=6 page=0\n"
         "char id=63 x=17 y=1 width=6 height=10 xoffset=0 yoffset=0 xadvance=6 page=0\n"
@@ -51,6 +52,40 @@ int main() {
     CHECK(output[1].window == 2 && output[1].color == box.color && close(output[1].u, .11f));
     auto* first = output[0].texture;
     CHECK(std::string_view(first) == "ui/Atlas one.png");
+
+    // A colour boundary must not change positions, including after a space
+    // or a UTF-8 glyph. Use fractional columns at the editor's two small scales.
+    for (const float pitch : {6.75f, 8.1f}) {
+        const float origin = 13.75f;
+        auto run = [&](int column, std::string_view text, float step) {
+            OverlayQuad area{2, origin + column * pitch, 2, 1000, 15};
+            return cache.draw(host, output, area, {}, text, 10, "left", false, step);
+        };
+        output.clear();
+        MUST(run(0, "AАAAА", pitch));
+        CHECK(output.size() == 5);
+        const auto full = output;
+        output.clear();
+        MUST(run(0, "AА", pitch));
+        MUST(run(2, "AAА", pitch));
+        CHECK(output.size() == full.size());
+        for (unsigned i = 0; i < full.size(); ++i) {
+            CHECK(output[i].x == std::round(origin + i * pitch) && output[i].x == full[i].x);
+            CHECK(output[i].y == 4 && output[i].width == 6 && output[i].height == 10);
+            CHECK(close(output[i].du, .06f) && close(output[i].dv, .2f));
+        }
+        output.clear();
+        MUST(run(0, "A А", pitch));
+        CHECK(output.size() == 2 && output.back().x == std::round(origin + 2 * pitch));
+        output.clear();
+        MUST(run(0, std::string(110, 'A'), pitch));
+        CHECK(output.size() == 110 && output.back().x == std::round(origin + 109 * pitch));
+        CHECK_ERROR(run(0, "A", -pitch));
+        CHECK_ERROR(run(0, "A", std::numeric_limits<float>::quiet_NaN()));
+    }
+    output.clear();
+    MUST(cache.draw(host, output, {2, 0, 0, 14, 30}, {}, "AАA", 10, "left", true, 8.1f));
+    CHECK(output.size() == 3 && output[0].y == 0 && output[1].y == 10 && output[2].y == 20);
 
     output.clear();
     MUST(draw("A\r\n🌊", "right"));

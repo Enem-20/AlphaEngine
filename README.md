@@ -148,6 +148,13 @@ cmake --build build/font
 build/font/AlphaBitmapFont font.ttf assets/ui/font.fnt --size 36 --width 512
 ```
 
+Для масштаба ниже 100% AlphaEditor использует готовые моноширинные шрифты размером 11 и 13 пикселей. Чтобы обновить их, возьмите DejaVu Sans Mono и выполните команды из корня движка. Флаг `--terminal` добавляет псевдографику и символы Брайля для терминала.
+
+```sh
+build/font/AlphaBitmapFont DejaVuSansMono.ttf src/tools/editor/terminal/assets/ui/AlphaEditorTerminal11.fnt --size 11 --terminal
+build/font/AlphaBitmapFont DejaVuSansMono.ttf src/tools/editor/terminal/assets/ui/AlphaEditorTerminal13.fnt --size 13 --terminal
+```
+
 ## Компиляторы и кеш
 
 Менеджер выбирает пару хост и цель из [файла версий](cmake/toolchains/Toolchains.v2.lock.json). Он проверяет кеш, затем локальный архив и HTTPS-репозиторий. По умолчанию выбран [тег toolchains-v2-real192-v1](https://github.com/Enem-20/AlphaEngine/releases/tag/toolchains-v2-real192-v1). До публикации пакетов GitHub может отвечать 404. При недоступности архива сборка продолжается из сабмодулей. При несовпадении SHA-256 сборка останавливается.

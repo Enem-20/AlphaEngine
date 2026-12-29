@@ -42,6 +42,7 @@ class DisplayScale {
     int height() const { return height_; }
     int percent() const { return percent_; }
     float factor() const { return y_; }
+    float horizontal(float units) const { return units * x_; }
     bool identity() const { return x_ == 1 && y_ == 1; }
     Box pixels(Box b) const {
         if (identity()) return b;

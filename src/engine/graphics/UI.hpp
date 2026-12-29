@@ -99,6 +99,9 @@ struct Text {
     std::string align{"center"};
     std::string font;
     bool wrapText{};
+    // Positive values place one glyph per cell on a pixel-aligned grid.
+    // The font size controls the ink independently of the column spacing.
+    float cellWidth{};
 };
 #endif
 

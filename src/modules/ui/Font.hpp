@@ -13,7 +13,8 @@ class Fonts {
 public:
     [[nodiscard]] Status draw(const ResourceAccess& host, std::vector<OverlayQuad>& output,
                               const OverlayQuad& bounds, std::string_view font,
-                              std::string_view text, float size, std::string_view align, bool wrapText = false);
+                              std::string_view text, float size, std::string_view align, bool wrapText = false,
+                              float cellWidth = 0);
 
 private:
     using Glyph = BitmapFont::Glyph;
