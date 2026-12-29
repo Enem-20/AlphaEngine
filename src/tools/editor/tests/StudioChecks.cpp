@@ -10,6 +10,8 @@
 #include "WorldChecks.hpp"
 #include "TerrainChecks.hpp"
 #include "VersionChecks.hpp"
+#include "RecentProjectChecks.hpp"
+#include "ProjectLaunchChecks.hpp"
 
 namespace Editor {
 namespace {
@@ -141,6 +143,8 @@ Status checkStudios(const std::filesystem::path& root) {
     if (auto s = checkAnimation(root / "animation"); !s) return s;
     if (auto s = checkAudioAssets(root / "audio"); !s) return s;
     if (auto s = checkShaderGraph(root / "shaders"); !s) return s;
+    if (auto s = checkRecentProjects(); !s) return s;
+    if (auto s = checkProjectLaunch(root / "project-selection"); !s) return s;
     if (auto s = Vcs::checkVersionControl(root / "version"); !s) return s;
     if (auto s = checkTerrainStudio(root / "terrain"); !s) return s;
     if (auto s = checkWorldEditor(root / "world"); !s) return s;

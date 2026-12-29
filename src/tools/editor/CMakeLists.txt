@@ -5,6 +5,15 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp")
+include(ui/CodeFont.cmake)
+if(PROJECT_IS_TOP_LEVEL)
+    set(editor_fonts "${AlphaEngine_DIR}/ui-assets/ui")
+else()
+    get_target_property(ui_module Alpha::UI SOURCE_DIR)
+    set(editor_fonts "${ui_module}/assets/ui")
+endif()
+alpha_editor_code_font("${editor_fonts}/FiraSans.fnt" "${CMAKE_BINARY_DIR}/bin/assets/ui/Code.fnt")
+install(FILES "${CMAKE_BINARY_DIR}/bin/assets/ui/Code.fnt" DESTINATION bin/assets/ui)
 set(editor_system_includes "")
 foreach(directory IN LISTS CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
     if(IS_ABSOLUTE "${directory}" AND IS_DIRECTORY "${directory}")
@@ -29,6 +38,7 @@ alpha_editor_regex(AlphaEditor)
 set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
+    "${editor_sources}/project/ProjectLauncher.cpp"
     "${editor_sources}/vcs/RevisionJob.cpp"
     "${editor_sources}/vcs/VersionStudio.cpp"
     "${editor_sources}/vcs/LocalChanges.cpp"

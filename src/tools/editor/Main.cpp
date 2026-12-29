@@ -1,4 +1,6 @@
 #include "ProjectBuild.hpp"
+#include "ProjectLauncher.hpp"
+#include "RecentProjects.hpp"
 #include "vcs/DiffView.hpp"
 #include "vcs/WorkspaceBinding.hpp"
 #include "tests/WorkspaceChecks.hpp"
@@ -11,7 +13,7 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
     if (argc >= 2 && std::string_view(argv[1]) == "--diff") return Editor::Vcs::externalDiff(argc, argv);
     Editor::Vcs::WorkspaceBinding versioning;
     if (argc == 3 && std::string_view(argv[1]) == "--sync-assets") {
-        const auto root = Editor::ProjectBuild::projectRoot(argv[2]);
+        const auto root = Editor::ProjectLocation::root(argv[2]);
         if (root.empty()) {
             std::cerr << "Expected an AlphaEngine project directory\n";
             return 1;
@@ -24,20 +26,14 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
         std::cout << "Synchronized asset GUIDs and references in " << root << '\n';
         return 0;
     }
-    const bool interactive = std::none_of(argv + 1, argv + argc, [](std::string_view flag) {
-        return flag == "--check-editor" || flag == "--check-scenes" || flag == "--headless";
-    });
-    auto assets = [&](const auto& root) {
-        versioning.start(root, interactive);
-        return Editor::ProjectAssets::synchronize(root);
-    };
-    if (!Editor::ProjectBuild{Editor::project}.open(argc, argv, assets)) {
-        std::cerr << "Usage: AlphaEditor <project directory> [options] or AlphaEditor --sync-assets <project directory>\nCannot open or build game module\n";
+    auto report = [](const auto& result) {
+        std::cerr << result.error() << '\n';
         return 1;
-    }
-    auto& project = Editor::project;
+    };
+    auto requested = Editor::ProjectLocation::requested(argc, argv);
+    if (!requested) return report(requested);
     bool check = false, scenes = false;
-    auto options = Game::parseLaunch(argc, argv, project.name.c_str(),
+    auto options = Game::parseLaunch(argc, argv, "AlphaEditor",
                                      [&](std::string_view flag, int&, int, char**) -> Status {
                                          if (flag == "--check-scenes") {
                                              scenes = true;
@@ -48,12 +44,32 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
                                          check = true;
                                          return {};
                                      });
-    auto report = [](const auto& result) {
-        std::cerr << result.error() << '\n';
-        return 1;
+    if (!options) return report(options);
+    const bool interactive = !check && !scenes && !options->config.headless;
+    auto& project = Editor::project;
+    auto prepare = [&](const std::filesystem::path& directory) {
+        Editor::EditorProject candidate;
+        auto assets = [&](const auto& root) {
+            versioning.start(root, interactive);
+            return Editor::ProjectAssets::synchronize(root);
+        };
+        if (!Editor::ProjectBuild{candidate}.open(directory, assets)) return false;
+        project = std::move(candidate);
+        return true;
     };
-    if (!options)
-        return report(options);
+    if (requested->empty()) {
+        if (check || scenes || (!interactive && !options->frames)) {
+            std::cerr << "Expected a project directory for non-interactive launch\n";
+            return 1;
+        }
+        auto opened = Editor::launchProjects(argv[0], *options, prepare);
+        if (!opened) return report(opened);
+        if (!*opened) return 0;
+    } else if (!prepare(*requested)) {
+        std::cerr << "Cannot open or build game module in " << *requested << '\n';
+        return 1;
+    }
+    options->name = project.name.c_str();
     options->config.windowTitle = project.title.c_str();
     options->config.width = 1360;
     options->config.height = 810;
@@ -83,6 +99,10 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
             workspace.capture();
         if (auto result = workspace.start(); !result)
             return result;
+        if (interactive && !options->frames) {
+            if (auto status = Editor::RecentProjects{}.remember(project.root); !status)
+                std::cerr << "Cannot save recent projects: " << status.error() << '\n';
+        }
         if (scenes) return Editor::WorkspaceChecks{workspace}.checkScenes();
         if (check) {
             auto script = path.parent_path() / "test.lua";

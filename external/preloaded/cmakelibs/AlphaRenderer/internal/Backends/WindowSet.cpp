@@ -68,7 +68,13 @@ Status WindowSet::configure(WindowView& view, const Pending& command) {
                 SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_CROSSHAIR
             };
             cursors_[index] = SDL_CreateSystemCursor(shapes[index]);
-            if (!cursors_[index]) return fail(SDL_GetError());
+            // Some window backends accept mouse input but have no system cursors.
+            // The default cursor belongs to SDL and must stay out of our owning cache.
+            if (!cursors_[index]) {
+                SDL_ClearError();
+                SDL_SetCursor(SDL_GetDefaultCursor());
+                return {};
+            }
         }
         SDL_SetCursor(cursors_[index]);
     }

@@ -126,6 +126,11 @@ int main() {
     frame();
     const auto first = SDL_GetWindowID(backend.primary), second = SDL_GetWindowID(backend.secondary);
     CHECK(first && second);
+    // The dummy driver cannot create system cursors. Hovering a field must
+    // still allow the frame and subsequent pointer events to be processed.
+    MUST(main.setCursor(CursorShape::Text));
+    frame();
+    MUST(main.setCursor(CursorShape::Arrow));
     windowEvent(second, SDL_EVENT_WINDOW_FOCUS_GAINED);
     button(second, true, 17.5f, 20);
     button(first, true, 3, 4, SDL_BUTTON_RIGHT);
