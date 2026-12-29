@@ -119,6 +119,9 @@ public:
     [[nodiscard]] auto assetRevision() const { return resources().revision(); }
     bool shouldQuit() const noexcept { return device().shouldQuit(); }
     [[nodiscard]] Status shutdown() { return state_->stop(); }
+    [[nodiscard]] Status advanceScripts(float dt, GameInput input) {
+        return state_->access().frame([&] { return state_->advanceScripts(dt, input); });
+    }
     [[nodiscard]] Status tick(float dt) { return tick(dt, true, [] {}); }
     template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate) {
         return state_->tick(dt, simulate, static_cast<F&&>(afterUpdate));

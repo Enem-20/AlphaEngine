@@ -42,6 +42,31 @@ if(TARGET AlphaPortableLua AND (NOT DEFINED ALPHA_GAME_LUA OR ALPHA_GAME_LUA))
         target_include_directories(test_world_levels PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/world_levels" "${world_template}")
         target_compile_definitions(test_world_levels PRIVATE ALPHA_SCENE_SCREENS=1 ALPHA_GAME_SCENES=1)
         add_test(NAME world_levels COMMAND test_world_levels)
+        alpha_add_game(test_scene_effects OWN_MAIN MAIN physics_effects/main.cpp
+            ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+        target_sources(test_scene_effects PRIVATE "${world_template}/SceneConstruction.cpp"
+            "${world_template}/ComponentRegistry.cpp" ${world_defaults})
+        target_include_directories(test_scene_effects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/physics_effects" "${world_template}")
+        target_compile_definitions(test_scene_effects PRIVATE ALPHA_GAME_SCENES=1 ALPHA_PHYSICS_3D=1
+            ALPHA_PORTABLE_3D=1 ALPHA_SCENE_ADVANCED_PHYSICS=1 ALPHA_SCENE_VEHICLES=1
+            ALPHA_SCENE_RAGDOLLS=1 ALPHA_SCENE_FRACTURES=1)
+        add_test(NAME scene_effects COMMAND test_scene_effects)
+        alpha_add_game(test_scene_npc OWN_MAIN MAIN npc/main.cpp
+            ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+        target_sources(test_scene_npc PRIVATE "${world_template}/SceneConstruction.cpp"
+            "${world_template}/ComponentRegistry.cpp" ${world_defaults})
+        target_include_directories(test_scene_npc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/npc" "${world_template}")
+        target_compile_definitions(test_scene_npc PRIVATE ALPHA_GAME_SCENES=1 ALPHA_PHYSICS_3D=1
+            ALPHA_PORTABLE_3D=1 ALPHA_SCENE_NPCS=1)
+        add_test(NAME scene_npc COMMAND test_scene_npc)
+        alpha_add_game(test_simulation CUSTOM_ENTRY MAIN ../simulation.cpp SCRIPTS OFF LUA OFF
+            ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+        target_compile_definitions(test_simulation PRIVATE ALPHA_SCENE_FIXED_HZ=60 ALPHA_SCENE_INTERPOLATION=1)
+        add_test(NAME simulation COMMAND test_simulation)
+        alpha_add_game(test_packed_simulation OWN_MAIN MAIN ../simulation.cpp
+            ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
+        target_compile_definitions(test_packed_simulation PRIVATE ALPHA_SCENE_FIXED_HZ=60 ALPHA_SCENE_INTERPOLATION=1)
+        add_test(NAME packed_simulation COMMAND test_packed_simulation)
     endif()
     alpha_add_game(test_packed_world_scripts OWN_MAIN MAIN ../world_scripts.cpp LUA scene_lua
         LIMITS "${CMAKE_CURRENT_SOURCE_DIR}/fixed_restore.json"

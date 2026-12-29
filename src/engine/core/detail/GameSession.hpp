@@ -125,6 +125,13 @@ struct GameSession {
         return device.present(dt, frame.frame(extra ? extra->window : 0));
     }
 
+    [[nodiscard]] Status advanceScripts(float dt, GameInput keys) {
+        if (!drawScene) return {};
+        auto& world = *active->objects.value;
+        if (auto status = world.tick(dt, keys, device.jobs()); !status) return status;
+        return active->behaviours.tick(dt, world, device.jobs());
+    }
+
     template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate, const RenderFrame* extra = nullptr) {
         return access().frame([&] { return runFrame(dt, simulate, afterUpdate, extra); });
     }
@@ -137,10 +144,8 @@ private:
             ~Reset() { s.layers.reset(); }
         } reset{*this};
         const auto keys = device.input();
-        if (simulate && drawScene) {
-            auto& world = *active->objects.value;
-            if (auto status = world.tick(dt, keys, device.jobs()); !status) return status;
-            if (auto status = active->behaviours.tick(dt, world, device.jobs()); !status) return status;
+        if (simulate) {
+            if (auto status = advanceScripts(dt, keys); !status) return status;
         }
         if (auto status = invokeChecked(afterUpdate); !status) return status;
         return present(keys, dt, extra);

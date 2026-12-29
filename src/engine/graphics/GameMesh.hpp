@@ -24,7 +24,8 @@ using GameMeshRenderer = FixedMeshRenderer<GameLimits::dynamic ? 0 : GameLimits:
 #endif
 
 #if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
-[[nodiscard]] inline Status collectLighting(Lighting3D& lighting, auto&& eachObject) {
+[[nodiscard]] inline Status collectLighting(Lighting3D& lighting, auto&& eachObject,
+                                          const RenderInterpolation* poses = nullptr) {
     Status result;
     auto visible = [&](const auto& object) {
         if (!result || !object.active()) return false;
@@ -33,7 +34,7 @@ using GameMeshRenderer = FixedMeshRenderer<GameLimits::dynamic ? 0 : GameLimits:
     };
     eachObject([&](unsigned, const auto& object) {
         if (!visible(object)) return;
-        const auto& pose = object.transform();
+        const auto& pose = detail::displayPose(poses, object, object.transform());
         if (const auto* light = object.template getComponent<Light3D>(); light && !lighting.add(pose, *light))
             result = fail("Invalid 3D light or light capacity exceeded");
         if (const auto* probe = object.template getComponent<ReflectionProbe3D>(); probe && !lighting.add(pose, *probe))
@@ -44,7 +45,7 @@ using GameMeshRenderer = FixedMeshRenderer<GameLimits::dynamic ? 0 : GameLimits:
         if (!visible(object)) return;
         const auto* surface = object.template getComponent<Surface3D>();
         if (surface && !surface->castShadows) return;
-        auto transform = object.transform();
+        auto transform = detail::displayPose(poses, object, object.transform());
         if (const auto* d = object.template getComponent<Drawable>(); d && !d->empty() && d->space == "world") {
             transform.scale.x *= d->width;
             transform.scale.y *= d->height;
@@ -89,7 +90,9 @@ inline Status drawLitMesh(GameMeshRenderer& renderer, const Transform& t,
 }
 
 inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto& resources,
-                           [[maybe_unused]] const Lighting3D* lighting = nullptr) {
+                           [[maybe_unused]] const Lighting3D* lighting = nullptr,
+                           const RenderInterpolation* poses = nullptr) {
+    const auto& pose = displayPose(poses, object, object.transform());
     auto draw = [&](const Transform& t, const auto* vertices, unsigned count, const auto* indices,
                     unsigned size, unsigned tint, bool screen) -> Status {
 #if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
@@ -122,7 +125,7 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
         // MeshLod has no such column, so also omit the projection code.
         if (const auto* lod = object.template getComponent<MeshLod>()) {
             if (!lod->valid()) return fail("Invalid MeshLod distances or bounds");
-            model = renderer.lodModel(*lod, mesh->model, object.transform());
+            model = renderer.lodModel(*lod, mesh->model, pose);
             if constexpr (requires { resources.requestDetail(model->path); }) {
                 const auto* fallback = !lod->distant.path.empty() ? &lod->distant :
                                        !lod->medium.path.empty() ? &lod->medium : &mesh->model;
@@ -131,7 +134,7 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
         }
 #endif
         if (model) {
-            if (auto status = drawModel(object.transform(), *model, false, tint); !status) return status;
+            if (auto status = drawModel(pose, *model, false, tint); !status) return status;
         }
     }
     const auto* drawable = object.template getComponent<Drawable>();
@@ -147,7 +150,7 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
         return fail("Drawable expects one geometry source");
     for (auto dim : {d.width, d.height, d.depth})
         if (!(dim > 0 && material_storage::finite(dim))) return fail("Invalid drawable dimensions");
-    auto t = object.transform();
+    auto t = pose;
     t.scale.x *= d.width;
     t.scale.y *= d.height;
     t.scale.z *= d.depth;

@@ -475,7 +475,12 @@ public:
     }
     ScenePhysics physics;
     float pixelsPerUnit{16};
-    Status simulate(Runtime& runtime, float dt, auto&& before, float step = 1.f / 60) {
+#if ALPHA_SCENE_FIXED_HZ
+    static constexpr float physicsStep = 1.f / ALPHA_SCENE_FIXED_HZ;
+#else
+    static constexpr float physicsStep = 1.f / 60;
+#endif
+    Status simulate(Runtime& runtime, float dt, auto&& before, float step = physicsStep) {
         auto find = [&](unsigned i) { return object(runtime, i); };
         const auto membership = runtime.membershipRevision();
         if (!membership) return Alpha::Engine::fail(membership.error());
@@ -572,8 +577,12 @@ public:
             const auto& after = owner->transform();
             if (Layout::same(before, after))
                 continue;
-            if (auto* child = object(runtime, i))
+            if (auto* child = object(runtime, i)) {
+#if ALPHA_PHYSICS_3D && (ALPHA_EDITOR || ALPHA_SCENE_VEHICLES || ALPHA_SCENE_RAGDOLLS || ALPHA_SCENE_FRACTURES)
+                if (Alpha::Engine::Physics::SceneEffects::ownsTransform(*child)) continue;
+#endif
                 Layout::follow(child->transform(), before, after);
+            }
         }
         for (unsigned i = 0; i < active_.branchCount; ++i) {
             auto index = active_.branches[i];
@@ -700,7 +709,7 @@ public:
                 const auto* layer = item->getComponent<RenderLayer>();
                 if ((layer && !layer->visible) || !((channels ? channels->mask : ~0u) & (bits ? bits->bits : 1u))) continue;
 #endif
-                if (auto status = clip->paint(runtime, active_.seconds, item->transform(), *shape,
+                if (auto status = clip->paint(runtime, active_.seconds, runtime.draw().pose(*item), *shape,
                                               area.x, area.y, float(area.width) / scene.canvasWidth); !status) return status;
 #if !ALPHA_PS1
                 if (mixed || item->getComponent<RenderMask>() || item->getComponent<RenderLayer>())
@@ -743,7 +752,7 @@ public:
 #endif
                     visit(i + 1, *item);
                 }
-            });
+            }, runtime.draw().interpolation());
             if (!status) return status;
         }
         auto surface = [&](unsigned i) {
@@ -752,7 +761,7 @@ public:
         };
 #endif
         return Layout::render(
-            runtime, viewport, eye->transform(), *eye->getComponent<Camera3D>(), objectCount(),
+            runtime, viewport, runtime.draw().pose(*eye), *eye->getComponent<Camera3D>(), objectCount(),
             [&](unsigned i) -> Layout::Mesh {
                 auto* item = object(runtime, i);
                 if (!item || !item->active())
@@ -765,7 +774,7 @@ public:
                 if ((layer && !layer->visible) || !((cameraView ? cameraView->mask : ~0u) & (layers ? layers->bits : 1u)))
                     return {Layout::Role::Camera, {}, 0};
 #endif
-                auto transform = item->transform();
+                auto transform = runtime.draw().pose(*item);
                 const Material* paint = item->getComponent<Material>();
 #if !ALPHA_PS1 || ALPHA_SCENE_MULTI_RENDERER
                 if (const auto* separate = item->getComponent<Layout::PrimitiveMaterial>()) {

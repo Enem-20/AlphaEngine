@@ -23,6 +23,32 @@ class PlayerPorts {
 #endif
 
   public:
+    // Copy sampled values only. Gamepad handles stay with the device that polled them.
+    void transfer(const PlayerPorts& source, auto&& copy) {
+#if ALPHA_PS1
+        for (unsigned i = 0; i < 2; ++i) copy(ports_[i].commands, source.ports_[i].commands);
+#else
+        copy(primary_.commands, source.primary_.commands);
+        for (auto& [id, slot] : ports_) slot.active = false;
+        for (const auto& [id, slot] : source.ports_) {
+            if (!slot.active) continue;
+            auto& target = ports_[id];
+            target.active = true;
+            copy(target.commands, slot.commands);
+        }
+        for (auto it = ports_.begin(); it != ports_.end();)
+            if (!it->second.active) it = ports_.erase(it);
+            else ++it;
+#endif
+    }
+    void eachCommand(auto&& visit) {
+#if ALPHA_PS1
+        for (auto& port : ports_) visit(port.commands);
+#else
+        visit(primary_.commands);
+        for (auto& [id, port] : ports_) if (port.active) visit(port.commands);
+#endif
+    }
     const Commands& forPlayer(int player) const {
         static constexpr Commands idle{};
 #if ALPHA_PS1

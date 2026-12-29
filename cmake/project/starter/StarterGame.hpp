@@ -15,6 +15,9 @@
 #endif
 
 #include <Alpha/Engine/GameHud.hpp>
+#if ALPHA_GAME_SCENES && ALPHA_SCENE_FIXED_HZ
+#include <Alpha/Engine/Simulation.hpp>
+#endif
 
 namespace Gameplay {
 
@@ -23,6 +26,29 @@ struct StarterGame {
 #if ALPHA_GAME_SCENES
     Scenes scenes;
     StarterSchedule<GameSystems> controls;
+#if ALPHA_SCENE_FIXED_HZ
+    struct Commands {
+        LevelInputSystem::Resource frame;
+#if ALPHA_GAME_DIALOGUE
+        Alpha::Engine::UI::DialogueInput dialogue;
+#endif
+        void mergeInput(const Commands& next) {
+            frame.mergeInput(next.frame);
+#if ALPHA_GAME_DIALOGUE
+            dialogue.mergeInput(next.dialogue);
+#endif
+        }
+        void consumeEdges() {
+            frame.consumeEdges();
+#if ALPHA_GAME_DIALOGUE
+            dialogue.consumeEdges();
+#endif
+        }
+    };
+    Commands sampled;
+    Alpha::Engine::Game::SceneSimulation<Commands> fixed;
+    auto& simulation() noexcept { return fixed; }
+#endif
 #endif
 
 #if ALPHA_GAME_DIALOGUE
@@ -81,6 +107,34 @@ struct StarterGame {
     }
 
     Alpha::Engine::Status frame(Alpha::Engine::Runtime& runtime, float dt) {
+#if ALPHA_GAME_SCENES && ALPHA_SCENE_FIXED_HZ
+        if (!fixed.replay.playing()) {
+#if ALPHA_GAME_DIALOGUE
+            sampled.dialogue = Alpha::Engine::UI::DialogueInput::read(runtime);
+#if ALPHA_GAMEPAD && !ALPHA_PS1
+            sampled.dialogue.applyPad(controls.samplePrimaryPad());
+#endif
+#endif
+            if (auto result = controls.read(runtime, scenes, sampled.frame); !result) return result;
+        }
+        auto update = [&](float step, const Commands& commands) -> Alpha::Engine::Status {
+#if ALPHA_GAME_DIALOGUE
+            const bool active = dialogue.active();
+            const auto& input = commands.dialogue;
+            panel.update(dialogue, input, input.use, viewport(runtime), step);
+            if (active || dialogue.active()) return {};
+#endif
+            return controls.update(runtime, scenes, step,
+                                   [&](unsigned port) { return commands.frame.read(port); });
+        };
+        if (auto result = fixed.advance(runtime, scenes, dt, [&]() -> const Commands& { return sampled; },
+                                        update, [](auto&) {}); !result) return result;
+        if (auto result = hud.update(runtime, dt, scenes); !result) return result;
+        return runtime.tick(dt, false, [&] {
+            fixed.prepare(runtime, scenes);
+            return paint(runtime);
+        });
+#else
 #if ALPHA_GAME_DIALOGUE
         auto input = Alpha::Engine::UI::DialogueInput::read(runtime);
 #if ALPHA_GAMEPAD && !ALPHA_PS1
@@ -109,6 +163,7 @@ struct StarterGame {
         });
 #else
         return runtime.tick(dt);
+#endif
 #endif
     }
 };

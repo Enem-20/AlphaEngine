@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Alpha/Contracts/RenderFrame.hpp>
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+#include <Alpha/Engine/RenderInterpolation.hpp>
+#endif
 #include <type_traits>
 #include <cstddef>
 #if ALPHA_PS1
@@ -9,6 +12,23 @@
 #include <Alpha/Contracts/Result.hpp>
 
 namespace Alpha::Engine {
+
+class RenderInterpolation;
+namespace detail {
+inline const RenderInterpolation* frameInterpolation(const auto& output) {
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+    if constexpr (requires { output.interpolation(); }) return output.interpolation();
+#endif
+    return nullptr;
+}
+inline const Transform& displayPose(const RenderInterpolation* poses, const auto& object, const Transform& current) {
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+    if constexpr (requires { object.id(); })
+        if (poses) return poses->pose(object.id(), current);
+#endif
+    return current;
+}
+}
 
 #if ALPHA_PS1
 namespace detail {
@@ -123,6 +143,7 @@ public:
                 if (!status || !object.active()) return;
                 const auto* transform = object.template getComponent<Transform>();
                 if (!transform) return;
+                transform = &detail::displayPose(detail::frameInterpolation(output), object, *transform);
                 if constexpr (requires(const Rectangle*& r) { cached(object, r); }) {
                     const Rectangle* hit = nullptr;
                     if (cached(object, hit)) {

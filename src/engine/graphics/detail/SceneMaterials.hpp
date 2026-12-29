@@ -222,13 +222,14 @@ template<class Scene, class Storage>
 [[nodiscard]] Status renderScene(Scene& scene, GameFrame& frame, Storage& storage,
                                  GameMeshRenderer* meshes = nullptr, unsigned width = 0, unsigned height = 0,
                                  [[maybe_unused]] bool nativeGeometry = false, RectangleCache* cache = nullptr) {
+    const auto* poses = frameInterpolation(frame);
 #if ALPHA_PS1
     if constexpr (requires { scene.membershipRevision(); }) {
         if (cache) cache->sync(scene.membershipRevision());
     } else cache = nullptr;
     const auto& objects = scene;
 #if ALPHA_SCENE_VIEW_COMPONENTS
-    const FixedCamera camera{scene};
+    const FixedCamera camera{scene, poses};
 #endif
 #else
     auto& objects = scene;
@@ -259,26 +260,30 @@ template<class Scene, class Storage>
 #endif
                         visit(object.id(), object);
                     });
-                });
+                }, poses);
                 if (!status) return status;
             }
             lighting = &lights;
 #endif
             auto custom = [&](const auto& object, std::invocable auto&& draw) -> Status {
                 unsigned tint = 0xffffff;
+                const auto& pose = displayPose(poses, object, object.transform());
 #if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
                 const auto* surface = object.template getComponent<Surface3D>();
                 if (surface && !surface->valid()) return fail("Invalid 3D surface");
                 if (lights.active() || (surface && (surface->baked || surface->emissive > 0)))
-                    tint = lights.shade(object.id(), object.transform(), meshes->eye(),
+                    tint = lights.shade(object.id(), pose, meshes->eye(),
                                         surface ? *surface : Surface3D{}).tint(tint);
 #endif
-                return atlas.mesh(storage, object, *meshes, draw, tint);
+                return atlas.mesh(storage, object, *meshes, [&] {
+                    if constexpr (requires { draw(&pose); }) return draw(&pose);
+                    else return draw();
+                }, tint);
             };
             auto all = [&](const auto& object, auto&& draw) {
                 if constexpr (std::is_same_v<std::remove_reference_t<decltype(draw)>, std::nullptr_t>)
                     return atlas.mesh(storage, object, *meshes,
-                        [&] { return drawGeometry(*meshes, object, storage, lighting); });
+                        [&] { return drawGeometry(*meshes, object, storage, lighting, poses); });
                 else return custom(object, draw);
             };
 #if ALPHA_PS1

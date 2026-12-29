@@ -9,6 +9,7 @@
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Engine/RenderQuality.hpp>
+#include <Alpha/Engine/RenderInterpolation.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_opengl.h>
@@ -254,6 +255,26 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
         return result;
     };
     const auto basic = capture();
+    // Two simulation endpoints miss the centre. The presentation at half
+    // a tick must match the original centred mesh without changing the ECS.
+    struct Moving {
+        GameObject* actor;
+        unsigned objectCount() const { return 1; }
+        GameObject* object(Runtime&, unsigned) const { return actor; }
+    } moving{left};
+    RenderInterpolation history;
+    left->transform().position.x = -2;
+    MUST(history.capture(runtime, moving));
+    left->transform().position.x = 2;
+    const auto endpoint = capture();
+    CHECK(endpoint.red != basic.red);
+    history.prepare(runtime, moving, .5f);
+    runtime.draw().interpolation(&history);
+    const auto halfway = capture();
+    CHECK(halfway.red == basic.red && halfway.total == basic.total);
+    CHECK(left->transform().position.x == 2 && !runtime.draw().interpolation());
+    CHECK(capture().red == endpoint.red);
+    left->transform().position.x = 0;
     *quality = RenderQuality::preset(Preset::Balanced);
     const auto lit = capture();
     CHECK(lit.red > lit.blue + 80);

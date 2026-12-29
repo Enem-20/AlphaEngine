@@ -257,12 +257,16 @@ class ScenePhysics {
             return extra_.withSteps(count, [&]() -> Status {
                 auto resources = runtime.resources();
                 Status status;
-                advance(dt, find, [&](float time) {
-                    before(time);
-                    extra_.capture(find);
-                }, step, [&](float time) {
+                advance(dt, find, before, step, [&](float time) {
                     status = extra_.resolve(selected, resources, time, units, sourceIds);
                     return bool(status);
+                }, [&]([[maybe_unused]] float time) {
+#if ALPHA_SCENE_PHYSICS_EFFECTS
+                    status = extra_.prepare(selected, resources, time, sourceIds);
+                    if (!status) return false;
+#endif
+                    extra_.capture(find);
+                    return true;
                 });
                 return status;
             });
@@ -272,14 +276,16 @@ class ScenePhysics {
         return {};
     }
 
-    template<class After = std::nullptr_t>
-    void advance(float dt, auto&& find, auto&& before, float step = 1.f / 60, After after = nullptr) {
+    template<class After = std::nullptr_t, class Prepare = std::nullptr_t>
+    void advance(float dt, auto&& find, auto&& before, float step = 1.f / 60, After after = nullptr,
+                 Prepare prepare = nullptr) {
         if (!(step >= .0001f && step <= 1.f) || !(dt >= 0) || !std::isfinite(dt))
             return;
         elapsed_ += dt < .1f ? dt : .1f;
         while (elapsed_ >= step) {
             elapsed_ -= step;
             before(step);
+            if constexpr (!std::is_same_v<Prepare, std::nullptr_t>) if (!prepare(step)) break;
 #if ALPHA_PHYSICS_2D
             flat.tick(decltype(flat)::Time(step), find);
 #endif

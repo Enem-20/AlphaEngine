@@ -5,6 +5,10 @@
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/detail/GameBuffer.hpp>
+#if ALPHA_PHYSICS_3D && (ALPHA_SCENE_VEHICLES || ALPHA_SCENE_RAGDOLLS || ALPHA_SCENE_FRACTURES || ALPHA_EDITOR)
+#include <Alpha/Engine/SceneEffects.hpp>
+#define ALPHA_SCENE_PHYSICS_EFFECTS 1
+#endif
 #if ALPHA_PS1
 #include <Alpha/Engine/detail/GameArenas.hpp>
 #else
@@ -213,6 +217,9 @@ void resolve(const Step& hit, Vec3 relative, Transform& a, Body& body, Transform
 class AdvancedPhysics {
     enum : unsigned { Mesh = 1, Continuous = 2, Joints = 4 };
     unsigned features_{};
+#if ALPHA_SCENE_PHYSICS_EFFECTS
+    [[no_unique_address]] SceneEffects effects_;
+#endif
 #if ALPHA_PS1
     constraints::Step* steps_{};
 #else
@@ -393,6 +400,9 @@ class AdvancedPhysics {
         if (item.template getComponent<MeshCollider3D>() || item.template getComponent<ConvexCollider3D>())
             features_ |= Mesh;
         if (item.template getComponent<Joint3D>()) features_ |= Joints;
+#if ALPHA_SCENE_PHYSICS_EFFECTS
+        features_ |= SceneEffects::features(item);
+#endif
 #endif
 #if ALPHA_PHYSICS_2D
         if (item.template getComponent<Joint2D>()) features_ |= Joints;
@@ -426,6 +436,16 @@ class AdvancedPhysics {
             if (auto* object = find(i)) steps_[i].start = object->transform().position;
         }
     }
+#if ALPHA_SCENE_PHYSICS_EFFECTS
+    Status prepare(auto&& selected, const auto& resources, float dt, std::span<const unsigned> sourceIds) {
+        if (!(features_ & SceneEffects::All)) return {};
+        auto solid = [&](unsigned i) { return selected(3, i); };
+        auto geometry = [&](const auto& object, auto visit) {
+            return constraints::geometry(object, resources, visit, &surfaces_);
+        };
+        return effects_.before(features_, count_, solid, sourceIds, geometry, dt);
+    }
+#endif
     Status resolve(auto&& selected, const auto& resources, float dt, float units, std::span<const unsigned> sourceIds) {
 #if ALPHA_PHYSICS_2D
         auto flat = [&](unsigned i) { return selected(2, i); };
@@ -444,6 +464,9 @@ class AdvancedPhysics {
         }
         if (features_ & Joints)
             if (auto status = joints<3>(solid, dt, 1, sourceIds); !status) return status;
+#if ALPHA_SCENE_PHYSICS_EFFECTS
+        return effects_.after(features_, count_, solid, sourceIds, dt);
+#endif
 #endif
         return {};
     }

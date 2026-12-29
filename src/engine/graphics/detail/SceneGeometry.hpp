@@ -33,7 +33,9 @@ struct SceneGeometry {
             for (unsigned i = 0; i < scene.extent(); ++i) {
                 if (!scene.at(i).active()) continue;
                 if (auto cell = column->cell(i)) {
-                    auto emit = [&] { return draw(renderer, scene.at(i).transform(), cell.data); };
+                    auto emit = [&](const Transform* pose = nullptr) {
+                        return draw(renderer, pose ? *pose : scene.at(i).transform(), cell.data);
+                    };
                     Status status;
                     if constexpr (std::is_same_v<Paint, std::nullptr_t>) status = emit();
                     else status = paint(scene.at(i), emit);

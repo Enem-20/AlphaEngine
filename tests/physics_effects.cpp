@@ -121,6 +121,40 @@ void fracture() {
     layer.tick(dt, [&](unsigned i) { return parts[i]; });
     CHECK(a->transform().position.z > 4 && b->transform().position.z < 2);
 }
+
+#if !ALPHA_PS1
+void serialization(std::string_view format = {}) {
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}));
+    auto* chassis = MUST(game.createObject("chassis"));
+    auto* front = MUST(game.createObject("front"));
+    auto* torso = MUST(game.createObject("torso"));
+    auto* arm = MUST(game.createObject("arm"));
+    auto* box = MUST(game.createObject("box"));
+    auto* piece = MUST(game.createObject("piece"));
+    const auto a = chassis->id(), b = front->id(), c = torso->id(), d = arm->id(), e = box->id(), f = piece->id();
+    MUST(chassis->addComponent(Vehicle3D{.yawRate = .5f, .input = {.throttle = .75f}}));
+    MUST(front->addComponent(VehicleWheel3D{.spin = 15, .grounded = true, .connected = unsigned(a)}));
+    CHECK(MUST(torso->addComponent(Ragdoll3D{}))->trigger({0, 1, 0}, unsigned(d), {2, 0, 0}));
+    MUST(arm->addComponent(RagdollBone3D{.root = unsigned(c), .joint = {.kind = Joint3D::Fixed, .connected = int(c)}}));
+    CHECK(MUST(box->addComponent(Destructible3D{}))->damage(65, {3, 4, 5}, {0, 2, 0}));
+    MUST(piece->addComponent(FracturePiece3D{.connected = unsigned(e)}))->onSceneCreate(*piece);
+    const auto data = MUST(game.serializeGame(format));
+    MUST(game.destroyObject(f));
+    MUST(game.deserializeGame(data, format));
+    auto* car = game.findObject(a)->getComponent<Vehicle3D>();
+    auto* wheel = game.findObject(b)->getComponent<VehicleWheel3D>();
+    auto* actor = game.findObject(c)->getComponent<Ragdoll3D>();
+    auto* bone = game.findObject(d)->getComponent<RagdollBone3D>();
+    auto* crate = game.findObject(e)->getComponent<Destructible3D>();
+    auto* shard = game.findObject(f)->getComponent<FracturePiece3D>();
+    CHECK(car && car->yawRate == .5f && car->input.throttle == .75f);
+    CHECK(wheel && wheel->connected == a && wheel->spin == 15 && wheel->grounded);
+    CHECK(actor && actor->pending && actor->kick.x == 2 && actor->hitId == d);
+    CHECK(bone && bone->root == c && bone->joint.kind == Joint3D::Fixed);
+    CHECK(crate && crate->pendingDamage == 65 && crate->point.z == 5 && crate->impulse.y == 2);
+    CHECK(shard && shard->initialized && shard->connected == e && !game.findObject(f)->active());
+}
+#endif
 } // namespace
 
 int main() {
@@ -130,4 +164,11 @@ int main() {
     vehicle(IndexedQueries3D(shapes, SpatialIndex(storage), [](unsigned) { return false; }));
     ragdoll();
     fracture();
+#if !ALPHA_PS1
+    serialization();
+#if ALPHA_DOCUMENT_FORMATS && !ALPHA_PACKED_GAME
+    serialization("json");
+    serialization("cbor");
+#endif
+#endif
 }

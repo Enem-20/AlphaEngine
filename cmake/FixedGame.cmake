@@ -49,7 +49,8 @@ function(alpha_fixed_headers sdk)
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             scene/SpatialIndex.hpp scene/SceneSpatial.hpp physics/PhysicsQueries.hpp physics/CharacterController3D.hpp physics/NavMesh.hpp
             physics/AdvancedPhysics.hpp physics/CollisionIndex.hpp physics/CollisionGeometry.hpp physics/PhysicsJoints.hpp physics/PhysicsComponents.hpp
-            physics/AI.hpp physics/PhysicsEffects.hpp
+            physics/AI.hpp physics/NpcComponents.hpp physics/NpcSystem.hpp physics/PhysicsEffects.hpp physics/SceneEffects.hpp
+            core/Simulation.hpp core/InputReplay.hpp graphics/RenderInterpolation.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
             core/Game.hpp core/GameLoop.hpp core/Launch.hpp core/Runtime.hpp core/Shared.hpp core/Settings.hpp scene/GameObject.hpp

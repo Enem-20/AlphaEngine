@@ -36,6 +36,15 @@ struct LevelInputSystem {
 #if ALPHA_PS1
         GameInput ports[2]{};
 
+        void mergeInput(const Resource& next) {
+            for (unsigned i = 0; i < 2; ++i) {
+                auto pressed = ports[i].pressed;
+                ports[i] = next.ports[i];
+                ports[i].pressed |= pressed;
+            }
+        }
+        void consumeEdges() { for (auto& keys : ports) keys.pressed = 0; }
+
         void reset(unsigned count) {
             destination = count;
             controlled = false;
@@ -50,6 +59,20 @@ struct LevelInputSystem {
 #else
         struct Port { unsigned id; GameInput keys; };
         std::vector<Port> ports;
+
+        void mergeInput(const Resource& next) {
+            for (auto& port : ports) {
+                auto pressed = port.keys.pressed;
+                port.keys = next.read(port.id);
+                port.keys.pressed |= pressed;
+            }
+            for (auto port : next.ports) {
+                bool known = false;
+                for (const auto& present : ports) known |= port.id == present.id;
+                if (!known) ports.push_back(port);
+            }
+        }
+        void consumeEdges() { for (auto& port : ports) port.keys.pressed = 0; }
 
         void reset(unsigned count) {
             destination = count;
@@ -275,6 +298,9 @@ public:
     }
     Status paint(Runtime& runtime, Scenes& scenes) {
         return systems_.paint(runtime, scenes);
+    }
+    Status read(Runtime& runtime, Scenes& scenes, LevelInputSystem::Resource& frame) {
+        return devices_.read(runtime, scenes, frame);
     }
 #if ALPHA_GAMEPAD && !ALPHA_PS1
     auto samplePrimaryPad() { return devices_.samplePrimaryPad(); }

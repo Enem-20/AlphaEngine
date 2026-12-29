@@ -10,6 +10,7 @@ struct VehicleInput {
 };
 
 struct VehicleWheel3D {
+    static constexpr auto type = "Alpha.VehicleWheel3D.v1";
     Vec3 mount{};
     float radius{.3f}, travel{.4f};
     bool steering{}, driven{true};
@@ -18,6 +19,23 @@ struct VehicleWheel3D {
     // in degrees. Keep this state with the vehicle, including between frames.
     float compression{}, turn{}, spin{};
     bool grounded{};
+    unsigned connected{}; // Chassis source ID in a level
+
+    static constexpr void editorFields(auto& v, auto&& visit) {
+        visit("connected", v.connected);
+        visit("mountX", v.mount.x);
+        visit("mountY", v.mount.y);
+        visit("mountZ", v.mount.z);
+        visit("radius", v.radius);
+        visit("travel", v.travel);
+        visit("steering", v.steering);
+        visit("driven", v.driven);
+    }
+    bool validSuspension() const {
+        return query::finite(mount) && radius > 0 && travel > 0 &&
+               std::isfinite(radius + travel) && std::isfinite(spin);
+    }
+    bool valid() const { return connected && validSuspension(); }
 
     void place(const Transform& chassis, Transform& wheel) const {
         const Levels::Basis frame(chassis.rotation);
@@ -29,37 +47,63 @@ struct VehicleWheel3D {
 // Suspension and tyre impulses per unit chassis mass. The normal rigid body
 // step still owns gravity, contact with obstacles and position integration.
 struct Vehicle3D {
+    static constexpr auto type = "Alpha.Vehicle3D.v1";
     float acceleration{8}, braking{15}, maxSteering{32}, grip{1.2f};
     float spring{140}, damping{18};
     float yawRate{}; // radians per second about the chassis up axis
+    VehicleInput input{};
+    unsigned wheels{}; // Optional expected count for streamed groups
+
+    static constexpr void editorFields(auto& v, auto&& visit) {
+        visit("wheels", v.wheels);
+        visit("acceleration", v.acceleration);
+        visit("braking", v.braking);
+        visit("maxSteering", v.maxSteering);
+        visit("grip", v.grip);
+        visit("spring", v.spring);
+        visit("damping", v.damping);
+        visit("throttle", v.input.throttle);
+        visit("steering", v.input.steering);
+        visit("brake", v.input.brake);
+    }
+
+    bool valid() const {
+        return acceleration >= 0 && braking >= 0 && maxSteering >= 0 && maxSteering < 90 &&
+               grip >= 0 && spring >= 0 && damping >= 0 &&
+               std::isfinite(acceleration + braking + grip + spring + damping) && std::isfinite(yawRate) &&
+               query::finite({input.throttle, input.steering, input.brake});
+    }
 
     template<bool Indexed>
     bool drive(const PhysicsQueries<3, Indexed>& road, Transform& chassis, RigidBody3D& body,
-               std::span<VehicleWheel3D> wheels, VehicleInput input, float dt, QueryFilter filter = {}) {
+               std::span<VehicleWheel3D> parts, VehicleInput controls, float dt, QueryFilter filter = {}) {
+        return driveOn(road, chassis, body, parts, controls, dt, filter);
+    }
+
+  private:
+    friend class SceneEffects;
+    bool driveOn(const auto& road, Transform& chassis, RigidBody3D& body,
+                 std::span<VehicleWheel3D> parts, VehicleInput controls, float dt, QueryFilter filter) {
         using namespace query;
         using Levels::Basis;
         const auto velocity = joint::velocity(body, 1);
-        if (body.fixed || wheels.empty() || !(dt > 0 && dt <= 1) ||
-            !(acceleration >= 0 && braking >= 0 && maxSteering >= 0 && maxSteering < 90 &&
-              grip >= 0 && spring >= 0 && damping >= 0) ||
-            !std::isfinite(acceleration + braking + grip + spring + damping) || !std::isfinite(yawRate) ||
+        if (body.fixed || parts.empty() || !(dt > 0 && dt <= 1) || !valid() ||
             !finite(chassis.position) || !finite(chassis.rotation) || !finite(velocity) ||
-            !finite({input.throttle, input.steering, input.brake})) return false;
+            !finite({controls.throttle, controls.steering, controls.brake})) return false;
         // Approximate the yaw inertia by equal masses at the wheel mounts.
         float inertia{};
-        for (const auto& wheel : wheels) {
-            if (!finite(wheel.mount) || !(wheel.radius > 0 && wheel.travel > 0) ||
-                !std::isfinite(wheel.radius + wheel.travel) || !std::isfinite(wheel.spin)) return false;
+        for (const auto& wheel : parts) {
+            if (!wheel.validSuspension()) return false;
             inertia += wheel.mount.x * wheel.mount.x + wheel.mount.z * wheel.mount.z;
         }
         if (!std::isfinite(inertia)) return false;
         const Basis frame(chassis.rotation);
-        const float steer = -std::clamp(input.steering, -1.f, 1.f) * maxSteering;
-        const float motor = std::clamp(input.throttle, -1.f, 1.f) * acceleration * dt;
-        const float brake = std::clamp(input.brake, 0.f, 1.f) * braking * dt;
+        const float steer = -std::clamp(controls.steering, -1.f, 1.f) * maxSteering;
+        const float motor = std::clamp(controls.throttle, -1.f, 1.f) * acceleration * dt;
+        const float brake = std::clamp(controls.brake, 0.f, 1.f) * braking * dt;
         Vec3 change{};
         float torque{};
-        for (auto& wheel : wheels) {
+        for (auto& wheel : parts) {
             wheel.turn = wheel.steering ? steer : 0;
             wheel.compression = 0;
             const Vec3 mount = add(chassis.position, frame.world(wheel.mount));
@@ -92,7 +136,7 @@ struct Vehicle3D {
             torque += dot(tangent, tyre);
             wheel.spin = std::fmod(wheel.spin - along * dt / (wheel.radius * Basis::rad), 360.f);
         }
-        joint::velocity(body, add(velocity, mul(change, 1.f / float(wheels.size()))), 1);
+        joint::velocity(body, add(velocity, mul(change, 1.f / float(parts.size()))), 1);
         if (inertia > 1.e-6f) yawRate += torque / inertia;
         if (yawRate) chassis.rotation = joint::compose(frame, Basis({0, yawRate * dt / Basis::rad, 0}));
         return true;
@@ -106,10 +150,67 @@ struct RagdollPart3D {
     RigidBody3D* body{};
     int parent{-1};
     Joint3D joint{.kind = Joint3D::Hinge};
+    unsigned id{}; // Transient source ID used to order a scene rig
+};
+
+struct RagdollBone3D {
+    static constexpr auto type = "Alpha.RagdollBone3D.v1";
+    unsigned root{};
+    Joint3D joint{.kind = Joint3D::Hinge};
+
+    static constexpr void editorFields(auto& v, auto&& visit) {
+        visit("root", v.root);
+        visit("connected", v.joint.connected);
+        visit("kind", v.joint.kind);
+        visit("anchorX", v.joint.anchorX);
+        visit("anchorY", v.joint.anchorY);
+        visit("anchorZ", v.joint.anchorZ);
+        visit("targetX", v.joint.targetX);
+        visit("targetY", v.joint.targetY);
+        visit("targetZ", v.joint.targetZ);
+        visit("axis", v.joint.axis);
+        visit("minimum", v.joint.minimum);
+        visit("maximum", v.joint.maximum);
+    }
+    static constexpr void editorChoices(auto choice) {
+        choice("kind", int(Joint3D::Hinge), "Hinge");
+        choice("kind", int(Joint3D::Fixed), "Fixed");
+        choice("axis", 0, "X");
+        choice("axis", 1, "Y");
+        choice("axis", 2, "Z");
+    }
+    bool valid() const {
+        return root && joint.connected > 0 && joint.valid() && !joint.motorSpeed &&
+               (joint.kind == Joint3D::Hinge || joint.kind == Joint3D::Fixed);
+    }
 };
 
 struct Ragdoll3D {
+    static constexpr auto type = "Alpha.Ragdoll3D.v1";
     unsigned iterations{4};
+    unsigned bones{}; // Expected count excluding the root, zero discovers all attached bones
+    bool pending{}, released{};
+    unsigned hitId{};
+    Vec3 velocity{}, kick{};
+
+    static constexpr void editorFields(auto& v, auto&& visit) {
+        visit("iterations", v.iterations);
+        visit("bones", v.bones);
+        visit("trigger", v.pending);
+    }
+    bool valid() const {
+        return iterations && iterations <= 32 && !(pending && released) &&
+               query::finite(velocity) && query::finite(query::add(velocity, kick));
+    }
+
+    bool trigger(Vec3 speed = {}, unsigned hit = 0, Vec3 impulse = {}) {
+        if (pending || released || !query::finite(speed) || !query::finite(query::add(speed, impulse))) return false;
+        velocity = speed;
+        hitId = hit;
+        kick = impulse;
+        pending = true;
+        return true;
+    }
 
     static bool valid(std::span<const RagdollPart3D> parts) {
         using namespace query;
@@ -159,10 +260,49 @@ struct Ragdoll3D {
     }
 };
 
+struct FracturePiece3D {
+    static constexpr auto type = "Alpha.FracturePiece3D.v1";
+    unsigned connected{};
+    bool initialized{};
+
+    static constexpr void editorFields(auto& v, auto&& visit) { visit("connected", v.connected); }
+    bool valid() const { return connected != 0; }
+    void onSceneCreate(auto& object) {
+        if (!initialized) object.setActive(false);
+        initialized = true;
+    }
+};
+
 // The caller supplies inactive pieces with local offsets and rotations.
 // Reuse their existing bodies so a fracture never needs a runtime allocation.
 struct Destructible3D {
+    static constexpr auto type = "Alpha.Destructible3D.v1";
     float integrity{100}, scatter{3};
+    unsigned pieces{};
+    float pendingDamage{};
+    Vec3 point{}, impulse{};
+
+    static constexpr void editorFields(auto& v, auto&& visit) {
+        visit("integrity", v.integrity);
+        visit("scatter", v.scatter);
+        visit("pieces", v.pieces);
+    }
+    bool valid() const {
+        return integrity > 0 && scatter >= 0 && pendingDamage >= 0 &&
+               std::isfinite(integrity + scatter + pendingDamage) && query::finite(point) && query::finite(impulse);
+    }
+
+    // Multiple hits before the next fixed step accumulate momentum. Scatter
+    // is centred on the most recent contact.
+    bool damage(float amount, Vec3 contact, Vec3 force = {}) {
+        const auto total = query::add(impulse, force);
+        if (broken() || !(amount > 0) || !std::isfinite(amount + pendingDamage + integrity + scatter) ||
+            !query::finite(contact) || !query::finite(total)) return false;
+        pendingDamage += amount;
+        point = contact;
+        impulse = total;
+        return true;
+    }
 
     bool broken() const { return integrity == 0; }
 

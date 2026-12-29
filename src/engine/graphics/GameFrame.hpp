@@ -2,6 +2,9 @@
 
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Engine/GameLimits.hpp>
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+#include <Alpha/Engine/RenderInterpolation.hpp>
+#endif
 #if !ALPHA_PS1
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/MeshTint.hpp>
@@ -15,6 +18,8 @@
 
 namespace Alpha::Engine {
 
+class RenderInterpolation;
+
 class GameFrame {
 #if ALPHA_PS1
     friend class GameDevice;
@@ -27,6 +32,9 @@ class GameFrame {
     detail::GameBuffer<DrawCommand, capacity> commands_;
     detail::GameBuffer<TexturePage, GameLimits::dynamic ? 0 : 3> pages_;
     unsigned pageCount_{};
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+    const RenderInterpolation* interpolation_{};
+#endif
 #if ALPHA_PS1 && ALPHA_SCENE_MIXED
     RenderFrame::DrawOrder order_{~0u};
 #endif
@@ -56,7 +64,21 @@ public:
     GameFrame(const GameFrame&) = delete;
     GameFrame& operator=(const GameFrame&) = delete;
 
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+    void interpolation(const RenderInterpolation* history) noexcept { interpolation_ = history; }
+    const RenderInterpolation* interpolation() const noexcept { return interpolation_; }
+    const Transform& pose(const auto& object) const noexcept {
+        return interpolation_ ? interpolation_->pose(object.id(), object.transform()) : object.transform();
+    }
+#else
+    const RenderInterpolation* interpolation() const noexcept { return nullptr; }
+    const auto& pose(const auto& object) const noexcept { return object.transform(); }
+#endif
+
     void begin(TexturePage atlas = {}) noexcept {
+#if !ALPHA_PS1 || ALPHA_SCENE_INTERPOLATION
+        interpolation_ = nullptr;
+#endif
         encoder_.begin(atlas);
         pageCount_ = 0;
 #if ALPHA_PS1 && ALPHA_SCENE_MIXED
@@ -78,7 +100,7 @@ public:
         const auto* mesh = object.template getComponent<MeshRenderer>();
         const auto* camera = object.template getComponent<Camera3D>();
         const auto* primitive = object.template getComponent<Levels::Primitive3D>();
-        objects_.push_back({object.id(), &object.transform(), object.components(), {
+        objects_.push_back({object.id(), &pose(object), object.components(), {
             object.template getComponent<Rectangle>(), mesh,
             camera, object.template getComponent<Drawable>(),
             object.template getComponent<GraphicsProfile>(), object.template getComponent<RenderLayer>(),

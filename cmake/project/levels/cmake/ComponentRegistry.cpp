@@ -61,9 +61,9 @@ Status configure(const Component& spec, GameObject* object) {
                 return;
             }
         }
-        if constexpr (physicsComponent<T>) {
+        if constexpr (requires { T::editorFields(value, [](auto&&...) {}); value.valid(); }) {
             if (!value.valid()) {
-                result = fail("Invalid collider, continuous collision or joint parameters");
+                result = fail("Invalid simulation component parameters");
                 return;
             }
         }
@@ -108,6 +108,8 @@ Status configure(const Component& spec, GameObject* object) {
                 result = fail(added.error());
                 return;
             }
+            if constexpr (requires { (*added)->onSceneCreate(*object); })
+                (*added)->onSceneCreate(*object);
         }
     });
     if (!known)

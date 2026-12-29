@@ -107,6 +107,7 @@ public:
     }
     FrameLayers<RuntimeResources>& presentation() noexcept;
 
+    [[nodiscard]] Status advanceScripts(float dt, GameInput);
     [[nodiscard]] Status tick(float dt) { return step(dt, nullptr, {}); }
     template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate) {
         auto call = [&] { return invokeChecked(afterUpdate); };

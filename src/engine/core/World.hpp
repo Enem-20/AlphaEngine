@@ -73,6 +73,7 @@ struct World {
     Result<const Codecs::value_type*> registerCodec(ComponentCodec codec);
     Status resolveComponent(std::string& type);
     Status update(float dt, FrameUpdate update);
+    Status advanceScripts(float dt);
     Status runFrame(float dt, FrameUpdate update);
     Status presentFrame(float dt);
     Status prepareLayers();

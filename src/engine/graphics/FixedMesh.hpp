@@ -46,7 +46,7 @@ struct FixedCamera {
     }
 #endif
 
-    explicit FixedCamera(const Scene& scene) {
+    explicit FixedCamera(const Scene& scene, const RenderInterpolation* poses = nullptr) {
         if constexpr (Scene::template hasComponentType<Camera3D>) {
             unsigned selected = 0;
 #if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
@@ -73,7 +73,7 @@ struct FixedCamera {
                 if (selected && (camera->priority < lens.priority ||
                                  (camera->priority == lens.priority && object.id() >= selected))) return;
                 lens = *camera;
-                view = *transform;
+                view = displayPose(poses, object, *transform);
                 selected = object.id();
 #if ALPHA_PS1 && ALPHA_SCENE_VIEW_COMPONENTS
                 fallback = secondary;
@@ -471,7 +471,8 @@ public:
     [[nodiscard]] Status process(const Scene& scene, Encoder& encoder,
                                  unsigned width, unsigned height, float nearPlane = .1f, float farPlane = 4096,
                                  Paint paint = nullptr) {
-        return processView(scene, encoder, width, height, nearPlane, farPlane, paint, detail::FixedCamera{scene});
+        return processView(scene, encoder, width, height, nearPlane, farPlane, paint,
+                           detail::FixedCamera{scene, detail::frameInterpolation(encoder)});
     }
 
     template<class Scene, class Encoder, class Paint>
@@ -498,6 +499,7 @@ public:
 #endif
             const auto* t = object.template getComponent<Transform>();
             if (!t) return;
+            t = &detail::displayPose(detail::frameInterpolation(encoder), object, *t);
             scene.eachType([&]<class T>() {
                 if constexpr (requires(const T& mesh) { draw(*t, mesh); }) {
                     if (status)

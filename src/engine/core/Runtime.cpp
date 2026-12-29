@@ -236,6 +236,21 @@ static void simulateObject(ObjectState& object, Object& view, float dt) {
     object.simulating = false;
 }
 
+Status World::advanceScripts(float dt) {
+    auto zone = FrameProfiler::zone(profile, "Runtime", "Object scripts");
+    const auto* costs = layers ? FrameCapture::world(layers->frame) : FrameCapture::world(host.frame);
+    return scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
+        auto& object = *scene.objects[i]->state_;
+        auto tick = [&] {
+            auto view = object.view();
+            simulateObject(object, view, dt);
+        };
+        if (costs) costs->measure(object.id, tick);
+        else tick();
+        return {};
+    });
+}
+
 Status World::runFrame(float dt, FrameUpdate update) {
     struct FrameCleanup {
         std::vector<OverlayQuad>& overlay;
@@ -256,14 +271,7 @@ Status World::runFrame(float dt, FrameUpdate update) {
     if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt, profile); !status) return status;
     if (update.after) {
         if (update.simulate) {
-            auto zone = FrameProfiler::zone(profile, "Runtime", "Object scripts");
-            auto status = visit([&](std::size_t i) -> Status {
-                auto& object = *scene.objects[i]->state_;
-                auto view = object.view();
-                simulateObject(object, view, dt);
-                return {};
-            });
-            if (!status) return status;
+            if (auto status = advanceScripts(dt); !status) return status;
         }
         if (auto status = update.after(update.context); !status) return status;
     }
@@ -272,6 +280,7 @@ Status World::runFrame(float dt, FrameUpdate update) {
         if (auto status = prepareLayers(); !status) return status;
     }
     const auto& processors = scheduler.processors();
+    const auto* interpolation = layers ? layers->frame.interpolation() : nullptr;
     const bool simulate = update.simulate && !update.after;
     if (simulate || !processors.empty()) {
         auto zone = FrameProfiler::zone(profile, "Runtime", simulate ? "Object update" : "Object processing");
@@ -279,8 +288,20 @@ Status World::runFrame(float dt, FrameUpdate update) {
             auto& object = *scene.objects[i]->state_;
             auto view = object.view();
             if (simulate) simulateObject(object, view, dt);
-            for (auto* p : processors)
-                if (object.active || p->api->phase == Phase::Layout) p->api->process(p->state, &view, dt);
+            for (auto* p : processors) {
+                if (!object.active && p->api->phase != Phase::Layout) continue;
+                // Only the graphics processor sees the detached display pose.
+                // All other modules operate on the authoritative transform.
+                if (interpolation && p->api->graphicsInfo) {
+                    if (auto* pose = interpolation->visual(view.id)) {
+                        auto visual = view;
+                        visual.transform = pose;
+                        p->api->process(p->state, &visual, dt);
+                        continue;
+                    }
+                }
+                p->api->process(p->state, &view, dt);
+            }
             return {};
         });
         if (!status) return status;
@@ -455,6 +476,15 @@ Status detail::DesktopHost::shutdown(SceneCleanup cleanup) {
     auto status = world_->shutdown(cleanup);
     if (access().onOwner() && access().stopped() && audio_) retireAudio_(*audio_);
     return status;
+}
+
+Status detail::DesktopHost::advanceScripts(float dt, GameInput) {
+    return access().frame([&] {
+        world_->acceptingScene = true;
+        auto status = detail::withModuleErrors(world_->errors, [&] { return world_->advanceScripts(dt); });
+        world_->acceptingScene = false;
+        return status;
+    });
 }
 
 Status detail::DesktopHost::tick(float dt, const RenderFrame& frame) {

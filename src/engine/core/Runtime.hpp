@@ -184,6 +184,11 @@ public:
         return services_.presentation().template useAtlas<T>(path, resources());
     }
 
+    // Advance object behaviours without polling devices, updating UI or presenting.
+    [[nodiscard]] Status advanceScripts(float dt, GameInput input) {
+        if (!(dt > 0 && dt <= 1)) return fail("Invalid simulation step");
+        return services_.advanceScripts(dt, input);
+    }
     [[nodiscard]] Status tick(float deltaSeconds) {
 #if !ALPHA_PS1
         auto zone = FrameProfiler::zone(*this, "Runtime", "Tick");

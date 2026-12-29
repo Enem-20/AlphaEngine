@@ -11,6 +11,27 @@ struct DialogueInput {
 
     PointerInput pointer() const { return {x, y, hover, click}; }
 
+    void mergeInput(const DialogueInput& next) {
+        use |= next.use;
+        cancel |= next.cancel;
+        language |= next.language;
+        up |= next.up;
+        down |= next.down;
+        enter |= next.enter;
+        confirm |= next.confirm;
+        inspect |= next.inspect;
+        remove |= next.remove;
+        primary |= next.primary;
+        if (next.number >= 0) number = next.number;
+        if (!click || next.click) { x = next.x; y = next.y; hover = next.hover; }
+        click |= next.click;
+        release |= next.release;
+        downMouse = next.downMouse;
+    }
+    void consumeEdges() {
+        *this = {.hover = hover, .downMouse = downMouse, .x = x, .y = y};
+    }
+
     void applyPad(GameInput pad) {
         up |= pad.down(GameButton::Up);
         down |= pad.down(GameButton::Down);

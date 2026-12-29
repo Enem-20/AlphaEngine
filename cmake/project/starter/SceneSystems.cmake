@@ -120,7 +120,7 @@ function(alpha_scene_systems root output optional result implementations)
 #if ALPHA_SCENE_AUDIO || ALPHA_EDITOR
 #include <Scenes.hpp>
 #include <Alpha/Engine/SpatialAudio.hpp>
-#define ALPHA_SCENE_SYSTEMS ${audio_count}
+#define ALPHA_SCENE_BASE_SYSTEMS ${audio_count}
 namespace Gameplay {
 struct SpatialAudioSystem {
     static constexpr auto phase = Alpha::Engine::Game::Phase::Rendering;
@@ -129,13 +129,31 @@ struct SpatialAudioSystem {
         return audio.update(runtime,scenes,dt);
     }
 };
-using GameSystems = Alpha::Engine::Game::SystemRegistry<${audio_types}>;
+using BaseGameSystems = Alpha::Engine::Game::SystemRegistry<${audio_types}>;
 }
 #else
-#define ALPHA_SCENE_SYSTEMS ${count}
+#define ALPHA_SCENE_BASE_SYSTEMS ${count}
 namespace Gameplay {
-using GameSystems = Alpha::Engine::Game::SystemRegistry<${types}>;
+using BaseGameSystems = Alpha::Engine::Game::SystemRegistry<${types}>;
 }
+#endif
+#if ALPHA_SCENE_NPCS || ALPHA_EDITOR
+#define ALPHA_SCENE_SYSTEMS (ALPHA_SCENE_BASE_SYSTEMS + 1)
+#include <Scenes.hpp>
+#include <Alpha/Engine/NpcSystem.hpp>
+namespace Gameplay {
+struct NpcSimulationSystem {
+    static constexpr auto phase = Alpha::Engine::Game::Phase::Simulation;
+    Alpha::Engine::AI::NpcSystem<> agents;
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {
+        return agents.update(runtime, scenes, dt);
+    }
+};
+using GameSystems = BaseGameSystems::Prepend<NpcSimulationSystem>;
+}
+#else
+#define ALPHA_SCENE_SYSTEMS ALPHA_SCENE_BASE_SYSTEMS
+namespace Gameplay { using GameSystems = BaseGameSystems; }
 #endif")
     set(${result} "${count}" PARENT_SCOPE)
     set(${implementations} "${files}" PARENT_SCOPE)
