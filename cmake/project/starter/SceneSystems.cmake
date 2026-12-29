@@ -97,9 +97,9 @@ function(alpha_scene_systems root output optional result implementations)
             "struct WorldStreamingSystem {\n"
             "    static constexpr auto phase = Alpha::Engine::Game::Phase::Input;\n"
             "    Alpha::Engine::WorldSession<Alpha::Engine::Runtime,Scenes,${stream_assets}> world;\n"
-            "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float) {\n"
+            "    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {\n"
             "        static constexpr Alpha::Engine::WorldDefinition catalog[]{\n${definitions}        };\n"
-            "        return world.update(runtime,scenes,catalog);\n    }\n};\n}\n")
+            "        return world.update(runtime,scenes,catalog,dt);\n    }\n};\n}\n")
         list(PREPEND systems WorldStreamingSystem)
     endif()
     list(JOIN systems ", " types)

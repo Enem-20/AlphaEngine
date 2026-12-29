@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RenderTypes.hpp"
+#include <Alpha/Engine/StaticMeshLod.hpp>
 #include <limits>
 
 namespace Alpha::Engine::Render {
@@ -29,21 +30,9 @@ public:
     Vec3 half() const { return {axes_[0].radius,axes_[1].radius,axes_[2].radius}; }
 
     void update(const Model& model) {
-        valid_ = false;
-        if (!model.vertices.size()) return;
-        constexpr float inf = std::numeric_limits<float>::infinity();
-        std::array<float, 3> low{inf,inf,inf}, high{-inf,-inf,-inf};
-        for (const auto& v : model.vertices) {
-            const std::array p{v.x, v.y, v.z};
-            for (unsigned i = 0; i < 3; ++i) {
-                if (!std::isfinite(p[i])) return;
-                low[i] = std::min(low[i], p[i]);
-                high[i] = std::max(high[i], p[i]);
-            }
-        }
-        for (unsigned i = 0; i < 3; ++i)
-            axes_[i] = {low[i]*.5f + high[i]*.5f, high[i]*.5f - low[i]*.5f};
-        valid_ = true;
+        const auto [c, h, valid] = StaticMeshLod::bounds(model.vertices);
+        axes_ = {Axis{c.x,h.x}, Axis{c.y,h.y}, Axis{c.z,h.z}};
+        valid_ = valid;
     }
 
     float minimumAspect(const MeshDraw& mesh) const {

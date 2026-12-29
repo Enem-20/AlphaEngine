@@ -58,6 +58,7 @@ using GameMeshRenderer = FixedMeshRenderer<GameLimits::dynamic ? 0 : GameLimits:
         if (!lighting.occluder(id, transform))
             result = fail("Invalid shadow caster or caster capacity exceeded");
     });
+    lighting.prepareShadows();
     return result;
 }
 #endif

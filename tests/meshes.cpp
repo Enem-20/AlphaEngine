@@ -3,6 +3,7 @@
 #include "../src/modules/renderer/Meshes.hpp"
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/MeshTint.hpp>
+#include <Alpha/Engine/StaticMeshLod.hpp>
 #include <cmath>
 #include <limits>
 
@@ -310,6 +311,71 @@ void automaticLod(Host host) {
     CHECK(full->indices.size() == dense.indices.size());
 }
 
+void importedLod(Host host) {
+    auto full = MUST(primitive("sphere",64));
+    StaticMeshLod source(full.vertices,full.indices);
+    auto bounds = source.bounds(full.vertices);
+    auto medium = source.simplify<MeshData>(bounds,1);
+    auto distant = source.simplify<MeshData>(bounds,2);
+    CHECK(distant.indices.size() < medium.indices.size() && !distant.indices.empty());
+    struct Files {
+        std::array<Model,3> models;
+        std::array<std::string,3> keys;
+        std::uint64_t epoch{1}, revision{1};
+        unsigned loads{};
+        bool missing{};
+    } files;
+    files.models[0] = {full.vertices,full.indices};
+    files.models[1] = {medium.vertices,medium.indices};
+    files.models[2] = {distant.vertices,distant.indices};
+    files.keys = {"models/globe.amesh",source.path(source.prefix(),1),source.path(source.prefix(),2)};
+    host.context = &files;
+    host.assetEpoch = [](void* p) noexcept { return static_cast<Files*>(p)->epoch; };
+    host.loadAsset = [](void* p, const char* path, const char* type, AssetView* out, char*, std::size_t) noexcept {
+        auto& f = *static_cast<Files*>(p);
+        ++f.loads;
+        for (unsigned i=0;i<f.keys.size();++i) {
+            if (f.keys[i]!=path || (i==2 && f.missing)) continue;
+            *out = {type,sizeof(Model),alignof(Model),&f.models[i],10*f.revision+i};
+            return true;
+        }
+        return false;
+    };
+    host.nextResourceVersion = nullptr; // An imported mesh must never need CPU simplification.
+    Meshes geometry(1);
+    Snapshot frame(1);
+    const MeshRenderer mesh{{files.keys[0]}};
+    const RenderQuality automatic{.autoLod=true,.lodDistance=10};
+    auto render = [&](RenderQuality quality,float distance) {
+        frame.discard();
+        geometry.camera(0,1,Camera3D{},Transform{});
+        geometry.add(0,0,mesh,Transform{.position={0,0,-distance}});
+        auto& item = frame.shards[0].quads.emplace_back(Quad{.id=2});
+        MUST(geometry.begin(host,frame,{},quality));
+        auto before = files.loads;
+        MUST(geometry.finish(host,frame,quality,true));
+        CHECK(files.loads == before);
+        return item.mesh->model->get();
+    };
+    CHECK(render({},1) == &files.models[0] && files.loads == 1);
+    CHECK(render(automatic,1) == &files.models[0] && files.loads == 3);
+    CHECK(render(automatic,10) == &files.models[1] && files.loads == 3);
+    CHECK(render(automatic,30) == &files.models[2] && files.loads == 3);
+    files.missing = true;
+    ++files.epoch;
+    CHECK(render(automatic,50) == &files.models[1]);
+    files.missing = false;
+    ++files.epoch;
+    CHECK(render(automatic,50) == &files.models[2]);
+    ++files.revision;
+    ++files.epoch;
+    full.vertices.front().u += .25f;
+    CHECK(render(automatic,50) == &files.models[0]); // No sidecars for this revision.
+    const auto attempts = files.loads;
+    CHECK(render(automatic,20) == &files.models[0] && files.loads == attempts);
+    CHECK(source.path(source.prefix(),1) != files.keys[1]);
+}
+
 void invalidDrawables(Host host) {
     Meshes geometry(1);
     Snapshot frame(1);
@@ -503,5 +569,6 @@ int main() {
     meshLighting(host);
     groupInstances();
     automaticLod(host);
+    importedLod(host);
     invalidDrawables(host);
 }

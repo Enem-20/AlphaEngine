@@ -2,6 +2,7 @@
 #include <Alpha/Engine/Authoring/AnimationHeader.hpp>
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/Authoring/ModelImport.hpp>
+#include <Alpha/Engine/StaticMeshLod.hpp>
 
 namespace imports {
 using namespace Authoring;
@@ -10,6 +11,22 @@ struct Converter {
     Path root;
     Settings options;
     bool compact{};
+
+    bool bakeLods() const { return !compact && options.generateLods; }
+    void levels(Batch& batch,const ModelImport::Buffer& mesh) const {
+        if (!bakeLods() || mesh.indices.size()<StaticMeshLod::minimumIndices ||
+            mesh.vertices.size()>options.maxVertices) return;
+        const StaticMeshLod source(mesh.vertices,mesh.indices);
+        const auto bounds=StaticMeshLod::bounds(mesh.vertices);
+        const auto prefix=source.prefix();
+        auto count=mesh.indices.size();
+        for (unsigned level=1;level<=2;++level) {
+            auto data=source.simplify<ModelImport::Buffer>(bounds,level);
+            if (data.indices.empty() || data.indices.size()>=count) continue;
+            count=data.indices.size();
+            batch.files["assets/"+StaticMeshLod::path(prefix,level)]=data.encode();
+        }
+    }
 
     void vertex(ModelVertex& v) const {
         v.x*=float(options.scale);
@@ -70,6 +87,7 @@ struct Converter {
             for (auto& v : piece.geometry->vertices) vertex(v);
             auto bytes=piece.geometry->encode();
             if (auto valid=model_source::validate(std::as_bytes(std::span(bytes))); !valid) return fail(valid.error());
+            levels(batch,*piece.geometry);
             std::string mesh=name+suffix(index)+".amesh";
             batch.files["assets/"+mesh]=std::move(bytes);
             parts.emplace_back(Json::Object{{"mesh",mesh},{"name",piece.name},
@@ -202,8 +220,17 @@ struct Converter {
             return material(batch,"materials/"+stem+".mat",std::move(*bytes));
         }
         if (!options.includeModels && extension!=".mtl") return {};
-        auto model=ModelImport::read(input,"models/"+stem+extension,true);
+        const bool raw=bakeLods() && key.starts_with("assets/models/");
+        ModelImport::Buffer unsplit;
+        auto model=ModelImport::read(input,"models/"+stem+extension,true,raw ? &unsplit : nullptr);
         if (!model) return fail(model.error());
+        if (raw) {
+            if (!unsplit.indices.empty()) levels(batch,unsplit);
+            else if (extension==".amesh" || options.scale!=1 || options.flipV)
+                levels(batch,*model->parts.front().geometry);
+            // Authored binaries are copied by SyncAssets. Never transform them.
+            if (extension==".amesh") return {};
+        }
         return geometry(batch,*model,stem);
     }
 };
@@ -220,7 +247,7 @@ Status run(const Path& root,const Path& output,Text platform,const Path& executa
     if (auto s=converter.options.read(root,platform); !s) return s;
     const auto& o=converter.options;
     auto profile=Json::Codec{}.serialize(Json::Array{platform,o.scale,o.flipV,o.textures,o.materials,o.includeModels,
-                                                    o.fps,o.maxVertices,o.maxBones,o.influences});
+                                                    o.fps,o.maxVertices,o.maxBones,o.influences,converter.bakeLods()});
     if (!profile) return fail(profile.error());
     Cache cache(root,output,"v1:"+digest(executable)+":"+*profile);
     std::vector<std::string> clips,others;
@@ -239,6 +266,10 @@ Status run(const Path& root,const Path& output,Text platform,const Path& executa
             else if (folder!="assets/animations") {
                 auto ext=AnimationImport::extension(full);
                 if (folder=="assets/models") {
+                    if (ext==".amesh" && converter.bakeLods()) {
+                        others.push_back(std::move(key));
+                        continue;
+                    }
                     // Drop/import may already have split the model into editable assets.
                     if (ext!=".obj" && ext!=".fbx" && ext!=".glb" && ext!=".gltf") continue;
                     auto split=ModelImport::directory(utf8(full.lexically_relative(root/"assets")));

@@ -386,6 +386,7 @@ class FileTree {
                     constexpr auto defaults = R"({
   "default": {
     "includeModels": true,
+    "generateLods": true,
     "modelScale": 1,
     "flipV": false,
     "textures": true,

@@ -7,6 +7,8 @@
 #include <Alpha/Engine/GameList.hpp>
 #include <bit>
 #else
+#include <Alpha/Engine/SpatialIndex.hpp>
+#include <limits>
 #include <vector>
 #endif
 
@@ -152,6 +154,20 @@ class Shadows {
         Vec3 center, half;
 #if !ALPHA_PS1
         Basis axes;
+        SpatialBounds bounds() const {
+            auto extent = [&](float Vec3::*axis) {
+                float r = std::abs(axes.right.*axis) * half.x + std::abs(axes.up.*axis) * half.y +
+                          std::abs(axes.back.*axis) * half.z;
+                // Round outward so grazing rays survive the broad phase.
+                return r + 8 * std::numeric_limits<float>::epsilon() * (1 + r + std::abs(center.*axis));
+            };
+            return SpatialBounds::around(center, {extent(&Vec3::x), extent(&Vec3::y), extent(&Vec3::z)});
+        }
+        bool sameShape(const Box& other) const {
+            auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+            return same(center, other.center) && same(half, other.half) && same(axes.right, other.axes.right) &&
+                   same(axes.up, other.axes.up) && same(axes.back, other.axes.back);
+        }
 #endif
         bool blocks(Vec3 p, const Ray& ray) const {
             auto origin = sub(p,center);
@@ -184,8 +200,24 @@ class Shadows {
         }
     };
     Storage<Box,16> boxes_;
+#if !ALPHA_PS1
+    DynamicSpatialStorage index_;
+    unsigned used_{};
+#endif
 public:
+#if ALPHA_PS1
     void clear() { boxes_.clear(); }
+    void prepare() {}
+#else
+    // Reuse the previous pass if its geometry is unchanged. Only the newly
+    // submitted prefix is live, even before prepare() or after a failed build.
+    void clear() { used_ = 0; }
+    void prepare() {
+        if (used_ < 48 || index_.view().size() == used_) return;
+        if (index_.resizeStatic(used_))
+            SpatialIndex(index_).build(used_, [&](unsigned i) { return SpatialItem{boxes_[i].bounds(), i}; });
+    }
+#endif
     bool insert(unsigned id, const Transform& transform, Vec3 half, Vec3 center) {
         if (!finite(transform.position) || !finite(transform.rotation) || !finite(transform.scale) ||
             !finite(half) || !finite(center) || half.x < 0 || half.y < 0 || half.z < 0) return false;
@@ -201,12 +233,33 @@ public:
         };
         return append(boxes_,Box{id,center,{width(&Vec3::x),width(&Vec3::y),width(&Vec3::z)}});
 #else
-        return append(boxes_,Box{id,center,half,basis});
+        const Box next{id,center,half,basis};
+        if (used_ == boxes_.size()) boxes_.push_back(next);
+        else {
+            if (used_ < index_.view().size() && !boxes_[used_].sameShape(next)) SpatialIndex(index_).clear();
+            boxes_[used_] = next;
+        }
+        ++used_;
+        return true;
 #endif
     }
     bool blocked(unsigned id, Vec3 origin, const Ray& ray) const {
+#if ALPHA_PS1
         for (const auto& box : boxes_)
             if ((!id || box.id != id) && box.blocks(origin,ray)) return true;
+#else
+        auto test = [&](unsigned i) {
+            const auto& box = boxes_[i];
+            return (!id || box.id != id) && box.blocks(origin,ray);
+        };
+        const auto view = index_.view();
+        if (used_ && view.size() == used_) {
+            constexpr float m = std::numeric_limits<float>::max();
+            return view.queryIf({{-m,-m,-m},{m,m,m}}, SpatialRay(origin, ray.direction, ray.distance), test);
+        }
+        for (unsigned i = 0; i < used_; ++i)
+            if (test(i)) return true;
+#endif
         return false;
     }
 };
@@ -329,6 +382,7 @@ public:
     bool occluder(unsigned id, const Transform& transform, Vec3 half = {.5f,.5f,.5f}, Vec3 center = {}) {
         return shadows_.insert(id,transform,half,center);
     }
+    void prepareShadows() { shadows_.prepare(); }
 
     void bake(unsigned id, const Transform& transform, Surface3D& surface) const {
         auto sample = [&](Vec3 axis) {

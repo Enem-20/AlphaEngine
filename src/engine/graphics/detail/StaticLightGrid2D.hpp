@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Alpha/Engine/LightField2D.hpp>
+#include <Alpha/Engine/SpatialIndex.hpp>
 #include <Alpha/Engine/Visibility2D.hpp>
 #include <cstring>
+#include <limits>
 
 namespace Alpha::Engine::detail {
 struct Irradiance2D {
@@ -94,15 +96,75 @@ class StaticLightGrid2D {
     }
 };
 
+// The caster set can change independently of the light positions. Build once
+// for a batch, before tracing any source against that exact snapshot.
+class LightCasters2D {
+    DynamicSpatialStorage storage_;
+    std::vector<unsigned> candidates_;
+    float localRadius_{};
+
+    // Building a tree and restoring draw order only pays for large batches
+    // of local sources. A wide source can skip both operations.
+    static float localRadius(std::span<const Occluder2D> solids, std::span<const LightSource2D> lights) {
+        constexpr unsigned minLocal = 96;
+        if (solids.size() < 512 || lights.size() < minLocal) return 0;
+        auto lo = solids.front().centre, hi = lo;
+        for (const auto& box : solids) {
+            lo.x = std::min(lo.x, box.centre.x);
+            lo.y = std::min(lo.y, box.centre.y);
+            hi.x = std::max(hi.x, box.centre.x);
+            hi.y = std::max(hi.y, box.centre.y);
+        }
+        const float limit = std::sqrt((hi.x - lo.x) * (hi.y - lo.y)) / 12.f;
+        unsigned count{};
+        for (const auto& light : lights)
+            if (light.radius >= 0 && light.radius <= limit && ++count == minLocal) return limit;
+        return 0;
+    }
+
+  public:
+    void prepare(std::span<const Occluder2D> solids, std::span<const LightSource2D> lights) {
+        localRadius_ = localRadius(solids, lights);
+        if (!localRadius_) {
+            if (!storage_.view().empty()) SpatialIndex(storage_).clear();
+            return;
+        }
+        if (!storage_.resizeStatic(solids.size())) return;
+        SpatialIndex(storage_).build(unsigned(solids.size()), [&](unsigned i) {
+            const auto& box = solids[i];
+            return SpatialItem{SpatialBounds::around({box.centre.x, box.centre.y, 0}, {box.half.x, box.half.y, 0}), i};
+        });
+    }
+    void cast(Visibility2D& shadow, Point2D source, std::span<const Occluder2D> solids, float range) {
+        const auto index = storage_.view();
+        if (index.empty() || index.size() != solids.size() || !(range >= 0 && range <= localRadius_))
+            return shadow.cast(source, solids, range);
+        const float margin = 4 * std::numeric_limits<float>::epsilon() *
+                             (1 + range + std::abs(source.x) + std::abs(source.y));
+        const auto bounds = SpatialBounds::around({source.x, source.y, 0}, {range + margin, range + margin, 0});
+        candidates_.clear();
+        // Wide lights are cheaper to trace directly than to sort a long list.
+        if (!bounds.valid() || index.query(bounds, [&](unsigned i) {
+                candidates_.push_back(i);
+                return candidates_.size() >= solids.size() / 12;
+            }))
+            return shadow.cast(source, solids, range);
+        std::sort(candidates_.begin(), candidates_.end());
+        shadow.castSelected(source, solids, range, candidates_);
+    }
+};
+
 class PointLights2D {
     std::vector<Visibility2D> shadows_;
+    LightCasters2D casters_;
 
   public:
     size_t size() const { return shadows_.size(); }
     void prepare(std::span<const LightSource2D> lights, std::span<const Occluder2D> solids) {
         shadows_.resize(lights.size());
+        casters_.prepare(solids, lights);
         for (size_t i = 0; i < lights.size(); ++i)
-            shadows_[i].cast(lights[i].position, solids, lights[i].radius);
+            casters_.cast(shadows_[i], lights[i].position, solids, lights[i].radius);
     }
     void paint(const LightRegion2D& region, std::span<const LightSource2D> lights, PointShadow2D shadow) const {
         const float texel = std::max(region.dx, region.dy);

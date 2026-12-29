@@ -80,6 +80,7 @@ foreach(header IN ITEMS
         core/ModuleSettings.hpp
         core/detail/SettingsHints.hpp
         graphics/AnimationFile.hpp
+        graphics/StaticMeshLod.hpp
         graphics/ParticleFile.hpp
         graphics/UILayout.hpp
         graphics/FrameCapture.hpp

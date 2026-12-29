@@ -1,5 +1,5 @@
 #include "Meshes.hpp"
-#include "MeshReduction.hpp"
+#include <Alpha/Engine/StaticMeshLod.hpp>
 #include "GraphicsPlan.hpp"
 #include <atomic>
 #include <cmath>
@@ -145,7 +145,39 @@ void Meshes::filter(Snapshot& scene) const {
         });
 }
 
-Status Meshes::optimize(const MeshServices& services, Snapshot& scene, const RenderQuality& q) {
+// Called once per source revision on the same job as model loading. Keep file
+// access and reduction out of the camera-dependent projection/selection loop.
+Status Meshes::Levels::prepare(const MeshServices& services, const Model& model, const MeshBounds& bounds,
+                              Kind kind, std::uint64_t epoch) {
+    const StaticMeshLod source(model.vertices, model.indices);
+    if (kind == Kind::File && prefix.empty()) prefix = source.prefix();
+    auto count = model.indices.size();
+    for (unsigned level=1; level<=assets.size(); ++level) {
+        auto& asset = assets[level-1];
+        if (kind == Kind::File) {
+            // Legacy files, absent levels and broken optional assets retain
+            // the nearest finer level. They must never break the source.
+            auto loaded = services.assets.load<Model>(StaticMeshLod::path(prefix,level));
+            if (loaded && (*loaded)->indices.size() < count && !(*loaded)->indices.empty() &&
+                (*loaded)->indices.size()%3 == 0 && !(*loaded)->vertices.empty() &&
+                (*loaded)->vertices.size() <= model.vertices.size())
+                asset = std::move(*loaded);
+            else asset = {};
+        } else {
+            // Procedural primitives have no import stage.
+            auto data = source.simplify<MeshData>({bounds.center(), bounds.half(), bounds.valid()}, level);
+            if (data.indices.empty() || data.indices.size() >= count) continue;
+            auto result = publish(services, std::move(data));
+            if (!result) return std::unexpected(std::move(result).error());
+            asset = std::move(*result);
+        }
+        if (asset) count = asset->indices.size();
+    }
+    checked = epoch;
+    return {};
+}
+
+void Meshes::optimize(Snapshot& scene, const RenderQuality& q) {
     if (q.occlusion) {
         occlusion_.begin();
         for (const auto& batch : batches_) {
@@ -159,8 +191,7 @@ Status Meshes::optimize(const MeshServices& services, Snapshot& scene, const Ren
     }
     for (const auto& batch : batches_) {
         auto& [key, slot] = *active_[batch.model].slot;
-        const bool simplify = q.autoLod && key.kind != Kind::Custom &&
-                              slot.last->indices.size() >= MeshReduction::minimumIndices;
+        const bool simplify = q.autoLod && slot.levels;
         if (!q.occlusion && !simplify) continue;
         for (const auto& instance : *batch.instances) {
             auto& quad = scene.shards[batch.worker].quads[instance.index];
@@ -174,21 +205,10 @@ Status Meshes::optimize(const MeshServices& services, Snapshot& scene, const Ren
                 continue;
             }
             if (!simplify || instance.manualLod) continue;
-            const unsigned level = MeshReduction::level(quad.z, q.lodDistance);
+            auto level = StaticMeshLod::level(quad.z, q.lodDistance);
+            while (level && !slot.levels->assets[level-1]) --level;
             if (!level) continue;
-            if (!slot.levels) slot.levels = std::make_unique<Levels>();
             auto& asset = slot.levels->assets[level-1];
-            auto& attempted = slot.levels->attempted[level-1];
-            if (!attempted) {
-                auto data = MeshReduction::simplify(*slot.last, slot.bounds, level);
-                if (!data.indices.empty()) {
-                    auto result = publish(services, std::move(data));
-                    if (!result) return std::unexpected(std::move(result).error());
-                    asset = std::move(*result);
-                }
-                attempted = true;
-            }
-            if (!asset) continue;
             // prepare reserved all three levels before projection stored any pointers.
             const auto index = level * active_.size() + batch.model;
             if (index >= scene.models.size()) scene.models.resize(index+1);
@@ -197,13 +217,12 @@ Status Meshes::optimize(const MeshServices& services, Snapshot& scene, const Ren
             mesh.model = &model;
         }
     }
-    return {};
 }
 
 Status Meshes::finish(const Host& host, Snapshot& scene, const RenderQuality& q, bool accepted) {
     Status status{};
-    if (accepted && (q.autoLod || q.occlusion)) status = optimize(host, scene, q);
-    if (accepted && status && q.advanced()) {
+    if (accepted && (q.autoLod || q.occlusion)) optimize(scene, q);
+    if (accepted && q.advanced()) {
         status = lighting_.finish(scene, host, q, [&](auto visit) {
             for (const auto& batch : batches_) {
                 auto& items = scene.shards[batch.worker].quads;
@@ -245,6 +264,10 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
                 slot.index = active_.size();
                 active_.push_back({&*it, group.changed ? &*group.changed : nullptr});
             }
+            if (q.autoLod && key.kind != Kind::Custom && !active_[slot.index].automatic)
+                active_[slot.index].automatic = std::ranges::any_of(group.instances, [](const Instance& instance) {
+                    return !instance.manualLod && !instance.screen;
+                });
             batches_.push_back({w, total, slot.index, &group.instances});
             total += group.instances.size();
         }
@@ -298,12 +321,20 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     };
     auto load = [&](std::size_t i) noexcept -> Status {
         if (auto result = loadModel(i); !result) return result;
-        auto& slot = active_[i].slot->second;
-        if (!q.autoLod) slot.levels.reset();
+        auto& [key, slot] = *active_[i].slot;
+        if (!active_[i].automatic) slot.levels.reset();
         if (!slot.boundsVersion || slot.boundsVersion != slot.last.version()) {
             slot.levels.reset();
             slot.bounds.update(*slot.last);
             slot.boundsVersion = slot.last.version();
+        }
+        if (active_[i].automatic && slot.bounds.valid() && slot.last->indices.size() >= StaticMeshLod::minimumIndices &&
+            (!slot.levels || slot.levels->checked != slot.checked)) {
+            if (!slot.levels) slot.levels = std::make_unique<Levels>();
+            if (auto result = slot.levels->prepare(services,*slot.last,slot.bounds,key.kind,slot.checked); !result) {
+                slot.levels.reset();
+                return result;
+            }
         }
         return {};
     };

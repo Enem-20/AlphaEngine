@@ -61,12 +61,26 @@ class Visibility2D {
             emit(limits_[i], clearTo_[i], contacts_[i]);
     }
     void cast(Point2D source, std::span<const Occluder2D> geometry, float range) {
-        static std::atomic<std::uint64_t> next{1};
-        revision_ = next.fetch_add(1, std::memory_order_relaxed);
+        trace(source, range, geometry.size(), [&](auto i) { return geometry[i]; });
+    }
+    // Indices refer to the same geometry snapshot and retain submission order
+    // for equal-distance contacts along a wall.
+    void castSelected(Point2D source, std::span<const Occluder2D> geometry, float range,
+                      std::span<const unsigned> indices) {
+        for (auto i : indices)
+            if (i >= geometry.size()) return cast(source, geometry, range);
+        trace(source, range, indices.size(), [&](auto i) { return geometry[indices[i]]; });
+    }
+
+  private:
+    inline static std::atomic<std::uint64_t> next_{1};
+    void trace(Point2D source, float range, std::size_t count, auto at) {
+        revision_ = next_.fetch_add(1, std::memory_order_relaxed);
         origin = source;
         limits_.fill(range);
         contacts_.fill({});
-        for (auto box : geometry) {
+        for (std::size_t n = 0; n < count; ++n) {
+            const auto box = at(n);
             auto delta = box.centre - source;
             auto lo = delta - box.half, hi = delta + box.half;
             if (lo.x > range || lo.y > range || hi.x < -range || hi.y < -range)
@@ -99,6 +113,7 @@ class Visibility2D {
             clearTo_[i] = nearest;
         }
     }
+  public:
     float clear(Point2D delta, float softness = .25f) const {
         float gap = limits_[sector(delta)] - std::max(std::abs(delta.x), std::abs(delta.y));
         return std::clamp(1 + gap / std::max(.001f, softness), 0.f, 1.f);

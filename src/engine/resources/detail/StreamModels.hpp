@@ -169,7 +169,7 @@ template <class RuntimeType> class StreamModels {
             if (auto status = issue(asset); !status) return fail(status.error());
             return false;
         }
-        auto done = reader_.poll(record(asset), buffer_.data);
+        auto done = reader_.poll(record(asset), buffer_.data, cancel);
         if (!done || !*done) return done;
         auto result = cancel ? Status{} : publish(asset);
         buffer_.clear();

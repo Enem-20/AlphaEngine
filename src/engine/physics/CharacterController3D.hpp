@@ -18,7 +18,9 @@ struct CharacterController3D {
                snapDistance >= 0 && skin > 0 && skin < radius && std::isfinite(height) && std::isfinite(stepHeight) &&
                std::isfinite(snapDistance);
     }
-    CharacterMotion3D move(const Queries3D& world, Vec3 start, Vec3 displacement, QueryFilter filter = {}) const {
+    template<bool Indexed>
+    CharacterMotion3D move(const PhysicsQueries<3, Indexed>& world, Vec3 start, Vec3 displacement,
+                           QueryFilter filter = {}) const {
         using namespace query;
         CharacterMotion3D out{start};
         if (!valid() || !std::isfinite(length(displacement)) || !std::isfinite(length(start))) {

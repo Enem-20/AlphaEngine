@@ -162,10 +162,11 @@ public:
 #endif
     }
 
-    Result<bool> poll([[maybe_unused]] const RegionRecord& record, [[maybe_unused]] unsigned char* data) {
+    Result<bool> poll([[maybe_unused]] const RegionRecord& record, [[maybe_unused]] unsigned char* data,
+                      [[maybe_unused]] bool cancelled = false) {
 #if ALPHA_PS1
         auto completed = transfer_.poll();
-        if (!completed || !*completed) return completed;
+        if (!completed || !*completed || cancelled) return completed;
         // Validate and compact one complete sector per tick. The destination never
         // overlaps an unread sector. Defer publishing until every CRC has passed.
         const auto offset = validated_ * GameAssets::payload;

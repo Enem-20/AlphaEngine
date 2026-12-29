@@ -108,6 +108,7 @@ public:
                     valid &= lights.occluder(unsigned(item.id),pose,box.half(),box.center());
             });
             if (!valid) return fail("Invalid 3D shadow bounds");
+            lights.prepareShadows();
         }
         return {};
     }

@@ -339,8 +339,44 @@ inline void spriteLightingFeatures() {
     CHECK(lighting.tint({1.5f, 0}, 0xffffff) == 0xffffff);
 }
 
+inline void indexedVisibility() {
+    using namespace Alpha::Engine;
+    std::vector<Occluder2D> obstacles;
+    for (int i = 0; i < 512; ++i)
+        obstacles.push_back({{float(i % 32) - 16, float(i / 32) - 8}, {.22f, .36f}});
+    obstacles.push_back({{1, 0}, {.22f, .76f}});
+    detail::LightCasters2D casters;
+    auto compare = [&](float radius) {
+        Visibility2D linear, indexed;
+        Point2D origin{.25f, .05f};
+        linear.cast(origin, obstacles, radius);
+        casters.cast(indexed, origin, obstacles, radius);
+        std::array<float, 4 * Visibility2D::rayCount> data{};
+        unsigned k{};
+        linear.forEachRay([&](float limit, float clear, Point2D point) {
+            for (float v : {limit, clear, point.x, point.y}) data[k++] = v;
+        });
+        k = 0;
+        indexed.forEachRay([&](float limit, float clear, Point2D point) {
+            for (float v : {limit, clear, point.x, point.y}) CHECK(v == data[k++]);
+        });
+    };
+    std::array<LightSource2D,128> lights{};
+    for (auto& light : lights) light.radius = 1.5f;
+    casters.prepare(obstacles, lights);
+    compare(1.5f);
+    compare(100);
+    obstacles.front().centre = {.75f, .3f};
+    casters.prepare(obstacles, lights);
+    compare(1.5f);
+    obstacles.resize(2);
+    casters.prepare(obstacles, lights);
+    compare(3);
+}
+
 inline void lightingFeatures() {
     using namespace Alpha::Engine;
+    indexedVisibility();
     Visibility2D sight;
     Occluder2D wall[]{{{1, 0}, {.1f, 1}}};
     ViewLight2D view{{1, 0}, .5f, 8, 2};

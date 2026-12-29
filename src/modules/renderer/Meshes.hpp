@@ -64,7 +64,10 @@ class Meshes {
     };
     struct Levels {
         std::array<Asset<Model>,2> assets;
-        std::array<bool,2> attempted{};
+        std::string prefix;
+        std::uint64_t checked{};
+
+        Status prepare(const MeshServices&, const Model&, const MeshBounds&, Kind, std::uint64_t);
     };
     struct ModelSlot {
         std::unique_ptr<Levels> levels;
@@ -80,6 +83,7 @@ class Meshes {
     struct Active {
         Cache::value_type* slot;
         MeshData* changed;
+        bool automatic{};
     };
     struct Batch {
         std::size_t worker, offset, model;
@@ -91,7 +95,7 @@ class Meshes {
     std::vector<Batch> batches_;
 
     void reset();
-    Status optimize(const MeshServices&, Snapshot&, const RenderQuality&);
+    void optimize(Snapshot&, const RenderQuality&);
     Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>, const RenderQuality&);
 public:
     const SceneProjections& projections() const noexcept { return projections_; }

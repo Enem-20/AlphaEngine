@@ -189,6 +189,58 @@ void observers() {
     CHECK_ERROR(tick(stale, mock, scene, def));
 }
 
+void prediction() {
+    Mock mock;
+    Live scene;
+    SceneWorld<Mock, Live, 4, Reader> session;
+    auto def = world;
+    constexpr unsigned interests[]{202, 404};
+    def.interests = interests;
+    def.streaming.maxDistance = 25;
+    def.streaming.teleportDistance = 10;
+    scene.items[3]->enabled = false;
+    MUST(tick(session, mock, scene, def));
+    auto move = [&](float x) {
+        scene.items[1]->pose.position = {x, 0, 500 * x}; // 2D ignores depth
+        MUST(session.update(mock, scene, {&def, 1}, 1.f / 32));
+    };
+    move(1);
+    CHECK(session.regionUsage(1).pending && !scene.items[2]);
+    move(2);
+    CHECK(session.regionUsage(1).prepared && !session.regionUsage(1).resident && !scene.items[2]);
+    CHECK(session.regionUsage(1).chunk && session.regionUsage(1).objects == 0);
+    CHECK(MUST(session.navigation()) == 4); // no early topology changes
+    move(16);                               // jump, demand remains authoritative and consumes the warm region
+    CHECK(session.usage().hits == 1 && !scene.items[0] && scene.items[2]);
+    move(1);
+    move(1);
+    CHECK(scene.items[0] && !scene.items[2] && !session.usage().prepared);
+    scene.items[1]->enabled = false;
+    scene.items[3]->enabled = true;
+    scene.items[3]->pose.position.x = 3;
+    move(1);
+    CHECK(!session.usage().pending && !session.usage().prepared); // a new actor is not movement
+    scene.items[3]->pose.position.x = 4;
+    move(1);
+    CHECK(session.regionUsage(1).pending);
+    move(1);
+    CHECK(!session.usage().prepared && session.usage().cancelled == 1);
+
+    // With only the fallback camera a jump must not queue the intervening path.
+    Scenes camera;
+    auto other = world;
+    other.flat = false;
+    other.focusId = 0;
+    other.streaming = def.streaming;
+    camera.objects[1].pose.position.x = -100;
+    Session follow;
+    MUST(follow.update(mock, camera, {&other, 1}, 1.f / 32));
+    camera.objects[1].pose.position.x = 1;
+    MUST(follow.update(mock, camera, {&other, 1}, 1.f / 32));
+    MUST(follow.update(mock, camera, {&other, 1}, 1.f / 32));
+    CHECK(follow.regionUsage(0).resident && !follow.usage().prepared && !follow.usage().cancelled);
+}
+
 void bindings() {
     Mock mock;
     for (bool reverse : {false, true}) {
@@ -310,6 +362,7 @@ int main() {
     nativeArchive();
     lifecycle();
     observers();
+    prediction();
     bindings();
     camera();
     reload();

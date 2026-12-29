@@ -83,6 +83,7 @@ public:
                 (!baking || eligible(obj)) && !lights.occluder(i+1,obj.placement().transform()))
                 return fail("Invalid shadow caster on "+obj.name);
         }
+        lights.prepareShadows();
         return {};
     }
 

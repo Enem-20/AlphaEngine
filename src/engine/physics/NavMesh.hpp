@@ -68,8 +68,8 @@ struct NavPath {
 };
 
 // Optional dynamic obstacle policy. Obstacle mask should exclude the walkable floor.
-struct NavObstacles {
-    const Queries3D& world;
+template<class World> struct NavObstaclePolicy {
+    const World& world;
     float radius{.25f}, height{1.8f};
     QueryFilter filter{};
     bool operator()(Vec3 from, Vec3 to) const {
@@ -78,6 +78,8 @@ struct NavObstacles {
         return !world.capsuleCast(from, delta, radius, height, filter);
     }
 };
+using NavObstacles = NavObstaclePolicy<Queries3D>;
+using IndexedNavObstacles = NavObstaclePolicy<IndexedQueries3D>;
 
 class NavMesh {
     std::span<const NavTriangle> cells_;
@@ -159,7 +161,8 @@ class NavMesh {
     }
     // Return a safe local displacement or zero (then replan). A move must
     // stay inside the current triangle or cross one shared edge.
-    Vec3 steer(Vec3 start, Vec3 desired, const NavObstacles& obstacles) const {
+    template<class World = Queries3D>
+    Vec3 steer(Vec3 start, Vec3 desired, const NavObstaclePolicy<World>& obstacles) const {
         using namespace query;
         const auto from = locate(start);
         if (from == none) return {};

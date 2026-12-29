@@ -144,6 +144,7 @@ alpha_test(jobs)
 alpha_test(fixed_scene)
 alpha_test(portable_physics)
 alpha_test(physics_queries)
+alpha_test(spatial_index)
 alpha_test(advanced_physics)
 alpha_test(world_stream)
 alpha_test(scene_world)
@@ -155,6 +156,9 @@ if(TARGET AlphaTool)
     add_test(NAME asset_pipeline COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
         "-DTOOL=$<TARGET_FILE:AlphaTool>" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/asset_pipeline"
         -P "${PROJECT_SOURCE_DIR}/tests/assets/AssetPipeline.cmake")
+    add_test(NAME static_mesh_lod COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DTOOL=$<TARGET_FILE:AlphaTool>" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/static_mesh_lod"
+        -P "${PROJECT_SOURCE_DIR}/tests/assets/StaticMeshLod.cmake")
 endif()
 if(TARGET Alpha::Physics)
     alpha_test(scene_physics)

@@ -3,6 +3,7 @@
 #include <Alpha/Engine/WorldStream.hpp>
 #include <Alpha/Engine/RegionAssets.hpp>
 #include <Alpha/Engine/WorldAssets.hpp>
+#include <chrono>
 #include <fstream>
 #include <thread>
 
@@ -51,11 +52,13 @@ struct Delayed {
     static inline bool ready{true};
     bool available() const { return ready; }
     static inline bool failed{};
+    static inline bool rejectEast{};
     Status index(auto&, auto regions, auto* records) {
         for (unsigned i = 0; i < regions.size(); ++i) records[i].bytes = 64;
         return {};
     }
     Status begin(auto&, const char* file, const auto&, unsigned char* dest) {
+        if (rejectEast && file[0] == 'e') return fail("Read queue unavailable");
         std::memset(dest, file[0] == 'w' ? 1 : file[0] == 'e' ? 2 : 3, 64);
         wait = true;
         return {};
@@ -166,6 +169,180 @@ void budgets() {
     CHECK_ERROR(assets.open(probe, plan, 3));
 }
 
+void prediction() {
+    int runtime{};
+    Events events;
+    WorldStream<2, Delayed> stream;
+    WorldStreamPolicy policy{.maxDistance = 16, .transitionsPerFrame = 1};
+    auto step = [&](Vec3 eye, Vec3 velocity) {
+        MUST(stream.update(runtime, eye, velocity));
+        CHECK(stream.usage().transitions <= policy.transitionsPerFrame);
+        CHECK(stream.usage().peak <= stream.usage().budget);
+    };
+    auto drive = [&](Vec3 eye, Vec3 velocity) {
+        for (unsigned n = 0; n < 16; ++n) {
+            step(eye, velocity);
+            if (!stream.usage().pending) return;
+        }
+        CHECK(false);
+    };
+    constexpr Vec3 east{32, 0, 0}, west{-32, 0, 0};
+    MUST(stream.open(runtime, map, events.hooks(), 160, nullptr, policy));
+    drive({}, east);
+    // The forecast reaches beyond the destination. The first crossed region
+    // must be ready without publishing its bytes or running ECS hooks yet.
+    CHECK(events.mask == 1 && stream.prepared(1) && stream.bytes(1) == 64);
+    CHECK(stream.view(1).empty() && stream.usage().prepared == 1 && stream.usage().resident == 1);
+    unsigned mask = 0;
+    stream.each([&](unsigned id, auto) { mask |= 1u << id; });
+    CHECK(mask == 1);
+    Delayed::ready = false;
+    step({4, 0, 0}, east);
+    CHECK(events.mask == 3 && stream.usage().hits == 1 && !stream.usage().pending);
+    Delayed::ready = true;
+    drive({}, {});
+    CHECK(events.mask == 1);
+    drive({}, east);
+    const auto leaves = events.leaves;
+    drive({}, west);
+    CHECK(!stream.prepared(1) && stream.usage().discarded == 1 && events.leaves == leaves);
+
+    // Direction reverses twice before the first I/O completes. Once
+    // cancellation has started, its result must never be resurrected.
+    step({}, east);
+    CHECK(stream.pending(1));
+    step({}, west);
+    step({}, east);
+    CHECK(stream.usage().cancelled == 1 && !stream.prepared(1) && stream.pending(1));
+    Delayed::failed = true;
+    step({}, east);
+    CHECK(stream.usage().prefetchErrors == 1 && events.mask == 1 && !stream.usage().pending);
+    MUST(stream.update(runtime, {4, 0, 0}));
+    CHECK_ERROR(stream.update(runtime, {4, 0, 0}));
+    Delayed::failed = false;
+    drive({}, east);
+    CHECK(stream.prepared(1));
+    // Another observer's real position always outranks a prediction.
+    WorldObserver players[]{stream.predict({}, east), {{0, 0, 20}}};
+    for (unsigned n = 0; n < 5; ++n)
+        MUST(stream.updateObservers(runtime, players));
+    CHECK(events.mask == 5 && !stream.prepared(1));
+    step({500, 0, 0}, {});
+    CHECK(stream.usage().resident == 1 && stream.usage().pending);
+    step({500, 0, 0}, {});
+    CHECK(!stream.usage().resident && !stream.usage().pending && !events.mask);
+    stream.close();
+
+    MUST(stream.open(runtime, map, events.hooks(), 80, nullptr, policy));
+    drive({}, east);
+    CHECK(events.mask == 1 && !stream.usage().prepared);
+    stream.close();
+    policy.maxDistance = 1;
+    MUST(stream.open(runtime, map, events.hooks(), 160, nullptr, policy));
+    drive({}, east);
+    CHECK(!stream.usage().prepared);
+    stream.close();
+    policy.maxDistance = 16;
+    policy.lookAheadSeconds = 0;
+    MUST(stream.open(runtime, map, events.hooks(), 160, nullptr, policy));
+    drive({}, east);
+    CHECK(events.mask == 1 && !stream.usage().prepared && !stream.usage().pending);
+    stream.close();
+    policy.transitionsPerFrame = 0;
+    CHECK_ERROR(stream.open(runtime, map, {}, 160, nullptr, policy));
+}
+
+void forecastPriority() {
+    int runtime{};
+    Events events;
+    WorldStream<3, Delayed> stream;
+    MUST(stream.open(runtime, map, events.hooks(), 224, nullptr, {.maxDistance = 25, .prefetchSlots = 2}));
+    MUST(settle(stream, runtime, {}));
+    WorldObserver players[]{stream.predict({}, {32, 0, 0}), stream.predict({}, {0, 0, 40})};
+    Delayed::rejectEast = true;
+    MUST(stream.updateObservers(runtime, players));
+    CHECK(stream.usage().prefetchErrors == 1 && stream.usage().pending);
+    Delayed::rejectEast = false;
+    MUST(stream.updateObservers(runtime, players, false));
+    CHECK(stream.pending(2)); // failed begin must not strand other predictions
+    // New demand preempts a still valid forecast before it acquires dependencies.
+    players[0] = {{10, 0, 0}};
+    MUST(stream.updateObservers(runtime, players));
+    MUST(stream.updateObservers(runtime, players, false));
+    CHECK(stream.usage().cancelled == 1 && stream.pending(1) && !stream.prepared(2));
+    for (unsigned i = 0; i < 8; ++i)
+        MUST(stream.updateObservers(runtime, players, false));
+    CHECK(events.mask == 3 && stream.prepared(2) && !stream.usage().pending);
+    stream.close();
+    CHECK(!events.mask);
+}
+
+void predictedAssets() {
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 32}};
+    constexpr unsigned keys[]{0, 0, 1}, offsets[]{0, 1, 3, 3};
+    WorldAssetPlan plan{files, keys, offsets, 48, 48};
+    AssetProbe probe;
+    WorldAssets<2, AssetProbe::Loader> assets;
+    WorldStream<2, Delayed> stream;
+    Events events;
+    MUST(assets.open(probe, plan, 3));
+    MUST(stream.open(probe, map, events.hooks(), 160, assets.stage()));
+    auto step = [&] { MUST(stream.update(probe, {}, {16, 0, 0})); };
+    for (unsigned n = 0; n < 12 && probe.inFlight != 2; ++n)
+        step();
+    CHECK(events.mask == 1 && probe.mask == 1 && probe.inFlight == 2);
+    MUST(settle(stream, probe, {0, 0, 20}));
+    CHECK(events.mask == 4 && !probe.inFlight && !probe.mask && !assets.usage().ram);
+    for (unsigned n = 0; n < 14 && !stream.prepared(1); ++n)
+        step();
+    CHECK(stream.prepared(1) && probe.mask == 3 && assets.usage().peakVram == 48);
+    CHECK(events.mask == 1 && assets.usage().peakRam == 48);
+    stream.close();
+    CHECK(!events.mask && !probe.mask && !assets.usage().ram && !assets.usage().vram);
+    assets.close();
+
+    // Each region fits separately. A forecast may not evict the active region
+    // to fit its dependencies, even with a free slot and enough chunk bytes.
+    constexpr unsigned separate[]{0, 1}, split[]{0, 1, 2, 2};
+    for (auto ram : {32u, 48u}) {
+        plan = {files, separate, split, ram, 80u - ram};
+        MUST(assets.open(probe, plan, 3));
+        MUST(stream.open(probe, map, events.hooks(), 160, assets.stage()));
+        for (unsigned n = 0; n < 12; ++n) step();
+        CHECK(events.mask == 1 && probe.mask == 1 && !stream.usage().prepared && !stream.usage().pending);
+        MUST(settle(stream, probe, {6, 0, 0}));
+        CHECK(events.mask == 2 && probe.mask == 2);
+        CHECK(assets.usage().peakRam == 32 && assets.usage().peakVram == 32);
+        stream.close();
+        assets.close();
+    }
+}
+
+void deadline() {
+    int runtime{};
+    Events events;
+    WorldStream<2, Delayed> stream;
+    auto hooks = events.hooks();
+    hooks.retire = [](void*, unsigned) -> Status {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        return {};
+    };
+    MUST(stream.open(runtime, map, hooks, 160, nullptr, {.transitionsPerFrame = 3, .microsecondsPerFrame = 250}));
+    MUST(settle(stream, runtime, {5, 0, 0}));
+    CHECK(events.mask == 3);
+    // A slow retirement finishes, but a second retirement or starting a read
+    // must wait for a new time slice. Each update can make forward progress.
+    for (unsigned left : {1u, 0u}) {
+        MUST(stream.update(runtime, {0, 0, 20}));
+        CHECK(stream.usage().transitions == 1 && stream.usage().resident == left);
+        CHECK(stream.usage().pending && !stream.pending(2));
+    }
+    MUST(stream.update(runtime, {0, 0, 20}));
+    CHECK(stream.pending(2));
+    MUST(settle(stream, runtime, {0, 0, 20}));
+    CHECK(events.mask == 4 && !stream.usage().pending);
+}
+
 void simulated() {
     int runtime{};
     Events ev;
@@ -213,6 +390,10 @@ void simulated() {
 int main() {
     budgets();
     simulated();
+    prediction();
+    forecastPriority();
+    predictedAssets();
+    deadline();
     const auto root = std::filesystem::absolute("world-test-assets");
     std::filesystem::create_directories(root);
     for (unsigned i = 0; i < 3; ++i)

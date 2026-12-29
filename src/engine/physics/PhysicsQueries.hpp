@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Basis.hpp>
 #include <Alpha/Engine/Point2D.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
+#include <Alpha/Engine/SpatialIndex.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <span>
@@ -34,6 +35,7 @@ template <unsigned D> struct Collider {
         shape.half.y = std::max(0.f, height * .5f - radius);
         return shape;
     }
+    SpatialBounds bounds() const;
 
     // Capture a scene body in world units (canvas pixels in 2D). Refresh after physics moves it.
     bool capture(const auto& object, unsigned layers = 1) {
@@ -152,8 +154,20 @@ template <unsigned D> inline Separation separate(Vec3 center, Vec3 axis, Vec3 ha
 }
 } // namespace query
 
-// Non-owning snapshot. All memory, including overlap output, belongs to the caller.
-template <unsigned D> class PhysicsQueries {
+template <unsigned D> SpatialBounds Collider<D>::bounds() const {
+    using namespace query;
+    const auto h = space(half);
+    if (!(h.x >= 0 && h.y >= 0 && h.z >= 0 && radius >= 0)) return {{1, 0, 0}, {}};
+    const Levels::Basis basis(rotation);
+    auto extent = [&](float Vec3::* axis) {
+        return std::abs(basis.right.*axis) * h.x + std::abs(basis.up.*axis) * h.y + std::abs(basis.back.*axis) * h.z +
+               radius;
+    };
+    return SpatialBounds::around(space(center), {extent(&Vec3::x), extent(&Vec3::y), D == 2 ? 0.f : extent(&Vec3::z)});
+}
+
+// Non-owning snapshot. The plain queries retain a zero-storage linear path.
+template <unsigned D, bool Indexed = false> class PhysicsQueries {
   public:
     using Point = QueryPoint<D>;
     using Shape = Collider<D>;
@@ -161,10 +175,15 @@ template <unsigned D> class PhysicsQueries {
 
   private:
     std::span<const Shape> colliders_;
+    struct Linear {};
+    struct Accelerated {
+        SpatialIndex index;
+        unsigned generation{};
+    };
+    [[no_unique_address]] std::conditional_t<Indexed, Accelerated, Linear> search_;
     static constexpr float tolerance = 1.e-5f;
-    template <class Visit>
-    void sweep(Point start, Point delta, float radius, float segment, QueryFilter filter, bool blockingOnly,
-               Visit visit) const {
+    template <class Visit> void sweep(Point start, Point delta, float radius, float segment, QueryFilter filter,
+                                      bool blockingOnly, Visit visit) const {
         using namespace query;
         const Vec3 origin = space(start), motion = space(delta);
         const float distance = length(motion);
@@ -177,19 +196,19 @@ template <unsigned D> class PhysicsQueries {
                          std::abs(motion.z) * .5f + radius + tolerance};
         const Vec3 direction = distance > 0 ? mul(motion, 1 / distance) : Vec3{};
         float limit = distance;
-        for (unsigned i = 0; i < colliders_.size(); ++i) {
+        auto test = [&](unsigned i) {
             const auto& shape = colliders_[i];
-            if (!(shape.layer & filter.mask) || (filter.ignore && shape.id == filter.ignore)) continue;
+            if (!(shape.layer & filter.mask) || (filter.ignore && shape.id == filter.ignore)) return;
             const Vec3 half = space(shape.half);
             if (!(half.x >= 0 && half.y >= 0 && half.z >= 0 && shape.radius >= 0 && finite(half) &&
                   finite(space(shape.center)) && finite(shape.rotation) && std::isfinite(shape.radius)))
-                continue;
+                return;
             // Reject distant shapes before evaluating rotations and distances.
             const Vec3 away = sub(space(shape.center), mid);
             const float bound = half.x + half.y + half.z + shape.radius;
             if (std::abs(away.x) > reach.x + bound || std::abs(away.y) > reach.y + bound ||
                 std::abs(away.z) > reach.z + bound)
-                continue;
+                return;
             const Levels::Basis basis(shape.rotation);
             const Vec3 p = basis.local(sub(origin, space(shape.center)));
             const Vec3 axis = mul(basis.local({0, 1, 0}), segment);
@@ -204,25 +223,73 @@ template <unsigned D> class PhysicsQueries {
                     const auto world = add(space(shape.center), basis.world(s.surface));
                     if (visit(Hit{i, shape.id, point<D>(world), point<D>(basis.world(s.normal)), t,
                                   std::max(0.f, -s.gap)}))
-                        limit = t;
+                        limit = std::min(limit, t);
                     break;
                 }
                 if (!(approach > 0)) break;
                 t += s.gap / approach;
                 if (t > limit + tolerance) break;
             }
+        };
+        if constexpr (Indexed) {
+            if (indexed()) {
+                auto area = SpatialBounds::around(mid, reach);
+                if constexpr (D == 2) area.min.z = area.max.z = 0;
+                if (area.valid()) {
+                    const float r = radius + tolerance;
+                    const SpatialRay ray(origin, motion, 1, {r, r + segment, r});
+                    search_.index.queryIf(area, ray, test, filter.mask);
+                    return;
+                }
+            }
         }
+        for (unsigned i = 0; i < colliders_.size(); ++i)
+            test(i);
     }
 
   public:
-    explicit PhysicsQueries(std::span<const Shape> colliders) : colliders_(colliders) {}
+    explicit PhysicsQueries(std::span<const Shape> colliders)
+        requires(!Indexed)
+        : colliders_(colliders) {}
+    PhysicsQueries(std::span<const Shape> colliders, SpatialIndex storage, auto&& dynamic, float cellSize = 4)
+        requires Indexed
+        : colliders_(colliders), search_{storage} {
+        rebuild(dynamic, cellSize);
+    }
+    bool indexed() const
+        requires Indexed
+    {
+        return !search_.index.empty() && search_.generation == search_.index.generation();
+    }
+    bool rebuild(auto&& dynamic, float cellSize = 4)
+        requires Indexed
+    {
+        auto& index = search_.index;
+        const bool ok = index.build(
+            unsigned(colliders_.size()),
+            [&](unsigned i) { return SpatialItem{colliders_[i].bounds(), i, colliders_[i].layer, bool(dynamic(i))}; },
+            cellSize);
+        search_.generation = index.generation();
+        return ok;
+    }
+    // Refresh after moving a dynamic collider. A failed refresh (e.g. a
+    // moved static body) falls back to the live span until the next rebuild.
+    bool refresh(unsigned i)
+        requires Indexed
+    {
+        if (!indexed()) return false;
+        if (i < colliders_.size() && search_.index.update(i, colliders_[i].bounds(), colliders_[i].layer)) return true;
+        search_.index.clear();
+        return false;
+    }
     Hit capsuleCast(Point start, Point delta, float radius, float height, QueryFilter filter = {},
                     bool blockingOnly = false) const {
         if (!(height >= 0 && std::isfinite(height))) return {};
         Hit best;
         sweep(start, delta, radius, std::max(0.f, height * .5f - radius), filter, blockingOnly, [&](Hit h) {
             if (!best || h.distance < best.distance ||
-                (h.distance == best.distance && h.penetration > best.penetration))
+                (h.distance == best.distance && (h.penetration > best.penetration ||
+                    (h.penetration == best.penetration && h.index < best.index))))
                 best = h;
             return true;
         });
@@ -234,14 +301,31 @@ template <unsigned D> class PhysicsQueries {
     Hit raycast(Point start, Point delta, QueryFilter filter = {}) const { return sphereCast(start, delta, 0, filter); }
     unsigned overlap(Point center, float radius, std::span<Hit> out = {}, QueryFilter filter = {}) const {
         unsigned count = 0;
+        auto earlier = [](const Hit& a, const Hit& b) { return a.index < b.index; };
         sweep(center, {}, radius, 0, filter, false, [&](Hit h) {
-            if (count < out.size()) out[count] = h;
+            // Preserve the existing ascending collider order even with a
+            // truncated caller buffer and a different traversal order.
+            if constexpr (Indexed) {
+                if (count < out.size()) {
+                    out[count] = h;
+                    std::push_heap(out.begin(), out.begin() + count + 1, earlier);
+                } else if (!out.empty() && earlier(h, out.front())) {
+                    std::pop_heap(out.begin(), out.end(), earlier);
+                    out.back() = h;
+                    std::push_heap(out.begin(), out.end(), earlier);
+                }
+            } else if (count < out.size())
+                out[count] = h;
             ++count;
             return false;
         });
+        if constexpr (Indexed)
+            std::sort_heap(out.begin(), out.begin() + std::min<std::size_t>(count, out.size()), earlier);
         return count;
     }
 };
 using Queries2D = PhysicsQueries<2>;
 using Queries3D = PhysicsQueries<3>;
+using IndexedQueries2D = PhysicsQueries<2, true>;
+using IndexedQueries3D = PhysicsQueries<3, true>;
 } // namespace Alpha::Engine::Physics

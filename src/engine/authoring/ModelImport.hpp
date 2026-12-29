@@ -126,12 +126,14 @@ struct ModelImport {
         return {};
     }
 
-    static Alpha::Engine::Result<ModelImport> read(const Path& source, std::string key, bool preview = false) {
+    static Alpha::Engine::Result<ModelImport> read(const Path& source, std::string key, bool preview = false,
+                                                    Buffer* unsplit = nullptr) {
         auto bytes = assetBytes(source,256u << 20);
         if (!bytes) return Alpha::Engine::fail(bytes.error());
-        return decode(source, std::move(key), *bytes, preview);
+        return decode(source, std::move(key), *bytes, preview, unsplit);
     }
-    static Alpha::Engine::Result<ModelImport> decode(const Path& source, std::string key, Text bytes, bool preview = false) {
+    static Alpha::Engine::Result<ModelImport> decode(const Path& source, std::string key, Text bytes,
+                                                      bool preview = false, Buffer* unsplit = nullptr) {
         using namespace Alpha::Engine;
         ModelImport out;
         out.key = key;
@@ -238,6 +240,13 @@ struct ModelImport {
             out.parts.push_back(std::move(part));
         }
         if (out.parts.empty()) return fail("No model parts");
+        // Raw OBJ/FBX paths remain addressable alongside the material parts.
+        // Hand the original geometry to the cooker without importing it twice.
+        if (unsplit && count > 1) {
+            combined.vertices.resize(size->vertices);
+            combined.indices.resize(size->indices);
+            *unsplit = std::move(combined);
+        }
         auto main = std::ranges::max_element(groups, {}, [](const auto& group) { return group.size(); });
         auto root = std::count_if(groups.begin(), main, [](const auto& group) { return !group.empty(); });
         std::swap(out.parts.front(), out.parts[root]);

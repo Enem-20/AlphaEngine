@@ -25,11 +25,12 @@ struct WorldDefinition {
     const WorldAssetPlan* assets{};
     std::span<const unsigned> interests{};
     unsigned stateBudget{GameLimits::streamBytes};
+    WorldStreamPolicy streaming{};
 };
 
 struct WorldRegionUsage {
     unsigned chunk{}, assets{}, vram{}, state{}, objects{};
-    bool pending{}, resident{};
+    bool pending{}, resident{}, prepared{};
 };
 
 namespace detail {
@@ -164,7 +165,9 @@ class SceneWorld {
             if (auto s = bindings_.bind(*found, level); !s) return s;
             eyes_.clear();
             eyeCount_ = 0;
-            if (!found->interests.empty() && !eyes_.allocate(unsigned(found->interests.size() * sizeof(Vec3))))
+            const auto capacity = found->interests.empty() ? 1u : unsigned(found->interests.size());
+            constexpr unsigned stride = sizeof(WorldObserver) + sizeof(unsigned);
+            if (capacity > ~0u / stride || !eyes_.allocate(capacity * stride))
                 return fail("Cannot allocate observer list");
             RegionHooks hooks{this,
                               [](void* p, unsigned i, std::span<const unsigned char> b) {
@@ -187,7 +190,7 @@ class SceneWorld {
                 } else
                     return fail("Asset streaming is disabled for this world");
             }
-            if (auto s = stream_.open(runtime, found->regions, hooks, found->budget, stage); !s) {
+            if (auto s = stream_.open(runtime, found->regions, hooks, found->budget, stage, found->streaming); !s) {
                 if constexpr (WithAssets) assets_.close();
                 return s;
             }
@@ -201,6 +204,47 @@ class SceneWorld {
         return {};
     }
 
+    Status observe(RuntimeType& runtime, Scenes& scenes, float dt) {
+        const auto capacity = world_->interests.empty() ? 1u : unsigned(world_->interests.size());
+        auto* views = reinterpret_cast<WorldObserver*>(eyes_.data);
+        auto* sources = reinterpret_cast<unsigned*>(views + capacity);
+        bool changed = false;
+        unsigned count = 0;
+        auto sample = [&](unsigned slot, Vec3 p) {
+            if (world_->flat) p.z = 0;
+            // Never derive velocity from a different camera, a disabled actor,
+            // or a previous fallback when the compact observer list changes.
+            const bool same = count < eyeCount_ && slot == sources[count];
+            auto view = same ? stream_.track(p, views[count].position, dt) : WorldObserver{p};
+            auto equal = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+            if (!same || !equal(p, views[count].position) || !equal(view.travel, views[count].travel)) changed = true;
+            views[count] = view;
+            sources[count++] = slot;
+        };
+        auto observer = [&](unsigned slot) {
+            auto* actor = scenes.object(runtime, slot);
+            if (!actor) return;
+            if constexpr (requires { actor->active(); })
+                if (!actor->active()) return;
+            sample(slot, actor->transform().position);
+        };
+        if (!world_->interests.empty()) {
+            for (unsigned i = 0; i < world_->interests.size(); ++i)
+                observer(bindings_[unsigned(world_->managed.size()) + i]);
+        } else {
+            auto focus = bindings_.focus;
+            if (focus == detail::WorldBindings::none && !world_->flat) {
+                auto camera = scenes.camera(runtime);
+                if (camera >= 0) focus = unsigned(camera);
+            }
+            if (focus != detail::WorldBindings::none) observer(focus);
+        }
+        if (!count) sample(detail::WorldBindings::none, world_->fallback);
+        changed |= count != eyeCount_;
+        eyeCount_ = count;
+        return stream_.updateObservers(runtime, {views, count}, changed);
+    }
+
   public:
     SceneWorld() = default;
     SceneWorld(const SceneWorld&) = delete;
@@ -210,7 +254,7 @@ class SceneWorld {
         stream_.close();
     }
 
-    Status update(RuntimeType& runtime, Scenes& scenes, std::span<const WorldDefinition> catalog) {
+    Status update(RuntimeType& runtime, Scenes& scenes, std::span<const WorldDefinition> catalog, float dt = 0) {
         if (ready_ && (revision_ != scenes.revision() || scenes_ != &scenes || runtime_ != &runtime)) {
             // Old indices no longer address the retiring objects. Drain I/O
             // without dispatching leave callbacks into the new scene.
@@ -228,36 +272,7 @@ class SceneWorld {
             if (auto s = open(runtime, scenes, catalog); !s) return s;
         }
         if (!world_) return {};
-        auto eye = world_->fallback;
-        if (eyes_.data) {
-            auto* eyes = reinterpret_cast<Vec3*>(eyes_.data);
-            bool moved = false;
-            unsigned count = 0;
-            for (unsigned i = 0; i < world_->interests.size(); ++i) {
-                auto* actor = scenes.object(runtime, bindings_[unsigned(world_->managed.size()) + i]);
-                if (!actor) continue;
-                if constexpr (requires { actor->active(); })
-                    if (!actor->active()) continue;
-                auto p = actor->transform().position;
-                if (world_->flat) p.z = 0;
-                if (count >= eyeCount_ || p.x != eyes[count].x || p.y != eyes[count].y || p.z != eyes[count].z)
-                    moved = true;
-                eyes[count++] = p;
-            }
-            if (!count) eyes[count++] = eye;
-            moved |= count != eyeCount_;
-            eyeCount_ = count;
-            return stream_.updateViews(runtime, {eyes, count}, moved);
-        }
-        auto focus = bindings_.focus;
-        if (focus == detail::WorldBindings::none && !world_->flat) {
-            auto camera = scenes.camera(runtime);
-            if (camera >= 0) focus = unsigned(camera);
-        }
-        if (focus != detail::WorldBindings::none)
-            if (auto* actor = scenes.object(runtime, focus)) eye = actor->transform().position;
-        if (world_->flat) eye.z = 0;
-        return stream_.update(runtime, eye);
+        return observe(runtime, scenes, dt);
     }
     StreamUsage usage() const { return world_ ? stream_.usage() : StreamUsage{}; }
     WorldObjectUsage objectUsage() const {
@@ -268,6 +283,7 @@ class SceneWorld {
         if (!world_ || id >= world_->regions.size()) return {};
         WorldRegionUsage row{};
         row.pending = stream_.pending(id);
+        row.prepared = stream_.prepared(id);
         row.resident = !stream_.view(id).empty();
         row.chunk = stream_.bytes(id);
         if constexpr (lifecycle) row.state = objects_.bytes(id);

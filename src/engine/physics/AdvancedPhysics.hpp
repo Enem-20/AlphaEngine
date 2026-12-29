@@ -7,6 +7,8 @@
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #if ALPHA_PS1
 #include <Alpha/Engine/detail/GameArenas.hpp>
+#else
+#include <vector>
 #endif
 
 namespace Alpha::Engine::Physics {
@@ -44,6 +46,50 @@ template<unsigned D> Collider3D shape(const auto& obj, Vec3 position, float radi
     }
     return {position, space(shape.half), shape.radius, shape.id, shape.layer, shape.rotation};
 }
+
+#if !ALPHA_PS1
+// Build once per solver step, using the full travelled interval on both
+// sides. Testing only an endpoint would miss two bodies crossing mid-step.
+class SweepCandidates {
+    DynamicSpatialStorage storage_;
+    std::vector<unsigned> shots_;
+    bool indexed_{};
+
+  public:
+    template<unsigned D>
+    static SpatialBounds travelled(Collider3D body, Vec3 delta) {
+        if constexpr (D == 2) body.center.z = delta.z = 0;
+        auto box = body.bounds();
+        auto end = SpatialBounds{add(box.min, delta), add(box.max, delta)};
+        box.include(end);
+        constexpr Vec3 skin{.0001f, .0001f, .0001f};
+        box.min = sub(box.min, skin);
+        box.max = add(box.max, skin);
+        if constexpr (D == 2) box.min.z = box.max.z = 0;
+        return box;
+    }
+    void clear() { shots_.clear(); }
+    void addShot(unsigned i) { shots_.push_back(i); }
+    template<unsigned D>
+    void build(auto&& bounds) {
+        const auto count = unsigned(shots_.size());
+        indexed_ = count >= 16 && storage_.resize(count) && SpatialIndex(storage_).build(count, [&](unsigned slot) {
+            const unsigned i = shots_[slot];
+            return SpatialItem{bounds(i), i, 1, true};
+        }, D == 2 ? 64.f : 4.f);
+    }
+    // Small batches use the entire list. Once indexed, reuse its capacity for
+    // the matching subset, which can never be larger than the initial list.
+    template<unsigned D>
+    std::span<const unsigned> query(const Collider3D& body, Vec3 delta) {
+        if (indexed_) {
+            shots_.clear();
+            storage_.view().query(travelled<D>(body, delta), [&](unsigned i) { addShot(i); });
+        }
+        return shots_;
+    }
+};
+#endif
 
 struct Step {
     Vec3 start{};
@@ -106,6 +152,7 @@ class AdvancedPhysics {
     constraints::Step* steps_{};
 #else
     detail::GameBuffer<constraints::Step, GameLimits::dynamic ? 0 : GameLimits::objects> steps_;
+    constraints::SweepCandidates candidates_;
 #endif
     unsigned count_{};
 
@@ -125,16 +172,29 @@ class AdvancedPhysics {
         // A sparse list keeps a handful of projectiles from causing a full
         // object scan for each obstacle. Reuse the step storage on both layers.
         unsigned first = count_;
+#if !ALPHA_PS1
+        candidates_.clear();
+#endif
         for (unsigned i = count_; i--;) {
             auto* obj = active(i);
             if (!obj || !mover(*obj)) continue;
             auto* ccd = obj->template getComponent<ContinuousCollision>();
             if (!ccd && !(D == 3 && (features_ & Mesh))) continue;
             if (ccd && !ccd->valid()) return fail("Invalid continuous collision radius or skin");
+#if !ALPHA_PS1
+            if (ccd) candidates_.addShot(i);
+#endif
             steps_[i].next = Step::Index(first);
             first = i;
         }
         if (first == count_) return {};
+#if !ALPHA_PS1
+        candidates_.build<D>([&](unsigned i) {
+            auto* body = active(i);
+            const auto radius = body->template getComponent<ContinuousCollision>()->radius;
+            return SweepCandidates::travelled<D>(shape<D>(*body, steps_[i].start, radius), motion(i, *body));
+        });
+#endif
         // Evaluate all candidate surfaces before applying any response. The
         // nearest hit wins even when the far wall was registered first.
         for (unsigned j = 0; j < count_; ++j) {
@@ -165,7 +225,11 @@ class AdvancedPhysics {
             }
             if (!(features_ & Continuous) || !target->template getComponent<Body<D>>()) continue;
             auto obstacle = shape<D>(*target, steps_[j].start);
+#if ALPHA_PS1
             for (unsigned i = first; i < count_; i = steps_[i].next) {
+#else
+            for (unsigned i : candidates_.query<D>(obstacle, motion(j, *target))) {
+#endif
                 if (i == j) continue;
                 auto* obj = active(i);
                 auto* ccd = obj->template getComponent<ContinuousCollision>();

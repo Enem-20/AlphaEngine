@@ -58,6 +58,39 @@ void shadows() {
     CHECK(sample(scene) == lit);
 }
 
+#if !ALPHA_PS1
+void indexedShadows() {
+    using namespace Alpha::Engine::light3d;
+    Shadows occluders;
+    auto collect = [](Shadows& occluders, int pass, unsigned count) {
+        occluders.clear();
+        for (unsigned i = 0; i < count; ++i) {
+            auto pose = at(float(i % 16) - 8, float(i / 16) - 5, float(i % 5) + 1);
+            pose.rotation = {float(i * 7), float(i * 3), float(i)};
+            pose.scale = {-.8f, .7f, .25f};
+            if (pass == 2 && i == 0) pose.position = {30, 0, 1};
+            CHECK(occluders.insert(i + 1, pose, {.5f,.5f,.5f}, {.1f,0,0}));
+        }
+    };
+    for (int pass = 0; pass < 4; ++pass) {
+        Shadows linear;
+        collect(occluders, pass, pass == 3 ? 3 : 160);
+        collect(linear, pass, pass == 3 ? 3 : 160);
+        if (pass == 2) CHECK(occluders.blocked(0, {30,0,0}, {{0,0,1},2,{}}));
+        occluders.prepare();
+        const auto snapshot = occluders;
+        for (int i = 0; i < 1024; ++i) {
+            Vec3 start{(i % 32 - 16)*.6f, (i / 32 - 16)*.4f, 0};
+            Ray ray{unit({float((i % 5) - 2), 0, 3}), i % 2 ? 1e30f : 3.f, {}};
+            const auto id = unsigned(i % 161);
+            CHECK(snapshot.blocked(id,start,ray) == linear.blocked(id,start,ray));
+        }
+        CHECK(snapshot.blocked(0, {30,0,0}, {{0,0,1},2,{}}) == (pass == 2));
+        CHECK(!snapshot.blocked(1, {30,0,0}, {{0,0,1},2,{}}));
+    }
+}
+#endif
+
 void baking() {
     Lighting3D scene;
     CHECK(scene.add({},Light3D{.color=0xff0000, .baked=true}));
@@ -134,6 +167,9 @@ void validation() {
 int main() {
     sources();
     shadows();
+#if !ALPHA_PS1
+    indexedShadows();
+#endif
     baking();
     response();
     primitiveSamples();

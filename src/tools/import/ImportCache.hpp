@@ -58,7 +58,7 @@ inline Status write(const Path& file,Text data) {
 
 struct Settings {
     double scale{1};
-    bool flipV{}, textures{true}, materials{true}, includeModels{true};
+    bool flipV{}, textures{true}, materials{true}, includeModels{true}, generateLods{true};
     unsigned fps{}, maxVertices{262144}, maxBones{256}, influences{4};
     Status read(const Path& root,Text platform) {
         auto file=root/"import.settings.json";
@@ -81,6 +81,7 @@ struct Settings {
                 else if (name=="textures" && flag) textures=*flag;
                 else if (name=="materials" && flag) materials=*flag;
                 else if (name=="includeModels" && flag) includeModels=*flag;
+                else if (name=="generateLods" && flag) generateLods=*flag;
                 else if (name=="modelScale" && (integer || real)) {
                     scale=real ? *real : double(*integer);
                     if (!(scale>0 && scale<=100000)) return fail("modelScale must be positive and at most 100000");
