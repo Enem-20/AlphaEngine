@@ -492,6 +492,19 @@ class SceneWorld {
         if (!WorldChunk::stitch({chunks, count}, output)) return fail("Incompatible resident navigation chunks");
         return total;
     }
+    static constexpr unsigned navigationSlots = Slots;
+    // Keep cache and output together across resident-set changes. Value
+    // initialize cache on first use, after replacing either buffer or when
+    // switching to another world. The return value counts rebuilt triangles.
+    Result<unsigned> refreshNavigation(std::span<Physics::NavTriangle> output,
+                                       std::span<WorldChunk::Resident> cache) const {
+        WorldChunk chunks[Slots];
+        unsigned count{}, built{};
+        each([&](unsigned, const WorldChunk& chunk) { chunks[count++] = chunk; });
+        if (!WorldChunk::refresh({chunks, count}, output, cache, built))
+            return fail("Incompatible resident navigation cache");
+        return built;
+    }
     void each(auto&& visit) const {
         stream_.each([&](unsigned id, auto bytes) {
             if (auto chunk = WorldChunk::open(bytes)) visit(id, *chunk);

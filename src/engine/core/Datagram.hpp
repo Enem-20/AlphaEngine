@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Result.hpp>
 #include <cstdint>
+#if !ALPHA_PS1
 #include <cstring>
 #include <span>
 #include <utility>
@@ -21,6 +22,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#endif
 
 namespace Alpha::Engine::Net {
 
@@ -33,6 +35,7 @@ struct Endpoint {
     bool operator==(const Endpoint&) const = default;
 };
 
+#if !ALPHA_PS1
 class Datagram {
 #if defined(_WIN32)
     using Socket = SOCKET;
@@ -174,4 +177,5 @@ class Datagram {
         }
     }
 };
+#endif
 } // namespace Alpha::Engine::Net

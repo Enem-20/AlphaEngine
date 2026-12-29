@@ -75,9 +75,6 @@ set(component_headers graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp gra
                       ../contracts/Rectangle.hpp graphics/UI.hpp)
 foreach(header IN ITEMS
         core/Export.hpp
-        core/Datagram.hpp
-        core/Authority.hpp
-        core/Replication.hpp
         core/detail/DesktopHost.hpp
         scene/detail/DesktopScene.hpp
         scene/detail/SceneArchive.hpp

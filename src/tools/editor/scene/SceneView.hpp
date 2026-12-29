@@ -7,6 +7,7 @@
 #include <Alpha/Engine/Authoring/AnimationPreview.hpp>
 #include <chrono>
 #include "TransformTool.hpp"
+#include "RouteTool.hpp"
 #include "Marquee.hpp"
 #include "SceneNavigation.hpp"
 #include "ScenePicker.hpp"
@@ -20,6 +21,7 @@ class SceneView {
     Marquee marquee_;
     GameMeshRenderer meshes_;
     SceneCamera camera_;
+    RouteTool route_;
     Authoring::AnimationPreview animation_;
     Authoring::SceneLighting lighting_;
     int animationPage_{-1};
@@ -32,6 +34,7 @@ class SceneView {
     SceneCamera& camera() { return camera_; }
     Marquee& marquee() { return marquee_; }
     void reset() {
+        route_ = {};
         camera_.reset();
         animation_ = {};
         snapshot_.tiles = 0;
@@ -49,7 +52,8 @@ class SceneView {
     }
     Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Document& document,
                 TransformTool& transform, const Navigation& nav, PreviewTiles& tiles, auto&& select,
-                auto&& selectGroup, auto&& surface, bool blocked, auto&& collectOverlay, bool readOnly = false) {
+                auto&& selectGroup, auto&& surface, bool blocked, auto&& collectOverlay, bool readOnly = false,
+                bool snap = false) {
         using namespace Alpha::Engine::Levels;
         auto& edit = document.edit;
         active_ = true;
@@ -143,7 +147,8 @@ class SceneView {
                     return {};
                 },pick ? nullptr : &lighting_.lights,[&](unsigned i){return lighting_.surface(i);});
         };
-        const bool pointing = !blocked && ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
+        const bool route = route_.capture(ui, frame, document, !readOnly && !blocked && !transform.dragging());
+        const bool pointing = !route && !blocked && ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
         if (!readOnly && !nav.context && transform.gizmoEnabled() && pointing && selected3D() &&
@@ -228,9 +233,11 @@ class SceneView {
             TransformTool::collider3D(runtime.draw(), frame, *edit.object(), eye, camera);
         if (!animation_.error().empty())
             ui.text({frame.x+6,frame.y+4,frame.w-12,23},animation_.error(),Palette::error);
-        if (!readOnly && transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
+        if (!route && !readOnly && transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
             edit.object()->parts.legacyCamera == false)
             TransformTool::draw3D(ui, frame, *edit.object(), eye, camera, transform.mode(), transform.activeAxis());
+        route_.draw(runtime.draw(), ui, frame, document, eye, camera, snap ? transform.snapMove3D() : .01f,
+                    nav.moving() || nav.context);
         return result;
     }
 };

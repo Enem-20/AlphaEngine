@@ -268,7 +268,7 @@ private:
     void* systems_{};
     Status (*activate_)(void*, Runtime&, Scenes&){};
     const Instance* retiring_{};
-#if !ALPHA_PACKED_GAME
+#if !ALPHA_PACKED_GAME || ALPHA_SCENE_ADAPTIVE_UPDATE
     mutable Selection<Alpha::Engine::ComponentMatch::All, Alpha::Engine::Camera3D> cameras_;
 #endif
     class Motion {
@@ -644,7 +644,7 @@ public:
         auto consider = [&](unsigned i, const auto&, int priority) { selected.consider(i, priority); };
         auto result = [&] { return selected.index; };
 #endif
-#if !ALPHA_PACKED_GAME
+#if !ALPHA_PACKED_GAME || ALPHA_SCENE_ADAPTIVE_UPDATE
         if (cameras_.each(*this, runtime, [&](unsigned i, Alpha::Engine::GameObject& obj) {
             consider(i, obj, obj.getComponent<Alpha::Engine::Camera3D>()->priority);
         })) return result();

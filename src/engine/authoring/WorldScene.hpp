@@ -50,7 +50,10 @@ struct WorldScene {
             const bool round = object.bits(body, flat ? "circle" : "sphere", 0);
             const bool capsule = object.bits(body, "capsule", 0);
             auto role = WalkRole::Ignore;
-            if (!persistent && !scripted && (fixed || (!flat && object.renderable()))) {
+            // Bake the unobstructed floor beneath a movable barrier. Runtime
+            // carving and link switches own the changing part of the graph.
+            const bool dynamic = !flat && (has("NavObstacle") || has("NavLink"));
+            if (!dynamic && !persistent && !scripted && (fixed || (!flat && object.renderable()))) {
                 const auto& d = pose.scale;
                 const bool floor = !flat && !round && !capsule && d.x >= 2 * d.y && d.z >= 2 * d.y &&
                                    std::abs(Levels::Basis(pose.rotation).up.y) > .5f;

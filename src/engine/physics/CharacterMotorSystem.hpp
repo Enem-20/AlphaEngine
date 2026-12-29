@@ -1,6 +1,10 @@
 #pragma once
+#include <Alpha/Engine/SimulationFeatures.hpp>
 
 #include <Alpha/Engine/CharacterMotor.hpp>
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+#include <Alpha/Engine/AdaptiveUpdate.hpp>
+#endif
 #include <Alpha/Engine/GameObject.hpp>
 #include <Alpha/Engine/detail/GameArenas.hpp>
 #include <bit>
@@ -150,8 +154,20 @@ class CharacterMotorSystem {
     }
 
     struct Snapshot { unsigned count; };
+#if !ALPHA_PS1 && ALPHA_HAS_ADAPTIVE_UPDATE
+    struct IndexedSnapshot {
+        const IndexedQueries3D& queries;
+        unsigned count;
+        mutable const Collider3D* isolated{};
+    };
+#endif
     template<class Runtime, class Queries> struct World {
         static constexpr bool captured = std::is_same_v<Queries, Snapshot>;
+#if !ALPHA_PS1 && ALPHA_HAS_ADAPTIVE_UPDATE
+        static constexpr bool indexed = std::is_same_v<Queries, IndexedSnapshot>;
+#else
+        static constexpr bool indexed = false;
+#endif
         Runtime& runtime;
         const Queries& bodies;
         Storage& data;
@@ -160,7 +176,7 @@ class CharacterMotorSystem {
         mutable Status status{};
 
         unsigned solids() const {
-            if constexpr (captured) return bodies.count;
+            if constexpr (captured || indexed) return bodies.count;
             else return 0;
         }
 
@@ -171,6 +187,75 @@ class CharacterMotorSystem {
                      std::min(start.z, end.z) - xz},
                     {std::max(start.x, end.x) + xz, std::max(start.y, end.y) + y, std::max(start.z, end.z) + xz}};
         }
+
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        // Between full solves, follow a known horizontal support. Check the
+        // entire carrier + drive sweep against the current snapshot, including
+        // earlier actors' new positions. A second candidate, an edge, a
+        // changed support or any non-planar motion requires the usual solve.
+        bool follow(CharacterMotor& motor, Vec3& feet, float dt, const CharacterController3D& shape) const {
+            using namespace query;
+            if (surfaces || motor.hitWall || motor.blocked || !motor.attached || !motor.grounded || !motor.followPlatform ||
+                !(motor.obstacles & 1u) || motor.jumpRequested || motor.rootMotion.y || motor.verticalSpeed ||
+                motor.groundNormal.y != 1 || feet.x != motor.platformFoot.x || feet.y != motor.platformFoot.y ||
+                feet.z != motor.platformFoot.z) return false;
+            unsigned support{};
+            while (support < solids() && data.solids[support].id != motor.ground) ++support;
+            if (support == solids()) return false;
+            const auto& platform = data.solids[support];
+            auto supportBounds = [&]() -> decltype(auto) {
+                if constexpr (indexed) return bounds(platform);
+                else return (data.bodyBounds[support]);
+            };
+            const auto& box = supportBounds();
+            const auto r = platform.rotation;
+            if (platform.radius || r.x || r.y || r.z) return false;
+            const float half = shape.height * .5f;
+            const float top = box.max.y + half;
+            const auto anchor = add(platform.center, motor.platformLocal);
+            const auto carry = sub(anchor, feet);
+            // Same anchor tolerance as CharacterMotor::step. Restrict the
+            // shortcut to stationary floors and lifts, with no sideways carry.
+            if (carry.x || carry.z || std::abs(anchor.y + half - top - shape.skin) > 1.e-5f ||
+                !(std::isfinite(carry.y * carry.y))) return false;
+            const auto stride = motor.hasRootMotion ? motor.rootMotion : mul(motor.desiredVelocity, dt);
+            Vec3 end{feet.x + stride.x, top + shape.skin - half, feet.z + stride.z};
+            if (feet.x < box.min.x || feet.x > box.max.x || end.x < box.min.x || end.x > box.max.x ||
+                feet.z < box.min.z || feet.z > box.max.z || end.z < box.min.z || end.z > box.max.z) return false;
+            const auto measured = mul(sub(end, feet), 1.f / dt);
+            if (!finite(measured) || !std::isfinite(dot(end, end))) return false;
+            const float pad = shape.radius + .0001f;
+            const float drop = std::min(motor.gravity * dt, motor.maxFallSpeed) * dt;
+            const SpatialBounds reach{
+                {std::min(feet.x, end.x) - pad, std::min(feet.y, end.y) - drop - shape.snapDistance - 2 * shape.skin - .001f,
+                 std::min(feet.z, end.z) - pad},
+                {std::max(feet.x, end.x) + pad, std::max(feet.y, end.y) + shape.height + 2 * shape.skin + .001f,
+                 std::max(feet.z, end.z) + pad}};
+            for (unsigned i = 0; i < active; ++i)
+                if (data.characters[i].id != self && intersects(reach, data.actorBounds[i])) return false;
+            if constexpr (indexed) {
+                // The index is owned by this very snapshot. An external
+                // queries3D provider cannot make this guarantee.
+                if (!bodies.queries.indexed() || !reach.valid() ||
+                    SpatialIndex(data.index).query(reach, [&](unsigned i) { return i != support; })) return false;
+                // Keep the indexed solver's rounding on long strides. The
+                // only possible contact is the support, so the ordinary step
+                // can cast against it directly without another BVH traversal.
+                bodies.isolated = &platform;
+                return false;
+            } else {
+                for (unsigned i = 0; i < solids(); ++i)
+                    if (i != support && intersects(reach, data.bodyBounds[i])) return false;
+            }
+            motor.platformLocal = sub(end, platform.center);
+            motor.platformFoot = feet = end;
+            motor.velocity = measured;
+            motor.rootMotion = {};
+            motor.hasRootMotion = false;
+            motor.hitWall = motor.hitCeiling = motor.stepped = motor.blocked = false;
+            return true;
+        }
+#endif
 
         // Extend the box by the capsule's vertical segment. The remaining
         // sphere sweep reduces to a plane intersection only while both
@@ -201,6 +286,17 @@ class CharacterMotorSystem {
             hit.distance = gap / (approach * (1.f / query::length(delta)));
             return true;
         }
+
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        // The wall that stopped the lower leg is also a candidate for
+        // the raised leg. If that very same face still blocks the capsule,
+        // two full scene scans cannot turn this wall into a step.
+        bool blocksStep(const QueryHit<3>& wall, Vec3 raised, Vec3 across, float radius, float height) const {
+            if (!captured || surfaces || wall.index >= solids()) return false;
+            QueryHit<3> hit;
+            return faceCast(data.solids[wall.index], raised, across, radius, height, hit) && hit;
+        }
+#endif
 
         // In open space, or wholly over one horizontal box face, the answer
         // is analytic. A single conservative sweep bound avoids repeating
@@ -250,6 +346,9 @@ class CharacterMotorSystem {
 #endif
         QueryHit<3> capsuleCast(Vec3 start, Vec3 delta, float radius, float height,
                                 QueryFilter filter, bool blockingOnly) const {
+            if constexpr (indexed)
+                if (bodies.isolated)
+                    return Queries3D({bodies.isolated, 1}).capsuleCast(start, delta, radius, height, filter, blockingOnly);
             QueryHit<3> best;
             auto include = [&](const QueryHit<3>& hit) {
                 if (hit && (!best || hit.distance < best.distance ||
@@ -273,7 +372,9 @@ class CharacterMotorSystem {
                 for (unsigned i = 0; i < solids(); ++i) test(data.solids[i], data.bodyBounds[i], i);
                 for (unsigned i = 0; i < active; ++i) test(data.characters[i], data.actorBounds[i], solids() + i);
             } else {
-                best = bodies.capsuleCast(start, delta, radius, height, filter, blockingOnly);
+                if constexpr (indexed)
+                    best = bodies.queries.capsuleCast(start, delta, radius, height, filter, blockingOnly);
+                else best = bodies.capsuleCast(start, delta, radius, height, filter, blockingOnly);
                 if (active > 1) {
                     const Queries3D characters({data.characters, active});
                     include(characters.capsuleCast(start, delta, radius, height, {filter.mask, self}, blockingOnly));
@@ -317,6 +418,8 @@ class CharacterMotorSystem {
         World world{runtime, queries, *data_, surfaces_, active_};
         if constexpr (decltype(world)::captured) {
             for (unsigned i = 0; i < world.solids(); ++i) data_->bodyBounds[i] = bounds(data_->solids[i]);
+        }
+        if constexpr (decltype(world)::captured || decltype(world)::indexed) {
             for (unsigned i = 0; i < active_; ++i) data_->actorBounds[i] = bounds(data_->characters[i]);
         }
 #if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
@@ -324,24 +427,45 @@ class CharacterMotorSystem {
 #endif
         for (unsigned i = 0; i < active_; ++i) {
             auto& actor = data_->characters[i];
+            if constexpr (decltype(world)::indexed) queries.isolated = nullptr;
             world.self = actor.id;
             auto* object = runtime.findObject(actor.id);
             const auto shape = capsule(*object);
             auto* motor = object->template getComponent<CharacterMotor>();
-            auto next = *motor;
+#if !ALPHA_PS1 || (ALPHA_SCENE_NPCS && ALPHA_SCENE_DYNAMIC_NAVIGATION)
+            if (auto* npc = object->template getComponent<AI::Npc>(); npc && npc->traversing) {
+                motor->initialized = motor->attached = motor->grounded = false;
+                motor->hitWall = motor->hitCeiling = motor->stepped = motor->blocked = false;
+                motor->jumpRequested = motor->hasRootMotion = false;
+                motor->ground = 0;
+                motor->verticalSpeed = 0;
+                motor->groundNormal = motor->desiredVelocity = motor->rootMotion = {};
+                motor->velocity = npc->velocity;
+                continue;
+            }
+#endif
             auto feet = object->transform().position;
-            auto result = next.step(world, feet, dt, shape, actor.id, platform);
-            if (!world.status) return world.status;
-            if (!result) return result;
-            *motor = next;
+            bool followed = false;
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+            if constexpr (decltype(world)::captured || decltype(world)::indexed)
+                followed = AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*object) &&
+                           world.follow(*motor, feet, dt, shape);
+#endif
+            if (!followed) {
+                auto next = *motor;
+                auto result = next.step(world, feet, dt, shape, actor.id, platform);
+                if (!world.status) return world.status;
+                if (!result) return result;
+                *motor = next;
+            }
             object->transform().position = feet;
             // Later actors see the resolved position. This prevents two fast
             // approaching characters from passing through one another.
             actor.center = feet;
             actor.center.y += shape.height * .5f;
-            if constexpr (decltype(world)::captured) data_->actorBounds[i] = bounds(actor);
+            if constexpr (decltype(world)::captured || decltype(world)::indexed) data_->actorBounds[i] = bounds(actor);
 #if !ALPHA_PS1 || ALPHA_SCENE_NPCS
-            if (auto* npc = object->template getComponent<AI::Npc>()) npc->velocity = next.velocity;
+            if (auto* npc = object->template getComponent<AI::Npc>()) npc->velocity = motor->velocity;
 #endif
         }
         return {};
@@ -382,8 +506,14 @@ class CharacterMotorSystem {
             }
 #if !ALPHA_PS1
             const std::span<const Collider3D> shapes{data_->solids, solids};
-            if (solids >= 16 && data_->index.resizeStatic(solids))
-                return simulate(runtime, dt, IndexedQueries3D(shapes, SpatialIndex(data_->index), [](unsigned) { return false; }));
+            if (solids >= 16 && data_->index.resizeStatic(solids)) {
+                IndexedQueries3D queries(shapes, SpatialIndex(data_->index), [](unsigned) { return false; });
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+                return simulate(runtime, dt, IndexedSnapshot{queries, solids});
+#else
+                return simulate(runtime, dt, queries);
+#endif
+            }
 #endif
             return simulate(runtime, dt, Snapshot{solids});
         }

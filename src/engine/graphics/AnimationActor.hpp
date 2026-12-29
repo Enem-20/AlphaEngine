@@ -1,9 +1,13 @@
 #pragma once
+#include <Alpha/Engine/SimulationFeatures.hpp>
 #include <Alpha/Engine/Animator.hpp>
 #include <Alpha/Engine/SkinnedMeshRenderer.hpp>
 #include <Alpha/Engine/AnimationSkin.hpp>
 #include <Alpha/Engine/AnimationPhysics.hpp>
 #include <Alpha/Engine/Drawable.hpp>
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+#include <Alpha/Engine/AdaptiveUpdate.hpp>
+#endif
 #include <type_traits>
 #if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
 #include <Alpha/Engine/AnimationMotionLink.hpp>
@@ -43,6 +47,78 @@ struct Playback {
     bool started{}, sampled{};
     material_storage::List<BodyState,256,true> states;
 
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+    bool deferred{};
+    float endpoint{};
+
+    // Only a plain clip has no procedural dependencies on the previous pose.
+    // Hidden actors retain the last palette. For a visible distant actor,
+    // reuse Pose::sample for a predicted endpoint, never across a key, a
+    // loop boundary or more than 100 ms. Compose the interpolated pose each
+    // tick, so the renderer still sees continuous motion.
+    bool reuse(const Rig& rig, const Animator& settings, float dt, std::span<Pose> pose,
+               Target target, const AdaptiveUpdate* policy) {
+        auto& current = controller.player;
+        if ((!policy && !endpoint && rig.motionRoot < 0) || !settings.playing || !started || !current.elapsed ||
+            !current.playing || target != current.target ||
+            target.tree || target.index >= rig.clips.size() || current.elapsed < current.transition ||
+            !rig.layers.empty() || !rig.feet.empty() || !rig.bodies.empty() ||
+            !rig.transitions.empty() || !(dt > 0) || !std::isfinite(settings.speed)) return false;
+        const auto& clip = rig.clips[target.index];
+        // A clip containing only extracted translation leaves the local
+        // skeleton in its bind pose. Only the clock and delta can change.
+        const bool invariant = rig.motionRoot >= 0 &&
+            std::all_of(clip.tracks.begin(), clip.tracks.end(), [&](const auto& track) {
+                return track.bone == unsigned(rig.motionRoot) && track.channel <= Channel::Z;
+            });
+        if (!policy && !endpoint && !invariant) return false;
+        auto next = current;
+        next.speed = settings.speed;
+        if (!next.advance(rig, dt) || !next.playing) return false;
+        Vec3 delta{};
+        if (rig.motionRoot >= 0) {
+            // Integrate every stride including loop wraps. A nested root
+            // requires its parent's current frame and hence a full pose.
+            const unsigned joint = unsigned(rig.motionRoot);
+            if (joint >= rig.bones.size() || rig.bones[joint].parent >= 0 ||
+                !displacement(rig, target, joint, current.time, current.time + dt * settings.speed, {}, delta))
+                return false;
+        }
+        if (invariant || (policy && !policy->visible)) {
+            deferred = policy && !policy->visible;
+            sampled = !deferred;
+            endpoint = 0;
+        } else {
+            if (deferred || next.time <= current.time || !std::isfinite(next.time)) return false;
+            if (!policy && (next.time != endpoint || current.speed != settings.speed)) return false;
+            if (next.time > endpoint || current.speed != settings.speed) {
+                const float span = std::min(.1f, dt * float(policy->interval));
+                const float until = current.time + span * settings.speed;
+                if (!(until > next.time && until < clip.duration)) return false;
+                for (auto& joint : pose) joint.sample = joint.local;
+                for (const auto& track : clip.tracks) {
+                    if (track.bone >= pose.size() || track.keys.empty()) return false;
+                    auto end = std::upper_bound(track.keys.begin(), track.keys.end(), current.time,
+                        [](float t, const Key& k) { return t < k.time; });
+                    if (end != track.keys.end() && end->time <= until) return false;
+                    component(pose[track.bone].sample, track.channel) = evaluate(track.keys, until);
+                }
+                if (rig.motionRoot >= 0)
+                    pose[rig.motionRoot].sample.position = rig.bones[rig.motionRoot].bind.position;
+                endpoint = until;
+            }
+            const float alpha = (next.time - current.time) / (endpoint - current.time);
+            for (auto& joint : pose) joint.local = interpolate(joint.local, joint.sample, alpha);
+            if (!compose(rig, pose)) return false;
+            if (next.time == endpoint) endpoint = 0;
+            sampled = true;
+        }
+        controller.delta = delta;
+        current = next;
+        return true;
+    }
+#endif
+
     // Sampling and integration are separated by the character's collision
     // step. A driven target owns transitions, otherwise the rig graph does.
     template<class Fade = std::integral_constant<int,-1>>
@@ -51,6 +127,21 @@ struct Playback {
         sampled = false;
         float inputs[32]{settings.input0,settings.input1,settings.input2,settings.input3};
         for (unsigned i=4;i<rig.blends.size() && i<32;++i) inputs[i]=rig.blends[i].value;
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        const bool refreshSource = deferred || endpoint > 0;
+        endpoint = 0;
+        // A pause or a crossfade needs the precise source pose, including
+        // time spent offscreen since the last full sample.
+        if (refreshSource && (!settings.playing || (fade >= 0 && target != controller.player.target))) {
+            if (!sample(rig, controller.player.target, controller.player.time, pose, inputs)) return false;
+            if (rig.motionRoot >= 0) {
+                if (unsigned(rig.motionRoot) >= rig.bones.size()) return false;
+                pose[rig.motionRoot].local.position = rig.bones[rig.motionRoot].bind.position;
+                if (!compose(rig, pose)) return false;
+            }
+        }
+        deferred = false;
+#endif
         if (!started || (fade < 0 && initial!=target)) {
             states.clear();
             controller = {};
@@ -202,10 +293,25 @@ struct Instance {
                 fade = link->fade;
             }
         }
-        if (!playback.animate(rig,settings,dt,pose(),target,fade)) return fail("Invalid animation state");
-#else
-        if (!playback.animate(rig,settings,dt,pose(),target)) return fail("Invalid animation state");
 #endif
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        const auto* policy = AdaptiveUpdate::deferred<&AdaptiveUpdate::animation>(object);
+        bool simple = !released;
+#if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
+        if (link && (link->ragdoll || link->blend > 0)) simple = false;
+#endif
+#if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
+        if (object.template getComponent<Physics::Ragdoll3D>()) simple = false;
+#endif
+        if (!simple || !playback.reuse(rig, settings, dt, pose(), target, policy))
+#endif
+        {
+#if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
+            if (!playback.animate(rig,settings,dt,pose(),target,fade)) return fail("Invalid animation state");
+#else
+            if (!playback.animate(rig,settings,dt,pose(),target)) return fail("Invalid animation state");
+#endif
+        }
         if (released || !dt) return {};
         auto& transform = object.transform();
 #if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
@@ -421,6 +527,10 @@ class Actors {
                 if (matrices_.size()<part.skin.joints.size() && !material_storage::resize(matrices_,part.skin.joints.size()))
                     return fail("Skin palette capacity");
                 auto* renderer = renderers_.find(i);
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+                if (renderer && renderer->bound == &part && state->playback.deferred)
+                    if (auto* geometry = obj.template getComponent<Drawable>(); geometry && !geometry->empty()) return {};
+#endif
                 if (!renderer) {
                     if (!renderers_.append({.index=i})) return fail("Skinned mesh capacity");
                     renderer = &renderers_.back();
@@ -460,7 +570,7 @@ public:
     // The one-pass path also serves scenes that have no character motors.
     Status update(auto& runtime, Scenes& scenes, float dt, std::span<const Character> catalog, auto&& ground) {
         auto result = visitActors(runtime,scenes,catalog,[&](auto& state,auto& settings,auto& obj) -> Status {
-#if ALPHA_PS1 && !ALPHA_SCENE_MOTION_LINK && !ALPHA_SCENE_CHARACTER_MOTOR && !ALPHA_SCENE_NPCS && !ALPHA_SCENE_RAGDOLLS
+#if ALPHA_PS1 && !ALPHA_SCENE_MOTION_LINK && !ALPHA_SCENE_CHARACTER_MOTOR && !ALPHA_SCENE_NPCS && !ALPHA_SCENE_RAGDOLLS && !ALPHA_SCENE_ADAPTIVE_UPDATE
             const auto& rig = state.character->rig;
             auto& transform = obj.transform();
             if (!state.playback.advance(rig,settings,dt,state.pose(),transform,ground))

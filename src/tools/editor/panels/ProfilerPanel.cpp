@@ -146,6 +146,43 @@ void ProfilerPanel::memory(Surface& ui, Box box) {
     section(split ? box.x + width + 10 : box.x, split ? box.y : middle + 2, end, true);
 }
 
+void ProfilerPanel::network(Surface& ui, Box box) {
+    const auto& profile = profiler_.network();
+    if (!profile.active()) {
+        ui.text({box.x + 2, box.y, box.w - 4, 19}, "Waiting for session in Play", Palette::muted);
+        return;
+    }
+    const auto& m = profile.latest();
+    const auto& latency = profiler_.latencyHistory();
+    const bool split = box.w >= 560 && latency.count;
+    const int width = split ? 316 : box.w;
+    const int rows = std::max(0, box.h / 20);
+    constexpr int lines = 9;
+    offset_ = std::clamp(offset_ - ui.scroll(box), 0, std::max(0, lines - rows));
+    int row = -offset_;
+    auto line = [&](unsigned color, const char* format, auto... args) {
+        const int i = row++;
+        if (i < 0 || i >= rows) return;
+        char text[96];
+        std::snprintf(text, sizeof(text), format, args...);
+        ui.text({box.x + 2, box.y + i * 20, width - 4, 19}, text, color);
+    };
+    line(Palette::heading, "Peers %u   Pending %u", m.peers, m.pending);
+    if (latency.count) line(Palette::heading, "RTT %.1f ms   P95 %.1f ms", m.rttMs, latency.p95());
+    else line(Palette::muted, "No RTT samples");
+    line(Palette::text, "Out %.2f KiB/s   In %.2f KiB/s", profile.perSecond.sentKiB, profile.perSecond.receivedKiB);
+    line(Palette::secondary, "Sent %u   %.1f KiB", m.sentPackets, m.sentBytes / 1024.);
+    line(Palette::secondary, "Received %u   %.1f KiB", m.receivedPackets, m.receivedBytes / 1024.);
+    line(Palette::text, "Skipped snapshots %u", m.gaps);
+    line(Palette::text, "Stale %u   Rejected %u", m.stale, m.rejected);
+    line(Palette::text, "Corrections %u   Replay %u", m.corrections, m.replayed);
+    line(Palette::text, "Reconnects %u", m.reconnects);
+    if (latency.count) {
+        const int left = split ? width + 6 : 0, top = split ? 0 : lines * 20;
+        if (box.h - top >= 16) chart(ui, {box.x + left, box.y + top, box.w - left, box.h - top}, latency);
+    }
+}
+
 void ProfilerPanel::systems(Surface& ui, Box box) {
     if (box.h < 21) return;
     const auto& frame = profiler_.latest();
@@ -243,6 +280,7 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     tab(View::Memory, 66);
     tab(View::Builds, 50);
     tab(View::World, 56);
+    tab(View::Network, 72);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -275,6 +313,10 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     }
     if (view_ == View::Memory) {
         memory(ui, {x, y, width, end - y});
+        return;
+    }
+    if (view_ == View::Network) {
+        network(ui, {x, y, width, end - y});
         return;
     }
     if (view_ == View::GPU) {

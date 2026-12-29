@@ -27,6 +27,7 @@ class TransformTool {
     std::vector<Member> roots_, branch_;
     bool captured_{};
 
+  public:
     struct Point {
         float x{}, y{}, depth{};
         bool visible{};
@@ -43,6 +44,7 @@ class TransformTool {
                 view.y + view.h * .5f - local.y * focal / depth, depth, true};
     }
 
+  private:
     static Vec3 axisVector(int axis) {
         return axis == 1 ? Vec3{1, 0, 0} : axis == 2 ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
     }

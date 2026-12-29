@@ -6,6 +6,12 @@
 #if ALPHA_EDITOR || ALPHA_SCENE_NPCS
 #include <Alpha/Engine/NpcComponents.hpp>
 #endif
+#if ALPHA_EDITOR || ALPHA_SCENE_DYNAMIC_NAVIGATION
+#include <Alpha/Engine/NavDynamic.hpp>
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_ADAPTIVE_UPDATE
+#include <Alpha/Engine/AdaptiveUpdate.hpp>
+#endif
 #if ALPHA_PHYSICS_3D && (ALPHA_EDITOR || ALPHA_SCENE_VEHICLES || ALPHA_SCENE_RAGDOLLS || ALPHA_SCENE_FRACTURES)
 #include <Alpha/Engine/PhysicsEffects.hpp>
 #endif
@@ -44,6 +50,13 @@ inline void componentTypes(auto&& visit) {
     visit.template operator()<Alpha::Engine::AI::Npc>("Npc");
     visit.template operator()<Alpha::Engine::AI::Patrol>("Patrol");
     visit.template operator()<Alpha::Engine::AI::NpcTarget>("NpcTarget");
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_DYNAMIC_NAVIGATION
+    visit.template operator()<Alpha::Engine::Physics::NavLink>("NavLink");
+    visit.template operator()<Alpha::Engine::Physics::NavObstacle>("NavObstacle");
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_ADAPTIVE_UPDATE
+    visit.template operator()<Alpha::Engine::AdaptiveUpdate>("AdaptiveUpdate");
 #endif
 #if ALPHA_PHYSICS_3D && (ALPHA_EDITOR || ALPHA_SCENE_VEHICLES)
     visit.template operator()<Alpha::Engine::Physics::Vehicle3D>("Vehicle3D");

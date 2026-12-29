@@ -191,11 +191,31 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
         return fail("Narrow tabs overlap or duplicate the profiler");
     ProfilerPanel panel;
     panel.builds({{"PS1", "test", {}, BuildMemory{2097152, 1048576, 262144}}});
-    for (std::string_view view : {"Memory", "Build", "World"}) {
+    for (std::string_view view : {"Memory", "Build", "World", "Network"}) {
         ui.begin(nullptr);
         panel.restore(view, false);
-        if (panel.view() != view) return fail("Missing memory view");
+        if (panel.view() != view) return fail("Missing profiler view");
         panel.draw(ui, {0, 0, 270, 240});
+        if (auto status = ui.finish(); !status) return status;
+    }
+    for (int width : {270, 720}) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=14, .y=10, .pressed=true, .inside=true};
+        panel.draw(ui, {0, 0, width, 240});
+        ui.mouse = {};
+        if (auto status = ui.finish(); !status) return status;
+        if (!panel.recording()) return fail("Network profile recording did not start");
+        {
+            auto capture = panel.frame(runtime);
+            Alpha::Engine::FrameProfiler::network(runtime, {.sentBytes=2048, .peers=1, .rttMs=12, .rttSamples=1});
+        }
+        ui.begin(nullptr);
+        panel.draw(ui, {0, 0, width, 240});
+        if (auto status = ui.finish(); !status) return status;
+        ui.begin(nullptr);
+        ui.mouse = {.x=14, .y=10, .pressed=true, .inside=true};
+        panel.draw(ui, {0, 0, width, 240});
+        ui.mouse = {};
         if (auto status = ui.finish(); !status) return status;
     }
     ui.begin(nullptr);

@@ -85,7 +85,10 @@ struct CharacterController3D {
                 if (walking && stepHeight > 0 && n.y >= -.01f) {
                     Vec3 up{0, stepHeight + skin, 0}, across{remaining.x, 0, remaining.z};
                     const Vec3 raised = add(p, up), end = add(raised, across);
-                    if (!cast(p, up) && !cast(raised, across)) {
+                    bool wall = false;
+                    if constexpr (requires { world.blocksStep(hit, raised, across, radius, height); })
+                        wall = world.blocksStep(hit, raised, across, radius, height);
+                    if (!wall && !cast(p, up) && !cast(raised, across)) {
                         const auto floor = ground(end, up.y + snapDistance + skin, 0);
                         if (floor && floor.normal.y >= walkable && floor.distance >= skin) {
                             p = end;

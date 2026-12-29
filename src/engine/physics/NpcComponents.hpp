@@ -1,7 +1,11 @@
 #pragma once
+#include <Alpha/Engine/SimulationFeatures.hpp>
 
 #include <Alpha/Engine/AI.hpp>
 #include <Alpha/Engine/CharacterController3D.hpp>
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+#include <Alpha/Engine/NavDynamic.hpp>
+#endif
 
 namespace Alpha::Engine::AI {
 
@@ -10,7 +14,7 @@ namespace Alpha::Engine::AI {
 // can be discarded when a region leaves memory.
 struct Npc {
     static constexpr auto type = "Alpha.Npc.v1";
-    enum class Mode : unsigned char { Idle, Patrol, Waiting, Pursuit, Investigate, Blocked, Planning };
+    enum class Mode : unsigned char { Idle, Patrol, Waiting, Pursuit, Investigate, Blocked, Planning, Traversing };
     float speed{1.5f}, chaseSpeed{3}, stopDistance{.75f};
     float radius{.3f}, height{1.8f}, horizon{.6f};
     Perception perception{};
@@ -21,6 +25,13 @@ struct Npc {
     Observation focus{};
     Vec3 velocity{};
     Mode mode{};
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+    // A committed crossing can outlive its source chunk. Store the directed
+    // trajectory, never an index or a pointer into the resident mesh.
+    bool traversing{};
+    float elapsed{};
+    Physics::NavLink crossing{.enabled = false};
+#endif
 
     Physics::CharacterController3D capsule(const auto& object) const {
         if (auto* shape = object.template getComponent<Physics::CharacterController3D>()) return *shape;
@@ -48,12 +59,16 @@ struct Npc {
     }
 
     bool valid() const {
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+        if (crossing.enabled && (!crossing.valid() || !(elapsed >= 0 && elapsed <= crossing.duration + crossing.wait)))
+            return false;
+#endif
         const auto& p = perception;
         return speed >= 0 && chaseSpeed >= 0 && stopDistance >= 0 && radius > 0 && height >= 2 * radius &&
                horizon > 0 && p.sight >= 0 && p.hearing >= 0 && p.remember >= 0 && p.minDot >= -1 && p.minDot <= 1 &&
                std::isfinite(speed + chaseSpeed + stopDistance + height + horizon + p.sight + p.hearing + p.remember) &&
                Physics::query::finite(velocity) && Physics::query::finite(focus.position) &&
-               focus.age >= 0 && std::isfinite(focus.age) && focus.sense <= Observation::Sight && mode <= Mode::Planning;
+               focus.age >= 0 && std::isfinite(focus.age) && focus.sense <= Observation::Sight && mode <= Mode::Traversing;
     }
 };
 

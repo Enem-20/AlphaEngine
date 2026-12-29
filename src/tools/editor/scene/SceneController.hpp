@@ -177,7 +177,7 @@ public:
         const Navigation idle{.context = navigation.context};
         auto backdrop = [&](bool blocked, auto collect) {
             return world.draw(runtime, ui_, view, document_, transform, spatial ? navigation : idle, tiles,
-                              select, group, material, blocked, collect, readOnly);
+                              select, group, material, blocked, collect, readOnly, snap);
         };
         auto status = !scene.mixed() ? backdrop(false, [](float, float, float, float, auto) {}) :
             canvasView.draw(runtime.draw(), spatial ? idle : navigation,

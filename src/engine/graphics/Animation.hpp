@@ -181,8 +181,10 @@ struct Matrix {
         float cz = r.z ? std::cos(r.z * rad) : 1, sz = r.z ? std::sin(r.z * rad) : 0;
         if (!r.x && !r.y)
             return {{cz * s.x, sz * s.x, 0}, {-sz * s.y, cz * s.y, 0}, {0, 0, s.z}, pose.position};
-        float cx = std::cos(r.x * rad), sx = std::sin(r.x * rad);
         float cy = std::cos(r.y * rad), sy = std::sin(r.y * rad);
+        if (!r.x && !r.z)
+            return {{cy * s.x, 0, -sy * s.x}, {0, s.y, 0}, {sy * s.z, 0, cy * s.z}, pose.position};
+        float cx = std::cos(r.x * rad), sx = std::sin(r.x * rad);
         return {{cz * cy * s.x, sz * cy * s.x, -sy * s.x},
                 {(cz * sy * sx - sz * cx) * s.y, (sz * sy * sx + cz * cx) * s.y, cy * sx * s.y},
                 {(cz * sy * cx + sz * sx) * s.z, (sz * sy * cx - cz * sx) * s.z, cy * cx * s.z},
@@ -310,8 +312,7 @@ struct Player {
         elapsed = time = 0;
         playing = true;
     }
-    bool update(const auto& rig, float dt, std::span<Pose> pose,
-                std::span<const float> parameters = {}, const Matrix& root = {}) {
+    bool advance(const auto& rig, float dt) {
         const float duration = rig.duration(target);
         if (!(duration > 0) || !std::isfinite(dt) || dt < 0) return false;
         if (playing) {
@@ -325,7 +326,12 @@ struct Player {
                 if (elapsed >= transition) playing = false;
             }
         }
-        return sample(rig, target, time, pose, parameters, transition > 0 ? elapsed / transition : 1, root);
+        return std::isfinite(time);
+    }
+    bool update(const auto& rig, float dt, std::span<Pose> pose,
+                std::span<const float> parameters = {}, const Matrix& root = {}) {
+        return advance(rig, dt) &&
+               sample(rig, target, time, pose, parameters, transition > 0 ? elapsed / transition : 1, root);
     }
 };
 }

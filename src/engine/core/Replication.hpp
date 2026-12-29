@@ -6,6 +6,79 @@
 
 namespace Alpha::Engine::Net {
 
+// The packet defines the allow-list. Each nested record names its source
+// component and contains just the public value fields to be replicated.
+// No lookup table, offsets or type erasure survive compilation.
+template<class State>
+struct Projection {
+private:
+#if ALPHA_HAS_STATIC_REFLECTION
+    template<class Component> static consteval auto source(std::meta::info wire) {
+        using namespace std::meta;
+        for (auto field : binary::storedMembers<Component>())
+            if (is_public(field) && !is_bit_field(field) && has_identifier(field) &&
+                identifier_of(field) == identifier_of(wire) && is_same_type(type_of(field), type_of(wire)))
+                return field;
+        return info{};
+    }
+#endif
+    static bool visit(auto& state, auto operation) {
+        using Group = std::remove_cvref_t<decltype(state)>;
+        if constexpr (requires { typename Group::Component; }) return operation(state);
+        else return fixed_detail::fields(state, [&](auto&... group) { return (visit(group, operation) && ...); });
+    }
+    static auto* component(auto& object, const auto& group) {
+        return object.template getComponent<typename std::remove_cvref_t<decltype(group)>::Component>();
+    }
+
+public:
+    template<bool Write, class Group, class Component>
+    static void transfer(Group& group, Component& component) {
+        using Wire = std::remove_cv_t<Group>;
+        using Source = typename Wire::Component;
+        static_assert(std::is_same_v<std::remove_cv_t<Component>, Source>);
+#if ALPHA_HAS_STATIC_REFLECTION
+        static constexpr auto fields = binary::storedMembers<Wire>();
+        template for (constexpr auto field : fields) {
+            constexpr auto member = source<Source>(field);
+            static_assert(member != std::meta::info{}, "Missing or incompatible network component field");
+            if constexpr (Write) component.[:member:] = group.[:field:];
+            else group.[:field:] = component.[:member:];
+        }
+#else
+        // The C++23 compatibility build needs an explicit member list.
+        fixed_detail::fields(group, [&](auto&... values) {
+            Wire::members(component, [&](auto&... members) {
+                if constexpr (Write) ((members = values), ...);
+                else ((values = members), ...);
+            });
+        });
+#endif
+    }
+
+    static bool ready(auto& object, const State& state) {
+        return visit(state, [&](const auto& group) { return component(object, group) != nullptr; });
+    }
+    [[nodiscard]] static Result<State> capture(const auto& object) {
+        State state{};
+        if (!visit(state, [&](auto& group) {
+            auto* src = component(object, group);
+            if (!src) return false;
+            transfer<false>(group, *src);
+            return true;
+        })) return fail("Missing network component");
+        return state;
+    }
+    [[nodiscard]] static Status apply(auto& object, const State& state) {
+        if (!ready(object, state)) return fail("Missing network component");
+        visit(state, [&](const auto& group) {
+            transfer<true>(group, *component(object, group));
+            return true;
+        });
+        return {};
+    }
+};
+
 // Each message has its own schema. No pointers, host handles or dynamic
 // containers on the wire. Version the payload when its semantics change.
 template<class Message>
@@ -32,6 +105,8 @@ struct Commands {
     static_assert(Bundle > 0);
     unsigned session{}, first{}, count{};
     std::array<Input, Bundle> inputs{};
+    unsigned stamp{}, previousSession{};
+    std::uint64_t ticket{};
 };
 
 // Every packet carries the oldest unacknowledged commands. A lost packet
@@ -48,10 +123,16 @@ public:
         : ack_(acknowledged), next_(acknowledged), local_(initial) {}
     const State& value() const { return local_; }
     unsigned pending() const { return next_ - ack_; }
+    unsigned acknowledged() const { return ack_; }
     [[nodiscard]] bool push(const Input& input, auto step) {
         if (pending() == Capacity) return false;
+        if constexpr (std::is_void_v<decltype(step(local_, input))>) step(local_, input);
+        else {
+            auto value = local_;
+            if (!step(value, input)) return false;
+            local_ = value;
+        }
         queue_[next_++ % Capacity] = input;
-        step(local_, input);
         return true;
     }
     template<unsigned Bundle = 4> Commands<Input, Bundle> commands(unsigned session) const {
@@ -65,9 +146,14 @@ public:
     bool accepts(unsigned ack) const { return ack - ack_ <= pending(); }
     [[nodiscard]] bool reconcile(const State& authoritative, unsigned ack, auto step) {
         if (!accepts(ack)) return false;
+        State value = authoritative;
+        for (unsigned i = 0; i < next_ - ack; ++i) {
+            const auto& input = at(ack + i);
+            if constexpr (std::is_void_v<decltype(step(value, input))>) step(value, input);
+            else if (!step(value, input)) return false;
+        }
         ack_ = ack;
-        local_ = authoritative;
-        for (unsigned i = 0; i < pending(); ++i) step(local_, at(ack + i));
+        local_ = value;
         return true;
     }
 };
@@ -77,6 +163,8 @@ struct Snapshot {
     struct Entity { unsigned id{}; State state{}; };
     unsigned session{}, tick{}, ack{}, owner{}, count{};
     std::array<Entity, Max> entities{};
+    unsigned echo{};
+    std::uint64_t ticket{};
     const State* find(unsigned id) const {
         if (count > Max) return nullptr;
         for (unsigned i = 0; i < count; ++i)
@@ -112,13 +200,25 @@ public:
     Replicas(const Replicas&) = delete;
     Replicas& operator=(const Replicas&) = delete;
 
+    [[nodiscard]] Status reset(auto& runtime, unsigned session) {
+        for (auto& entry : entries_) {
+            if (entry.id && runtime.findObject(entry.handle))
+                if (auto s = runtime.destroyObject(entry.handle); !s) return s;
+            entry = {};
+        }
+        session_ = session;
+        received_ = false;
+        return {};
+    }
+
     auto* find(auto& runtime, unsigned id) const {
         for (auto e : entries_)
             if (id && e.id == id) return runtime.findObject(e.handle);
         return decltype(runtime.findObject(0)){};
     }
+    template<class Ready = decltype([](auto&, const State&) { return true; })>
     [[nodiscard]] Status apply(auto& runtime, const Snapshot<State, Max>& snapshot,
-                               auto validate, auto spawn, auto project) {
+                               auto validate, auto spawn, auto project, Ready ready = {}) {
         if (snapshot.session != session_ || (received_ && !newer(snapshot.tick, tick_)) ||
             !snapshot.valid(validate)) return fail("Invalid or stale snapshot");
         std::array<Entry, Max> next{};
@@ -133,14 +233,15 @@ public:
                     object = *result;
                     if (!object) return fail("Missing network replica");
                 }
+                if (!ready(*object, entity.state)) return fail("Incomplete network replica");
                 next[i] = {entity.id, object->id()};
             }
+            for (auto e : entries_)
+                if (e.id && !snapshot.find(e.id) && runtime.findObject(e.handle))
+                    if (auto s = runtime.destroyObject(e.handle); !s) return s;
             return {};
         };
         if (auto s = runtime.withObjectRollback(stage); !s) return s;
-        for (auto e : entries_)
-            if (e.id && !snapshot.find(e.id) && runtime.findObject(e.handle))
-                if (auto s = runtime.destroyObject(e.handle); !s) return s;
         entries_ = next;
         for (unsigned i = 0; i < snapshot.count; ++i)
             project(*runtime.findObject(entries_[i].handle), snapshot.entities[i].state);

@@ -1,7 +1,62 @@
 #pragma once
 #include "WorldStudio.hpp"
+#include "RouteTool.hpp"
 
 namespace Editor {
+inline Status checkRouteTool(Runtime& runtime, Surface& ui, const std::filesystem::path& root) {
+    Document doc(root / "route.json");
+    Object item{"Guard", "Cube", 0, 0, 100, 100, "#ffffff"};
+    item.components.push_back({"Patrol", {{"pause", .5}}});
+    doc.edit.index = doc.edit.scene().append(item);
+    Object camera{"Camera", "Camera", 0, 0, 60, 100, "#ffffff"};
+    Transform eye{{0, 0, 6}};
+    RouteTool tool;
+    auto route = [&] { return Authoring::WorldWaypoints::read(doc.edit.object()->components.front()); };
+    const Box frame{0, 0, 640, 480};
+    auto input = [&](int x, int y, bool press = true, bool shift = false, bool release = false) -> Status {
+        ui.begin(nullptr);
+        ui.mouse.x = x;
+        ui.mouse.y = y;
+        ui.mouse.inside = true;
+        ui.mouse.pressed = press;
+        ui.mouse.down = !release;
+        ui.mouse.released = release;
+        ui.gestures.shift = shift;
+        if (!tool.capture(ui, frame, doc, true)) return fail("Route tool lost capture");
+        tool.draw(runtime.draw(), ui, frame, doc, eye, camera, .25f, false);
+        return ui.finish();
+    };
+    if (auto s = input(20, 15); !s) return s;
+    if (auto s = input(320, 240); !s) return s;
+    if (auto s = input(390, 240); !s) return s;
+    if (route().count != 2 || route().points[1].x != 1) return fail("Patrol snap failed");
+    if (auto s = input(390, 240, true, true); !s) return s;
+    if (auto s = input(390, 210, false); !s) return s;
+    if (auto s = input(390, 170, false, false, true); !s) return s;
+    if (route().points[1].y != 1 || doc.edit.object()->components.front().fields.front().value != .5)
+        return fail("Route drag lost height or another property");
+    doc.undo();
+    if (route().points[1].y != 0 || route().count != 2) return fail("Route drag did not undo in one step");
+    doc.undo(true);
+    if (auto s = input(390, 170); !s) return s;
+    if (auto s = input(90, 16); !s) return s;
+    if (route().count != 1) return fail("Drop patrol point failed");
+    if (tool.capture(ui, frame, doc, false)) return fail("Route tool captured read-only scene");
+    doc.edit.object()->components.front() = {"NavLink", {{"kind", Physics::NavLink::Jump}, {"arc", 2}}};
+    if (auto s = input(20, 15); !s) return s;
+    if (auto s = input(250, 240); !s) return s;
+    if (auto s = input(460, 240); !s) return s;
+    if (auto s = input(90, 16); !s) return s;
+    float peak{};
+    route().segments([&](Vec3, Vec3 b) { peak = std::max(peak, b.y); });
+    if (route().points[0].x != 2 || route().points[1].x != -1 || peak != 2)
+        return fail("Navigation endpoint editing or jump preview failed");
+    auto source = Authoring::WorldScene::capture(doc.edit.scene(), false);
+    if (source.objects.empty() || source.objects[0].role != Authoring::WalkRole::Ignore)
+        return fail("World baker captured dynamic link geometry as a permanent wall");
+    return {};
+}
+
 inline Status checkWorldDependencies(const std::filesystem::path& root, Scene scene) {
     auto dir = root / "assets";
     std::filesystem::create_directories(dir);
@@ -69,6 +124,7 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
     auto runtime = Runtime::create(Config{.workers = 1, .headless = true});
     if (!runtime) return fail(runtime.error());
     Surface ui(*runtime);
+    if (auto s = checkRouteTool(*runtime, ui, root); !s) return s;
     StudioFiles files;
     WorldStudio editor;
     if (auto status = editor.open(root, {}, doc, &files); !status) return status;

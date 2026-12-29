@@ -8,8 +8,8 @@
 namespace Editor {
 class ProfilerPanel {
     using Profiler = Alpha::Engine::FrameProfiler;
-    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds, World };
-    static constexpr std::array<std::string_view, 7> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World"};
+    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds, World, Network };
+    static constexpr std::array<std::string_view, 8> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World", "Network"};
     Profiler profiler_;
     WorldPanel world_;
     View view_{};
@@ -18,6 +18,7 @@ class ProfilerPanel {
     BuildReport targets_;
     void gpu(Surface&, Box);
     void memory(Surface&, Box);
+    void network(Surface&, Box);
     void chart(Surface& ui, Box box, const Profiler::History& history) const;
     void systems(Surface& ui, Box box);
 

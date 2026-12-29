@@ -1,9 +1,13 @@
 #pragma once
+#include <Alpha/Engine/SimulationFeatures.hpp>
 
 #include <Alpha/Engine/GameLimits.hpp>
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <Alpha/Engine/PortablePhysics.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+#include <Alpha/Engine/AdaptiveUpdate.hpp>
+#endif
 
 namespace Alpha::Engine::Physics {
 #if ALPHA_PHYSICS_FIXED
@@ -153,9 +157,15 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
     void tick(S dt, auto&& find) {
         unsigned active = 0;
         bool writeBack = false;
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        bool stationary = D == 3;
+#endif
         for (unsigned i = 0; i < count_;) {
             auto& body = bodies_[order_[i]];
             if (body.user == invalid) {
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+                stationary = false;
+#endif
                 if (i != active) {
                     auto id = order_[i];
                     order_[i] = order_[active];
@@ -180,12 +190,33 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
                 }
             }
             auto id = order_[i];
-            read(body, masses_[id], obj->transform(), *rb);
+            bool refresh = true;
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+            if constexpr (D == 3 && requires { obj->id(); }) {
+                // Do not remove a distant body from the active partition: a
+                // nearby dynamic body can hit it on this very step. Only the
+                // fixed body's unchanged input sync can be deferred.
+                if (rb->fixed && body.inverseMass == S{} && !body.sensor &&
+                    AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*obj)) {
+                    const auto p = obj->transform().position;
+                    refresh = float(body.position[0]) != p.x || float(body.position[1]) != p.y ||
+                              float(body.position[2]) != p.z || masses_[id].density != rb->density ||
+                              body.friction != S(rb->friction) || body.restitution != S(rb->restitution) ||
+                              body.damping != S(rb->damping) || body.gravityScale != S(rb->gravity ? 1 : 0);
+                }
+                stationary &= !refresh;
+            }
+            else stationary = false;
+#endif
+            if (refresh) read(body, masses_[id], obj->transform(), *rb);
             writeBack |= body.inverseMass != S{};
             order_[i] = order_[active];
             order_[active++] = id;
             ++i;
         }
+#if ALPHA_HAS_ADAPTIVE_UPDATE
+        if (stationary) return;
+#endif
         solver.advance(bodies_.data(), order_.data(), active, dt, [](const auto&, const auto&, const auto&) {});
         if (!writeBack) return;
         for (unsigned i = 0; i < active; ++i) {

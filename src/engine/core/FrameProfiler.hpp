@@ -3,11 +3,13 @@
 
 #include <Alpha/Contracts/GpuProfile.hpp>
 #include <Alpha/Engine/Export.hpp>
+#include <Alpha/Engine/NetworkProfile.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -101,6 +103,9 @@ private:
     unsigned current_{};
     std::uint32_t session_{};
     bool recording_{}, capturing_{}, cancelled_{}, unavailable_{};
+    Net::Profile network_;
+    std::optional<Net::Metrics> pendingNetwork_;
+    History latency_;
     Snapshot& pending() { return frames_[1 - current_]; }
 
     template<std::size_t N>
@@ -167,6 +172,7 @@ private:
         Capture(auto& runtime, FrameProfiler& profiler, std::uint64_t peak) : slot_(runtime.profiler_) {
             if (!profiler.recording_ || profiler.capturing_ || slot_) return;
             auto& next = profiler.pending();
+            profiler.pendingNetwork_.reset();
             next.count = next.dropped = 0;
             if (Clock::now() >= profiler.nextMemory_) {
                 process_ = processMemory();
@@ -211,7 +217,18 @@ private:
             }
             if (!profiler_->recording_ || profiler_->cancelled_) return;
             auto& next = profiler_->pending();
-            next.ms = milliseconds(Clock::now() - start_);
+            const auto now = Clock::now();
+            next.ms = milliseconds(now - start_);
+            if (const auto& sample = profiler_->pendingNetwork_) {
+                const auto previous = profiler_->network_.latest().rttSamples;
+                const bool restart = profiler_->network_.sample(*sample, now);
+                if (restart) profiler_->latency_ = {};
+                if (sample->rttSamples && (restart || sample->rttSamples != previous))
+                    profiler_->latency_.push(sample->rttMs);
+            } else if (profiler_->network_.active()) {
+                profiler_->network_.expire(now);
+                if (!profiler_->network_.active()) profiler_->latency_ = {};
+            }
             if (process_) {
                 profiler_->memory_.update(*process_);
                 profiler_->nextMemory_ = start_ + std::chrono::milliseconds(250);
@@ -243,6 +260,8 @@ public:
         cancelled_ = capturing_;
         unavailable_ = false;
         memory_ = {};
+        network_ = {};
+        latency_ = {};
         nextMemory_ = {};
         gpuHistory_ = {};
         gpuPasses_ = {};
@@ -251,6 +270,12 @@ public:
         frames_[current_] = {};
     }
     const Memory& memory() const { return memory_; }
+    const Net::Profile& network() const { return network_; }
+    const History& latencyHistory() const { return latency_; }
+    // Publish the most recent session tick on the same thread as frame().
+    static void network(auto& runtime, const Net::Metrics& sample) noexcept {
+        if (auto* profiler = runtime.profiler_) profiler->pendingNetwork_ = sample;
+    }
     const History& history() const { return history_; }
     const History& gpuHistory() const { return gpuHistory_; }
     // Each complete GPU sample includes a zero for passes skipped that frame.

@@ -19,6 +19,12 @@ int main(int, char** argv) {
     CHECK(npc && npc->speed == 2 && npc->perception.targets == 2);
     CHECK(route && route->count == 2 && route->pingPong && route->points[1].x == -2);
     CHECK(target && target->layer == 2 && wall->getComponent<Physics::RigidBody3D>());
+    auto* policy = guard->getComponent<AdaptiveUpdate>();
+    CHECK(policy && policy->hiddenInterval == 5 && policy->farDistance == 25);
+    auto* link = wall->getComponent<Physics::NavLink>();
+    CHECK(link && !link->enabled && link->kind == Physics::NavLink::Ladder && link->to.y == 3);
+    auto* obstacle = wall->getComponent<Physics::NavObstacle>();
+    CHECK(obstacle && obstacle->radius == .25f);
     guard->transform().position = {};
     player->transform().position = {0,0,-4};
     wall->transform().position = {0,1,-2};
@@ -49,6 +55,7 @@ int main(int, char** argv) {
     Gameplay::GameSystems::Pipeline pipeline;
     MUST(pipeline.sync(game, scenes));
     MUST(pipeline.update(game, scenes, .1f, GameInput{}));
+    CHECK(policy->frame && policy->due);
     CHECK(motor->initialized && !motor->hasRootMotion);
     CHECK(std::abs(player->transform().position.x - .2f * player->transform().scale.x) < .001f);
 }

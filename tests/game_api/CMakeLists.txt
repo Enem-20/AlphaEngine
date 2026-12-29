@@ -60,7 +60,8 @@ if(TARGET AlphaPortableLua AND (NOT DEFINED ALPHA_GAME_LUA OR ALPHA_GAME_LUA))
             "${world_template}/ComponentRegistry.cpp" ${world_defaults})
         target_include_directories(test_scene_npc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/npc" "${world_template}" "${npc_registry}")
         target_compile_definitions(test_scene_npc PRIVATE ALPHA_GAME_SCENES=1 ALPHA_PHYSICS_3D=1
-            ALPHA_PORTABLE_3D=1 ALPHA_SCENE_NPCS=1 ALPHA_SCENE_CHARACTER_MOTOR=1 ALPHA_SCENE_MOTION_LINK=1)
+            ALPHA_PORTABLE_3D=1 ALPHA_SCENE_NPCS=1 ALPHA_SCENE_CHARACTER_MOTOR=1 ALPHA_SCENE_MOTION_LINK=1
+            ALPHA_SCENE_DYNAMIC_NAVIGATION=1 ALPHA_SCENE_ADAPTIVE_UPDATE=1)
         add_test(NAME scene_npc COMMAND test_scene_npc)
         alpha_add_game(test_simulation CUSTOM_ENTRY MAIN ../simulation.cpp SCRIPTS OFF LUA OFF
             ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")

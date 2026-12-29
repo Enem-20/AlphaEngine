@@ -2,6 +2,10 @@
 
 // GameSystems.hpp supplies the rig catalogue and the game's own systems.
 // Keep phase ordering and the lifetime of scene resources in the C++ schedule.
+#if ALPHA_SCENE_ADAPTIVE_UPDATE || ALPHA_EDITOR
+#include <Scenes.hpp>
+#include <Alpha/Engine/AdaptiveUpdate.hpp>
+#endif
 #if ALPHA_SCENE_NPCS || ALPHA_EDITOR
 #include <Scenes.hpp>
 #include <Alpha/Engine/NpcSystem.hpp>
@@ -17,6 +21,21 @@
 #endif
 
 namespace Gameplay {
+#if ALPHA_SCENE_ADAPTIVE_UPDATE || ALPHA_EDITOR
+struct AdaptiveSimulationSystem {
+    static constexpr auto phase = Alpha::Engine::Game::between<Alpha::Engine::Game::Phase::Input,
+                                                               Alpha::Engine::Game::Phase::Simulation>();
+    Alpha::Engine::AdaptiveUpdateSystem schedule;
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {
+        return schedule.update(runtime, scenes, dt);
+    }
+};
+template<class Base> using WithSchedule = typename Base::template Prepend<AdaptiveSimulationSystem>;
+#define ALPHA_ADAPTIVE_SYSTEM_COUNT 1
+#else
+template<class Base> using WithSchedule = Base;
+#define ALPHA_ADAPTIVE_SYSTEM_COUNT 0
+#endif
 #if ALPHA_SCENE_NPCS || ALPHA_EDITOR
 struct NpcSimulationSystem {
     static constexpr auto phase = Alpha::Engine::Game::Phase::Simulation;
@@ -25,11 +44,11 @@ struct NpcSimulationSystem {
         return agents.update(runtime, scenes, dt);
     }
 };
-template<class Base> using WithAgents = typename Base::template Prepend<NpcSimulationSystem>;
-#define ALPHA_CHARACTER_AGENT_COUNT 1
+template<class Base> using WithAgents = typename WithSchedule<Base>::template Prepend<NpcSimulationSystem>;
+#define ALPHA_CHARACTER_AGENT_COUNT (ALPHA_ADAPTIVE_SYSTEM_COUNT + 1)
 #else
-template<class Base> using WithAgents = Base;
-#define ALPHA_CHARACTER_AGENT_COUNT 0
+template<class Base> using WithAgents = WithSchedule<Base>;
+#define ALPHA_CHARACTER_AGENT_COUNT ALPHA_ADAPTIVE_SYSTEM_COUNT
 #endif
 
 #if ALPHA_SCENE_CHARACTER_RIGS

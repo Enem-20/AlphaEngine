@@ -123,6 +123,27 @@ class WorldChunk {
     // Caller owns both the resident chunk views and the triangle workspace.
     // Validate the entire set before writing into a previously usable mesh.
     static bool stitch(std::span<const WorldChunk> chunks, std::span<Physics::NavTriangle> output) {
+        unsigned built{};
+        return assemble<false>(chunks, output, {}, built);
+    }
+
+    // Cache only identifiers and offsets. No pointers survive eviction. Bind
+    // this storage to one immutable world revision and one output buffer.
+    // Clear a record to force that region to be generated from fresh bytes.
+    struct Resident {
+        unsigned region{}, first{}, count{};
+        int x{}, z{};
+    };
+    static bool refresh(std::span<WorldChunk> chunks, std::span<Physics::NavTriangle> output,
+                        std::span<Resident> cache, unsigned& built) {
+        if (cache.size() < chunks.size()) return false;
+        return assemble<true>(chunks, output, cache, built);
+    }
+
+  private:
+    template<bool Reuse>
+    static bool assemble(std::span<std::conditional_t<Reuse, WorldChunk, const WorldChunk>> chunks,
+                         std::span<Physics::NavTriangle> output, std::span<Resident> cache, unsigned& built) {
         unsigned total = 0;
         for (const auto& c : chunks) {
             if (c.pitch() != chunks.front().pitch() || c.step() != chunks.front().step() ||
@@ -135,8 +156,35 @@ class WorldChunk {
             }
             total += c.triangleCount();
         }
-        unsigned base = 0;
+        built = 0;
+        unsigned retained{};
+        if constexpr (Reuse) {
+            // Keep survivors in their old order, then append newly resident
+            // chunks. In-place compaction only moves towards lower offsets.
+            unsigned previousEnd{};
+            for (const auto& old : cache) {
+                if (!old.count || old.first < previousEnd || old.first > output.size() ||
+                    old.count > output.size() - old.first) continue;
+                for (unsigned i = retained; i < chunks.size(); ++i) {
+                    const auto& c = chunks[i];
+                    if (old.region != c.region() || old.x != c.x() || old.z != c.z() ||
+                        old.count != c.triangleCount()) continue;
+                    previousEnd = old.first + old.count;
+                    std::swap(chunks[retained], chunks[i]);
+                    cache[retained++] = old;
+                    break;
+                }
+            }
+            for (auto& record : cache.subspan(retained)) record = {};
+        }
+        unsigned base = 0, slot = 0;
         for (const auto& c : chunks) {
+            unsigned source = none;
+            if constexpr (Reuse) {
+                if (slot < retained) source = cache[slot].first;
+                cache[slot++] = {c.region(), base, c.triangleCount(), c.x(), c.z()};
+            }
+            if (source == none) built += c.triangleCount();
             const auto n = c.side();
             struct Neighbor {
                 const WorldChunk* chunk{};
@@ -156,14 +204,25 @@ class WorldChunk {
             for (unsigned i = 0; i < c.cellCount(); ++i) {
                 auto& a = output[base + 2 * i];
                 auto& b = output[base + 2 * i + 1];
-                a = c.triangle(2 * i);
-                b = c.triangle(2 * i + 1);
-                for (auto* t : {&a, &b})
-                    for (auto& edge : t->adjacent)
-                        if (edge != none) edge += base;
+                if (source == none) {
+                    a = c.triangle(2 * i);
+                    b = c.triangle(2 * i + 1);
+                    for (auto* t : {&a, &b})
+                        for (auto& edge : t->adjacent)
+                            if (edge != none) edge += base;
+                } else if (source != base) {
+                    a = output[source + 2 * i];
+                    b = output[source + 2 * i + 1];
+                    for (auto* t : {&a, &b})
+                        for (auto& edge : t->adjacent)
+                            if (edge != none) edge = base + (edge - source);
+                }
                 const auto key = c.key(i);
                 auto bridge = [&](Neighbor adjacent, unsigned wanted, unsigned half, unsigned& edge) {
-                    if (!adjacent.chunk) return;
+                    if (!adjacent.chunk) {
+                        edge = none;
+                        return;
+                    }
                     const auto local = c.link(i, *adjacent.chunk, wanted, half);
                     if (local != none) edge = adjacent.base + local;
                 };

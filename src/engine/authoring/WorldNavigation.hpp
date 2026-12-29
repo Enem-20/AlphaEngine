@@ -2,9 +2,11 @@
 
 #include <Alpha/Engine/WorldChunk.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Alpha::Engine::Authoring {
@@ -123,6 +125,76 @@ struct WorldRoute {
     std::vector<WorldPoint> points;
     bool closed{};
     bool operator==(const WorldRoute&) const = default;
+};
+
+// Adapter for the numeric fields in scene documents. Paths and special
+// transitions use the same world coordinates as the runtime. Edits preserve
+// the component's other settings and any extension fields.
+struct WorldWaypoints {
+    std::array<Vec3, 4> points{};
+    unsigned count{};
+    bool link{}, closed{};
+    Physics::NavLink transition{};
+
+    static WorldWaypoints read(const auto& component) {
+        WorldWaypoints out;
+        out.link = component.type == "NavLink";
+        auto value = [&](std::string_view name, float fallback = 0.f) {
+            for (const auto& field : component.fields)
+                if (field.name == name && !field.text && std::isfinite(float(field.value))) return float(field.value);
+            return fallback;
+        };
+        if (out.link) {
+            out.count = 2;
+            out.points[1] = out.transition.to;
+            out.transition.kind = unsigned(std::clamp(value("kind"), 0.f, 3.f));
+            out.transition.arc = value("arc", out.transition.arc);
+            out.transition.enabled = value("enabled", 1) != 0;
+            out.transition.bidirectional = value("bidirectional", 1) != 0;
+        } else {
+            out.count = unsigned(std::clamp(value("count"), 0.f, 4.f));
+            out.closed = !value("pingPong");
+        }
+        for (unsigned i = 0; i < out.count; ++i) {
+            char key[]{'x', char('1' + i), 0};
+            auto& p = out.points[i];
+            p.x = value(key, p.x);
+            key[0] = 'y'; p.y = value(key);
+            key[0] = 'z'; p.z = value(key);
+        }
+        return out;
+    }
+
+    void write(auto& component) const {
+        auto set = [&](const char* name, float value) {
+            for (auto& field : component.fields)
+                if (field.name == name) {
+                    field.value = value;
+                    field.text.reset();
+                    return;
+                }
+            component.fields.push_back({name, value});
+        };
+        if (!link) set("count", float(count));
+        for (unsigned i = 0; i < count; ++i) {
+            char key[]{'x', char('1' + i), 0};
+            set(key, points[i].x);
+            key[0] = 'y'; set(key, points[i].y);
+            key[0] = 'z'; set(key, points[i].z);
+        }
+    }
+
+    void segments(auto visit) const {
+        if (link) {
+            auto edge = transition;
+            edge.from = points[0];
+            edge.to = points[1];
+            edge.clear([&](Vec3 a, Vec3 b) { visit(a, b); return true; });
+        } else {
+            for (unsigned i = 1; i < count; ++i) visit(points[i - 1], points[i]);
+            if (closed && count > 2) visit(points[count - 1], points[0]);
+        }
+    }
 };
 
 // Search the same four portals per cell as WorldChunk::triangle. During baking
