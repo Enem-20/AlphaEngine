@@ -1,6 +1,7 @@
 #pragma once
 #include "DepotView.hpp"
 #include "RepositoryCommands.hpp"
+#include "../core/Utf8.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -54,6 +55,7 @@ struct DirectoryPage {
     };
     std::vector<Option> options;
     bool more{};
+    std::size_t total{};
 };
 
 // Keep only names and depot types. Filter before applying the display limit
@@ -62,13 +64,21 @@ struct DirectoryListing {
     using Option = DirectoryPage::Option;
     std::vector<Option> entries;
 
+    static char32_t lower(char32_t c) {
+        if ((c >= U'A' && c <= U'Z') || (c >= U'А' && c <= U'Я')) return c + 32;
+        if (c >= U'Ѐ' && c <= U'Џ') return c + 80;
+        return c;
+    }
     static bool matches(std::string_view value, std::string_view prefix) {
-        auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : int(c); };
-        return value.size() >= prefix.size() &&
-               std::equal(prefix.begin(), prefix.end(), value.begin(), [&](char a, char b){ return lower(a) == lower(b); });
+        while (!prefix.empty()) {
+            char32_t a{}, b{};
+            if (!Utf8::next(value, a) || !Utf8::next(prefix, b) || lower(a) != lower(b)) return false;
+        }
+        return true;
     }
     DirectoryPage page(std::string_view prefix) const {
         DirectoryPage page;
+        page.total = entries.size();
         for (const auto& entry : entries) {
             if (!matches(entry.name, prefix)) continue;
             if (page.options.size() == DirectoryQuery::limit) {
@@ -96,6 +106,22 @@ struct DirectoryListing {
         listing.entries.erase(std::unique(listing.entries.begin(), listing.entries.end()), listing.entries.end());
         return listing;
     }
+    static Result<DirectoryListing> fetch(const DirectoryQuery& query, auto&& request) {
+        const bool depot = query.kind == DirectoryKind::Depots;
+        auto records = request(!depot);
+        if (!records) return cli::fail(records.error());
+        // depots has no server-side name filter. A completely empty response
+        // cannot be a miss for the typed prefix. Retry an empty success once.
+        if (depot && records->empty()) {
+            records = request(false);
+            if (!records) return cli::fail(records.error());
+            if (records->empty()) return cli::fail("p4 depots returned no entries. Check Server and User.");
+        }
+        auto listing = parse(query, *records);
+        if (depot && listing.entries.empty())
+            return cli::fail("No usable local or stream depots in the p4 response.");
+        return listing;
+    }
     static Result<DirectoryListing> read(const std::filesystem::path& root, const DirectoryQuery& query,
                                          std::stop_token stop) {
         if (!PerforceConfig::endpoint(query.port)) return cli::fail("Enter a server such as ssl:host:1666");
@@ -103,9 +129,7 @@ struct DirectoryListing {
         if (query.kind != DirectoryKind::Depots && !query.prefix.empty() && !query.validName(query.prefix))
             return cli::fail("Invalid name prefix");
         cli::Commands commands{root, stop, nullptr, PerforceConfig{query.port, query.user, {}}};
-        auto records = commands.p4(query.arguments(), true);
-        if (!records) return cli::fail(records.error());
-        return parse(query, *records);
+        return fetch(query, [&](bool tolerateMissing) { return commands.p4(query.arguments(), tolerateMissing); });
     }
 };
 
@@ -131,6 +155,11 @@ class PerforceDirectory {
         result_.reset();
         published_ = false;
         readyAt_ = Clock::now();
+    }
+    void showAllDepots() {
+        if (!wanted_ || wanted_->kind != DirectoryKind::Depots) return;
+        wanted_->prefix.clear();
+        published_ = false;
     }
     void request(DirectoryQuery query, bool typing) {
         published_ = false;

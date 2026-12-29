@@ -14,6 +14,8 @@ class PerforcePicker {
     Box bounds_{};
     static constexpr int row = 22;
     void loading() {
+        page_ = {};
+        list_.open(0);
         failed_ = false;
         status_ = owns(DirectoryKind::Depots) ? "Loading depots...   You can keep typing."
                                               : "Looking up names...   You can keep typing.";
@@ -44,8 +46,6 @@ class PerforcePicker {
     }
     void show(DirectoryQuery query, bool typing) {
         kind_ = query.kind;
-        list_.open(0);
-        page_ = {};
         loading();
         directory_.request(std::move(query), typing);
     }
@@ -77,8 +77,9 @@ class PerforcePicker {
                 else if (!page_.options.empty() && page_.options.front().stream)
                     status_ = "Choose an existing stream workspace in the Workspace field above.";
                 else if (!page_.options.empty()) status_ = "Up / Down    Enter to select    Esc to dismiss";
-                else status_ = owns(DirectoryKind::Depots) ? "No matching depots. Enter a view manually."
-                                                           : "No matches. You can enter a name manually.";
+                else if (owns(DirectoryKind::Depots))
+                    status_ = "No name matches the filter. Depots loaded: " + std::to_string(page_.total);
+                else status_ = "No matches. You can enter a name manually.";
             }
         }
         const int count = int(page_.options.size());
@@ -88,9 +89,23 @@ class PerforcePicker {
         auto [x, y, width, height] = bounds_;
         ui.fill(bounds_, Palette::surface);
         ui.outline(bounds_, Palette::divider);
-        ui.text({x + 6, y + 1 + rows * row, width - (failed_ ? 80 : 12), row}, status_,
-                failed_ ? Palette::error : Palette::muted);
-        if (failed_ && ui.button({x + width - 68, y + 1, 66, row}, "Retry")) retry();
+        const int footer = y + 1 + rows * row;
+        int right = x + width - 2;
+        if (failed_ || (owns(DirectoryKind::Depots) && page_.total)) {
+            right -= 76;
+            if (ui.button({right, footer, 76, row}, failed_ ? "Retry" : "Refresh")) {
+                retry();
+                return;
+            }
+            if (!failed_ && !rows) {
+                right -= 82;
+                if (ui.button({right, footer, 80, row}, "Show all")) {
+                    directory_.showAllDepots();
+                    return;
+                }
+            }
+        }
+        ui.text({x + 6, footer, right - x - 12, row}, status_, failed_ ? Palette::error : Palette::muted);
         if (!rows) return;
         auto content = list_.draw(ui, {x + 1, y + 1, width - 2, rows * row}, rows, count);
         for (int i = list_.first(); i < list_.first() + rows; ++i) {

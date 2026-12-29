@@ -16,7 +16,9 @@ inline Status checkDirectory() {
     auto prefix = DepotView::prefixAt(view, 4);
     if (prefix != "ga" || DepotView::prefixAt(view, 5) || DepotView::prefixAt(view, view.size()) ||
         DepotView::prefixAt("//depot/...", 2) != "" || DepotView::prefixAt("//garden/...", 4) != "ga" ||
-        DepotView(view).complete("Game") != "//Game/project/..." || DepotView("ga").complete("Game") != "//Game/...")
+        DepotView(view).complete("Game") != "//Game/project/..." || DepotView("ga").complete("Game") != "//Game/..." ||
+        DepotView::prefixAt("////Confe /...", 10) != "Confe" ||
+        DepotView("////Confe/project/...").complete("Conference") != "//Conference/project/...")
         return fail("Depot completion lost the name prefix or changed the project path");
     auto depot = DirectoryQuery::make(Depots, form, saved, *prefix);
     if (user.user != "alice" || user.arguments() != cli::Args{"users", "-m", "201", "bo*"} ||
@@ -33,6 +35,31 @@ inline Status checkDirectory() {
     }
     using Options = std::vector<DirectoryPage::Option>;
     const auto depots = DirectoryListing::parse(depot, rows);
+    int calls{};
+    auto recovered = DirectoryListing::fetch(depot, [&](bool tolerateMissing) -> Result<cli::Records> {
+        if (tolerateMissing) return fail("Unexpected suppression of depot warnings");
+        return ++calls == 1 ? cli::Records{} : rows;
+    });
+    if (!recovered || calls != 2 || recovered->page("ga").options.size() != 2 ||
+        recovered->page("missing").total != 3 || !recovered->page("missing").options.empty())
+        return fail("Empty depot response was treated as a filter miss");
+    calls = 0;
+    auto empty = DirectoryListing::fetch(depot, [&](bool) -> Result<cli::Records> {
+        ++calls;
+        return cli::Records{};
+    });
+    if (empty || calls != 2) return fail("Persistent empty depot list must be retryable");
+    calls = 0;
+    auto warning = DirectoryListing::fetch(depot, [&](bool) -> Result<cli::Records> {
+        ++calls;
+        return fail("Server warning");
+    });
+    if (warning || warning.error() != "Server warning" || calls != 1)
+        return fail("Unexpected depot warning suppression or replay");
+    if (!DirectoryListing::matches("ЁжИк", "ёжИ") || !depot.validName("Confe(Dev)") ||
+        !depot.validName("Art&Game") || !depot.validName("Art..Game") || depot.validName("..") ||
+        depot.validName("art/...") || depot.validName("art\nView:"))
+        return fail("Perforce name matching or View validation failed");
     if (DirectoryListing::parse(user, rows).page(user.prefix).options != Options{{"bob"}} ||
         DirectoryListing::parse(workspace, rows).page(workspace.prefix).options != Options{{"test-1"}} ||
         depots.page(depot.prefix).options != Options{{"Game"}, {"game-stream", true}})

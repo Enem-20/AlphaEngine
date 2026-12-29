@@ -79,6 +79,13 @@ class RepositorySetup {
                               focus == Client ? DirectoryKind::Workspaces : DirectoryKind::Depots;
             picker.show(DirectoryQuery::make(kind, workspace().config, p4->config, input), typing);
         }
+        void selectDepotName() {
+            auto& field = fields[View];
+            const DepotView view(field.text);
+            const auto end = field.text.size() - view.suffix.size();
+            field.move(end - view.name.size());
+            field.move(end, true);
+        }
         void edit(const std::vector<TextInput::Input>& events, Window* window) {
             for (const auto& event : events) {
                 if (event.key.scancode == Key::Tab) {
@@ -86,10 +93,7 @@ class RepositorySetup {
                     focus = !perforce ? Origin : focus == None || focus == View ? Port : Field(focus + 1);
                     auto& field = fields[focus];
                     if (focus == View) {
-                        const DepotView view(field.text);
-                        const auto end = field.text.size() - view.suffix.size();
-                        field.move(end - view.name.size());
-                        field.move(end, true);
+                        selectDepotName();
                         suggest(false);
                     } else field.move(field.text.size());
                     continue;
@@ -117,6 +121,7 @@ class RepositorySetup {
                 TextInput::value(ui, area, fields[id].text);
             } else {
                 auto input = area;
+                const bool firstViewClick = id == View && focus != View && ui.click(area);
                 if (id >= User) {
                     const bool opened = picker.active() && focus == id;
                     if (ui.button({area.x + area.w - 28, y, 28, 28}, opened ? "^" : "v", opened)) {
@@ -133,6 +138,7 @@ class RepositorySetup {
                 }
                 if (focus == id) anchor = area;
                 TextInput::field(ui, input, fields[id], offsets[id], focus == id, hint);
+                if (firstViewClick && fields[id].text == WorkspaceSettings{}.depot) selectDepotName();
             }
         }
     };
