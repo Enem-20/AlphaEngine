@@ -105,10 +105,16 @@ class SceneView {
                     if (!object.spatial() || !object.renderable() || (secondary && !object.extraPrimitive()) ||
                         !(object.renderMask() & mask)) return {Role::Camera, {}, 0};
                     auto p = object.placement();
+                    const std::string* model = nullptr;
+                    if (!secondary && p.model) {
+                        const auto levels = object.meshLevels();
+                        model = meshes_.lodModel(levels,object.model,p.transform());
+                        if (!model) return {Role::Camera, {}, 0};
+                    }
                     auto* paint = pick ? nullptr : surface(secondary ? object.extraPrimitive()->material : object.material);
                     if (paint) paintTarget.paints.push_back(paint);
                     if (secondary) return {p.secondary.shape, p.primitiveTransform(), p.secondary.color, paint};
-                    return {p.role, p.transform(), p.rgb(), paint, p.model ? object.modelAt(eye.position).c_str() : nullptr};
+                    return {p.role, p.transform(), p.rgb(), paint, model ? model->c_str() : nullptr};
                 },
                 target, edit.index, pick, &meshes_, pick ? nullptr : &selection,
                 [&](GameMeshRenderer& renderer)->Status {

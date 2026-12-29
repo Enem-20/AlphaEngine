@@ -46,8 +46,10 @@ struct WorldSettings {
     std::map<unsigned, WorldRule> rules;
     unsigned ram{64u << 20}, vram{64u << 20}, psRam{128u << 10}, psVram{256u << 10};
     unsigned state{8u << 20}, psState{32u << 10};
+    unsigned assetOperations{2}, assetMicros{};
     bool operator==(const WorldSettings&) const = default;
     bool valid() const {
+        if (!assetOperations || assetOperations > 64 || assetMicros > 1000000) return false;
         for (auto n : {ram, vram, psRam, psVram, state, psState})
             if (!n || n > 0x40000000u) return false;
         if (psRam > (2u << 20) || psVram > (1u << 20) || psState > (2u << 20)) return false;

@@ -13,6 +13,16 @@
 namespace Alpha::Engine {
 namespace acoustics { struct Library; }
 namespace detail { class WorldReader; template<class> class StreamModels; }
+#if ALPHA_PACKED_GAME && (!ALPHA_PS1 || (ALPHA_SCENE_WORLD && ALPHA_SCENE_MESH_LOD))
+namespace detail {
+// One scene-local registration, owned by the active world and never serialized.
+struct DetailRequests {
+    static constexpr const char* name = ":world/detail";
+    void* context;
+    bool (*request)(void*, const char*);
+};
+}
+#endif
 #if __has_include(<string>)
 struct Resource {
     std::string bytes;
@@ -181,6 +191,23 @@ public:
     explicit RuntimeResources(detail::World& world) : backend_(world) {}
 #endif
     [[nodiscard]] auto memory() const noexcept { return backend_.memory(); }
+#if ALPHA_PACKED_GAME && (!ALPHA_PS1 || (ALPHA_SCENE_WORLD && ALPHA_SCENE_MESH_LOD))
+    // Called by the scene's drawing pass on the game thread. No disk reads
+    // and no callback into the resource cache while the lock is held.
+    [[nodiscard]] bool requestDetail(const auto& path) const {
+        Scene::Guard guard(backend_.binding);
+        if (!guard) return false;
+        return guard.state->locked([&](Cache& cache) {
+            using Link = detail::DetailRequests;
+            if (!cache.contains(Link::name)) return true;
+            auto h = cache.template handle<Link>(Link::name);
+            if (!h) return false;
+            auto* link = cache.get(*h);
+            if constexpr (requires { path.c_str(); }) return link->request(link->context, path.c_str());
+            else return link->request(link->context, path);
+        });
+    }
+#endif
     [[nodiscard]] Version revision() const noexcept {
         Scene::Guard guard(backend_.binding);
         if (!guard) return 0;

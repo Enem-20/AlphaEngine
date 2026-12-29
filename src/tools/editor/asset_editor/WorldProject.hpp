@@ -48,6 +48,8 @@ struct Draft {
                                                      {"assetVram", int(settings.vram)},
                                                      {"psAssetRam", int(settings.psRam)},
                                                      {"psAssetVram", int(settings.psVram)},
+                                                     {"assetOperations", int(settings.assetOperations)},
+                                                     {"assetMicros", int(settings.assetMicros)},
                                                      {"stateBytes", int(settings.state)},
                                                      {"psStateBytes", int(settings.psState)},
                                                      {"rules", std::move(rules)},
@@ -90,6 +92,8 @@ struct Draft {
         if (auto value = doc->find("assetVram")) s.vram = unsigned(integer(value));
         if (auto value = doc->find("psAssetRam")) s.psRam = unsigned(integer(value));
         if (auto value = doc->find("psAssetVram")) s.psVram = unsigned(integer(value));
+        if (auto value = doc->find("assetOperations")) s.assetOperations = unsigned(integer(value));
+        if (auto value = doc->find("assetMicros")) s.assetMicros = unsigned(integer(value));
         if (auto value = doc->find("stateBytes")) s.state = unsigned(integer(value));
         if (auto value = doc->find("psStateBytes")) s.psState = unsigned(integer(value));
         auto rules = array(doc->find("rules")), paths = array(doc->find("routes")),
@@ -232,7 +236,7 @@ struct Output {
             out += "inline constexpr Alpha::Engine::WorldAsset resources[]{\n";
             for (const auto& a : files.assets)
                 out += "    {" + quoted(a.path) +
-                       ",Alpha::Engine::WorldAssetKind::" + (a.texture ? "Texture," : "Model,") +
+                       ",Alpha::Engine::WorldAssetKind::" + (a.texture ? "Texture," : a.detail ? "Detail," : "Model,") +
                        std::to_string(a.bytes) + "},\n";
             out += "};\ninline constexpr unsigned keys[]{";
             std::string ends = "0,";
@@ -250,7 +254,8 @@ struct Output {
                 return "Alpha::Engine::WorldAssetPlan::budget(" + std::to_string(desktop) + "," + std::to_string(ps1) +
                        ")";
             };
-            out += budget(s.ram, s.psRam) + ", " + budget(s.vram, s.psVram) + "};\n";
+            out += budget(s.ram, s.psRam) + ", " + budget(s.vram, s.psVram) + ", {" +
+                   std::to_string(s.assetOperations) + "," + std::to_string(s.assetMicros) + "}};\n";
         }
         std::string routes;
         unsigned corners = 0;

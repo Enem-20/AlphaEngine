@@ -56,6 +56,7 @@ class Meshes {
         Instance instance;
         const MeshRenderer* renderer;
         const MeshLod* lod;
+        bool customProgram;
     };
     struct alignas(64) Bin {
         std::vector<PendingLod> pending;
@@ -110,7 +111,8 @@ public:
     void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {
         bins_[worker].group({Kind::Primitive, shape, 0}).instances.push_back({index, transform});
     }
-    void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&, const MeshLod* = nullptr);
+    void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&, const MeshLod* = nullptr,
+             bool customProgram = false);
     [[nodiscard]] Status add(std::size_t worker, std::size_t index, std::uint64_t objectId,
                              const Drawable&, const Transform&);
     // Retain the batch-to-object mapping until material programs have been assigned.

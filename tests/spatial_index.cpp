@@ -56,6 +56,224 @@ void sceneVisibility() {
     CHECK(!objects.current());
 }
 
+struct Selected {};
+struct TrackedBody {
+    Vec3 position{};
+    unsigned layer{1};
+    bool enabled{true}, moving{}, selected{true};
+    Selected marker{};
+    bool active() const { return enabled; }
+    template <class T> const T* getComponent() const { return selected ? &marker : nullptr; }
+    SceneProxy proxy() const { return {SpatialBounds::around(position, {.25f, .25f, .25f}), layer, moving}; }
+};
+struct WorldStamp {
+    unsigned membership{};
+    bool valid{true};
+    WorldStamp membershipRevision() const { return *this; }
+    explicit operator bool() const { return valid; }
+    unsigned operator*() const { return membership; }
+};
+template <unsigned N> struct TrackedLevel {
+    TrackedBody items[N];
+    unsigned size{N}, revision_{};
+    mutable unsigned reads{};
+    unsigned objectCount() const { return size; }
+    unsigned revision() const { return revision_; }
+    const TrackedBody* object(WorldStamp&, unsigned i) const {
+        CHECK(i < size);
+        ++reads;
+        return &items[i];
+    }
+};
+auto describe = [](unsigned, const TrackedBody& b) { return b.proxy(); };
+
+void trackedScene() {
+    constexpr unsigned N = 97;
+    TrackedLevel<N> level;
+    WorldStamp runtime;
+    SpatialStorage<N> storage;
+    SpatialIndex live(storage);
+    auto track = SceneSpatial(level, runtime, live).track<Selected>(describe, 1);
+    for (unsigned i = 0; i < N; ++i) {
+        auto& b = level.items[i];
+        b.position = {float(i % 11), 0, float(i / 11)};
+        b.moving = i % 3 == 0;
+        b.layer = 1u << (i % 3);
+    }
+    const SpatialBounds local{{1, -1, 1}, {4, 1, 3}};
+    auto verify = [&](SpatialBounds bounds, unsigned mask = ~0u) {
+        bool seen[N]{};
+        auto accept = [](SpatialBounds b) { return b.max.z >= 0; };
+        CHECK(track.eachIf(
+            bounds, accept,
+            [&](unsigned i, const TrackedBody& b) {
+                CHECK(i < level.size && !seen[i] && &b == level.items + i);
+                seen[i] = true;
+            },
+            mask));
+        for (unsigned i = 0; i < level.size; ++i) {
+            const auto& b = level.items[i];
+            const auto box = b.proxy().bounds;
+            CHECK(seen[i] ==
+                  bool(b.selected && b.enabled && (b.layer & mask) && box.intersects(bounds) && accept(box)));
+        }
+    };
+    unsigned epoch = 1;
+    auto tick = [&](unsigned budget) {
+        level.reads = 0;
+        auto p = track.advance(budget, epoch);
+        CHECK(!p.failed && p.work <= budget && level.reads <= p.work && p.current() == track.current());
+        return p;
+    };
+    auto finish = [&] {
+        for (unsigned i = 0; i <= 5 * N && !track.current(); ++i) {
+            tick(1);
+            verify(local, i % 8);
+        }
+        CHECK(track.current());
+        CHECK(tick(1).work == 0);
+    };
+    verify(local);
+    CHECK(!tick(0).ready);
+    for (unsigned i = 0; i < 21; ++i) {
+        auto p = tick(7);
+        CHECK(storage.view().empty());
+        level.reads = 0;
+        verify({{900, 0, 0}, {999, 1, 1}});
+        CHECK(level.reads == N - p.checked);
+        verify(all);
+    }
+    // A revision changes while the heap is still being built.
+    ++level.revision_;
+    level.size = N - 2;
+    verify(all);
+    finish();
+    CHECK(storage.view().size() == level.size);
+
+    // Exercise both a static refit and a grid move without rebuilding.
+    const auto generation = live.generation();
+    level.items[1].position = {3, 0, 3};
+    level.items[90].position = {1, 0, 1};
+    ++epoch;
+    for (unsigned i = 0; i < 12; ++i) {
+        tick(4);
+        verify(local);
+    }
+    finish();
+    CHECK(live.generation() == generation);
+    level.items[1].position = {-300, 0, -2};
+    CHECK(track.refresh(1));
+    verify(local);
+    level.items[2].selected = false;
+    ++runtime.membership;
+    CHECK(!track.current());
+    verify(all);
+    tick(2);
+    finish();
+    level.items[2].selected = true;
+    ++runtime.membership;
+    tick(2);
+    finish();
+    verify(all);
+
+    // Unversioned transform writes rotate through the verification budget.
+    // A query always includes matching objects outside the verified interval.
+    for (unsigned frame = 0; frame < 157; ++frame) {
+        auto& b = level.items[(frame * 43) % level.size];
+        b.position = {float(frame % 7), 0, float(frame % 9)};
+        b.layer = 1u << (frame % 3);
+        b.enabled = frame % 13 != 0;
+        if (frame == 19) b.moving = !b.moving;
+        level.reads = 0;
+        auto p = track.advance(11);
+        CHECK(p.work <= 11 && level.reads <= p.work && !p.failed);
+        verify(local, frame % 8);
+    }
+    ++epoch;
+    tick(7);
+    finish();
+    CHECK(!track.each(all, [&](unsigned, const auto&) { ++runtime.membership; }));
+    live.clear();
+    verify(all);
+    finish();
+    runtime.valid = false;
+    CHECK(track.advance(3).failed && !track.each(all, [](unsigned, const auto&) {}));
+    runtime.valid = true;
+    level.size = 0;
+    CHECK(tick(0).current() && storage.view().empty());
+    level.size = N;
+    verify(all);
+    finish();
+
+    // Moving between collection and publication invalidates even the
+    // captured slot. A query must not report its stale bounds.
+    ++level.revision_;
+    CHECK(tick(14).checked == 14);
+    level.items[3].position = {902, 0, 0};
+    level.items[3].enabled = true;
+    ++epoch;
+    CHECK(tick(1).checked == 0);
+    verify({{900, -1, -1}, {999, 1, 1}});
+    finish();
+    verify({{900, -1, -1}, {999, 1, 1}});
+
+    SpatialStorage<2> small;
+    auto fallback = SceneSpatial(level, runtime, SpatialIndex(small)).track(describe);
+    CHECK(fallback.advance(3).failed);
+    unsigned n{};
+    CHECK(fallback.each(all, [&](unsigned, const auto&) { ++n; }) && n > 2);
+}
+
+#if !ALPHA_PS1
+void stagedStress() {
+    constexpr unsigned N = 4096;
+    TrackedLevel<N> level;
+    WorldStamp runtime;
+    DynamicSpatialStorage storage;
+    CHECK(storage.resize(N));
+    auto track = SceneSpatial(level, runtime, SpatialIndex(storage)).track(describe, 2);
+    for (unsigned i = 0; i < N; ++i)
+        level.items[i].position = {float((i * 3083) % N), 0, 0};
+    unsigned work = 0;
+    do {
+        level.reads = 0;
+        auto p = track.advance(13, 0);
+        work += p.work;
+        CHECK(p.work <= 13 && level.reads <= p.work && !p.failed && work <= 4 * N);
+    } while (!track.current());
+    CHECK(work >= N);
+    unsigned count{}, visited{};
+    const SpatialBounds area{{25, -1, -1}, {33, 1, 1}};
+    CHECK(track.eachIf(
+        area,
+        [&](SpatialBounds) {
+            ++visited;
+            return true;
+        },
+        [&](unsigned, const auto&) { ++count; }));
+    CHECK(count == 9 && visited < 64);
+    // All moving bodies in a single bucket with no search for the previous
+    // link on update, including transitions to/from the oversized list.
+    for (auto& b : level.items) {
+        b.position = {};
+        b.moving = true;
+    }
+    ++level.revision_;
+    for (unsigned j = 0; j < 2 * N; j += 16)
+        CHECK(track.advance(16, 1).work == 16);
+    CHECK(track.current());
+    for (unsigned i = 0; i < N; i += 2) {
+        level.items[i].position.x = i % 4 ? 10.f : 1.e19f;
+        CHECK(track.refresh(i));
+    }
+    count = 0;
+    CHECK(track.each({{-1, -1, -1}, {1, 1, 1}}, [&](unsigned, const auto&) { ++count; }));
+    CHECK(count == N / 2);
+    CHECK(storage.resize(1));
+    CHECK(!track.current() && track.advance(1).failed);
+}
+#endif
+
 unsigned seed = 1204;
 unsigned randomBits() {
     seed ^= seed << 13;
@@ -271,6 +489,10 @@ void character() {
 }
 } // namespace
 int main() {
+    trackedScene();
+#if !ALPHA_PS1
+    stagedStress();
+#endif
     sceneVisibility();
     broadphase();
     rays();

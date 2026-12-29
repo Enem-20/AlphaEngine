@@ -185,6 +185,7 @@ template <class T> void properties(T& value, auto&& visit) {
         visit("mediumDistance", value.mediumDistance);
         visit("distant", value.distant);
         visit("distantDistance", value.distantDistance);
+        visit("radius", value.radius);
     } else if constexpr (std::is_same_v<T, CameraView>) {
         visit("channel", value.channel);
         visit("mask", value.mask);

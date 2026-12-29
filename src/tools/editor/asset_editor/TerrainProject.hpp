@@ -72,8 +72,11 @@ class TerrainProject {
         for (const auto& layer : draft.value.layers)
             if (!layer.material.empty() && !ProjectChanges::inside(assets, assets / layer.material))
                 return fail("Missing terrain material: " + layer.material);
+        // A new meshing algorithm can produce different bytes from the same
+        // document. Keep old generation paths intact for Undo and other scenes.
+        const auto generation = AssetFingerprint::hash("terrain-v2/" + AssetFingerprint::hash(*bytes));
         auto bake = Authoring::TerrainBake::build(
-            draft.value, owner_.substr(std::string_view("models/terrain/").size()) + AssetFingerprint::hash(*bytes));
+            draft.value, owner_.substr(std::string_view("models/terrain/").size()) + generation);
         if (!bake) return fail(bake.error());
         auto& edit = document_->edit;
         auto scene = edit.scene();

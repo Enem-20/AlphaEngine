@@ -26,6 +26,22 @@ void triangle() {
     CHECK(geometry.cast(ball, {0, 0, 10}, MeshCollider3D{}));
     ball.center = {-1.6f, 1.8f, 5}; // Inside the AABB, outside the triangle.
     CHECK(!geometry.cast(ball, motion, MeshCollider3D{}));
+    // Glancing sweeps have to hit the rounded edge or tip, not the plane.
+    ball.center = {0, -2.12f, 5};
+    auto edge = geometry.cast(ball, motion, MeshCollider3D{});
+    CHECK(edge && closeEnough(edge.fraction, .484f) && closeEnough(edge.normal.y, -.6f));
+    ball.center = {0, 2.12f, 5};
+    auto tip = geometry.cast(ball, motion, MeshCollider3D{});
+    CHECK(tip && closeEnough(tip.fraction, .484f) && closeEnough(tip.normal.y, .6f));
+    ball.center = {0, 0, .1f};
+    auto overlap = geometry.cast(ball, {}, MeshCollider3D{});
+    CHECK(overlap && overlap.fraction == 0 && closeEnough(overlap.penetration, .1f));
+    ball.center = {0, 0, .2f};
+    CHECK(!geometry.cast(ball, {0, 0, 1}, MeshCollider3D{}));
+    ball.center = {2, -1, 100};
+    CollisionGeometry mirrored({vertices, indices}, {{}, {}, {-2, 1, 0}});
+    auto fast = mirrored.cast(ball, {0, 0, -2000}, MeshCollider3D{});
+    CHECK(fast && closeEnough(fast.fraction, .0499f) && fast.normal.z > .999f);
     auto box = Collider3D::box({0, 0, 5}, {.2f, .2f, .5f});
     CHECK(closeEnough(geometry.cast(box, motion, MeshCollider3D{}).fraction, .45f));
     auto capsule = Collider3D::capsule({0, 0, 5}, .2f, 1);

@@ -81,7 +81,7 @@ struct SceneDraws {
                     if (!status) return status;
                 }
                 quads.push_back(quad);
-                if (auto status = emit(index); !status) return status;
+                if (auto status = emit(index, *chosen); !status) return status;
             }
             return {};
         };
@@ -97,8 +97,9 @@ struct SceneDraws {
             const auto reader = object->components;
             const auto* lod = reader.find ? static_cast<const MeshLod*>(reader.find(reader.context, MeshLod::type).instance) : nullptr;
             if (lod && !lod->valid()) return fail("Invalid MeshLod distances");
-            auto status = submit(solid(tint ? tint->rgb : 0xffffff), true, nullptr, attributes, [&](auto i) -> Status {
-                meshes.add(worker, i, *sources.mesh, t, lod);
+            auto status = submit(solid(tint ? tint->rgb : 0xffffff), true, nullptr, attributes, [&](auto i, const Material* m) -> Status {
+                const bool program = m && (!m->source.empty() || !m->shader.empty() || !m->variants.empty());
+                meshes.add(worker, i, *sources.mesh, t, lod, program);
                 return {};
             });
             if (!status) return status;
@@ -112,7 +113,7 @@ struct SceneDraws {
                 model.scale.z *= separate->scale.z;
             }
             const auto* key = shape->shape == Levels::Primitive3D::Shape::Cube ? "cube" : "pyramid";
-            auto status = submit(solid(shape->color), true, separate ? &separate->value : nullptr, attributes, [&](auto i) -> Status {
+            auto status = submit(solid(shape->color), true, separate ? &separate->value : nullptr, attributes, [&](auto i, auto) -> Status {
                 meshes.primitive(worker, i, key, model);
                 return {};
             });
@@ -122,7 +123,7 @@ struct SceneDraws {
             const bool world = sources.drawable->space == "world";
             auto quad = solid(0xffffff);
             if (!world) quad.blend = MaterialBlend::Alpha;
-            auto status = submit(quad, world, nullptr, attributes, [&](auto i) {
+            auto status = submit(quad, world, nullptr, attributes, [&](auto i, auto) {
                 return meshes.add(worker, i, object->id, *sources.drawable, t);
             });
             if (!status) return status;
@@ -140,7 +141,7 @@ struct SceneDraws {
             : quadCorners(x, y, w, h, std::cos(angle), std::sin(angle));
         Quad quad{t.position.z, object->id, xy,
             {rect->r / 255.f, rect->g / 255.f, rect->b / 255.f, rect->a / 255.f}};
-        return submit(quad, false, nullptr, nullptr, [](auto) -> Status { return {}; });
+        return submit(quad, false, nullptr, nullptr, [](auto, auto) -> Status { return {}; });
     }
 };
 }

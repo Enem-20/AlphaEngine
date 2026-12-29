@@ -87,7 +87,7 @@ Status configure(const Component& spec, GameObject* object) {
         }
         if constexpr (std::is_same_v<T, MeshLod>) {
             if (!value.valid()) {
-                result = fail("MeshLod distances must be positive and increase for each assigned level");
+                result = fail("MeshLod needs a nonnegative bounds radius and increasing positive distances");
                 return;
             }
         }

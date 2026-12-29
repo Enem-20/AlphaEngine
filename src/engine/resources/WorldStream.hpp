@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Transform.hpp>
 #include <Alpha/Engine/GameLimits.hpp>
+#include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/detail/WorldReader.hpp>
 #include <cmath>
 #if !ALPHA_PS1
@@ -22,7 +23,7 @@ struct WorldStreamPolicy {
     float lookAheadSeconds{0.5f};
     float maxDistance{}, teleportDistance{};
     unsigned short prefetchSlots{1}, transitionsPerFrame{2};
-    unsigned microsecondsPerFrame{}; // Optional soft limit. PS1 uses only the operation count.
+    unsigned microsecondsPerFrame{}; // Optional soft limit between operations.
 };
 
 // Build with WorldStream::predict(). A zero travel requests only the current view.
@@ -54,16 +55,22 @@ struct RegionPreparation {
     bool (*fits)(void*, unsigned, std::span<const unsigned>);
     Result<bool> (*prepare)(void*, unsigned, bool);
     void (*rollback)(void*, unsigned);
+    // Called once per update, even without observer motion. Mandatory region
+    // transitions and transfers take priority over optional detail requests.
+    void (*tick)(void*, bool busy){};
 };
 
 namespace detail {
 // A transition is atomic. Give the first one a chance even if the time limit
-// expired while selecting the working set. Fixed targets need no clock.
+// expired while selecting the working set. A zero budget never reads the clock.
 class StreamDeadline {
 #if ALPHA_PS1
+    unsigned short limit_, start_;
 public:
-    constexpr explicit StreamDeadline(unsigned) {}
-    static constexpr bool expired(unsigned) { return false; }
+    explicit StreamDeadline(unsigned us) : limit_(ScanlineClock::lines(us)), start_(limit_ ? ScanlineClock::now() : 0) {}
+    bool expired(unsigned transitions) const {
+        return transitions && limit_ && ScanlineClock::elapsed(start_, ScanlineClock::now()) >= limit_;
+    }
 #else
     using Clock = std::chrono::steady_clock;
     Clock::time_point deadline_{};
@@ -433,9 +440,12 @@ class WorldStream {
             dirty_ = false;
         } else if (!usage_.pending) {
             usage_.transitions = 0;
+            if (preparation_ && preparation_->tick) preparation_->tick(preparation_->context, false);
             return {};
         }
         auto status = pump(runtime, deadline);
+        if (preparation_ && preparation_->tick)
+            preparation_->tick(preparation_->context, usage_.pending || usage_.transitions || !status);
         if (!status) {
             usage_.pending = pending_ != nullptr;
             dirty_ = true;

@@ -74,6 +74,12 @@ public:
         if (mat) bin.surfaces.push_back({object.id,*mat});
     }
 
+    bool hasShadowSources() const {
+        return std::ranges::any_of(inputs_, [](const auto& bin) {
+            return std::ranges::any_of(bin.lamps, [](const Lamp& lamp) { return lamp.value.shadows; });
+        });
+    }
+
     Status prepare(unsigned count,auto cameraMask,auto forEachMesh,bool perPixel=false) {
         enabled_=std::ranges::any_of(inputs_,[](const auto& b) {
             return !b.lamps.empty() || !b.probes.empty() || !b.surfaces.empty();

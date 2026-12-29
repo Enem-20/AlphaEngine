@@ -76,9 +76,10 @@ Meshes::Group& Meshes::Bin::group(View source) {
     return it->second;
 }
 
-void Meshes::add(std::size_t worker, std::size_t index, const MeshRenderer& mesh, const Transform& transform, const MeshLod* lod) {
+void Meshes::add(std::size_t worker, std::size_t index, const MeshRenderer& mesh, const Transform& transform,
+                 const MeshLod* lod, bool customProgram) {
     if (lod) {
-        bins_[worker].pending.push_back({{index, transform, false, true}, &mesh, lod});
+        bins_[worker].pending.push_back({{index, transform, false, true}, &mesh, lod, customProgram});
         return;
     }
     bins_[worker].group({Kind::File, mesh.model.path}).instances.push_back({index, transform});
@@ -141,7 +142,7 @@ void Meshes::filter(Snapshot& scene) const {
     if (!culled_) return;
     for (auto& shard : scene.shards)
         std::erase_if(shard.quads, [](const Quad& quad) {
-            return quad.world() && !quad.shader && !std::isfinite(quad.mesh->minimumAspect);
+            return !quad.visibility || (quad.world() && !quad.shader && !std::isfinite(quad.mesh->minimumAspect));
         });
 }
 
@@ -246,14 +247,30 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
     const bool hasMeshes = std::ranges::any_of(bins_, [](const Bin& b) { return !b.models.empty() || !b.pending.empty(); });
     projections_.resolve(views_, passes, choice, hasMeshes, viewport);
+    const bool cullBounds = hasMeshes && viewport == RenderFrame::MeshViewport{} && !lighting_.hasShadowSources();
     active_.clear();
     batches_.clear();
     std::size_t total = 0;
     for (std::size_t w = 0; w < bins_.size(); ++w) {
         auto& bin = bins_[w];
         for (const auto& item : bin.pending) {
-            const auto& camera = projections_.camera(scene.shards[w].quads[item.instance.index].pass);
-            const auto& selected = item.lod->select(item.renderer->model, item.instance.transform.position, camera.eye);
+            auto& quad = scene.shards[w].quads[item.instance.index];
+            const auto& camera = projections_.camera(quad.pass);
+            const auto& transform = item.instance.transform;
+            if (item.lod->radius && cullBounds && !item.customProgram) {
+                const auto p = transform.position;
+                const Vec3 delta{p.x - camera.eye.x, p.y - camera.eye.y, p.z - camera.eye.z};
+                // The final aspect ratio is not known until submission. Only
+                // test depth and the vertical sides before loading the asset.
+                const Vec3 projected{0, dot(camera.axes[1], delta) * camera.focal, -dot(camera.axes[2], delta)};
+                if (!item.lod->visible(transform, projected, camera.focal, 0, 1)) {
+                    // Preserve material binding indices until filter().
+                    quad.visibility = 0;
+                    culled_ = true;
+                    continue;
+                }
+            }
+            const auto& selected = item.lod->select(item.renderer->model, transform, camera.eye, camera.focal);
             bin.group({Kind::File, selected.path}).instances.push_back(item.instance);
         }
         std::erase_if(bin.models, [](const auto& entry) { return entry.second.instances.empty(); });

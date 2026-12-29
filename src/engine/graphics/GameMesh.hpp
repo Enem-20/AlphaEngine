@@ -117,11 +117,22 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
         if (const auto* color = object.template getComponent<MeshTint>()) tint = color->rgb;
 #endif
         const auto* model = &mesh->model;
+#if !ALPHA_PS1 || !ALPHA_PACKED_GAME || ALPHA_SCENE_MESH_LOD
+        // Match the generated component registry. A fixed game without
+        // MeshLod has no such column, so also omit the projection code.
         if (const auto* lod = object.template getComponent<MeshLod>()) {
-            if (!lod->valid()) return fail("Invalid MeshLod distances");
-            model = &lod->select(mesh->model, object.transform().position, renderer.eye());
+            if (!lod->valid()) return fail("Invalid MeshLod distances or bounds");
+            model = renderer.lodModel(*lod, mesh->model, object.transform());
+            if constexpr (requires { resources.requestDetail(model->path); }) {
+                const auto* fallback = !lod->distant.path.empty() ? &lod->distant :
+                                       !lod->medium.path.empty() ? &lod->medium : &mesh->model;
+                if (model && model != fallback && !resources.requestDetail(model->path)) model = fallback;
+            }
         }
-        if (auto status = drawModel(object.transform(), *model, false, tint); !status) return status;
+#endif
+        if (model) {
+            if (auto status = drawModel(object.transform(), *model, false, tint); !status) return status;
+        }
     }
     const auto* drawable = object.template getComponent<Drawable>();
     if (!drawable || !isGeometry(*drawable)) return {};

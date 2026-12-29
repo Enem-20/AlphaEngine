@@ -1,6 +1,8 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Asset.hpp>
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/AssetStream.hpp>
+#include <thread>
 
 #include <algorithm>
 #include <array>
@@ -64,7 +66,21 @@ int main(int argc, char** argv) {
     auto load = [&](const char* path) { return runtime.resources().load<Texture>(path); };
     CHECK_ERROR(load("color.png"));
     MUST(runtime.loadModule(argv[2]));
+    constexpr WorldAsset files[]{{"color.png", WorldAssetKind::Texture, 8}};
+    AssetStream<Runtime, 1> stream;
+    CHECK_ERROR(stream.open(runtime, files, 8, 7));
+    MUST(stream.open(runtime, files, 8, 8));
+    for (unsigned i = 0; i < 10000 && stream.status("color.png") != AssetState::Ready; ++i) {
+        stream.request("color.png");
+        stream.update();
+        std::this_thread::yield();
+    }
+    CHECK(stream.status("color.png") == AssetState::Ready);
+    CHECK(stream.usage().peakRam == 8 && stream.usage().peakVram == 8 && stream.usage().loads == 1);
     const auto color = MUST(load("color.png"));
+    stream.update(); // drop demand, the previous frame keeps its snapshot
+    CHECK(!stream.usage().ram && !stream.usage().vram && stream.usage().releases == 1);
+    stream.close();
     CHECK(MUST(load("other.PnG"))->width == 2);
     constexpr std::uint8_t rgba[]{255, 0, 0, 128, 0, 255, 0, 255};
     CHECK(color->width == 2 && color->height == 1 && std::ranges::equal(color->pixels, rgba));

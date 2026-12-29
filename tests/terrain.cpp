@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Authoring/TerrainScene.hpp>
 #include <Alpha/Engine/Authoring/WorldFiles.hpp>
 #include <Alpha/Engine/CollisionGeometry.hpp>
+#include <Alpha/Engine/GameMesh.hpp>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -68,11 +69,23 @@ Mesh decode(const TerrainBake& bake,std::string_view path) {
     return result;
 }
 
+void checkBounds(const TerrainBake& bake) {
+    for (const auto& part : bake.objects) {
+        CHECK(part.radius>0);
+        for (const auto* file : {&part.model,&part.medium,&part.distant}) {
+            auto mesh=decode(bake,*file);
+            for (auto p : mesh.vertices)
+                CHECK(p.x*p.x+p.y*p.y+p.z*p.z<=part.radius*part.radius);
+        }
+    }
+}
+
 void geometry() {
     Terrain t;
     t.grass=t.trees=0;
     CHECK(t.brush(TerrainTool::Raise,8,4,4,1));
     auto bake=MUST(TerrainBake::build(t,"A"));
+    checkBounds(bake);
     CHECK(bake.tiles.size()==4 && bake.objects.size()==4);
     CHECK(bake.triangles==16*16*2);
     const auto& tile=bake.tiles.front();
@@ -119,12 +132,25 @@ void geometry() {
     MUST(t.resize(19));
     auto partial=MUST(TerrainBake::build(t,"Edge"));
     CHECK(partial.tiles.size()==9 && partial.triangles==19*19*2);
+    checkBounds(partial);
+    Terrain flat;
+    flat.grass=flat.trees=0;
+    flat.tile=16;
+    auto plane=MUST(TerrainBake::build(flat,"Flat"));
+    CHECK(plane.tiles.front().distant==4*flat.tile);
+    const auto& ground=plane.objects.front();
+    auto coarse=decode(plane,ground.distant);
+    CHECK(coarse.vertices.size()==4*flat.tile+1);
+    CHECK(flat.brush(TerrainTool::Raise,4,4,2,1));
+    auto hill=MUST(TerrainBake::build(flat,"Hill"));
+    CHECK(hill.tiles.front().distant>plane.tiles.front().distant);
 }
 
 void vegetation() {
     Terrain t;
     t.grass=t.trees=1;
     auto all=MUST(TerrainBake::build(t,"Plants"));
+    checkBounds(all);
     CHECK(all.grass==256 && all.trees==256);
     CHECK(MUST(TerrainBake::build(t,"Plants")).files==all.files);
     for (const auto& file:all.files) {
@@ -136,6 +162,83 @@ void vegetation() {
     CHECK(t.brush(TerrainTool::Paint,4,4,40,1,2));
     auto rocks=MUST(TerrainBake::build(t,"Plants"));
     CHECK(rocks.grass==0 && rocks.trees==0);
+}
+
+struct TileObject {
+    MeshRenderer mesh{{"models/fine.amesh"}};
+    MeshLod lod{{"models/middle.amesh"},{"models/far.amesh"},10,30,1};
+    Transform pose{};
+    unsigned id() const { return 1; }
+    const Transform& transform() const { return pose; }
+    template<class T> const T* getComponent() const {
+        if constexpr (std::is_same_v<T,MeshRenderer>) return &mesh;
+        if constexpr (std::is_same_v<T,MeshLod>) return &lod;
+        return nullptr;
+    }
+};
+struct TileResources {
+    bool ready{};
+    unsigned requests{};
+    mutable std::string loaded;
+    bool requestDetail(const auto&) {
+        ++requests;
+        return ready;
+    }
+    template<class T> Result<Asset<T>> load(const auto& path) const {
+        loaded=path;
+        return fail("Stop at the resource boundary");
+    }
+};
+
+void projection() {
+    TileObject object;
+    TileResources resources;
+    GameMeshRenderer renderer;
+    auto& t=object.pose;
+    auto& lod=object.lod;
+    const auto& base=object.mesh.model;
+    auto select=[&] { return renderer.lodModel(lod,base,t); };
+    MUST(renderer.begin(320,240,{},Camera3D{60},.1f,90));
+    t.position={0,0,-15};
+    CHECK(select()==&lod.medium);
+    t.scale={-2,1,1};
+    CHECK(select()==&base);
+    t.scale={1,1,1};
+    t.position={0,0,-45};
+    CHECK(select()==&lod.distant);
+    t.position={0,0,-92};
+    CHECK(!select());
+    t.position={0,0,-90.5f};
+    CHECK(select());
+    t.position={0,0,.5f};
+    CHECK(select()==&base);
+    t.position={0,0,5};
+    CHECK(!select());
+    t.position={8,0,-10};
+    CHECK(select()); // centre outside the horizontal edge, sphere intersects
+    t.position={34,0,-10};
+    CHECK(!select());
+    t.position={0,34,-10};
+    CHECK(!select());
+    MUST(Alpha::Engine::detail::drawGeometry(renderer,object,resources));
+    CHECK(resources.loaded.empty() && !resources.requests);
+    t.position={0,0,-15};
+    MUST(renderer.begin(320,240,{},Camera3D{30}));
+    CHECK(select()==&base);
+    CHECK_ERROR(Alpha::Engine::detail::drawGeometry(renderer,object,resources));
+    CHECK(resources.loaded==lod.distant.path && resources.requests==1);
+    resources.ready=true;
+    CHECK_ERROR(Alpha::Engine::detail::drawGeometry(renderer,object,resources));
+    CHECK(resources.loaded==base.path && resources.requests==2);
+    MUST(renderer.begin(320,240,{.rotation={0,180,0}},Camera3D{60}));
+    CHECK(!select());
+    t.position.z=15;
+    CHECK(select()==&lod.medium);
+    lod.radius=0;
+    t.position.z=-15;
+    CHECK(select()==&lod.medium); // legacy distance-only model
+    lod.radius=-1;
+    CHECK(!lod.valid());
 }
 
 struct Fixture {
@@ -173,6 +276,8 @@ void sceneBake() {
     CHECK(ids.size()==4 && scene.objects.size()==5 && scene.camera()>=0);
     SceneProject<LevelFormat> project{{scene}};
     MUST(project.validate());
+    auto levels=scene.objects[0].modelLevels(scene.objects[0].components.front());
+    CHECK(levels.radius==bake.objects[0].radius);
     CHECK(scene.objects[0].modelAt(Vec3{200,0,200})==bake.objects[0].distant);
     CHECK(scene.objects[0].bits("MeshCollider3D","twoSided",0)==1);
     Fixture files;
@@ -192,6 +297,13 @@ void sceneBake() {
     MUST(dependencies.inspect(files.dir,scene));
     auto resources=dependencies.partition(world);
     CHECK(resources.assets.size()==bake.files.size() && !resources.external && resources.largestRam>0);
+    auto optional = [&](const auto& path) {
+        auto found = std::ranges::find(resources.assets, path, &WorldDependencies::Asset::path);
+        CHECK(found != resources.assets.end());
+        return found->detail;
+    };
+    CHECK(!optional(bake.objects[0].model)); // MeshCollider3D requires the full geometry.
+    CHECK(optional(bake.objects[0].medium) && !optional(bake.objects[0].distant));
     CHECK(MUST(WorldBuilder::bake(source,WorldSettings{.slope=1})).walkable==0);
     CHECK(t.brush(TerrainTool::Paint,1,1,2,1,1));
     auto second=MUST(TerrainBake::build(t,"Repaint"));
@@ -207,5 +319,6 @@ int main() {
     editing();
     geometry();
     vegetation();
+    projection();
     sceneBake();
 }

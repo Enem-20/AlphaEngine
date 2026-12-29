@@ -30,9 +30,16 @@ class TerrainScene {
         object.model=item.model;
         object.material=item.material;
         object.color=rgb(item.color);
-        if (item.medium!=item.model || item.distant!=item.model)
-            object.components.push_back({"MeshLod",{{"medium",0,item.medium},{"distant",0,item.distant},
-                {"mediumDistance",bake.mediumDistance},{"distantDistance",bake.distantDistance}}});
+        object.components.push_back({"MeshLod",{{"radius",item.radius}}});
+        auto& fields=object.components.back().fields;
+        if (item.medium!=item.model) {
+            fields.push_back({"medium",0,item.medium});
+            fields.push_back({"mediumDistance",bake.mediumDistance});
+        }
+        if (item.distant!=item.medium) {
+            fields.push_back({"distant",0,item.distant});
+            fields.push_back({"distantDistance",bake.distantDistance});
+        }
         if (item.collision) object.components.push_back({"MeshCollider3D",{{"twoSided",1}}});
     }
     static Status attach(WorldObject& object,std::string_view data,unsigned& remaining) {

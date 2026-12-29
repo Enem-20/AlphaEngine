@@ -3,6 +3,8 @@
 #include <Alpha/Contracts/Asset.hpp>
 #include <Alpha/Engine/PhysicsQueries.hpp>
 #include <Alpha/Engine/PhysicsComponents.hpp>
+#include <bit>
+#include <float.h>
 
 namespace Alpha::Engine::Physics {
 
@@ -29,6 +31,89 @@ inline Vec3 product(Vec3 a, Vec3 b) {
 inline Vec3 unit(Vec3 a) {
     const auto n = length(a);
     return n > 1.e-8f ? mul(a, 1 / n) : Vec3{};
+}
+
+// Reject whole faces in mesh space before scaling vertices or computing a
+// normal. The moving interval encloses the complete sweep, including end caps.
+class SweepAxis {
+#if ALPHA_PS1
+    // The R3000 has no FPU. Finite IEEE values can be ordered with integer
+    // compares. Both signs of zero must touch the same boundary.
+    static unsigned key(float x) {
+        const unsigned bits = std::bit_cast<unsigned>(x);
+        return bits >> 31 ? 0u - bits : bits + 0x80000000u;
+    }
+#else
+    static float key(float x) { return x; }
+#endif
+    decltype(key(0.f)) lo_, hi_;
+
+  public:
+    SweepAxis(float mid, float motion, float radius, float scale) {
+        const float extent = radius + .5f * std::abs(motion);
+        // A collapsed dimension cannot safely be used to reject a triangle.
+        float low = -FLT_MAX, high = FLT_MAX;
+        if (scale != 0) {
+            const float a = (mid - extent) / scale, b = (mid + extent) / scale;
+            if (std::isfinite(a) && std::isfinite(b)) {
+                const float pad = 4 * FLT_EPSILON * (1 + std::abs(a) + std::abs(b));
+                low = std::min(a, b) - pad;
+                high = std::max(a, b) + pad;
+            }
+        }
+        lo_ = key(low);
+        hi_ = key(high);
+    }
+    bool outside(float x, float y, float z) const {
+        const auto a = key(x), b = key(y), c = key(z);
+        return (a < lo_ && b < lo_ && c < lo_) || (a > hi_ && b > hi_ && c > hi_);
+    }
+};
+
+// Closest point in the triangle's vertex, edge or face Voronoi region.
+// The caller has already discarded degenerate triangles.
+inline Vec3 closestTriangle(Vec3 p, Vec3 a, Vec3 b, Vec3 c) {
+    const auto ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return a;
+    const auto bp = sub(p, b);
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return b;
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0 && d1 > d3) return add(a, mul(ab, d1 / (d1 - d3)));
+    const auto cp = sub(p, c);
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return c;
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0 && d2 > d6) return add(a, mul(ac, d2 / (d2 - d6)));
+    const float va = d3 * d6 - d5 * d4;
+    const float u = d4 - d3, v = d5 - d6;
+    if (va <= 0 && u >= 0 && v >= 0 && u + v > 0) return add(b, mul(sub(c, b), u / (u + v)));
+    const float area = va + vb + vc;
+    return area > 0 ? add(a, add(mul(ab, vb / area), mul(ac, vc / area))) : a;
+}
+
+// The closest point defines a separating plane directly for a sphere.
+// Re-evaluate it after advancing so glancing contacts can cross features.
+inline SweepContact sweepSphere(Vec3 from, Vec3 motion, float radius, Vec3 a, Vec3 b, Vec3 c, Vec3 face) {
+    constexpr float epsilon = 1.e-5f;
+    Vec3 normal = face;
+    float fraction{};
+    for (unsigned i = 0; i < 32; ++i) {
+        const auto p = i ? add(from, mul(motion, fraction)) : from;
+        const auto offset = sub(p, closestTriangle(p, a, b, c));
+        const float distance = length(offset);
+        if (distance > epsilon) normal = mul(offset, 1.f / distance);
+        const float gap = distance - radius, approach = -dot(motion, normal);
+        if (gap <= epsilon) {
+            if (!i && gap >= -epsilon && approach <= 0) return {};
+            return {fraction, std::max(0.f, -gap), normal};
+        }
+        if (!(approach > 0)) return {};
+        fraction += gap / approach;
+        if (!(fraction <= 1)) return {};
+    }
+    return {};
 }
 
 // Closest simplex for a support-mapped convex set (GJK distance). Evaluate
@@ -203,8 +288,12 @@ class CollisionGeometry {
         if (model_.vertices.size() < 3 || !query::finite(pose_.position) || !query::finite(pose_.rotation) ||
             !query::finite(pose_.scale))
             return false;
-        for (unsigned i = 0; i < model_.vertices.size(); ++i)
-            if (!query::finite(vertex(i))) return false;
+        const auto scale = pose_.scale;
+        const bool unitScale = scale.x == 1 && scale.y == 1 && scale.z == 1;
+        for (const auto& v : model_.vertices) {
+            const Vec3 p{v.x, v.y, v.z};
+            if (!query::finite(unitScale ? p : narrow::product(p, scale))) return false;
+        }
         if (convex) return true;
         if (model_.indices.size() < 3 || model_.indices.size() % 3) return false;
         for (auto i : model_.indices)
@@ -236,22 +325,23 @@ class CollisionGeometry {
 
     SweepContact cast(const Collider3D& body, Vec3 delta, const MeshCollider3D& surface) const {
         using namespace narrow;
-        const auto core = Core::make(body, frame_);
+        const bool sphere = !body.half.x && !body.half.y && !body.half.z;
+        const auto core = sphere ? Core{} : Core::make(body, frame_);
         const auto from = frame_.local(sub(body.center, pose_.position)), motion = frame_.local(delta);
         const auto mid = add(from, mul(motion, .5f));
         const float radius = body.radius + body.half.x + body.half.y + body.half.z + 1.e-5f;
+        const SweepAxis x(mid.x, motion.x, radius, pose_.scale.x);
+        const SweepAxis y(mid.y, motion.y, radius, pose_.scale.y);
+        const SweepAxis z(mid.z, motion.z, radius, pose_.scale.z);
         SweepContact best;
         const auto& indices = model_.indices;
         for (unsigned i = 0; i + 2 < indices.size(); i += 3) {
             if (std::max({indices[i], indices[i + 1], indices[i + 2]}) >= model_.vertices.size()) return {};
+            const auto& va = model_.vertices[indices[i]];
+            const auto& vb = model_.vertices[indices[i + 1]];
+            const auto& vc = model_.vertices[indices[i + 2]];
+            if (x.outside(va.x, vb.x, vc.x) || z.outside(va.z, vb.z, vc.z) || y.outside(va.y, vb.y, vc.y)) continue;
             const auto a = vertex(indices[i]), b = vertex(indices[i + 1]), c = vertex(indices[i + 2]);
-            auto outside = [&](float x, float y, float z, float p, float d) {
-                const float h = radius + std::abs(d) * .5f;
-                return p + h < std::min({x, y, z}) || p - h > std::max({x, y, z});
-            };
-            if (outside(a.x, b.x, c.x, mid.x, motion.x) || outside(a.y, b.y, c.y, mid.y, motion.y) ||
-                outside(a.z, b.z, c.z, mid.z, motion.z))
-                continue;
             const auto n = unit(cross(sub(b, a), sub(c, a)));
             if (dot(n, n) < .9f || (!surface.twoSided && dot(n, sub(from, a)) < 0)) continue;
             auto support = [&](Vec3 d) {
@@ -259,7 +349,8 @@ class CollisionGeometry {
                 if (dot(c, d) > dot(point, d)) point = c;
                 return add(point, core.support(d));
             };
-            auto hit = advance(from, motion, body.radius, support, n);
+            auto hit = sphere ? sweepSphere(from, motion, body.radius, a, b, c, n)
+                              : advance(from, motion, body.radius, support, n);
             hit.triangle = i / 3;
             best.include(hit);
         }

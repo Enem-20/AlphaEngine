@@ -286,6 +286,16 @@ public:
 
     Vec3 eye() const noexcept { return eye_; }
 
+    // Resolve before loading a model. Bounded meshes outside the camera need
+    // neither a resource lease nor vertex transformation or clipping.
+    template<class ModelRef>
+    const ModelRef* lodModel(const auto& lod, const ModelRef& base, const Transform& t) const noexcept {
+        if (!lod.radius) return &lod.select(base,t.position,eye_);
+        const auto p=camera({t.position.x-eye_.x,t.position.y-eye_.y,t.position.z-eye_.z});
+        if (!lod.visible(t,p,focal_,halfW_,halfH_,near_,far_)) return nullptr;
+        return &lod.select(base,t,eye_,focal_,halfH_);
+    }
+
     [[nodiscard]] Status begin(unsigned width, unsigned height, Transform view = {.position={0,0,5}, .rotation={}},
                                Camera3D lens = {}, float nearPlane = .1f, float farPlane = 4096) {
         count_ = 0;

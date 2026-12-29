@@ -9,6 +9,28 @@
 #endif
 
 namespace Alpha::Engine {
+namespace detail {
+// Counter 1 is already free-running at the video line rate. Never reset it
+// for an individual job: the frame clock and profiling use it too.
+struct ScanlineClock {
+    static unsigned short now() {
+#if ALPHA_PS1 && __has_include(<hwregs_c.h>) && __has_include(<psxgpu.h>)
+        return static_cast<unsigned short>(TIMER_VALUE(1));
+#else
+        return 0;
+#endif
+    }
+    static constexpr unsigned short elapsed(unsigned short start, unsigned short end) {
+        return static_cast<unsigned short>(end - start);
+    }
+    // One PAL line takes 64 us, NTSC about 63.56 us. Round up for short
+    // budgets. A per-frame limit is far shorter than the four-second wrap.
+    static constexpr unsigned short lines(unsigned us) {
+        return us > 65535u * 64 ? 65535 : static_cast<unsigned short>((us + 63) / 64);
+    }
+};
+} // namespace detail
+
 class FrameClock {
 #if ALPHA_PS1
     unsigned previousBlank_{};
@@ -34,8 +56,8 @@ class FrameClock {
             return 1.f / 60;
         }
         const auto blank = static_cast<unsigned>(VSync(-1));
-        const auto line = static_cast<unsigned short>(TIMER_VALUE(1));
-        const auto elapsed = static_cast<unsigned short>(line - previousLine_);
+        const auto line = detail::ScanlineClock::now();
+        const auto elapsed = detail::ScanlineClock::elapsed(previousLine_, line);
         const auto blanks = blank - previousBlank_;
         previousBlank_ = blank;
         previousLine_ = line;

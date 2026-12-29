@@ -83,6 +83,20 @@ void checkWorldModel(Runtime& runtime, const std::filesystem::path& root) {
     MUST(stream.update(runtime, {10, 0, 0}));
     CHECK(!stream.usage().resident && !assets.usage().ram && assets.usage().releases == 1 && !assets.usage().failures);
     checkTriangles(*snapshot, 4);
+    constexpr WorldAsset lod[]{{"quad.obj", WorldAssetKind::Detail, bytes}};
+    AssetStream<Runtime, 1> detailStream;
+    MUST(detailStream.open(runtime, lod, bytes, bytes, {.operationsPerFrame = 1}));
+    for (unsigned i = 0; i < 10000 && detailStream.status("quad.obj") != AssetState::Ready; ++i) {
+        detailStream.request("quad.obj");
+        detailStream.update();
+        CHECK(detailStream.usage().operations <= 1);
+        std::this_thread::yield();
+    }
+    CHECK(detailStream.status("quad.obj") == AssetState::Ready && detailStream.usage().loads == 1);
+    auto fresh = MUST(runtime.resources().load<Model>("quad.obj"));
+    detailStream.close();
+    checkTriangles(*fresh, 4);
+    checkTriangles(*snapshot, 4);
 }
 }
 

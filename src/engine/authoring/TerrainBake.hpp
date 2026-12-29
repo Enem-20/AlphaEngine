@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/Authoring/Terrain.hpp>
 #include <ModelBuffer.hpp>
+#include <limits>
 #include <span>
 #include <Alpha/Contracts/Transform.hpp>
 
@@ -21,6 +22,7 @@ struct TerrainBake {
         int x{}, y{}, z{};
         unsigned color{};
         bool collision{};
+        float radius{};
     };
     std::vector<File> files;
     std::vector<Tile> tiles;
@@ -103,6 +105,17 @@ class Ground {
                 if (layerAt(i,j)!=layerAt(x,z)) return false;
         return true;
     }
+    // A flat or uniformly sloping tile needs only one fan at long range.
+    // The perimeter stays identical to that of a full-resolution neighbour.
+    bool planar() const {
+        auto h=[&](unsigned i,unsigned j) { return t.height(tile.x+i,tile.z+j); };
+        const float start=h(0,0), dx=(h(tile.width,0)-start)/tile.width,
+                    dz=(h(0,tile.depth)-start)/tile.depth;
+        for (unsigned j=0;j<=tile.depth;++j)
+            for (unsigned i=0;i<=tile.width;++i)
+                if (std::abs(h(i,j)-(start+i*dx+j*dz))>.001f*t.pitch) return false;
+        return true;
+    }
     void patch(unsigned x,unsigned z,unsigned w,unsigned d,unsigned step) {
         // Preserve every sample facing a mixed patch or a neighbouring tile.
         // Tiles can therefore switch LOD independently without exposing cracks.
@@ -131,6 +144,9 @@ class Ground {
 public:
     Ground(const Terrain& source,const Tile& region,Frame origin):t(source),tile(region),frame(origin) {}
     Mesh build(unsigned layer,unsigned step) {
+        const unsigned sideLength=std::max(tile.width,tile.depth);
+        if (step==4 && sideLength>step && layerAt(0,0)==layer && coarse(0,0,sideLength) && planar())
+            step=sideLength;
         for (unsigned z=0; z<tile.depth; z+=step)
             for (unsigned x=0; x<tile.width; x+=step) {
                 const auto w=std::min(step,tile.width-x),d=std::min(step,tile.depth-z);
@@ -213,11 +229,14 @@ public:
         item.color=layer.color;
         item.material=std::move(layer.material);
         item.collision=collision;
+        float radius2{};
         const auto path=output.directory+prefix+suffix;
         auto save=[&](const Mesh& m,unsigned& triangles,std::string& file,std::string_view label) -> Status {
             if (m.indices.empty() || m.vertices.empty()) return fail("Empty terrain LOD");
             file=path+std::string(label)+".amesh";
             if (!modelPath(file)) return fail("Generated terrain model path exceeds scene limit");
+            for (const auto& p:m.vertices)
+                radius2=std::max(radius2,p.x*p.x+p.y*p.y+p.z*p.z);
             auto data=m.encode();
             if (output.bytes+data.size()>64u*1024*1024 || output.files.size()>=16384)
                 return fail("Terrain output exceeds 64 MiB or 16384 files. Reduce density or increase Tile");
@@ -238,6 +257,9 @@ public:
             item.distant=item.medium;
             tile.distant+=unsigned(std::min(middle.indices.size(),fine.indices.size())/3);
         } else if (auto s=save(low,tile.distant,item.distant,"_d"); !s) return s;
+        // Vertices are relative to the exported centimetre-quantized pivot.
+        // Include vegetation tips and transition vertices unique to coarse LODs.
+        item.radius=std::nextafter(std::sqrt(radius2),std::numeric_limits<float>::infinity());
         return {};
     }
 };

@@ -13,7 +13,7 @@ struct WorldDependencies {
     struct Asset {
         std::string path;
         unsigned bytes{};
-        bool texture{};
+        bool texture{}, detail{};
     };
     std::vector<Asset> assets;
     std::vector<std::vector<unsigned>> regions;
@@ -30,7 +30,7 @@ struct WorldDependencies {
 class WorldFiles {
     struct Input {
         unsigned bytes{};
-        bool texture{};
+        bool texture{}, required{};
         std::set<unsigned> owners;
     };
     std::map<std::string, Input> inputs_;
@@ -81,7 +81,7 @@ class WorldFiles {
         }
         return 0;
     }
-    Status add(const std::filesystem::path& root, std::string key, unsigned owner, bool texture) {
+    Status add(const std::filesystem::path& root, std::string key, unsigned owner, bool texture, bool detail = false) {
         if (key.empty()) return {};
         if (texture && (key.ends_with(".mat") || key.ends_with(".material.json"))) {
             auto [it, newKey] = materials_.try_emplace(key);
@@ -113,6 +113,7 @@ class WorldFiles {
             }
         }
         if (it->second.texture != texture) return fail("World asset type mismatch");
+        it->second.required |= !detail;
         it->second.owners.insert(owner);
         return {};
     }
@@ -123,16 +124,27 @@ class WorldFiles {
         external_.clear();
         materials_.clear();
         for (const auto& object : scene.objects) {
-            if (auto s = add(assets, object.model, object.id, false); !s) return s;
             if (auto s = add(assets, object.material, object.id, true); !s) return s;
+            std::string medium, distant;
+            bool needsBase = false;
             for (const auto& part : object.components) {
+                if (part.type == "MeshCollider3D" || part.type == "SkinnedMeshRenderer") needsBase = true;
                 if (part.type == "Primitive3D")
                     if (auto s = add(assets, part.material, object.id, true); !s) return s;
                 if (part.type == "MeshLod")
-                    for (const auto& field : part.fields)
-                        if ((field.name == "medium" || field.name == "distant") && field.text)
-                            if (auto s = add(assets, *field.text, object.id, false); !s) return s;
+                    for (const auto& field : part.fields) {
+                        if (!field.text) continue;
+                        if (field.name == "medium") medium = *field.text;
+                        if (field.name == "distant") distant = *field.text;
+                    }
             }
+            // Optional levels may be evicted only if the coarsest drawable is
+            // available. A mandatory consumer anywhere in the map overrides it.
+            if (auto s = add(assets, distant, object.id, false); !s) return s;
+            const bool hasDistant = !distant.empty() && inputs_.contains(distant);
+            if (auto s = add(assets, medium, object.id, false, hasDistant); !s) return s;
+            const bool fallback = distant.empty() ? inputs_.contains(medium) : hasDistant;
+            if (auto s = add(assets, object.model, object.id, false, fallback && !needsBase); !s) return s;
         }
         return {};
     }
@@ -148,7 +160,7 @@ class WorldFiles {
         for (const auto& [path, value] : inputs_) {
             if (!std::ranges::all_of(value.owners, [&](unsigned id) { return byId.contains(id); })) continue;
             const auto key = unsigned(output.assets.size());
-            output.assets.push_back({path, value.bytes, value.texture});
+            output.assets.push_back({path, value.bytes, value.texture, !value.required});
             for (auto id : value.owners) {
                 auto& keys = output.regions[byId.at(id)];
                 if (keys.empty() || keys.back() != key) keys.push_back(key);

@@ -10,6 +10,10 @@
 using namespace Alpha::Engine;
 
 namespace {
+static_assert(Alpha::Engine::detail::ScanlineClock::lines(0) == 0);
+static_assert(Alpha::Engine::detail::ScanlineClock::lines(65) == 2);
+static_assert(Alpha::Engine::detail::ScanlineClock::lines(~0u) == 65535);
+static_assert(Alpha::Engine::detail::ScanlineClock::elapsed(65534, 3) == 5);
 constexpr WorldRegion map[]{
     {"west.bin", {0,0,0}, 6, 9},
     {"east.bin", {10,0,0}, 6, 9},
@@ -73,13 +77,22 @@ struct Delayed {
 
 struct AssetProbe {
     unsigned loaded{}, released{}, inFlight{}, mask{};
-    bool reject{};
+    bool reject{}, slow{};
+    void* context{};
+    bool (*select)(void*, const char*){};
+    bool request(const char* path) { return select && select(context, path); }
     struct Loader {
         AssetProbe* owner{};
         Status bind(AssetProbe& probe, const WorldAssetPlan&) {
             owner = &probe;
             return {};
         }
+        Status attach(void* context, bool (*select)(void*, const char*)) {
+            owner->context = context;
+            owner->select = select;
+            return {};
+        }
+        void detach() { owner->select = nullptr; }
         Status begin(const WorldAsset& asset) {
             unsigned bit = 1u << (asset.path[0] - 'a');
             CHECK(!owner->inFlight && !(owner->mask & bit));
@@ -88,6 +101,7 @@ struct AssetProbe {
         }
         Result<bool> poll(const WorldAsset&, bool cancelled) {
             if (owner->reject) return fail("Decoder failed");
+            if (owner->slow) std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if (!cancelled) {
                 owner->mask |= owner->inFlight;
                 ++owner->loaded;
@@ -105,6 +119,121 @@ struct AssetProbe {
         }
     };
 };
+
+void demand() {
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 16},
+                                  {"c", WorldAssetKind::Detail, 16}};
+    AssetProbe probe;
+    AssetStream<AssetProbe, 3, AssetProbe::Loader> stream;
+    CHECK_ERROR(stream.open(probe, files, 32, 32, {.operationsPerFrame = 0}));
+    MUST(stream.open(probe, files, 32, 32, {.operationsPerFrame = 1}));
+    CHECK(stream.request("missing") == AssetState::Unknown);
+    auto tick = [&](unsigned priority = 0) {
+        stream.request("a", 2);
+        stream.request("b", 1);
+        if (priority) stream.request("c", priority);
+        stream.update();
+        CHECK(stream.usage().operations <= 1 && stream.usage().peakRam <= 32 && stream.usage().peakVram <= 32);
+    };
+    tick();
+    CHECK(probe.inFlight == 1);
+    tick(3); // preempt a low priority transfer
+    CHECK(!probe.inFlight && !probe.mask && stream.usage().cancelled == 1);
+    for (unsigned i = 0; i < 5; ++i) tick(3);
+    CHECK(probe.mask == 5 && stream.status("b") == AssetState::Queued);
+    for (unsigned i = 0; i < 4; ++i) tick();
+    CHECK(probe.mask == 3 && stream.status("c") == AssetState::Unknown);
+    stream.update();
+    CHECK(stream.usage().ram == 16);
+    stream.update();
+    CHECK(!stream.usage().ram && !stream.usage().waiting && !probe.mask);
+    stream.close();
+
+    MUST(stream.open(probe, files, 48, 48, {.operationsPerFrame = 3, .microsecondsPerFrame = 250}));
+    probe.slow = true;
+    for (int i = 0; i < 2; ++i) {
+        stream.request("a", 2);
+        stream.request("c");
+        stream.update();
+    }
+    CHECK(probe.mask == 1 && !probe.inFlight && stream.usage().operations == 1); // time limit
+    probe.slow = false;
+    stream.request("c");
+    stream.update();
+    CHECK(probe.inFlight == 4);
+    probe.reject = true;
+    stream.request("c");
+    stream.update();
+    CHECK(stream.status("c") == AssetState::Failed && !stream.usage().ram && !probe.inFlight);
+    stream.close();
+}
+
+void singleSlotPriority() {
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 16},
+                                  {"c", WorldAssetKind::Detail, 16}};
+    AssetProbe probe;
+    AssetStream<AssetProbe, 1, AssetProbe::Loader> stream;
+    MUST(stream.open(probe, files, 64, 64, {.operationsPerFrame = 2}));
+    for (int i = 0; i < 2; ++i) {
+        stream.request("a");
+        stream.update();
+    }
+    CHECK(probe.mask == 1);
+    stream.request("a");
+    stream.request("b", 2);
+    CHECK(stream.request("c", 3) == AssetState::Queued);
+    stream.update();
+    CHECK(!probe.mask && probe.inFlight == 4 && stream.usage().operations == 2); // evict and start
+    stream.request("c", 3);
+    stream.request("a");
+    stream.update();
+    CHECK(probe.mask == 4 && !probe.inFlight && stream.usage().operations == 1);
+    for (int i = 0; i < 2; ++i) {
+        stream.request("b", 4); // same result when the new key is submitted first
+        stream.request("c", 3);
+        stream.update();
+    }
+    CHECK(probe.mask == 2 && !probe.inFlight && stream.usage().peakRam == 16);
+    stream.close();
+}
+
+void regionDetails() {
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Model, 16}, {"b", WorldAssetKind::Detail, 16},
+                                  {"c", WorldAssetKind::Texture, 16}};
+    constexpr unsigned keys[]{0, 1, 2}, offsets[]{0, 2, 3, 3};
+    WorldAssetPlan plan{files, keys, offsets, 32, 32, {.operationsPerFrame = 1}};
+    AssetProbe probe;
+    Events events;
+    WorldAssets<2, AssetProbe::Loader> assets;
+    WorldStream<2, Delayed> stream;
+    MUST(assets.open(probe, plan, 3));
+    MUST(stream.open(probe, map, events.hooks(), 160, assets.stage()));
+    MUST(settle(stream, probe, {}));
+    CHECK(probe.mask == 1 && !probe.inFlight && probe.request("a") && probe.request("external"));
+    CHECK(!probe.request("b"));
+    MUST(stream.update(probe, {}));
+    CHECK(probe.inFlight == 2 && !probe.request("b"));
+    MUST(stream.update(probe, {}));
+    CHECK(probe.request("b") && assets.usage().details == 1 && assets.regionUsage(0).ram == 32);
+    MUST(settle(stream, probe, {5, 0, 0})); // mandatory texture evicts finer model
+    CHECK(events.mask == 3 && probe.mask == 5 && !probe.request("b"));
+    MUST(stream.update(probe, {5, 0, 0}));
+    CHECK(!probe.inFlight && assets.usage().ram == 32);
+    MUST(settle(stream, probe, {}));
+    CHECK(!probe.request("b"));
+    MUST(stream.update(probe, {}));
+    CHECK(probe.inFlight == 2);
+    MUST(settle(stream, probe, {0, 0, 20})); // abandon optional I/O on teleport
+    CHECK(events.mask == 4 && !probe.inFlight && !probe.mask && !assets.usage().ram);
+    MUST(settle(stream, probe, {}));
+    CHECK(!probe.request("b"));
+    MUST(stream.update(probe, {200, 0, 0})); // leave before the first optional read
+    MUST(stream.update(probe, {200, 0, 0}));
+    CHECK(!probe.inFlight && !assets.usage().waiting && !assets.usage().ram);
+    stream.close();
+    assets.close();
+    CHECK(!probe.select);
+}
 
 void budgets() {
     constexpr WorldAsset files[]{
@@ -388,6 +517,9 @@ void simulated() {
 }
 
 int main() {
+    demand();
+    singleSlotPriority();
+    regionDetails();
     budgets();
     simulated();
     prediction();

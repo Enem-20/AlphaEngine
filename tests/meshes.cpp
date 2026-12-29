@@ -545,6 +545,27 @@ int main() {
     }
     MUST(geometry.resolve(host, frame, views));
     CHECK(frame.models.size() == 2);
+    frame.discard();
+    lod.radius = 1;
+    const Transform outside{.position={0, 80, 0}};
+    const auto loadsBefore = data.loads;
+    geometry.add(0, 0, mesh, outside, &lod);
+    frame.shards[0].quads.push_back(Quad{.id=21});
+    MUST(geometry.resolve(host, frame));
+    CHECK(frame.models.empty() && data.loads == loadsBefore);
+    geometry.filter(frame);
+    CHECK(frame.collect().empty());
+    frame.discard();
+    // A vertex shader can move a mesh into the view. Keep it until the
+    // material is resolved and keep its original binding index.
+    geometry.add(0, 0, mesh, outside, &lod);
+    geometry.add(0, 1, mesh, outside, &lod, true);
+    frame.shards[0].quads.push_back(Quad{.id=22});
+    frame.shards[0].quads.push_back(Quad{.id=23});
+    MUST(geometry.resolve(host, frame));
+    CHECK(frame.models.size() == 1 && frame.shards[0].quads[1].mesh);
+    geometry.filter(frame);
+    CHECK(frame.shards[0].quads.size() == 1 && frame.shards[0].quads.front().id == 23);
     lod.distantDistance = 6;
     CHECK(!lod.valid());
     frame.discard();

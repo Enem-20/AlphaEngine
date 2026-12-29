@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Alpha/Engine/WorldAssets.hpp>
+#include <Alpha/Engine/detail/AssetTransfers.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
 #include <type_traits>
 
@@ -162,6 +162,24 @@ template <class RuntimeType> class StreamModels {
         return {};
     }
     unsigned scratch(const WorldAsset& asset) const { return record(asset).allocation(); }
+#if !ALPHA_PS1 || (ALPHA_SCENE_WORLD && ALPHA_SCENE_MESH_LOD)
+    Status attach(void* context, bool(*request)(void*, const char*)) {
+        return resources_.access("world", [&](const auto& lease, const char*) -> Status {
+            return PackedResources::storage(lease).locked([&](SceneCache& cache) -> Status {
+                auto h = cache.template emplace<DetailRequests>(DetailRequests::name, context, request);
+                if (!h) return fail(h.error());
+                return {};
+            });
+        });
+    }
+    void detach() {
+        (void)resources_.access("world", [&](const auto& lease, const char*) -> Status {
+            return PackedResources::storage(lease).locked([](SceneCache& cache) {
+                return cache.remove(DetailRequests::name);
+            });
+        });
+    }
+#endif
     Status begin(const WorldAsset& asset) { return issue(asset); }
     Result<bool> poll(const WorldAsset& asset, bool cancel) {
         if (!issued_) {

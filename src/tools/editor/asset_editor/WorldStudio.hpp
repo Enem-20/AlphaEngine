@@ -327,6 +327,10 @@ class WorldStudio {
         budget("PS1 VRAM (KiB)", s.psVram, 1u << 20);
         budget("PS1 state (KiB)", s.psState, 2u << 20);
         largest(assets_.largestPsRam, assets_.largestPsVram, s.psRam, s.psVram);
+        field("Asset ops/frame", s.assetOperations,
+              [&](int d) { s.assetOperations = unsigned(std::clamp(int(s.assetOperations) + d, 1, 64)); });
+        field("Asset time (us)", s.assetMicros,
+              [&](int d) { s.assetMicros = unsigned(std::clamp(int(s.assetMicros) + 100 * d, 0, 1000000)); });
         if (assets_.external)
             ui.text({10, y, 296, 24}, std::to_string(assets_.external) + " external assets", Palette::warning);
         panelHeight_ = y + (assets_.external ? 32 : 8);

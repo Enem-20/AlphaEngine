@@ -1,51 +1,8 @@
 #pragma once
 
-#include <Alpha/Engine/WorldStream.hpp>
-#include <cstring>
+#include <Alpha/Engine/AssetStream.hpp>
 
 namespace Alpha::Engine {
-
-enum class WorldAssetKind : unsigned { Model, Texture };
-
-// Bytes refer to indexed geometry (vertices + uint32 indices) or RGBA8 pixels.
-// PS1 retains 16-bit texture pages and submits projected triangles from RAM.
-struct WorldAsset {
-    const char* path;
-    WorldAssetKind kind;
-    unsigned bytes;
-    unsigned ram() const {
-#if ALPHA_PS1
-        if (kind == WorldAssetKind::Texture) return bytes / 2;
-#endif
-        return bytes;
-    }
-    unsigned vram() const {
-#if ALPHA_PS1
-        return kind == WorldAssetKind::Texture ? bytes / 2 : 0u;
-#else
-        return bytes;
-#endif
-    }
-};
-
-struct WorldAssetPlan {
-    std::span<const WorldAsset> assets;
-    std::span<const unsigned> indices, offsets;
-    unsigned ramBudget{}, vramBudget{};
-    static constexpr unsigned budget([[maybe_unused]] unsigned desktop, [[maybe_unused]] unsigned ps1) {
-#if ALPHA_PS1
-        return ps1;
-#else
-        return desktop;
-#endif
-    }
-    auto region(unsigned id) const { return indices.subspan(offsets[id], offsets[id + 1] - offsets[id]); }
-};
-
-struct WorldAssetUsage {
-    unsigned ram{}, vram{}, peakRam{}, peakVram{}, loads{}, releases{}, failures{};
-    unsigned ramBudget{}, vramBudget{};
-};
 
 // A single request can be in flight. A slot owns the sorted prefix of its
 // dependency list already acquired, plus the pending key when loading. All
@@ -58,9 +15,10 @@ template <unsigned Slots, class Loader> class WorldAssets {
         bool loading{};
     } slots_[Slots];
     const WorldAssetPlan* plan_{};
-    Loader loader_;
-    WorldAssetUsage usage_{};
-    unsigned overhead_{}, staging_{};
+    detail::AssetTransfers<Loader> transfers_;
+    static constexpr bool demand = requires(Loader& loader) { loader.attach(nullptr, nullptr); };
+    struct Empty {};
+    [[no_unique_address]] std::conditional_t<demand, detail::AssetRequests<8>, Empty> details_;
     RegionPreparation stage_{
         this,
         [](void* p, unsigned id, std::span<const unsigned> selected) {
@@ -86,7 +44,7 @@ template <unsigned Slots, class Loader> class WorldAssets {
         return false;
     }
     bool fits(unsigned id, std::span<const unsigned> selected) const {
-        unsigned ram = plan_->ramBudget - overhead_, vram = plan_->vramBudget, scratch{};
+        unsigned ram = plan_->ramBudget - transfers_.overhead(), vram = plan_->vramBudget, scratch{};
         // Selection is closest first. Charge shared dependencies only once.
         for (unsigned i = 0; i <= selected.size(); ++i) {
             for (auto key : plan_->region(i == selected.size() ? id : selected[i])) {
@@ -95,10 +53,9 @@ template <unsigned Slots, class Loader> class WorldAssets {
                     shared = owns(plan_->region(selected[j]), key);
                 if (shared) continue;
                 const auto& asset = plan_->assets[key];
-                if constexpr (requires { loader_.scratch(asset); }) {
-                    auto bytes = loader_.scratch(asset);
-                    if (bytes > scratch) scratch = bytes;
-                }
+                if (optional(asset)) continue;
+                auto bytes = transfers_.scratch(asset);
+                if (bytes > scratch) scratch = bytes;
                 if (asset.ram() > ram || asset.vram() > vram) return false;
                 ram -= asset.ram();
                 vram -= asset.vram();
@@ -106,48 +63,60 @@ template <unsigned Slots, class Loader> class WorldAssets {
         }
         return scratch <= ram;
     }
+    static bool optional(const WorldAsset& file) {
+        return demand && file.kind == WorldAssetKind::Detail;
+    }
+    bool request(const char* path) requires(demand) {
+        const unsigned key = detail::assetKey(plan_->assets, path);
+        if (key == empty || !optional(plan_->assets[key])) return true;
+        if (!held(key)) return false;
+        return details_.request(key, 1) == AssetState::Ready;
+    }
+    void tick(bool busy) requires(demand) {
+        // Even a frame consumed by mandatory loads must retire the previous
+        // view's requests. A teleport can happen before an upload ever starts.
+        if (busy && !details_.busy()) return details_.expire();
+        details_.update(transfers_, plan_->assets, plan_->work, busy);
+    }
+
     Result<bool> prepare(unsigned id, bool cancel) {
+        if constexpr (demand) {
+            // A previous optional transfer must drain before a region starts.
+            if (details_.busy()) return cancel;
+        }
         Slot* slot{};
         for (auto& s : slots_) {
-            if (s.id == id) {
-                slot = &s;
-                break;
-            }
+            if (s.id == id) { slot = &s; break; }
             if (s.id == empty) slot = &s;
         }
         if (!slot) return fail("Missing world asset slot");
         auto& s = *slot;
         s.id = id;
         auto list = plan_->region(id);
+        detail::AssetFrame frame(plan_->work);
+        auto result = prepareFiles(s, list, frame, cancel);
+        transfers_.operations(frame.count);
+        return result;
+    }
+    Result<bool> prepareFiles(Slot& s, std::span<const unsigned> list, detail::AssetFrame& frame, bool cancel) {
         if (s.loading) {
-            auto done = loader_.poll(plan_->assets[list[s.count - 1]], cancel);
+            ++frame.count;
+            auto done = transfers_.poll(list[s.count - 1], cancel);
             if (!done || !*done) return done;
-            usage_.ram -= staging_;
-            staging_ = 0;
             s.loading = false;
-            if (!cancel) ++usage_.loads;
         }
         if (cancel) return true;
         while (s.count < list.size()) {
-            auto key = list[s.count];
-            if (held(key)) {
-                ++s.count;
-                continue;
-            }
-            const auto& asset = plan_->assets[key];
-            unsigned scratch{};
-            if constexpr (requires { loader_.scratch(asset); }) scratch = loader_.scratch(asset);
-            if (asset.ram() > usage_.ramBudget - usage_.ram || scratch > usage_.ramBudget - usage_.ram - asset.ram() ||
-                asset.vram() > usage_.vramBudget - usage_.vram)
-                return fail("World asset budget exceeded");
-            auto started = loader_.begin(asset);
+            const auto key = list[s.count];
+            const auto& file = plan_->assets[key];
+            if (optional(file) || held(key)) { ++s.count; continue; }
+            if (!frame.available()) return false;
+            if constexpr (demand)
+                if (!details_.makeRoom(transfers_, file, frame)) return false;
+            ++frame.count;
+            auto started = transfers_.begin(key);
             if (!started) return fail(started.error());
             ++s.count;
-            staging_ = scratch;
-            usage_.ram += asset.ram() + scratch;
-            usage_.vram += asset.vram();
-            if (usage_.ram > usage_.peakRam) usage_.peakRam = usage_.ram;
-            if (usage_.vram > usage_.peakVram) usage_.peakVram = usage_.vram;
             s.loading = true;
             return false;
         }
@@ -156,20 +125,11 @@ template <unsigned Slots, class Loader> class WorldAssets {
     void release(unsigned id) {
         for (auto& s : slots_) {
             if (s.id != id) continue;
-            if (s.loading) {
-                loader_.finish();
-                usage_.ram -= staging_;
-                staging_ = 0;
-            }
+            if (s.loading) transfers_.finish();
             const auto list = plan_->region(id);
             while (s.count) {
                 auto key = list[--s.count];
-                if (held(key)) continue;
-                const auto& asset = plan_->assets[key];
-                if (!loader_.release(asset)) ++usage_.failures;
-                usage_.ram -= asset.ram();
-                usage_.vram -= asset.vram();
-                ++usage_.releases;
+                if (!optional(plan_->assets[key]) && !held(key)) transfers_.release(key);
             }
             s = {};
             return;
@@ -183,18 +143,9 @@ template <unsigned Slots, class Loader> class WorldAssets {
     ~WorldAssets() { close(); }
 
     Status open(auto& runtime, const WorldAssetPlan& plan, unsigned count) {
-        if (plan_ || !count || !plan.ramBudget || plan.offsets.empty() || plan.offsets.size() - 1 != count ||
+        if (plan_ || !count || plan.offsets.empty() || plan.offsets.size() - 1 != count ||
             plan.offsets.front() || plan.offsets.back() != plan.indices.size())
             return fail("Invalid world asset table");
-        const char* previous{};
-        for (const auto& asset : plan.assets) {
-            if (!asset.bytes || !detail::validRegion({asset.path, {}, 1, 1}) ||
-                (previous && std::strcmp(previous, asset.path) >= 0) ||
-                (asset.kind != WorldAssetKind::Model && asset.kind != WorldAssetKind::Texture) ||
-                (asset.kind == WorldAssetKind::Texture && asset.bytes % 4))
-                return fail("Invalid or unsorted world asset");
-            previous = asset.path;
-        }
         for (unsigned i = 0; i < count; ++i) {
             if (plan.offsets[i + 1] < plan.offsets[i] || plan.offsets[i + 1] > plan.indices.size())
                 return fail("Invalid world asset offsets");
@@ -205,40 +156,63 @@ template <unsigned Slots, class Loader> class WorldAssets {
                 last = key;
             }
         }
-        if (auto status = loader_.bind(runtime, plan); !status) return status;
-        if constexpr (requires { loader_.scratch(plan.assets.front()); })
-            overhead_ = unsigned(plan.assets.size() * sizeof(detail::RegionRecord));
+        if (auto status = transfers_.open(runtime, plan); !status) return status;
         plan_ = &plan;
         for (unsigned i = 0; i < count; ++i) {
             if (fits(i, {})) continue;
             close();
             return fail("Single region exceeds asset RAM or VRAM budget");
         }
-        usage_ = {.ram = overhead_, .peakRam = overhead_, .ramBudget = plan.ramBudget, .vramBudget = plan.vramBudget};
+        if constexpr (demand) {
+            for (const auto& file : plan.assets) {
+                if (!optional(file)) continue;
+                auto result = transfers_.loader().attach(this, [](void* p, const char* path) {
+                    return static_cast<WorldAssets*>(p)->request(path);
+                });
+                if (!result) { close(); return result; }
+                stage_.tick = [](void* p, bool busy) { static_cast<WorldAssets*>(p)->tick(busy); };
+                break;
+            }
+        }
         return {};
     }
     void close() {
         if (!plan_) return;
-        for (auto& slot : slots_)
-            if (slot.id != empty) release(slot.id);
-        loader_.close();
+        if constexpr (demand) {
+            if (stage_.tick) {
+                transfers_.loader().detach();
+                stage_.tick = nullptr;
+            }
+            details_.close(transfers_);
+        }
+        for (auto& slot : slots_) if (slot.id != empty) release(slot.id);
+        transfers_.close();
         plan_ = nullptr;
     }
     const RegionPreparation* stage() const { return plan_ ? &stage_ : nullptr; }
-    WorldAssetUsage usage() const { return plan_ ? usage_ : WorldAssetUsage{}; }
+    WorldAssetUsage usage() const {
+        auto report = transfers_.usage();
+        if constexpr (demand) details_.report(report);
+        return report;
+    }
     // Per-region cost includes shared keys. The session total deduplicates them.
     WorldAssetUsage regionUsage(unsigned id) const {
         WorldAssetUsage row{};
         if (plan_ && id != empty) for (const auto& s : slots_) if (s.id == id) {
             for (auto key : plan_->region(id).first(s.count)) {
+                if constexpr (demand)
+                    if (optional(plan_->assets[key])) {
+                        auto status = details_.status(key);
+                        if (status != AssetState::Ready && status != AssetState::Loading) continue;
+                        if (status == AssetState::Loading) row.ram += transfers_.staging();
+                    }
                 row.ram += plan_->assets[key].ram();
                 row.vram += plan_->assets[key].vram();
             }
-            if (s.loading) row.ram += staging_;
+            if (s.loading) row.ram += transfers_.staging();
             break;
         }
         return row;
     }
 };
-
 } // namespace Alpha::Engine

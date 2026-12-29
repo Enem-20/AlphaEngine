@@ -109,16 +109,21 @@ struct SceneObject {
             } else {
                 if (field.name == "mediumDistance") levels.mediumDistance = float(field.value);
                 if (field.name == "distantDistance") levels.distantDistance = float(field.value);
+                if (field.name == "radius") levels.radius = float(field.value);
             }
         }
         return levels;
     }
-    const std::string& modelAt(const auto& eye) const {
+    MeshLevels<std::string> meshLevels() const {
         if (parts.renderer == Renderer::Mesh)
             for (const auto& component : components)
-                if (component.type == "MeshLod")
-                    return modelLevels(component).select(model, placement().transform().position, eye);
-        return model;
+                if (component.type == "MeshLod") return modelLevels(component);
+        return {};
+    }
+    const std::string& modelAt(const auto& eye, float focal=1.732050808f) const {
+        const auto levels=meshLevels();
+        if (!levels.medium && !levels.distant) return model;
+        return levels.select(model, placement().transform(), eye, focal);
     }
     const Component* extraPrimitive() const {
         if (parts.renderer == Renderer::Mesh)

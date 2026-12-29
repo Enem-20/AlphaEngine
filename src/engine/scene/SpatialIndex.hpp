@@ -66,6 +66,7 @@ class SpatialRay {
 
 namespace spatial {
 constexpr unsigned none = ~0u;
+class SceneBuild;
 struct Entry {
     SpatialBounds bounds;
     unsigned index, layer, next;
@@ -84,13 +85,17 @@ struct Data {
     std::span<unsigned> grid, lookup;
     unsigned size{}, fixed{}, branches{}, large{none}, generation{};
     float scale{};
-    Cell margin{};
+    struct Margin {
+        unsigned char x{}, y{}, z{};
+    } margin{};
+    bool dense{};
 
     void clear() {
         ++generation;
         size = fixed = branches = 0;
         large = none;
         margin = {};
+        dense = false;
     }
     // Median split, at most eight items per leaf. Non-root leaves have at
     // least four entries, so at most capacity/2 + 1 nodes are required.
@@ -127,24 +132,29 @@ struct Data {
         };
         return coord(p.x, c.x) && coord(p.y, c.y) && coord(p.z, c.z);
     }
-    unsigned bucket(Cell c) const {
-        return (unsigned(c.x) * 73856093u ^ unsigned(c.y) * 19349663u ^ unsigned(c.z) * 83492791u) % size;
+    static unsigned bucket(Cell c, unsigned count) {
+        return (unsigned(c.x) * 73856093u ^ unsigned(c.y) * 19349663u ^ unsigned(c.z) * 83492791u) % count;
     }
-    unsigned& list(const SpatialBounds& bounds) {
+    unsigned& list(const SpatialBounds& bounds, unsigned count) {
         Cell lo, hi;
         if (!cell(bounds.min, lo) || !cell(bounds.max, hi) || hi.x - lo.x > 1 || hi.y - lo.y > 1 || hi.z - lo.z > 1)
             return large;
         if (hi.x != lo.x) margin.x = 1;
         if (hi.y != lo.y) margin.y = 1;
         if (hi.z != lo.z) margin.z = 1;
-        return grid[bucket(lo)];
+        return grid[bucket(lo, count)];
     }
-    void link(unsigned slot) {
-        auto& head = list(entries[slot].bounds);
+    void link(unsigned slot, unsigned count) {
+        auto& head = list(entries[slot].bounds, count);
+        if (dense) {
+            lookup[count + slot] = none;
+            if (head != none) lookup[count + head] = slot;
+        }
         entries[slot].next = head;
         head = slot;
     }
     unsigned& address(unsigned index) {
+        if (dense) return lookup[index];
         unsigned pos = index * 2654435761u % (size * 2);
         while (lookup[pos] != none && entries[lookup[pos]].index != index) {
             if (++pos == size * 2) pos = 0;
@@ -152,17 +162,25 @@ struct Data {
         return lookup[pos];
     }
     bool update(unsigned index, SpatialBounds bounds, const unsigned* layer) {
-        if (fixed == size || !bounds.valid()) return false;
+        if (!size || fixed == size || !bounds.valid() || (dense && index >= size)) return false;
         unsigned slot = address(index);
         if (slot == none || slot < fixed) return false;
         auto& entry = entries[slot];
-        auto* previous = &list(entry.bounds);
-        while (*previous != slot)
-            previous = &entries[*previous].next;
-        *previous = entry.next;
+        if (dense) {
+            // Scene keys are consecutive. The second half of lookup holds
+            // backlinks, so even a grid with all bodies in one cell is bounded.
+            const unsigned previous = lookup[size + slot];
+            (previous == none ? list(entry.bounds, size) : entries[previous].next) = entry.next;
+            if (entry.next != none) lookup[size + entry.next] = previous;
+        } else {
+            auto* previous = &list(entry.bounds, size);
+            while (*previous != slot)
+                previous = &entries[*previous].next;
+            *previous = entry.next;
+        }
         entry.bounds = bounds;
         if (layer) entry.layer = *layer;
-        link(slot);
+        link(slot, size);
         return true;
     }
 
@@ -179,7 +197,7 @@ struct Data {
                     for (int y = lo.y; y <= hi.y; ++y)
                         for (int x = lo.x; x <= hi.x; ++x) {
                             Cell at{x, y, z};
-                            for (auto i = grid[bucket(at)]; i != none; i = entries[i].next) {
+                            for (auto i = grid[bucket(at, size)]; i != none; i = entries[i].next) {
                                 Cell actual;
                                 if (cell(entries[i].bounds.min, actual) && actual == at && test(entries[i]))
                                     return true;
@@ -317,6 +335,7 @@ class DynamicSpatialStorage {
 // Do not resize, rebuild or modify the index from inside a visitor.
 class SpatialIndex {
     spatial::Data* data_;
+    friend class spatial::SceneBuild;
 
   public:
     template <unsigned N> explicit SpatialIndex(SpatialStorage<N>& owner) : data_(&owner.data()) {}
@@ -362,7 +381,7 @@ class SpatialIndex {
                 return false;
             }
             slot = i;
-            if (i >= fixed) d.link(i);
+            if (i >= fixed) d.link(i, count);
         }
         return true;
     }
