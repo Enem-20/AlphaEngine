@@ -8,6 +8,7 @@
 #if ALPHA_PS1
 #include <Alpha/Engine/detail/GameArenas.hpp>
 #else
+#include <unordered_map>
 #include <vector>
 #endif
 
@@ -16,13 +17,74 @@ namespace Alpha::Engine::Physics {
 namespace constraints {
 using namespace query;
 
+// One index per distinct active immutable model, shared by its instances.
+// Keep addresses only as integer cache keys. No resource can be pinned by
+// physics after unloading a region. A version change forces a rebuild.
+class CollisionCache {
+#if ALPHA_PS1
+    // Fixed-size cache must remain trivially copyable for scene rollback.
+    struct Slot {
+        std::uintptr_t key{};
+        CollisionIndex index;
+    } slots_[2];
+    unsigned used_{};
+#else
+    struct Slot {
+        CollisionIndex index;
+        bool used{};
+    };
+    std::unordered_map<std::uintptr_t, Slot> slots_;
+#endif
+
+  public:
+    void clear() {
+#if ALPHA_PS1
+        for (auto& slot : slots_) slot.index.clear();
+        used_ = 0;
+#else
+        slots_.clear();
+#endif
+    }
+    void begin() {
+#if ALPHA_PS1
+        used_ = 0;
+#else
+        for (auto it = slots_.begin(); it != slots_.end();) {
+            if (!it->second.used) it = slots_.erase(it);
+            else {
+                it->second.used = false;
+                ++it;
+            }
+        }
+#endif
+    }
+    CollisionIndex* acquire(const Asset<Model>& asset) {
+        const auto key = reinterpret_cast<std::uintptr_t>(asset.get());
+#if ALPHA_PS1
+        for (unsigned i = 0; i < used_; ++i)
+            if (slots_[i].key == key) return &slots_[i].index;
+        if (used_ == 2) return nullptr;
+        auto& slot = slots_[used_++];
+        slot.key = key;
+#else
+        auto& slot = slots_[key];
+        slot.used = true;
+#endif
+        return &slot.index;
+    }
+};
+
 // Resolve geometry once per collider per step. Asset ownership stays in this
 // scope. Collision never retains a pointer into an unloadable mesh.
-inline Status geometry(const auto& owner, const auto& resources, auto visit) {
+inline Status geometry(const auto& owner, const auto& resources, auto visit, CollisionCache* cache = nullptr) {
     auto pose = owner.transform();
     auto file = [&](const AssetRef<Model>& ref) -> Status {
         auto loaded = ref.load(resources);
         if (!loaded) return fail(loaded.error());
+        if (!*loaded) return fail("Empty collider model");
+        if (cache) {
+            if (auto* index = cache->acquire(*loaded)) return visit(CollisionGeometry(*loaded, pose, *index));
+        }
         return visit(CollisionGeometry(**loaded, pose));
     };
     if (auto* mesh = owner.template getComponent<MeshRenderer>()) return file(mesh->model);
@@ -69,6 +131,7 @@ class SweepCandidates {
         return box;
     }
     void clear() { shots_.clear(); }
+    bool indexed() const { return indexed_; }
     void addShot(unsigned i) { shots_.push_back(i); }
     template<unsigned D>
     void build(auto&& bounds) {
@@ -82,10 +145,12 @@ class SweepCandidates {
     // the matching subset, which can never be larger than the initial list.
     template<unsigned D>
     std::span<const unsigned> query(const Collider3D& body, Vec3 delta) {
-        if (indexed_) {
-            shots_.clear();
-            storage_.view().query(travelled<D>(body, delta), [&](unsigned i) { addShot(i); });
-        }
+        if (indexed_) return query(travelled<D>(body, delta));
+        return shots_;
+    }
+    std::span<const unsigned> query(const SpatialBounds& area) {
+        shots_.clear();
+        storage_.view().query(area, [&](unsigned i) { addShot(i); });
         return shots_;
     }
 };
@@ -155,6 +220,9 @@ class AdvancedPhysics {
     constraints::SweepCandidates candidates_;
 #endif
     unsigned count_{};
+#if ALPHA_PHYSICS_3D
+    constraints::CollisionCache surfaces_;
+#endif
 
     template<unsigned D> using Body = std::conditional_t<D == 2, RigidBody2D, RigidBody3D>;
     Vec3 motion(unsigned i, const auto& item) const { return query::sub(item.transform().position, steps_[i].start); }
@@ -182,7 +250,7 @@ class AdvancedPhysics {
             if (!ccd && !(D == 3 && (features_ & Mesh))) continue;
             if (ccd && !ccd->valid()) return fail("Invalid continuous collision radius or skin");
 #if !ALPHA_PS1
-            if (ccd) candidates_.addShot(i);
+            candidates_.addShot(i);
 #endif
             steps_[i].next = Step::Index(first);
             first = i;
@@ -191,15 +259,20 @@ class AdvancedPhysics {
 #if !ALPHA_PS1
         candidates_.build<D>([&](unsigned i) {
             auto* body = active(i);
-            const auto radius = body->template getComponent<ContinuousCollision>()->radius;
-            return SweepCandidates::travelled<D>(shape<D>(*body, steps_[i].start, radius), motion(i, *body));
+            const auto* ccd = body->template getComponent<ContinuousCollision>();
+            return SweepCandidates::travelled<D>(shape<D>(*body, steps_[i].start, ccd ? ccd->radius : 0),
+                                                 motion(i, *body));
         });
+#endif
+#if ALPHA_PHYSICS_3D
+        if constexpr (D == 3) surfaces_.begin();
 #endif
         // Evaluate all candidate surfaces before applying any response. The
         // nearest hit wins even when the far wall was registered first.
         for (unsigned j = 0; j < count_; ++j) {
             auto* target = active(j);
             if (!target) continue;
+#if ALPHA_PHYSICS_3D
             if constexpr (D == 3) {
                 auto* mesh = target->template getComponent<MeshCollider3D>();
                 auto* hull = target->template getComponent<ConvexCollider3D>();
@@ -209,20 +282,30 @@ class AdvancedPhysics {
                         return fail("A mesh or convex collider requires one non-dynamic surface");
                     auto status = geometry(*target, resources, [&](const CollisionGeometry& geometry) -> Status {
                         if (!geometry.valid(hull != nullptr)) return fail("Invalid collider mesh or triangle indices");
-                        for (unsigned i = first; i < count_; i = steps_[i].next) {
+                        const auto travel = motion(j, *target);
+                        auto test = [&](unsigned i) {
                             auto* obj = active(i);
                             auto* ccd = obj->template getComponent<ContinuousCollision>();
                             const auto shape3 = shape<3>(*obj, steps_[i].start, ccd ? ccd->radius : 0);
-                            const auto delta = sub(motion(i, *obj), motion(j, *target));
+                            const auto delta = sub(motion(i, *obj), travel);
                             steps_[i].include(
                                 mesh ? geometry.cast(shape3, delta, *mesh) : geometry.cast(shape3, delta, *hull), j);
+                        };
+#if !ALPHA_PS1
+                        SpatialBounds area;
+                        if (candidates_.indexed() && geometry.sweptBounds(travel, area)) {
+                            for (unsigned i : candidates_.query(area)) test(i);
+                            return {};
                         }
+#endif
+                        for (unsigned i = first; i < count_; i = steps_[i].next) test(i);
                         return {};
-                    });
+                    }, mesh ? &surfaces_ : nullptr);
                     if (!status) return status;
                     continue;
                 }
             }
+#endif
             if (!(features_ & Continuous) || !target->template getComponent<Body<D>>()) continue;
             auto obstacle = shape<D>(*target, steps_[j].start);
 #if ALPHA_PS1
@@ -300,6 +383,9 @@ class AdvancedPhysics {
     void reset() {
         features_ = 0;
         count_ = 0;
+#if ALPHA_PHYSICS_3D
+        surfaces_.clear();
+#endif
     }
     void include(const auto& item) {
         if (item.template getComponent<ContinuousCollision>()) features_ |= Continuous;

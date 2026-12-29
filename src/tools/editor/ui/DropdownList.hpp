@@ -28,6 +28,24 @@ class DropdownList {
         default: break;
         }
     }
+    // A text field can receive several keys (including Enter) before its
+    // next draw. Apply navigation in order when the viewport is known.
+    void navigate(Key value, int rows, int count) {
+        if (rows <= 0 || count <= 0) return;
+        selected_ = std::min(selected_, count - 1);
+        switch (value) {
+        case Key::Up: selected_ = selected_ ? selected_ - 1 : count - 1; break;
+        case Key::Down: selected_ = (selected_ + 1) % count; break;
+        case Key::Home: selected_ = 0; break;
+        case Key::End: selected_ = count - 1; break;
+        case Key::PageUp: selected_ = std::max(0, selected_ - rows); break;
+        case Key::PageDown: selected_ = std::min(count - 1, selected_ + rows); break;
+        default: return;
+        }
+        keyboard_ = true;
+        highlighted_ = selected_;
+        bar_.cancel();
+    }
     // Counts are in whole rows. Return the usable region excluding the track.
     Box draw(Surface& ui, Box area, int rows, int count) {
         if (rows <= 0 || count <= 0) { open(0); return {}; }
@@ -39,17 +57,7 @@ class DropdownList {
         selected_ = std::min(selected_, count - 1);
         first_ = std::clamp(first_ + wheel, 0, std::max(0, count - rows));
         if (pending_ != Key::Unknown) {
-            keyboard_ = true;
-            bar_.cancel();
-            switch (pending_) {
-            case Key::Up: selected_ = selected_ ? selected_ - 1 : count - 1; break;
-            case Key::Down: selected_ = (selected_ + 1) % count; break;
-            case Key::Home: selected_ = 0; break;
-            case Key::End: selected_ = count - 1; break;
-            case Key::PageUp: selected_ = std::max(0, selected_ - rows); break;
-            case Key::PageDown: selected_ = std::min(count - 1, selected_ + rows); break;
-            default: break;
-            }
+            navigate(pending_, rows, count);
             pending_ = Key::Unknown;
         }
         if (keyboard_) first_ = std::clamp(first_, selected_ - rows + 1, selected_);

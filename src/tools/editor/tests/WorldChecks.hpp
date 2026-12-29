@@ -28,6 +28,16 @@ inline Status checkWorldDependencies(const std::filesystem::path& root, Scene sc
     auto deps = files.partition(bake);
     if (deps.assets.size() != 2 || deps.largestVram != 140 || deps.largestPsVram != 16)
         return fail("Incorrect world mesh or texture budget");
+    const auto forecast = World::Output::forecast(bake, deps);
+    auto check = [&](const char* platform, const char* key, unsigned expected) {
+        const auto* field = forecast.at(platform).find(key);
+        auto* value = field ? field->getIf<std::int64_t>() : nullptr;
+        return value && *value == expected;
+    };
+    if (!check("ps1", "vram", 16) || !check("desktop", "vram", 140) ||
+        !check("ps1", "one", bake.forecast(0, true).peak) ||
+        !check("desktop", "peak", bake.forecast(0, false).peak))
+        return fail("World preflight estimates use an incorrect platform or byte count");
     bake.interests = {8,9};
     auto manifest = World::Output::manifest("WorldFixture", World::Draft{}, bake, deps);
     if (!manifest || !manifest->contains("WorldAssetPlan assets") || !manifest->contains("world-test.bmp") ||
@@ -85,6 +95,7 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
         return fail("Incomplete world transaction");
     auto json = readDocumentFile(map);
     if (!json) return fail(json.error());
+    if (!json->contains("\"forecast\"")) return fail("Missing world preflight estimates");
     World::Hashes hashes;
     auto content = World::Draft::parse(*json, hashes);
     if (!content) return fail(content.error());

@@ -1,11 +1,43 @@
 #pragma once
 #include "RepositorySettings.hpp"
+#include "PerforceDirectory.hpp"
 #include "LocalArchive.hpp"
 #include <chrono>
 
 namespace Editor::Vcs {
+inline Status checkDirectory() {
+    using Alpha::Engine::fail;
+    using enum DirectoryKind;
+    const PerforceConfig saved{"ssl:test:1666", "alice", "old-client"};
+    const PerforceConfig form{saved.port, "bob", ""};
+    auto user = DirectoryQuery::make(Users, form, saved, "bo");
+    auto workspace = DirectoryQuery::make(Workspaces, form, saved, "test");
+    auto depot = DirectoryQuery::make(Depots, form, saved, "//ga");
+    if (user.user != "alice" || user.arguments() != cli::Args{"users", "-m", "201", "bo*"} ||
+        workspace.arguments() != cli::Args{"clients", "-m", "201", "-u", "bob", "-E", "test*"} ||
+        depot.arguments() != cli::Args{"depots"} || depot.prefix != "ga" ||
+        !DirectoryQuery::depotPrefix("//ga") || DirectoryQuery::depotPrefix("//game/project/..."))
+        return fail("Perforce completion used unfinished credentials or an unscoped lookup");
+    cli::Records rows;
+    for (auto raw : {R"({"User":"bob","client":"test-1","name":"Game","type":"local"})",
+                     R"({"User":"bob","client":"test-1","name":"game-stream","type":"stream"})",
+                     R"({"User":"alice","client":"test../","name":"other","type":"local"})"}) {
+        auto record = Alpha::Json::Codec{}.parse(raw);
+        if (!record) return fail(record.error());
+        rows.push_back(std::move(*record));
+    }
+    if (DirectoryPage::select(user, rows).names != cli::Args{"bob"} ||
+        DirectoryPage::select(workspace, rows).names != cli::Args{"test-1"} ||
+        DirectoryPage::select(depot, rows).names != cli::Args{"//Game/..."})
+        return fail("Unexpected Perforce autocomplete option");
+    user.prefix = "-x";
+    if (DirectoryPage::read({}, user, {})) return fail("Invalid Perforce directory filter accepted");
+    return {};
+}
+
 // No installed VCS tools, personal settings, or network needed.
 inline Status checkRepositorySetup() {
+    if (auto s = checkDirectory(); !s) return s;
     using Alpha::Engine::fail;
     using Alpha::Engine::writeDocumentFile;
     namespace fs = std::filesystem;

@@ -66,6 +66,9 @@ public:
     ConsolePanel& console() { return console_; }
     Box debugBox() const { return debugBox_; }
     [[nodiscard]] auto profile(Alpha::Engine::Runtime& runtime) { return profiler_.frame(runtime); }
+    auto profilePlay(Alpha::Engine::Runtime& runtime, const auto& play, auto&& tick) {
+        return profiler_.world().tick(ui_, runtime, play.playing(), !play.paused || play.step, tick);
+    }
     bool terminalFocused() const { return terminal_.focused(); }
     bool focused() const { return terminalFocused() || console_.focused(); }
     void prepare(auto& frame) {

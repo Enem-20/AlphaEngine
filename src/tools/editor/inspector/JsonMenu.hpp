@@ -358,12 +358,12 @@ class JsonMenu {
             if (active)
                 editBox(ui, value);
             else if (wide) {
-                ui.text({value.x + 6, value.y, value.w - 12, value.h}, field.text, color(field));
+                ui.text({value.x + 6, value.y, value.w - 12, value.h}, field.text, color(field), false, true);
             } else {
                 auto label = field.kind == Kind::Null && field.choices == Choices::Next
                                  ? "End"
-                                 : line(field.text, (value.w - (combo ? 37 : 15)) / 8);
-                ui.text({left + 6, value.y, value.w - (combo ? 30 : 9), 23}, label, color(field));
+                                 : line(field.text, combo ? (value.w - 37) / 8 : (value.w - 15) / MonoFont::advance);
+                ui.text({left + 6, value.y, value.w - (combo ? 30 : 9), 23}, label, color(field), false, !combo);
             }
             if (click) {
                 doc.move(field.range.begin);

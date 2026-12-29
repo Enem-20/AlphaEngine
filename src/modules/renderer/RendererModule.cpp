@@ -107,8 +107,13 @@ struct State {
         }
         for (auto& options : profiles) options.style.id = options.quality.id = 0;
         auto geometry = meshes.begin(host, scene, plan.passes(), q);
-        auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
         auto* capture = host.frame ? host.frame->capture : nullptr;
+        // Profiling must not freeze or replay the frame debugger's draw list.
+        const auto* costs = capture ? capture->world() : nullptr;
+        if (costs) capture = nullptr;
+        // FrameOverlay uses draw offsets as IDs. Never charge these to scene objects.
+        const auto lastSceneCount = costs ? scene.shards.back().quads.size() : 0;
+        auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
         const auto beforeOverlay = capture ? scene.shards.back().quads.size() : 0;
         auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits(),
                                           &meshes.projections(), plan.passes());
@@ -129,6 +134,17 @@ struct State {
             return {};
         }
         const auto overlays = capture ? scene.shards.back().quads.size() - beforeOverlay : 0;
+        if (costs) {
+            for (const auto& shard : scene.shards) {
+                auto rows = std::span{shard.quads};
+                if (&shard == &scene.shards.back()) rows = rows.first(std::min(lastSceneCount, rows.size()));
+                for (const auto& q : rows) {
+                    if (!q.id || !meshes.visible(q)) continue;
+                    const auto count = q.mesh ? unsigned((*q.mesh->model)->indices.size() / 3) : q.triangle ? 1u : 2u;
+                    costs->report({q.id, 0, count, q.mesh ? 0 : -1});
+                }
+            }
+        }
         meshes.filter(scene);
         const bool vk = renderer.usesSpirv();
         style = film.compose(host,scene,style,q,meshes.projections().camera(0).focal);
@@ -202,7 +218,9 @@ void update(void* instance, float) noexcept {
     auto& state = *static_cast<State*>(instance);
     if (auto* frame = state.host.frame; frame && frame->objectCount) {
         auto status = state.host.jobs.parallelFor(frame->objectCount, [&](std::size_t i) noexcept -> Status {
-            gather(state, &frame->objects[i]);
+            auto collect = [&] { gather(state, &frame->objects[i]); };
+            if (auto* trace = FrameCapture::world(frame)) trace->measure(frame->objects[i].id, collect);
+            else collect();
             return {};
         });
         if (!status) {

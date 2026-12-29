@@ -2,14 +2,16 @@
 
 #include "Surface.hpp"
 #include "BuildReport.hpp"
+#include "WorldPanel.hpp"
 #include <Alpha/Engine/FrameProfiler.hpp>
 
 namespace Editor {
 class ProfilerPanel {
     using Profiler = Alpha::Engine::FrameProfiler;
-    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds };
-    static constexpr std::array<std::string_view, 6> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build"};
+    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds, World };
+    static constexpr std::array<std::string_view, 7> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World"};
     Profiler profiler_;
+    WorldPanel world_;
     View view_{};
     bool hottest_{};
     int offset_{};
@@ -19,6 +21,7 @@ class ProfilerPanel {
     void systems(Surface& ui, Box box);
 
 public:
+    WorldPanel& world() { return world_; }
     void builds(const BuildReport& report) {
         targets_.clear();
         for (const auto& item : report)

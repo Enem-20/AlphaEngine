@@ -17,6 +17,8 @@ class GameBuild {
         if (operation == BuildOperation::Clean) return clean(project, job);
         if (!job.error.empty())
             return Alpha::Engine::fail(job.error);
+        if (!job.preflight.empty() && operation != BuildOperation::Reconfigure)
+            if (auto status = run(job.preflight); !status) return status;
         if (!job.prepare.empty())
             if (auto status = run(job.prepare); !status)
                 return status;

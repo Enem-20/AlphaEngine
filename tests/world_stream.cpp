@@ -197,6 +197,65 @@ void singleSlotPriority() {
     stream.close();
 }
 
+void idleRetention() {
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 16},
+                                  {"c", WorldAssetKind::Detail, 16}};
+    AssetProbe probe;
+    AssetStream<AssetProbe, 2, AssetProbe::Loader> stream;
+    MUST(stream.open(probe, files, 32, 32));
+    auto request = [&](const char* key) {
+        stream.request(key);
+        stream.update();
+        CHECK(stream.usage().peakRam <= 32 && stream.usage().peakVram <= 32);
+    };
+    request("a");
+    request("a");
+    request("b");
+    request("b");
+    CHECK(stream.usage().cached == 1 && probe.mask == 3);
+    request("a");
+    CHECK(stream.usage().cacheHits == 1 && probe.loaded == 2);
+    request("c"); // b is the least recently used
+    CHECK(probe.inFlight == 4 && probe.mask == 1 && stream.usage().evictions == 1);
+    request("c");
+    CHECK(probe.mask == 5 && stream.status("b") == AssetState::Unknown);
+    stream.update();
+    CHECK(!probe.mask && !stream.usage().ram && !stream.usage().cached);
+}
+
+void regionHandoff() {
+    // Even a one-slot world can reuse shared assets after retiring a chunk.
+    // Keep "c" in particular: it comes after the new dependency in key order.
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 16},
+                                  {"c", WorldAssetKind::Model, 16}};
+    constexpr unsigned keys[]{0, 2, 1, 2}, offsets[]{0, 2, 4, 4};
+    for (unsigned budget : {32u, 48u}) {
+        WorldAssetPlan plan{files, keys, offsets, budget, 48, {.operationsPerFrame = 1}};
+        AssetProbe probe;
+        Events events;
+        WorldAssets<1, AssetProbe::Loader> assets;
+        WorldStream<1, Delayed> stream;
+        MUST(assets.open(probe, plan, 3));
+        MUST(stream.open(probe, map, events.hooks(), 96, assets.stage()));
+        MUST(settle(stream, probe, {}));
+        CHECK(probe.mask == 5);
+        MUST(settle(stream, probe, {10, 0, 0}));
+        CHECK(probe.loaded == 3 && assets.usage().cacheHits == 1);
+        CHECK(assets.usage().cached == (budget == 48) && assets.usage().peakRam == budget);
+        CHECK(assets.regionUsage(1).ram == 32 && !assets.regionUsage(0).ram);
+        MUST(settle(stream, probe, {}));
+        CHECK(assets.usage().cacheHits == (budget == 48 ? 3u : 2u));
+        CHECK(assets.usage().evictions == (budget == 48 ? 0u : 2u));
+        CHECK(probe.loaded == (budget == 48 ? 3u : 4u));
+        MUST(settle(stream, probe, {100, 0, 0}));
+        CHECK(!probe.mask && !assets.usage().ram && !assets.usage().cached);
+        MUST(settle(stream, probe, {}));
+        MUST(settle(stream, probe, {10, 0, 0}));
+        stream.close();
+        CHECK(!probe.mask && probe.loaded == probe.released && !assets.usage().ram);
+    }
+}
+
 void regionDetails() {
     constexpr WorldAsset files[]{{"a", WorldAssetKind::Model, 16}, {"b", WorldAssetKind::Detail, 16},
                                   {"c", WorldAssetKind::Texture, 16}};
@@ -519,6 +578,8 @@ void simulated() {
 int main() {
     demand();
     singleSlotPriority();
+    idleRetention();
+    regionHandoff();
     regionDetails();
     budgets();
     simulated();

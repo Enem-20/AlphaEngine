@@ -9,6 +9,9 @@
 namespace Editor {
 class TextInput {
     std::optional<Alpha::Engine::Window> listening_;
+    static constexpr int inset = 6;
+    static constexpr int advance = MonoFont::advance;
+    static int capacity(Box b) { return std::max(1, (b.w - 2 * inset - 1) / advance); }
 
   public:
     struct KeyEvent {
@@ -49,34 +52,51 @@ class TextInput {
         return result;
     }
 
-    static bool field(Surface& ui, Box b, CodeDocument& d, int& left, bool active, std::string_view hint) {
+    static std::string_view visibleText(Box b, std::string_view text) {
+        int cells = capacity(b);
+        std::size_t end{};
+        while (end < text.size() && text[end] != '\n' && text[end] != '\r') {
+            cells -= CodeLines::width(text[end]);
+            if (cells < 0) break;
+            ++end;
+        }
+        return text.substr(0, end);
+    }
+
+    static void value(Surface& ui, Box b, std::string_view text, unsigned color = Palette::text) {
+        ui.text({b.x + inset, b.y, b.w - 10, b.h}, visibleText(b, text), color, false, true);
+    }
+
+    static bool field(Surface& ui, Box b, CodeDocument& d, int& left, bool active, std::string_view hint,
+                      bool selectAllOnClick = false) {
         ui.cursor(b, CursorShape::Text);
         if (ui.click(b)) {
             active = true;
-            d.move(d.atColumn(0, left + std::max(0, int(ui.mouse.x) - b.x - 2) / 9));
+            if (selectAllOnClick) {
+                d.anchor = 0;
+                d.move(d.text.size(), true);
+            } else {
+                const int x = int(ui.mouse.x) - b.x - inset;
+                d.move(d.atColumn(0, left + std::max(0, x + advance / 2) / advance));
+            }
         }
         ui.fill(b, Palette::field);
         ui.outline(b, active ? Palette::focus : Palette::border);
-        const int columns = std::max(1, (b.w - 13) / 9);
+        const int columns = capacity(b);
         const int caret = d.column(d.cursor);
         left = std::clamp(left, std::max(0, caret - columns), caret);
         if (active && d.anchor != d.cursor) {
             int other = std::clamp(d.column(d.anchor) - left, 0, columns);
-            ui.fill({b.x + 6 + std::min(caret - left, other) * 9, b.y + 3, std::abs(caret - left - other) * 9,
-                     b.h - 6},
+            ui.fill({b.x + inset + std::min(caret - left, other) * advance, b.y + 3,
+                     std::abs(caret - left - other) * advance, b.h - 6},
                     Palette::accent);
         }
-        if (d.text.empty()) ui.text({b.x + 7, b.y, b.w - 12, b.h}, hint, Palette::muted);
-        else {
-            auto begin = d.atColumn(0, left);
-            ui.text({b.x + 6, b.y, b.w - 10, b.h},
-                    std::string_view(d.text).substr(begin, d.atColumn(begin, columns) - begin), Palette::text,
-                    false, true);
-        }
+        if (d.text.empty()) value(ui, b, hint, Palette::muted);
+        else value(ui, b, std::string_view(d.text).substr(d.atColumn(0, left)));
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         if (active && elapsed % 1000 < 620)
-            ui.fill({b.x + 6 + 9 * (caret - left), b.y + 4, 1, b.h - 8}, Palette::text);
+            ui.fill({b.x + inset + advance * (caret - left), b.y + 4, 1, b.h - 8}, Palette::text);
         return active;
     }
 

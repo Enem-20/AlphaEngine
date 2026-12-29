@@ -53,6 +53,7 @@ struct WorldAssetUsage {
     unsigned ram{}, vram{}, peakRam{}, peakVram{}, loads{}, releases{}, failures{};
     unsigned ramBudget{}, vramBudget{};
     unsigned cancelled{}, operations{}, waiting{}, details{};
+    unsigned cached{}, cacheHits{}, evictions{}, staging{};
 };
 
 namespace detail {
@@ -82,7 +83,7 @@ inline unsigned assetKey(std::span<const WorldAsset> list, const char* path) {
 template<class Loader>
 class AssetTransfers {
     Loader loader_;
-    unsigned staging_{}, overhead_{};
+    unsigned overhead_{};
     std::span<const WorldAsset> list_{};
     WorldAssetUsage usage_{};
 
@@ -90,7 +91,9 @@ public:
     Loader& loader() { return loader_; }
     WorldAssetUsage usage() const { return usage_; }
     unsigned overhead() const { return overhead_; }
-    unsigned staging() const { return staging_; }
+    unsigned staging() const { return usage_.staging; }
+    void hit() { ++usage_.cacheHits; }
+    void evict(unsigned key) { ++usage_.evictions; release(key); }
     void operations(unsigned n) { usage_.operations = n; }
     unsigned scratch(const WorldAsset& asset) const {
         if constexpr (requires { loader_.scratch(asset); }) return loader_.scratch(asset);
@@ -131,8 +134,8 @@ public:
         if (!fits(item)) return fail("World asset budget exceeded");
         auto started = loader_.begin(item);
         if (!started) { ++usage_.failures; return started; }
-        staging_ = scratch(item);
-        usage_.ram += item.ram() + staging_;
+        usage_.staging = scratch(item);
+        usage_.ram += item.ram() + usage_.staging;
         usage_.vram += item.vram();
         if (usage_.ram > usage_.peakRam) usage_.peakRam = usage_.ram;
         if (usage_.vram > usage_.peakVram) usage_.peakVram = usage_.vram;
@@ -142,8 +145,8 @@ public:
         auto done = loader_.poll(list_[key], cancel);
         if (!done) { ++usage_.failures; return done; }
         if (*done) {
-            usage_.ram -= staging_;
-            staging_ = 0;
+            usage_.ram -= usage_.staging;
+            usage_.staging = 0;
             if (cancel) ++usage_.cancelled;
             else ++usage_.loads;
         }
@@ -151,8 +154,8 @@ public:
     }
     void finish() {
         loader_.finish();
-        usage_.ram -= staging_;
-        staging_ = 0;
+        usage_.ram -= usage_.staging;
+        usage_.staging = 0;
     }
     void release(unsigned key) {
         const auto& item = list_[key];
@@ -166,7 +169,7 @@ public:
         if (list_.empty()) return;
         loader_.close();
         list_ = {};
-        overhead_ = staging_ = 0;
+        overhead_ = 0;
         usage_ = {};
     }
 };

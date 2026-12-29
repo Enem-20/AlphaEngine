@@ -58,6 +58,8 @@ struct RegionPreparation {
     // Called once per update, even without observer motion. Mandatory region
     // transitions and transfers take priority over optional detail requests.
     void (*tick)(void*, bool busy){};
+    // Borrowed final selection, before retiring the old slots. Empty on close.
+    void (*selected)(void*, std::span<const unsigned>){};
 };
 
 namespace detail {
@@ -199,6 +201,8 @@ public:
             if (next.priority == outside) break;
             accept(next);
         }
+        if (preparation && preparation->selected)
+            preparation->selected(preparation->context, {accepted, count_});
     }
     unsigned count() const { return count_; }
     unsigned required() const { return required_; }
@@ -561,6 +565,7 @@ public:
     void close() {
         if (!index_.data || busy_) return;
         UpdateGuard guard(busy_);
+        if (preparation_ && preparation_->selected) preparation_->selected(preparation_->context, {});
         if (pending_) {
             reader_.finish();
             if (preparing_) preparation_->rollback(preparation_->context, pending_->index);

@@ -3,8 +3,7 @@
 #include <Alpha/Contracts/Asset.hpp>
 #include <Alpha/Engine/PhysicsQueries.hpp>
 #include <Alpha/Engine/PhysicsComponents.hpp>
-#include <bit>
-#include <float.h>
+#include <Alpha/Engine/CollisionIndex.hpp>
 
 namespace Alpha::Engine::Physics {
 
@@ -32,43 +31,6 @@ inline Vec3 unit(Vec3 a) {
     const auto n = length(a);
     return n > 1.e-8f ? mul(a, 1 / n) : Vec3{};
 }
-
-// Reject whole faces in mesh space before scaling vertices or computing a
-// normal. The moving interval encloses the complete sweep, including end caps.
-class SweepAxis {
-#if ALPHA_PS1
-    // The R3000 has no FPU. Finite IEEE values can be ordered with integer
-    // compares. Both signs of zero must touch the same boundary.
-    static unsigned key(float x) {
-        const unsigned bits = std::bit_cast<unsigned>(x);
-        return bits >> 31 ? 0u - bits : bits + 0x80000000u;
-    }
-#else
-    static float key(float x) { return x; }
-#endif
-    decltype(key(0.f)) lo_, hi_;
-
-  public:
-    SweepAxis(float mid, float motion, float radius, float scale) {
-        const float extent = radius + .5f * std::abs(motion);
-        // A collapsed dimension cannot safely be used to reject a triangle.
-        float low = -FLT_MAX, high = FLT_MAX;
-        if (scale != 0) {
-            const float a = (mid - extent) / scale, b = (mid + extent) / scale;
-            if (std::isfinite(a) && std::isfinite(b)) {
-                const float pad = 4 * FLT_EPSILON * (1 + std::abs(a) + std::abs(b));
-                low = std::min(a, b) - pad;
-                high = std::max(a, b) + pad;
-            }
-        }
-        lo_ = key(low);
-        hi_ = key(high);
-    }
-    bool outside(float x, float y, float z) const {
-        const auto a = key(x), b = key(y), c = key(z);
-        return (a < lo_ && b < lo_ && c < lo_) || (a > hi_ && b > hi_ && c > hi_);
-    }
-};
 
 // Closest point in the triangle's vertex, edge or face Voronoi region.
 // The caller has already discarded degenerate triangles.
@@ -114,6 +76,34 @@ inline SweepContact sweepSphere(Vec3 from, Vec3 motion, float radius, Vec3 a, Ve
         if (!(fraction <= 1)) return {};
     }
     return {};
+}
+
+// Both triangles in a horizontal height-field cell share a support plane.
+// If the sphere touches that plane *inside* the cell it cannot have hit an
+// edge sooner. A glancing hit outside still needs the full feature sweep.
+[[gnu::noinline]] inline bool flatCell(const Model& model, unsigned i, Vec3 scale, Vec3 from, Vec3 motion,
+                                      float radius, bool twoSided, SweepContact& best) {
+    const auto* q = model.indices.data() + i;
+    const auto& a = model.vertices[q[0]];
+    const auto& d = model.vertices[q[5]];
+    if (a.y != d.y || a.y != model.vertices[q[1]].y || a.y != model.vertices[q[2]].y) return false;
+    const float y = from.y - a.y * scale.y;
+    const float distance = std::abs(y), gap = distance - radius;
+    const float side = y < 0 ? -1.f : 1.f;
+    constexpr float epsilon = 1.e-5f;
+    if (distance <= epsilon) return false;
+    if (!twoSided && ((scale.x < 0) != (scale.z < 0)) != (y < 0)) return true;
+    const float approach = -motion.y * side;
+    if (gap > epsilon && approach < gap) return true;
+    if (gap >= -epsilon && approach <= 0) return false;
+    const float t = gap > epsilon ? gap / approach : 0.f;
+    const float dx = (d.x - a.x) * scale.x, dz = (d.z - a.z) * scale.z;
+    if (!(std::abs(dx * dz) > 1.e-8f)) return false;
+    const float u = (from.x + motion.x * t - a.x * scale.x) / dx;
+    const float v = (from.z + motion.z * t - a.z * scale.z) / dz;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return false;
+    best.include({t, std::max(0.f, -gap), {0, side, 0}, i / 3 + unsigned(u + v > 1)});
+    return true;
 }
 
 // Closest simplex for a support-mapped convex set (GJK distance). Evaluate
@@ -270,12 +260,13 @@ inline SweepContact against(const Collider3D& body, Vec3 motion, const Collider3
 }
 } // namespace narrow
 
-// Non-owning geometry. Keep the asset alive until the query returns. Convex
-// uses all source vertices as a support cloud, even on a concave visual model.
+// Non-owning geometry. Keep the asset and the optional index alive and
+// unchanged while querying. Convex uses all vertices as a support cloud.
 class CollisionGeometry {
     Model model_;
     Transform pose_;
     Levels::Basis frame_;
+    const CollisionIndex* index_{};
 
     Vec3 vertex(unsigned i) const {
         const auto& v = model_.vertices[i];
@@ -284,12 +275,23 @@ class CollisionGeometry {
 
   public:
     explicit CollisionGeometry(Model model, Transform t = {}) : model_(model), pose_(t), frame_(t.rotation) {}
+    CollisionGeometry(const Asset<Model>& asset, Transform t, CollisionIndex& index)
+        : CollisionGeometry(asset ? *asset : Model{}, t) {
+        if (asset) {
+            index.prepare(asset);
+            index_ = &index;
+        }
+    }
     bool valid(bool convex = false) const {
         if (model_.vertices.size() < 3 || !query::finite(pose_.position) || !query::finite(pose_.rotation) ||
             !query::finite(pose_.scale))
             return false;
         const auto scale = pose_.scale;
         const bool unitScale = scale.x == 1 && scale.y == 1 && scale.z == 1;
+        if (index_ && !convex)
+            return index_->kind_ != CollisionIndex::Kind::Empty &&
+                   (unitScale || (query::finite(narrow::product(index_->box_.min, scale)) &&
+                                  query::finite(narrow::product(index_->box_.max, scale))));
         for (const auto& v : model_.vertices) {
             const Vec3 p{v.x, v.y, v.z};
             if (!query::finite(unitScale ? p : narrow::product(p, scale))) return false;
@@ -299,6 +301,24 @@ class CollisionGeometry {
         for (auto i : model_.indices)
             if (i >= model_.vertices.size()) return false;
         return true;
+    }
+
+    // Conservative world bounds of the same relative translation as cast().
+    // Inline, mutable geometry has no persistent bounds and uses the full list.
+    bool sweptBounds(Vec3 delta, SpatialBounds& area) const {
+        if (!index_) return false;
+        using namespace query;
+        const auto a = narrow::product(index_->box_.min, pose_.scale);
+        const auto b = narrow::product(index_->box_.max, pose_.scale);
+        const auto center = add(pose_.position, frame_.world(mul(add(a, b), .5f)));
+        auto abs3 = [](Vec3 v) { return Vec3{std::abs(v.x), std::abs(v.y), std::abs(v.z)}; };
+        const auto r = abs3(mul(sub(b, a), .5f));
+        auto extent = add(add(mul(abs3(frame_.right), r.x), mul(abs3(frame_.up), r.y)), mul(abs3(frame_.back), r.z));
+        const auto pad = mul(add(add(abs3(center), abs3(delta)), extent), 16 * FLT_EPSILON);
+        extent = add(extent, add(pad, {.0001f, .0001f, .0001f}));
+        area = SpatialBounds::around(center, extent);
+        area.include(SpatialBounds::around(add(center, delta), extent));
+        return area.valid();
     }
 
     SweepContact cast(const Collider3D& body, Vec3 delta, const ConvexCollider3D&) const {
@@ -335,15 +355,14 @@ class CollisionGeometry {
         const SweepAxis z(mid.z, motion.z, radius, pose_.scale.z);
         SweepContact best;
         const auto& indices = model_.indices;
-        for (unsigned i = 0; i + 2 < indices.size(); i += 3) {
-            if (std::max({indices[i], indices[i + 1], indices[i + 2]}) >= model_.vertices.size()) return {};
+        auto triangle = [&](unsigned i) {
             const auto& va = model_.vertices[indices[i]];
             const auto& vb = model_.vertices[indices[i + 1]];
             const auto& vc = model_.vertices[indices[i + 2]];
-            if (x.outside(va.x, vb.x, vc.x) || z.outside(va.z, vb.z, vc.z) || y.outside(va.y, vb.y, vc.y)) continue;
+            if (x.outside(va.x, vb.x, vc.x) || z.outside(va.z, vb.z, vc.z) || y.outside(va.y, vb.y, vc.y)) return;
             const auto a = vertex(indices[i]), b = vertex(indices[i + 1]), c = vertex(indices[i + 2]);
             const auto n = unit(cross(sub(b, a), sub(c, a)));
-            if (dot(n, n) < .9f || (!surface.twoSided && dot(n, sub(from, a)) < 0)) continue;
+            if (dot(n, n) < .9f || (!surface.twoSided && dot(n, sub(from, a)) < 0)) return;
             auto support = [&](Vec3 d) {
                 auto point = dot(a, d) > dot(b, d) ? a : b;
                 if (dot(c, d) > dot(point, d)) point = c;
@@ -352,7 +371,23 @@ class CollisionGeometry {
             auto hit = sphere ? sweepSphere(from, motion, body.radius, a, b, c, n)
                               : advance(from, motion, body.radius, support, n);
             hit.triangle = i / 3;
-            best.include(hit);
+            // A BVH may visit adjacent triangles in either order. Preserve
+            // the original tie-breaker at seams, including the normal.
+            if (hit && hit.fraction == best.fraction && hit.penetration == best.penetration && hit.triangle < best.triangle)
+                best = hit;
+            else best.include(hit);
+        };
+        if (index_) {
+            index_->query(model_, x, y, z, [&](unsigned begin, unsigned end) {
+                if (sphere && index_->heightField() &&
+                    flatCell(model_, begin, pose_.scale, from, motion, body.radius, surface.twoSided, best)) return;
+                for (unsigned i = begin; i < end; i += 3) triangle(i);
+            });
+        } else {
+            for (unsigned i = 0; i + 2 < indices.size(); i += 3) {
+                if (std::max({indices[i], indices[i + 1], indices[i + 2]}) >= model_.vertices.size()) return {};
+                triangle(i);
+            }
         }
         best.normal = frame_.world(best.normal);
         return best;

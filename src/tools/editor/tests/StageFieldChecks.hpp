@@ -8,6 +8,20 @@
 namespace Editor {
 inline Status checkStageFields(Surface& ui) {
     ui.begin(nullptr);
+    const Box file{10, 20, 40, 24}; // Three 9px glyphs and the field padding.
+    CodeDocument path;
+    path.text = "WЖm@";
+    if (TextInput::visibleText(file, path.text) != "WЖm" || TextInput::visibleText(file, "A\nB") != "A")
+        return fail("Text field clipping split a glyph or included another line");
+    int left{};
+    ui.mouse = {.x = 25, .y = 30, .pressed = true, .inside = true};
+    TextInput::field(ui, file, path, left, true, {}, true);
+    if (left != 1 || path.selection() != path.text)
+        return fail("File input did not select and scroll on the first frame");
+    TextInput::field(ui, file, path, left, true, {});
+    if (path.cursor != std::string_view("WЖ").size() || !path.selection().empty())
+        return fail("Clicking a scrolled monospace field misplaced its caret");
+    ui.begin(nullptr);
     StageField field;
     std::string stored{"0.5"};
     auto show = [&] {

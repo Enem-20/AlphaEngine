@@ -17,7 +17,7 @@ struct Draft {
     std::vector<WorldRoute> routes{1};
     bool operator==(const Draft&) const = default;
 
-    Result<std::string> encode(const Hashes& hashes) const {
+    Result<std::string> encode(const Hashes& hashes, Alpha::Json::Object forecast = {}) const {
         using namespace Alpha::Json;
         Array rules, paths, outputs;
         for (auto [id, rule] : settings.rules)
@@ -33,28 +33,30 @@ struct Draft {
             paths.emplace_back(Alpha::Json::Object{{"closed", route.closed}, {"points", std::move(stops)}});
         }
         for (const auto& hash : hashes) outputs.emplace_back(hash);
-        return Codec{}.serialize(Alpha::Json::Object{{"version", 1},
-                                                     {"scene", scene},
-                                                     {"flat", flat},
-                                                     {"cell", settings.pitch},
-                                                     {"radius", settings.radius},
-                                                     {"height", settings.height},
-                                                     {"step", settings.step},
-                                                     {"slope", settings.slope},
-                                                     {"margin", settings.margin},
-                                                     {"side", int(settings.side)},
-                                                     {"budget", int(settings.budget)},
-                                                     {"assetRam", int(settings.ram)},
-                                                     {"assetVram", int(settings.vram)},
-                                                     {"psAssetRam", int(settings.psRam)},
-                                                     {"psAssetVram", int(settings.psVram)},
-                                                     {"assetOperations", int(settings.assetOperations)},
-                                                     {"assetMicros", int(settings.assetMicros)},
-                                                     {"stateBytes", int(settings.state)},
-                                                     {"psStateBytes", int(settings.psState)},
-                                                     {"rules", std::move(rules)},
-                                                     {"routes", std::move(paths)},
-                                                     {"outputs", std::move(outputs)}});
+        Alpha::Json::Object document{{"version", 1},
+                                      {"scene", scene},
+                                      {"flat", flat},
+                                      {"cell", settings.pitch},
+                                      {"radius", settings.radius},
+                                      {"height", settings.height},
+                                      {"step", settings.step},
+                                      {"slope", settings.slope},
+                                      {"margin", settings.margin},
+                                      {"side", int(settings.side)},
+                                      {"budget", int(settings.budget)},
+                                      {"assetRam", int(settings.ram)},
+                                      {"assetVram", int(settings.vram)},
+                                      {"psAssetRam", int(settings.psRam)},
+                                      {"psAssetVram", int(settings.psVram)},
+                                      {"assetOperations", int(settings.assetOperations)},
+                                      {"assetMicros", int(settings.assetMicros)},
+                                      {"stateBytes", int(settings.state)},
+                                      {"psStateBytes", int(settings.psState)},
+                                      {"rules", std::move(rules)},
+                                      {"routes", std::move(paths)},
+                                      {"outputs", std::move(outputs)}};
+        if (!forecast.empty()) document.emplace("forecast", std::move(forecast));
+        return Codec{}.serialize(document);
     }
     static Result<Draft> parse(std::string_view source, Hashes& hashes) {
         using namespace Alpha::Json;
@@ -135,6 +137,16 @@ struct Draft {
 };
 
 struct Output {
+    static Alpha::Json::Object forecast(const WorldBake& bake, const WorldDependencies& files) {
+        auto target = [&](bool disc, std::uint64_t ram, std::uint64_t vram) {
+            const auto chunks = bake.forecast(0, disc);
+            return Alpha::Json::Object{{"one", std::int64_t(chunks.index) + chunks.largest},
+                                       {"peak", std::int64_t(chunks.peak)},
+                                       {"ram", std::int64_t(ram)}, {"vram", std::int64_t(vram)}};
+        };
+        return {{"desktop", target(false, files.largestRam, files.largestVram)},
+                {"ps1", target(true, files.largestPsRam, files.largestPsVram)}};
+    }
     // Re-open the map owned by this scene instead of silently creating a
     // second streaming controller with a conflicting activation policy.
     static Result<std::filesystem::path> linked(const std::filesystem::path& root, std::string_view scene) {
@@ -316,7 +328,7 @@ struct Output {
             }
             writes.push_back(std::move(change));
         }
-        auto encoded = draft.encode(staged);
+        auto encoded = draft.encode(staged, forecast(bake, files));
         if (!encoded || encoded->size() > 1024 * 1024) return fail("World document is too large");
         if (auto s = doc.commit(std::move(encoded), std::move(writes)); !s) return s;
         hashes = std::move(staged);

@@ -12,13 +12,14 @@ template <unsigned Slots, class Loader> class WorldAssets {
     static constexpr unsigned empty = ~0u;
     struct Slot {
         unsigned id{empty}, count{};
-        bool loading{};
+        bool loading{}, retain{};
     } slots_[Slots];
     const WorldAssetPlan* plan_{};
     detail::AssetTransfers<Loader> transfers_;
     static constexpr bool demand = requires(Loader& loader) { loader.attach(nullptr, nullptr); };
+    static constexpr bool reuse = GameLimits::dynamic;
     struct Empty {};
-    [[no_unique_address]] std::conditional_t<demand, detail::AssetRequests<8>, Empty> details_;
+    [[no_unique_address]] std::conditional_t<demand || reuse, detail::AssetRequests<8>, Empty> details_;
     RegionPreparation stage_{
         this,
         [](void* p, unsigned id, std::span<const unsigned> selected) {
@@ -66,11 +67,30 @@ template <unsigned Slots, class Loader> class WorldAssets {
     static bool optional(const WorldAsset& file) {
         return demand && file.kind == WorldAssetKind::Detail;
     }
+    // A direct replacement (even with just one slot) can hand off its assets
+    // without unloading them before the new chunk has finished reading.
+    void selected(std::span<const unsigned> incoming) requires(reuse) {
+        bool any{}, replacement{};
+        for (unsigned id : incoming) {
+            if (plan_->region(id).empty()) continue;
+            any = true;
+            bool present = false;
+            for (const auto& slot : slots_) present |= slot.id == id;
+            replacement |= !present;
+        }
+        if (!any) details_.purge(transfers_);
+        for (auto& slot : slots_) {
+            slot.retain = replacement && slot.id != empty && !slot.loading &&
+                          slot.count == plan_->region(slot.id).size();
+            for (unsigned id : incoming)
+                if (id == slot.id) slot.retain = false;
+        }
+    }
     bool request(const char* path) requires(demand) {
         const unsigned key = detail::assetKey(plan_->assets, path);
         if (key == empty || !optional(plan_->assets[key])) return true;
         if (!held(key)) return false;
-        return details_.request(key, 1) == AssetState::Ready;
+        return details_.request(key, 1, transfers_) == AssetState::Ready;
     }
     void tick(bool busy) requires(demand) {
         // Even a frame consumed by mandatory loads must retire the previous
@@ -110,9 +130,12 @@ template <unsigned Slots, class Loader> class WorldAssets {
             const auto key = list[s.count];
             const auto& file = plan_->assets[key];
             if (optional(file) || held(key)) { ++s.count; continue; }
+            if constexpr (reuse)
+                if (details_.reclaim(transfers_, key)) { ++s.count; continue; }
             if (!frame.available()) return false;
-            if constexpr (demand)
-                if (!details_.makeRoom(transfers_, file, frame)) return false;
+            if constexpr (demand || reuse)
+                if (!details_.makeRoom(transfers_, file, frame, [list](unsigned k) { return owns(list, k); }))
+                    return false;
             ++frame.count;
             auto started = transfers_.begin(key);
             if (!started) return fail(started.error());
@@ -129,7 +152,10 @@ template <unsigned Slots, class Loader> class WorldAssets {
             const auto list = plan_->region(id);
             while (s.count) {
                 auto key = list[--s.count];
-                if (!optional(plan_->assets[key]) && !held(key)) transfers_.release(key);
+                if (optional(plan_->assets[key]) || held(key)) continue;
+                if constexpr (reuse)
+                    if (s.retain) { details_.retire(transfers_, key); continue; }
+                transfers_.release(key);
             }
             s = {};
             return;
@@ -158,6 +184,10 @@ template <unsigned Slots, class Loader> class WorldAssets {
         }
         if (auto status = transfers_.open(runtime, plan); !status) return status;
         plan_ = &plan;
+        if constexpr (reuse)
+            stage_.selected = [](void* p, std::span<const unsigned> ids) {
+                static_cast<WorldAssets*>(p)->selected(ids);
+            };
         for (unsigned i = 0; i < count; ++i) {
             if (fits(i, {})) continue;
             close();
@@ -183,16 +213,19 @@ template <unsigned Slots, class Loader> class WorldAssets {
                 transfers_.loader().detach();
                 stage_.tick = nullptr;
             }
-            details_.close(transfers_);
         }
-        for (auto& slot : slots_) if (slot.id != empty) release(slot.id);
+        if constexpr (demand || reuse) details_.close(transfers_);
+        for (auto& slot : slots_) if (slot.id != empty) {
+            slot.retain = false;
+            release(slot.id);
+        }
         transfers_.close();
         plan_ = nullptr;
     }
     const RegionPreparation* stage() const { return plan_ ? &stage_ : nullptr; }
     WorldAssetUsage usage() const {
         auto report = transfers_.usage();
-        if constexpr (demand) details_.report(report);
+        if constexpr (demand || reuse) details_.report(report);
         return report;
     }
     // Per-region cost includes shared keys. The session total deduplicates them.

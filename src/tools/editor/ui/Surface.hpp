@@ -1,4 +1,5 @@
 #pragma once
+#include "MonoFont.hpp"
 #include "Palette.hpp"
 
 #include <Alpha/Engine/Runtime.hpp>
@@ -6,13 +7,10 @@
 #include <vector>
 #include <unordered_set>
 #include "EditorMouse.hpp"
+#include "DisplayScale.hpp"
 
 namespace Editor {
 using namespace Alpha::Engine;
-struct Box {
-    int x, y, w, h;
-    bool contains(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
-};
 
 class Surface {
     struct Element {
@@ -63,6 +61,7 @@ class Surface {
             owners_.insert(owner->id());
         }
         auto& node = elements_[used_++];
+        area = pixels(area);
         auto& rect = *node.rect;
         rect.visible = true;
         rect.x = area.x;
@@ -81,6 +80,13 @@ class Surface {
     PointerState mouse{};
     MouseFrame gestures{};
     int width{}, height{};
+    int requestedScale{};
+  private:
+    DisplayScale display_;
+    unsigned firstCommand_{};
+  public:
+    int scalePercent() const { return display_.percent(); }
+    Box pixels(Box area) const { return display_.pixels(area); }
     explicit Surface(Runtime& runtime) : runtime_(runtime) {}
     static std::uint64_t revision(auto& game) {
         if constexpr (requires { game.sceneRevision(); })
@@ -95,22 +101,19 @@ class Surface {
         used_ = 0;
         revision_ = revision(runtime_);
     }
-    void begin(Window* window) {
+    void begin(Window* window, int minWidth = 1024, int minHeight = 600) {
         cursor_ = CursorShape::Arrow;
         if (revision_ != revision(runtime_))
             reset();
-        if (!window) {
-            used_ = 0;
-            width = 1360;
-            height = 810;
-            mouse = {};
-            gestures = {};
-            return;
-        }
         used_ = 0;
-        mouse = window->pointer().value_or(PointerState{});
-        width = mouse.drawableWidth > 0 ? mouse.drawableWidth : int(window->width().value_or(1280));
-        height = mouse.drawableHeight > 0 ? mouse.drawableHeight : int(window->height().value_or(720));
+        firstCommand_ = runtime_.draw().commandCount();
+        mouse = window ? window->pointer().value_or(PointerState{}) : PointerState{};
+        const int w = mouse.drawableWidth > 0 ? mouse.drawableWidth : window ? int(window->width().value_or(1280)) : 1360;
+        const int h = mouse.drawableHeight > 0 ? mouse.drawableHeight : window ? int(window->height().value_or(720)) : 810;
+        display_.fit(w, h, requestedScale, minWidth, minHeight);
+        width = display_.width();
+        height = display_.height();
+        display_.logical(mouse);
         gestures = input_.read(window, width, height);
     }
     void region(Box box, int x, int y, int logicalWidth, int logicalHeight, auto&& draw) {
@@ -161,6 +164,8 @@ class Surface {
         height = h;
     }
     Status finish() {
+        display_.present(runtime_.draw(), firstCommand_);
+        firstCommand_ = runtime_.draw().commandCount();
         for (auto i = used_; i < elements_.size(); ++i)
             elements_[i].rect->visible = false;
         if (!failure_.empty())
@@ -230,13 +235,13 @@ class Surface {
             el->label->text = text;
             el->label->align = center ? "center" : "left";
             el->label->font = font;
-            el->label->size = size;
+            el->label->size = size * display_.factor();
             el->label->color = colors().resolve(color) << 8 | 255;
         }
     }
     void text(Box area, std::string_view text, unsigned color = Palette::text, bool center = false,
               bool mono = false) {
-        textWithFont(area, text, color, mono ? "ui/Code.fnt" : "", mono ? 9.f * 36 / 22 : 14, center);
+        textWithFont(area, text, color, mono ? MonoFont::path : "", mono ? MonoFont::size : 14.f, center);
     }
     bool button(Box b, std::string_view title, bool active = false, bool enabled = true) {
         fill(b, active ? Palette::focus : Palette::border);

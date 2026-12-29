@@ -3,6 +3,7 @@
 #include <Alpha/Engine/GameMaterial.hpp>
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
+#include <Alpha/Engine/detail/WorldReader.hpp>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -78,6 +79,39 @@ void makePack(const char* path, Level value) {
     }
     put(2044, ~crc);
     CHECK(std::ofstream(pack, std::ios::binary).write(reinterpret_cast<const char*>(sector), sizeof(sector)));
+}
+
+struct AsyncReader {
+    AsyncReader& jobs() { return *this; }
+    auto submit(auto task) { return std::async(std::launch::async, std::move(task)); }
+};
+
+void packedJob() {
+    constexpr const char* key = "data/level.bin";
+    makePack(key, Level{67, true});
+    AsyncReader runtime;
+    detail::WorldReader reader;
+    detail::RegionRecord file;
+    struct Path { const char* path; };
+    MUST(reader.index(runtime, std::array{Path{key}}, &file));
+    std::vector<unsigned char> staged(file.bytes);
+    const auto main = std::this_thread::get_id();
+    Level value{};
+    MUST(reader.begin(runtime, key, file, staged.data(), [&](const void* data, unsigned length) -> Status {
+        CHECK(std::this_thread::get_id() != main);
+        return loadFixed(data, length, value);
+    }));
+    while (!MUST(reader.poll(file, staged.data()))) std::this_thread::yield();
+    CHECK(value.score == 67 && value.complete);
+    MUST(reader.begin(runtime, key, file, staged.data(), [](const void*, unsigned) -> Status {
+        return fail("Decode failed");
+    }));
+    auto failed = reader.poll(file, staged.data());
+    while (failed && !*failed) {
+        std::this_thread::yield();
+        failed = reader.poll(file, staged.data());
+    }
+    CHECK(!failed && failed.error() == "Decode failed");
 }
 
 void slots() {
@@ -290,6 +324,7 @@ int main() {
     CHECK(fs::create_directory(directory));
     fs::current_path(directory);
     pack = (directory / "test.pak").string();
+    packedJob();
     slots();
     resources();
     arena();

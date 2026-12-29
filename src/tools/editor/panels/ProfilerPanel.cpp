@@ -140,6 +140,7 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     if (ui.button({x + 60, y, 44, 21}, "Clear", false, profiler_.history().count != 0)) {
         offset_ = 0;
         profiler_.clear();
+        world_.clear();
     }
     int left = x + 114;
     if (width < 404 && box.h >= 48) {
@@ -168,6 +169,7 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     tab(View::Sizes, 50);
     tab(View::Memory, 66);
     tab(View::Builds, 50);
+    tab(View::World, 56);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -176,6 +178,10 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         ui.text({x + width - 157, y, 154, 22}, label, Palette::secondary);
     }
     y += 24;
+    if (view_ == View::World) {
+        world_.draw(ui, {x, y, width, end - y}, recording());
+        return;
+    }
     auto line = [&](std::string_view text, unsigned color = Palette::heading) {
         if (y + 19 <= end) ui.text({x + 2, y, width - 4, 19}, text, color);
         y += 21;

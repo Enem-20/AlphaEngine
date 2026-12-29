@@ -5,6 +5,9 @@
 #include <Alpha/Engine/WorldObjects.hpp>
 #include <Alpha/Engine/detail/StreamModels.hpp>
 #include <cstring>
+#if ALPHA_PLAY_MODULE
+#include <Alpha/Engine/FrameCapture.hpp>
+#endif
 #if ALPHA_PS1
 #include <Alpha/Engine/GameList.hpp>
 #else
@@ -272,7 +275,13 @@ class SceneWorld {
             if (auto s = open(runtime, scenes, catalog); !s) return s;
         }
         if (!world_) return {};
-        return observe(runtime, scenes, dt);
+        auto result = observe(runtime, scenes, dt);
+#if ALPHA_PLAY_MODULE
+        if constexpr (requires { FrameCapture::world(runtime.draw()); })
+            if (result)
+                if (auto* trace = FrameCapture::world(runtime.draw())) trace->trace(*this, *world_);
+#endif
+        return result;
     }
     StreamUsage usage() const { return world_ ? stream_.usage() : StreamUsage{}; }
     WorldObjectUsage objectUsage() const {

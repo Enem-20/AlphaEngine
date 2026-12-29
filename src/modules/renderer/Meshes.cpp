@@ -1,5 +1,6 @@
 #include "Meshes.hpp"
 #include <Alpha/Engine/StaticMeshLod.hpp>
+#include <Alpha/Engine/FrameCapture.hpp>
 #include "GraphicsPlan.hpp"
 #include <atomic>
 #include <cmath>
@@ -137,13 +138,15 @@ void Meshes::reset() {
     }
 }
 
+bool Meshes::visible(const Quad& quad) const noexcept {
+    return (quad.visibility & views_.mask(quad.pass)) &&
+           (!culled_ || !quad.world() || quad.shader || std::isfinite(quad.mesh->minimumAspect));
+}
+
 void Meshes::filter(Snapshot& scene) const {
-    views_.filter(scene);
-    if (!culled_) return;
+    if (!culled_) return views_.filter(scene);
     for (auto& shard : scene.shards)
-        std::erase_if(shard.quads, [](const Quad& quad) {
-            return !quad.visibility || (quad.world() && !quad.shader && !std::isfinite(quad.mesh->minimumAspect));
-        });
+        std::erase_if(shard.quads, [&](const Quad& quad) { return !visible(quad); });
 }
 
 // Called once per source revision on the same job as model loading. Keep file
@@ -178,7 +181,8 @@ Status Meshes::Levels::prepare(const MeshServices& services, const Model& model,
     return {};
 }
 
-void Meshes::optimize(Snapshot& scene, const RenderQuality& q) {
+void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame* frame) {
+    const auto* trace = FrameCapture::world(frame);
     if (q.occlusion) {
         occlusion_.begin();
         for (const auto& batch : batches_) {
@@ -216,13 +220,14 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q) {
             auto& model = scene.models[index];
             if (!model) model = asset;
             mesh.model = &model;
+            if (trace) trace->report({quad.id, 0, 0, int(level)});
         }
     }
 }
 
 Status Meshes::finish(const Host& host, Snapshot& scene, const RenderQuality& q, bool accepted) {
     Status status{};
-    if (accepted && (q.autoLod || q.occlusion)) optimize(scene, q);
+    if (accepted && (q.autoLod || q.occlusion)) optimize(scene, q, host.frame);
     if (accepted && q.advanced()) {
         status = lighting_.finish(scene, host, q, [&](auto visit) {
             for (const auto& batch : batches_) {
@@ -245,6 +250,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     scene.groupInstances = q.batchInstances;
     const auto* choice = views_.primary();
     const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
+    const auto* trace = FrameCapture::world(services.frame);
     const bool hasMeshes = std::ranges::any_of(bins_, [](const Bin& b) { return !b.models.empty() || !b.pending.empty(); });
     projections_.resolve(views_, passes, choice, hasMeshes, viewport);
     const bool cullBounds = hasMeshes && viewport == RenderFrame::MeshViewport{} && !lighting_.hasShadowSources();
@@ -271,6 +277,8 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
                 }
             }
             const auto& selected = item.lod->select(item.renderer->model, transform, camera.eye, camera.focal);
+            if (trace) trace->report({quad.id, 0, 0, &selected == &item.lod->distant ? 2 :
+                                                   &selected == &item.lod->medium ? 1 : 0});
             bin.group({Kind::File, selected.path}).instances.push_back(item.instance);
         }
         std::erase_if(bin.models, [](const auto& entry) { return entry.second.instances.empty(); });

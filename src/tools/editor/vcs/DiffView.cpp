@@ -1,5 +1,6 @@
 #include "DiffView.hpp"
 #include "DiffViewStyle.hpp"
+#include "ThemePreference.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <iostream>
@@ -91,6 +92,7 @@ int externalDiff(int argc, char** argv) {
         return 1;
     }
     Surface ui(*game);
+    ui.requestedScale = ThemePreference{}.loadScale();
     auto result = Game::loop(*game, *launch, [&](float dt) -> Status {
         auto window = game->windows().main();
         if (window && window->isKeyPressed(Key::Escape)) game->requestQuit();

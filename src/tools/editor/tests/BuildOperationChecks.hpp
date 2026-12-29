@@ -45,6 +45,14 @@ inline Alpha::Engine::Status checkBuildOperations(const std::filesystem::path& r
         return {};
     };
     auto first = a.configure, second = b.configure;
+    auto oversized = a;
+    oversized.preflight = {"cmake", "-P", "WorldPreflight.cmake"};
+    if (build.run(project, {oversized}, Op::Rebuild, [&](const Args& args) -> Status {
+            calls.push_back(args);
+            return fail("Test world exceeds RAM budget");
+        }) || calls != std::vector<Args>{oversized.preflight} || readDocumentFile(a.output) != "old")
+        return fail("World preflight must precede removal of the previous build");
+    calls.clear();
     first.emplace_back("--fresh");
     second.emplace_back("--fresh");
     if (!build.run(project, jobs, Op::Reconfigure, command) || calls != std::vector<Args>{first, second} ||

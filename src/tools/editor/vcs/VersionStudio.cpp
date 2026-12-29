@@ -344,8 +344,8 @@ struct VersionStudio::State {
         int width = ui.width;
         ui.fill({0, 0, width, 44}, Palette::panel);
         ui.text({12, 6, 126, 30}, "Version Control", Palette::heading);
-        if (ui.button({144, 8, 56, 28}, "Git", repo.provider == Provider::Git, !busy())) refresh(Provider::Git);
-        if (ui.button({204, 8, 93, 28}, "Perforce", p4(), !busy())) refresh(Provider::Perforce);
+        if (auto next = providerTabs(ui, repo.provider, {144, 8, 56, 28}, {204, 8, 93, 28}, !busy()))
+            refresh(*next);
         if (ui.button({310, 8, 100, 28}, busy() ? "Cancel" : "Refresh")) {
             if (busy())
                 job.cancel();

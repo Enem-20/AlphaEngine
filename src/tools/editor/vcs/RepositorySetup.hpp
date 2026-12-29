@@ -2,12 +2,21 @@
 #include "RepositorySettings.hpp"
 #include "OfflineEdits.hpp"
 #include "TextInput.hpp"
+#include "PerforcePicker.hpp"
 #include <array>
 #include <atomic>
 #include <memory>
 #include <thread>
 
 namespace Editor::Vcs {
+inline std::optional<Provider> providerTabs(Surface& ui, Provider current, Box git, Box perforce, bool enabled) {
+    const bool selectGit = ui.button(git, "Git", current == Provider::Git, enabled);
+    const bool selectP4 = ui.button(perforce, "Perforce", current == Provider::Perforce, enabled);
+    if (selectGit && current != Provider::Git) return Provider::Git;
+    if (selectP4 && current != Provider::Perforce) return Provider::Perforce;
+    return {};
+}
+
 class RepositorySetup {
     using Path = std::filesystem::path;
     enum class Task { Load, Git, Test, Save, Create };
@@ -25,6 +34,8 @@ class RepositorySetup {
         std::string message;
         std::array<CodeDocument, None> fields;
         std::array<int, None> offsets{};
+        PerforcePicker picker;
+        Box anchor{};
         Field focus{None};
         std::optional<Task> confirm;
         WorkspaceSettings workspace() const {
@@ -53,29 +64,60 @@ class RepositorySetup {
                 fields[View].text = WorkspaceSettings{}.depot;
             }
         }
+        void suggest(bool typing) {
+            if (!perforce || focus < User || focus >= None) return;
+            // Completing a depot must not replace an already typed subdirectory.
+            if (typing && focus == View && !DirectoryQuery::depotPrefix(fields[View].text))
+                return picker.close();
+            const auto kind = focus == User ? DirectoryKind::Users :
+                              focus == Client ? DirectoryKind::Workspaces : DirectoryKind::Depots;
+            picker.show(DirectoryQuery::make(kind, workspace().config, p4->config,
+                                            typing ? std::string_view(fields[focus].text) : std::string_view{}), typing);
+        }
         void edit(const std::vector<TextInput::Input>& events, Window* window) {
             for (const auto& event : events) {
                 if (event.key.scancode == Key::Tab) {
+                    picker.close();
                     focus = !perforce ? Origin : focus == None || focus == View ? Port : Field(focus + 1);
                     fields[focus].move(fields[focus].text.size());
                     continue;
                 }
                 if (focus == None) continue;
+                if (picker.key(event.key.scancode, fields[focus])) continue;
+                if (event.key.scancode == Key::Down) {
+                    suggest(false);
+                    continue;
+                }
+                const auto before = fields[focus].text;
                 notify({});
                 if (!event.text.empty())
                     TextInput::insert(fields[focus], event.text, true);
                 else if (auto s = TextInput::edit(fields[focus], event.key, window, true); !s)
                     notify(s.error(), true);
+                if (fields[focus].text != before) suggest(true);
             }
         }
         void field(Surface& ui, int x, int y, Field id, std::string_view label, std::string_view hint) {
-            const Box area{x + 156, y, 590, 28};
+            Box area{x + 156, y, 590, 28};
             ui.text({x, y, 150, 28}, label, Palette::muted);
             if (confirm) {
                 ui.fill(area, Palette::field);
-                ui.text({area.x + 7, y, area.w - 12, area.h}, fields[id].text);
+                TextInput::value(ui, area, fields[id].text);
             } else {
-                if (ui.click(area)) focus = id;
+                if (id >= User) {
+                    const bool opened = picker.active() && focus == id;
+                    if (ui.button({area.x + area.w - 28, y, 28, 28}, opened ? "^" : "v", opened)) {
+                        focus = id;
+                        if (opened) picker.close();
+                        else suggest(false);
+                    }
+                    if (focus == id) anchor = area;
+                    area.w -= 31;
+                }
+                if (ui.click(area)) {
+                    picker.close();
+                    focus = id;
+                }
                 TextInput::field(ui, area, fields[id], offsets[id], focus == id, hint);
             }
         }
@@ -117,6 +159,7 @@ class RepositorySetup {
     }
     void request(Task task) {
         auto& form = *form_;
+        form.picker.close();
         if (task == Task::Git) {
             const auto& url = form.fields[Origin].text;
             if ((!url.empty() || form.git->initialized) && !GitSettings::address(url))
@@ -181,14 +224,18 @@ class RepositorySetup {
                 worker_.request_stop();
             return {};
         }
+        if (escape && form.picker.active()) {
+            form.picker.close();
+            escape = false;
+        }
         if (!form.confirm && (escape || ui.button({x + 664, y, 82, 27}, "Close"))) {
             form_.reset();
             return {};
         }
-        const bool git = ui.button({x, y + 67, 106, 28}, "Git", !form.perforce, !form.confirm);
-        const bool p4 = ui.button({x + 111, y + 67, 112, 28}, "Perforce", form.perforce, !form.confirm);
-        if (git || p4) {
-            form.perforce = p4;
+        if (auto next = providerTabs(ui, form.perforce ? Provider::Perforce : Provider::Git,
+                                     {x, y + 67, 106, 28}, {x + 111, y + 67, 112, 28}, !form.confirm)) {
+            form.picker.close();
+            form.perforce = *next == Provider::Perforce;
             form.focus = None;
             form.notify({});
         }
@@ -197,13 +244,17 @@ class RepositorySetup {
             return {};
         }
         if (!form.confirm) form.edit(events, window);
+        const auto pointer = ui.mouse;
+        const bool overList = form.picker.captures(ui);
+        if (overList) ui.mouse.inside = false;
+        else if (ui.mouse.pressed && !ui.hover(form.anchor)) form.picker.close();
         if (form.perforce) {
             ui.text({x + 239, y + 67, 500, 28}, "Project settings   " + cli::utf8(form.p4->file.filename()),
                     Palette::muted);
             form.field(ui, x, y + 108, Port, "Server", "ssl:host:1666");
             form.field(ui, x, y + 144, User, "User", "P4USER");
             form.field(ui, x, y + 180, Client, "Workspace", "P4CLIENT");
-            form.field(ui, x, y + 216, View, "New workspace view", "//depot/project/...");
+            form.field(ui, x, y + 216, View, "Depot / new view", "//depot/project/...");
             ui.text({x, y + 253, 746, 24}, "Sign in with p4 login in Terminal. Setup never syncs or submits files.",
                     Palette::muted);
         } else {
@@ -239,6 +290,12 @@ class RepositorySetup {
             } else if (ui.button({x + 582, y + 330, 164, 30}, form.git->initialized ? "Save origin" : "Initialize Git",
                                  true, !form.git->initialized || form.git->origin != form.fields[Origin].text))
                 request(Task::Git);
+        }
+        ui.mouse = pointer;
+        if (form.picker.active()) {
+            if (!overList) ui.mouse.pressed = false;
+            form.picker.draw(ui, form.root, form.anchor, form.fields[form.focus]);
+            ui.mouse = pointer;
         }
         return {};
     }

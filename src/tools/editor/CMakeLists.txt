@@ -4,16 +4,8 @@ if(PROJECT_IS_TOP_LEVEL)
     find_package(AlphaEngine CONFIG REQUIRED)
 endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
-alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp")
-include(ui/CodeFont.cmake)
-if(PROJECT_IS_TOP_LEVEL)
-    set(editor_fonts "${AlphaEngine_DIR}/ui-assets/ui")
-else()
-    get_target_property(ui_module Alpha::UI SOURCE_DIR)
-    set(editor_fonts "${ui_module}/assets/ui")
-endif()
-alpha_editor_code_font("${editor_fonts}/FiraSans.fnt" "${CMAKE_BINARY_DIR}/bin/assets/ui/Code.fnt")
-install(FILES "${CMAKE_BINARY_DIR}/bin/assets/ui/Code.fnt" DESTINATION bin/assets/ui)
+alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp"
+    ASSETS "${editor_sources}/terminal/assets")
 set(editor_system_includes "")
 foreach(directory IN LISTS CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
     if(IS_ABSOLUTE "${directory}" AND IS_DIRECTORY "${directory}")
@@ -60,6 +52,7 @@ target_sources(AlphaEditor PRIVATE
     "${editor_sources}/code/SlangReferences.cpp"
     "${editor_sources}/code/NativeDebugger.cpp"
     "${editor_sources}/panels/ProfilerPanel.cpp"
+    "${editor_sources}/panels/WorldPanel.cpp"
     "${editor_sources}/panels/TerminalPanel.cpp"
     "${editor_sources}/terminal/TerminalProcess.cpp"
     "${editor_sources}/terminal/TerminalScreen.cpp"

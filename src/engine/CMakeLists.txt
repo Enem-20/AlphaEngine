@@ -84,6 +84,7 @@ foreach(header IN ITEMS
         graphics/ParticleFile.hpp
         graphics/UILayout.hpp
         graphics/FrameCapture.hpp
+        graphics/WorldProfile.hpp
         graphics/detail/GpuLight2D.hpp
         graphics/detail/FramePixels.hpp
         graphics/detail/LightPasses2D.hpp

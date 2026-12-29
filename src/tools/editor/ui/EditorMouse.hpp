@@ -70,8 +70,8 @@ class EditorMouse {
                 result.shift = Alpha::Engine::hasModifier(event.modifiers, Alpha::Engine::KeyModifier::Shift);
                 break;
             case InputEventType::MouseMotion:
-                result.relativeX += event.deltaX;
-                result.relativeY += event.deltaY;
+                result.relativeX += event.deltaX * scaleX;
+                result.relativeY += event.deltaY * scaleY;
                 break;
             case InputEventType::FileDrop:
                 result.files.push_back({event.text, event.x * scaleX, event.y * scaleY});

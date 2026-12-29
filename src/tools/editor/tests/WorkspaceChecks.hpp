@@ -2123,6 +2123,7 @@ struct WorkspaceChecks {
 
     Status check(const std::filesystem::path& file) {
         w.testing_ = true;
+        w.ui_.requestedScale = 100;
         constexpr int playStop = -60, pause = 0, step = 60;
         auto click = [&](int x, int y) -> Status {
             auto window = w.runtime_.windows().main();

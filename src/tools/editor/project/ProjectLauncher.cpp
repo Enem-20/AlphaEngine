@@ -223,6 +223,7 @@ Result<bool> launchProjects(const char* executable, Game::Launch options,
     if (!game) return fail(game.error());
     Surface ui(*game);
     ui.preset = &editorThemes[ThemePreference{}.load()].colors;
+    ui.requestedScale = ThemePreference{}.loadScale();
     ProjectPicker picker;
     std::future<bool> building;
     bool opened = false;
@@ -231,7 +232,7 @@ Result<bool> launchProjects(const char* executable, Game::Launch options,
     auto result = Game::loop(*game, options, [&](float dt) -> Status {
         auto window = game->windows().main();
         auto* main = window ? &*window : nullptr;
-        ui.begin(main);
+        ui.begin(main, 600, 360);
         ui.fill({0, 0, ui.width, ui.height}, Palette::background);
         if (building.valid()) {
             ui.textWithFont({12, ui.height / 2 - 48, ui.width - 24, 40}, projectName, Palette::heading, "", 23, true);

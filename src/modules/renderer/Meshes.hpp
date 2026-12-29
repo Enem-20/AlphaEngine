@@ -96,7 +96,7 @@ class Meshes {
     std::vector<Batch> batches_;
 
     void reset();
-    void optimize(Snapshot&, const RenderQuality&);
+    void optimize(Snapshot&, const RenderQuality&, const RenderFrame*);
     Status prepare(const MeshServices&, Snapshot&, std::span<const ScenePass>, const RenderQuality&);
 public:
     const SceneProjections& projections() const noexcept { return projections_; }
@@ -108,6 +108,7 @@ public:
         views_.submit(worker, {id, lens, transform, view});
     }
     void filter(Snapshot& scene) const;
+    bool visible(const Quad& quad) const noexcept;
     void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {
         bins_[worker].group({Kind::Primitive, shape, 0}).instances.push_back({index, transform});
     }

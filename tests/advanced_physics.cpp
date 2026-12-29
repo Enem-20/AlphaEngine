@@ -1,6 +1,6 @@
 #include "Check.hpp"
-#include <Alpha/Engine/CollisionGeometry.hpp>
-#include <Alpha/Engine/PhysicsJoints.hpp>
+#include <Alpha/Engine/AdvancedPhysics.hpp>
+#include <vector>
 
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Physics;
@@ -50,6 +50,110 @@ void triangle() {
     ball.center = {5, 0, 0};
     auto side = turned.cast(ball, {-10, 0, 0}, MeshCollider3D{});
     CHECK(closeEnough(side.fraction, .38f) && side.normal.x > .999f);
+}
+
+void indexedSurfaces() {
+    std::vector<ModelVertex> points;
+    std::vector<std::uint32_t> faces;
+    constexpr unsigned width = 16;
+    for (unsigned row = 0; row <= width; ++row)
+        for (unsigned col = 0; col <= width; ++col)
+            points.push_back({float(col) - 8, .1f * ((row * 3 + col) % 7), float(row) - 8});
+    for (unsigned row = 0; row < width; ++row)
+        for (unsigned col = 0; col < width; ++col) {
+            // A painted layer can omit cells and even whole rows.
+            if (row == 3 || col % 7 == row % 5) continue;
+            const auto a = (width + 1) * row + col, c = a + width + 1;
+            faces.insert(faces.end(), {a, c, a + 1, a + 1, c, c + 1});
+        }
+    Model source{points, faces};
+    auto lease = [&](unsigned version) {
+        return MUST(Asset<Model>::take({Model::assetType, sizeof(Model), alignof(Model), &source, version}));
+    };
+    CollisionIndex index;
+    auto compare = [&](unsigned version, bool grid) {
+        auto asset = lease(version);
+        for (Transform pose : {Transform{}, Transform{{1, 2, 3}, {5, -30, 15}, {-2, .5f, 1}},
+                               Transform{{-2, -1, 0}, {}, {1, 0, 2}}}) {
+            const CollisionGeometry reference(source, pose);
+            const CollisionGeometry accelerated(asset, pose, index);
+            CHECK(accelerated.valid() && index.heightField() == grid && index.hierarchy() != grid);
+            SpatialBounds area;
+            CHECK(accelerated.sweptBounds({0, 0, 1}, area));
+            unsigned hits{};
+            for (unsigned i = 0; i < 300; ++i) {
+                Vec3 from{float(i % 21) - 10, 10, float(i * 17 % 19) - 9};
+                Vec3 delta{i % 4 == 1 ? 5.f : 0.f, -20, i % 7 == 0 ? -4.f : 0.f};
+                auto body = i % 3 == 0 ? Collider3D::box(from, {.3f, .4f, .5f})
+                          : i % 3 == 1 ? Collider3D::capsule(from, .2f, 1) : Collider3D::sphere(from, .25f);
+                body.rotation = {10, 20, 30};
+                const MeshCollider3D surface{.twoSided = i % 5 != 0};
+                const auto a = reference.cast(body, delta, surface);
+                const auto b = accelerated.cast(body, delta, surface);
+                CHECK(a.triangle == b.triangle && a.fraction == b.fraction && a.penetration == b.penetration);
+                CHECK(a.normal.x == b.normal.x && a.normal.y == b.normal.y && a.normal.z == b.normal.z);
+                hits += bool(b);
+            }
+            CHECK(hits);
+        }
+    };
+    compare(1, true);
+    for (auto& v : points) v.y = 0;
+    {
+        auto asset = lease(2);
+        CollisionGeometry ground(asset, {}, index);
+        const auto sphere = Collider3D::sphere({.5f, 1, 0}, .25f);
+        const auto onEdge = ground.cast(sphere, {0, -2, 0}, MeshCollider3D{});
+        CHECK(onEdge && onEdge.normal.y == 1 && onEdge.fraction == .375f);
+        CHECK(!ground.cast(sphere, {0, 2, 0}, MeshCollider3D{}));
+        auto under = sphere;
+        under.center.y = -1;
+        CHECK(!ground.cast(under, {0, 2, 0}, MeshCollider3D{.twoSided = false}));
+        CHECK(ground.cast(under, {0, 2, 0}, MeshCollider3D{}).normal.y == -1);
+        // The projected center misses the tile. Contact is on its rim.
+        const auto rim = ground.cast(Collider3D::sphere({8.15f, 1, .5f}, .25f), {0, -2, 0}, MeshCollider3D{});
+        CHECK(rim && closeEnough(rim.normal.x, .6f) && closeEnough(rim.fraction, .4f));
+    }
+    {
+        auto asset = lease(2);
+        CollisionGeometry mirror(asset, {{}, {}, {-1, 1, 2}}, index);
+        const auto sphere = Collider3D::sphere({-.5f, 1, 0}, .25f);
+        CHECK(!mirror.cast(sphere, {0, -2, 0}, MeshCollider3D{.twoSided = false}));
+        CHECK(mirror.cast(sphere, {0, -2, 0}, MeshCollider3D{}).fraction == .375f);
+    }
+    // Reuse both addresses after reloading an asset. Triangle IDs, including
+    // ties at seams, must follow the new source order, not BVH traversal.
+    std::rotate(faces.begin(), faces.begin() + 6, faces.end());
+    compare(3, false);
+    faces.back() = unsigned(points.size());
+    auto invalid = lease(4);
+    CHECK(!CollisionGeometry(invalid, {}, index).valid());
+    CHECK(!index.heightField() && !index.hierarchy());
+}
+
+void sweptCandidates() {
+    constraints::SweepCandidates candidates;
+    for (unsigned i = 0; i < 128; ++i) candidates.addShot(i);
+    candidates.build<3>([](unsigned i) {
+        return constraints::SweepCandidates::travelled<3>(Collider3D::sphere({float(i), 0, 5}, .3f), {0, 0, -10});
+    });
+    CHECK(candidates.indexed());
+    // Both endpoints miss the translated mesh. The swept volume touches it.
+    const ModelVertex points[]{{-2, -2, 0}, {2, -2, 0}, {0, 2, 0}};
+    const std::uint32_t faces[]{0, 1, 2};
+    const Model model{points, faces};
+    auto asset = MUST(Asset<Model>::take({Model::assetType, sizeof(Model), alignof(Model), &model, 5}));
+    constraints::CollisionCache cache;
+    cache.begin();
+    auto* slot = cache.acquire(asset);
+    CHECK(slot && slot == cache.acquire(asset));
+    CollisionGeometry surface(asset, {{20, 0, 0}, {0, 90, 0}, {-2, 1, 1}}, *slot);
+    SpatialBounds bounds;
+    CHECK(surface.sweptBounds({.9f, 0, 0}, bounds));
+    auto hits = candidates.query(bounds);
+    CHECK(hits.size() == 2 && hits[0] + hits[1] == 41);
+    CHECK(candidates.query(SpatialBounds::around({200, 0, 0}, {1, 1, 1})).empty());
+    CHECK(candidates.query(bounds).size() == 2);
 }
 
 void hull() {
@@ -112,6 +216,8 @@ void hinge2D() {
 
 int main() {
     triangle();
+    indexedSurfaces();
+    sweptCandidates();
     hull();
     constraints3D();
     hinge2D();

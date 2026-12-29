@@ -16,6 +16,7 @@ struct GameBuildPlan {
         std::string id, label, error;
         Path directory, output, memory;
         Args prepare, configure, compile;
+        Args preflight;
     };
 
     static bool file(const Path& path) {
@@ -119,6 +120,13 @@ struct GameBuildPlan {
         result.id = id;
         result.label = target.port.at("name") + " / " + id;
         result.error = recipe.error;
+        if (!debug && !project.sdk.empty()) {
+            const auto script = Path(project.sdk) / "lib/cmake/AlphaEngine/WorldPreflight.cmake";
+            std::error_code error;
+            if (file(script) && std::filesystem::is_directory(project.root / "assets/worlds", error))
+                result.preflight = {project.cmake, "-DROOT=" + project.root.string(), "-DPLATFORM=" + base,
+                                    "-P", script.string()};
+        }
         result.directory = debug ? debugDirectory(project) : directory(project.root, model, id);
         result.output = target.output.empty() ? result.directory : result.directory / target.output;
         if (target.limited)

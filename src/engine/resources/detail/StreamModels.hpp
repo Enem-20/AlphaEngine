@@ -53,34 +53,85 @@ struct StreamFiles {
 struct StreamMesh {
     RegionBuffer bytes;
     Model model;
+
+    bool decode(StreamPayload& input, unsigned vertices, unsigned indices) {
+        std::uint32_t header[3];
+        const auto size = input.size();
+        if (size != 12ull + vertices * sizeof(ModelVertex) + indices * sizeof(std::uint32_t) ||
+            !input.read(header, sizeof(header)) || header[0] != 0x314f4d41 ||
+            header[1] != vertices || header[2] != indices || !bytes.allocate(size - 12) ||
+            !input.read(bytes.data, size - 12)) return false;
+        auto* points = reinterpret_cast<const ModelVertex*>(bytes.data);
+        auto* order = reinterpret_cast<const std::uint32_t*>(bytes.data + vertices * sizeof(ModelVertex));
+        model = {{points, vertices}, {order, indices}};
+        for (auto index : model.indices)
+            if (index >= vertices) return false;
+        return true;
+    }
 };
 
+#if ALPHA_PS1
 inline Result<Asset<Model>> streamedModel(SceneResources::State& state, StreamPayload& input, unsigned vertices,
                                           unsigned indices) {
-    std::uint32_t header[3];
-    const auto size = input.size();
-    if (size != 12ull + vertices * sizeof(ModelVertex) + indices * sizeof(std::uint32_t) ||
-        !input.read(header, sizeof(header)) || header[0] != 0x314f4d41 || header[1] != vertices || header[2] != indices)
-        return fail("Invalid packed world model header");
     bool valid = false;
     auto result = PackedResources::capture<Model, StreamMesh>(state, [&](StreamMesh& storage) {
-        if (storage.bytes.allocate(size - 12) && input.read(storage.bytes.data, size - 12)) {
-            auto* points = reinterpret_cast<const ModelVertex*>(storage.bytes.data);
-            auto* order = reinterpret_cast<const std::uint32_t*>(storage.bytes.data + vertices * sizeof(ModelVertex));
-            storage.model = {{points, vertices}, {order, indices}};
-            valid = true;
-            for (auto index : storage.model.indices)
-                if (index >= vertices) {
-                    valid = false;
-                    break;
-                }
-        }
+        valid = storage.decode(input, vertices, indices);
         return &storage.model;
     });
     if (!result) return fail(result.error());
     if (!valid) return fail("Invalid or oversized streamed model");
     return result;
 }
+#else
+// Worker-owned until the reader future completes. No lease, scene cache or
+// renderer may be touched here. Page types are chosen by the generated catalog.
+class DecodedAsset {
+    StreamMesh mesh_;
+    std::unique_ptr<void, void(*)(void*)> page_{nullptr, nullptr};
+    Status (*insert_)(SceneCache&, const char*, void*){};
+
+public:
+    Status decode(const WorldAsset& asset, StreamPayload input) {
+        if (asset.kind == WorldAssetKind::Texture)
+            return GameMaterials::resolve(asset.path, [&]<class Page>(const char*) -> Status {
+                if (Page::capacity > asset.bytes / 4) return fail("Texture changed. Rebuild world");
+                auto* page = new (std::nothrow) Page;
+                if (!page) return fail("Cannot allocate streamed texture");
+                page_ = {page, [](void* p) { delete static_cast<Page*>(p); }};
+                insert_ = [](SceneCache& cache, const char* path, void* p) -> Status {
+                    auto added = cache.emplace<Page>(path, std::move(*static_cast<Page*>(p)));
+                    if (!added) return fail(added.error());
+                    return {};
+                };
+                return page->decode(input);
+            });
+        auto result = GameMaterials::resolveModel(asset.path,
+            [&]<unsigned V, unsigned I>(const char*) -> Result<Asset<Model>> {
+                if (!mesh_.decode(input, V, I)) return fail("Invalid or oversized streamed model");
+                return Asset<Model>{};
+            });
+        if (!result) return fail(result.error());
+        return {};
+    }
+    Status publish(SceneResources::State& state, SceneCache& cache, const char* path) {
+        if (cache.contains(path)) return {};
+        if (page_) return insert_(cache, path, page_.get());
+        auto model = PackedResources::capture<Model, StreamMesh>(state, [&](StreamMesh& stored) {
+            std::swap(stored.bytes.data, mesh_.bytes.data);
+            stored.model = mesh_.model;
+            return &stored.model;
+        });
+        if (!model) return fail(model.error());
+        if (auto added = cache.add(path, *model); !added) return fail(added.error());
+        return {};
+    }
+    void clear() {
+        page_.reset();
+        mesh_.bytes.clear();
+        mesh_.model = {};
+    }
+};
+#endif
 #endif
 
 // Only the I/O job accesses a borrowed transfer buffer. Cache mutation is
@@ -93,6 +144,9 @@ template <class RuntimeType> class StreamModels {
     RuntimeType* runtime_{};
     const WorldAsset* first_{};
     RegionBuffer files_, buffer_;
+#if !ALPHA_PS1
+    DecodedAsset decoded_;
+#endif
     WorldReader reader_;
     bool issued_{};
 
@@ -101,10 +155,15 @@ template <class RuntimeType> class StreamModels {
     }
 
     Status publish(const WorldAsset& asset) {
+#if ALPHA_PS1
         StreamPayload input{buffer_.data, record(asset).bytes};
+#endif
         return resources_.access(asset.path, [&](const auto& lease, const char* key) -> Status {
             auto& state = PackedResources::storage(lease);
             return state.locked([&](SceneCache& cache) -> Status {
+#if !ALPHA_PS1
+                return decoded_.publish(state, cache, asset.kind == WorldAssetKind::Texture ? streamFile(asset) : key);
+#else
                 if (asset.kind == WorldAssetKind::Texture) {
                     return GameMaterials::resolve(key, [&]<class Page>(const char* path) -> Status {
                         if (cache.contains(path)) return {};
@@ -123,6 +182,7 @@ template <class RuntimeType> class StreamModels {
                 auto added = cache.add(key, *model);
                 if (!added) return fail(added.error());
                 return {};
+#endif
             });
         });
     }
@@ -133,7 +193,14 @@ template <class RuntimeType> class StreamModels {
 #endif
         const auto& file = record(asset);
         if (!buffer_.allocate(file.allocation())) return fail("World transfer memory exhausted");
+#if ALPHA_PS1
         auto status = reader_.begin(*runtime_, streamFile(asset), file, buffer_.data);
+#else
+        auto status = reader_.begin(*runtime_, streamFile(asset), file, buffer_.data,
+            [this, asset](const unsigned char* data, unsigned bytes) {
+                return decoded_.decode(asset, {data, bytes});
+            });
+#endif
         if (!status)
             buffer_.clear();
         else
@@ -161,7 +228,14 @@ template <class RuntimeType> class StreamModels {
         first_ = plan.assets.data();
         return {};
     }
-    unsigned scratch(const WorldAsset& asset) const { return record(asset).allocation(); }
+    unsigned scratch(const WorldAsset& asset) const {
+        const auto bytes = record(asset).allocation();
+#if !ALPHA_PS1
+        // Encoded buffer and temporary page copy never overlap at publication.
+        if (asset.kind == WorldAssetKind::Texture && bytes < asset.bytes) return asset.bytes;
+#endif
+        return bytes;
+    }
 #if !ALPHA_PS1 || (ALPHA_SCENE_WORLD && ALPHA_SCENE_MESH_LOD)
     Status attach(void* context, bool(*request)(void*, const char*)) {
         return resources_.access("world", [&](const auto& lease, const char*) -> Status {
@@ -189,14 +263,24 @@ template <class RuntimeType> class StreamModels {
         }
         auto done = reader_.poll(record(asset), buffer_.data, cancel);
         if (!done || !*done) return done;
-        auto result = cancel ? Status{} : publish(asset);
+#if !ALPHA_PS1
         buffer_.clear();
+#endif
+        auto result = cancel ? Status{} : publish(asset);
+#if ALPHA_PS1
+        buffer_.clear();
+#else
+        decoded_.clear();
+#endif
         issued_ = false;
         if (!result) return fail(result.error());
         return true;
     }
     void finish() {
         reader_.finish();
+#if !ALPHA_PS1
+        decoded_.clear();
+#endif
         buffer_.clear();
         issued_ = false;
     }

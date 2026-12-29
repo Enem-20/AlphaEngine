@@ -129,21 +129,25 @@ public:
         return {};
     }
 
+    // Packed desktop reads may continue straight into decoding on the same job.
+    // The continuation only owns staging data. A successful poll is the handoff.
+    template<class Decode = std::nullptr_t>
     Status begin([[maybe_unused]] auto& runtime, [[maybe_unused]] const char* path, const RegionRecord& record,
-                 unsigned char* dest) {
+                 unsigned char* dest, [[maybe_unused]] Decode decode = {}) {
 #if ALPHA_PS1
         validated_ = 0;
         return transfer_.start(record.first, record.allocation() / GameAssets::sectorBytes, dest);
 #else
         const unsigned bytes = record.bytes;
 #if ALPHA_PACKED_GAME
-        auto task = [name = std::string(path), bytes, dest]() -> Status {
+        auto task = [name = std::string(path), bytes, dest, decode]() -> Status {
             GameAssets pack;
             if (auto status = pack.open(); !status) return status;
             auto file = pack.stream(name.c_str());
             if (!file || file->size() != bytes) return fail("Region changed since indexing");
             auto read = file->read(dest, bytes);
             if (!read || *read != bytes) return fail("Cannot read region");
+            if constexpr (!std::is_same_v<Decode, std::nullptr_t>) return decode(dest, bytes);
             return {};
         };
 #else

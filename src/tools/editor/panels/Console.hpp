@@ -270,7 +270,7 @@ class ConsolePanel {
             if (l.tableColumns) {
                 const int cell = std::clamp((w - 24) / int(l.tableColumns), 7, 9);
                 ui.textWithFont({x + 10, area.y, w - 20, 18}, text, l.heading ? Palette::heading : Palette::text,
-                                "ui/Code.fnt", cell * 36.f / 22);
+                                MonoFont::path, MonoFont::sizeFor(cell));
                 continue;
             }
             auto color = l.level == Output::Error      ? Palette::error

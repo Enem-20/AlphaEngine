@@ -274,23 +274,19 @@ class StageField {
                     }
                     ui.fill(b, Palette::field);
                     ui.outline(b, error.empty() ? Palette::focus : Palette::error);
-                    ui.text({b.x + 6, b.y, b.w - 10, b.h}, input_.text);
+                    TextInput::value(ui, b, input_.text);
                     if (!ui.mouse.down || ui.mouse.released) finish();
                     return;
                 }
                 if (!ui.mouse.down || ui.mouse.released) sliding_ = false;
             }
-            TextInput::field(ui, b, input_, left_, true, "");
+            TextInput::field(ui, b, input_, left_, true, "", start);
             ui.outline(b, error.empty() ? Palette::focus : Palette::error);
-            if (start) {
-                input_.anchor = 0;
-                input_.move(input_.text.size(), true);
-            }
         } else {
             if (!choosing()) ui.cursor(b, type == Type::Number ? CursorShape::ResizeHorizontal : CursorShape::Text);
             ui.fill(b, type == Type::Number && ui.hover(b) ? Palette::background : Palette::field);
             ui.outline(b, Palette::border);
-            ui.text({b.x + 5, b.y, b.w - 8, b.h}, value);
+            TextInput::value(ui, b, value);
         }
     }
 };

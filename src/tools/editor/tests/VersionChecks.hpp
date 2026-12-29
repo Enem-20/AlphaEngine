@@ -8,6 +8,7 @@
 #include "vcs/ProjectReview.hpp"
 #include "vcs/TextDiffChecks.hpp"
 #include "vcs/RepositorySetupChecks.hpp"
+#include "vcs/RepositorySetup.hpp"
 #include "vcs/VersionStudio.hpp"
 #include "vcs/WorkspaceBinding.hpp"
 
@@ -18,6 +19,24 @@ inline Status checkProjectReview() {
     auto runtime = Alpha::Engine::Runtime::create(Alpha::Engine::Config{.workers = 1, .headless = true});
     if (!runtime) return fail(runtime.error());
     Surface ui(*runtime);
+    DropdownList suggestions;
+    suggestions.open(0);
+    suggestions.navigate(Key::Down, 6, 8);
+    suggestions.navigate(Key::Down, 6, 8);
+    if (suggestions.highlighted() != 2) return fail("Lost queued navigation before Enter");
+    for (auto provider : {Provider::Git, Provider::Perforce}) {
+        ui.begin(nullptr);
+        ui.mouse.inside = ui.mouse.pressed = true;
+        ui.mouse.x = provider == Provider::Git ? 2 : 82;
+        ui.mouse.y = 5;
+        constexpr Box git{0, 0, 70, 24}, perforce{80, 0, 90, 24};
+        if (providerTabs(ui, provider, git, perforce, true))
+            return fail("Clicking the current provider must preserve history and filters");
+        auto other = provider == Provider::Git ? Provider::Perforce : Provider::Git;
+        if (providerTabs(ui, other, git, perforce, true) != provider)
+            return fail("Could not switch provider");
+        if (auto s = ui.finish(); !s) return s;
+    }
     GameFrame frame;
     std::optional<Request> clicked;
     auto click = [&](int x, int y) {

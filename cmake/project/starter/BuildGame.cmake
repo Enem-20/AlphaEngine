@@ -162,8 +162,6 @@ if(ALPHA_EDITOR)
     target_sources(${PROJECT_NAME}Play PRIVATE "${editor_sources}/play/ComponentAccess.cpp" ${alpha_component_sources})
     include("${editor_sources}/panels/Profiler.cmake")
     alpha_profile_allocations(${PROJECT_NAME}Play)
-    include("${editor_sources}/ui/CodeFont.cmake")
-    alpha_editor_code_font("${AlphaEngine_DIR}/ui-assets/ui/FiraSans.fnt" "${CMAKE_CURRENT_BINARY_DIR}/bin/assets/ui/Code.fnt")
     target_compile_options(${PROJECT_NAME}Play PRIVATE "$<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>")
     target_include_directories(${PROJECT_NAME}Play PRIVATE src cmake
         "${editor_sources}/play" "${editor_sources}/ui")

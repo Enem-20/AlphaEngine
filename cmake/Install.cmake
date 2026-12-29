@@ -78,6 +78,7 @@ install(FILES "${PROJECT_BINARY_DIR}/AlphaEngineConfigVersion.cmake" DESTINATION
 install(EXPORT AlphaEngineTargets NAMESPACE Alpha:: DESTINATION ${package_dir})
 configure_file(cmake/AlphaEngineConfig.cmake "${PROJECT_BINARY_DIR}/AlphaEngineConfig.cmake" @ONLY)
 install(FILES "${PROJECT_BINARY_DIR}/AlphaEngineConfig.cmake"
+        cmake/WorldPreflight.cmake
         cmake/PlatformAssets.cmake cmake/AlphaModule.cmake cmake/AlphaGame.cmake cmake/Dialogue.cmake cmake/StyleSheet.cmake cmake/DeployRuntime.cmake cmake/SceneScripts.cmake DESTINATION ${package_dir})
 install(DIRECTORY cmake/platforms DESTINATION ${package_dir}
     FILES_MATCHING PATTERN "*.cmake")

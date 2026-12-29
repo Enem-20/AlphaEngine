@@ -2,6 +2,7 @@
 
 #if !ALPHA_PS1
 #include <Alpha/Engine/GameFrame.hpp>
+#include <Alpha/Engine/WorldProfile.hpp>
 #include <Alpha/Contracts/Graphics.hpp>
 #include <algorithm>
 #include <memory>
@@ -49,9 +50,19 @@ private:
     std::shared_ptr<Snapshot> data_;
     std::size_t visible_{};
     bool pending_{};
+    const WorldProfile* world_{};
 
 public:
     FrameCapture() = default;
+    explicit FrameCapture(const WorldProfile& world) noexcept : world_(&world) {}
+    FrameCapture(WorldProfile&&) = delete;
+    const WorldProfile* world() const noexcept { return world_; }
+    static const WorldProfile* world(const GameFrame& frame) noexcept {
+        return frame.capture_ ? frame.capture_->world_ : nullptr;
+    }
+    static const WorldProfile* world(const RenderFrame* frame) noexcept {
+        return frame && frame->capture ? frame->capture->world_ : nullptr;
+    }
     FrameCapture(const FrameCapture&) = delete;
     FrameCapture& operator=(const FrameCapture&) = delete;
 
@@ -72,7 +83,7 @@ public:
         visible_ = data_ ? std::min(count, data_->draws.size()) : 0;
     }
     [[nodiscard]] Scope attach(GameFrame& frame) noexcept {
-        return {data_ ? &frame : nullptr, *this};
+        return {data_ || world_ ? &frame : nullptr, *this};
     }
     std::weak_ptr<const Snapshot> publish(Snapshot result) {
         if (!pending_) return {};

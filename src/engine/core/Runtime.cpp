@@ -4,6 +4,7 @@
 #include "graphics/DebugPresentation.hpp"
 #include "scene/BuiltinCodec.hpp"
 #include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Engine/FrameCapture.hpp>
 #include <Alpha/Engine/detail/ModuleService.hpp>
 
 #include <algorithm>
@@ -197,11 +198,23 @@ Status World::runFrame(float dt, FrameUpdate update) {
         std::vector<OverlayQuad>& overlay;
         ~FrameCleanup() { overlay.clear(); }
     } cleanup{overlay};
+    // Object processors run before the presentation frame is published.
+    // Choose the fast path once per batch, outside the worker's hot loop.
+    const auto* costs = layers ? FrameCapture::world(layers->frame) : FrameCapture::world(host.frame);
+    auto visit = [&](auto work) {
+        if (!costs) return scene.parallelObjects(jobs, modules, work);
+        return scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
+            const auto id = scene.objects[i]->state_->id;
+            Status result;
+            costs->measure(id, [&] { result = work(i); });
+            return result;
+        });
+    };
     if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt, profile); !status) return status;
     if (update.after) {
         if (update.simulate) {
             auto zone = FrameProfiler::zone(profile, "Runtime", "Object scripts");
-            auto status = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
+            auto status = visit([&](std::size_t i) -> Status {
                 auto& object = *scene.objects[i]->state_;
                 auto view = object.view();
                 simulateObject(object, view, dt);
@@ -219,7 +232,7 @@ Status World::runFrame(float dt, FrameUpdate update) {
     const bool simulate = update.simulate && !update.after;
     if (simulate || !processors.empty()) {
         auto zone = FrameProfiler::zone(profile, "Runtime", simulate ? "Object update" : "Object processing");
-        auto status = scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
+        auto status = visit([&](std::size_t i) -> Status {
             auto& object = *scene.objects[i]->state_;
             auto view = object.view();
             if (simulate) simulateObject(object, view, dt);

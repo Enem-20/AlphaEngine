@@ -1737,8 +1737,9 @@ class Workspace {
         const Box content{a, top, w, bottom - top};
         auto view = viewport.fit(content, level, play_.playing() || spatial);
         if (play_.playing()) {
-            play_.view(view);
-            debug_.geometry.begin(runtime_,viewport.area,debug_.ecs.selected());
+            const auto area = ui_.pixels(viewport.area);
+            play_.view({area.x, area.y, unsigned(area.w), unsigned(area.h)});
+            debug_.geometry.begin(runtime_,area,debug_.ecs.selected());
             return {};
         }
         if (previewEnabled_ && !dialogue_.editing(script_)) {
@@ -2300,7 +2301,9 @@ class Workspace {
                 play_.view({0, 0, 1, 1});
         }
         const auto& rendered = objects().view;
-        Camera2D camera = embedded ? Camera2D{} : Camera2D{-rendered.area.x / rendered.scale, -rendered.area.y / rendered.scale, rendered.scale};
+        const auto area = ui_.pixels(rendered.area);
+        const float zoom = rendered.scale * (rendered.area.h > 0 ? float(area.h) / rendered.area.h : 1.f);
+        Camera2D camera = embedded ? Camera2D{} : Camera2D{-area.x / zoom, -area.y / zoom, zoom};
         themes_.beginFrame();
         if (custom) {
             WorkspaceChrome::controls(ui_, frame.drawing.items, frame.pane("CodeNavigation"), script_,
@@ -2502,11 +2505,14 @@ class Workspace {
             else if (!ui_.mouse.down && inspector_.activeKey.empty() && stages_.readyToSave() &&
                      assetWatch_.changed()) indexAssets(true);
         }
-        auto result = debug_.tick(runtime_,play_,[&] {
+        auto overlay = [&] {
             auto& scenes = document_.edit.data.scenes;
             const auto index = unsigned(play_.scene());
             if (index < scenes.size())
                 DebugGeometry::playing(*debug_.geometry.current(),runtime_,play_,scenes[index]);
+        };
+        auto result = dock_.profilePlay(runtime_, play_, [&] {
+            return debug_.tick(runtime_, play_, overlay);
         });
         if (!result && (play_.playing() || styled_)) {
             if (play_.playing())

@@ -2,9 +2,11 @@
 
 #include "ConsoleDock.hpp"
 #include "EditorStyle.hpp"
+#include "WorldProfileChecks.hpp"
 
 namespace Editor {
 inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesystem::path& path, auto frame) {
+    if (auto result = checkWorldProfiler(); !result) return result;
     ui.begin(nullptr);
     auto source = readDocumentFile(EditorStyleSource::initial());
     if (!source) return fail(source.error());
@@ -75,7 +77,7 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
         return fail("Narrow tabs overlap or duplicate the profiler");
     ProfilerPanel panel;
     panel.builds({{"PS1", "test", {}, BuildMemory{2097152, 1048576, 262144}}});
-    for (std::string_view view : {"Memory", "Build"}) {
+    for (std::string_view view : {"Memory", "Build", "World"}) {
         ui.begin(nullptr);
         panel.restore(view, false);
         if (panel.view() != view) return fail("Missing memory view");

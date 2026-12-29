@@ -1,0 +1,91 @@
+#pragma once
+#include "PerforceDirectory.hpp"
+#include "DropdownList.hpp"
+#include "TextInput.hpp"
+
+namespace Editor::Vcs {
+class PerforcePicker {
+    PerforceDirectory directory_;
+    DropdownList list_;
+    std::optional<DirectoryKind> kind_;
+    DirectoryPage page_;
+    std::string status_;
+    Box bounds_{};
+    static constexpr int row = 22;
+    void choose(CodeDocument& field, std::string value) const {
+        if (owns(DirectoryKind::Depots) && field.text.starts_with("//")) {
+            const auto split = field.text.find('/', 2);
+            if (split != std::string::npos && split + 1 < field.text.size())
+                value.replace(value.size() - 4, 4, field.text, split);
+        }
+        field.move(0);
+        field.move(field.text.size(), true);
+        field.replace(value);
+    }
+  public:
+    bool active() const { return kind_.has_value(); }
+    bool owns(DirectoryKind kind) const { return kind_ == kind; }
+    bool captures(const Surface& ui) const { return active() && (ui.hover(bounds_) || list_.dragging()); }
+    void close() {
+        directory_.cancel();
+        kind_.reset();
+        bounds_ = {};
+        page_ = {};
+    }
+    void show(DirectoryQuery query, bool typing) {
+        kind_ = query.kind;
+        list_.open(0);
+        page_ = {};
+        status_ = "Looking up names...   You can keep typing.";
+        directory_.request(std::move(query), typing);
+    }
+    bool key(Key key, CodeDocument& field) {
+        if (!active()) return false;
+        switch (key) {
+        case Key::Up: case Key::Down: case Key::PageUp: case Key::PageDown:
+            list_.navigate(key, (bounds_.h - 2) / row - 1, int(page_.names.size()));
+            return true;
+        case Key::Enter: case Key::NumpadEnter:
+            if (list_.highlighted() < int(page_.names.size())) choose(field, page_.names[list_.highlighted()]);
+            close();
+            return true;
+        default: return false;
+        }
+    }
+    void draw(Surface& ui, const std::filesystem::path& root, Box anchor, CodeDocument& field) {
+        if (!active()) return;
+        if (auto response = directory_.poll(root)) {
+            if (!*response) status_ = response->error();
+            else {
+                page_ = std::move(**response);
+                auto at = std::ranges::find(page_.names, field.text);
+                list_.open(at == page_.names.end() ? 0 : int(at - page_.names.begin()));
+                if (page_.more) status_ = "First 200 results. Type a longer prefix to narrow the list.";
+                else if (!page_.names.empty()) status_ = "Up / Down    Enter to select    Esc to dismiss";
+                else status_ = owns(DirectoryKind::Depots) ? "No matching local depots. Enter a view manually."
+                                                           : "No matches. You can enter a name manually.";
+            }
+        }
+        const int count = int(page_.names.size());
+        const int rows = std::min({6, count, std::max(1, (ui.height - anchor.y - anchor.h - 2) / row - 1)});
+        bounds_ = {anchor.x, anchor.y + anchor.h, anchor.w, (rows + 1) * row + 2};
+        if (bounds_.y + bounds_.h > ui.height) bounds_.y = anchor.y - bounds_.h;
+        auto [x, y, width, height] = bounds_;
+        ui.fill(bounds_, Palette::surface);
+        ui.outline(bounds_, Palette::divider);
+        ui.text({x + 6, y + 1 + rows * row, width - 12, row}, status_, Palette::muted);
+        if (!rows) return;
+        auto content = list_.draw(ui, {x + 1, y + 1, width - 2, rows * row}, rows, count);
+        for (int i = list_.first(); i < list_.first() + rows; ++i) {
+            Box item{content.x, content.y + (i - list_.first()) * row, content.w, row};
+            if (i == list_.highlighted()) ui.fill(item, Palette::accent);
+            ui.text({item.x + 7, item.y, item.w - 14, row}, page_.names[i]);
+            if (ui.click(item)) {
+                choose(field, page_.names[i]);
+                close();
+                return;
+            }
+        }
+    }
+};
+} // namespace Editor::Vcs
