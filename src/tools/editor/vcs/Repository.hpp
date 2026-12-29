@@ -5,6 +5,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Editor::Vcs {
@@ -30,6 +31,12 @@ struct Change {
 struct Revision {
     std::string id, author, date, message;
 };
+struct ProjectPage {
+    static constexpr unsigned limit = 250;
+    std::vector<Revision> history;
+    bool hasMore{};
+};
+using RevisionPair = std::pair<std::string, std::string>;
 struct Snapshot {
     Provider provider{};
     std::string branch;
@@ -55,6 +62,11 @@ class Repository {
     Result<Changelist> create(const std::string& description, std::span<const std::string> paths);
     Result<Changelist> publish(Publish action, const Changelist& expected);
     Result<std::vector<Revision>> history(const std::string& path);
+    // Project history is scoped to the active branch or submitted changelists.
+    // Continue from the first Git SHA or the last P4 @change of the previous page.
+    Result<ProjectPage> projectHistory(const std::string& cursor = {}, std::size_t offset = 0);
+    Result<std::vector<Change>> changes(const std::string& a, const std::string& b);
+    Result<RevisionPair> compare(const Change& change, const std::string& a, const std::string& b);
     // Up to 64 MiB, exact bytes. Project-relative path. Use "work" for local.
     // Git accepts "index", "head", a branch or a commit. Perforce accepts
     // "have", "head", "#n", "n" and "@changelist". Metadata limit is 16 MiB.

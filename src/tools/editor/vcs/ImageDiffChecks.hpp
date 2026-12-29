@@ -28,16 +28,21 @@ inline Status checkImageDiff() {
         Authoring::decodeImage(a, 7))
         return fail("Image comparison validation");
     if (!comparison.load("image.bmp", a, a) || comparison.stats().changed || !comparison.load("image.bmp", a, {}) ||
-        comparison.stats().changed != 2 || !comparison.load("image.bmp", {}, a) || comparison.stats().changed != 2)
+        comparison.stats().removed != 2 || !comparison.load("image.bmp", {}, a) || comparison.stats().added != 2)
         return fail("Image comparison did not handle unchanged or absent revisions");
     if (!comparison.load("image.bmp", a, bitmap(1, 2)) || comparison.stats().total != 3)
         return fail("Image comparison counted pixels outside both revisions");
     b[56] = char(127);
-    if (!comparison.load("image.bmp", a, b) || comparison.stats().changed != 1)
+    if (!comparison.load("image.bmp", a, b) || comparison.stats().modified() != 1)
         return fail("Hidden RGB difference missed");
     b = a;
     b[57] = char(255);
+    if (!comparison.load("image.bmp", b, a) || comparison.stats().removed != 1 || comparison.stats().added ||
+        comparison.stats().modified())
+        return fail("Disappearing texel not classified as removed");
     if (auto s = comparison.load("image.bmp", a, b); !s) return s;
+    if (comparison.stats().removed || comparison.stats().added != 1 || comparison.stats().modified())
+        return fail("Visible texel not classified as added");
     if (comparison.load("bad.png", a, "junk") || comparison.stats().changed != 1 || comparison.stats().width != 2 ||
         comparison.stats().height != 1)
         return fail("Alpha difference lost on invalid reload");
@@ -66,14 +71,23 @@ inline Status checkImageDiff() {
     if (red(180) == red(580) || red(580) != 255 || red(180) == red(190) || !draw() ||
         frame.frame().atlas.revision != original.revision)
         return fail("Split comparison, transparency or idle frame reuse failed");
+    auto border = red(536);
+    if (!draw(275, 13) || red(536) == border || !draw(275, 13) || red(536) != border)
+        return fail("Split image changes cannot be toggled");
     if (!draw(77, 13) || red(380) <= 186 || red(380) >= 255) return fail("Image overlay blend failed");
     if (!draw(137, 13) || red(380) == 255 || !draw(180, 185) || red(380) != 255)
         return fail("Image wipe direction failed");
-    if (!draw(200, 13) || red(380) != 255 || red(430) > 100)
+    if (!draw(200, 13) || red(380) != (ui.color(Palette::success) >> 16) || red(430) > 100)
         return fail("Image heatmap did not distinguish transparency changes");
     auto id = frame.frame().atlas.revision;
     if (!draw(380, 210, 1) || frame.frame().atlas.revision == id)
         return fail("Image zoom did not refresh the comparison");
+    if (!comparison.load("image.bmp", b, a) || !draw(200, 13) || red(380) != (ui.color(Palette::error) >> 16))
+        return fail("Image heatmap did not identify removed pixels");
+    ui.projectColors[Palette::error] = 0x387ab1;
+    if (!draw() || red(380) != 0x38)
+        return fail("Image heatmap did not refresh the removed color after a theme change");
+    if (!comparison.load("image.bmp", a, a) || !draw()) return fail("Identical image comparison failed");
     return {};
 }
 } // namespace Editor::Vcs

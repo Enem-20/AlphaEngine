@@ -1,6 +1,8 @@
 #pragma once
 #include "Surface.hpp"
+#include "TextDiffFields.hpp"
 #include <array>
+#include <span>
 #include <string_view>
 
 namespace Editor::Vcs {
@@ -8,18 +10,26 @@ namespace Editor::Vcs {
 class TextDiff {
     struct Pair {
         int a{}, b{};
+        unsigned offset{};
+        unsigned char fields{};
         bool changed{};
+    };
+    struct Checkpoint {
+        int row, column, byte;
     };
     std::array<std::string_view, 2> data_;
     std::array<std::vector<std::string_view>, 2> lines_;
+    std::array<std::vector<Checkpoint>, 2> offsets_;
     std::vector<Pair> rows_;
+    std::vector<diff_fields::Change> marks_;
     std::vector<int> hunks_;
-    int first_{}, column_{}, columns_{}, added_{}, removed_{};
+    int first_{}, column_{}, columns_{}, added_{}, removed_{}, active_{-1};
     bool bytes_{};
     void split();
     void align();
+    void highlight();
     void changed(int a, int endA, int b, int endB);
-    std::string line(int side, int index) const;
+    std::string line(int side, int index, int width) const;
 
   public:
     void load(std::string_view a, std::string_view b);
@@ -28,5 +38,10 @@ class TextDiff {
     auto hunks() const { return hunks_.size(); }
     int added() const { return added_; }
     int removed() const { return removed_; }
+    std::span<const diff_fields::Change> changes(size_t row) const {
+        if (row >= rows_.size()) return {};
+        const auto& p = rows_[row];
+        return std::span(marks_).subspan(p.offset, p.fields);
+    }
 };
 } // namespace Editor::Vcs

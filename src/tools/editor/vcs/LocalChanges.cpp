@@ -133,13 +133,15 @@ struct Worktree {
         if (stop.stop_requested()) return fail(cancelled);
         std::error_code ec;
         if (!fs::is_directory(fs::symlink_status(root, ec)) || ec) return fail("Cannot inspect workspace");
+        const auto config = ProjectConfig::name().generic_u8string();
+        if (config != u8".p4config") blocked.emplace(config.begin(), config.end());
         std::size_t bytes = 0;
         using Walk = fs::recursive_directory_iterator;
         for (Walk it(root, ec); !ec && it != Walk{}; it.increment(ec)) {
             if (stop.stop_requested()) return fail(cancelled);
             auto filename = it->path().filename().generic_u8string();
             const std::string_view name{reinterpret_cast<const char*>(filename.data()), filename.size()};
-            if (!eligible(name) || temporarySave(name)) {
+            if (filename == config || !eligible(name) || temporarySave(name)) {
                 it.disable_recursion_pending();
                 continue;
             }
@@ -334,9 +336,9 @@ Result<Snapshot> compare(Baseline& base, const Worktree& tree, bool initialized,
 } // namespace
 
 Status LocalChanges::connected(const Snapshot& server) const {
-    ScanLease lease(archive_.folder(), stop_);
+    ScanLease lease(archive_.revisions(), stop_);
     if (!lease) return fail(cancelled);
-    BaselineFile file(archive_.folder(), stop_);
+    BaselineFile file(archive_.revisions(), stop_);
     if (server.provider != Provider::Perforce || !file.safe(root_)) return fail("Perforce local cache unavailable");
     Worktree tree;
     if (auto s = tree.scan(root_, nullptr, stop_); !s) return s;
@@ -349,14 +351,14 @@ void LocalChanges::initialize() const {
     // An existing baseline is compared when the panel opens. Do not walk a
     // large project just to throw away that same comparison on every launch.
     std::error_code ec;
-    if (archive_.folder().empty() || fs::exists(archive_.folder() / baselineName, ec) || ec) return;
+    if (archive_.revisions().empty() || fs::exists(archive_.revisions() / baselineName, ec) || ec) return;
     (void)refresh();
 }
 
 Result<Snapshot> LocalChanges::refresh() const {
-    ScanLease lease(archive_.folder(), stop_);
+    ScanLease lease(archive_.revisions(), stop_);
     if (!lease) return fail(cancelled);
-    BaselineFile file(archive_.folder(), stop_);
+    BaselineFile file(archive_.revisions(), stop_);
     if (!file.safe(root_)) return fail("Perforce local cache unavailable");
     Baseline base;
     auto exists = file.read(base);

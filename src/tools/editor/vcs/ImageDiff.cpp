@@ -1,4 +1,5 @@
 #include "ImageDiff.hpp"
+#include "DiffViewStyle.hpp"
 #include <Alpha/Engine/Authoring/ImageDecode.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
 #include <algorithm>
@@ -22,6 +23,15 @@ unsigned delta(const std::uint8_t* a, const std::uint8_t* b) {
     return unsigned(n);
 }
 
+// A visible texel becoming transparent is a removal even inside the
+// common extent. A hidden RGB edit still belongs to the modified category.
+enum class Edit { Removed, Added, Modified };
+Edit category(const std::uint8_t* a, const std::uint8_t* b) {
+    if (!a || (b && !a[3] && b[3])) return Edit::Added;
+    if (!b || (a[3] && !b[3])) return Edit::Removed;
+    return Edit::Modified;
+}
+
 struct Comparison {
     Image before, after;
     ImageDiff::Stats stats;
@@ -40,7 +50,9 @@ struct Comparison {
         stats.width = std::max(a.width, b.width);
         stats.height = std::max(a.height, b.height);
         stats.total = a.width * a.height + b.width * b.height - w * h;
-        stats.changed = stats.total - w * h;
+        stats.removed = a.width * a.height - w * h;
+        stats.added = b.width * b.height - w * h;
+        stats.changed = stats.removed + stats.added;
         if (a.pixels == b.pixels) return;
         while (w && h) {
             const unsigned cols = (w + 1) / 2, rows = (h + 1) / 2;
@@ -49,7 +61,11 @@ struct Comparison {
                 for (unsigned x = 0; x < w; ++x) {
                     unsigned d;
                     if (heat.empty()) {
-                        d = delta(a.sample(x, y), b.sample(x, y));
+                        auto left = a.sample(x, y), right = b.sample(x, y);
+                        d = delta(left, right);
+                        auto kind = category(left, right);
+                        stats.removed += kind == Edit::Removed;
+                        stats.added += kind == Edit::Added;
                         stats.changed += d != 0;
                     } else
                         d = heat.back().values[y * w + x];
@@ -76,7 +92,8 @@ struct Projection {
     Mode mode{};
     int width{}, height{}, originX{}, originY{}, mix{};
     float zoom{};
-    unsigned backdrop{};
+    unsigned backdrop{}, removed{}, added{}, modified{};
+    bool marks{};
     bool operator==(const Projection&) const = default;
     int pane() const { return mode == Mode::Split ? width / 2 : width; }
     int localX(int x) const { return mode == Mode::Split && x >= pane() ? x - pane() : x; }
@@ -88,7 +105,7 @@ struct Navigator {
     Mode mode{};
     float panX{}, panY{}, zoom{};
     int mix{50};
-    bool panning{}, sliding{};
+    bool panning{}, sliding{}, marks{true};
     float lastX{}, lastY{};
 
     void center(float scale) {
@@ -144,7 +161,8 @@ struct Navigator {
                 int(std::round((box.h - stats.height * z) * .5f + panY)),
                 mix,
                 z,
-                ui.color(Palette::inset)};
+                ui.color(Palette::inset), ui.color(diff_style::ink(false)), ui.color(diff_style::ink(true)),
+                ui.color(Palette::warning), marks};
     }
 };
 
@@ -156,15 +174,34 @@ Pixel over(const std::uint8_t* p, std::uint8_t grey) {
     return result;
 }
 
+Pixel rgb(unsigned color) {
+    return {std::uint8_t(color >> 16), std::uint8_t(color >> 8), std::uint8_t(color), 255};
+}
+
 Pixel shade(const Comparison& images, const Projection& p, int x, int y, unsigned level) {
     const int u = p.column(x), v = p.row(y);
     const auto* a = images.before.sample(u, v);
     const auto* b = images.after.sample(u, v);
-    if (!a && !b) return {std::uint8_t(p.backdrop >> 16), std::uint8_t(p.backdrop >> 8), std::uint8_t(p.backdrop), 255};
+    if (!a && !b) return rgb(p.backdrop);
     const auto checker = std::uint8_t(((p.localX(x) / 10 ^ y / 10) & 1) ? 145 : 186);
     switch (p.mode) {
-    case Mode::Split:
-        return over(x < p.pane() ? a : b, checker);
+    case Mode::Split: {
+        bool after = x >= p.pane();
+        auto own = after ? b : a;
+        auto original = over(own, checker);
+        if (!p.marks || !own || !images.difference(u, v, level)) return original;
+        // At high zoom outline the texel without hiding its actual RGBA.
+        // At overview scale use a tint, preserving isolated changes via max pooling.
+        if (p.zoom >= 6) {
+            float dx = p.localX(x) + .5f - p.originX - u * p.zoom, dy = y + .5f - p.originY - v * p.zoom;
+            if (dx > 1 && dx < p.zoom - 1 && dy > 1 && dy < p.zoom - 1) return original;
+        }
+        const auto kind = category(a, b);
+        if ((after && kind == Edit::Removed) || (!after && kind == Edit::Added)) return original;
+        const auto accent = rgb(kind == Edit::Modified ? p.modified : after ? p.added : p.removed);
+        for (int i = 0; i < 3; ++i) original[i] = std::uint8_t((original[i] + 2 * accent[i]) / 3);
+        return original;
+    }
     case Mode::Wipe:
         return over(x < p.width * p.mix / 100 ? a : b, checker);
     case Mode::Overlay: {
@@ -175,10 +212,13 @@ Pixel shade(const Comparison& images, const Projection& p, int x, int y, unsigne
     }
     case Mode::Heat: {
         const auto d = images.difference(u, v, level);
-        if (d) return {std::uint8_t(172 + 83 * d / 255), std::uint8_t(65 + 162 * d / 255), 46, 255};
-        auto color = over(a, checker);
-        auto grey = std::uint8_t((color[0] + 2 * color[1] + color[2]) / 16 + 12);
-        return {grey, grey, grey, 255};
+        const auto kind = category(a, b);
+        if (kind == Edit::Added) return rgb(p.added);
+        if (kind == Edit::Removed) return rgb(p.removed);
+        if (d) return rgb(diff_style::mix(p.backdrop, p.modified, 132 + 124 * d / 255));
+        const auto color = over(a, checker);
+        const auto grey = (color[0] + 2 * color[1] + color[2]) / 4;
+        return rgb(diff_style::mix(p.backdrop, grey * 0x010101u, 44));
     }
     }
     return {};
@@ -256,6 +296,10 @@ struct ImageDiff::View {
         mode(Mode::Overlay, 65, "Overlay");
         mode(Mode::Wipe, 46, "Wipe");
         mode(Mode::Heat, 70, "Heatmap");
+        if (nav.mode == Mode::Split && b.w >= 407) {
+            if (ui.button({x, b.y + 4, 62, 23}, "Marks", nav.marks)) nav.marks = !nav.marks;
+            x += 65;
+        }
         const int end = b.x + b.w;
         if (b.w >= 346 && ui.button({end - 89, b.y + 4, 40, 23}, "1:1")) nav.center(1);
         if (ui.button({end - 45, b.y + 4, 41, 23}, "Fit")) nav.center(0);
@@ -275,11 +319,13 @@ struct ImageDiff::View {
             ui.fill({sx, sy + 10, amount, 3}, Palette::focus);
             ui.fill({sx + amount - 3, sy + 4, 6, 15}, Palette::heading);
             ui.text({sx + slider.w + 9, sy, 47, 23}, std::to_string(nav.mix) + "%", Palette::secondary);
-        } else {
-            if (b.h > 31)
-                ui.text({b.x + 8, b.y + 31, b.w - 16, 23}, "Wheel to zoom    Drag to pan", Palette::secondary);
-            else if (b.w >= 602)
-                ui.text({x + 11, b.y + 4, end - x - 110, 23}, "Wheel to zoom    Drag to pan", Palette::secondary);
+        } else if (b.h > 31 || b.w >= 535) {
+            auto sx = b.h > 31 ? b.x + 7 : x + 10;
+            auto sy = b.h > 31 ? b.y + 31 : b.y + 4;
+            auto space = end - sx - (b.h > 31 ? 8 : 97);
+            ui.fill({sx,sy + 7,9,9},Palette::warning);
+            ui.text({sx + 15,sy,space - 15,23}, std::to_string(images.stats.modified()) +
+                (space >= 390 ? " modified    Wheel to zoom    Drag to pan" : " modified"), Palette::warning);
         }
     }
 
@@ -288,8 +334,14 @@ struct ImageDiff::View {
         int y = area.y - 27;
         ui.fill({area.x, y, area.w, 27}, Palette::section);
         const int mid = area.x + area.w / 2;
-        ui.text({area.x + 8, y, area.w / 2 - 12, 27}, "Before   " + resolution(images.before), Palette::text);
-        ui.text({mid + 8, y, area.w / 2 - 12, 27}, "After   " + resolution(images.after), Palette::text);
+        auto caption = [&](int x, bool after, unsigned count, const Image& image) {
+            std::string label = after ? "B    + Added    " : "A    - Removed    ";
+            label += std::to_string(count);
+            if (area.w >= 570) label += "     " + resolution(image);
+            diff_style::heading(ui, {x, y, area.w / 2 - 1, 27}, after, label);
+        };
+        caption(area.x, false, stats.removed, images.before);
+        caption(mid, true, stats.added, images.after);
         if (p.mode == Mode::Split || p.mode == Mode::Wipe) {
             int line = p.mode == Mode::Split ? mid : area.x + area.w * p.mix / 100;
             ui.fill({std::clamp(line, area.x, area.x + area.w - 2), area.y, 2, area.h}, Palette::focus);
@@ -301,7 +353,7 @@ struct ImageDiff::View {
         std::snprintf(info, sizeof info, "%u / %u changed   %.2f%%    %.1f%% zoom", stats.changed, stats.total,
                       100. * stats.changed / stats.total, 100. * p.zoom);
         ui.text({area.x + 7, bottom, area.w - 14, 25}, info, Palette::heading);
-        std::string hint = p.mode == Mode::Heat   ? "Peak RGBA change    Dark = unchanged"
+        std::string hint = p.mode == Mode::Heat   ? "Tinted = modified RGBA    Grey = unchanged"
                            : p.mode == Mode::Wipe ? "Drag to wipe    MMB to pan"
                                                   : "Hover to inspect RGBA";
         if (ui.hover(area)) {
@@ -364,7 +416,7 @@ void ImageDiff::draw(Surface& ui, GameFrame& frame, Box box) {
         ui.text(box, view_ ? "Enlarge the comparison" : "No image loaded", Palette::secondary, true);
         return;
     }
-    int bar = box.w < 475 ? 56 : 31;
+    int bar = box.w < 535 ? 56 : 31;
     view_->controls(ui, {box.x, box.y, box.w, bar});
     Box area{box.x, box.y + bar + 27, box.w, box.h - bar - 27 - (box.w < 730 ? 49 : 26)};
     auto p = view_->nav.interact(ui, area, view_->images.stats);

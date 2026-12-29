@@ -1,4 +1,5 @@
 #include "ModelDiff.hpp"
+#include "DiffViewStyle.hpp"
 #include <Alpha/Engine/Authoring/AnimationGLTF.hpp>
 #include <Alpha/Engine/Authoring/ModelImport.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
@@ -146,11 +147,7 @@ struct Correspondence {
     }
 };
 
-unsigned blend(unsigned from,unsigned to,unsigned amount) {
-    const unsigned bg=256-amount;
-    return (((from&0xff00ff)*bg+(to&0xff00ff)*amount)&0xff00ff00u)>>8 |
-           (((from&0xff00)*bg+(to&0xff00)*amount)&0xff0000u)>>8;
-}
+using diff_style::mix;
 struct Colors {
     unsigned backdrop,shade,edge,common,oldFace,newFace;
     bool operator==(const Colors&) const = default;
@@ -225,8 +222,8 @@ class Raster {
                 float z=w*a.z+u*b.z+v*c.z;
                 if (z<depth_[offset]) continue;
                 depth_[offset]=z;
-                auto value=blend(colors_.shade,color,unsigned(90+166*std::min(1.f,w*a.light+u*b.light+v*c.light)));
-                if (camera_.wire && (u<uWire || v<vWire || w<wWire)) value=blend(value,colors_.edge,184);
+                auto value=mix(colors_.shade,color,unsigned(132+124*std::clamp(w*a.light+u*b.light+v*c.light,0.f,1.f)));
+                if (camera_.wire && (u<uWire || v<vWire || w<wWire)) value=mix(value,colors_.edge,184);
                 color_[offset]=value;
             }
         }
@@ -283,7 +280,7 @@ public:
         color_=*image_;
         depth_.assign(w*h,-1.e30f);
         for (int y=0;y<h;++y) {
-            auto tint=blend(colors.backdrop,colors.shade,unsigned(160*y/h));
+            auto tint=mix(colors.backdrop,colors.shade,unsigned(160*y/h));
             std::fill_n(color_.begin()+y*w,w,tint);
         }
         paint(data[1],1);
@@ -307,13 +304,14 @@ public:
     }
 };
 
-std::string label(ModelDiff::Counts data,bool after,bool compact) {
-    const char* sign=after ? "+" : "-";
-    std::string result=after ? "After" : "Before";
-    if (!data.triangles) return result+"    No model";
-    result+="    "+std::to_string(data.triangles)+" tris  ("+sign+std::to_string(data.changedTriangles)+")";
-    if (!compact)
-        result+="    "+std::to_string(data.vertices)+" vertices  ("+sign+std::to_string(data.changedVertices)+")";
+std::string label(ModelDiff::Counts data, bool after, int width) {
+    std::string result = after ? "B   + Added" : "A   - Removed";
+    if (!data.triangles) return std::string(after ? "B" : "A") + "    No model";
+    result += "   " + std::to_string(data.changedTriangles);
+    if (width >= 270)
+        result += " / " + std::to_string(data.triangles) + " tris";
+    if (width >= 460)
+        result += "    " + std::to_string(data.changedVertices) + " / " + std::to_string(data.vertices) + " vertices";
     return result;
 }
 }
@@ -380,21 +378,22 @@ void ModelDiff::draw(Surface& ui,GameFrame& frame,Box b) {
     if (b.w>=455) toggle(73,"Vertices",cam.points);
     if (ui.button({b.x+b.w-56,top,52,23},"Fit")) cam.fit();
     if (b.w>=805) ui.text({left+13,top,b.x+b.w-left-76,23},"Drag to orbit    Wheel to zoom    MMB to pan",Palette::secondary);
-    bool compact=b.w<810;
+    if (b.w>=940) {
+        ui.fill({b.x+b.w-208,top+7,9,9},Palette::muted);
+        ui.text({b.x+b.w-192,top,130,23},cam.changes ? "Common hidden" : "Unchanged",Palette::secondary);
+    }
     Box area{b.x,b.y+61,b.w,b.h-61};
     cam.interact(ui,area);
     ui.fill({b.x,b.y+31,b.w,30},Palette::section);
     auto stat=[&](int x,bool after) {
         auto data=after ? view_->counts.after : view_->counts.before;
-        auto color=after ? Palette::success : Palette::error;
-        ui.fill({x+10,b.y+43,8,8},color);
-        ui.text({x+25,b.y+35,b.w/2-28,22},label(data,after,compact),Palette::text);
+        diff_style::heading(ui, {x,b.y+33,b.w/2-1,26}, after, label(data,after,b.w/2));
     };
     stat(b.x,false);
     stat(b.x+b.w/2,true);
     view_->raster.update(area,cam,view_->meshes,
         {ui.color(Palette::surface),ui.color(Palette::inset),ui.color(Palette::divider),
-         ui.color(Palette::axisZ),ui.color(Palette::error),ui.color(Palette::success)});
+         ui.color(Palette::muted),ui.color(diff_style::ink(false)),ui.color(diff_style::ink(true))});
     if (!view_->raster.show(frame,ui.absolute(area)))
         ui.text(area,"Model diff texture unavailable",Palette::error,true);
 }

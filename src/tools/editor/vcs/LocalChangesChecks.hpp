@@ -129,7 +129,7 @@ inline Status checkLocalChanges() {
         return fail("Cancelled status replaced the local baseline");
     if (auto s = client.connected(clean); !s) return s;
     auto reset = client.refresh();
-    if (!reset || !reset->changes.empty() || !writeDocumentFile(archive.folder() / "worktree-v1", "partial") ||
+    if (!reset || !reset->changes.empty() || !writeDocumentFile(archive.revisions() / "worktree-v1", "partial") ||
         client.refresh())
         return fail("Incomplete offline data treated as a clean workspace");
     return {};

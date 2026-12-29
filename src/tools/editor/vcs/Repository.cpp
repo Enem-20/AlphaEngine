@@ -1,9 +1,7 @@
 #include "Repository.hpp"
 #include "OfflineEdits.hpp"
-#include "../core/ToolProcess.hpp"
-#include <Alpha/Json/Json.hpp>
-#include <charconv>
-#include <ctime>
+#include "RepositoryCommands.hpp"
+#include "ProjectHistory.hpp"
 #include <fstream>
 #include <map>
 #include <set>
@@ -11,154 +9,7 @@
 namespace Editor::Vcs {
 namespace {
 using Alpha::Engine::fail;
-namespace fs = std::filesystem;
-using Args = std::vector<std::string>;
-using Records = std::vector<Alpha::Json::Value>;
-constexpr std::size_t maxBytes = 64 * 1024 * 1024, maxMetadata = 16 * 1024 * 1024;
-std::string utf8(const fs::path& path) {
-    const auto s = path.generic_u8string();
-    return {reinterpret_cast<const char*>(s.data()), s.size()};
-}
-std::string next(std::string_view& text, char delim = '\0') {
-    auto end = text.find(delim);
-    auto part = text.substr(0, end);
-    text = end == text.npos ? std::string_view{} : text.substr(end + 1);
-    return std::string(part);
-}
-void strip(std::string& text) {
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
-        text.pop_back();
-}
-Result<fs::path> projectDirectory(const fs::path& path) {
-    std::error_code ec;
-    auto root = fs::canonical(path, ec);
-    if (ec || !fs::is_directory(root, ec) || ec) return fail("Invalid project root");
-    return root;
-}
-// A 'where' path may end in a wildcard or refer to a directory not synced yet.
-// Compare components without resolving that suffix on disk.
-bool within(const fs::path& directory, const fs::path& path) {
-    auto it = path.begin();
-    for (const auto& part : directory) {
-        if (it == path.end()) return false;
-#ifdef _WIN32
-        if (CompareStringOrdinal(part.c_str(), -1, it->c_str(), -1, TRUE) != CSTR_EQUAL) return false;
-#else
-        if (part != *it) return false;
-#endif
-        ++it;
-    }
-    return true;
-}
-bool safe(const fs::path& root, const std::string& relative) {
-    if (relative.empty() || relative.contains('\0') || relative.contains('\\') || relative.contains(':')) return false;
-    auto file = pathFromUtf8(relative);
-    if (file.empty() || file.has_root_path() || file != file.lexically_normal() || !file.has_filename()) return false;
-    for (auto& segment : file) {
-        auto part = utf8(segment);
-        for (auto& ch : part)
-            if (ch >= 'A' && ch <= 'Z') ch = char(ch + ('a' - 'A'));
-        if (part == ".." || part == "." || part == ".git") return false;
-    }
-    std::error_code ec;
-    const auto path = root / file;
-    return fs::weakly_canonical(path, ec) == path && !ec && !fs::is_symlink(path, ec);
-}
-std::string field(const Alpha::Json::Value& record, const std::string& key) {
-    if (auto* value = record.find(key)) {
-        if (auto* s = value->getIf<std::string>()) return *s;
-        if (auto* i = value->getIf<std::int64_t>()) return std::to_string(*i);
-        if (auto* u = value->getIf<std::uint64_t>()) return std::to_string(*u);
-    }
-    return {};
-}
-std::string date(std::string text) {
-    std::time_t stamp{};
-    if (std::from_chars(text.data(), text.data() + text.size(), stamp).ec != std::errc{}) return text;
-    std::tm utc{};
-#ifdef _WIN32
-    if (gmtime_s(&utc, &stamp)) return text;
-#else
-    if (!gmtime_r(&stamp, &utc)) return text;
-#endif
-    char buffer[32]{};
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
-    return buffer;
-}
-
-// The tool always receives an argument vector. Only protocol records or raw
-// file bytes are returned. A server diagnostic may contain a ticket or a URL.
-struct Commands {
-    const fs::path& root;
-    std::stop_token stop;
-    Result<std::string> run(std::string name, Args options, const Args& args, bool structured = false,
-                            std::string_view input = {}) const {
-        if (stop.stop_requested()) return fail("Version control cancelled");
-        Args command{name};
-#ifdef _WIN32
-        wchar_t executable[32768];
-        auto* path = _wgetenv(L"PATH");
-        const auto n = path && *path ? SearchPathW(path, name == "git" ? L"git.exe" : L"p4.exe", nullptr,
-                                                   std::size(executable), executable, nullptr)
-                                     : 0;
-        if (!n || n >= std::size(executable)) return fail("Install " + name + " and add it to PATH");
-        command.front() = utf8(fs::path(executable));
-#endif
-        if (name == "p4") {
-            command.emplace_back("-r0"); // No implicit reconnect or replay of an open command.
-            command.emplace_back("-vnet.maxwait=6");
-        }
-        command.insert(command.end(), options.begin(), options.end());
-        command.insert(command.end(), args.begin(), args.end());
-        std::string bytes;
-        using Clock = std::chrono::steady_clock;
-        const bool upload = name == "p4" && !args.empty() && (args.front() == "submit" || args.front() == "shelve");
-        const auto end = Clock::now() + std::chrono::seconds(upload ? 120 : name == "p4" ? 6 : 20);
-        auto stopped = [&] { return stop.stop_requested() || Clock::now() >= end; };
-        const bool blob = !args.empty() && (args.front() == "cat-file" || args.front() == "print");
-        auto result =
-            ToolProcess{}.run(command, bytes, stopped, name, !structured, blob ? maxBytes : maxMetadata, input);
-        if (stopped())
-            return fail(stop.stop_requested() ? "Version control cancelled" : "Version control command timed out");
-        if (!blob && bytes.size() >= maxMetadata) return fail("Version control metadata exceeds 16 MiB");
-        if (structured) {
-            if (!result && (bytes.contains("Connect to server failed") || bytes.contains("TCP receive failed") ||
-                            bytes.contains("TCP connect to") || bytes.contains("Connection reset")))
-                return fail("Perforce offline. Check P4PORT or the network connection");
-            if (bytes.contains("login") || bytes.contains("P4PASSWD") || bytes.contains("password invalid"))
-                if (!result || bytes.contains("\"severity\":3"))
-                    return fail("Perforce session expired. Run p4 login in Terminal");
-            if (bytes.contains("P4TRUST") || bytes.contains("p4 trust"))
-                return fail("Check Perforce server trust in Terminal");
-        }
-        if (!result) return fail(result.error());
-        return bytes;
-    }
-    Result<std::string> git(const Args& args) const {
-        return run("git", {"--no-pager", "--literal-pathspecs", "--no-optional-locks", "-C", utf8(root)}, args);
-    }
-    Result<Records> p4(const Args& args, bool tolerateMissing = false) const {
-        auto output = run("p4", {"-d", utf8(root), "-ztag", "-Mj"}, args, true);
-        if (!output) return fail(output.error());
-        std::string_view lines = *output;
-        Records records;
-        while (!lines.empty()) {
-            auto line = next(lines, '\n');
-            if (line.empty()) continue;
-            auto record = Alpha::Json::Codec{}.parse(line);
-            if (!record) return fail("Invalid response from p4. Check P4PORT and P4CLIENT");
-            auto severity = field(*record, "severity");
-            if (!severity.empty()) {
-                if (tolerateMissing && field(*record, "generic") == "17" && severity == "2") continue;
-                if (severity >= "2")
-                    return fail("Perforce operation failed. Check workspace mapping, login and permissions");
-            }
-            records.push_back(std::move(*record));
-        }
-        return records;
-    }
-};
-
+using namespace cli;
 struct Git {
     const Commands& cli;
     Result<Snapshot> status() const {
@@ -303,56 +154,7 @@ struct Perforce {
         if (ec) return {};
         return key + std::to_string(size) + "/" + std::to_string(time.time_since_epoch().count());
     }
-    static std::string escape(const fs::path& name) {
-        const auto input = utf8(name);
-        std::string result;
-        for (auto c : input)
-            switch (c) {
-            case '%':
-                result += "%25";
-                break;
-            case '#':
-                result += "%23";
-                break;
-            case '@':
-                result += "%40";
-                break;
-            case '*':
-                result += "%2A";
-                break;
-            default:
-                result += c;
-            }
-        return result;
-    }
-    Status verifyWorkspace() const {
-        const auto info = cli.p4({"info"});
-        if (!info) return fail(info.error());
-        if (info->size() != 1) return fail("Cannot identify the Perforce workspace");
-        const auto client = field(info->front(), "clientName");
-        const auto root = field(info->front(), "clientRoot");
-        if (client.empty() || client == "*unknown*" || root.empty())
-            return fail("Configure P4CLIENT for this project");
-        // A null client root is allowed on Windows with multiple drive mappings.
-        if (root != "null") {
-            const auto workspace = projectDirectory(pathFromUtf8(root));
-            if (!workspace || !within(*workspace, cli.root))
-                return fail("Project outside the Perforce workspace root");
-        }
-        if (utf8(cli.root).contains("...")) return fail("Unsupported Perforce project path");
-        const auto mappings = cli.p4({"where", escape(cli.root) + "/..."}, true);
-        if (!mappings) return fail(mappings.error());
-        // The project may contain several independently mapped subtrees and
-        // exclusions. Merely finding a client or an 'unmap' row is insufficient.
-        const auto prefix = "//" + client + "/";
-        for (const auto& row : *mappings) {
-            if (row.find("unmap") || !field(row, "clientFile").starts_with(prefix) ||
-                !field(row, "depotFile").starts_with("//")) continue;
-            const auto local = pathFromUtf8(field(row, "path")).lexically_normal();
-            if (within(cli.root, local)) return {};
-        }
-        return fail("Project not mapped in the Perforce workspace view");
-    }
+    Status verifyWorkspace() const { return cli.verifyWorkspace(); }
     Result<Snapshot> status() const {
         auto info = cli.p4({"info"});
         if (!info) return fail(info.error());
@@ -369,6 +171,7 @@ struct Perforce {
             result.branches.emplace_back("CL " + field(row, "change") + "  " + desc);
         }
         auto scope = escape(cli.root) + "/...";
+        const auto config = ProjectConfig::name();
         auto list = [&](Args args, bool opened) -> Status {
             auto records = cli.p4(args, true);
             if (!records) return fail(records.error());
@@ -377,6 +180,12 @@ struct Perforce {
                 if (file.empty()) continue;
                 auto path = utf8(file.lexically_relative(cli.root));
                 if (!safe(cli.root, path) || path.contains("...")) continue;
+                // Local connection settings and credentials must not become
+                // automatic suggestions. Explicitly opened files stay visible.
+                if (!opened && field(row, "action") == "add" && !path.contains('/') &&
+                    (within(config, file.filename()) || within(".p4config", file.filename()) ||
+                     within(".p4tickets", file.filename()) || within(".p4trust", file.filename())))
+                    continue;
                 if (auto s = remember(file, row, opened && !field(row, "action").empty()); !s) return s;
                 result.changes.push_back({path,
                                           field(row, "action"),
@@ -493,7 +302,7 @@ struct Pending {
     Result<std::map<std::string, Open>> opened(const std::string& id) const {
         Args args{"fstat", "-Ro", "-T", "depotFile,clientFile,action,change,workRev,haveRev,type"};
         if (id != "default") args.insert(args.end(), {"-e", id});
-        args.push_back(Perforce::escape(cli.root) + "/...");
+        args.push_back(escape(cli.root) + "/...");
         auto files = cli.p4(args, true);
         if (!files) return fail(files.error());
         std::map<std::string, Open> result;
@@ -721,6 +530,31 @@ Result<std::vector<Revision>> Repository::history(const std::string& path) {
         return fail("Unsafe project file");
     Commands cli{root_, cancel_};
     return *backend == Provider::Git ? Git{cli}.history(path) : Perforce{cli}.history(path);
+}
+Result<ProjectPage> Repository::projectHistory(const std::string& cursor, std::size_t offset) {
+    auto provider = resolve();
+    if (!provider) return fail(provider.error());
+    Commands commands{root_, cancel_};
+    if (*provider == Provider::Git) return project::GitProject{commands}.history(cursor, offset);
+    return project::PerforceProject{commands}.history(cursor);
+}
+Result<std::vector<Change>> Repository::changes(const std::string& a, const std::string& b) {
+    auto provider = resolve();
+    if (!provider) return fail(provider.error());
+    Commands commands{root_, cancel_};
+    if (*provider == Provider::Git) return project::GitProject{commands}.changes(a, b);
+    return project::PerforceProject{commands}.changes(a, b);
+}
+Result<RevisionPair> Repository::compare(const Change& change, const std::string& a, const std::string& b) {
+    auto provider = resolve();
+    if (!provider) return fail(provider.error());
+    Commands commands{root_, cancel_};
+    const bool git = *provider == Provider::Git;
+    if (git ? !project::gitId(a) || !project::gitId(b) : !project::changelist(a) || !project::changelist(b))
+        return fail("Select two valid project revisions");
+    return project::compare(change, a, b, [&](const std::string& path, const std::string& id) {
+        return git ? project::GitProject{commands}.read(path, id) : project::PerforceProject{commands}.read(path, id);
+    });
 }
 Result<std::string> Repository::read(const std::string& path, const std::string& revision) {
     auto backend = resolve();

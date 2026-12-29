@@ -1,5 +1,7 @@
 #include "VersionStudio.hpp"
 #include "RevisionJob.hpp"
+#include "ProjectReview.hpp"
+#include "RepositorySetup.hpp"
 #include "LocalArchive.hpp"
 #include "ConnectionWatch.hpp"
 #include "WorkspaceBinding.hpp"
@@ -12,47 +14,7 @@ std::string textPath(const Path& path) {
     auto data = path.generic_u8string();
     return {reinterpret_cast<const char*>(data.data()), data.size()};
 }
-std::string shortId(const std::string& rev) {
-    if (rev == "local-add") return "Local add";
-    if (rev == "work") return "Working copy";
-    if (rev == "head") return "Head";
-    if (rev == "have") return "Have";
-    if (rev == "index") return "Index";
-    return rev.substr(0, 12);
-}
-std::string tail(const std::string& path, int width) {
-    size_t n = std::max(5, width / 8);
-    if (path.size() <= n) return path;
-    auto i = path.size() - n + 3;
-    while (i < path.size() && (path[i] & 0xc0) == 0x80)
-        ++i;
-    return "..." + path.substr(i);
-}
-int scroll(Surface& ui, Box area, int& first, int rows, int height) {
-    int visible = std::max(1, area.h / height);
-    first = std::clamp(first + ui.scroll(area) * 3, 0, std::max(0, rows - visible));
-    if (rows > visible) {
-        Box track{area.x + area.w - 9, area.y, 8, area.h};
-        int h = std::clamp(int(float(area.h) * visible / rows), 10, area.h);
-        if (ui.hover(track) && (ui.gestures.held & LeftButton))
-            first = std::clamp(int((ui.mouse.y - track.y - h * .5f) * (rows - visible) / std::max(1, area.h - h)), 0,
-                               rows - visible);
-        ui.fill(track, Palette::inset);
-        ui.fill({track.x, track.y + int(float(first) * (area.h - h) / (rows - visible)), track.w, h}, Palette::muted);
-    }
-    return std::min(rows, first + visible);
-}
-void typeString(std::string& value, const std::vector<TextInput::Input>& events) {
-    for (const auto& event : events) {
-        if (event.key.scancode == Key::Backspace && !value.empty()) {
-            size_t i = value.size() - 1;
-            while (i && (value[i] & 0xc0) == 0x80)
-                --i;
-            value.resize(i);
-        } else if (value.size() + event.text.size() < 512 && event.text.find_first_of("\r\n") == std::string::npos)
-            value += event.text;
-    }
-}
+using namespace revision_ui;
 } // namespace
 
 struct VersionStudio::State {
@@ -69,6 +31,8 @@ struct VersionStudio::State {
     std::optional<size_t> current;
     RevisionJob job;
     ConnectionWatch connection;
+    RepositorySetup setup;
+    std::optional<ProjectReview> project;
     Kind pending{};
     int top{}, bottom{}, review{};
     bool active{true}, offline{}, localOriginal{}, locked{}, branches{}, filtering{}, writing{}, danger{}, failed{},
@@ -93,7 +57,12 @@ struct VersionStudio::State {
     void submit(Request request) {
         if (busy()) return;
         pending = request.kind;
-        if (pending != Kind::Compare && pending != Kind::History) connection.cancel();
+        if (project) {
+            // Opening or refreshing always attempts a live read. Once the
+            // server has failed, browse cached pairs while the probe retries.
+            if (pending != Kind::ProjectHistory || request.offset) request.offline = offline;
+        } else if (pending != Kind::Compare && pending != Kind::History)
+            connection.cancel();
         elapsed = 0;
         failed = false;
         if (pending != Kind::Compare) message.clear();
@@ -101,6 +70,8 @@ struct VersionStudio::State {
     }
     void refresh(Provider provider) {
         if (busy()) return;
+        project.reset();
+        filtering = false;
         if (provider != repo.provider) {
             selected.clear();
             repo = Snapshot{provider};
@@ -114,6 +85,14 @@ struct VersionStudio::State {
         }
         // The file list is always available first. A slow depot cannot hold it up.
         submit({.kind = Kind::Refresh, .provider = provider, .offline = provider == Provider::Perforce});
+    }
+    void showHistory() {
+        if (busy()) return;
+        connection.cancel();
+        filtering = false;
+        comparison.reset();
+        list.reset();
+        submit(project.emplace().history(repo.provider));
     }
     void compare() {
         if (path.empty() || busy()) return;
@@ -164,11 +143,17 @@ struct VersionStudio::State {
     void receive() {
         auto done = job.take();
         if (!done) {
-            done = connection.poll(root, !busy() && !closing && !confirm && !filtering && p4());
+            done = connection.poll(root, !busy() && !closing && !confirm && !filtering && !setup.active() && p4());
             if (!done) return;
             if (!done->state) {
                 // Do not replace the visible diff or an actionable error on a retry.
                 if (!failed) message = std::move(done->error);
+                return;
+            }
+            if (project) {
+                offline = false;
+                if (!failed) message.clear();
+                // Never replace a submitted comparison with working files.
                 return;
             }
             pending = Kind::Probe;
@@ -194,6 +179,7 @@ struct VersionStudio::State {
             if (pending == Kind::Probe) top = savedTop;
             if (path.empty() && !repo.changes.empty()) path = repo.changes.front().path;
         }
+        if (project && p4() && !done->offline && done->error.empty()) offline = false;
         if (done->offline) {
             offline = true;
             if (p4()) connection.start(pending == Kind::Refresh);
@@ -233,7 +219,9 @@ struct VersionStudio::State {
             if (pending == Kind::History && !closing) compare();
             return;
         }
-        if (pending == Kind::History) {
+        if (project) {
+            if (auto request = project->receive(pending, *done)) submit(std::move(*request));
+        } else if (pending == Kind::History) {
             log = std::move(done->history);
             compare();
         } else if (pending == Kind::Compare) {
@@ -361,10 +349,22 @@ struct VersionStudio::State {
         if (ui.button({310, 8, 100, 28}, busy() ? "Cancel" : "Refresh")) {
             if (busy())
                 job.cancel();
+            else if (project)
+                showHistory();
             else
                 refresh(repo.provider);
         }
-        const int start = 425;
+        if (ui.button({424, 8, 91, 28}, "Changes", !project, !busy()) && project)
+            refresh(repo.provider);
+        if (ui.button({519, 8, 143, 28}, "Project history", bool(project), !busy()) && !project)
+            showHistory();
+        if (ui.button({673, 8, 88, 28}, "Setup...", false, !busy() && unverified.empty())) {
+            connection.cancel();
+            filtering = false;
+            if (project) project->blur();
+            setup.open(root, repo.provider);
+        }
+        const int start = 773;
         const char* state = connection.checking() ? "Checking server  /  " : offline ? "Local  /  " : "";
         ui.text({start, 7, width - start - 106, 28}, state + repo.branch,
                 offline ? Palette::warning : Palette::text);
@@ -416,8 +416,7 @@ struct VersionStudio::State {
             if (!busy() && ui.click(line)) select(c.path);
             auto tag = c.status;
             if (!c.changelist.empty()) tag += " " + (c.changelist == "default" ? "*" : c.changelist);
-            ui.text({x + 38, row, p4() ? 86 : 27, 23}, tag,
-                    c.status.contains("delete") || c.status.contains('D') ? Palette::warning : Palette::heading);
+            ui.text({x + 38, row, p4() ? 86 : 27, 23}, tag, statusColor(c.status));
             int lead = p4() ? 126 : 69;
             ui.text({x + lead, row, w - lead - 18, 23}, tail(c.path, w - lead - 18));
         }
@@ -550,10 +549,8 @@ struct VersionStudio::State {
             compare();
         }
         if (!path.empty())
-            ui.text({x + 10, y + 64, w - 20, 30},
-                    "A   " + revisionLabel(left) + "      B   " + revisionLabel(right) + "      " +
-                        (comparison ? comparison->sizes() : ""),
-                    Palette::text);
+            sides(ui, {x + 10, y + 64, w - 20, 30}, revisionLabel(left), revisionLabel(right),
+                  comparison ? std::string_view(comparison->sizes()) : std::string_view{});
         Box body{x, y + 103, w, h - 146};
         if (comparison)
             comparison->draw(ui, frame, body);
@@ -606,20 +603,43 @@ struct VersionStudio::State {
             }
             return;
         }
+        if (setup.active()) {
+            if (auto provider = setup.draw(ui, events, window)) {
+                // A new remote or client can use the same provider and path.
+                // Selections, revisions and staging state belong to the old one.
+                repo = {};
+                selected.clear();
+                current.reset();
+                path.clear();
+                filter.clear();
+                refresh(*provider);
+            } else if (!setup.active() && p4() && offline) connection.start();
+            return;
+        }
         if (confirm) {
             ui.fill({0, 0, ui.width, ui.height}, Palette::inset);
             dialog(ui, events, escape);
             return;
+        }
+        if (escape && project && project->typing()) {
+            project->blur();
+            escape = false;
         }
         if (escape && filtering) {
             filtering = false;
             escape = false;
         }
         toolbar(ui, escape);
-        if (!active) return;
+        if (!active || setup.active()) return;
         int width = std::clamp(ui.width / 4, 294, 430);
-        sidebar(ui, {0, 45, width, ui.height - 82}, events);
-        inspector(ui, frame, {width + 1, 45, ui.width - width - 1, ui.height - 82});
+        const Box pane{0, 45, width, ui.height - 82};
+        const Box view{width + 1, 45, ui.width - width - 1, ui.height - 82};
+        if (project) {
+            project->draw(ui, frame, pane, view, events, busy(), [&](Request request) { submit(std::move(request)); });
+        } else {
+            sidebar(ui, pane, events);
+            inspector(ui, frame, view);
+        }
         int y = ui.height - 36;
         ui.fill({0, y, ui.width, 36}, Palette::panel);
         elapsed += dt;
@@ -633,6 +653,8 @@ struct VersionStudio::State {
                    std::string("    ") + std::to_string(int(elapsed)) + " s";
         else if (!message.empty())
             info = message;
+        else if (project)
+            info = "Set A and B to compare the project. Click a revision to compare it with the next older entry.";
         else if (!unverified.empty())
             info = "Checking the last operation on CL " + unverified;
         else if (offline)
@@ -664,7 +686,8 @@ bool VersionStudio::active() const {
     return state_ && state_->active;
 }
 bool VersionStudio::typing() const {
-    return active() && (state_->writing || state_->filtering);
+    return active() && (state_->writing || state_->filtering || state_->setup.typing() ||
+                        (state_->project && state_->project->typing()));
 }
 void VersionStudio::draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float dt,
                          GameFrame& frame) {

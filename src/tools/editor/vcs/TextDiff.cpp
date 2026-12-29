@@ -1,4 +1,5 @@
 #include "TextDiff.hpp"
+#include "DiffViewStyle.hpp"
 #include <algorithm>
 #include <unordered_map>
 
@@ -24,7 +25,17 @@ void TextDiff::split() {
             auto len = n == text.npos ? text.size() : n + 1;
             auto item = text.substr(0, len);
             lines_[k].push_back(item);
-            columns_ = std::max(columns_, int(len));
+            diff_fields::Line line(item);
+            int col = 0;
+            for (size_t i = 0, checkpoint = 512; i < line.text.size(); ++i) {
+                const int width = CodeLines::width(line.text[i]);
+                if (i >= checkpoint && width) {
+                    offsets_[k].push_back({int(lines_[k].size()), col, int(i)});
+                    checkpoint = i + 512;
+                }
+                col += width;
+            }
+            columns_ = std::max(columns_, col + int(line.suffix.size()));
             text.remove_prefix(len);
         }
     }
@@ -36,7 +47,7 @@ void TextDiff::changed(int i, int a, int j, int b) {
     added_ += b - j;
     removed_ += a - i;
     while (i < a || j < b)
-        rows_.push_back({i < a ? ++i : 0, j < b ? ++j : 0, true});
+        rows_.push_back({.a = i < a ? ++i : 0, .b = j < b ? ++j : 0, .changed = true});
 }
 
 // Patience anchors keep distant edits apart without a quadratic table for
@@ -44,8 +55,9 @@ void TextDiff::changed(int i, int a, int j, int b) {
 void TextDiff::align() {
     const auto& a = lines_[0];
     const auto& b = lines_[1];
+    rows_.reserve(std::max(a.size(), b.size()));
     int x = 0, y = 0, m = int(a.size()), n = int(b.size());
-    auto match = [&] { rows_.push_back({++x, ++y, false}); };
+    auto match = [&] { rows_.push_back({++x, ++y}); };
     while (x < m && y < n && a[x] == b[y])
         match();
     while (m > x && n > y && a[m - 1] == b[n - 1]) {
@@ -97,18 +109,18 @@ void TextDiff::align() {
             for (int i = lx; i-- > x;)
                 for (int j = ry; j-- > y;)
                     at(i, j) = a[i] == b[j] ? at(i + 1, j + 1) + 1 : std::max(at(i + 1, j), at(i, j + 1));
-            while (x < lx && y < ry) {
-                int i = x, j = y;
-                while (i < lx && j < ry && a[i] != b[j]) {
-                    if (at(i + 1, j) >= at(i, j + 1))
-                        ++i;
-                    else
-                        ++j;
-                }
-                changed(x, i, y, j);
-                x = i;
-                y = j;
-                if (x < lx && y < ry) match();
+            // Flush a replacement only at a match or at the end of the
+            // entire gap. Stopping at the first exhausted side split a
+            // one-line edit into unrelated deletion and insertion rows.
+            int i = x, j = y;
+            while (i < lx && j < ry) {
+                if (a[i] == b[j]) {
+                    changed(x, i, y, j);
+                    x = i++;
+                    y = j++;
+                    match();
+                } else if (at(i + 1, j) >= at(i, j + 1)) ++i;
+                else ++j;
             }
         }
         changed(x, lx, y, ry);
@@ -129,9 +141,15 @@ void TextDiff::align() {
 void TextDiff::load(std::string_view a, std::string_view b) {
     *this = TextDiff{};
     data_ = {a, b};
-    bytes_ = std::ranges::any_of(data_, [](auto text) {
-        return text.size() > maxBytes || text.find('\0') != text.npos || std::ranges::count(text, '\n') >= maxLines;
-    });
+    std::array<size_t, 2> counts{};
+    for (int side = 0; side < 2; ++side) {
+        auto text = data_[side];
+        if (text.size() > maxBytes || text.find('\0') != text.npos ||
+            (counts[side] = std::ranges::count(text, '\n')) >= maxLines) {
+            bytes_ = true;
+            break;
+        }
+    }
     if (bytes_) {
         constexpr size_t stride = 12;
         auto size = std::max(a.size(), b.size());
@@ -145,86 +163,175 @@ void TextDiff::load(std::string_view a, std::string_view b) {
             last = diff;
         }
     } else {
+        for (int side = 0; side < 2; ++side) lines_[side].reserve(counts[side] + 1);
         split();
         align();
+        highlight();
     }
-    if (!hunks_.empty()) first_ = std::max(0, hunks_[0] - 4);
+    if (!hunks_.empty()) {
+        active_ = 0;
+        first_ = std::max(0, hunks_[0] - 4);
+        if (auto fields = changes(hunks_[0]); !fields.empty())
+            column_ = std::max(0, std::min(fields[0][0].begin, fields[0][1].begin) - 16);
+    }
 }
 
-std::string TextDiff::line(int side, int index) const {
-    if (!index) return {};
+void TextDiff::highlight() {
+    // Align on the worker once. Bound both matrix work for the entire file
+    // and UI elements per row for dense generated data.
+    unsigned budget = 4000000;
+    for (auto& row : rows_) {
+        if (!row.changed || !row.a || !row.b) continue;
+        row.offset = unsigned(marks_.size());
+        diff_fields::mark(lines_[0][row.a - 1], lines_[1][row.b - 1], budget, [&](auto span) {
+            if (row.fields >= 8) {
+                for (int s = 0; s < 2; ++s) marks_.back()[s].end = span[s].end;
+                return;
+            }
+            marks_.push_back(span);
+            ++row.fields;
+        });
+    }
+}
+
+std::string TextDiff::line(int side, int index, int width) const {
+    if (!index || width <= 0) return {};
+    std::string out;
     if (bytes_) {
         auto bytes = data_[side];
         size_t pos = size_t(index - 1) * 12;
-        if (pos >= bytes.size()) return {};
-        std::string out;
-        for (unsigned char c : bytes.substr(std::min(pos + column_ / 3, bytes.size()), 12 - column_ / 3))
+        for (unsigned char c : bytes.substr(std::min(pos, bytes.size()), 12))
             out += hex(c, 2) + " ";
-        return out;
+        return out.substr(std::min(size_t(column_), out.size()), width);
     }
-    auto text = lines_[side][index - 1];
-    bool terminated = text.ends_with('\n');
-    if (terminated) text.remove_suffix(1);
-    bool cr = text.ends_with('\r');
-    if (cr) text.remove_suffix(1);
-    text.remove_prefix(std::min(text.size(), size_t(column_)));
-    while (!text.empty() && (text.front() & 0xc0) == 0x80)
-        text.remove_prefix(1);
-    std::string out(text.substr(0, 1600));
-    std::ranges::replace(out, '\t', ' ');
-    if (cr) out += " [CR]";
-    if (!terminated) out += " [EOF]";
+    diff_fields::Line line(lines_[side][index - 1]);
+    auto text = line.text;
+    int column = 0;
+    if (column_ >= 512) {
+        const auto& table = offsets_[side];
+        auto it = std::ranges::upper_bound(table, std::pair{index, column_}, {}, [](Checkpoint entry) {
+            return std::pair{entry.row, entry.column};
+        });
+        if (it != table.begin() && it[-1].row == index) {
+            column = it[-1].column;
+            text.remove_prefix(it[-1].byte);
+        }
+    }
+    const int end = column_ + width;
+    auto append = [&](std::string_view source) {
+        for (char c : source) {
+            const auto step = CodeLines::width(c);
+            if (column >= end && step) break;
+            if (c == '\t') {
+                int count = std::min(column + step, end) - std::max(column, column_);
+                if (count > 0) out.append(count, ' ');
+            } else if (column >= column_ && (step || column > column_))
+                out.push_back(c);
+            column += step;
+        }
+    };
+    append(text);
+    if (column < end) append(line.suffix);
     return out;
 }
 
 void TextDiff::draw(Surface& ui, Box box) {
-    if (box.w < 50 || box.h < 40) return;
+    if (box.w < 220 || box.h < 80) return;
     ui.fill(box, Palette::inset);
-    const int x = box.x, y = box.y;
-    const int visible = std::max(1, (box.h - 36) / 21);
+    const int x = box.x, y = box.y, half = (box.w - 12) / 2;
+    const int visible = std::max(1, (box.h - 59) / 21);
     const int count = bytes_ ? int((std::max(data_[0].size(), data_[1].size()) + 11) / 12) : int(rows_.size());
-    auto jump = [&](bool next) {
+    constexpr int cell = 9;
+    const int gutter = bytes_ ? 89 : half >= 195 ? 76 : 38;
+    const int width = (half - gutter - 4) / cell;
+    auto jump = [&](int step) {
         if (hunks_.empty()) return;
-        auto i = std::upper_bound(hunks_.begin(), hunks_.end(), first_ + 2);
-        if (!next) i = std::lower_bound(hunks_.begin(), hunks_.end(), first_ + 2);
-        first_ = std::max(
-            0, (next ? (i == hunks_.end() ? hunks_.front() : *i) : (i == hunks_.begin() ? hunks_.back() : i[-1])) - 2);
+        const int size = int(hunks_.size());
+        if (active_ < 0) {
+            auto it = std::lower_bound(hunks_.begin(), hunks_.end(), first_);
+            active_ = int(it - hunks_.begin()) - (step > 0);
+        }
+        active_ = (active_ + step + size) % size;
+        const int row = hunks_[active_];
+        first_ = std::max(0, row - 2);
+        auto fields = changes(row);
+        column_ = fields.empty() ? 0 : std::max(0, std::min(fields[0][0].begin, fields[0][1].begin) - width / 4);
     };
-    if (ui.button({x + 5, y + 5, 58, 24}, "Prev", false, !hunks_.empty())) jump(false);
-    if (ui.button({x + 66, y + 5, 58, 24}, "Next", false, !hunks_.empty())) jump(true);
-    if (ui.button({x + 128, y + 5, 38, 24}, "<", false, column_ > 0)) column_ -= 12;
-    if (ui.button({x + 169, y + 5, 38, 24}, ">", false, column_ < columns_)) column_ += 12;
-    std::string stat =
-        bytes_ ? "Hex   offset + bytes" : std::to_string(removed_) + " removed   " + std::to_string(added_) + " added";
-    ui.text({x + 216, y + 4, box.w - 219, 25}, stat + "    " + std::to_string(hunks_.size()) + " change groups",
-            Palette::heading);
-    column_ = std::clamp(column_ + ui.horizontal(box) * 6, 0, columns_);
-    first_ = std::clamp(first_ + ui.scroll(box) * 4, 0, std::max(0, count - visible));
-    const int half = (box.w - 12) / 2;
+    if (ui.button({x + 5, y + 4, 58, 23}, "Prev", false, !hunks_.empty())) jump(-1);
+    if (ui.button({x + 66, y + 4, 58, 23}, "Next", false, !hunks_.empty())) jump(1);
+    const int limit = std::max(0, columns_ - width);
+    if (ui.button({x + 128, y + 4, 38, 23}, "<", false, column_ > 0)) column_ -= 12;
+    if (ui.button({x + 169, y + 4, 38, 23}, ">", false, column_ < limit)) column_ += 12;
+    auto label = (active_ >= 0 ? std::to_string(active_ + 1) + " / " : "") + std::to_string(hunks_.size()) +
+                 (bytes_ ? " change groups    Hex offset + bytes" : " change groups    Highlighted fields differ");
+    ui.text({x + 216, y + 3, box.w - 219, 25}, label, Palette::heading);
+    column_ = std::clamp(column_ + ui.horizontal(box) * 6, 0, limit);
+    if (auto wheel = ui.scroll(box)) {
+        first_ += wheel * 4;
+        active_ = -1;
+    }
+    first_ = std::clamp(first_, 0, std::max(0, count - visible));
+    for (int side = 0; side < 2; ++side) {
+        auto title = std::string(side ? "B   + Added" : "A   - Removed");
+        if (!bytes_) title += "    " + std::to_string(side ? added_ : removed_);
+        diff_style::heading(ui, {x + side * half, y + 31, half - 1, 25}, side, title);
+    }
+    const auto inset = ui.color(Palette::inset);
     for (int j = 0; j < visible && first_ + j < count; ++j) {
-        const int k = first_ + j, top = y + 33 + j * 21;
-        Pair row = bytes_ ? Pair{k + 1, k + 1, false} : rows_[k];
-        std::string lines[]{line(0, row.a), line(1, row.b)};
-        if (bytes_) row.changed = lines[0] != lines[1];
+        const int k = first_ + j, top = y + 57 + j * 21;
+        Pair row{};
+        std::string_view block[2];
+        if (bytes_) {
+            const auto pos = size_t(k) * 12;
+            for (int s = 0; s < 2; ++s) block[s] = data_[s].substr(std::min(pos, data_[s].size()), 12);
+            row.a = block[0].empty() ? 0 : k + 1;
+            row.b = block[1].empty() ? 0 : k + 1;
+            row.changed = block[0] != block[1];
+        } else row = rows_[k];
         for (int side = 0; side < 2; ++side) {
-            int left = x + side * half, index = side ? row.b : row.a;
-            auto color = row.changed ? (side ? Palette::success : Palette::warning) : Palette::muted;
-            if (row.changed) ui.fill({left, top, half - 1, 20}, Palette::panel);
-            if (!index) continue;
-            ui.text({left + 3, top, 70, 20},
-                    bytes_ ? hex((index - 1) * 12, 8)
-                           : std::to_string(index) + (row.changed ? (side ? " +" : " -") : ""),
-                    color);
-            ui.text({left + 78, top, half - 80, 20}, lines[side], row.changed ? color : Palette::text);
+            const int left = x + side * half, index = side ? row.b : row.a;
+            if (!index) {
+                ui.fill({left, top, half - 1, 20}, Palette::panel);
+                continue;
+            }
+            const unsigned ink = ui.color(diff_style::ink(side));
+            if (row.changed) {
+                ui.rawFill({left, top, half - 1, 20}, diff_style::mix(inset, ink, row.a && row.b ? 30 : 58));
+                ui.rawFill({left, top, 4, 20}, ink);
+                auto highlight = [&](diff_fields::Range range) {
+                    int l = range.begin - column_, r = range.end - column_;
+                    if (l == r && l >= 0 && l < width) {
+                        ui.rawFill({left + gutter + l * cell, top + 2, 2, 16}, ink);
+                        return;
+                    }
+                    l = std::max(0, l);
+                    r = std::min(width, r);
+                    if (r > l)
+                        ui.rawFill({left + gutter + l * cell, top, (r - l) * cell, 20}, diff_style::mix(inset, ink, 100));
+                };
+                if (bytes_) {
+                    for (int i = 0; i < int(block[side].size()); ++i)
+                        if (i >= int(block[!side].size()) || block[side][i] != block[!side][i])
+                            highlight({i * 3, i * 3 + 2});
+                } else {
+                    for (const auto& field : changes(k)) highlight(field[side]);
+                }
+            }
+            auto number = bytes_ ? hex((index - 1) * 12, 8) : std::to_string(index);
+            if (row.changed && !bytes_) number.insert(0, side ? "+ " : "- ");
+            ui.text({left + 7, top, gutter - 9, 20}, number, row.changed ? ink : Palette::muted);
+            ui.text({left + gutter, top, half - gutter - 3, 20}, line(side, index, width), Palette::text, false, true);
         }
     }
-    ui.fill({x + half - 1, y + 32, 1, box.h - 32}, Palette::border);
+    ui.fill({x + half - 1, y + 31, 1, box.h - 31}, Palette::divider);
     if (count > visible) {
-        Box track{x + box.w - 10, y + 34, 9, box.h - 36};
+        Box track{x + box.w - 10, y + 57, 9, box.h - 59};
         const int h = std::min(track.h, std::max(12, track.h * visible / count));
-        if (ui.hover(track) && (ui.gestures.held & LeftButton))
+        if (ui.hover(track) && (ui.gestures.held & LeftButton)) {
             first_ = std::clamp(int((ui.mouse.y - track.y - h * .5f) * (count - visible) / std::max(1, track.h - h)), 0,
                                 count - visible);
+            active_ = -1;
+        }
         ui.fill(track, Palette::panel);
         ui.fill({track.x, track.y + int(std::int64_t(first_) * (track.h - h) / (count - visible)), track.w, h},
                 Palette::muted);

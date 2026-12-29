@@ -5,12 +5,76 @@
 #include "vcs/LocalChangesChecks.hpp"
 #include "vcs/OfflineEditsChecks.hpp"
 #include "vcs/RevisionJob.hpp"
+#include "vcs/ProjectReview.hpp"
+#include "vcs/TextDiffChecks.hpp"
+#include "vcs/RepositorySetupChecks.hpp"
 #include "vcs/VersionStudio.hpp"
 #include "vcs/WorkspaceBinding.hpp"
 
 namespace Editor::Vcs {
+inline Status checkProjectReview() {
+    using Kind = Request::Kind;
+    ProjectReview review;
+    auto runtime = Alpha::Engine::Runtime::create(Alpha::Engine::Config{.workers = 1, .headless = true});
+    if (!runtime) return fail(runtime.error());
+    Surface ui(*runtime);
+    GameFrame frame;
+    std::optional<Request> clicked;
+    auto click = [&](int x, int y) {
+        clicked.reset();
+        ui.begin(nullptr);
+        ui.mouse.inside = ui.mouse.pressed = true;
+        ui.mouse.x = float(x);
+        ui.mouse.y = float(y);
+        review.draw(ui, frame, {0, 45, 300, 500}, {301, 45, 600, 500}, {}, false,
+                    [&](Request request) { clicked = std::move(request); });
+        return ui.finish();
+    };
+    for (auto provider : {Provider::Git, Provider::Perforce}) {
+        auto first = review.history(provider);
+        if (first.kind != Kind::ProjectHistory || first.offset || !first.path.empty() || first.provider != provider)
+            return fail("Project history inherited a file filter");
+        Response page;
+        page.history = {{"newer"}, {"older"}};
+        page.hasMore = true;
+        auto range = review.receive(Kind::ProjectHistory, page);
+        if (!range || range->kind != Kind::ProjectChanges || range->a != "older" || range->b != "newer")
+            return fail("Project history opened the wrong pair");
+        auto more = review.nextPage();
+        if (more.offset != 2 || more.a != (provider == Provider::Git ? "newer" : "older"))
+            return fail("Project history lost its paging cursor");
+        Response changes;
+        changes.changes = {{"new model.obj", "R", "old model.obj"}, {"wall.png", "D"}};
+        auto file = review.receive(Kind::ProjectChanges, changes);
+        if (!file || file->kind != Kind::ProjectCompare || file->a != "older" || file->b != "newer" ||
+            file->path != "new model.obj" || file->selected.size() != 1 || file->selected.front().from != "old model.obj")
+            return fail("Project comparison lost a rename");
+        if (auto s = click(100, 365); !s) return s;
+        if (!clicked || clicked->kind != Kind::ProjectCompare || clicked->path != "wall.png" ||
+            clicked->selected.front().status != "D")
+            return fail("File selection in the project history list");
+        page.history = {{"oldest"}};
+        if (review.receive(Kind::ProjectHistory, page) || review.nextPage().offset != 3)
+            return fail("Paging changed an active comparison");
+        if (auto s = click(850, 60); !s) return s;
+        if (!clicked || clicked->kind != Kind::ProjectChanges || clicked->a != "newer" || clicked->b != "older")
+            return fail("Project comparison did not swap sides");
+        if (auto s = click(16, 185); !s) return s;
+        if (!clicked || clicked->a != "oldest" || clicked->b != "older")
+            return fail("Unable to select A from the next page");
+        if (auto s = click(52, 90); !s) return s;
+        if (!clicked || clicked->a != "oldest" || clicked->b != "newer")
+            return fail("Unable to select B from project history");
+        if (review.range("same", "same") || review.paired()) return fail("Identical revisions started a diff");
+    }
+    return {};
+}
+
 inline Status checkVersionControl(const std::filesystem::path& root) {
     if (auto s = checkRepository(); !s) return s;
+    if (auto s = checkProjectReview(); !s) return s;
+    if (auto s = checkRepositorySetup(); !s) return s;
+    if (auto s = checkTextDiff(); !s) return s;
     if (auto s = checkImageDiff(); !s) return s;
     if (auto s = checkModelDiff(); !s) return s;
     if (auto s = checkLocalChanges(); !s) return s;
@@ -54,7 +118,7 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
     retainSelection(selected, *saved);
     if (selected.size() != 1 || !selected.contains(path))
         return fail("Reconnect lost selected paths or selected unrelated changes");
-    auto blob = cache.folder() / (AssetFingerprint::hash("file/have/" + std::string(path)) + ".snapshot");
+    auto blob = cache.revisions() / (AssetFingerprint::hash("file/have/" + std::string(path)) + ".snapshot");
     if (!writeDocumentFile(blob, "broken") || cache.load(path, "have")) return fail("Truncated snapshot accepted");
     std::error_code ec;
     std::filesystem::create_directories(root, ec);

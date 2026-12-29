@@ -1,6 +1,7 @@
 #include "RevisionJob.hpp"
 #include "LocalArchive.hpp"
 #include "LocalChanges.hpp"
+#include "ProjectHistoryCache.hpp"
 #include "WorkspaceBinding.hpp"
 
 namespace Editor::Vcs {
@@ -95,16 +96,63 @@ struct Session {
         }
         return cached;
     }
+    Status show(std::string a, std::string b) {
+        if (stop.stop_requested()) return fail("Cancelled");
+        output.comparison = std::make_unique<DiffView>();
+        output.comparison->load(revisionPath(query.path), std::move(a), std::move(b));
+        return {};
+    }
     Status compare() {
         output.offline = query.offline;
         auto a = revision(query.a);
         if (!a) return fail(a.error());
         auto b = revision(query.b);
         if (!b) return fail(b.error());
-        if (stop.stop_requested()) return fail("Cancelled");
-        output.comparison = std::make_unique<DiffView>();
-        output.comparison->load(revisionPath(query.path), std::move(*a), std::move(*b));
+        return show(std::move(*a), std::move(*b));
+    }
+    auto projectRead(auto fetch, auto cached, auto store) {
+        if (query.provider != Provider::Perforce) return fetch();
+        ProjectHistoryCache cache(archive);
+        if (!query.offline) {
+            auto data = fetch();
+            if (stop.stop_requested()) return decltype(data)(fail("Cancelled"));
+            if (data) {
+                remember(store(cache, *data));
+                return data;
+            }
+            output.warning = data.error();
+        }
+        output.offline = true;
+        return cached(cache);
+    }
+    Status projectHistory() {
+        auto result = projectRead([&] { return repo.projectHistory(query.a, query.offset); },
+                                  [&](auto& cache) { return cache.history(query.a); },
+                                  [&](auto& cache, const auto& page) { return cache.store(query.a, page); });
+        if (!result) return fail(result.error());
+        output.history = std::move(result->history);
+        output.hasMore = result->hasMore;
         return {};
+    }
+    Status projectChanges() {
+        auto result =
+            projectRead([&] { return repo.changes(query.a, query.b); },
+                        [&](auto& cache) { return cache.changes(query.a, query.b); },
+                        [&](auto& cache, const auto& changes) { return cache.store(query.a, query.b, changes); });
+        if (!result) return fail(result.error());
+        output.changes = std::move(*result);
+        return {};
+    }
+    Status projectCompare() {
+        if (query.selected.size() != 1 || query.selected.front().path != query.path)
+            return fail("Select one changed file");
+        const auto& change = query.selected.front();
+        auto data =
+            projectRead([&] { return repo.compare(change, query.a, query.b); },
+                        [&](auto& cache) { return cache.compare(change, query.a, query.b); },
+                        [&](auto& cache, const auto& pair) { return cache.store(change, query.a, query.b, pair); });
+        if (!data) return fail(data.error());
+        return show(std::move(data->first), std::move(data->second));
     }
     Status afterWrite() {
         if (auto s = refresh(); !s) {
@@ -150,6 +198,12 @@ struct Session {
             return compare();
         case Request::Kind::History:
             return history();
+        case Request::Kind::ProjectHistory:
+            return projectHistory();
+        case Request::Kind::ProjectChanges:
+            return projectChanges();
+        case Request::Kind::ProjectCompare:
+            return projectCompare();
         case Request::Kind::Create:
             return prepareList(completed);
         case Request::Kind::Publish:

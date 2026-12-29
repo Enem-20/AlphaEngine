@@ -1,4 +1,5 @@
 #include "DiffView.hpp"
+#include "DiffViewStyle.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <iostream>
@@ -96,8 +97,8 @@ int externalDiff(int argc, char** argv) {
         ui.begin(window ? &*window : nullptr);
         int half = ui.width / 2;
         ui.fill({0, 0, ui.width, 60}, Palette::panel);
-        ui.text({12, 3, half - 18, 26}, "A    " + left.filename().string(), Palette::heading);
-        ui.text({half + 4, 3, half - 12, 26}, "B    " + right.filename().string(), Palette::heading);
+        diff_style::heading(ui, {0, 2, half - 1, 26}, false, "A     " + left.filename().string());
+        diff_style::heading(ui, {half, 2, half, 26}, true, "B     " + right.filename().string());
         ui.text({12, 29, ui.width - 16, 25}, view.sizes(), Palette::text);
         view.draw(ui, game->draw(), {0, 60, ui.width, ui.height - 60});
         if (auto s = ui.finish(); !s) return s;

@@ -1,5 +1,6 @@
 #pragma once
 #include "ModelDiff.hpp"
+#include <Alpha/Engine/GameFrame.hpp>
 #include <Alpha/Engine/Authoring/ModelImport.hpp>
 
 namespace Editor::Vcs {
@@ -41,6 +42,31 @@ inline Status checkModelDiff() {
         return fail("One-sided mesh comparison");
     if (model.load("bad.amesh","short",{}) || model.stats().before.changedVertices!=3)
         return fail("Invalid mesh replaced the previous comparison");
+    if (auto s=model.load("ship.obj",obj,moved); !s) return s;
+    auto runtime=Runtime::create(Config{.workers=1, .headless=true});
+    if (!runtime) return fail(runtime.error());
+    Surface ui(*runtime);
+    auto& frame=runtime->draw();
+    auto draw=[&]() -> Status {
+        ui.begin(nullptr);
+        frame.begin();
+        model.draw(ui,frame,{0,0,960,420});
+        return ui.finish();
+    };
+    if (auto s=draw(); !s) return s;
+    const auto image=frame.frame().atlas;
+    if (!image.rgba) return fail("Missing model comparison");
+    bool red=false, green=false;
+    for (unsigned i=0;i<image.width*image.height;++i) {
+        const auto* pixel=image.rgba+i*4;
+        if (i%image.width<image.width/2) red |= pixel[0]>pixel[1]+25;
+        else green |= pixel[1]>pixel[0]+8;
+    }
+    if (!red || !green || !draw() || frame.frame().atlas.revision!=image.revision)
+        return fail("Changed faces not highlighted independently, or idle frame was regenerated");
+    ui.projectColors[Palette::success]=0x5599db;
+    if (!draw() || frame.frame().atlas.revision==image.revision)
+        return fail("3D comparison did not update its changed colors");
     return {};
 }
 }

@@ -18,7 +18,8 @@ class ImageDiff {
     [[nodiscard]] Status load(const std::filesystem::path&, std::string_view before, std::string_view after);
     void draw(Surface&, GameFrame&, Box);
     struct Stats {
-        unsigned width{}, height{}, changed{}, total{};
+        unsigned width{}, height{}, changed{}, total{}, removed{}, added{};
+        unsigned modified() const { return changed - removed - added; }
     };
     Stats stats() const;
 };

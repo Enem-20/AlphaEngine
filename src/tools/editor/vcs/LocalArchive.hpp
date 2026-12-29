@@ -1,6 +1,7 @@
 #pragma once
 #include "AssetFingerprint.hpp"
 #include "Repository.hpp"
+#include "PerforceConfig.hpp"
 #include <Alpha/Engine/SaveFile.hpp>
 #include <algorithm>
 #include <cstdlib>
@@ -12,7 +13,7 @@ namespace Editor::Vcs {
 // publishes a revision. Connection failures can never turn into empty blobs.
 class LocalArchive {
     using Path = std::filesystem::path;
-    Path directory_;
+    Path directory_, revisions_;
     static Path cache() {
         auto env = [](const char* name) {
             const char* p = std::getenv(name);
@@ -30,8 +31,8 @@ class LocalArchive {
     static constexpr std::uintmax_t limit = 64ull * 1024 * 1024;
     Result<std::string> read(const std::string& key) const {
         using namespace Alpha::Engine;
-        if (directory_.empty()) return fail("User cache unavailable");
-        const auto file = directory_ / (id(key) + ".snapshot");
+        if (revisions_.empty()) return fail("User cache unavailable");
+        const auto file = revisions_ / (id(key) + ".snapshot");
         std::error_code ec;
         if (std::filesystem::is_symlink(file, ec) || std::filesystem::file_size(file, ec) > limit + 32 || ec)
             return fail("This revision has not been downloaded yet.");
@@ -44,14 +45,14 @@ class LocalArchive {
     }
     Status publish(const std::string& key, std::string_view bytes) const {
         using namespace Alpha::Engine;
-        if (directory_.empty() || bytes.size() > limit) return fail("Revision cache unavailable or file too large");
+        if (revisions_.empty() || bytes.size() > limit) return fail("Revision cache unavailable or file too large");
         std::error_code ec;
-        std::filesystem::create_directories(directory_, ec);
-        if (ec || std::filesystem::is_symlink(directory_, ec) || ec) return fail("Cannot create revision cache");
-        std::filesystem::permissions(directory_, std::filesystem::perms::owner_all,
+        std::filesystem::create_directories(revisions_, ec);
+        if (ec || std::filesystem::is_symlink(revisions_, ec) || ec) return fail("Cannot create revision cache");
+        std::filesystem::permissions(revisions_, std::filesystem::perms::owner_all,
                                      std::filesystem::perm_options::replace, ec);
         if (ec) return fail("Cannot restrict revision cache permissions");
-        const auto file = directory_ / (id(key) + ".snapshot");
+        const auto file = revisions_ / (id(key) + ".snapshot");
         if (std::filesystem::is_symlink(file, ec)) return fail("Unsafe revision cache entry");
         ec.clear();
         // Bounded cache. Explicit recovery copies live outside this directory.
@@ -64,7 +65,7 @@ class LocalArchive {
         };
         std::vector<Entry> entries;
         using Iterator = std::filesystem::directory_iterator;
-        for (Iterator it(directory_, ec); !ec && it != Iterator{}; it.increment(ec)) {
+        for (Iterator it(revisions_, ec); !ec && it != Iterator{}; it.increment(ec)) {
             auto p = it->path();
             if (p == file || p.extension() != ".snapshot" || p.stem().string().size() != 16 || it->is_symlink(ec) ||
                 !it->is_regular_file(ec))
@@ -90,9 +91,23 @@ class LocalArchive {
     }
 
   public:
+    // Pending deliveries and local originals belong to the on-disk project.
+    // Server snapshots, history and worktree baselines belong to one connection.
     const Path& folder() const { return directory_; }
+    const Path& revisions() const { return revisions_; }
     explicit LocalArchive(const Path& root, Path base = cache()) {
-        if (base.is_absolute()) directory_ = base / "AlphaEngine" / "perforce" / id(root.generic_string());
+        if (!base.is_absolute() || root.empty()) return;
+        const auto name = root.generic_u8string();
+        directory_ = base / "AlphaEngine" / "perforce" / id(std::string(name.begin(), name.end()));
+        auto settings = ProjectConfig::read(root, true);
+        if (!settings) return;
+        auto value = [](const std::string& configured, const char* variable) {
+            const char* env = std::getenv(variable);
+            return configured.empty() && env ? std::string(env) : configured;
+        };
+        auto& p = settings->config;
+        auto key = value(p.port, "P4PORT") + "\n" + value(p.client, "P4CLIENT") + "\n" + value(p.user, "P4USER");
+        revisions_ = key == "\n\n" ? directory_ : directory_ / ("workspace-" + id(key));
     }
     static std::string identity(const Changelist& list) {
         auto files = list.paths;

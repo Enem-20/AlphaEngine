@@ -10,7 +10,19 @@ inline std::filesystem::path revisionPath(std::string_view text) {
     return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()));
 }
 struct Request {
-    enum class Kind { Refresh, Probe, History, Compare, Apply, Inspect, Create, Publish } kind{};
+    enum class Kind {
+        Refresh,
+        Probe,
+        History,
+        Compare,
+        Apply,
+        Inspect,
+        Create,
+        Publish,
+        ProjectHistory,
+        ProjectChanges,
+        ProjectCompare
+    } kind{};
     Provider provider{};
     std::string path, from, a, b;
     bool offline{}, deleted{};
@@ -19,11 +31,14 @@ struct Request {
     std::string description;
     Changelist list;
     Publish publish{};
+    std::size_t offset{};
 };
 struct Response {
     std::optional<Snapshot> state;
     std::optional<Changelist> list;
     std::vector<Revision> history;
+    std::vector<Change> changes;
+    bool hasMore{};
     std::unique_ptr<DiffView> comparison;
     std::string error, warning;
     bool offline{}, refreshNeeded{}, localOriginal{};
