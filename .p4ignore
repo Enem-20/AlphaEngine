@@ -1,0 +1,46 @@
+# Local version control data and credentials
+.git
+.hg/
+.svn/
+.p4config
+.p4enviro
+.p4tickets
+.p4trust
+.env
+.env.*
+!.env.example
+.aws/
+
+# Out-of-tree builds and local CMake state
+/build/
+/build-*/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/CMakeUserPresets.json
+/compile_commands.json
+/cmake_install.cmake
+/CTestTestfile.cmake
+/Testing/
+/build.ninja
+/.ninja_*
+
+# Local editor state, caches and backups
+/.cache/
+/backups/
+.alpha-*
+.vs/
+.idea/
+.codex/
+.codex-attachments/
+.agents/
+__pycache__/
+*.pyc
+*.swp
+*~
+.DS_Store
+Thumbs.db
+/pcsx-card*.mcd
+
+# Git submodule checkouts. Keep the SDK sources in external/preloaded.
+/external/submodules/*/*/
