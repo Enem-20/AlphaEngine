@@ -32,15 +32,34 @@ inline Status checkDirectory() {
         rows.push_back(std::move(*record));
     }
     using Options = std::vector<DirectoryPage::Option>;
-    if (DirectoryPage::select(user, rows).options != Options{{"bob"}} ||
-        DirectoryPage::select(workspace, rows).options != Options{{"test-1"}} ||
-        DirectoryPage::select(depot, rows).options != Options{{"Game"}, {"game-stream", true}})
+    const auto depots = DirectoryListing::parse(depot, rows);
+    if (DirectoryListing::parse(user, rows).page(user.prefix).options != Options{{"bob"}} ||
+        DirectoryListing::parse(workspace, rows).page(workspace.prefix).options != Options{{"test-1"}} ||
+        depots.page(depot.prefix).options != Options{{"Game"}, {"game-stream", true}})
         return fail("Unexpected Perforce autocomplete option");
-    depot.prefix = "game-s";
-    if (DirectoryPage::select(depot, rows).options != Options{{"game-stream", true}})
-        return fail("Stream-only depot search appeared empty");
+    auto changed = DirectoryQuery::make(Depots, form, saved, "game-s");
+    if (!depot.sameLookup(changed) || depots.page(changed.prefix).options != Options{{"game-stream", true}} ||
+        depots.page("ot").options != Options{{"other"}})
+        return fail("Depot typing must filter a single complete listing");
+    changed.user = "alice";
+    if (depot.sameLookup(changed)) return fail("Reused another user's depot list");
+    changed = depot;
+    changed.port = "ssl:another:1666";
+    if (depot.sameLookup(changed) || workspace.sameLookup(DirectoryQuery::make(Workspaces, form, saved, "new")))
+        return fail("Reused a listing for a different server or workspace prefix");
+    DirectoryListing many;
+    for (unsigned i = 0; i < DirectoryQuery::limit; ++i)
+        many.entries.push_back({"depot" + std::to_string(i)});
+    many.entries.push_back({"special", true});
+    if (!many.page("").more || many.page("spec").options != Options{{"special", true}})
+        return fail("Depot results were truncated before filtering");
+    const auto timeout = cli::CommandTimeout::forCommand("p4", depot.arguments());
+    if (timeout.network <= 6 || timeout.total <= timeout.network ||
+        cli::CommandTimeout::forCommand("p4", {"submit"}).total != 120 ||
+        cli::CommandTimeout::forCommand("p4", {"info"}).total != 6)
+        return fail("Unexpected Perforce directory or background command timeout");
     user.prefix = "-x";
-    if (DirectoryPage::read({}, user, {})) return fail("Invalid Perforce directory filter accepted");
+    if (DirectoryListing::read({}, user, {})) return fail("Invalid Perforce directory filter accepted");
     return {};
 }
 

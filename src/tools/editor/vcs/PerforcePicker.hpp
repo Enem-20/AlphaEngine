@@ -10,8 +10,18 @@ class PerforcePicker {
     std::optional<DirectoryKind> kind_;
     DirectoryPage page_;
     std::string status_;
+    bool failed_{};
     Box bounds_{};
     static constexpr int row = 22;
+    void loading() {
+        failed_ = false;
+        status_ = owns(DirectoryKind::Depots) ? "Loading depots...   You can keep typing."
+                                              : "Looking up names...   You can keep typing.";
+    }
+    void retry() {
+        directory_.retry();
+        loading();
+    }
     void choose(CodeDocument& field, int index) {
         if (index < 0 || index >= int(page_.options.size())) return close();
         const auto& option = page_.options[index];
@@ -36,7 +46,7 @@ class PerforcePicker {
         kind_ = query.kind;
         list_.open(0);
         page_ = {};
-        status_ = "Looking up names...   You can keep typing.";
+        loading();
         directory_.request(std::move(query), typing);
     }
     bool key(Key key, CodeDocument& field) {
@@ -46,7 +56,8 @@ class PerforcePicker {
             list_.navigate(key, (bounds_.h - 2) / row - 1, int(page_.options.size()));
             return true;
         case Key::Enter: case Key::NumpadEnter:
-            choose(field, list_.highlighted());
+            if (failed_) retry();
+            else if (!page_.options.empty()) choose(field, list_.highlighted());
             return true;
         default: return false;
         }
@@ -54,7 +65,8 @@ class PerforcePicker {
     void draw(Surface& ui, const std::filesystem::path& root, Box anchor, CodeDocument& field) {
         if (!active()) return;
         if (auto response = directory_.poll(root)) {
-            if (!*response) status_ = response->error();
+            failed_ = !*response;
+            if (failed_) status_ = response->error();
             else {
                 page_ = std::move(**response);
                 std::string_view current = field.text;
@@ -76,7 +88,9 @@ class PerforcePicker {
         auto [x, y, width, height] = bounds_;
         ui.fill(bounds_, Palette::surface);
         ui.outline(bounds_, Palette::divider);
-        ui.text({x + 6, y + 1 + rows * row, width - 12, row}, status_, Palette::muted);
+        ui.text({x + 6, y + 1 + rows * row, width - (failed_ ? 80 : 12), row}, status_,
+                failed_ ? Palette::error : Palette::muted);
+        if (failed_ && ui.button({x + width - 68, y + 1, 66, row}, "Retry")) retry();
         if (!rows) return;
         auto content = list_.draw(ui, {x + 1, y + 1, width - 2, rows * row}, rows, count);
         for (int i = list_.first(); i < list_.first() + rows; ++i) {

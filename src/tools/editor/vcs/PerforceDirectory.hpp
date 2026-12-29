@@ -14,7 +14,11 @@ enum class DirectoryKind { Users, Workspaces, Depots };
 struct DirectoryQuery {
     DirectoryKind kind;
     std::string port, user, prefix;
-    bool operator==(const DirectoryQuery&) const = default;
+    // Only user and workspace prefixes are sent to the server.
+    bool sameLookup(const DirectoryQuery& other) const {
+        return kind == other.kind && port == other.port && user == other.user &&
+               (kind == DirectoryKind::Depots || prefix == other.prefix);
+    }
 
     bool validName(std::string_view value) const {
         return kind == DirectoryKind::Depots ? DepotView::validSegment(value) : PerforceConfig::identifier(value);
@@ -50,42 +54,58 @@ struct DirectoryPage {
     };
     std::vector<Option> options;
     bool more{};
+};
+
+// Keep only names and depot types. Filter before applying the display limit
+// so narrowing a large list can still find entries outside the first page.
+struct DirectoryListing {
+    using Option = DirectoryPage::Option;
+    std::vector<Option> entries;
+
     static bool matches(std::string_view value, std::string_view prefix) {
         auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : int(c); };
         return value.size() >= prefix.size() &&
                std::equal(prefix.begin(), prefix.end(), value.begin(), [&](char a, char b){ return lower(a) == lower(b); });
     }
-    static DirectoryPage select(const DirectoryQuery& query, const cli::Records& records) {
+    DirectoryPage page(std::string_view prefix) const {
         DirectoryPage page;
-        const bool depot = query.kind == DirectoryKind::Depots;
-        const std::string key = depot ? "name" : query.kind == DirectoryKind::Users ? "User" : "client";
-        auto append = [&](bool stream) {
-            for (const auto& row : records) {
-                if (depot && cli::field(row, "type") != (stream ? "stream" : "local")) continue;
-                auto name = cli::field(row, key);
-                if (!query.validName(name) || !matches(name, query.prefix)) continue;
-                page.options.push_back({std::move(name), stream});
-                if (page.options.size() > DirectoryQuery::limit) { page.more = true; break; }
+        for (const auto& entry : entries) {
+            if (!matches(entry.name, prefix)) continue;
+            if (page.options.size() == DirectoryQuery::limit) {
+                page.more = true;
+                break;
             }
-        };
-        append(false);
-        // Stream depots are informative only. Keep the limited page available to classic Views first.
-        if (depot && !page.more) append(true);
-        std::ranges::sort(page.options, [](const Option& a, const Option& b) {
-            return a.stream != b.stream ? !a.stream : a.name < b.name;
-        });
-        page.options.erase(std::unique(page.options.begin(), page.options.end()), page.options.end());
-        if (page.options.size() > DirectoryQuery::limit) page.options.resize(DirectoryQuery::limit);
+            page.options.push_back(entry);
+        }
         return page;
     }
-    static Result<DirectoryPage> read(const std::filesystem::path& root, const DirectoryQuery& query, std::stop_token stop) {
+    static DirectoryListing parse(const DirectoryQuery& query, const cli::Records& records) {
+        DirectoryListing listing;
+        const bool depot = query.kind == DirectoryKind::Depots;
+        const std::string key = depot ? "name" : query.kind == DirectoryKind::Users ? "User" : "client";
+        for (const auto& row : records) {
+            const auto type = depot ? cli::field(row, "type") : std::string{};
+            if (depot && type != "local" && type != "stream") continue;
+            auto name = cli::field(row, key);
+            if (query.validName(name)) listing.entries.push_back({std::move(name), type == "stream"});
+        }
+        // Stream depots are informative only. Keep the limited page available to classic Views first.
+        std::ranges::sort(listing.entries, [](const Option& a, const Option& b) {
+            return a.stream != b.stream ? !a.stream : a.name < b.name;
+        });
+        listing.entries.erase(std::unique(listing.entries.begin(), listing.entries.end()), listing.entries.end());
+        return listing;
+    }
+    static Result<DirectoryListing> read(const std::filesystem::path& root, const DirectoryQuery& query,
+                                         std::stop_token stop) {
         if (!PerforceConfig::endpoint(query.port)) return cli::fail("Enter a server such as ssl:host:1666");
         if (!query.user.empty() && !PerforceConfig::identifier(query.user)) return cli::fail("Enter a valid user");
-        if (!query.prefix.empty() && !query.validName(query.prefix)) return cli::fail("Invalid name prefix");
+        if (query.kind != DirectoryKind::Depots && !query.prefix.empty() && !query.validName(query.prefix))
+            return cli::fail("Invalid name prefix");
         cli::Commands commands{root, stop, nullptr, PerforceConfig{query.port, query.user, {}}};
         auto records = commands.p4(query.arguments(), true);
         if (!records) return cli::fail(records.error());
-        return select(query, *records);
+        return parse(query, *records);
     }
 };
 
@@ -95,35 +115,51 @@ class PerforceDirectory {
     using Clock = std::chrono::steady_clock;
     std::optional<DirectoryQuery> wanted_;
     Clock::time_point readyAt_{};
-    std::optional<Result<DirectoryPage>> pending_;
+    // The worker owns the result until joined. Reuse it only while this list is open.
+    std::optional<Result<DirectoryListing>> result_;
+    bool published_{};
     std::atomic<bool> done_{};
     std::jthread worker_;
   public:
     void cancel() {
         wanted_.reset();
-        worker_.request_stop();
+        if (worker_.joinable()) worker_.request_stop();
+        else result_.reset();
+    }
+    void retry() {
+        if (!wanted_ || worker_.joinable()) return;
+        result_.reset();
+        published_ = false;
+        readyAt_ = Clock::now();
     }
     void request(DirectoryQuery query, bool typing) {
-        if (wanted_ == query) return;
+        published_ = false;
+        if (wanted_ && wanted_->sameLookup(query)) {
+            wanted_->prefix = std::move(query.prefix);
+            return;
+        }
         cancel();
         wanted_ = std::move(query);
-        readyAt_ = Clock::now() + std::chrono::milliseconds(typing ? 180 : 0);
+        const bool debounce = typing && wanted_->kind != DirectoryKind::Depots;
+        readyAt_ = Clock::now() + std::chrono::milliseconds(debounce ? 180 : 0);
     }
     std::optional<Result<DirectoryPage>> poll(const std::filesystem::path& root) {
         if (worker_.joinable()) {
             if (!done_.load(std::memory_order_acquire)) return {};
             const bool stale = worker_.get_stop_token().stop_requested();
             worker_.join();
-            if (!stale) {
-                wanted_.reset();
-                return std::exchange(pending_, {});
-            }
-            pending_.reset();
+            if (stale) result_.reset();
         }
-        if (wanted_ && Clock::now() >= readyAt_) {
+        if (!wanted_ || published_) return {};
+        if (result_) {
+            published_ = true;
+            if (!*result_) return cli::fail(result_->error());
+            return (**result_).page(wanted_->prefix);
+        }
+        if (Clock::now() >= readyAt_) {
             done_ = false;
             worker_ = std::jthread([this, root, query = *wanted_](std::stop_token stop) {
-                pending_ = DirectoryPage::read(root, query, stop);
+                result_ = DirectoryListing::read(root, query, stop);
                 done_.store(true, std::memory_order_release);
             });
         }

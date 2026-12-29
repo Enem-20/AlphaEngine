@@ -126,6 +126,19 @@ inline std::string diagnostic(const Alpha::Json::Value& record) {
     return "Perforce: " + message;
 }
 
+struct CommandTimeout {
+    int total, network;
+    static CommandTimeout forCommand(std::string_view tool, const Args& args) {
+        if (tool != "p4") return {20, 0};
+        const std::string_view op = args.empty() ? std::string_view{} : args.front();
+        // Directory lookups run in the background. Allow the CLI time to
+        // report network failures before the outer process deadline.
+        if (op == "depots" || op == "clients" || op == "users") return {20, 15};
+        if (op == "submit" || op == "shelve") return {120, 6};
+        return {6, 6};
+    }
+};
+
 struct Commands {
     const fs::path& root;
     std::stop_token stop;
@@ -165,6 +178,7 @@ struct Commands {
                             std::string_view input = {}) const {
         if (stop.stop_requested()) return fail("Version control cancelled");
         Args command{name};
+        const auto timeout = CommandTimeout::forCommand(name, args);
 #ifdef _WIN32
         wchar_t executable[32768];
         auto* path = _wgetenv(L"PATH");
@@ -176,7 +190,7 @@ struct Commands {
 #endif
         if (name == "p4") {
             command.emplace_back("-r0"); // No implicit reconnect or replay of an open command.
-            command.emplace_back("-vnet.maxwait=6");
+            command.emplace_back("-vnet.maxwait=" + std::to_string(timeout.network));
             // Pin one configuration per request, including multi-step operations.
             // The user's global P4CONFIG need not be changed by the editor.
             if (!overrideConfig && !settings) {
@@ -195,14 +209,12 @@ struct Commands {
         command.insert(command.end(), args.begin(), args.end());
         std::string bytes;
         using Clock = std::chrono::steady_clock;
-        const bool upload = name == "p4" && !args.empty() && (args.front() == "submit" || args.front() == "shelve");
-        const auto end = Clock::now() + std::chrono::seconds(upload ? 120 : name == "p4" ? 6 : 20);
+        const auto end = Clock::now() + std::chrono::seconds(timeout.total);
         auto stopped = [&] { return stop.stop_requested() || Clock::now() >= end; };
         const bool blob = !args.empty() && (args.front() == "cat-file" || args.front() == "print");
         auto result =
             ToolProcess{}.run(command, bytes, stopped, name, !structured, blob ? maxBytes : maxMetadata, input);
-        if (stopped())
-            return fail(stop.stop_requested() ? "Version control cancelled" : "Version control command timed out");
+        if (stop.stop_requested()) return fail("Version control cancelled");
         if (!blob && bytes.size() >= maxMetadata) return fail("Version control metadata exceeds 16 MiB");
         if (structured) {
             if (!result && (bytes.contains("Connect to server failed") || bytes.contains("TCP receive failed") ||
@@ -220,6 +232,11 @@ struct Commands {
                     if (record && field(*record, "severity") >= "2") return fail(diagnostic(*record));
                 }
             }
+        }
+        if (!result && Clock::now() >= end) {
+            if (name == "p4" && !args.empty())
+                return fail("p4 " + args.front() + " timed out after " + std::to_string(timeout.total) + " s");
+            return fail("Version control command timed out");
         }
         if (!result) return fail(result.error());
         return bytes;
