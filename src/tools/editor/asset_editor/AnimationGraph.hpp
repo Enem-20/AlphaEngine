@@ -25,11 +25,15 @@ class AnimationGraph {
                         Start, End, Remove, Earlier, Later };
     GraphMenu<Action> menu_;
     Node insertion_{};
+    std::optional<Anim::Transition> incoming_;
     static int index(Anim::Target target, unsigned clips) {
         return int(target.index + (target.tree ? clips : 0));
     }
     static Anim::Target target(unsigned i, unsigned clips) {
         return i<clips ? Anim::Target{i} : Anim::Target{i-clips,true};
+    }
+    static Anim::Transition transition(const AnimationDocument& d,Anim::Target from,Anim::Target to,unsigned input) {
+        return {from,to,Anim::Trigger::Above,input,.5f,d.fade};
     }
     Node position(int id) const {
         auto p = nodes_[id];
@@ -183,6 +187,26 @@ class AnimationGraph {
         selection_.clear();
         selected_ = -1;
     }
+    void destinationMenu(Surface& ui, const PointerState& drop, Node cursor, const AnimationDocument& d,
+                         AnimationControls& c, unsigned input) {
+        const auto& asset = d.asset();
+        const auto source = target(link_.fixed,unsigned(asset.clips.size()));
+        link_ = {};
+        if (asset.transitions.size() >= Anim::File::maxTransitions) {
+            c.report(fail("Transition limit reached"));
+            return;
+        }
+        menu_.open(ui,drop);
+        if (asset.clips.size() < Anim::File::maxClips) menu_.add("Create clip and connect",Action::Clip);
+        if (asset.blends.size() < Anim::File::maxBlends) menu_.add("Create blend tree and connect",Action::Tree);
+        if (menu_.empty()) {
+            menu_.close();
+            c.report(fail("State limit reached"));
+            return;
+        }
+        insertion_ = {cursor.x-width/2,cursor.y-height/2};
+        incoming_ = transition(d,source,{},input);
+    }
     void openMenu(Surface& ui, AnimationDocument& d, int hit, int x, int y) {
         const auto& asset = d.asset();
         const bool clips = asset.clips.size() < Anim::File::maxClips;
@@ -215,6 +239,8 @@ public:
         move_.cancel();
         selection_.cancel();
         link_ = {};
+        menu_.close();
+        incoming_.reset();
         panning_ = false;
     }
     bool linking() const { return link_.fixed >= 0; }
@@ -242,7 +268,11 @@ public:
     }
     void drawMenu(Surface& ui,const Window* window,AnimationDocument& d,AnimationControls& c,int& scroll) {
         auto choice = menu_.draw(ui,window);
-        if (choice.action == Action::None) return;
+        if (choice.action == Action::None) {
+            if (!menu_.active()) incoming_.reset();
+            return;
+        }
+        const auto incoming = incoming_;
         cancel();
         if (revision_ != d.revision()) return;
         switch (choice.action) {
@@ -259,11 +289,12 @@ public:
             }
             break;
         case Action::Clip: case Action::Tree: case Action::Copy: {
-            c.report(choice.action == Action::Tree ? d.addTree() : d.addClip(choice.action == Action::Copy));
+            c.report(choice.action == Action::Tree ? d.addTree(incoming) : d.addClip(choice.action == Action::Copy,incoming));
             if (!c.failed) {
                 const int i = index(d.player.target,unsigned(d.asset().clips.size()));
                 nodes_.insert(nodes_.begin()+i,insertion_);
                 selection_.only(i);
+                if (incoming) scroll = selected_ = int(d.asset().transitions.size())-1;
             }
             break;
         }
@@ -293,7 +324,6 @@ public:
         unsigned clips=unsigned(d.asset().clips.size()), count=clips+unsigned(d.asset().blends.size());
         if (revision_ != d.revision() || nodes_.size()!=count) {
             cancel();
-            menu_.close();
             selected_ = -1;
             revision_ = d.revision();
             if (nodes_.size()!=count) {
@@ -307,7 +337,7 @@ public:
         const int left = linking() ? 133 : 70;
         ui.text({bounds.x+left,bounds.y+3,bounds.w-left-5,22},
             link_.edge>=0 ? "Drop on a state to reconnect or empty space to detach" :
-            linking() ? "Select a destination state    Esc cancels" :
+            linking() ? "Drop on a state or drag to empty space to create one" :
             "Drag to select    MMB pan    Drag + or a transition",Palette::secondary);
         if (nodes_.empty()) {
             const int columns=std::max(1,bounds.w/(width+80));
@@ -359,6 +389,7 @@ public:
                 auto drop = link_.drag.update(ui);
                 if (drop == GraphDrop::Release) {
                     if (destination < 0 && edge >= 0 && !mouse.pressed) link_ = {};
+                    else if (destination < 0 && link_.edge < 0) destinationMenu(ui,mouse,cursor,d,c,input);
                     else dropLink(d,c,input,scroll,destination);
                 }
                 else if (drop == GraphDrop::Cancel || (drop == GraphDrop::Click && link_.edge >= 0))
@@ -376,7 +407,7 @@ public:
 
     static Status connect(AnimationDocument& d,Anim::Target from,Anim::Target to,unsigned input) {
         return d.edit("Transition",[&](auto& a) {
-            a.transitions.push_back({from,to,Anim::Trigger::Above,input,.5f,d.fade});
+            a.transitions.push_back(transition(d,from,to,input));
         });
     }
 };

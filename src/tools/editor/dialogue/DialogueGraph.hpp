@@ -3,6 +3,7 @@
 
 #include <Alpha/Engine/Authoring/DialogueGraphData.hpp>
 #include "DialogueGraphLayout.hpp"
+#include "DialogueNodeInsert.hpp"
 #include "DialogueNodeMoves.hpp"
 #include "GraphInteraction.hpp"
 #include "GraphMenu.hpp"
@@ -31,11 +32,15 @@ class DialogueGraph {
         bool operator==(const Pin&) const = default;
     };
     enum class Focus { Inspector, Title, Canvas };
-    enum class Action { None, Add, Reply, RemoveReply, Delete, Focus, Fit, Auto, Destination, EditReply, Link, Unlink, Cancel, Checkout };
+    enum class Action { None, Add, Insert, Reply, RemoveReply, Delete, Focus, Fit, Auto, Destination, EditReply, Link, Unlink, Cancel, Checkout };
     GraphMenu<Action> menu_;
     std::filesystem::path checkout_, openTab_;
     bool editable_{true};
     Pin menuPin_;
+    bool fromOutput_{};
+    std::optional<DialogueNodeInsert> insert_;
+    Position insertPosition_;
+    unsigned insertedAt_{};
     Focus focus_{};
     bool afterDelete_{}, fitRequested_{}, focusRequested_{}, autoRequested_{}, panned_{};
     int pageStep_{};
@@ -58,6 +63,7 @@ class DialogueGraph {
     static int height(const Data::Node& n) { return 42 + row * int(n.lines.size() + n.outputs.size()); }
     void cancelConnection() {
         pin_ = {};
+        fromOutput_ = false;
         link_.cancel();
     }
     void cancelGesture() {
@@ -152,6 +158,7 @@ class DialogueGraph {
             layoutIssue_ = !saved_.open(Editor::project.build / "dialogue-layout", path_);
         }
         revision_ = doc.history().head();
+        const bool inserted = std::exchange(insertedAt_, 0u) == revision_ && !changed;
         auto previous = std::move(graph_);
         auto profile = DialogueProfile::load(path_, Vcs::OfflineEdits::read);
         if (!profile) {
@@ -160,6 +167,10 @@ class DialogueGraph {
         }
         if (!graph_.load(doc.text, std::move(*profile))) return;
         page_ = std::min(page_, int(graph_.roots.size()) - 1);
+        if (inserted) {
+            selected_ = int(graph_.nodes.size()) - 1;
+            recenter_ = true;
+        }
         selected_ = std::min(selected_, int(graph_.nodes.size()) - 1);
         if (recenter_) {
             auto root = std::ranges::find(graph_.roots, selected_);
@@ -172,7 +183,8 @@ class DialogueGraph {
                    });
         };
         bool rearrange = changed || recenter_ || !std::ranges::equal(previous.nodes, graph_.nodes, sameNode);
-        layout(w, h, rearrange);
+        layout(w, h, rearrange && !inserted);
+        if (inserted) positions_[selected_] = insertPosition_;
         if (std::exchange(afterDelete_, false)) {
             selected_ = graph_.roots[page_];
             select(editor, selected_, graph_.nodes[selected_].name);
@@ -315,12 +327,37 @@ class DialogueGraph {
         }
         return result;
     }
-    void beginLink(Surface& ui, Pin pin) {
+    void beginLink(Surface& ui, Pin pin, bool fromOutput) {
         focus_ = Focus::Canvas;
         selected_ = pin.node;
         selection_.only(selected_);
         pin_ = pin;
+        fromOutput_ = fromOutput;
         link_.begin(ui);
+    }
+    void offerInsert(ScriptInspector& editor, const Surface& ui, const PointerState& drop) {
+        menuPin_ = pin_;
+        cancelConnection();
+        if (!editor.editable()) return;
+        const auto& output = graph_.nodes[menuPin_.node].outputs[menuPin_.option];
+        insert_ = DialogueNodeInsert::prepare(graph_, editor.document().text, menuPin_.node,
+                                               output, menuPin_.alternate);
+        if (!insert_) {
+            editor.info = "Cannot create a dialogue node. Check the output and file size.";
+            return;
+        }
+        insertPosition_ = {(drop.x - pan_.x) / zoom_, (drop.y - pan_.y) / zoom_ - 14.f};
+        const auto& route = menuPin_.alternate ? output.alternate : output.target;
+        menu_.open(ui, drop);
+        menu_.add(graph_.ids.contains(route) ? "Insert dialogue node" : "New dialogue node", Action::Insert);
+        if ((menuPin_.alternate || output.automatic) && !route.empty()) menu_.add("Disconnect", Action::Unlink);
+    }
+    void insertNode(ScriptInspector& editor, DialogueNodeInsert plan) {
+        editor.commit(std::move(plan.change), "Insert dialogue node");
+        if (editor.document().history().head() == revision_) return;
+        insertedAt_ = editor.document().history().head();
+        saved_.set(plan.name, insertPosition_);
+        layoutIssue_ = !saved_.save();
     }
     void updateLink(ScriptInspector& editor, const Surface& ui, Pin edge) {
         switch (link_.update(ui)) {
@@ -335,6 +372,7 @@ class DialogueGraph {
         const int i = cardAt(m.x, m.y);
         if (i < 0) {
             if (edge.node >= 0) return cancelConnection();
+            if (fromOutput_) return offerInsert(editor, ui, m);
             return connect(editor, {});
         }
         if (outputAt(i, m.x, m.y).node >= 0 || (i == pin_.node && !input(i).contains(m.x, m.y)))
@@ -361,10 +399,10 @@ class DialogueGraph {
             return -1;
         }
         if (editable_) {
-            const auto source = i < 0 ? edge :
-                input(i).contains(m.x, m.y) ? incoming(i) : outputAt(i, m.x, m.y);
+            const bool output = i >= 0 && !input(i).contains(m.x, m.y);
+            const auto source = i < 0 ? edge : output ? outputAt(i, m.x, m.y) : incoming(i);
             if (source.node >= 0) {
-                beginLink(ui, source);
+                beginLink(ui, source, output);
                 return -1;
             }
         }
@@ -457,6 +495,7 @@ class DialogueGraph {
         recenter_ = true;
     }
     void openMenu(ScriptInspector& editor, Surface& ui, Pin hit) {
+        insert_.reset();
         // Cards are painted over wires, with the last visible card on top.
         for (auto it = visible_.rbegin(); it != visible_.rend(); ++it) {
             auto b = bounds(*it);
@@ -511,7 +550,7 @@ class DialogueGraph {
     bool menuActive() const { return menu_.active(); }
     auto takeCheckout() { return std::exchange(checkout_, {}); }
     auto takeOpenTab() { return std::exchange(openTab_, {}); }
-    void closeMenu() { menu_.close(); }
+    void closeMenu() { menu_.close(); insert_.reset(); }
     void drawMenu(ScriptInspector& editor, Surface& ui, const Window* window) {
         if (!editing(editor) || path_ != editor.document().path || revision_ != editor.document().history().head() ||
             editable_ != editor.editable()) {
@@ -519,7 +558,11 @@ class DialogueGraph {
             return;
         }
         auto [action, index] = menu_.draw(ui, window);
-        if (action == Action::None) return;
+        if (action == Action::None) {
+            if (!menu_.active()) insert_.reset();
+            return;
+        }
+        auto insert = std::exchange(insert_, {});
         cancelGesture();
         focus_ = Focus::Canvas;
         switch (action) {
@@ -537,6 +580,7 @@ class DialogueGraph {
             blur();
             break;
         case Action::Focus: focusRequested_ = true; break;
+        case Action::Insert: if (insert) insertNode(editor, std::move(*insert)); break;
         case Action::Add: case Action::Reply: add(editor, action == Action::Reply); break;
         case Action::Delete: eraseSelected(editor); break;
         case Action::RemoveReply:
@@ -551,6 +595,10 @@ class DialogueGraph {
     void blur() { focus_ = Focus::Inspector; }
     bool handle(ScriptInspector& editor, const TextInput::Input& event) {
         const auto& key = event.key;
+        if (key.scancode == Alpha::Engine::Key::Escape && menu_.active()) {
+            closeMenu();
+            return true;
+        }
         const bool busy = pin_.node >= 0 || selection_.active() || move_.active() || panButton_;
         if (key.scancode == Alpha::Engine::Key::Escape && busy) {
             cancelGesture();
@@ -658,6 +706,22 @@ class DialogueGraph {
         auto reload = [&] { return data.load(edit.document().text, *rules) && !data.broken; };
         if (!reload() || data.nodes.size() != 2 || data.roots.size() != 1)
             return fail("Invalid dialogue graph");
+        {
+            const auto& out = data.nodes[0].outputs[0];
+            if (DialogueNodeInsert::prepare(data, source, 0, out, true))
+                return fail("An automatic dialogue link offered an alternate destination");
+            auto plan = DialogueNodeInsert::prepare(data, source, 0, out, false);
+            if (!plan) return fail("No dialogue node available for a nextId link");
+            auto draft = source;
+            auto replace = [&](auto pos, auto count, std::string_view bytes) { draft.replace(pos, count, bytes); };
+            plan->change.replay(draft, true, replace);
+            Data inserted;
+            if (!inserted.load(draft) || inserted.broken || inserted.nodes.size() != 3 ||
+                inserted.nodes[0].outputs[0].target != plan->name || inserted.nodes.back().outputs[0].target != "b")
+                return fail("An inserted dialogue node lost the original nextId");
+            plan->change.replay(draft, false, replace);
+            if (draft != source) return fail("Undo of a dialogue insertion changed the source");
+        }
         data.addNode(changes(edit), 0, true);
         if (!reload() || data.nodes.size() != 3 || data.nodes[0].outputs.front().target != "node_3" ||
             data.nodes[2].outputs.front().target != "b")
@@ -717,6 +781,20 @@ class DialogueGraph {
                 {"text":"End","action":"end"},{"text":"New answer","id":"node_16"}]}]})";
         if (!data.load(source) || !data.canReply(data.nodes.front()) || !data.canRemoveChoice(data.nodes[1]))
             return fail("Unconfigured dialogues inherited project restrictions");
+        {
+            const auto& exit = data.nodes.front().outputs.back();
+            auto plan = DialogueNodeInsert::prepare(data, source, 0, exit, false);
+            if (!plan) return fail("Cannot add a dialogue node before an action");
+            auto draft = source;
+            plan->change.replay(draft, true, [&](auto pos, auto count, std::string_view bytes) {
+                draft.replace(pos, count, bytes);
+            });
+            Data inserted;
+            if (!inserted.load(draft) || inserted.broken || inserted.nodes.size() != 4 ||
+                inserted.nodes.front().outputs.back().target != plan->name ||
+                inserted.nodes.back().outputs.size() != 1 || inserted.nodes.back().outputs[0].action != "leave")
+                return fail("Dialogue insertion lost a terminal action");
+        }
         translation = source;
         translation.replace(translation.find("Keep"), 4, "Оставить");
         translation.replace(translation.find("Last"), 4, "Последний");
@@ -822,12 +900,14 @@ class DialogueGraph {
         if (!key(Key::Escape)) return fail("Dialogue connection did not capture Escape");
         left(toX, toY, Mouse::Release);
         left(port, firstY, Mouse::Press);
-        left(6, 6, Mouse::Release); // A mandatory reply cannot be left without a destination.
+        left(6, 6, Mouse::Release);
+        if (!view.menuActive() || !key(Key::Escape) || view.menuActive() || linked.document().text != source)
+            return fail("Cancelling the dialogue creation menu changed the source");
         left(port - 19, secondY, Mouse::Press);
         left(port, firstY, Mouse::Release); // An output is not a destination.
         left(port - 19, secondY, Mouse::Press);
         left(-8, 6, Mouse::Release);
-        if (view.pin_.node >= 0 || linked.document().text != source)
+        if (view.menuActive() || view.pin_.node >= 0 || linked.document().text != source)
             return fail("Invalid dialogue drops changed a reply");
         auto restore = [&] {
             frame(0,0,false,false);
@@ -839,11 +919,29 @@ class DialogueGraph {
         left(toX, toY, Mouse::Release);
         if (!data.load(linked.document().text) || data.nodes[0].outputs[0].target != "b" || !restore())
             return fail("Dialogue wire redirection was not a single edit");
-        left(port - 19, secondY, Mouse::Press);
+        left(port + 20, secondY + 6, Mouse::Press);
         left(6, 6, Mouse::Release);
         if (!data.load(linked.document().text) || !data.nodes[0].outputs[1].alternate.empty() ||
             data.nodes[0].outputs[1].target != "b" || !restore())
             return fail("Dropping an alternate wire did not preserve the primary reply");
+        auto createFrom = [&](int x, int y) {
+            left(x, y, Mouse::Press);
+            left(150, 50, Mouse::Release);
+            if (!view.menuActive() || linked.document().text != source) return false;
+            ui.mouse = {.x=float(region.x+150+12), .y=float(region.y+30+50+12), .pressed=true, .inside=true};
+            view.drawMenu(linked, ui, nullptr);
+            frame(0,0,false,false);
+            return !view.menuActive() && data.load(linked.document().text) && !data.broken &&
+                   data.nodes.size() == 4 && data.nodes.back().outputs.size() == 1 &&
+                   std::abs(view.px(3,0)-150) <= 1 && std::abs(view.py(3,14)-50) <= 1;
+        };
+        if (!createFrom(port - 19, secondY) || data.nodes[0].outputs[1].target != "b" ||
+            data.nodes[0].outputs[1].alternate != data.nodes.back().name.text ||
+            data.nodes.back().outputs.front().target != "node_16" || !restore())
+            return fail("Dialogue insertion did not preserve both branches and undo together");
+        if (!createFrom(port - 19, firstY) || data.nodes[0].outputs[0].target != "node_16" ||
+            data.nodes[0].outputs[0].alternate != data.nodes.back().name.text || !restore())
+            return fail("Creating a node on a free dialogue port changed another route");
         left(port, firstY, Mouse::Press);
         left(port, firstY, Mouse::Release);
         left(toX, toY, Mouse::Press);
@@ -1092,7 +1190,8 @@ class DialogueGraph {
             const bool optional = pin_.alternate || output.automatic;
             ui.fill({region.x, bottom, w, 26}, Palette::surface);
             ui.text({region.x + 9, bottom, w - 16, 26},
-                    optional ? "Drop on a node to connect, or empty space to unlink    Esc   Cancel"
+                    fromOutput_ && link_.active() ? "Drop on a node to connect, or empty space to create    Esc   Cancel"
+                    : optional ? "Drop the wire on empty space to unlink    Esc   Cancel"
                              : "Drop on a node or choose an action    Esc   Cancel",
                     Palette::secondary);
         } else if (selection_.ids().size() > 1) {

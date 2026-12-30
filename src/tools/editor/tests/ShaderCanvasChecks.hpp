@@ -151,6 +151,68 @@ inline Status checkShaderCanvas(Surface& ui) {
     canvas.removeSelection(graph);
     if (graph.get(id) || !graph.get(source) || !graph.get(target))
         return fail("Shader Ctrl selection or group removal failed");
+
+    using Shaders::Op;
+    using Shaders::WireNode;
+    auto choices = [&](GraphPin pin) {
+        std::vector<WireNode> list;
+        WireNode::choices(graph, pin, [&](WireNode choice) { list.push_back(choice); });
+        return list;
+    };
+    canvas.reset(true);
+    graph = {};
+    const int depth = graph.add(Op::Depth, 80, 60);
+    auto options = choices({depth});
+    if (options.size() != 1 || options[0].op != Op::Scene || options[0].port != 0)
+        return fail("Shadow map offered a non-depth input");
+    remembered = 0;
+    quick(217,73,405,120);
+    canvas.menu.draw(ui,nullptr);
+    if (!canvas.menu.active() || graph.nodes.size() != 1)
+        return fail("Opening drag selected or dismissed a shader menu item");
+    context(board.x+418,board.y+130,false);
+    auto* scene = graph.first(Op::Scene);
+    if (!scene || scene->inputs[0] != depth || scene->x != 405-8 || scene->y != 120-37 ||
+        canvas.menu.active() || remembered != 1 || !choices({depth}).empty())
+        return fail("Dropping a depth wire did not create a single linked scene at the release point");
+    const auto sceneId = scene->id;
+    int bloom = 0;
+    for (const auto& choice : choices({sceneId})) {
+        if (!Shaders::render(choice.op) || choice.op == Op::Scene || choice.op == Op::Depth ||
+            choice.op == Op::Screen || !Shaders::compatible(Op::Scene, choice.op, choice.port))
+            return fail("Invalid image operation in render menu");
+        if (choice.op == Op::Bloom) bloom |= 1 << choice.port;
+    }
+    if (bloom != 3) return fail("Bloom should allow both scene and glow");
+    graph.remove(depth);
+    drag(405,120,185,200);
+    if (!canvas.menu.active()) return fail("Empty depth input did not offer creation");
+    context(board.x+195, board.y+211, false);
+    if (!graph.first(Op::Depth) || graph.get(sceneId)->inputs[0] != graph.first(Op::Depth)->id ||
+        remembered != 2 || !choices({sceneId, 0}).empty())
+        return fail("Reverse creation failed or offered replacement for an occupied input");
+
+    canvas.reset(false);
+    graph = original;
+    remembered = 0;
+    drag(217,73,384,85);
+    if (!canvas.menu.active()) return fail("Missing shader node suggestions");
+    context(board.x+12, board.y+12, false);
+    if (canvas.menu.active() || remembered || graph != original || canvas.connecting())
+        return fail("Cancelling wire creation mutated the graph");
+    for (auto choice : choices({id})) {
+        if (Shaders::render(choice.op) || Shaders::terminal(choice.op) ||
+            !Shaders::compatible(Op::Color, choice.op, choice.port))
+            return fail("Offered an incompatible node for a shader value");
+    }
+    drag(217,73,384,85);
+    // The second row connects Checker.B instead of silently choosing A.
+    context(board.x+394, board.y+85+22+10, false);
+    auto* checker = graph.first(Op::Checker);
+    if (!checker || checker->inputs[0] || checker->inputs[1] != id || remembered != 1)
+        return fail("Wire creation ignored the selected shader input");
+    while (graph.nodes.size() < Shaders::Graph::limit) graph.add(Op::Color, 0, 0);
+    if (!choices({id}).empty()) return fail("Shader offered nodes at capacity");
     ui.begin(nullptr);
     return {};
 }

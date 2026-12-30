@@ -4,6 +4,7 @@
 #include "DialogueProfile.hpp"
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -186,43 +187,59 @@ class DialogueGraphData {
         }
         edit.splice(range.begin, range.end, Json{}.serialize(*json).value());
     }
-    template<class Replace>
-    bool addNode(TextEdit<Replace> edit, int source, bool linked) const {
+    struct NodeDraft {
+        std::string name, item;
+    };
+    // A continuation goes on nextId for automatic lines or the first reply
+    // when the profile requires choices. Terminal actions require a reply.
+    std::optional<NodeDraft> newNode(int source, std::string_view target = {}, std::string_view action = {}) const {
+        if (unsigned(source) >= nodes.size() || (!target.empty() && !action.empty())) return {};
         const auto& from = nodes[source];
-        if (linked && !canReply(from)) return false;
-        auto fits = [&](const std::string& item) {
-            return item.size() + edit.text.size() <= DialogueProfile::limit;
-        };
+        const auto replies = std::max(profile.minReplies, action.empty() ? 0u : 1u);
+        if (replies > profile.maxReplies) return {};
         unsigned i = unsigned(nodes.size());
         std::string name;
         do
             name = "node_" + std::to_string(++i);
         while (ids.contains(name));
-        bool automatic = !from.outputs.empty() && from.outputs.front().automatic;
-        auto next = linked && automatic && !from.outputs.front().target.empty()
-                        ? quote(from.outputs.front().target)
-                        : std::string("null");
+        const auto next = target.empty() ? std::string("null") : quote(target);
         std::string item = ",\n    {\n      \"id\": " + quote(name) +
                            ",\n      \"characterId\": " + quote(from.speaker) +
                            (profile.requireEntry ? ",\n      \"entry\": false" : "") +
-                           (profile.minReplies ? "" : ",\n      \"nextId\": " + next) +
+                           (replies ? "" : ",\n      \"nextId\": " + next) +
                            ",\n      \"sentences\": [\"New line\"";
         for (unsigned line = 1; line < profile.sentences; ++line) {
             item += ", \"New line\"";
-            if (!fits(item)) return false;
+            if (item.size() > DialogueProfile::limit) return {};
         }
         item += "],\n      \"options\": [";
-        for (unsigned i = 0; i < profile.minReplies; ++i) {
+        for (unsigned i = 0; i < replies; ++i) {
             if (i) item += ", ";
-            std::string route = actions.empty() ? "\"id\": " + quote(from.name.text)
-                                                : "\"action\": " + quote(actions[i % actions.size()]);
+            std::string route;
+            if (!i && !target.empty()) route = "\"id\": " + next;
+            else if (!i && !action.empty()) route = "\"action\": " + quote(action);
+            else if (actions.empty()) route = "\"id\": " + quote(from.name.text);
+            else route = "\"action\": " + quote(actions[i % actions.size()]);
             item += "{\"text\": \"New answer\", " + route + "}";
-            if (!fits(item)) return false;
+            if (item.size() > DialogueProfile::limit) return {};
         }
         item += "]\n    }";
+        if (item.size() > DialogueProfile::limit) return {};
+        return NodeDraft{std::move(name), std::move(item)};
+    }
+    template<class Replace>
+    bool addNode(TextEdit<Replace> edit, int source, bool linked) const {
+        if (unsigned(source) >= nodes.size()) return false;
+        const auto& from = nodes[source];
+        if (linked && !canReply(from)) return false;
+        const bool automatic = !from.outputs.empty() && from.outputs.front().automatic;
+        auto draft = newNode(source, linked && automatic ? std::string_view(from.outputs.front().target)
+                                                        : std::string_view{});
+        if (!draft) return false;
+        const auto& [name, item] = *draft;
         auto end = nodes.back().range.end;
         if (!linked) {
-            if (!fits(item)) return false;
+            if (item.size() + edit.text.size() > DialogueProfile::limit) return false;
             edit.splice(end, end, item);
             return true;
         }

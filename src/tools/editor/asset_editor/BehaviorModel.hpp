@@ -107,6 +107,10 @@ inline constexpr bool external(Op op) { return op == Native || op == Script || o
 inline constexpr bool variable(Op op) { return op == Variable || op == Store; }
 inline constexpr bool peer(Op op) { return op == OtherRead || op == OtherWrite || op == HasField; }
 inline constexpr bool usesField(Op op) { return peer(op) || op == Read || op == Write; }
+inline constexpr bool reusable(Op op) {
+    return !usesField(op) && !variable(op) && !action(op) && op != Script && op != OnStart && op != Every &&
+           op != Seconds && op != Index && op != SceneSize && op != Call && op != Repeat && op != Function;
+}
 inline constexpr bool counted(Op op) { return op == Repeat || op == Every; }
 inline constexpr int countLimit(Op op) { return op == Repeat ? 128 : 65535; }
 inline constexpr bool functionPin(Op op, int pin) { return (op == Call || op == Repeat) && pin == 0; }

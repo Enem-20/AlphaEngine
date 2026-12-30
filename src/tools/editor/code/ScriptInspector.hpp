@@ -555,6 +555,12 @@ class ScriptInspector {
         doc().replace(std::move(text));
         viewport_.reveal = true;
     }
+    void commit(TextChange change, std::string label) {
+        if (!editable() || change.empty()) return;
+        menu_.reveal();
+        doc().commit(std::move(change), std::move(label));
+        viewport_.reveal = true;
+    }
     void replaceAll(const std::string& text) {
         if (!editable() || doc().text == text) return;
         menu_.reveal();

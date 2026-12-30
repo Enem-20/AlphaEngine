@@ -1,21 +1,26 @@
 #pragma once
-#include "ShaderGraph.hpp"
+#include "ShaderNodes.hpp"
 #include "GraphViewport.hpp"
 #include "GraphMenu.hpp"
-#include "GraphWiring.hpp"
 
 namespace Editor::Shaders {
 class Canvas {
   public:
-    enum class Action { None, Insert, Label, Duplicate, Delete, Connect, Disconnect, Cancel, Focus, Output, Reset };
+    enum class Action { None, Insert, InsertLinked, Label, Duplicate, Delete, Connect, Disconnect, Cancel, Focus, Output, Reset };
     GraphMenu<Action> menu;
 
   private:
     Box context_{};
+    GraphPin fixed_;
+    std::vector<WireNode> suggestions_;
     static constexpr int width = 144;
     static constexpr int header = 26;
     static constexpr int row = 21;
     static int height(Op op) { return header + row * (spec(op).ports[1].empty() ? 1 : 2) + 5; }
+    static Box socket(int port, int x = 0, int y = 0) {
+        if (port < 0) return {x + width - 14, y + 6, 13, 14};
+        return {x + 1, y + header + row * port + 4, 14, 14};
+    }
     GraphViewport view_;
     GraphSelection selection_;
     GraphWiring wiring_;
@@ -71,9 +76,25 @@ class Canvas {
         }
         return hit;
     }
+    void openAt(const Surface& ui, const PointerState& mouse) {
+        context_ = {view_.units(mouse.x - view_.x), view_.units(mouse.y - view_.y), ui.width, ui.height};
+        menu.open(ui, mouse);
+        suggestions_.clear();
+    }
+    void offerNodes(const Surface& ui, const Graph& graph, GraphPin fixed, const PointerState& drop) {
+        openAt(ui, drop);
+        fixed_ = fixed;
+        WireNode::choices(graph, fixed, [&](WireNode choice) {
+            const auto& node = spec(choice.op);
+            const Text input = choice.port >= 0 && !node.ports[1].empty() ? node.ports[choice.port] : Text{};
+            menu.add(node.name, Action::InsertLinked, true, input, int(suggestions_.size()));
+            suggestions_.push_back(choice);
+        });
+        if (menu.empty())
+            menu.add(graph.nodes.size() >= Graph::limit ? "Node limit reached" : "No compatible nodes", Action::None, false);
+    }
     void openMenu(Surface& ui, const Graph& graph, int id, int port) {
-        context_ = {view_.units(ui.mouse.x - view_.x), view_.units(ui.mouse.y - view_.y), ui.width, ui.height};
-        menu.open(ui);
+        openAt(ui, ui.mouse);
         if (selection_.contains(id)) selected = id;
         else select(id);
         if (wire) menu.add("Cancel connection", Action::Cancel, true, "Esc");
@@ -86,21 +107,13 @@ class Canvas {
             menu.add(selection_.ids().size() > 1 ? "Delete selection" : "Delete node", Action::Delete,
                      !terminal(n->op) || selection_.ids().size() > 1, "Del");
         } else {
-            if (passes) {
-                for (int i = int(Op::Depth); i <= int(Op::Occlusion); ++i)
-                    menu.add(spec(Op(i)).name, Action::Insert, canAdd(graph, Op(i)), {}, i);
-            }
-            else {
-                auto group = [&](std::string_view title, Op first, Op last) {
-                    menu.group(title, graph.nodes.size() < Graph::limit, [&](auto add) {
-                        for (int i = int(first); i <= int(last); ++i)
-                            add(spec(Op(i)).name, Action::Insert, canAdd(graph, Op(i)), i);
-                    });
-                };
-                group("Add input", Op::Color, Op::Checker);
-                group("Add operation", Op::Add, Op::Fresnel);
-                group("Add shader", Op::PBR, Op::Shadow);
-                group("Add expression or graph", Op::Custom, Op::InputB);
+            for (auto group : nodeGroups(passes)) {
+                if (passes) group.each([&](Op op) {
+                    menu.add(spec(op).name, Action::Insert, canAdd(graph, op), {}, int(op));
+                });
+                else menu.group(group.title, graph.nodes.size() < Graph::limit, [&](auto add) {
+                    group.each([&](Op op) { add(spec(op).name, Action::Insert, canAdd(graph, op), int(op)); });
+                });
             }
             menu.add("Go to output", Action::Output);
             menu.add("Reset view", Action::Reset);
@@ -134,8 +147,7 @@ class Canvas {
         clearSelection();
     }
     static bool canAdd(const Graph& graph, Op op) {
-        return graph.nodes.size() < Graph::limit && !terminal(op) &&
-               ((op != Op::Depth && op != Op::Scene) || !graph.first(op));
+        return !terminal(op) && graph.canAdd(op);
     }
     void reset(bool tab) {
         *this = {};
@@ -157,26 +169,36 @@ class Canvas {
         int y = view_.units(region.h * .5 - view_.y) - height(op) / 2;
         insertAt(graph, op, x, y, edit);
     }
-    void insertAt(Graph& graph, Op op, int x, int y, auto edit) {
+    void insertAt(Graph& graph, Op op, int x, int y, auto edit, const WireNode* suggestion = nullptr) {
         while (std::ranges::any_of(graph.nodes, [&](auto& n) {
             return render(n.op) == passes && std::abs(n.x - x) < 20 && std::abs(n.y - y) < 20;
         })) {
             y += 28;
             x += 12;
         }
+        x = std::clamp(x, -32768, 32768);
+        y = std::clamp(y, -32768, 32768);
         edit([&] {
-            select(graph.add(op, std::clamp(x, -32768, 32768), std::clamp(y, -32768, 32768)));
-            if (selected && (op == Op::Shadow || op == Op::Scene || op == Op::Depth)) graph.connectShadowMap();
-            if (wire && selected && !spec(op).ports[0].empty()) (void)graph.link(wire, selected, 0);
+            const int id = suggestion ? suggestion->insert(graph, fixed_, x, y) : graph.add(op, x, y);
+            if (!id) return;
+            select(id);
+            if (op == Op::Shadow || op == Op::Scene || op == Op::Depth) graph.connectShadowMap();
+            if (!suggestion && wire && !spec(op).ports[0].empty()) (void)graph.link(wire, selected, 0);
             wire = 0;
         });
     }
     void apply(GraphMenu<Action>::Choice choice, Graph& graph, auto edit) {
         auto* n = graph.get(selected);
         switch (choice.action) {
-        case Action::Insert: {
-            Op op = Op(choice.index);
-            insertAt(graph, op, context_.x - width / 2, context_.y - height(op) / 2, edit);
+        case Action::Insert:
+        case Action::InsertLinked: {
+            const bool linked = choice.action == Action::InsertLinked;
+            if (linked && unsigned(choice.index) >= suggestions_.size()) return;
+            const auto* suggestion = linked ? &suggestions_[choice.index] : nullptr;
+            const Op op = suggestion ? suggestion->op : Op(choice.index);
+            const Box anchor = suggestion ? socket(suggestion->port) : Box{0, 0, width, height(op)};
+            insertAt(graph, op, context_.x - anchor.x - anchor.w / 2,
+                     context_.y - anchor.y - anchor.h / 2, edit, suggestion);
             break;
         }
         case Action::Output:
@@ -240,10 +262,8 @@ class Canvas {
             for (double y = std::fmod(view_.y, step); y < area.h; y += step)
                 ui.fill({0, int(std::lround(y)), area.w, 1}, Palette::surface);
             auto card = [&](const Node& n) { return view_.project({n.x, n.y, width, height(n.op)}); };
-            auto output = [&](const Node& n) { return view_.project({n.x + width - 14, n.y + 6, 13, 14}); };
-            auto input = [&](const Node& n, int i) {
-                return view_.project({n.x + 1, n.y + header + row * i + 4, 14, 14});
-            };
+            auto output = [&](const Node& n) { return view_.project(socket(-1, n.x, n.y)); };
+            auto input = [&](const Node& n, int i) { return view_.project(socket(i, n.x, n.y)); };
             auto label = [&](Box b, std::string_view value, unsigned color) {
                 if (view_.scale >= .55) ui.textWithFont(view_.project(b), value, color, "", 14 * view_.scale);
             };
@@ -383,7 +403,7 @@ class Canvas {
                         message.clear();
                     }
                 });
-            });
+            }, [&](GraphPin fixed, const PointerState& drop) { offerNodes(ui, graph, fixed, drop); });
             wire = std::max(0, picked);
         });
     }

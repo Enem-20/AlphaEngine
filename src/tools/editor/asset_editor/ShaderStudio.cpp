@@ -514,21 +514,22 @@ struct ShaderStudio::State {
         int x = area.x + 6, w = area.w - 12;
         ui.text({x, area.y + 1, w, 24}, canvas.passes ? "Add pass" : "Add node", Palette::heading);
         int top = area.y + 28;
-        int first = canvas.passes ? int(Op::Depth) : 0;
-        constexpr Op extensions[]{Op::Custom,Op::Subgraph,Op::InputA,Op::InputB};
-        int last = canvas.passes ? int(Op::Screen) : int(Op::Material)+int(std::size(extensions));
+        const auto groups = Shaders::nodeGroups(canvas.passes);
+        int count = 0;
+        for (auto group : groups) count += group.size();
         int rows = std::max(1, (area.h - 63) / 26);
-        scroll = std::clamp(scroll + ui.scroll(area), 0, std::max(0, last - first - rows));
-        for (int i = first + scroll; i < std::min(last, first + scroll + rows); ++i) {
-            // Keep the numeric shader preview ABI independent from the visual palette order.
-            Op op = !canvas.passes && i>=int(Op::Material) ? extensions[i-int(Op::Material)] : Op(i);
+        scroll = std::clamp(scroll + ui.scroll(area), 0, std::max(0, count - rows));
+        int index = 0;
+        for (auto group : groups) group.each([&](Op op) {
+            const int line = index++ - scroll;
+            if (line < 0 || line >= rows) return;
             if (ui.button({x, top, w, 23}, spec(op).name, false, canvas.canAdd(doc.graph, op))) {
                 canvas.insert(doc.graph, op, board, [&](auto fn) { edit(fn); });
                 page = 0;
                 if (op==Op::Subgraph) choose(true);
             }
             top += 26;
-        }
+        });
         if (ui.button({x, area.y + area.h - 31, w, 24}, "Go to output")) {
             auto* n = doc.graph.first(canvas.passes ? Op::Screen : Op::Material);
             if (n) canvas.focus(*n, board);
@@ -590,7 +591,7 @@ struct ShaderStudio::State {
         bool issue = !warning.empty();
         std::string tip =
             canvas.connecting()
-                ? "Drop on a port to connect or on empty space to disconnect. Esc cancels."
+                ? "Drop on a port to connect. Drop a new wire on the canvas to add a node, or an existing wire to detach."
                 : "LMB select   /   Drag a port or wire to connect   /   MMB pan   /   Wheel zoom";
         ui.text({10, h - 29, w - 20, 25},
                 issue             ? warning
@@ -659,8 +660,14 @@ void ShaderStudio::draw(Surface& ui, const std::vector<TextInput::Input>& events
     } else {
         int selected = canvas.selected;
         canvas.apply(choice, s.doc.graph, [&](auto fn) { s.edit(fn); });
-        if (selected != canvas.selected) s.page = s.inspectorScroll = 0;
-        if (choice.action == Action::Insert && Op(choice.index) == Op::Subgraph) s.choose(true);
+        if (selected != canvas.selected) {
+            s.page = s.inspectorScroll = 0;
+            if (choice.action == Action::Insert || choice.action == Action::InsertLinked) {
+                s.message.clear();
+                if (auto* node = s.doc.graph.get(canvas.selected); node && node->op == Op::Subgraph)
+                    s.choose(true);
+            }
+        }
     }
 }
 }

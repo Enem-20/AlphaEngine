@@ -83,6 +83,45 @@ inline Status checkBehaviorInteractions(Surface& ui) {
     if (graph.nodes[3].inputs[0] != 0 || !undo()) return fail("ECS click wiring to a C++ call failed");
     frame(721, 81, Click);
     if (graph.nodes[3].inputs[0] != -1 || !undo()) return fail("ECS click disconnect failed");
+
+    // The menu must offer concrete compatible ports, including non-first
+    // function arguments, and leave the graph untouched until a choice.
+    const auto& catalog = studio.inspector_.catalog;
+    studio.inspector_.catalog.add(Native, "Ready", {"Ready.hpp", Kind::Boolean,
+                                                  {{Kind::Integer, "id"}, {Kind::Boolean, "active"}}});
+    drag(287, 321, 340, 410);
+    if (!studio.menu_.active() || !studio.insertion_ || graph != original)
+        return fail("Dropping a new ECS wire did not open a non-mutating menu");
+    bool ready{};
+    for (const auto& option : studio.insertion_->options) {
+        if (option.pin < 0 || !accepts(option.node, option.pin, Kind::Boolean, catalog))
+            return fail("ECS menu offered an incompatible input");
+        ready |= option.node.op == Native && option.node.field == "Ready" && option.pin == 1;
+    }
+    frame(15, 15, Click); // dismiss
+    if (!ready || studio.menu_.active() || studio.insertion_ || graph != original || studio.doc_.undo())
+        return fail("ECS menu missed a dynamic input or dismissal changed the graph");
+
+    drag(287, 81, 340, 410);
+    frame(350, 420, Hold); // Values
+    frame(580, 442, Click); // Add / B
+    if (graph.nodes.size() != 7 || graph.nodes.back().op != Add ||
+        graph.nodes.back().inputs != std::array{-1, 0, -1} ||
+        graph.nodes.back().x != 339 || graph.nodes.back().y != 347 || !undo())
+        return fail("ECS create from output missed the chosen input or was not one undo step");
+    drag(381, 271, 340, 410); // free Not input
+    if (!studio.menu_.active() || !studio.insertion_) return fail("Empty ECS input did not offer nodes");
+    for (const auto& option : studio.insertion_->options)
+        if (option.pin >= 0 || resultKind(option.node, studio.fields_, catalog) != Kind::Boolean)
+            return fail("ECS input menu offered an incompatible output");
+    frame(350, 420, Hold); // Values
+    frame(580, 420, Click); // Greater
+    if (graph.nodes.size() != 7 || graph.nodes.back().op != Greater || graph.nodes[4].inputs[0] != 6 ||
+        graph.nodes.back().x != 93 || graph.nodes.back().y != 369 || !undo())
+        return fail("ECS create from input did not wire and undo atomically");
+    drag(381, 81, 340, 410);
+    if (studio.menu_.active() || graph.nodes[2].inputs[0] != -1 || !undo())
+        return fail("ECS menu stole a connected input's detach gesture");
     ui.begin(nullptr);
     return {};
 }

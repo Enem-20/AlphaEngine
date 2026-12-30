@@ -32,9 +32,7 @@ struct Program {
         auto problem = [&](const std::string& message) -> Status {
             return fail("Node " + std::to_string(i + 1) + " " + ops[n.op].title + " - " + message);
         };
-        if (library && (usesField(n.op) || variable(n.op) || action(n.op) || n.op == Script || n.op == OnStart ||
-                        n.op == Every || n.op == Seconds || n.op == Index || n.op == SceneSize || n.op == Call ||
-                        n.op == Repeat || n.op == Function))
+        if (library && !reusable(n.op))
             return problem("Keep a subgraph independent of scene state");
         if (n.op == Integer && (std::trunc(n.number) != n.number || std::abs(n.number) > 16777216.f))
             return problem("Use an integer between -16777216 and 16777216");

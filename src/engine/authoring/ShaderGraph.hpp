@@ -122,6 +122,17 @@ inline bool render(Op op) {
 inline bool terminal(Op op) {
     return op == Op::Material || op == Op::Screen;
 }
+inline bool singleInstance(Op op) {
+    return terminal(op) || op == Op::Depth || op == Op::Scene;
+}
+// The material graph carries vectors. Render passes exchange images, except
+// for the depth attachment on Scene. Use this rule for both authoring and validation.
+inline bool compatible(Op source, Op target, int port) {
+    if (unsigned(source) >= std::size(ops) || unsigned(target) >= std::size(ops)) return false;
+    const auto& inputs = spec(target).ports;
+    return unsigned(port) < inputs.size() && !inputs[port].empty() && !terminal(source) &&
+           render(source) == render(target) && (source == Op::Depth) == (target == Op::Scene);
+}
 struct Node {
     int id{};
     Op op{};
@@ -150,8 +161,11 @@ struct Graph {
         auto it = std::ranges::find(nodes, op, &Node::op);
         return it == nodes.end() ? nullptr : &*it;
     }
+    bool canAdd(Op op) const {
+        return unsigned(op) < std::size(ops) && nodes.size() < limit && (!singleInstance(op) || !first(op));
+    }
     int add(Op op, int x, int y, int a = 0, int b = 0) {
-        if (nodes.size() >= limit || ((terminal(op) || op == Op::Depth || op == Op::Scene) && first(op))) return 0;
+        if (!canAdd(op)) return 0;
         int id = 1;
         while (get(id)) ++id;
         nodes.push_back({id, op, x, y, {a, b}, spec(op).defaults});
@@ -194,8 +208,7 @@ struct Graph {
                     continue;
                 }
                 auto* prev = get(input);
-                if (!prev || label.empty() || terminal(prev->op) || render(prev->op) != render(node->op) ||
-                    (prev->op == Op::Depth) != (node->op == Op::Scene))
+                if (!prev || !compatible(prev->op, node->op, i))
                     return fail("Incompatible graph ports");
                 if (auto s = self(self, input); !s) return s;
             }
@@ -231,7 +244,7 @@ struct Graph {
                 return fail("Unexpected graph node data");
             if (node.op==Op::Subgraph && !node.reference.empty() && !validName(node.reference))
                 return fail("Select a subgraph by its name without extension");
-            if ((terminal(node.op) || node.op == Op::Depth || node.op == Op::Scene) && first(node.op) != &node)
+            if (singleInstance(node.op) && first(node.op) != &node)
                 return fail("Duplicate graph endpoint");
             const auto& op = spec(node.op);
             for (int i = 0; i < 4; ++i) {

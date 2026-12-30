@@ -22,8 +22,7 @@ struct CanvasLayout {
         for (int i = 0; i < int(graph.nodes.size()); ++i) {
             const auto& n = graph.nodes[i];
             auto* sig = external(n.op) ? catalog.find(n.op, n.field) : nullptr;
-            const int pins = external(n.op) ? (sig ? int(std::min(sig->args.size(), n.inputs.size())) : 0)
-                                            : ops[n.op].pins;
+            const int pins = inputCount(n, sig);
             const int rows = std::max(1, pins) + int(n.op == Repeat);
             items[i] = {{n.x, n.y, width, 60 + (rows - 1) * 22}, sig, pins, !writes(n.op)};
         }

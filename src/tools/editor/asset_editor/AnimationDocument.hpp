@@ -3,6 +3,7 @@
 #include <Alpha/Engine/AnimationPhysics.hpp>
 #include "UndoTree.hpp"
 #include <memory>
+#include <optional>
 
 namespace Editor {
 namespace Anim = Alpha::Engine::Animation;
@@ -51,6 +52,20 @@ class AnimationDocument {
     }
     static auto trackAt(auto& clip, unsigned bone, Channel channel) {
         return std::ranges::find_if(clip.tracks, [=](auto& t) { return t.bone == bone && t.channel == channel; });
+    }
+    Status addState(std::string label, std::optional<Anim::Transition> incoming, auto append) {
+        const auto source = incoming ? incoming->from : player.target;
+        if (!asset().duration(source)) return Alpha::Engine::fail("Select a source state");
+        Anim::Target state;
+        auto status = edit(incoming ? "Create state and transition" : std::move(label),[&](Asset& data){
+            state = append(data,source);
+            if (incoming) {
+                incoming->to = state;
+                data.transitions.push_back(*incoming);
+            }
+        });
+        if (status) select(state);
+        return status;
     }
   public:
     Clock player;
@@ -256,24 +271,24 @@ class AnimationDocument {
         if (status) select({unsigned(asset().clips.size()-1)});
         return status;
     }
-    Status addClip(bool copy) {
+    Status addClip(bool copy, std::optional<Anim::Transition> incoming={}) {
         if (copy && tree()) return Alpha::Engine::fail("Select a clip");
-        auto status = edit("New clip",[&](Asset& data){
-            auto item = copy ? clip() : Asset::Clip{"Clip",duration(),true,{}};
+        return addState("New clip",incoming,[&](Asset& data,Anim::Target source){
+            auto item = copy ? clip() : Asset::Clip{"Clip",data.duration(source),true,{}};
             item.name = unique(data,item.name);
             data.clips.push_back(std::move(item));
+            return Anim::Target{unsigned(data.clips.size()-1)};
         });
-        if (status) select({unsigned(asset().clips.size()-1)});
-        return status;
     }
-    Status addTree() {
-        auto status = edit("New tree",[&](Asset& data){
-            Asset::Blend item{unique(data,"Blend"),duration(),0,{{0,player.target}}};
-            if (data.clips.size() > 1 || tree()) item.branches.push_back({1,{player.target == Anim::Target{} ? 1u : 0u}});
+    Status addTree(std::optional<Anim::Transition> incoming={}) {
+        return addState("New tree",incoming,[&](Asset& data,Anim::Target source){
+            // A transition changes state without nesting the previous tree in the new one.
+            const auto seed = incoming && source.tree ? Anim::Target{} : source;
+            Asset::Blend item{unique(data,"Blend"),data.duration(source),0,{{0,seed}}};
+            if (data.clips.size() > 1 || seed.tree) item.branches.push_back({1,{seed == Anim::Target{} ? 1u : 0u}});
             data.blends.push_back(std::move(item));
+            return Anim::Target{unsigned(data.blends.size()-1),true};
         });
-        if (status) select({unsigned(asset().blends.size()-1),true});
-        return status;
     }
     Status addBranch() {
         auto status = edit("Add input",[&](auto& a) {

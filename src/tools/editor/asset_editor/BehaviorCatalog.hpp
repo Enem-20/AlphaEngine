@@ -135,6 +135,10 @@ struct Catalog {
     }
 };
 
+inline int inputCount(const Node& n, const Signature* sig) {
+    if (!external(n.op)) return ops[n.op].pins;
+    return sig ? int(std::min(sig->args.size(), n.inputs.size())) : 0;
+}
 inline Kind resultKind(const Node& n, const Bindings& fields, const Catalog& catalog) {
     if (writes(n.op)) return Kind::None;
     if (n.op == Function) return Kind::Function;

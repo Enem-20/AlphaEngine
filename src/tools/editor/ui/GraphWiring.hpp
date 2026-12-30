@@ -57,7 +57,7 @@ class GraphWiring {
     void edge(const Surface& ui, GraphPin input, int oldSource, bool moveSource, int& picked) {
         begin(ui, Origin::Cable, input, oldSource, moveSource, picked);
     }
-    void update(const Surface& ui, GraphPin hovered, bool blank, int& picked, auto apply) {
+    void update(const Surface& ui, GraphPin hovered, bool blank, int& picked, auto apply, auto create) {
         if (!active()) return;
         const auto drop = drag_.update(ui);
         if (drop == GraphDrop::None) return;
@@ -79,6 +79,12 @@ class GraphWiring {
             target = input_;
             source = hovered.node;
         } else if (!blank) return;
+        else if (!original().input()) {
+            // A new wire dropped on the canvas requests a compatible node.
+            // Moving an existing connection to the canvas still detaches it.
+            create(movingSource_ ? input_ : GraphPin{from_}, GraphDrag::pointer(ui));
+            return;
+        }
         if (target.node < 0 && !original().input()) return;
         if (target.input() && (target.node == source || (target == input_ && source == from_))) return;
         apply(original(), target, source);

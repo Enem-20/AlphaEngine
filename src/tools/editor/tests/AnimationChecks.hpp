@@ -3,6 +3,61 @@
 #include "AnimationMotionChecks.hpp"
 
 namespace Editor {
+inline Status checkAnimationStateCreation(Surface& ui) {
+    AnimationDocument doc;
+    doc.install(AnimationDocument::create(true));
+    AnimationGraph graph;
+    AnimationControls controls;
+    int scroll{};
+    auto drop = [&](float x) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=110,.y=125,.pressed=true,.released=true,.inside=true,
+                    .pressX=x,.pressY=129,.releaseX=355,.releaseY=185,
+                    .hasEdgePositions=true,.pressInside=true,.releaseInside=true};
+        graph.draw(ui,{40,50,720,260},doc,controls,5,scroll);
+        graph.drawMenu(ui,nullptr,doc,controls,scroll);
+        return graph.menuActive() && !graph.linking();
+    };
+    auto choose = [&](int row) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=369,.y=197.f+22*row,.pressed=true,.inside=true};
+        graph.drawMenu(ui,nullptr,doc,controls,scroll);
+    };
+    auto linked = [&](Anim::Target from,Anim::Target to) {
+        const auto& edges=doc.asset().transitions;
+        return !graph.menuActive() && doc.player.target==to && edges.size()==1 &&
+               edges[0].from==from && edges[0].to==to && edges[0].input==5 && edges[0].fade==doc.fade;
+    };
+    doc.fade=.72f;
+    if (!drop(200) || doc.dirty()) return fail("Dragging to empty space should open the state menu without editing");
+    graph.cancel();
+    if (graph.menuActive() || doc.dirty()) return fail("Cancelling the state menu modified the document");
+    if (!drop(650)) return fail("Could not create from a blend tree");
+    choose(0);
+    if (!linked({0,true},{2}) || doc.asset().clips.size()!=3)
+        return fail("Adding a clip shifted the source of its new transition");
+    doc.undo(false);
+    if (doc.dirty() || doc.asset().clips.size()!=2 || !doc.asset().transitions.empty())
+        return fail("The new state and its transition must be one undo operation");
+    doc.undo(true);
+    if (doc.asset().clips.size()!=3 || doc.asset().transitions.size()!=1) return fail("Connected clip redo");
+    doc.undo(false);
+    if (!drop(425)) return fail("Could not open the blend tree creation menu");
+    choose(1);
+    if (!linked({1},{1,true}) || doc.asset().blends.size()!=2 ||
+        doc.blend().branches.front().target!=Anim::Target{1}) return fail("New blend tree used the wrong source");
+    doc.undo(false);
+    auto full=AnimationDocument::create(false);
+    while (full.clips.size()<Anim::File::maxClips)
+        full.clips.push_back({"Clip "+std::to_string(full.clips.size()),1,true,{}});
+    doc.install(std::move(full));
+    if (!drop(200)) return fail("A full clip list should still allow a blend tree");
+    choose(0);
+    if (!linked({0},{0,true})) return fail("Incompatible clip creation was not filtered from the state menu");
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Status checkAnimationGraphGestures(Surface& ui) {
     AnimationDocument doc;
     doc.install(AnimationDocument::create(true));
@@ -48,7 +103,7 @@ inline Status checkAnimationGraphGestures(Surface& ui) {
     if (!edge({0,true},{1})) return fail("Transition source did not follow the pointer");
     doc.undo(false);
     drag(270,129,280,207);
-    if (!doc.asset().transitions.empty()) return fail("Dropping a transition on the background did not detach it");
+    if (!doc.asset().transitions.empty() || graph.menuActive()) return fail("Dropping a transition on the background did not detach it");
     doc.undo(false);
     if (doc.revision()!=first || !edge({0},{1})) return fail("Transition detach undo");
     if (!doc.edit("Finished",[](auto& asset){
@@ -84,6 +139,7 @@ inline Status checkAnimationGraphGestures(Surface& ui) {
 }
 
 inline Status checkAnimationMenus(Surface& ui) {
+    if (auto s=checkAnimationStateCreation(ui); !s) return s;
     if (auto s=checkAnimationGraphGestures(ui); !s) return s;
     AnimationDocument doc;
     doc.install(AnimationDocument::create(true));

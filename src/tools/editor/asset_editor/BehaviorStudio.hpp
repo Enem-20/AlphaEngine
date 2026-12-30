@@ -3,6 +3,7 @@
 #include "BehaviorDebugger.hpp"
 #include "BehaviorGraph.hpp"
 #include "BehaviorInspector.hpp"
+#include "BehaviorWiring.hpp"
 #include "GraphInteraction.hpp"
 #include "GraphMenu.hpp"
 #include "StudioDocument.hpp"
@@ -14,8 +15,9 @@ class BehaviorStudio {
     Behavior::Bindings fields_;
     Behavior::Debugger debug_;
     Behavior::Inspector inspector_;
-    enum class Action { None, Insert, Duplicate, Delete, Connect, Disconnect, Cancel, Focus, Reset };
+    enum class Action { None, Insert, InsertLinked, Duplicate, Delete, Connect, Disconnect, Cancel, Focus, Reset };
     GraphMenu<Action> menu_;
+    std::optional<Behavior::WireInsertion> insertion_;
     int menuX_{}, menuY_{};
     static constexpr const char* groups[]{"Values", "Logic", "Scene", "Calls", "Play"};
     static constexpr int starts[]{Behavior::Read, Behavior::OnStart, Behavior::Index, Behavior::Variable,
@@ -53,6 +55,7 @@ class BehaviorStudio {
     }
     void reset() {
         menu_.close();
+        insertion_.reset();
         cancelGesture();
         selection_.clear();
         selected_ = -1;
@@ -61,24 +64,60 @@ class BehaviorStudio {
     bool canAdd(Behavior::Op op) const {
         return doc_.value.nodes.size() < Behavior::Graph::limit && (!Behavior::usesField(op) || !fields_.empty());
     }
-    void append(Behavior::Node node, bool copy = false) {
-        using namespace Behavior;
+    void insert(Behavior::Node node) {
         doc_.checkpoint();
         if (debug_.visible()) debug_.toggle();
         reset();
         selected_ = int(doc_.value.nodes.size());
         selection_.only(selected_);
-        if (!copy) {
-            if (usesField(node.op)) node.field = fields_.begin()->first;
-            if (variable(node.op)) node.field = "Value";
-            if (external(node.op))
-                for (const auto& [key, sig] : inspector_.catalog.functions)
-                    if (key.first == node.op && !sig.ambiguous) {
-                        node.field = key.second;
-                        break;
-                    }
-        }
         doc_.value.nodes.push_back(std::move(node));
+    }
+    void append(Behavior::Node node) {
+        using namespace Behavior;
+        if (usesField(node.op)) node.field = fields_.begin()->first;
+        if (variable(node.op)) node.field = "Value";
+        if (external(node.op))
+            for (const auto& [key, sig] : inspector_.catalog.functions)
+                if (key.first == node.op && !sig.ambiguous) {
+                    node.field = key.second;
+                    break;
+                }
+        insert(std::move(node));
+    }
+    void offerNodes(const Surface& ui, GraphPin fixed, const PointerState& drop) {
+        using namespace Behavior;
+        if (doc_.value.nodes.size() >= Graph::limit) {
+            doc_.notice("Node limit reached");
+            return;
+        }
+        menu_.open(ui, drop);
+        menuX_ = int(drop.x);
+        menuY_ = int(drop.y);
+        const auto& options = insertion_.emplace(fixed, doc_.value, fields_, inspector_.catalog,
+                                                 doc_.file.stem().stem().string()).options;
+        int index = 0;
+        for (int i = 0; i < int(std::size(groups)); ++i)
+            menu_.group(groups[i], true, [&](auto add) {
+                while (index < int(options.size()) && options[index].node.op < starts[i + 1]) {
+                    add(options[index].title, Action::InsertLinked, true, index);
+                    ++index;
+                }
+            });
+        if (menu_.empty()) {
+            menu_.close();
+            doc_.notice("No compatible nodes for this port");
+        }
+    }
+    void insertLinked(int index) {
+        const auto fixed = insertion_->fixed;
+        auto option = std::move(insertion_->options[index]);
+        const Behavior::CanvasLayout::Item origin{};
+        const auto anchor = fixed.output() ? origin.input(option.pin) : origin.output();
+        option.node.x = std::clamp(menuX_ - anchor.x - anchor.w / 2, -10000, 10000);
+        option.node.y = std::clamp(menuY_ - anchor.y - anchor.h / 2, -10000, 10000);
+        if (fixed.output()) option.node.inputs[option.pin] = fixed.node;
+        insert(std::move(option.node));
+        if (fixed.input()) doc_.value.nodes[fixed.node].inputs[fixed.port] = selected_;
     }
     void remove() {
         if (selection_.ids().empty()) return;
@@ -118,11 +157,12 @@ class BehaviorStudio {
         auto& nodes = doc_.value.nodes;
         switch (choice.action) {
         case Action::Insert: append({Op(choice.index), menuX_, menuY_}); break;
+        case Action::InsertLinked: insertLinked(choice.index); break;
         case Action::Duplicate: {
             auto copy = nodes[selected_];
             copy.x = std::min(10000, copy.x + 28);
             copy.y = std::min(10000, copy.y + 118);
-            append(std::move(copy), true);
+            insert(std::move(copy));
             break;
         }
         case Action::Delete: remove(); break;
@@ -245,6 +285,14 @@ class BehaviorStudio {
         layout.cables(doc_.value, [&](GraphPin pin, Box a, Box b) {
             if (!wiring_.active() || wiring_.original() != pin) line(a, b);
         });
+        if (insertion_) {
+            const auto fixed = insertion_->fixed;
+            const Box drop{menuX_ - 8, menuY_ - 8, 0, 0};
+            const auto& item = layout.items[fixed.node];
+            if (fixed.output()) line(item.output(), drop);
+            else line(drop, item.input(fixed.port));
+            return;
+        }
         const Box cursor{int(ui.mouse.x) - 8, int(ui.mouse.y) - 8, 0, 0};
         const int source = wiring_.active() ? wiring_.source() : output_;
         if (source >= 0) line(layout.items[source].output(), cursor);
@@ -267,7 +315,8 @@ class BehaviorStudio {
             const auto pointer = GraphDrag::pointer(ui);
             const auto hit = layout.hit(doc_.value, pointer.x, pointer.y);
             wiring_.update(ui, hit.cable ? GraphPin{} : hit.pin, hit.node < 0, output_,
-                           [&](GraphPin detach, GraphPin target, int source) { rewire(detach, target, source); });
+                           [&](GraphPin detach, GraphPin target, int source) { rewire(detach, target, source); },
+                           [&](GraphPin fixed, const PointerState& drop) { offerNodes(ui, fixed, drop); });
         }
         const auto preview = updateDrag(ui, layout);
         wires(ui, layout);
@@ -432,6 +481,7 @@ class BehaviorStudio {
     void draw(Surface& ui, const std::vector<TextInput::Input>& events, Window* window, float) {
         auto choice = menu_.overlay(ui, window, [&](Window* input) { layout(ui, events, input); });
         apply(ui, choice);
+        if (!menu_.active()) insertion_.reset();
     }
 
   private:
@@ -478,7 +528,7 @@ class BehaviorStudio {
         else
             properties(ui, area);
         ui.text({12, ui.height - 70, ui.width - 20, 28},
-                "Drag to select   /   Shift add   /   Ctrl toggle   /   Drag wires to connect or drop on empty space to detach"
+                "Drag to select   /   Shift add   /   Ctrl toggle   /   Drag port to create   /   Drop wire on space to detach"
                 "   /   Esc cancel   /   MMB pan   /   RMB menu",
                 Palette::secondary);
     }
