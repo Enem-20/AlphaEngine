@@ -128,6 +128,8 @@ LuaLS получает описания API из каталога `lua` сбор
 
 Ubuntu устанавливает недостающие системные пакеты через APT. Может понадобиться пароль для `sudo` или подтверждение Polkit. Параметр `-DALPHA_INSTALL_SYSTEM_DEPENDENCIES=OFF` запрещает установку и выводит список недостающих пакетов. На Windows CMake при необходимости размещает Ninja и MSYS2 в `build/tools/windows`. Для существующей установки MSYS2 можно задать `ALPHA_MSYS2_ROOT`.
 
+[Skyway](src/examples/Skyway/README.md) — трёхмерный раннер для ПК и PS1 с повторяемым маршрутом и измерением времени кадра.
+
 Для PS1 также доступна [демка Waves](src/examples/WavesPS1/README.md) с переключением детализации и замером времени кадра. Она собирается в отдельном каталоге через `ALPHA_PS1_GAME`.
 
 На настольных системах LuaJIT собирается из сабмодуля. Для шейдеров CMake получает Slang и собирает SPIRV-Cross и Shaderc. Сборка PS1 использует PSn00bSDK 0.24, MIPS GCC 16.2, freestanding libstdc++ и переносимую реализацию Lua. При сборке Linux из Windows используется отдельный sysroot Debian для x86-64.

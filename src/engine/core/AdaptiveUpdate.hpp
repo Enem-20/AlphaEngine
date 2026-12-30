@@ -1,8 +1,11 @@
 #pragma once
+#include <Alpha/Engine/FixedMath.hpp>
 
 #include <Alpha/Engine/SceneSpatial.hpp>
 #include <Alpha/Engine/SceneSelection.hpp>
 #include <Alpha/Engine/GameLimits.hpp>
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <optional>
 
@@ -53,6 +56,64 @@ class AdaptiveView {
         }
         return frustum_(SpatialBounds::around({p.x - eye_.x, p.y - eye_.y, p.z - eye_.z}, {radius, radius, radius}));
     }
+
+    enum class Band { Full, Distant, Hidden };
+    Band classify(Vec3 p, float nearDistance, float farDistance, float radius, unsigned layers) const {
+#if ALPHA_PS1
+        if (aligned_) {
+            if (const auto band = coarseBand(p, nearDistance, farDistance, radius, layers)) return *band;
+        }
+#endif
+        const auto distance = distanceSquared(p);
+        if (!(distance > nearDistance * nearDistance && std::isfinite(distance))) return Band::Full;
+        if (!visible(p, radius, layers)) return Band::Hidden;
+        return distance >= farDistance * farDistance ? Band::Distant : Band::Full;
+    }
+
+#if ALPHA_PS1
+  private:
+    // Conservative broad phase for aligned cameras. Q6 coordinates below
+    // 128 keep the squared distance in 30 bits. Ambiguous comparisons and
+    // larger worlds fall through to the original binary32 tests.
+    std::optional<Band> coarseBand(Vec3 p, float nearDistance, float farDistance, float radius, unsigned layers) const {
+        using FixedMath::fromFloat;
+        constexpr auto small = [](float v) {
+            return (std::bit_cast<unsigned>(v) & 0x7fffffffu) < std::bit_cast<unsigned>(128.f);
+        };
+        if (!small(p.x) || !small(p.y) || !small(p.z) || !small(eye_.x) || !small(eye_.y) || !small(eye_.z) ||
+            !small(nearDistance) || !small(farDistance) || !small(radius)) return {};
+        const int x = fromFloat<6>(p.x) - fromFloat<6>(eye_.x);
+        const int y = fromFloat<6>(p.y) - fromFloat<6>(eye_.y);
+        const int z = fromFloat<6>(eye_.z) - fromFloat<6>(p.z);
+        const int square = x*x + y*y + z*z;
+        // Each difference loses <2 units and the threshold loses <1.
+        // 2*sqrt(3) + 1 plus rounding is below five units.
+        const int close = fromFloat<6>(nearDistance), distant = fromFloat<6>(farDistance);
+        auto below = [&](int t) { return t > 5 && square < (t-5)*(t-5); };
+        auto above = [&](int t) { return square > (t+5)*(t+5); };
+        if (below(close)) return Band::Full;
+        if (!above(close)) return {};
+        if (!(mask_ & layers)) return Band::Hidden;
+        const int r = fromFloat<6>(radius), reach = z + r;
+        if (reach < -4) return Band::Hidden;
+        auto supported = [](float slope) {
+            return std::bit_cast<unsigned>(slope) - 1 < std::bit_cast<unsigned>(4.f);
+        };
+        if (reach <= 4 || !supported(horizontal_) || !supported(vertical_)) return {};
+        // Q14 slopes times a Q6 reach. Truncation of reach costs at most
+        // 3*4 units, slope <2, position <2 and radius <1. Allow 20 for
+        // these errors, the plane bias and the final shift.
+        auto margin = [&](float slope, int axis) {
+            return r + ((fromFloat<14>(slope) * reach) >> 14) - std::abs(axis);
+        };
+        const int gap = std::min(margin(horizontal_, x), margin(vertical_, y));
+        if (gap < -20) return Band::Hidden;
+        if (gap <= 20) return {};
+        if (below(distant)) return Band::Full;
+        if (above(distant)) return Band::Distant;
+        return {};
+    }
+#endif
 };
 
 struct AdaptiveUpdate {
@@ -78,20 +139,24 @@ struct AdaptiveUpdate {
         visit("physics", v.physics);
     }
     bool valid() const {
+#if ALPHA_PS1
+        return FixedMath::nonnegative(nearDistance) && FixedMath::nonnegative(farDistance) &&
+               FixedMath::orderKey(farDistance) >= FixedMath::orderKey(nearDistance) && FixedMath::nonnegative(radius) &&
+               FixedMath::finiteSum(nearDistance, farDistance, radius) && farInterval && hiddenInterval;
+#else
         return nearDistance >= 0 && farDistance >= nearDistance && radius >= 0 &&
-               std::isfinite(nearDistance + farDistance + radius) && farInterval && hiddenInterval;
+               FixedMath::finiteSum(nearDistance, farDistance, radius) && farInterval && hiddenInterval;
+#endif
     }
 
     void schedule(const AdaptiveView* view, Vec3 position, unsigned id, unsigned tick, unsigned layers = 1) {
         unsigned stride = 1;
         bool seen = true;
         if (enabled && view && view->valid() && valid()) {
-            const auto distance = view->distanceSquared(position);
-            if (distance > nearDistance * nearDistance && std::isfinite(distance)) {
-                seen = view->visible(position, radius, layers);
-                if (!seen) stride = hiddenInterval;
-                else if (distance >= farDistance * farDistance) stride = farInterval;
-            }
+            const auto band = view->classify(position, nearDistance, farDistance, radius, layers);
+            seen = band != AdaptiveView::Band::Hidden;
+            if (!seen) stride = hiddenInterval;
+            else if (band == AdaptiveView::Band::Distant) stride = farInterval;
         }
         due = stride == 1 || stride != interval || visible != seen || tick != frame + 1 ||
               (tick + id) % stride == 0;

@@ -241,7 +241,7 @@ struct Avoidance {
 
     template<unsigned D, bool Indexed>
     Steering steerLocal(const Physics::PhysicsQueries<D, Indexed>& world, const Agent& self,
-                        Vec3 desired, const auto& neighbours) const {
+                        Vec3 desired, const auto& neighbours, bool sampleAlternatives = true) const {
         using namespace Physics::query;
         auto plane = [](Vec3 v) {
             if constexpr (D == 2) v.z = 0;
@@ -292,6 +292,12 @@ struct Avoidance {
         Steering best{desired, freeTime(desired)};
         if (best.safeTime >= horizon) return best;
         best.blocked = true;
+        // A reduced decision still sweeps the requested stride. It can
+        // shorten the movement, but never bypass a collider or a neighbour.
+        if (!sampleAlternatives) {
+            if (!best.safeTime) best.velocity = {};
+            return best;
+        }
         float cost = 0;
         auto consider = [&](Vec3 v) {
             auto error = sub(v, desired);

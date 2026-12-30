@@ -11,6 +11,7 @@ namespace Alpha::Engine::detail {
 // A packed scene and the host presenting it share one operation boundary.
 // Check the immutable thread ID before reading any owner-only state.
 class RuntimeAccess {
+    static constexpr auto wrongThread = "Operation requires the owning thread";
 #if !ALPHA_PS1
     const std::thread::id owner_ = std::this_thread::get_id();
     std::atomic_bool stopped_{};
@@ -29,14 +30,17 @@ public:
 #endif
     }
     [[nodiscard]] Status checkThread() const {
-        if (!onOwner()) return fail("Operation requires the owning thread");
+        if (!onOwner()) return fail(wrongThread);
         return {};
     }
+    [[nodiscard]] const char* ownerError() const noexcept {
+        if (!onOwner()) return wrongThread;
+        if (stopped_) return "Runtime is shut down";
+        if (changingModule_) return "Module operation in progress";
+        return exclusive_;
+    }
     [[nodiscard]] Status requireOwner() const {
-        if (auto status = checkThread(); !status) return status;
-        if (stopped_) return fail("Runtime is shut down");
-        if (changingModule_) return fail("Module operation in progress");
-        if (exclusive_) return fail(exclusive_);
+        if (auto error = ownerError()) return fail(error);
         return {};
     }
     [[nodiscard]] Status requireIdle() const {

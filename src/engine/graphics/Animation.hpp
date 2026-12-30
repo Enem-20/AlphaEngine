@@ -2,12 +2,31 @@
 
 #include <Alpha/Contracts/Transform.hpp>
 #include <Alpha/Engine/AnimationLayers.hpp>
+#if ALPHA_PS1
+#include <Alpha/Engine/FixedMath.hpp>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <span>
 #include <string_view>
 
 namespace Alpha::Engine::Animation {
+namespace scalar {
+inline bool zero(float value) noexcept {
+#if ALPHA_PS1
+    return !(std::bit_cast<unsigned>(value) << 1);
+#else
+    return value == 0;
+#endif
+}
+inline bool one(float value) noexcept {
+#if ALPHA_PS1
+    return std::bit_cast<unsigned>(value) == std::bit_cast<unsigned>(1.f);
+#else
+    return value == 1;
+#endif
+}
+}
 enum class Channel { X, Y, Z, Pitch, Yaw, Roll, ScaleX, ScaleY, ScaleZ };
 enum class Curve { Step, Linear, Smooth, Hermite };
 
@@ -163,7 +182,22 @@ inline Transform interpolate(const Transform& a, const Transform& b, float t) {
 
 struct Matrix {
     Vec3 x{1,0,0}, y{0,1,0}, z{0,0,1}, origin{};
+    bool translationOnly() const {
+#if ALPHA_PS1
+        auto bits = [](float value) { return std::bit_cast<unsigned>(value); };
+        constexpr auto one = std::bit_cast<unsigned>(1.f);
+        return !((bits(x.x)^one) | (bits(y.y)^one) | (bits(z.z)^one) |
+                 ((bits(x.y) | bits(x.z) | bits(y.x) | bits(y.z) | bits(z.x) | bits(z.y)) << 1));
+#else
+        return x.x==1 && y.y==1 && z.z==1 && !x.y && !x.z && !y.x && !y.z && !z.x && !z.y;
+#endif
+    }
     Vec3 direction(Vec3 v) const {
+#if ALPHA_PS1
+        // A single authored stride needs only the corresponding column.
+        if (!v.y && !v.z) return {x.x * v.x, x.y * v.x, x.z * v.x};
+        if (!v.y && !v.x) return {z.x * v.z, z.y * v.z, z.z * v.z};
+#endif
         return {x.x * v.x + y.x * v.y + z.x * v.z,
                 x.y * v.x + y.y * v.y + z.y * v.z,
                 x.z * v.x + y.z * v.y + z.z * v.z};
@@ -173,11 +207,29 @@ struct Matrix {
         return {origin.x + d.x, origin.y + d.y, origin.z + d.z};
     }
     Matrix child(const Matrix& b) const {
+#if ALPHA_PS1
+        // Avoid twelve software dot products for a translated bind or a joint
+        // that inherits its complete orientation from its parent.
+        if (b.translationOnly()) {
+            if (scalar::zero(b.origin.x) && scalar::zero(b.origin.y) && scalar::zero(b.origin.z)) return *this;
+            return {x,y,z,point(b.origin)};
+        }
+        if (translationOnly())
+            return {b.x,b.y,b.z,{origin.x+b.origin.x,origin.y+b.origin.y,origin.z+b.origin.z}};
+#endif
         return {direction(b.x), direction(b.y), direction(b.z), point(b.origin)};
     }
     static Matrix from(const Transform& pose) {
         constexpr float rad = .017453292519943295f;
         auto r = pose.rotation, s = pose.scale;
+#if ALPHA_PS1
+        if (scalar::zero(r.x) && scalar::zero(r.z)) {
+            if (scalar::zero(r.y)) return {{s.x,0,0}, {0,s.y,0}, {0,0,s.z}, pose.position};
+            const auto [sy, cy] = FixedMath::rotation(r.y * rad);
+            if (scalar::one(s.x) && scalar::one(s.z)) return {{cy,0,-sy}, {0,s.y,0}, {sy,0,cy}, pose.position};
+            return {{cy * s.x, 0, -sy * s.x}, {0, s.y, 0}, {sy * s.z, 0, cy * s.z}, pose.position};
+        }
+#endif
         float cz = r.z ? std::cos(r.z * rad) : 1, sz = r.z ? std::sin(r.z * rad) : 0;
         if (!r.x && !r.y)
             return {{cz * s.x, sz * s.x, 0}, {-sz * s.y, cz * s.y, 0}, {0, 0, s.z}, pose.position};
@@ -191,6 +243,12 @@ struct Matrix {
                 pose.position};
     }
     bool local(Vec3 p, Vec3& result) const {
+#if ALPHA_PS1
+        if (translationOnly()) {
+            result = {p.x-origin.x,p.y-origin.y,p.z-origin.z};
+            return true;
+        }
+#endif
         auto det = [](Vec3 a, Vec3 b, Vec3 c) {
             return a.x * (b.y*c.z-b.z*c.y) + a.y * (b.z*c.x-b.x*c.z) + a.z * (b.x*c.y-b.y*c.x);
         };
@@ -284,9 +342,11 @@ inline bool sample(const auto& rig, Target target, float time, std::span<Pose> p
             if (track.bone >= rig.bones.size() || track.keys.empty()) return false;
             component(pose[track.bone].sample, track.channel) = evaluate(track.keys, t);
         }
+        const bool first = !total;
         total += weight;
+        const float factor = first ? 1 : weight / total;
         for (unsigned i = 0; i < rig.bones.size(); ++i)
-            pose[i].local = interpolate(pose[i].local, pose[i].sample, weight / total);
+            pose[i].local = first ? pose[i].sample : interpolate(pose[i].local, pose[i].sample, factor);
         return true;
     };
     if (!weights(rig, target, parameters, mix) || !(total > 0)) return false;
@@ -312,11 +372,12 @@ struct Player {
         elapsed = time = 0;
         playing = true;
     }
-    bool advance(const auto& rig, float dt) {
+    bool advance(const auto& rig, float dt, float* unwrapped = nullptr) {
         const float duration = rig.duration(target);
         if (!(duration > 0) || !std::isfinite(dt) || dt < 0) return false;
         if (playing) {
-            time += dt * speed;
+            time += scalar::one(speed) ? dt : dt * speed;
+            if (unwrapped) *unwrapped = time;
             elapsed += dt;
             if (target.tree || rig.clips[target.index].loop) {
                 if (time >= duration || time < 0) time = std::fmod(time, duration);

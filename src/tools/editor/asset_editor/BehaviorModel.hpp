@@ -132,6 +132,20 @@ struct Graph {
     std::vector<Node> nodes;
     bool operator==(const Graph&) const = default;
     bool library() const { return std::ranges::find(nodes, ReturnValue, &Node::op) != nodes.end(); }
+    // A draft may have unconnected pins or unused nodes. Only the proposed
+    // dependency needs to be acyclic here, not a complete compilable graph.
+    bool dependsOn(int node, int ancestor) const {
+        std::array<bool, limit> seen{};
+        auto visit = [&](auto& self, int i) -> bool {
+            if (i < 0 || seen[i]) return false;
+            if (i == ancestor) return true;
+            seen[i] = true;
+            for (const int input : nodes[i].inputs)
+                if (self(self, input)) return true;
+            return false;
+        };
+        return visit(visit, node);
+    }
     void erase(int i) {
         nodes.erase(nodes.begin() + i);
         for (auto& n : nodes)

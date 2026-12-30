@@ -1,6 +1,7 @@
 #include "import/ImportCache.hpp"
 #include <Alpha/Engine/Authoring/AnimationHeader.hpp>
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
+#include <Alpha/Engine/Authoring/CharacterImpostor.hpp>
 #include <Alpha/Engine/Authoring/ModelImport.hpp>
 #include <Alpha/Engine/StaticMeshLod.hpp>
 
@@ -177,7 +178,29 @@ struct Converter {
             if (auto s=paint(batch,part,id+suffix(i),images); !s) return s;
             ++i;
         }
-        batch.files["animations/"+id+".hpp"]=AnimationHeader::encode(asset,id,source.parts,actorKey);
+        Animation::CharacterAtlas atlas;
+        const auto material="materials/lod/"+id+".mat";
+        if (options.generateLods && options.materials && options.textures && !source.parts.empty()) {
+            auto decode=[&](unsigned image,std::size_t limit) -> DecodedImage {
+                auto file=images.find(image);
+                if (file==images.end()) return {};
+                auto asset=batch.files.find("assets/"+file->second);
+                if (asset==batch.files.end()) return {};
+                return decodeImage(asset->second,limit).value_or(DecodedImage{});
+            };
+            auto baked=CharacterImpostor::bake(asset,source.parts,compact ? 16 : 64,decode);
+            if (!baked.rgba.empty()) {
+                auto texture="textures/lod/"+id+".bmp";
+                auto data=Json::Codec{}.serialize(Json::Object{
+                    {"texture",texture},{"blend","alpha"},{"filter","nearest"}});
+                if (!data) return fail(data.error());
+                batch.files["assets/"+texture]=baked.bitmap();
+                batch.files["assets/"+material]=std::move(*data);
+                atlas=baked.bounds;
+                atlas.material=material.c_str();
+            }
+        }
+        batch.files["animations/"+id+".hpp"]=AnimationHeader::encode(asset,id,source.parts,actorKey,atlas);
         return {};
     }
 
@@ -247,7 +270,7 @@ Status run(const Path& root,const Path& output,Text platform,const Path& executa
     if (auto s=converter.options.read(root,platform); !s) return s;
     const auto& o=converter.options;
     auto profile=Json::Codec{}.serialize(Json::Array{platform,o.scale,o.flipV,o.textures,o.materials,o.includeModels,
-                                                    o.fps,o.maxVertices,o.maxBones,o.influences,converter.bakeLods()});
+                                                    o.fps,o.maxVertices,o.maxBones,o.influences,o.generateLods});
     if (!profile) return fail(profile.error());
     Cache cache(root,output,"v1:"+digest(executable)+":"+*profile);
     std::vector<std::string> clips,others;

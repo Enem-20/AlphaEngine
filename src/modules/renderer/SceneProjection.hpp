@@ -12,6 +12,8 @@ struct SceneProjection {
     static constexpr float degrees = std::numbers::pi_v<float> / 180.f;
 
     static Axes rotation(Vec3 euler) {
+        if (!euler.x && !euler.y && !euler.z)
+            return {Vec3{1,0,0}, Vec3{0,1,0}, Vec3{0,0,1}};
         const float x = euler.x * degrees, y = euler.y * degrees, z = euler.z * degrees;
         const float cx = std::cos(x), cy = std::cos(y), cz = std::cos(z);
         const float sx = std::sin(x), sy = std::sin(y), sz = std::sin(z);

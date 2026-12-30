@@ -1567,6 +1567,7 @@ struct WorkspaceChecks {
         ComponentHistory changes;
         Status result;
         std::string conversion;
+        Vcs::FileAction revision{};
         auto& ui = w.ui_;
         auto frame = [&](int y, int button = 0, bool control = false, float x = 120.f) {
             tree.beginFrame();
@@ -1580,15 +1581,21 @@ struct WorkspaceChecks {
                           [](const auto&) { return false; }, [](const auto&) {},
                           [&](Status status) { result = std::move(status); },
                           [](auto& model, FileMoves::Batch moves) { return FileMoves::apply(model, moves); },
-                          [](const auto&) -> Status { return {}; }, [&](const auto& paths, auto format) {
-                              if (paths.size() == 1 && paths.front() == folder) conversion = format;
-                          }, [&](const auto& file, const auto& target) -> Status {
+                          [](const auto&) -> Status { return {}; }, [&](const auto& file, const auto& target) -> Status {
                               auto status = changes.begin(game, file, target, false,
                                   [](const auto&, auto) -> Status { return {}; });
                               if (status) changes.accept();
                               return status;
                           });
             });
+            tree.drawMenu(ui, nullptr, [](const auto&) { return false; }, [](const auto&) { return false; },
+                          [](const auto&) {}, [&](Status status) { result = std::move(status); },
+                          [](auto& model, FileMoves::Batch moves) { return FileMoves::apply(model, moves); },
+                          [&](const auto& paths, auto format) {
+                              if (paths.size() == 1 && paths.front() == folder) conversion = format;
+                          }, [&](const auto& paths, auto action) {
+                              if (paths.size() == 1 && paths.front() == root / "a.txt") revision = action;
+                          });
         };
         auto click = [&](int y, bool control = false) {
             frame(y, LeftButton, control);
@@ -1616,9 +1623,17 @@ struct WorkspaceChecks {
         tree.browseOnly(false);
         frame(160, RightButton);
         constexpr int convertUI = 160 + 3 + 8 * 22 + 10;
-        click(convertUI);
-        click(convertUI + 3 + 22 + 10);
+        frame(convertUI);
+        if (!conversion.empty() || !tree.menuActive()) return fail("Hover invoked conversion");
+        frame(convertUI + 22, LeftButton, false, 360);
         if (conversion != "lua") return fail("Files UI conversion menu failed");
+        frame(181, RightButton);
+        constexpr int versionRow = 181 + 3 + 8 * 22 + 10;
+        frame(versionRow);
+        if (revision != Vcs::FileAction::None) return fail("Hover invoked a version command");
+        frame(versionRow, LeftButton, false, 415);
+        if (revision != Vcs::FileAction::Compare || tree.menuActive())
+            return fail("Files VCS submenu clipped by the project panel");
         click(181);
         click(202, true);
         frame(181, LeftButton);

@@ -2,6 +2,7 @@
 #if !ALPHA_PS1
 
 #include <Alpha/Engine/NetworkMetrics.hpp>
+#include <Alpha/Engine/NetworkTraffic.hpp>
 #include <chrono>
 
 namespace Alpha::Engine::Net {
@@ -24,6 +25,7 @@ class Profile {
 public:
     struct Rate { float sentKiB{}, receivedKiB{}; };
     Rate perSecond{};
+    Traffic traffic;
 
     const Metrics& latest() const { return latest_; }
     bool active() const { return active_; }
@@ -39,6 +41,7 @@ public:
         if (restart) {
             baseline(now);
             perSecond = {};
+            traffic.clear();
         } else if (now - start_ >= std::chrono::milliseconds(250)) {
             const double divisor = 1024. * std::chrono::duration<double>(now - start_).count();
             perSecond = {float((value.sentBytes - sent_) / divisor), float((value.receivedBytes - received_) / divisor)};

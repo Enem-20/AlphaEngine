@@ -48,20 +48,11 @@ class Meshes {
         bool operator()(const auto& a, const auto& b) const { return view(a) < view(b); }
     };
     struct Instance { std::size_t index; Transform transform; bool screen{}, manualLod{}; };
-    struct Group {
-        std::vector<Instance> instances;
-        std::optional<MeshData> changed;
-    };
     struct PendingLod {
         Instance instance;
         const MeshRenderer* renderer;
         const MeshLod* lod;
         bool customProgram;
-    };
-    struct alignas(64) Bin {
-        std::vector<PendingLod> pending;
-        std::map<Key, Group, Less> models;
-        Group& group(View source);
     };
     struct Levels {
         std::array<Asset<Model>,2> assets;
@@ -79,16 +70,49 @@ class Meshes {
         std::string diagnostic;
         std::size_t index{};
         bool active{};
+        // A candidate key only. A hit still needs exact geometry equality.
+        unsigned geometryKey{};
     };
     using Cache = std::map<Key, ModelSlot, Less>;
+    // Custom geometry is keyed by object ID. Keep a linear queue per worker
+    // so migrating an object between workers never moves a map node or a
+    // one-element instance vector. Cache nodes are stable through insertion.
+    struct Custom {
+        Instance instance;
+        std::uint64_t id;
+        Cache::value_type* cached;
+        std::optional<MeshData> changed;
+    };
+    using Group = std::vector<Instance>;
+    struct alignas(64) Bin {
+        std::vector<PendingLod> pending;
+        std::vector<Custom> custom;
+        std::map<Key, Group, Less> models;
+        Group& group(View source);
+        bool empty() const { return pending.empty() && custom.empty() && models.empty(); }
+    };
     struct Active {
         Cache::value_type* slot;
         MeshData* changed;
         bool automatic{};
+
+        Model geometry() const {
+            return changed ? Model{changed->vertices, changed->indices} : *slot->second.last;
+        }
     };
+    // Reuse scratch capacity across frames. Only custom meshes need a content
+    // lookup, since file and primitive sources are already keyed by geometry.
+    struct SharedGeometry {
+        std::vector<std::size_t> candidates;
+        std::vector<ModelSlot*> aliases;
+
+        void reset();
+        bool match(Active item, std::span<Active> active, std::span<const Bin> bins);
+        void publish(std::span<const Asset<Model>> models);
+    } shared_;
     struct Batch {
         std::size_t worker, offset, model;
-        const std::vector<Instance>* instances;
+        std::span<const Instance> instances;
     };
     std::vector<Bin> bins_;
     Cache cache_;
@@ -110,7 +134,7 @@ public:
     void filter(Snapshot& scene) const;
     bool visible(const Quad& quad) const noexcept;
     void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {
-        bins_[worker].group({Kind::Primitive, shape, 0}).instances.push_back({index, transform});
+        bins_[worker].group({Kind::Primitive, shape, 0}).push_back({index, transform});
     }
     void add(std::size_t worker, std::size_t index, const MeshRenderer&, const Transform&, const MeshLod* = nullptr,
              bool customProgram = false);

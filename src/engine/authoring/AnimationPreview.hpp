@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/Authoring/CharacterLodBake.hpp>
 #include <Alpha/Engine/Authoring/CharacterLodFields.hpp>
+#include <Alpha/Engine/Authoring/CharacterImpostor.hpp>
 #include <map>
 #include <memory>
 
@@ -13,9 +14,29 @@ class AnimationPreview {
     struct Resource {
         AnimationSource source;
         std::unique_ptr<AnimationSource> reduced;
+        std::shared_ptr<CharacterImpostor> atlas;
+        bool attempted{};
         std::string error;
         bool used{};
 
+        bool buildAtlas(const std::filesystem::path& root) {
+            if (attempted) return bool(atlas);
+            attempted=true;
+            std::map<unsigned,std::string> textures;
+            if (std::ranges::any_of(source.parts,[](auto& part){return part.image!=~0u;})) {
+                auto full=AnimationImport::rebind(root,source.asset,true);
+                if (!full) return false;
+                textures=std::move(full->textures);
+            }
+            auto decode=[&](unsigned id,std::size_t limit) {
+                auto it=textures.find(id);
+                return it!=textures.end() ? decodeImage(it->second,limit).value_or(DecodedImage{}) : DecodedImage{};
+            };
+            auto image=CharacterImpostor::bake(source.asset,source.parts,64,decode);
+            if (image.rgba.empty()) return false;
+            atlas=std::make_shared<CharacterImpostor>(std::move(image));
+            return true;
+        }
         const AnimationSource& model(CharacterLod::Level level) {
             if (level == CharacterLod::Level::Full) return source;
             if (!reduced) reduced = std::make_unique<AnimationSource>(
@@ -31,6 +52,8 @@ class AnimationPreview {
         const AnimationSource* model{};
         CharacterLod lod;
         CharacterLod::Level level{};
+        float coverage{},transition{};
+        bool spriteNext{};
         bool drawn{};
     };
     std::map<std::string,Resource,std::less<>> assets_;
@@ -76,7 +99,7 @@ class AnimationPreview {
         for (const auto& c : components) {
             if (c.type!="CharacterLod") continue;
             if (auto lod=characterLodFields(c.fields)) return *lod;
-            error_="Check CharacterLod distances, sprite dimensions and materials/*.mat path";
+            error_=characterLodHint;
             break;
         }
         return {.enabled=false};
@@ -104,13 +127,27 @@ public:
         unsigned animator{}, bones{};
         CharacterLod::Level level{};
         bool showLod{};
+        float coverage{},transition{};
+        unsigned angle{},revision{};
+        std::shared_ptr<const CharacterImpostor> atlas;
         std::string material;
         std::vector<ModelVertex> vertices;
         std::span<const std::uint32_t> indices;
+
+        Status bindAtlas(auto& frame,auto& renderer) const {
+            if (!atlas) return fail("No character atlas");
+            auto page=frame.bind({nullptr,atlas->width,atlas->height,revision,atlas->rgba.data()});
+            if (!page) return fail(page.error());
+            frame.retain(atlas);
+            renderer.setSurface({.page=*page},{0,0,static_cast<unsigned short>(atlas->width),
+                static_cast<unsigned short>(atlas->height)},0xffffff);
+            return {};
+        }
     };
     std::vector<Mesh> meshes;
     const std::string& error() const { return error_; }
-    void update(const std::filesystem::path& root, std::uint64_t revision, const auto& objects, float dt, Vec3 eye={}) {
+    void update(const std::filesystem::path& root, std::uint64_t revision, const auto& objects,
+                float dt, Vec3 eye={}, float fov=60, Vec3 rotation={}) {
         if (revision_ != revision) {
             actors_.clear();
             assets_.clear();
@@ -119,6 +156,7 @@ public:
         for (auto& [_,res] : assets_) res.used = false;
         error_.clear();
         unsigned count{};
+        const CharacterLod::Lens lens(rotation,fov);
         for (unsigned i=0;i<objects.size();++i) {
             if (!objects[i].spatial()) continue;
             for (auto& component : objects[i].components) {
@@ -142,12 +180,34 @@ public:
                 if constexpr (requires { objects[i].placement().transform(); })
                     placement=objects[i].placement().transform();
                 actor.lod = policy(objects[i].components);
-                actor.level = actor.lod.select(placement.position,eye);
+                actor.coverage=actor.lod.coverage(placement,eye,lens);
+                auto choice=actor.lod.choose(placement,eye,lens,true);
+                if ((choice.level==CharacterLod::Level::Impostor ||
+                     (choice.level==CharacterLod::Level::Reduced && choice.mix)) &&
+                    !actor.lod.impostorMaterial[0] && !res.buildAtlas(root))
+                    choice=actor.lod.choose(placement,eye,lens,false);
+                actor.level=choice.level;
+                actor.transition=choice.mix;
+                actor.spriteNext=choice.level==CharacterLod::Level::Reduced;
                 actor.drawn = false;
-                actor.model = &res.model(actor.level);
+                const auto* previous=actor.model;
+                actor.model = &res.model(actor.transition && !actor.spriteNext ?
+                    CharacterLod::Level::Reduced : actor.level);
+                if (actor.transition && !actor.spriteNext) {
+                    if (actor.model==&res.source) actor.transition=0;
+                    actor.model=&res.source;
+                }
                 if (actor.model==&res.source && actor.level==CharacterLod::Level::Reduced)
                     actor.level=CharacterLod::Level::Full;
                 actor.pose.resize(actor.model->asset.bones.size());
+                if (previous!=actor.model && actor.clock.started && !a.playing) {
+                    const auto& player=actor.clock.controller.player;
+                    const float inputs[]{a.input0,a.input1,a.input2,a.input3};
+                    if (!Animation::sample(actor.model->asset,player.target,player.time,actor.pose,inputs)) {
+                        error_="Cannot restore paused character pose";
+                        continue;
+                    }
+                }
                 if (!actor.clock.advance(actor.model->asset,a,dt,actor.pose,placement)) {
                     error_ = "Check Animator.clip and tree";
                     continue;
@@ -186,17 +246,25 @@ public:
                 m.animator=actor->object;
                 m.level=actor->level;
                 m.showLod=actor->lod.enabled;
+                m.coverage=actor->coverage;
+                m.transition=actor->transition;
+                m.angle=0;
+                m.atlas.reset();
                 m.bones=sprite ? 0u : unsigned(actor->pose.size());
+                Transform placement;
+                if constexpr (requires { objects[i].placement().transform(); })
+                    placement=objects[i].placement().transform();
+                const auto& atlas=actor->resource->atlas;
+                const auto* bounds=atlas && !actor->lod.impostorMaterial[0] ? &atlas->bounds : nullptr;
                 if (sprite) {
-                    Transform placement;
-                    if constexpr (requires { objects[i].placement().transform(); })
-                        placement=objects[i].placement().transform();
                     m.vertices.resize(4);
-                    if (!actor->lod.billboard(placement,eye,m.vertices)) {
+                    if (!actor->lod.billboard(placement,eye,m.vertices,bounds,&m.angle)) {
                         error_="Invalid character sprite transform";
                         continue;
                     }
                     m.material=actor->lod.impostorMaterial;
+                    if (bounds) m.atlas=atlas;
+                    m.revision=unsigned(revision_) ? unsigned(revision_) : 1;
                     m.indices=CharacterLod::indices;
                     actor->drawn=true;
                     ++drawn;
@@ -209,6 +277,17 @@ public:
                 if (!skin.palette(actor->pose,palette_) || !skin.deform(palette_,m.vertices)) {
                     error_ = "Invalid skin palette";
                     continue;
+                }
+                if (actor->transition) {
+                    auto morph=[&] {
+                        if (actor->spriteNext)
+                            return Animation::CharacterMorph::flatten(m.vertices,skin,actor->model->asset,
+                                palette_,actor->lod,bounds,placement,eye,actor->transition);
+                        const auto& low=actor->resource->reduced->parts[part];
+                        return Animation::CharacterMorph::reduce(m.vertices,low.skin(),low.remap,low.sourceBones,
+                            actor->pose,palette_,actor->transition);
+                    };
+                    if (!morph()) { error_="Invalid LOD transition"; continue; }
                 }
                 ++drawn;
             }

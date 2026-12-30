@@ -27,6 +27,36 @@ inline bool displacement(const auto& asset, Target target, unsigned bone, float 
     const float length = asset.duration(target);
     if (bone >= asset.bones.size() || !(length > 0) || !std::isfinite(begin) || !std::isfinite(end)) return false;
     Vec3 sum{};
+    auto axis = [&](Channel channel) -> float& {
+        return channel == Channel::X ? sum.x : channel == Channel::Y ? sum.y : sum.z;
+    };
+    // A constant stride spans the entire loop, including reverse and
+    // multi-loop playback. Keep the same unwrapped interval as the clock.
+    auto linear = [](const auto& keys,float duration) {
+        return keys.size()==2 && keys.front().curve==Curve::Linear &&
+               scalar::zero(keys.front().time) && keys.back().time==duration;
+    };
+    auto stride = [&](const auto& keys) {
+        const float elapsed = end - begin;
+        const float offset = scalar::zero(keys.front().value) ? keys.back().value : keys.back().value - keys.front().value;
+        return (scalar::one(length) ? elapsed : elapsed / length) * offset;
+    };
+#if ALPHA_PS1
+    // The common single-axis clip can bypass the blend-tree traversal.
+    if (!target.tree) {
+        const auto& clip = asset.clips[target.index];
+        if (clip.loop && clip.tracks.size()==1) {
+            const auto& track = clip.tracks.front();
+            if (track.bone==bone && track.channel<=Channel::Z && linear(track.keys,length)) {
+                const float delta = stride(track.keys);
+                if (!std::isfinite(delta)) return false;
+                axis(track.channel) = delta;
+                result = sum;
+                return true;
+            }
+        }
+    }
+#endif
     auto accumulate = [&](unsigned index, float weight) {
         const auto& clip = asset.clips[index];
         auto at = [&](const auto& keys, float t) {
@@ -39,15 +69,11 @@ inline bool displacement(const auto& asset, Target target, unsigned bone, float 
         for (const auto& track : clip.tracks) {
             if (track.bone != bone || track.channel > Channel::Z) continue;
             if (track.keys.empty()) return false;
-            // A linear stride spanning the whole looping clip has constant
-            // velocity, including reverse motion and multiple loop wraps.
             const auto& keys = track.keys;
-            const bool stride = (clip.loop || target.tree) && keys.size()==2 &&
-                keys.front().curve==Curve::Linear && keys.front().time==0 && keys.back().time==clip.duration;
-            const float value = weight * (stride ? (end-begin)/length * (keys.back().value-keys.front().value)
-                                                 : at(keys,end) - at(keys,begin));
+            const bool uniform = (clip.loop || target.tree) && linear(keys,clip.duration);
+            const float value = weight * (uniform ? stride(keys) : at(keys,end) - at(keys,begin));
             if (!std::isfinite(value)) return false;
-            (track.channel == Channel::X ? sum.x : track.channel == Channel::Y ? sum.y : sum.z) += value;
+            axis(track.channel) += value;
         }
         return true;
     };
@@ -82,8 +108,19 @@ struct Controller {
 
 namespace motion {
 inline float horizontal(Vec3 v) {
-    if (!v.z) return std::abs(v.x);
-    if (!v.x) return std::abs(v.z);
+    if (scalar::zero(v.z)) return std::abs(v.x);
+    if (scalar::zero(v.x)) return std::abs(v.z);
+#if ALPHA_PS1
+    // A quarter-turn leaves a tiny residual on the other axis. If the
+    // exponents differ by 15 or more, its square contributes less than
+    // half an ulp to the larger square. Stay within the normal range.
+    const auto x = std::bit_cast<unsigned>(v.x) & 0x7fffffffu;
+    const auto z = std::bit_cast<unsigned>(v.z) & 0x7fffffffu;
+    const auto major = std::max(x,z);
+    const auto exponent = major >> 23;
+    if (exponent >= 64 && exponent < 190 && exponent >= (std::min(x,z)>>23) + 15)
+        return std::bit_cast<float>(major);
+#endif
     return std::sqrt(v.x * v.x + v.z * v.z);
 }
 inline float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }

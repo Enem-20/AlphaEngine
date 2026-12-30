@@ -6,6 +6,43 @@
 
 namespace Alpha::Engine::FixedMath {
 
+// Preserve the numeric order of finite binary32 coordinates, merging ±0.
+constexpr unsigned orderKey(float x) noexcept {
+    const auto bits = std::bit_cast<unsigned>(x);
+    return bits & 0x80000000u ? 0u - bits : bits ^ 0x80000000u;
+}
+
+// Non-negative binary32 values sort by their unsigned representation.
+// Validate authored settings without a soft-float call per comparison on
+// fixed hardware. Negative zero is allowed only for inclusive bounds.
+constexpr bool nonnegative(float value) {
+#if ALPHA_PS1
+    const unsigned bits = std::bit_cast<unsigned>(value);
+    return bits < 0x7f800000u || bits == 0x80000000u;
+#else
+    return value >= 0 && std::isfinite(value);
+#endif
+}
+constexpr bool positive(float value) {
+#if ALPHA_PS1
+    return std::bit_cast<unsigned>(value) - 1 < 0x7f7fffffu;
+#else
+    return value > 0 && std::isfinite(value);
+#endif
+}
+
+// Checking settings individually for overflow is much cheaper than
+// adding them on a processor without an FPU. Keep exact range checks
+// for exceptional magnitudes, including sums that overflow.
+template<class... Scalars>
+constexpr bool finiteSum(Scalars... values) {
+#if ALPHA_PS1
+    static_assert(sizeof...(values) <= 8);
+    if ((((std::bit_cast<unsigned>(values) & 0x7fffffffu) < std::bit_cast<unsigned>(0x1p124f)) && ...)) return true;
+#endif
+    return std::isfinite((... + values));
+}
+
 template<unsigned Fraction>
 constexpr int fromFloat(float value) noexcept {
     static_assert(Fraction < 24);
@@ -97,44 +134,164 @@ constexpr int sin12(unsigned phase) noexcept {
 }
 constexpr int cos12(unsigned phase) noexcept { return sin12(phase + 1024); }
 
-// CORDIC vectoring for the PS1's software atan2. The final rotation
-// is bounded by atan(2^-37). The constants are round(atan(2^-i) * 2^48),
-// equal to 2^(48-i) from i = 16. That leaves over 6000 units of margin
-// in the interval below for fixed-point truncation and table rounding.
+// The render table is quantized to 12 bits, but root motion is integrated
+// into gameplay coordinates. Compute the original binary32 sin/cos pair
+// with a bounded integer approximation and defer uncertain values to libm.
+struct Rotation { float sine, cosine; };
+namespace internal {
+struct RotationSample { long long sine, cosine; };
+inline constexpr auto rotationTable = [] {
+    std::array<RotationSample, 65> samples{};
+    // sin and cos of 1/16 radian. Recurrence error over 64 steps is
+    // well below a single Q45 unit.
+    constexpr double step = .06245931784238020, cstep = .9980475107000991;
+    double s = 0, c = 1;
+    for (auto& value : samples) {
+        value = {static_cast<long long>(s * 0x1p45), static_cast<long long>(c * 0x1p45)};
+        const auto next = s * cstep + c * step;
+        c = c * cstep - s * step;
+        s = next;
+    }
+    return samples;
+}();
+
+// Split Q45 values at bit 22. The omitted low-low term is < 0.5
+// units. Including truncation the product error is below 1.5 units.
+inline long long product(long long x, long long y) {
+    constexpr int mask = (1 << 22) - 1;
+    const int a = int(x >> 22), b = int(y >> 22);
+    const auto cross = a * (y & mask) + b * (x & mask);
+    return (static_cast<long long>(a) * b + (cross >> 22)) >> 1;
+}
+
+inline bool rounded(long long value, float& out, unsigned error = 16) {
+    const auto magnitude = static_cast<unsigned long long>(value < 0 ? -value : value);
+    // Refuse results very close to zero and all intervals which touch a
+    // halfway point. Otherwise the whole interval rounds to the same float.
+    if (magnitude < (1ull << 29)) return false;
+    const unsigned top = highestBit(unsigned(magnitude >> 29)) + 29;
+    const unsigned shift = top - 23, half = 1u << (shift - 1);
+    const unsigned fraction = unsigned(magnitude) & ((half << 1) - 1);
+    if (fraction >= half - error && fraction <= half + error) return false;
+    const auto bits = ((top + 126u - 45) << 23) + unsigned((magnitude + half) >> shift);
+    out = std::bit_cast<float>(bits | (value < 0 ? 0x80000000u : 0u));
+    return true;
+}
+}
+inline Rotation rotation(float radians) {
+    const unsigned bits = std::bit_cast<unsigned>(radians);
+    const unsigned absolute = bits & 0x7fffffffu;
+    if (!absolute) return {radians, 1};
+    // Rounded binary32 quarter-turns have small, nonzero residuals.
+    if (absolute == std::bit_cast<unsigned>(0x1.921fb6p+0f))
+        return {bits >> 31 ? -1.f : 1.f, -4.37113883e-8f};
+    if (absolute == std::bit_cast<unsigned>(0x1.921fb6p+1f))
+        return {bits >> 31 ? 8.74227766e-8f : -8.74227766e-8f, -1.f};
+    // A binary32 angle in this interval converts to Q35 exactly.
+    if (absolute >= std::bit_cast<unsigned>(0x1p-12f) && absolute <= std::bit_cast<unsigned>(4.f)) {
+        const auto phase = static_cast<long long>((absolute & 0x7fffffu) | 0x800000u) << ((absolute >> 23) - 115);
+        const unsigned index = unsigned((phase + (1ll << 30)) >> 31);
+        const auto [s, c] = internal::rotationTable[index];
+        // |r| <= 1/32. The Q35 residual is exact. Keep Q45 for the
+        // addition to the table value: near a quadrant boundary the two
+        // terms almost cancel. Retaining only Q35 often falls back to libm.
+        const int r = int(phase - (static_cast<long long>(index) << 31));
+        const auto square = static_cast<long long>(r) * r;
+        const int q = int(square >> 30); // r^2 in Q40, at most 2^30
+        const int cube = int((static_cast<long long>(q) * r) >> 30);
+        const int fourth = int((static_cast<long long>(q) * q) >> 35);
+        const int fifth = int((static_cast<long long>(fourth) * r) >> 35);
+        const int sixth = int((static_cast<long long>(fourth) * q) >> 40);
+        const auto ds = static_cast<long long>(r) * 1024 - cube / 6 + fifth / 120;
+        const auto dc = -(square >> 26) + fourth / 24 - sixth / 720;
+        Rotation pair;
+        if (internal::rounded(s + internal::product(c, ds) + internal::product(s, dc), pair.sine) &&
+            internal::rounded(c - internal::product(s, ds) + internal::product(c, dc), pair.cosine)) {
+            if (bits >> 31) pair.sine = -pair.sine;
+            return pair;
+        }
+    }
+    return {float(std::sin(double(radians))), float(std::cos(double(radians)))};
+}
+
+namespace internal {
+// atan(r) near k/32. The angle and the first derivative reduce the
+// remaining angle to atan(v / (1 + kv/32)), with |v| <= 1/64.
+struct HeadingSample {
+    long long angle;
+    long long slope;
+};
+inline constexpr auto headingTable = [] {
+    std::array<HeadingSample, 33> table{};
+    for (unsigned k = 0; k < table.size(); ++k) {
+        const double t = k / 32.;
+        // Use the pi/4 identity for the upper half so the alternating
+        // series has ratio <= 1/4. The final error is below 2^-48.
+        const double z = k <= 16 ? t : (t-1)/(1+t);
+        double a = k <= 16 ? 0. : 0.7853981633974483;
+        double p = z;
+        for (int i = 1; i < 51; i += 2) {
+            a += p/i;
+            p *= -z*z;
+        }
+        table[k] = {static_cast<long long>(a * 0x1p45 + .5), static_cast<long long>(0x1p45 / (1+t*t) + .5)};
+    }
+    return table;
+}();
+
+// Binary32 mantissas leave eight bits for each native 32-bit division.
+inline long long ratioQ45(unsigned small, unsigned big) {
+    const auto shift = (big >> 23) - (small >> 23);
+    if (shift > 45) return 0;
+    const unsigned denominator = (big & 0x7fffffu) | 0x800000u;
+    unsigned rest = (small & 0x7fffffu) | 0x800000u;
+    unsigned long long q{};
+    for (unsigned i = 0; i < 6; ++i) {
+        rest <<= 8;
+        q = (q << 8) | (rest / denominator);
+        rest %= denominator;
+    }
+    return q >> (shift + 3);
+}
+
+inline long long acuteQ45(long long ratio) {
+    const unsigned k = unsigned((ratio + (1ll << 39)) >> 40);
+    const auto& sample = headingTable[k];
+    const auto delta = ratio - (static_cast<long long>(k) << 40);
+    const auto v = product(delta, sample.slope);
+    const auto u = (v * k) >> 5;
+    // |u| < 1/128. The remaining geometric tail after v*u^5
+    // contributes less than one Q45 unit.
+    const auto v1 = product(v, u), v2 = product(v1, u), v3 = product(v2, u);
+    const auto v4 = product(v3, u), v5 = product(v4, u);
+    const auto w = v - v1 + v2 - v3 + v4 - v5;
+    // |w| <= 1/64, so both divisions fit native 32-bit operands.
+    const auto square = product(w, w);
+    const int cube = int(product(square, w)), fifth = int(product(cube, square));
+    return sample.angle + w - cube / 3 + fifth / 5;
+}
+}
+
 inline float heading(float y, float x) {
     const auto precise = [&] { return float(std::atan2(double(y), double(x))); };
-    constexpr long long angles[]{
-        221069929750889, 130505199945453, 68955363498242, 35002819193903,
-        17569333089919, 8793231387230, 4397688649582, 2198978517948,
-        1099506035422, 549755114839, 274877819563, 137438942549,
-        68719475371, 34359738197, 17179869163, 8589934589
-    };
-    constexpr long long pi = 884279719003555;
+    constexpr long long halfPi = static_cast<long long>(1.5707963267948966 * 0x1p45 + .5);
     const unsigned a = std::bit_cast<unsigned>(x), b = std::bit_cast<unsigned>(y);
     const unsigned ax = a & 0x7fffffffu, ay = b & 0x7fffffffu;
     const unsigned big = ax > ay ? ax : ay, small = ax > ay ? ay : ax;
-    if (small < 0x800000u || big >= 0x7f800000u || (big >> 23) - (small >> 23) > 30) return precise();
-    // Align both significands without dropping bits. The larger one
-    // starts at bit 55, leaving ample headroom for the CORDIC gain.
-    const auto scale = [&](unsigned n) {
-        return static_cast<long long>((n & 0x7fffff) | 0x800000) << (32 - ((big >> 23) - (n >> 23)));
-    };
-    long long u = scale(ax), v = scale(ay), angle{};
-    for (unsigned i = 0; i < 38; ++i) {
-        const auto step = i < 16 ? angles[i] : (1ll << (48 - i));
-        const auto dx = v >> i, dy = u >> i;
-        if (v > 0) {
-            u += dx; v -= dy; angle += step;
-        } else {
-            u -= dx; v += dy; angle -= step;
-        }
+    if (!small && big <= 0x7f800000u) {
+        if (!ay && !(a >> 31)) return y;
+        const float angle = ay ? 0x1.921fb6p+0f : 0x1.921fb6p+1f;
+        return b >> 31 ? -angle : angle;
     }
-    if (a >> 31) angle = pi - angle;
-    // Only use the result if *every* angle in the interval rounds to
-    // the same float. Boundaries and special inputs retain libm behaviour.
-    const float lo = float(angle - 8192), hi = float(angle + 8192);
-    if (lo != hi) return precise();
-    return b >> 31 ? -lo * 0x1p-48f : lo * 0x1p-48f;
+    if (small < 0x800000u || big >= 0x7f800000u) return precise();
+    auto angle = internal::acuteQ45(internal::ratioQ45(small, big));
+    if (ax < ay) angle = halfPi - angle;
+    if (a >> 31) angle = 2 * halfPi - angle;
+    float result;
+    // Budget 32 units for division, table rounding, the nine products,
+    // series remainders and conversion back to the original quadrant.
+    if (!internal::rounded(angle, result, 32)) return precise();
+    return b >> 31 ? -result : result;
 }
 
 }

@@ -572,6 +572,22 @@ void checkWindows(Runtime& runtime, const char* renderer, GraphicsProfile& profi
     MUST(runtime.tick(0.01f));
     CHECK(!runtime.shouldQuit() && windows.count() == 1);
     nativeWindow("Primary", 1);
+    if (vulkan) {
+        // Reuse the snapshot in immediate mode, then queue an attach and
+        // detach while the primary window may still be presenting.
+        const auto initial = MUST(main.presentedFrames());
+        for (unsigned i = 0; i < 16; ++i) {
+            profile.postProcessing = (i & 1) != 0;
+            MUST(runtime.tick(0.01f));
+        }
+        CHECK(MUST(main.presentedFrames()) > initial);
+        auto auxiliary = MUST(windows.create("Handoff", 160, 120));
+        for (unsigned i = 0; i < 4; ++i) MUST(runtime.tick(0.01f));
+        CHECK(MUST(auxiliary.presentedFrames()) > 0);
+        MUST(auxiliary.close());
+        for (unsigned i = 0; i < 4; ++i) MUST(runtime.tick(0.01f));
+        CHECK(windows.count() == 1 && !auxiliary.isOpen());
+    }
     MUST(runtime.unloadModule("AlphaRenderer"));
     CHECK(!main.isOpen() && windows.count() == 0);
     MUST(runtime.loadModule(renderer));

@@ -3,6 +3,7 @@
 #include <Alpha/Engine/FrameCapture.hpp>
 #include "GraphicsPlan.hpp"
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -44,11 +45,24 @@ Result<Asset<Model>> publish(const MeshServices& services, MeshData&& data) {
                                version, storage, StoredMesh::retain, StoredMesh::release});
 }
 
-bool sameGeometry(const Model& model, const Drawable& source) {
+bool sameGeometry(const Model& model, const auto& source) {
     static_assert(sizeof(ModelVertex) == 8 * sizeof(float));
-    return model.vertices.size() == source.vertices.size() && model.indices.size() == source.indices.size() &&
-           !std::memcmp(model.vertices.data(), source.vertices.data(), model.vertices.size_bytes()) &&
+    if (model.vertices.size() != source.vertices.size() || model.indices.size() != source.indices.size()) return false;
+    if (model.vertices.data() == source.vertices.data() && model.indices.data() == source.indices.data()) return true;
+    return !std::memcmp(model.vertices.data(), source.vertices.data(), model.vertices.size_bytes()) &&
            !std::memcmp(model.indices.data(), source.indices.data(), model.indices.size_bytes());
+}
+
+std::size_t geometryBucket(const Model& model) {
+    // Sample validated geometry to keep lookup independent of triangle count.
+    // A bucket hit only nominates a candidate for an exact comparison.
+    auto hash = model.vertices.size() * 31 + model.indices.size();
+    for (auto i : {std::size_t{}, model.vertices.size()/2, model.vertices.size()-1}) {
+        const auto& v = model.vertices[i];
+        for (float value : {v.x,v.y,v.z,v.u,v.v})
+            hash = (hash ^ std::bit_cast<std::uint32_t>(value)) * 16777619u;
+    }
+    return hash ^ (hash >> 16);
 }
 
 Status validate(const Drawable& source) {
@@ -69,6 +83,50 @@ Status validate(const Drawable& source) {
 
 }
 
+void Meshes::SharedGeometry::reset() {
+    candidates.clear();
+    aliases.clear();
+}
+
+bool Meshes::SharedGeometry::match(Active item, std::span<Active> active, std::span<const Bin> bins) {
+    if (candidates.empty()) {
+        std::size_t count{};
+        for (const auto& bin : bins) count += bin.custom.size();
+        if (count < 2) return false;
+        candidates.resize(std::bit_ceil(count * 2));
+    }
+    const auto model = item.geometry();
+    auto& hash = item.slot->second.geometryKey;
+    if (!hash) hash = static_cast<unsigned>(geometryBucket(model));
+    // Bound worst-case work for meshes that differ in only one vertex.
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        auto& index = candidates[(hash + attempt) & (candidates.size() - 1)];
+        if (!index) {
+            index = active.size() + 1;
+            return false;
+        }
+        auto& canonical = active[index - 1];
+        if (!sameGeometry(model, canonical.geometry())) continue;
+        auto& alias = item.slot->second;
+        if (canonical.changed && !item.changed) {
+            // Reuse the existing immutable resource even if a newly changed
+            // object was encountered first on another worker.
+            canonical.slot->second.last = alias.last;
+            canonical.changed = nullptr;
+        }
+        alias.index = index - 1;
+        aliases.push_back(&alias);
+        return true;
+    }
+    return false;
+}
+
+void Meshes::SharedGeometry::publish(std::span<const Asset<Model>> models) {
+    for (auto* alias : aliases) {
+        const auto& model = models[alias->index];
+        if (alias->last.get() != model.get()) alias->last = model;
+    }
+}
 
 Meshes::Group& Meshes::Bin::group(View source) {
     auto it = models.lower_bound(source);
@@ -83,7 +141,7 @@ void Meshes::add(std::size_t worker, std::size_t index, const MeshRenderer& mesh
         bins_[worker].pending.push_back({{index, transform, false, true}, &mesh, lod, customProgram});
         return;
     }
-    bins_[worker].group({Kind::File, mesh.model.path}).instances.push_back({index, transform});
+    bins_[worker].group({Kind::File, mesh.model.path}).push_back({index, transform});
 }
 
 Status Meshes::add(std::size_t worker, std::size_t index, std::uint64_t objectId,
@@ -104,20 +162,27 @@ Status Meshes::add(std::size_t worker, std::size_t index, std::uint64_t objectId
         const bool fixed = drawable.shape == "quad" || drawable.shape == "cube";
         key = {Kind::Primitive, drawable.shape, fixed ? 0u : drawable.segments};
     }
-    auto& group = bins_[worker].group(key);
-    if (custom && group.instances.empty()) {
-        const auto& previous = std::as_const(cache_);
-        const auto it = previous.find(key);
-        if (it == previous.end() || !it->second.last || !sameGeometry(*it->second.last, drawable)) {
-            if (auto status = validate(drawable); !status) return status;
-            group.changed.emplace(drawable.vertices, drawable.indices);
-        }
-    }
     auto scaled = transform;
     scaled.scale.x *= drawable.width;
     scaled.scale.y *= drawable.height;
     scaled.scale.z *= drawable.depth;
-    group.instances.push_back({index, scaled, screen});
+    auto& bin = bins_[worker];
+    const Instance instance{index, scaled, screen};
+    if (!custom) {
+        bin.group(key).push_back(instance);
+        return {};
+    }
+    // Workers only read the previous frame's cache. Mutations are deferred
+    // to prepare(), once all workers have submitted their instances.
+    const auto it = cache_.find(key);
+    auto* cached = it == cache_.end() ? nullptr : &*it;
+    if (cached && cached->second.last && sameGeometry(*cached->second.last, drawable))
+        bin.custom.push_back({instance, objectId, cached, {}});
+    else {
+        if (auto status = validate(drawable); !status) return status;
+        auto& item = bin.custom.emplace_back(instance, objectId, cached);
+        item.changed.emplace(drawable.vertices, drawable.indices);
+    }
     return {};
 }
 
@@ -131,10 +196,8 @@ void Meshes::reset() {
     lighting_.clear();
     for (auto& bin : bins_) {
         bin.pending.clear();
-        for (auto& [_, group] : bin.models) {
-            group.instances.clear();
-            group.changed.reset();
-        }
+        bin.custom.clear();
+        for (auto& [_, group] : bin.models) group.clear();
     }
 }
 
@@ -188,7 +251,7 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame
         for (const auto& batch : batches_) {
             const auto& key = active_[batch.model].slot->first;
             if (key.kind != Kind::Primitive || (key.name != "cube" && key.name != "quad")) continue;
-            for (const auto& instance : *batch.instances) {
+            for (const auto& instance : batch.instances) {
                 const auto& quad = scene.shards[batch.worker].quads[instance.index];
                 if (quad.visibility & views_.mask(quad.pass)) occlusion_.occluder(quad, key.name == "quad");
             }
@@ -198,7 +261,7 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame
         auto& [key, slot] = *active_[batch.model].slot;
         const bool simplify = q.autoLod && slot.levels;
         if (!q.occlusion && !simplify) continue;
-        for (const auto& instance : *batch.instances) {
+        for (const auto& instance : batch.instances) {
             auto& quad = scene.shards[batch.worker].quads[instance.index];
             auto& mesh = *quad.mesh;
             if (instance.screen || quad.shader || mesh.stream || !(quad.visibility & views_.mask(quad.pass)) ||
@@ -233,7 +296,7 @@ Status Meshes::finish(const Host& host, Snapshot& scene, const RenderQuality& q,
             for (const auto& batch : batches_) {
                 auto& items = scene.shards[batch.worker].quads;
                 const auto& bounds = active_[batch.model].slot->second.bounds;
-                for (const auto& [index, transform, screen, manualLod] : *batch.instances) {
+                for (const auto& [index, transform, screen, manualLod] : batch.instances) {
                     auto& quad = items[index];
                     if (screen || !(quad.visibility & views_.mask(quad.pass))) continue;
                     visit(batch.worker, quad, transform, bounds, **quad.mesh->model, projections_.camera(quad.pass).eye);
@@ -251,11 +314,12 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     const auto* choice = views_.primary();
     const auto viewport = services.frame ? services.frame->meshViewport : RenderFrame::MeshViewport{};
     const auto* trace = FrameCapture::world(services.frame);
-    const bool hasMeshes = std::ranges::any_of(bins_, [](const Bin& b) { return !b.models.empty() || !b.pending.empty(); });
+    const bool hasMeshes = std::ranges::any_of(bins_, [](const Bin& b) { return !b.empty(); });
     projections_.resolve(views_, passes, choice, hasMeshes, viewport);
     const bool cullBounds = hasMeshes && viewport == RenderFrame::MeshViewport{} && !lighting_.hasShadowSources();
     active_.clear();
     batches_.clear();
+    shared_.reset();
     std::size_t total = 0;
     for (std::size_t w = 0; w < bins_.size(); ++w) {
         auto& bin = bins_[w];
@@ -279,26 +343,42 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
             const auto& selected = item.lod->select(item.renderer->model, transform, camera.eye, camera.focal);
             if (trace) trace->report({quad.id, 0, 0, &selected == &item.lod->distant ? 2 :
                                                    &selected == &item.lod->medium ? 1 : 0});
-            bin.group({Kind::File, selected.path}).instances.push_back(item.instance);
+            bin.group({Kind::File, selected.path}).push_back(item.instance);
         }
-        std::erase_if(bin.models, [](const auto& entry) { return entry.second.instances.empty(); });
+        std::erase_if(bin.models, [](const auto& entry) { return entry.second.empty(); });
         for (auto& [key, group] : bin.models) {
             auto it = cache_.try_emplace(key).first;
             auto& slot = it->second;
             if (!std::exchange(slot.active, true)) {
                 slot.index = active_.size();
-                active_.push_back({&*it, group.changed ? &*group.changed : nullptr});
+                active_.push_back({&*it, nullptr});
             }
-            if (q.autoLod && key.kind != Kind::Custom && !active_[slot.index].automatic)
-                active_[slot.index].automatic = std::ranges::any_of(group.instances, [](const Instance& instance) {
+            if (q.autoLod && !active_[slot.index].automatic)
+                active_[slot.index].automatic = std::ranges::any_of(group, [](const Instance& instance) {
                     return !instance.manualLod && !instance.screen;
                 });
-            batches_.push_back({w, total, slot.index, &group.instances});
-            total += group.instances.size();
+            batches_.push_back({w, total, slot.index, group});
+            total += group.size();
+        }
+        for (auto& custom : bin.custom) {
+            auto* entry = custom.cached;
+            if (!entry) entry = &*cache_.try_emplace(Key{Kind::Custom, {}, custom.id}).first;
+            auto& slot = entry->second;
+            if (!std::exchange(slot.active, true)) {
+                const Active item{entry, custom.changed ? &*custom.changed : nullptr};
+                if (item.changed) slot.geometryKey = 0;
+                if (!q.batchInstances || !shared_.match(item, active_, bins_)) {
+                    slot.index = active_.size();
+                    active_.push_back(item);
+                } else custom.changed.reset();
+            }
+            batches_.push_back({w, total++, slot.index, {&custom.instance,1}});
         }
     }
-    std::erase_if(cache_, [](const auto& entry) { return !entry.second.active; });
+    if (cache_.size() != active_.size() + shared_.aliases.size())
+        std::erase_if(cache_, [](const auto& entry) { return !entry.second.active; });
     for (const auto& item : active_) item.slot->second.active = false;
+    for (auto* alias : shared_.aliases) alias->active = false;
     if (q.autoLod) scene.models.reserve(active_.size() * 3);
     scene.models.resize(active_.size());
     scene.meshes.resize(total);
@@ -363,13 +443,24 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         }
         return {};
     };
-    auto loaded = active_.size() == 1 ? load(0) : services.jobs.parallelFor(active_.size(), load, 1);
-    if (!loaded) return loaded;
+    // In a warm procedural scene only the frame's resource handles change.
+    // Avoid a worker barrier (and bouncing the reference counters between
+    // cores) when there is no I/O, reduction or geometry publication to do.
+    const auto cached = [](const Active& item) {
+        const auto& [key, slot] = *item.slot;
+        return key.kind != Kind::File && !item.changed && !item.automatic &&
+               slot.boundsVersion && slot.boundsVersion == slot.last.version();
+    };
+    if (active_.size() == 1 || std::ranges::all_of(active_, cached)) {
+        for (std::size_t i = 0; i < active_.size(); ++i)
+            if (auto result = load(i); !result) return result;
+    } else if (auto result = services.jobs.parallelFor(active_.size(), load, 1); !result) return result;
+    shared_.publish(scene.models);
     auto forEachMesh = [&](auto visit) {
         for (const auto& batch : batches_) {
             const auto& items = scene.shards[batch.worker].quads;
             const auto& bounds = active_[batch.model].slot->second.bounds;
-            for (const auto& [index,transform,screen,manualLod] : *batch.instances)
+            for (const auto& [index,transform,screen,manualLod] : batch.instances)
                 if (!screen) visit(batch.worker,items[index],transform,bounds);
         }
     };
@@ -381,7 +472,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         const auto& batch = batches_[i];
         auto& items = scene.shards[batch.worker].quads;
         auto out = batch.offset;
-        for (const auto& [index, transform, screen, manualLod] : *batch.instances) {
+        for (const auto& [index, transform, screen, manualLod] : batch.instances) {
             auto euler = transform.rotation;
             if (screen) euler.z = -euler.z;
             const auto axes = SceneProjection::rotation(euler);
@@ -423,7 +514,12 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         }
         return {};
     };
-    return batches_.size() == 1 ? project(0) : services.jobs.parallelFor(batches_.size(), project);
+    if (batches_.size() == 1 || (!sampleFaces && total <= 128)) {
+        for (std::size_t i = 0; i < batches_.size(); ++i)
+            if (auto result = project(i); !result) return result;
+        return {};
+    }
+    return services.jobs.parallelFor(batches_.size(), project);
 }
 
 }

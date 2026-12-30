@@ -6,6 +6,12 @@ endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp"
     ASSETS "${editor_sources}/terminal/assets")
+if(TARGET AlphaServer)
+    add_dependencies(AlphaEditor AlphaServer)
+elseif(EXISTS "${AlphaEngine_RUNTIME_DIR}/AlphaServer${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(TARGET AlphaEditor POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${AlphaEngine_RUNTIME_DIR}/AlphaServer${CMAKE_EXECUTABLE_SUFFIX}" "$<TARGET_FILE_DIR:AlphaEditor>")
+endif()
 set(editor_system_includes "")
 foreach(directory IN LISTS CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
     if(IS_ABSOLUTE "${directory}" AND IS_DIRECTORY "${directory}")
@@ -52,6 +58,7 @@ target_sources(AlphaEditor PRIVATE
     "${editor_sources}/code/SlangReferences.cpp"
     "${editor_sources}/code/NativeDebugger.cpp"
     "${editor_sources}/panels/ProfilerPanel.cpp"
+    "${editor_sources}/panels/NetworkLaunch.cpp"
     "${editor_sources}/panels/WorldPanel.cpp"
     "${editor_sources}/panels/TerminalPanel.cpp"
     "${editor_sources}/terminal/TerminalProcess.cpp"

@@ -212,6 +212,9 @@ inline Status solid(GameMeshRenderer& meshes, const Transform& transform, Role s
     };
 #if ALPHA_PS1
     if (shape == Role::Cube && !styled) {
+        Status result;
+        if (meshes.tryBox(transform,cube,faceTint,result)) return result;
+        if (meshes.outsideUnitBox(transform)) return {};
         // Project shared vertices once. The original, exact screen-space
         // test picks visible triangles even for mirrored and edge-on faces.
         static constexpr auto indices = [] {
@@ -228,7 +231,7 @@ inline Status solid(GameMeshRenderer& meshes, const Transform& transform, Role s
             }
             return tint;
         };
-        return meshes.draw(transform, vertices, 9, indices.data(), indices.size(), color, true, false,
+        return meshes.draw(transform, vertices, 8, indices.data(), indices.size(), color, true, false,
                            MeshTriangleTints{sample});
     }
 #endif

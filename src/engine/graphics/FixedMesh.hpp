@@ -7,7 +7,14 @@
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <Alpha/Engine/detail/Primitive.hpp>
 #include <Alpha/Renderer/detail/MeshBackend.hpp>
+#if ALPHA_PS1
+#include <Alpha/Engine/detail/FarProjection.hpp>
+#include <Alpha/Engine/detail/BoxProjection.hpp>
+#include <Alpha/Engine/FixedMath.hpp>
+#endif
 #include <type_traits>
+#include <algorithm>
+#include <cmath>
 #include <new>
 
 namespace Alpha::Engine {
@@ -161,12 +168,24 @@ class FixedMeshRenderer {
     unsigned count_{};
     Vec3 eye_;
     Axes view_;
+#if ALPHA_PS1
+    bool straight_{}, boxViewport_{};
+#endif
     float halfW_{}, halfH_{}, focal_{}, near_{}, far_{};
 
     static bool valid(Vec3 v, float limit = 1e30f) { return Backend::valid(v, limit); }
 
-    static Axes rotation(Vec3 v) {
+    static Axes rotation(Vec3 v, [[maybe_unused]] bool quantizeYaw = false) {
         if (!v.x && !v.y && !v.z) return {{1,0,0}, {0,1,0}, {0,0,1}};
+#if ALPHA_PS1
+        // Cameras and narrow fields of view need sub-step yaw precision.
+        if (quantizeYaw && !v.x && !v.z) {
+            const auto phase = FixedMath::phaseFromDegrees(v.y);
+            const float s = FixedMath::toFloat<12>(FixedMath::sin12(phase));
+            const float c = FixedMath::toFloat<12>(FixedMath::cos12(phase));
+            return {{c,0,-s}, {0,1,0}, {s,0,c}};
+        }
+#endif
         const float sx = detail::fixedSine(v.x), sy = detail::fixedSine(v.y), sz = detail::fixedSine(v.z);
         const float cx = detail::fixedSine(90 + v.x), cy = detail::fixedSine(90 + v.y), cz = detail::fixedSine(90 + v.z);
         return {{cz*cy, sz*cy, -sy},
@@ -177,6 +196,9 @@ class FixedMeshRenderer {
     static float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 
     Vec3 camera(Vec3 v) const {
+#if ALPHA_PS1
+        if (straight_) return {v.x * focal_, -v.y * focal_, -v.z};
+#endif
         return {dot(v, view_.x) * focal_, -dot(v, view_.y) * focal_, -dot(v, view_.z)};
     }
 
@@ -198,18 +220,23 @@ class FixedMeshRenderer {
         return {coordinate(v.x / v.z, halfW_), coordinate(v.y / v.z, halfH_)};
     }
 
+    bool appendFace(unsigned& count, Point p, Point q, Point r, float depth, unsigned color,
+                    DrawCommand::TriangleUV mapping) {
+        if (count == ~0u || !workspace_->faces.ensure(count + 1)) return false;
+        workspace_->faces[count++] = {{{p, q, r, r}, color, uv_.u, uv_.v, uv_.w, uv_.h, surface_, mapping}, depth};
+        return true;
+    }
+
     bool emit(unsigned& count, Point p, Point q, Point r, float depth, unsigned tint, bool cull,
               UV a, UV b, UV c) {
         const int area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
         if (area && (!cull || area < 0)) {
-            if (count == ~0u || !workspace_->faces.ensure(count + 1)) return false;
             DrawCommand::TriangleUV mapping;
             if (mapped()) {
                 const auto range = uv_.w ? uv_ : Sprite{0, 0, 255, 255};
                 mapping = {{detail::meshTexel(range, a), detail::meshTexel(range, b), detail::meshTexel(range, c)}, true};
             }
-            workspace_->faces[count++] = {{{p, q, r, r}, detail::modulate(tint, tint_), uv_.u, uv_.v,
-                                uv_.w, uv_.h, surface_, mapping}, depth};
+            return appendFace(count, p, q, r, depth, detail::modulate(tint, tint_), mapping);
         }
         return true;
     }
@@ -286,6 +313,58 @@ public:
 
     Vec3 eye() const noexcept { return eye_; }
 
+#if ALPHA_PS1
+    // The caller supplies the unit cube's face order and shading. A declined
+    // projection leaves the draw list unchanged for the normal mesh path.
+    bool tryBox(const Transform& t, const unsigned (&cube)[6][6], auto&& shade, Status& result) {
+        if (!boxViewport_ || mapped() || MaxVertices < 8) return false;
+        detail::BoxProjection box;
+        using Result = detail::BoxProjection::Result;
+        switch (box.project(t, eye_, focal_, near_, far_)) {
+            case Result::Clip: return false;
+            case Result::Outside: return true;
+            case Result::Ready: break;
+        }
+        unsigned count = count_;
+        for (unsigned face=0; face<6; ++face) {
+            const auto& list = cube[face];
+            // Both vertical edges of a side project to constant X. Their
+            // heights have the same sign (or round to zero), so one X
+            // comparison rejects a whole back face, even for mirrored Y.
+            if (face < 4) {
+                const int dx = box.corner(list[1]).x - box.corner(list[0]).x;
+                if ((std::bit_cast<unsigned>(t.scale.y) >> 31) ? dx >= 0 : dx <= 0) continue;
+            }
+            unsigned color{};
+            bool visible{};
+            for (unsigned k : {0u,3u}) {
+                const auto a=list[k], b=list[k+1], c=list[k+2];
+                const auto p=box.corner(a), q=box.corner(b), r=box.corner(c);
+                if ((q.x-p.x)*(r.y-p.y) >= (q.y-p.y)*(r.x-p.x) || box.outside(p,q,r)) continue;
+                if (!visible) color = detail::modulate(shade(list, face), tint_);
+                visible = true;
+                const float depth = FixedMath::toFloat<12>(box.depth(a)+box.depth(b)+box.depth(c));
+                if (!appendFace(count, p, q, r, depth, color, {})) {
+                    result = fail("Mesh triangle capacity exceeded");
+                    return true;
+                }
+            }
+        }
+        count_=count;
+        return true;
+    }
+
+    // Conservative sphere for unit primitives, including non-uniform scales.
+    bool outsideUnitBox(const Transform& t) const noexcept {
+        if (!focal_ || !valid(t.position) || !valid(t.scale) || !valid(t.rotation,1e7f)) return false;
+        const auto centre = camera({t.position.x-eye_.x,t.position.y-eye_.y,t.position.z-eye_.z});
+        const float radius = std::max({std::abs(t.scale.x),std::abs(t.scale.y),std::abs(t.scale.z)});
+        return centre.z + radius < near_ || centre.z - radius > far_ ||
+            std::abs(centre.x) > halfW_ * (centre.z + radius) + radius * focal_ ||
+            std::abs(centre.y) > halfH_ * (centre.z + radius) + radius * focal_;
+    }
+#endif
+
     // Resolve before loading a model. Bounded meshes outside the camera need
     // neither a resource lease nor vertex transformation or clipping.
     template<class ModelRef>
@@ -314,6 +393,10 @@ public:
         if (!workspace_.prepare()) return fail("Mesh workspace allocation failed");
         if constexpr (requires { workspace_->backend.begin(); }) workspace_->backend.begin();
         eye_ = view.position;
+#if ALPHA_PS1
+        straight_ = !view.rotation.x && !view.rotation.y && !view.rotation.z;
+        boxViewport_ = straight_ && width == 320 && height == 240;
+#endif
         view_ = rotation(view.rotation);
         halfW_ = width * .5f;
         halfH_ = height * .5f;
@@ -379,7 +462,7 @@ public:
         Axes basis;
         Vec3 p;
         auto transform = [&] {
-            const auto axes = rotation(t.rotation);
+            const auto axes = rotation(t.rotation, focal_ < 512);
             basis = screen ? axes : Axes{camera(axes.x), camera(axes.y), camera(axes.z)};
             p = screen ? Vec3{t.position.x - halfW_, t.position.y - halfH_, near_} :
                 camera({t.position.x - eye_.x, t.position.y - eye_.y, t.position.z - eye_.z});
@@ -398,8 +481,15 @@ public:
             }
         };
         if constexpr ((std::is_same_v<Shade, std::nullptr_t> || deferredTint) && requires { workspace_->backend.project({}, vertices, vertexCount); }) {
+#if ALPHA_PS1
+            detail::MeshProjection lens{x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2), near_, far_};
+            const detail::FarProjection range(p.z);
+            range.apply(lens);
+            if (!screen && workspace_->backend.project(lens, vertices, vertexCount)) {
+#else
             if (!screen && workspace_->backend.project({x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2),
                                              near_, far_}, vertices, vertexCount)) {
+#endif
                 const unsigned batch = deferredTint ? 3u : indexCount;
                 for (unsigned i = 0; i < indexCount; i += batch) {
                     const auto before = count;
@@ -408,11 +498,25 @@ public:
                     if (!status) return status;
                     applyTint(before, i);
                 }
+#if ALPHA_PS1
+                if (range.exponent) {
+                    for (unsigned i=count_; i<count; ++i) {
+                        auto& depth = workspace_->faces[i].depth;
+                        depth = range.restore(depth);
+                    }
+                }
+#endif
                 count_ = count;
                 accelerated_ += vertexCount;
                 return {};
             }
         }
+#if !ALPHA_PS1
+        // Small indexed primitives share most corners. Keep projected
+        // pixels on the stack only for vertices inside all six planes.
+        Point pixels[16];
+        const bool cachePixels = vertexCount <= std::size(pixels) && vertexCount < indexCount;
+#endif
         auto* v = workspace_->backend.positions(vertexCount);
         if (!v || !workspace_->outside.ensure(vertexCount)) return fail("Mesh vertex allocation failed");
         for (unsigned i = 0; i < vertexCount; ++i) {
@@ -424,9 +528,15 @@ public:
                       p.z + a*x.z + b*y.z + c*z.z};
             if (screen) vertex = {vertex.x * near_, vertex.y * near_, near_};
             if (!valid(vertex)) return fail("Invalid mesh vertex");
+#if ALPHA_PS1
             unsigned mask = 0;
             for (unsigned plane = 0; plane < 6; ++plane)
                 if (distance(vertex, plane) < 0) mask |= 1u << plane;
+#else
+            const auto outside = [&](unsigned plane) { return unsigned(distance(vertex, plane) < 0) << plane; };
+            const unsigned mask = outside(0) | outside(1) | outside(2) | outside(3) | outside(4) | outside(5);
+            if (cachePixels && !mask) pixels[i] = project(vertex);
+#endif
             workspace_->outside[i] = static_cast<unsigned char>(mask);
         }
         for (unsigned i = 0; i < indexCount; i += 3) {
@@ -446,8 +556,14 @@ public:
             if constexpr (!deferredTint && !std::is_same_v<Shade, std::nullptr_t>)
                 color = shade(vertices[a], vertices[b], vertices[c], tint);
             const auto before = count;
-            if (!triangle(count, {v[a], ta}, {v[b], tb}, {v[c], tc}, planes, color, cullBack))
-                return fail("Mesh clipping or triangle capacity exceeded");
+            const bool emitted =
+#if !ALPHA_PS1
+                cachePixels && !planes
+                ? emit(count, pixels[a], pixels[b], pixels[c], v[a].z + v[b].z + v[c].z, color, cullBack, ta, tb, tc)
+                :
+#endif
+                triangle(count, {v[a], ta}, {v[b], tb}, {v[c], tc}, planes, color, cullBack);
+            if (!emitted) return fail("Mesh clipping or triangle capacity exceeded");
             applyTint(before, i);
         }
         count_ = count;

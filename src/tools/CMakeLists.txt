@@ -42,7 +42,7 @@ else()
     foreach(header IN ITEMS Json Utf8)
         configure_file("${json}/${header}.hpp" "include/Alpha/Json/${header}.hpp" COPYONLY)
     endforeach()
-    foreach(header IN ITEMS EditorLayoutSource LuaTokens AnimationSource AnimationHeader CharacterLodBake AnimationImport
+    foreach(header IN ITEMS EditorLayoutSource LuaTokens AnimationSource AnimationHeader CharacterLodBake CharacterImpostor ImageDecode AnimationImport
                             AnimationGLTF AnimationFBX AssetInput ModelImport)
         configure_file("../engine/authoring/${header}.hpp" "include/Alpha/Engine/Authoring/${header}.hpp" COPYONLY)
     endforeach()
@@ -62,7 +62,9 @@ else()
     configure_file(CanvasTemplates.hpp.in include/CanvasTemplates.hpp @ONLY)
     add_executable(AlphaTool main.cpp Canvas.cpp Components.cpp Hints.cpp Signatures.cpp LuaScripts.cpp AssetPipeline.cpp
         Shader.cpp Shade.cpp Slang.cpp "${json}/Parser.cpp" "${json}/Serializer.cpp")
-    target_include_directories(AlphaTool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../modules/resources/loaders")
+    target_sources(AlphaTool PRIVATE ../engine/authoring/ImageDecode.cpp)
+    target_include_directories(AlphaTool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../modules/resources/loaders"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../external/preloaded/includes/stb")
     if(TARGET ufbx)
         target_link_libraries(AlphaTool PRIVATE ufbx)
     else()

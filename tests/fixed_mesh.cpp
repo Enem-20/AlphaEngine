@@ -8,6 +8,19 @@
 using namespace Alpha::Engine;
 
 int main() {
+    {
+        detail::MeshBackend<3,130> backend;
+        detail::MeshTriangle faces[130]{};
+        for (unsigned i = 0; i < 130; ++i)
+            faces[i].depth = (i % 3 == 0 ? 1.f : 1024.f) + float(i % 13) / 4096;
+        const auto* order = backend.depthOrder(faces,130);
+        CHECK(order);
+        for (unsigned i = 1; i < 130; ++i) {
+            const auto a = order[i-1], b = order[i];
+            CHECK(a < 130 && b < 130);
+            CHECK(faces[a].depth > faces[b].depth || (faces[a].depth == faces[b].depth && a < b));
+        }
+    }
 #if !ALPHA_PS1
     {
         detail::MeshBackend<0,0> backend;
@@ -50,6 +63,33 @@ int main() {
     CHECK_ERROR(renderer.begin(320, 240, {}, Camera3D{180}));
     CHECK_ERROR(renderer.begin(320, 240, {}, {}, 1, 1));
     const Transform view{.position={0,0,5}, .rotation={}};
+#if !ALPHA_PS1
+    // A shared corner can belong to both a fully visible triangle and
+    // one that crosses the viewport. Compare with unshared geometry.
+    {
+        FixedMeshRenderer<6, 16> indexed;
+        FixedMeshRenderer<6, 16> expanded;
+        DrawCommand reference[16];
+        FrameEncoder other(reference, 16);
+        const Vec3 a{-1,-1,0}, b{1,-1,0}, c{0,1,0};
+        for (Vec3 d : {Vec3{-1,1,0}, Vec3{-12,1,0}, Vec3{-1,1,5.1f}}) {
+            MUST(indexed.begin(320, 240, view, Camera3D{90}));
+            MUST(expanded.begin(320, 240, view, Camera3D{90}));
+            MUST(indexed.draw({}, FixedMesh<4,6>{{a,b,c,d},{0,1,2,0,2,3}}));
+            MUST(expanded.draw({}, FixedMesh<6,6>{{a,b,c,a,c,d},{0,1,2,3,4,5}}));
+            MUST(indexed.submit(encoder));
+            MUST(expanded.submit(other));
+            CHECK(encoder.frame().count >= 2 && encoder.frame().count == other.frame().count);
+            for (unsigned i=0; i<encoder.frame().count; ++i)
+                for (unsigned j=0; j<4; ++j) {
+                    CHECK(commands[i].points[j].x == reference[i].points[j].x);
+                    CHECK(commands[i].points[j].y == reference[i].points[j].y);
+                }
+            encoder.begin();
+            other.begin();
+        }
+    }
+#endif
     MUST(renderer.begin(320, 240, view, Camera3D{90}));
     CHECK(renderer.acceleratedVertices() == 0);
     MUST(renderer.draw({}, mesh));

@@ -199,8 +199,7 @@ class FileTree {
     }
     void draw(Surface& ui, int width, int top, Alpha::Engine::Window* window,
               auto&& modified, auto&& locked, auto&& open, auto&& report, auto&& moved,
-              auto&& removed, auto&& convert, auto&& component,
-              std::function<void(const std::vector<Path>&)> versions = {}) {
+              auto&& removed, auto&& component) {
         auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
         if (naming()) {
             bool renaming = creating_ == Action::Rename;
@@ -269,7 +268,8 @@ class FileTree {
         if (context) {
             destination_ = model_.root();
             contextEntry_ = false;
-            menu_.open(int(ui.mouse.x), int(ui.mouse.y));
+            const auto anchor = ui.absolute({int(ui.mouse.x), int(ui.mouse.y), 1, 1});
+            menu_.open(anchor.x, anchor.y);
             dragSource_.clear();
             dragging_ = deferClick_ = false;
         }
@@ -380,117 +380,7 @@ class FileTree {
                 ui.outline(box, valid ? Palette::handle : Palette::error);
             }
         }
-        if (menu_.active()) {
-            const auto entries = selection.operationSelection(rows);
-            const bool allowed = operations().actionable(entries, modified) && std::ranges::all_of(entries, [&](const Path& path) {
-                auto row = std::ranges::find(rows, path, &Row::path);
-                return row != rows.end() && !row->link;
-            });
-            const bool movable = allowed && std::ranges::none_of(entries, locked);
-            const bool canPaste = transferMode_ == Transfer::Cut
-                ? operations().canMoveEntries(transfer_, destination_, protectedEntry)
-                : transferMode_ == Transfer::Copy && operations().canCopyEntries(transfer_, destination_, modified);
-            const bool guid = !entries.empty() && std::ranges::all_of(entries, [&](const Path& file) {
-                auto it = std::ranges::find(rows, file, &Row::path);
-                return it != rows.end() && !it->link && !it->folder &&
-                       AssetRegistry::managed(file.lexically_relative(model_.root()));
-            });
-            auto action = menu_.draw(ui, area, contextEntry_, rows, entries, allowed, movable, canPaste, guid, convert);
-            if (action == Action::Compare && versions) { versions(entries); return; }
-            if (action == Action::ImportSettings) {
-                const auto file = model_.root()/"import.settings.json";
-                std::error_code ec;
-                if (std::filesystem::is_symlink(file,ec))
-                    return report(fail("Import settings must be a local project file"));
-                if (!std::filesystem::exists(file,ec)) {
-                    constexpr auto defaults = R"({
-  "default": {
-    "includeModels": true,
-    "generateLods": true,
-    "modelScale": 1,
-    "flipV": false,
-    "textures": true,
-    "materials": true,
-    "animationFps": 0,
-    "maxVertices": 262144,
-    "maxBones": 256,
-    "influences": 4
-  },
-  "linux": {},
-  "windows": {},
-  "ps1": {}
-}
-)";
-                    if (auto result=createDocumentFile(file,defaults); !result) return report(std::move(result));
-                    changed_ = true;
-                    model_.refresh();
-                }
-                selection.replace({file});
-                reveal_ = true;
-                open(file);
-                return;
-            }
-            if (action == Action::CopyGuid) {
-                if (!window) return report(fail("Clipboard unavailable"));
-                AssetRegistry registry;
-                if (auto status = registry.open(model_.root()); !status)
-                    return report(std::move(status));
-                std::string ids;
-                for (const auto& file : entries) {
-                    auto id = registry.id(file);
-                    if (id.empty()) {
-                        assetsChanged();
-                        return report(fail("Refreshing asset index. Copy GUID again after refresh."));
-                    }
-                    if (!ids.empty()) ids += '\n';
-                    ids += id;
-                }
-                return report(window->setClipboardText(ids));
-            }
-            if (action == Action::Rename || action == Action::Delete) {
-                auto found = std::ranges::find_if(entries, [&](const auto& file) {
-                    return ComponentPatch::standalone(model_.root(), file);
-                });
-                if (found != entries.end() && std::ranges::any_of(entries, [&](const auto& file) {
-                        return !ComponentPatch::candidate(model_.root(), file) || file.stem() != found->stem();
-                    })) {
-                    report(fail("Change one component at a time"));
-                    return;
-                }
-                componentEntry_ = found != entries.end();
-            }
-            if (action == Action::NewFile || action == Action::NewFolder || action == Action::Rename)
-                creating_ = action;
-            else if (action == Action::Cut) {
-                transfer_ = entries;
-                transferMode_ = Transfer::Cut;
-            } else if (action == Action::Copy) {
-                transfer_ = entries;
-                transferMode_ = Transfer::Copy;
-            }
-            else if (action == Action::Paste)
-                paste(destination_, modified, protectedEntry, report, moved);
-            else if (action == Action::Delete) {
-                pendingDelete_ = entries;
-                pendingDeleteFolder_ = std::ranges::any_of(entries, [&](const Path& path) {
-                    auto row = std::ranges::find(rows, path, &Row::path);
-                    return row != rows.end() && row->folder;
-                });
-            }
-            if (naming()) {
-                name_ = {};
-                nameLeft_ = 0;
-                if (creating_ == Action::Rename) {
-                    renameSource_ = entries.front();
-                    auto filename = renameSource_.filename().u8string();
-                    name_.text.assign(reinterpret_cast<const char*>(filename.data()), filename.size());
-                    auto row = std::ranges::find(rows, renameSource_, &Row::path);
-                    name_.cursor = row != rows.end() && row->folder ? filename.size() : renameSource_.stem().u8string().size();
-                } else
-                    model_.expand(destination_);
-            }
-            return;
-        }
+        if (menu_.active()) return;
         if (dragging_) {
             if (!dropTarget && ui.hover(area)) {
                 dropDestination = model_.root();
@@ -543,6 +433,129 @@ class FileTree {
             }
         }
     }
+    bool menuActive() const { return menu_.active(); }
+    void closeMenu() { menu_.close(); }
+
+    // Render after all workspace panes, outside the project tree's clip.
+    void drawMenu(Surface& ui, Alpha::Engine::Window* window, auto&& modified, auto&& locked,
+                  auto&& open, auto&& report, auto&& moved, auto&& convert, auto&& versions) {
+        if (!menu_.active()) return;
+        const auto& rows = model_.rows();
+        auto protectedEntry = [&](const Path& path) { return modified(path) || locked(path); };
+        const auto entries = selection.operationSelection(rows);
+        const bool allowed = operations().actionable(entries, modified) && std::ranges::all_of(entries, [&](const Path& path) {
+            auto row = std::ranges::find(rows, path, &Row::path);
+            return row != rows.end() && !row->link;
+        });
+        const bool movable = allowed && std::ranges::none_of(entries, locked);
+        const bool canPaste = transferMode_ == Transfer::Cut
+            ? operations().canMoveEntries(transfer_, destination_, protectedEntry)
+            : transferMode_ == Transfer::Copy && operations().canCopyEntries(transfer_, destination_, modified);
+        const bool guid = !entries.empty() && std::ranges::all_of(entries, [&](const Path& file) {
+            auto it = std::ranges::find(rows, file, &Row::path);
+            return it != rows.end() && !it->link && !it->folder &&
+                   AssetRegistry::managed(file.lexically_relative(model_.root()));
+        });
+        const bool draft = entries.size() == 1 && Vcs::OfflineEdits::drafted(entries.front());
+        auto command = menu_.draw(ui, window, contextEntry_, rows, entries, allowed, movable, canPaste, guid, draft);
+        if (command.revision != Vcs::FileAction::None) return versions(entries, command.revision);
+        auto action = command.local;
+        if (action == Action::Cpp || action == Action::Lua || action == Action::Json)
+            return convert(entries, action == Action::Cpp ? "cpp" : action == Action::Lua ? "lua" : "json");
+        if (action == Action::ImportSettings) {
+            const auto file = model_.root()/"import.settings.json";
+            std::error_code ec;
+            if (std::filesystem::is_symlink(file,ec))
+                return report(fail("Import settings must be a local project file"));
+            if (!std::filesystem::exists(file,ec)) {
+                constexpr auto defaults = R"({
+  "default": {
+    "includeModels": true,
+    "generateLods": true,
+    "modelScale": 1,
+    "flipV": false,
+    "textures": true,
+    "materials": true,
+    "animationFps": 0,
+    "maxVertices": 262144,
+    "maxBones": 256,
+    "influences": 4
+  },
+  "linux": {},
+  "windows": {},
+  "ps1": {}
+}
+)";
+                if (auto result=createDocumentFile(file,defaults); !result) return report(std::move(result));
+                changed_ = true;
+                model_.refresh();
+            }
+            selection.replace({file});
+            reveal_ = true;
+            open(file);
+            return;
+        }
+        if (action == Action::CopyGuid) {
+            if (!window) return report(fail("Clipboard unavailable"));
+            AssetRegistry registry;
+            if (auto status = registry.open(model_.root()); !status)
+                return report(std::move(status));
+            std::string ids;
+            for (const auto& file : entries) {
+                auto id = registry.id(file);
+                if (id.empty()) {
+                    assetsChanged();
+                    return report(fail("Refreshing asset index. Copy GUID again after refresh."));
+                }
+                if (!ids.empty()) ids += '\n';
+                ids += id;
+            }
+            return report(window->setClipboardText(ids));
+        }
+        if (action == Action::Rename || action == Action::Delete) {
+            auto found = std::ranges::find_if(entries, [&](const auto& file) {
+                return ComponentPatch::standalone(model_.root(), file);
+            });
+            if (found != entries.end() && std::ranges::any_of(entries, [&](const auto& file) {
+                    return !ComponentPatch::candidate(model_.root(), file) || file.stem() != found->stem();
+                })) {
+                report(fail("Change one component at a time"));
+                return;
+            }
+            componentEntry_ = found != entries.end();
+        }
+        if (action == Action::NewFile || action == Action::NewFolder || action == Action::Rename)
+            creating_ = action;
+        else if (action == Action::Cut) {
+            transfer_ = entries;
+            transferMode_ = Transfer::Cut;
+        } else if (action == Action::Copy) {
+            transfer_ = entries;
+            transferMode_ = Transfer::Copy;
+        }
+        else if (action == Action::Paste)
+            paste(destination_, modified, protectedEntry, report, moved);
+        else if (action == Action::Delete) {
+            pendingDelete_ = entries;
+            pendingDeleteFolder_ = std::ranges::any_of(entries, [&](const Path& path) {
+                auto row = std::ranges::find(rows, path, &Row::path);
+                return row != rows.end() && row->folder;
+            });
+        }
+        if (naming()) {
+            name_ = {};
+            nameLeft_ = 0;
+            if (creating_ == Action::Rename) {
+                renameSource_ = entries.front();
+                auto filename = renameSource_.filename().u8string();
+                name_.text.assign(reinterpret_cast<const char*>(filename.data()), filename.size());
+                auto row = std::ranges::find(rows, renameSource_, &Row::path);
+                name_.cursor = row != rows.end() && row->folder ? filename.size() : renameSource_.stem().u8string().size();
+            } else
+                model_.expand(destination_);
+        }
+    }
+
     void drawDrag(Surface& ui, const Alpha::Engine::PointerState& pointer) const {
         if (!dragging_ || !pointer.down) return;
         auto label = dragSource_.filename().string();

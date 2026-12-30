@@ -71,7 +71,9 @@ Result<const MaterialVariant*> selectVariant(std::span<const MaterialVariant> va
     return nullptr;
 }
 
-Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexAttributes* source,
+using Channels = std::vector<const VertexAttributes::Channel*>;
+
+Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexAttributes* source, Channels& channels,
                      ShaderPacket& packet, const ShaderPacket* previous, const ShaderLimits& limits, bool vulkan) {
     const auto& shader = *packet.program;
     if (shader.vertex.spirv.empty() && shader.geometry.spirv.empty() && shader.hull.spirv.empty()) return {};
@@ -86,7 +88,7 @@ Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexA
         if (found->second->data.size() / found->second->stride != count) return fail("Incompatible attribute count");
         return {};
     }
-    std::vector<const VertexAttributes::Channel*> channels;
+    channels.clear();
     std::uint32_t stride{};
     for (const auto& attribute : shader.attributes) {
         const auto& fields = source->channels;
@@ -214,13 +216,14 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
         };
         std::vector<ComponentView> scratch;
         scratch.reserve(names.size());
+        Channels channels;
         for (std::size_t w = 0; w < bins.size(); ++w) {
             const auto& bin = bins[w];
             const auto it = bin.find(key);
             if (it == bin.end()) continue;
             for (const auto& use : it->second) {
                 const auto& quad = snapshot.shards[w].quads[use.index];
-                if (auto streams = captureStream(host, quad, use.attributes, *packet, previous.get(), limits, vulkan);
+                if (auto streams = captureStream(host, quad, use.attributes, channels, *packet, previous.get(), limits, vulkan);
                     !streams) return fail(shader + ": " + streams.error());
                 auto result = plan.capture(host, use.reader, names, *packet, scratch,
                                            fallback ? previous.get() : nullptr, parameters(use.parameters));

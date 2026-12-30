@@ -5,9 +5,6 @@
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/detail/WorldReader.hpp>
 #include <cmath>
-#if !ALPHA_PS1
-#include <chrono>
-#endif
 
 namespace Alpha::Engine {
 
@@ -63,29 +60,6 @@ struct RegionPreparation {
 };
 
 namespace detail {
-// A transition is atomic. Give the first one a chance even if the time limit
-// expired while selecting the working set. A zero budget never reads the clock.
-class StreamDeadline {
-#if ALPHA_PS1
-    unsigned short limit_, start_;
-public:
-    explicit StreamDeadline(unsigned us) : limit_(ScanlineClock::lines(us)), start_(limit_ ? ScanlineClock::now() : 0) {}
-    bool expired(unsigned transitions) const {
-        return transitions && limit_ && ScanlineClock::elapsed(start_, ScanlineClock::now()) >= limit_;
-    }
-#else
-    using Clock = std::chrono::steady_clock;
-    Clock::time_point deadline_{};
-public:
-    explicit StreamDeadline(unsigned microseconds) {
-        if (microseconds) deadline_ = Clock::now() + std::chrono::microseconds(microseconds);
-    }
-    bool expired(unsigned transitions) const {
-        return transitions && deadline_ != Clock::time_point{} && Clock::now() >= deadline_;
-    }
-#endif
-};
-
 inline bool validRegionPoint(Vec3 p) {
     return p.x >= -1.e18f && p.x <= 1.e18f && p.y >= -1.e18f && p.y <= 1.e18f &&
            p.z >= -1.e18f && p.z <= 1.e18f;
@@ -369,7 +343,7 @@ class WorldStream {
         usage_.pending = true;
         return {};
     }
-    Status pump(auto& runtime, detail::StreamDeadline deadline) {
+    Status pump(auto& runtime, detail::StepDeadline deadline) {
         usage_.transitions = 0;
         usage_.pending = true;
         auto exhausted = [&] {
@@ -418,7 +392,7 @@ class WorldStream {
     Status step(auto& runtime, unsigned count, auto observer, bool changed) {
         if (busy_ || !index_.data) return fail("World stream unavailable");
         if (!count) return fail("World stream needs an observer");
-        const detail::StreamDeadline deadline(policy_.microsecondsPerFrame);
+        const detail::StepDeadline deadline(policy_.microsecondsPerFrame);
         float travel2 = 0;
         for (unsigned i = 0; i < count; ++i) {
             auto view = observer(i);

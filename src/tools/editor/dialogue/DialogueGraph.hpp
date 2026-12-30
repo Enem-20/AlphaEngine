@@ -3,6 +3,8 @@
 
 #include <Alpha/Engine/Authoring/DialogueGraphData.hpp>
 #include "DialogueGraphLayout.hpp"
+#include "DialogueNodeMoves.hpp"
+#include "GraphInteraction.hpp"
 #include "GraphMenu.hpp"
 #include "ScriptInspector.hpp"
 #include "vcs/AccessHint.hpp"
@@ -19,7 +21,10 @@ class DialogueGraph {
     }
     using Position = DialogueGraphLayout::Position;
     DialogueGraphLayout saved_;
-    bool moved_{}, layoutIssue_{};
+    bool layoutIssue_{};
+    DialogueNodeMoves moves_;
+    GraphSelection selection_;
+    GraphDrag move_, link_;
     struct Pin {
         int node{-1}, option{-1};
         bool alternate{};
@@ -41,16 +46,27 @@ class DialogueGraph {
     std::vector<Position> positions_;
     std::vector<int> visible_;
     std::vector<bool> shown_;
-    int selected_{}, page_{}, drag_{-1};
+    int selected_{}, page_{};
     Pin pin_;
     Position pan_, grab_;
     float zoom_{1};
-    bool recenter_{}, linking_{};
+    bool recenter_{}, focusOnClick_{};
     std::string_view hoverText_;
     static constexpr int width = 248, row = 23;
     static constexpr unsigned line = Palette::heading, alternate = Palette::warning, invalid = Palette::error;
 
     static int height(const Data::Node& n) { return 42 + row * int(n.lines.size() + n.outputs.size()); }
+    void cancelConnection() {
+        pin_ = {};
+        link_.cancel();
+    }
+    void cancelGesture() {
+        cancelConnection();
+        moves_.cancel(positions_);
+        move_.cancel();
+        selection_.cancel();
+        panButton_ = 0;
+    }
     static std::string shorten(std::string_view input, int max) {
         if (max < 2) return {};
         int letters{};
@@ -119,28 +135,24 @@ class DialogueGraph {
         if (writable != editable_) {
             editable_ = writable;
             closeMenu();
-            drag_ = -1;
-            pin_ = {};
-            linking_ = moved_ = autoRequested_ = false;
+            cancelGesture();
+            autoRequested_ = false;
         }
         bool changed = path_ != doc.path;
         if (!changed && revision_ == doc.history().head()) return;
         closeMenu();
-        panButton_ = 0;
+        cancelGesture();
         if (changed) {
             blur();
             afterDelete_ = false;
             page_ = selected_ = 0;
             path_ = doc.path;
             positions_.clear();
+            moves_ = {};
             layoutIssue_ = !saved_.open(Editor::project.build / "dialogue-layout", path_);
         }
         revision_ = doc.history().head();
         auto previous = std::move(graph_);
-        pin_ = {};
-        drag_ = -1;
-        moved_ = false;
-        linking_ = false;
         auto profile = DialogueProfile::load(path_, Vcs::OfflineEdits::read);
         if (!profile) {
             graph_.error = profile.error();
@@ -168,6 +180,7 @@ class DialogueGraph {
             const auto& n = graph_.nodes[selected_];
             if (!n.lines.empty()) select(editor, selected_, n.lines.front());
         }
+        if (rearrange) selection_.only(selected_);
         recenter_ = false;
     }
     int px(int i, int offset) const { return int(pan_.x + (positions_[i].x + offset) * zoom_); }
@@ -211,12 +224,15 @@ class DialogueGraph {
                     if (std::max(x, u) < -16 || std::min(x, u) > ui.width + 16 || std::max(y, v) < 0 ||
                         std::min(y, v) > ui.height + 30)
                         continue;
-                    if (wire(ui, x, y, u, v, alt ? alternate : line)) hit = {i, k, alt};
+                    const Pin current{i, k, alt};
+                    if (pin_ == current && link_.moved()) continue;
+                    if (wire(ui, x, y, u, v, alt ? alternate : line)) hit = current;
                 }
             }
         }
         if (pin_.node >= 0 && shown_[pin_.node] && ui.mouse.inside)
-            wire(ui, px(pin_.node, width), outputY(pin_.node, pin_.option), int(ui.mouse.x), int(ui.mouse.y),
+            wire(ui, px(pin_.node, width), outputY(pin_.node, pin_.option) + (pin_.alternate ? 6 : 0),
+                 int(ui.mouse.x), int(ui.mouse.y),
                  pin_.alternate ? alternate : line);
         return hit;
     }
@@ -226,6 +242,7 @@ class DialogueGraph {
             editor.selectText(label.range.begin, label.range.end, &label != &graph_.nodes[i].name);
     }
     void selectTitle(ScriptInspector& editor, int index) {
+        selection_.only(index);
         select(editor, index, graph_.nodes[index].name);
         focus_ = Focus::Title;
     }
@@ -243,50 +260,149 @@ class DialogueGraph {
         focus_ = Focus::Canvas;
         afterDelete_ = true;
         recenter_ = false;
-        drag_ = -1;
-        pin_ = {};
+        cancelGesture();
         editor.info = "Node and incoming links removed    Ctrl + Z   Undo";
     }
-    void connect(ScriptInspector& editor, std::string_view target) {
-        if (!editor.editable()) return;
-        auto& output = graph_.nodes[pin_.node].outputs[pin_.option];
-        graph_.connect(changes(editor), output, target, pin_.alternate);
-        pin_ = {};
-        linking_ = false;
+    void connect(ScriptInspector& editor, std::string_view target, bool terminal = false) {
+        const auto pin = pin_;
+        cancelConnection();
+        if (!editor.editable() || pin.node < 0) return;
+        const auto& output = graph_.nodes[pin.node].outputs[pin.option];
+        if (!terminal && target.empty() && !pin.alternate && !output.automatic) {
+            editor.info = "A reply needs a destination or action. Link unchanged.";
+            return;
+        }
+        if (!terminal && target == (pin.alternate ? output.alternate : output.target)) return;
+        graph_.connect(changes(editor), output, target, pin.alternate, terminal);
         recenter_ = true;
     }
-    void card(Surface& ui, ScriptInspector& editor, int i) {
+    Box input(int i) const { return {px(i, 0) - 6, py(i, 14) - 6, 13, 13}; }
+    int cardAt(float x, float y) const {
+        for (auto it = visible_.rbegin(); it != visible_.rend(); ++it)
+            if (bounds(*it).contains(x, y) || input(*it).contains(x, y)) return *it;
+        return -1;
+    }
+    Box socket(int i, int k, bool alt) const {
+        const auto b = bounds(i);
+        const auto y = outputY(i, k);
+        if (!graph_.nodes[i].outputs[k].action.empty())
+            return {b.x + b.w - 71, y - 10, 66, 20};
+        return {b.x + b.w - (alt ? 38 : 19), y - 9, 18, 18};
+    }
+    Pin outputAt(int i, float x, float y) const {
+        if (zoom_ < .55f) return {};
+        const auto& outputs = graph_.nodes[i].outputs;
+        for (int k = 0; k < int(outputs.size()); ++k) {
+            const auto& out = outputs[k];
+            if (socket(i, k, false).contains(x, y)) return {i, k};
+            if (out.action.empty() && !out.automatic && !out.target.empty() &&
+                socket(i, k, true).contains(x, y)) return {i, k, true};
+        }
+        return {};
+    }
+    Pin incoming(int i) const {
+        Pin result;
+        const auto& name = graph_.nodes[i].name.text;
+        for (int source : visible_) {
+            const auto& outputs = graph_.nodes[source].outputs;
+            for (int k = 0; k < int(outputs.size()); ++k) {
+                for (bool alt : {false, true}) {
+                    if ((alt ? outputs[k].alternate : outputs[k].target) != name) continue;
+                    if (result.node >= 0) return {}; // An ambiguous input must not detach a random answer.
+                    result = {source, k, alt};
+                }
+            }
+        }
+        return result;
+    }
+    void beginLink(Surface& ui, Pin pin) {
+        focus_ = Focus::Canvas;
+        selected_ = pin.node;
+        selection_.only(selected_);
+        pin_ = pin;
+        link_.begin(ui);
+    }
+    void updateLink(ScriptInspector& editor, const Surface& ui, Pin edge) {
+        switch (link_.update(ui)) {
+        case GraphDrop::Click: // Keep the two-click workflow, including destinations on another page.
+            link_.cancel();
+            return;
+        case GraphDrop::Cancel: return cancelConnection();
+        case GraphDrop::None: return;
+        case GraphDrop::Release: break;
+        }
+        const auto m = GraphDrag::pointer(ui);
+        const int i = cardAt(m.x, m.y);
+        if (i < 0) {
+            if (edge.node >= 0) return cancelConnection();
+            return connect(editor, {});
+        }
+        if (outputAt(i, m.x, m.y).node >= 0 || (i == pin_.node && !input(i).contains(m.x, m.y)))
+            return cancelConnection();
+        connect(editor, graph_.nodes[i].name.text);
+    }
+    void updateMove(const Surface& ui) {
+        const auto drop = move_.update(ui);
+        if (drop == GraphDrop::Click && focusOnClick_) focusRequested_ = true;
+        if (drop == GraphDrop::Cancel || drop == GraphDrop::Click) return moves_.cancel(positions_);
+        if (!move_.moved()) return;
+        const auto m = GraphDrag::pointer(ui);
+        moves_.preview(positions_, (m.x - grab_.x) / zoom_, (m.y - grab_.y) / zoom_);
+        if (drop == GraphDrop::Release && moves_.commit(revision_, graph_.nodes, positions_, saved_))
+            layoutIssue_ = !saved_.save();
+    }
+    // Return the single card whose text can receive this press.
+    int press(Surface& ui, ScriptInspector& editor, Pin edge) {
+        const auto& m = ui.mouse;
+        const int i = cardAt(m.x, m.y);
+        if (pin_.node >= 0) {
+            if (i >= 0) connect(editor, graph_.nodes[i].name.text);
+            else cancelConnection();
+            return -1;
+        }
+        if (editable_) {
+            const auto source = i < 0 ? edge :
+                input(i).contains(m.x, m.y) ? incoming(i) : outputAt(i, m.x, m.y);
+            if (source.node >= 0) {
+                beginLink(ui, source);
+                return -1;
+            }
+        }
+        focus_ = Focus::Canvas;
+        if (i < 0) {
+            selection_.begin(ui);
+            return -1;
+        }
+        if (!selection_.pick(i, ui)) {
+            selected_ = selection_.primary(selected_);
+            return -1;
+        }
+        selected_ = i;
+        if (zoom_ < .55f || m.y < py(i, 28)) {
+            select(editor, i, graph_.nodes[i].name);
+            focus_ = Focus::Title;
+            focusOnClick_ = zoom_ < .55f && !ui.gestures.control && !ui.gestures.shift;
+            if (editable_) {
+                move_.begin(ui);
+                grab_ = {m.x, m.y};
+                moves_.begin(selection_.ids(), graph_.nodes, positions_, saved_);
+            } else if (focusOnClick_) focusRequested_ = true;
+            return -1;
+        }
+        return i;
+    }
+    void card(Surface& ui, ScriptInspector& editor, int i, bool pressed, bool target) {
         auto box = bounds(i);
         if (box.x + box.w < 0 || box.x > ui.width || box.y + box.h < 0 || box.y > ui.height) return;
         auto& n = graph_.nodes[i];
-        bool hover = ui.hover(box);
-        bool target = pin_.node >= 0 && hover;
         ui.fill(box, Palette::panel);
         Box title{box.x, box.y, box.w, int(28 * zoom_)};
         ui.fill(title, n.entry ? Palette::graphEntry : Palette::section);
         ui.text({box.x + 11, box.y, box.w - 18, title.h}, shorten(n.name.text, (box.w - 22) / 8), Palette::text);
-        ui.outline(box, target ? Palette::success : selected_ == i ? Palette::focus : Palette::divider);
+        ui.outline(box, target ? Palette::success : selection_.contains(i) ? Palette::focus : Palette::divider);
         ui.fill({box.x - 4, py(i, 14) - 4, 9, 9}, n.entry ? Palette::success : line);
-        if (target && (ui.click(box) || (linking_ && ui.mouse.released && pin_.node != i))) {
-            connect(editor, n.name.text);
-            return;
-        }
         if (ui.hover(title)) hoverText_ = n.name.text;
-        if (zoom_ < .55f) {
-            if (ui.click(box)) {
-                selectTitle(editor, i);
-                zoom_ = 1;
-                pan_ = {ui.width * .5f - width * .5f - positions_[i].x,
-                        ui.height * .5f - height(n) * .5f - positions_[i].y};
-            }
-            return;
-        }
-        if (ui.click(title)) {
-            selectTitle(editor, i);
-            if (editable_) drag_ = i;
-            moved_ = false;
-            grab_ = {ui.mouse.x - box.x, ui.mouse.y - box.y};
-        }
+        if (zoom_ < .55f) return;
         int offset = 32;
         auto label = [&](const Data::Label& value, int reserve, unsigned color) {
             Box area{box.x + 4, py(i, offset), box.w - reserve, int(row * zoom_)};
@@ -295,7 +411,10 @@ class DialogueGraph {
                 hoverText_ = value.text;
             }
             ui.text({area.x + 7, area.y, area.w - 9, area.h}, shorten(value.text, (area.w - 15) / 8), color);
-            if (ui.click(area)) select(editor, i, value);
+            if (pressed && ui.click(area)) {
+                select(editor, i, value);
+                blur();
+            }
             offset += row;
         };
         for (auto& sentence : n.lines)
@@ -304,23 +423,17 @@ class DialogueGraph {
         offset += 6;
         for (int k = 0; k < int(n.outputs.size()); ++k) {
             const auto& output = n.outputs[k];
-            int y = outputY(i, k);
-            auto caption = output.action.empty() ? std::string{} : output.action;
+            const auto& caption = output.action;
             label(output.label, caption.empty() ? 43 : 76, Palette::secondary);
             if (!caption.empty()) {
-                Box action{box.x + box.w - 71, y - 10, 66, 20};
+                Box action = socket(i, k, false);
                 if (ui.hover(action)) ui.fill(action, Palette::hover);
                 ui.text(action, shorten(caption, 9), Palette::warning, true);
-                if (editable_ && ui.click(action)) {
-                    selected_ = i;
-                    pin_ = {i, k, false};
-                    linking_ = true;
-                }
             } else {
                 for (bool alt : {false, true}) {
                     if (alt && (output.automatic || output.target.empty())) continue;
                     Pin pin{i, k, alt};
-                    Box hit{box.x + box.w - (alt ? 38 : 19), y - 9, 18, 18};
+                    Box hit = socket(i, k, alt);
                     const auto& id = alt ? output.alternate : output.target;
                     auto color = !id.empty() && !graph_.ids.contains(id) ? invalid : alt ? alternate : line;
                     if (ui.hover(hit) || pin_ == pin) ui.fill(hit, Palette::hover);
@@ -329,11 +442,6 @@ class DialogueGraph {
                         ui.outline(port, color);
                     else
                         ui.fill(port, color);
-                    if (editable_ && ui.click(hit)) {
-                        selected_ = i;
-                        pin_ = pin;
-                        linking_ = true;
-                    }
                 }
             }
         }
@@ -412,8 +520,7 @@ class DialogueGraph {
         }
         auto [action, index] = menu_.draw(ui, window);
         if (action == Action::None) return;
-        pin_ = {};
-        linking_ = false;
+        cancelGesture();
         focus_ = Focus::Canvas;
         switch (action) {
         case Action::Checkout: {
@@ -444,12 +551,22 @@ class DialogueGraph {
     void blur() { focus_ = Focus::Inspector; }
     bool handle(ScriptInspector& editor, const TextInput::Input& event) {
         const auto& key = event.key;
-        if (key.scancode == Alpha::Engine::Key::Escape && pin_.node >= 0) {
-            pin_ = {};
-            linking_ = false;
+        const bool busy = pin_.node >= 0 || selection_.active() || move_.active() || panButton_;
+        if (key.scancode == Alpha::Engine::Key::Escape && busy) {
+            cancelGesture();
             return true;
         }
         if (focus_ == Focus::Inspector) return false;
+        if (move_.active() || selection_.active() || link_.active() || panButton_) return true;
+        if ((key.mod & Alpha::Engine::KeyModifier::Control) &&
+            (key.scancode == Alpha::Engine::Key::Z || key.scancode == Alpha::Engine::Key::Y)) {
+            const bool redo = key.scancode == Alpha::Engine::Key::Y || (key.mod & Alpha::Engine::KeyModifier::Shift);
+            if (!editor.editable() || path_ != editor.document().path || !graph_.error.empty() ||
+                revision_ != editor.document().history().head() ||
+                !moves_.restore(redo, revision_, graph_.nodes, positions_, saved_)) return false;
+            layoutIssue_ = !saved_.save();
+            return true;
+        }
         if (key.mod & (Alpha::Engine::KeyModifier::Control | Alpha::Engine::KeyModifier::Alt | Alpha::Engine::KeyModifier::Super)) {
             blur();
             return false;
@@ -491,7 +608,7 @@ class DialogueGraph {
         default:
             return true;
         }
-        if (focus_ == Focus::Title && !key.repeat &&
+        if (focus_ == Focus::Title && selection_.ids().size() == 1 && !key.repeat &&
             !(key.mod & (Alpha::Engine::KeyModifier::Control | Alpha::Engine::KeyModifier::Shift | Alpha::Engine::KeyModifier::Alt | Alpha::Engine::KeyModifier::Super)) &&
             path_ == editor.document().path && revision_ == editor.document().history().head() &&
             graph_.error.empty())
@@ -621,11 +738,11 @@ class DialogueGraph {
             view.graph_.canReply(view.graph_.nodes.front()) || view.graph_.canRemoveChoice(view.graph_.nodes[1]))
             return fail("Cannot protect only entry");
         constexpr Box region{80,80,720,536};
-        auto frame = [&](int x,int y,bool right,bool held) {
+        auto frame = [&](int x,int y,bool pressed,bool held, MouseButtonMask button = RightButton) {
             ui.begin(nullptr);
             ui.mouse = {.x=float(x), .y=float(y), .inside=true};
-            ui.gestures.pressed = right ? RightButton : 0;
-            ui.gestures.held = held ? RightButton : 0;
+            ui.gestures.pressed = pressed ? button : 0;
+            ui.gestures.held = held ? button : 0;
             view.draw(linked,ui,region);
         };
         auto before = view.pan_;
@@ -639,6 +756,11 @@ class DialogueGraph {
         frame(110,146,false,false);
         if (view.menuActive() || view.pan_.x != before.x+20 || view.pan_.y != before.y+26)
             return fail("Dialogue panning opened a context menu or lost the drag");
+        frame(110,146,true,true,MiddleButton);
+        frame(90,120,false,true,MiddleButton);
+        frame(90,120,false,false);
+        if (view.menuActive() || std::abs(view.pan_.x-before.x) > .01f || std::abs(view.pan_.y-before.y) > .01f)
+            return fail("Dialogue middle-button pan changed the selection or opened a menu");
         auto entry = view.bounds(0);
         int portX = region.x+entry.x+entry.w-10, portY = region.y+30+view.outputY(0,0);
         frame(portX,portY,true,false);
@@ -650,6 +772,84 @@ class DialogueGraph {
         frame(0,0,false,false);
         view.fitRequested_ = true;
         frame(0,0,false,false);
+        if (!view.saved_.open(root / "positions", "interaction.json"))
+            return fail("Cannot initialize the dialogue drag fixture");
+        enum class Mouse { Press, Held, Release };
+        auto left = [&](int x, int y, Mouse phase, bool control = false) {
+            ui.begin(nullptr);
+            ui.mouse = {.x=float(region.x+x), .y=float(region.y+30+y), .down=phase != Mouse::Release,
+                        .pressed=phase == Mouse::Press, .released=phase == Mouse::Release, .inside=true};
+            ui.gestures.control = control;
+            view.draw(linked,ui,region);
+        };
+        auto key = [&](Alpha::Engine::Key code, Alpha::Engine::KeyModifier mod = {}) {
+            return view.handle(linked, {{code, mod}, {}});
+        };
+        using enum Alpha::Engine::KeyModifier;
+        const auto start = view.bounds(0);
+        const int titleX = start.x + 24, titleY = start.y + 12;
+        const auto original = view.positions_;
+        const auto initialPan = view.pan_;
+        left(6, 6, Mouse::Press);
+        left(714, 474, Mouse::Held);
+        left(714, 474, Mouse::Release);
+        if (view.selection_.ids().size() != 3 || view.pan_.x != initialPan.x || view.pan_.y != initialPan.y)
+            return fail("Dialogue marquee missed visible cards or panned the graph");
+        auto shifted = [&](float offset) {
+            for (auto i : view.visible_)
+                if (std::abs((view.positions_[i].x-original[i].x)*view.zoom_-offset) > .01f ||
+                    view.positions_[i].y != original[i].y) return false;
+            return true;
+        };
+        left(titleX, titleY, Mouse::Press);
+        left(titleX+21, titleY, Mouse::Held);
+        if (!shifted(21) || !key(Key::Escape) || !shifted(0)) return fail("Cannot cancel a dialogue group move");
+        left(titleX+21, titleY, Mouse::Release);
+        left(titleX, titleY, Mouse::Press);
+        left(titleX+21, titleY, Mouse::Release);
+        if (!shifted(21) || !key(Key::Z, Control) || !shifted(0) || !key(Key::Y, Control) ||
+            !shifted(21) || !key(Key::Z, Control) || !shifted(0) || linked.document().text != source)
+            return fail("Dialogue group undo or redo modified the wrong document");
+        left(titleX, titleY, Mouse::Press, true);
+        left(titleX, titleY, Mouse::Release);
+        if (view.selection_.contains(0) || view.selection_.ids().size() != 2)
+            return fail("Cannot toggle a card in the dialogue selection");
+        const int port = start.x + start.w - 10, firstY = view.outputY(0,0), secondY = view.outputY(0,1);
+        const auto destination = view.bounds(2);
+        const int toX = destination.x + 12, toY = destination.y + 12;
+        left(port, firstY, Mouse::Press);
+        left(toX, toY, Mouse::Held);
+        if (!key(Key::Escape)) return fail("Dialogue connection did not capture Escape");
+        left(toX, toY, Mouse::Release);
+        left(port, firstY, Mouse::Press);
+        left(6, 6, Mouse::Release); // A mandatory reply cannot be left without a destination.
+        left(port - 19, secondY, Mouse::Press);
+        left(port, firstY, Mouse::Release); // An output is not a destination.
+        left(port - 19, secondY, Mouse::Press);
+        left(-8, 6, Mouse::Release);
+        if (view.pin_.node >= 0 || linked.document().text != source)
+            return fail("Invalid dialogue drops changed a reply");
+        auto restore = [&] {
+            frame(0,0,false,false);
+            linked.undo(false);
+            frame(0,0,false,false);
+            return linked.document().text == source;
+        };
+        left(port + 20, firstY, Mouse::Press); // Grab the actual wire.
+        left(toX, toY, Mouse::Release);
+        if (!data.load(linked.document().text) || data.nodes[0].outputs[0].target != "b" || !restore())
+            return fail("Dialogue wire redirection was not a single edit");
+        left(port - 19, secondY, Mouse::Press);
+        left(6, 6, Mouse::Release);
+        if (!data.load(linked.document().text) || !data.nodes[0].outputs[1].alternate.empty() ||
+            data.nodes[0].outputs[1].target != "b" || !restore())
+            return fail("Dropping an alternate wire did not preserve the primary reply");
+        left(port, firstY, Mouse::Press);
+        left(port, firstY, Mouse::Release);
+        left(toX, toY, Mouse::Press);
+        left(toX, toY, Mouse::Release);
+        if (!data.load(linked.document().text) || data.nodes[0].outputs[0].target != "b" || !restore())
+            return fail("Two-click dialogue connections stopped working");
         auto remove = [&](int i) {
             auto card = view.bounds(i);
             int x = region.x+card.x+16, y = region.y+30+card.y+9;
@@ -758,12 +958,13 @@ class DialogueGraph {
         if (button(25, ">", count > 1)) change = 1;
         bool fitAll = button(39, "Fit") || std::exchange(fitRequested_, false);
         if (change || fitAll) {
+            if (move_.active() || selection_.active() || link_.active()) cancelGesture();
             page_ = (page_ + count + change) % count;
             selected_ = graph_.roots[page_];
+            selection_.only(selected_);
             if (change && pin_.node < 0) selectTitle(editor, selected_);
             layout(w, h, true);
             if (fitAll) fit(w, h, .1f);
-            drag_ = -1;
         }
         auto& node = graph_.nodes[selected_];
         if (std::exchange(focusRequested_, false)) {
@@ -779,7 +980,7 @@ class DialogueGraph {
         } else if (pin_.node >= 0) {
             auto& out = graph_.nodes[pin_.node].outputs[pin_.option];
             if (button(64, "Cancel")) {
-                pin_ = {};
+                cancelConnection();
                 return;
             }
             if (pin_.alternate || out.automatic) {
@@ -790,29 +991,30 @@ class DialogueGraph {
             } else {
                 for (auto& action : graph_.actions)
                     if (button(73, action)) {
-                        graph_.connect(changes(editor), out, action, false, true);
-                        pin_ = {};
-                        recenter_ = true;
+                        connect(editor, action, true);
                         return;
                     }
             }
         } else {
+            const bool single = selection_.ids().size() == 1;
             bool create = button(64, "+ Node");
-            bool reply = button(68, "+ Reply", graph_.canReply(node));
+            bool reply = button(68, "+ Reply", single && graph_.canReply(node));
             if (create || reply) {
                 add(editor, reply);
                 return;
             }
-            if (button(64, "- Reply", graph_.canRemoveChoice(node))) {
+            if (button(64, "- Reply", single && graph_.canRemoveChoice(node))) {
                 graph_.removeChoice(changes(editor), node);
                 recenter_ = true;
                 return;
             }
-            if (button(64, "- Node", graph_.removalBlock(selected_).empty())) {
+            if (button(64, "- Node", single && graph_.removalBlock(selected_).empty())) {
                 eraseSelected(editor);
                 return;
             }
             if (button(43, "Auto") || std::exchange(autoRequested_, false)) {
+                cancelGesture();
+                moves_ = {};
                 for (int i : visible_)
                     saved_.reset(graph_.nodes[i].name.text);
                 layoutIssue_ = !saved_.save();
@@ -824,14 +1026,15 @@ class DialogueGraph {
         ui.region(canvas, 0, 0, w, h, [&] {
             ui.fill({0, 0, w, h}, Palette::field);
             auto& m = ui.mouse;
-            if (ui.gestures.wheel && ui.hover({0, 0, w, h})) {
+            const bool captured = move_.active() || link_.active() || selection_.active();
+            if (!captured && ui.gestures.wheel && ui.hover({0, 0, w, h})) {
                 float old = zoom_;
                 zoom_ = std::clamp(zoom_ * std::pow(1.1f, ui.gestures.wheel), .1f, 1.8f);
                 pan_.x += (ui.gestures.wheelX - pan_.x) * (1 - zoom_ / old);
                 pan_.y += (ui.gestures.wheelY - pan_.y) * (1 - zoom_ / old);
             }
             auto pan = ui.gestures.pressed & (Editor::MiddleButton | Editor::RightButton);
-            if (pan && m.inside && !m.down) {
+            if (!captured && pan && m.inside && !m.down) {
                 panButton_ = pan;
                 panned_ = false;
                 grab_ = {m.x - pan_.x, m.y - pan_.y};
@@ -845,41 +1048,34 @@ class DialogueGraph {
                 } else if (panned_ || panButton_ == Editor::MiddleButton)
                     pan_ = {m.x - grab_.x, m.y - grab_.y};
             }
-            if (m.pressed && m.inside &&
-                std::ranges::none_of(visible_, [&](int i) { return ui.hover(bounds(i)); })) {
-                focus_ = Focus::Canvas;
-                drag_ = -2;
-                grab_ = {m.x - pan_.x, m.y - pan_.y};
-                pin_ = {};
-            }
-            if (m.down && drag_ == -2) pan_ = {m.x - grab_.x, m.y - grab_.y};
-            if (m.down && drag_ >= 0) {
-                Position next{(m.x - grab_.x - pan_.x) / zoom_, (m.y - grab_.y - pan_.y) / zoom_};
-                auto& point = positions_[drag_];
-                if (moved_ || std::abs(next.x - point.x) * zoom_ > 2 ||
-                    std::abs(next.y - point.y) * zoom_ > 2) {
-                    moved_ = true;
-                    point = next;
-                }
-            }
-            if (!m.down) {
-                if (drag_ >= 0 && moved_) {
-                    saved_.set(graph_.nodes[drag_].name.text, positions_[drag_]);
-                    layoutIssue_ = !saved_.save();
-                }
-                moved_ = false;
-                drag_ = -1;
-            }
+            if (move_.active()) updateMove(ui);
             int grid = std::max(22, int(48 * zoom_));
             for (int a = int(pan_.x) % grid; a < w; a += grid)
                 ui.fill({a, 0, 1, h}, Palette::surface);
             for (int b = int(pan_.y) % grid; b < h; b += grid)
                 ui.fill({0, b, w, 1}, Palette::surface);
-            auto edge = edges(ui);
+            const bool begin = m.pressed && m.inside && !panButton_ && !captured;
+            const auto pointer = m;
+            if (begin) m = GraphDrag::pressPointer(ui);
+            else if (link_.active()) m = GraphDrag::pointer(ui);
+            const auto edge = edges(ui);
+            const int clicked = begin && m.inside ? press(ui, editor, edge) : -1;
+            m = pointer;
+            if (begin && move_.active()) updateMove(ui);
+            if (link_.active()) updateLink(editor, ui, edge);
+            int target = pin_.node >= 0 && m.inside ? cardAt(m.x, m.y) : -1;
+            if (target >= 0 && link_.active() &&
+                (outputAt(target, m.x, m.y).node >= 0 || (target == pin_.node && !input(target).contains(m.x, m.y))))
+                target = -1;
             for (int i : visible_)
-                card(ui, editor, i);
+                card(ui, editor, i, clicked == i, target == i);
+            if (selection_.update(ui, [&](auto add) {
+                    for (int i : visible_) add(i, bounds(i));
+                }) && !selection_.active()) {
+                selected_ = selection_.primary(selected_);
+                if (!selection_.ids().empty()) select(editor, selected_, graph_.nodes[selected_].name);
+            }
             if (context) openMenu(editor, ui, edge);
-            if (!m.down) linking_ = false;
         });
         int bottom = canvas.y + h;
         ui.fill({region.x, bottom, w, 26}, Palette::surface);
@@ -891,6 +1087,18 @@ class DialogueGraph {
         if (layoutIssue_) {
             ui.fill({region.x, bottom, w, 26}, Palette::surface);
             ui.text({region.x + 9, bottom, w - 16, 26}, "Cannot load or save node positions", invalid);
+        } else if (pin_.node >= 0) {
+            const auto& output = graph_.nodes[pin_.node].outputs[pin_.option];
+            const bool optional = pin_.alternate || output.automatic;
+            ui.fill({region.x, bottom, w, 26}, Palette::surface);
+            ui.text({region.x + 9, bottom, w - 16, 26},
+                    optional ? "Drop on a node to connect, or empty space to unlink    Esc   Cancel"
+                             : "Drop on a node or choose an action    Esc   Cancel",
+                    Palette::secondary);
+        } else if (selection_.ids().size() > 1) {
+            ui.fill({region.x, bottom, w, 26}, Palette::surface);
+            ui.text({region.x + 9, bottom, w - 16, 26}, std::to_string(selection_.ids().size()) +
+                    " selected    Drag a title to move    Shift   Add    Ctrl   Toggle", Palette::secondary);
         } else if (focus_ == Focus::Title && editable_) {
             auto reason = graph_.removalBlock(selected_);
             ui.fill({region.x, bottom, w, 26}, Palette::surface);

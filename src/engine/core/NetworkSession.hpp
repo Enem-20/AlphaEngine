@@ -3,6 +3,7 @@
 #include <Alpha/Engine/Authority.hpp>
 #include <Alpha/Engine/NetworkDelta.hpp>
 #include <Alpha/Engine/NetworkSimulation.hpp>
+#include <Alpha/Engine/NetworkReliable.hpp>
 #if !ALPHA_PS1
 #include <Alpha/Engine/FrameProfiler.hpp>
 #endif
@@ -26,27 +27,26 @@ public:
             if (frames_[i].tick == tick) return &frames_[i];
         return nullptr;
     }
+    // Read-only lag compensation. Requests older than the server's budget
+    // or in the future are rejected, including across counter wraparound.
+    const Frame* rewind(unsigned now, unsigned requested, unsigned maxAge = Depth) const {
+        if (now - requested > maxAge || newer(requested, now)) return nullptr;
+        return at(requested);
+    }
     void push(const Frame& frame) {
-        cursor_ = (cursor_ + 1) % Depth;
+        cursor_ = count_ ? (cursor_ + 1) % Depth : 0;
         frames_[cursor_] = frame;
         if (count_ < Depth) ++count_;
     }
     // Clamp to available samples. Never extrapolate through a wall or
     // interpolate a new occupant of a slot from the previous player's state.
+    auto interval(unsigned tick, float fraction = 0) const {
+        delta::Interval<Frame> bounds{.tick = tick, .fraction = fraction};
+        for (unsigned i = 0; i < count_; ++i) bounds.include(frames_[i]);
+        return bounds;
+    }
     State sample(unsigned tick, const typename Frame::Entity& current, auto blend) const {
-        const Frame* before{};
-        const Frame* after{};
-        for (unsigned i = 0; i < count_; ++i) {
-            const auto& frame = frames_[i];
-            if (!newer(frame.tick, tick)) {
-                if (!before || newer(frame.tick, before->tick)) before = &frame;
-            } else if (!after || newer(after->tick, frame.tick)) after = &frame;
-        }
-        const State* a = before ? before->find(current.id) : nullptr;
-        const State* b = after ? after->find(current.id) : nullptr;
-        if (!a) return b ? *b : current.state;
-        if (!b || before->tick == tick) return *a;
-        return blend(*a, *b, float(tick - before->tick) / float(after->tick - before->tick));
+        return interval(tick).sample(current, blend);
     }
 };
 
@@ -57,14 +57,26 @@ struct Challenge {
     std::uint64_t ticket{};
 };
 
+inline Traffic* traffic(auto& runtime) {
+#if !ALPHA_PS1
+    return FrameProfiler::componentTraffic(runtime);
+#else
+    return nullptr;
+#endif
+}
+
+Status dispatch(Link& link, auto& socket, Endpoint to, Metrics& metrics, Bytes bytes) {
+    if (auto s = link.send(socket, to, bytes, metrics); !s) return s;
+    ++metrics.sentPackets;
+    metrics.sentBytes += bytes.size();
+    return {};
+}
+
 Status send(Link& link, auto& socket, Endpoint to, Metrics& metrics, auto encode) {
     unsigned char bytes[std::remove_reference_t<decltype(socket)>::mtu];
     auto length = encode(std::span{bytes});
     if (!length) return fail(length.error());
-    if (auto s = link.send(socket, to, {bytes, *length}, metrics); !s) return s;
-    ++metrics.sentPackets;
-    metrics.sentBytes += *length;
-    return {};
+    return dispatch(link, socket, to, metrics, {bytes, *length});
 }
 
 template<class Message>
@@ -72,8 +84,10 @@ Status send(Link& link, auto& socket, Endpoint to, const Message& message, Metri
     return send(link, socket, to, metrics, [&](auto bytes) { return Packet<Message>::encode(message, bytes); });
 }
 
-template<class Message, class Decode = decltype(&Packet<Message>::decode)>
-Status drain(auto& socket, Metrics& metrics, auto accept, Endpoint expected = {}, Decode decode = Packet<Message>::decode) {
+template<class Message, class Decode = decltype(&Packet<Message>::decode),
+         class Filter = decltype([](Endpoint, Bytes&) { return Status{}; })>
+Status drain(auto& socket, Metrics& metrics, auto accept, Endpoint expected = {}, Decode decode = Packet<Message>::decode,
+             Filter filter = {}) {
     unsigned char bytes[std::remove_reference_t<decltype(socket)>::mtu];
     // Bound the work even when the receive queue never empties.
     for (unsigned i = 0; i < 64; ++i) {
@@ -84,15 +98,18 @@ Status drain(auto& socket, Metrics& metrics, auto accept, Endpoint expected = {}
         ++metrics.receivedPackets;
         metrics.receivedBytes += *length;
         if ((expected.port && expected != from) || *length > sizeof(bytes)) { ++metrics.rejected; continue; }
+        Bytes payload{bytes, *length};
+        if (auto s = filter(from, payload); !s) return s;
+        if (payload.empty()) continue;
         if constexpr (requires { accept(from, Challenge{}); }) {
-            if (*length == FixedReader::headerSize + sizeof(unsigned) + sizeof(std::uint64_t)) {
-                auto challenge = Packet<Challenge>::decode({bytes, *length});
+            if (tagged<Challenge>(payload)) {
+                auto challenge = Packet<Challenge>::decode(payload);
                 if (!challenge) { ++metrics.rejected; continue; }
                 if (auto s = accept(from, *challenge); !s) return s;
                 continue;
             }
         }
-        auto packet = decode(std::span<const unsigned char>{bytes, *length});
+        auto packet = decode(payload);
         if (!packet) { ++metrics.rejected; continue; }
         if (auto s = accept(from, *packet); !s) return s;
     }
@@ -107,6 +124,9 @@ class Server {
     using Components = Projection<State>;
     using Policy = decltype(delta::policy<Game, Players>());
     using Wire = DeltaPacket<State, Policy>;
+    using Messages = decltype(reliable::policy<Game>());
+    static constexpr bool messaging = !std::is_same_v<Messages, reliable::Empty>;
+    [[no_unique_address]] std::conditional_t<messaging, reliable::Outboxes<Messages, Players>, reliable::Empty> messages_;
     using RequestWire = std::conditional_t<Policy::depth != 0, delta::Commands<typename Host::Request>, typename Host::Request>;
     [[no_unique_address]] std::conditional_t<Policy::depth != 0, delta::Sender<Wire, Players>, delta::Empty> updates_;
     [[no_unique_address]] transport::Link link_;
@@ -125,6 +145,11 @@ public:
     using Update = typename Host::Update;
     const Metrics& metrics() const { return metrics_; }
     unsigned omitted() const requires (Policy::depth != 0) { return updates_.omitted; }
+    [[nodiscard]] Status event(unsigned player, const auto& value) requires messaging {
+        for (unsigned i = 0; player && i < Players; ++i)
+            if (host_.player(i) == player) return messages_.peers[i].channel.enqueue(value);
+        return fail("Unknown network player");
+    }
 
     [[nodiscard]] Status tick(auto& runtime, auto& socket, Game& game, auto&& issueTicket, unsigned timeout = 300) {
 #if !ALPHA_PS1
@@ -178,12 +203,30 @@ public:
                 ++metrics_.rejected;
             else {
                 if (offer) *offer = {};
+                if constexpr (messaging) {
+                    const auto slot = host_.slot(from);
+                    messages_.peers[slot].bind(host_.player(slot), request.session, request.ticket);
+                }
                 if constexpr (Policy::depth)
                     updates_.peers[host_.slot(from)].received = packet.received;
             }
             return creation;
         };
-        if (auto s = transport::drain<Request>(socket, metrics_, incoming); !s) return s;
+        auto filter = [&](Endpoint from, transport::Bytes& bytes) -> Status {
+            if constexpr (messaging) {
+                const auto slot = host_.slot(from);
+                if (slot == Players) return {};
+                auto& peer = messages_.peers[slot];
+                auto deliver = [&](const auto& call) {
+                    if (!game.valid(call)) return false;
+                    game.rpc(runtime, peer.id, call);
+                    return true;
+                };
+                auto ack = [&](const auto& receipt) { return transport::send(link_, socket, from, receipt, metrics_); };
+                return peer.channel.filter(bytes, peer.session, peer.ticket, metrics_, deliver, ack);
+            } else return {};
+        };
+        if (auto s = transport::drain<Request>(socket, metrics_, incoming, {}, Packet<Request>::decode, filter); !s) return s;
         auto step = [&](auto& object, const auto& input) -> Status {
             auto state = Components::capture(object);
             if (!state) return fail(state.error());
@@ -196,10 +239,28 @@ public:
         auto capture = [&](auto& object) { return Components::capture(object); };
         metrics_.worldObjects = 0;
         auto publish = [&](Endpoint to, const Update& update) -> Status {
+            if constexpr (messaging) {
+                auto& channel = messages_.peers[host_.slot(to)].channel;
+                auto emit = [&](const auto& packet) { return transport::send(link_, socket, to, packet, metrics_); };
+                if (auto s = channel.flush(update.session, update.ticket, metrics_, emit); !s) return s;
+            }
             if constexpr (Policy::depth) {
-                auto send = [&](auto encode) { return transport::send(link_, socket, to, metrics_, encode); };
-                return updates_.publish(runtime, game, host_.slot(to), update, metrics_, send);
-            } else return transport::send(link_, socket, to, update, metrics_);
+                auto send = [&](auto encode) {
+                    constexpr auto mtu = std::remove_reference_t<decltype(socket)>::mtu;
+                    if constexpr (Policy::parts > 1 && Wire::maxSize > mtu) {
+                        auto emit = [&](transport::Bytes bytes) {
+                            return transport::dispatch(link_, socket, to, metrics_, bytes);
+                        };
+                        return transport::split<mtu, Wire::maxSize, Policy::parts>(
+                            update.session, update.tick, update.ticket, metrics_, encode, emit);
+                    } else return transport::send(link_, socket, to, metrics_, encode);
+                };
+                return updates_.publish(runtime, game, host_.slot(to), update, metrics_, send, transport::traffic(runtime));
+            } else {
+                if (auto s = transport::send(link_, socket, to, update, metrics_); !s) return s;
+                Wire::accountGroup(transport::traffic(runtime), true, update);
+                return {};
+            }
         };
         auto record = [&](const Update& frame) {
             if constexpr (requires { game.record(frame); }) game.record(frame);
@@ -223,6 +284,9 @@ class Client {
     using Components = Projection<State>;
     using Policy = decltype(delta::policy<Game, Players>());
     using Wire = DeltaPacket<State, Policy>;
+    using Messages = decltype(reliable::policy<Game>());
+    static constexpr bool messaging = !std::is_same_v<Messages, reliable::Empty>;
+    [[no_unique_address]] std::conditional_t<messaging, reliable::Channel<Messages, true>, reliable::Empty> messages_;
     using Update = typename Wire::Players;
     using Incoming = std::conditional_t<Policy::depth != 0, typename Wire::Frame, Update>;
     [[no_unique_address]] std::conditional_t<Policy::depth != 0, delta::Receiver<Wire, Policy>, delta::Empty> updates_;
@@ -236,23 +300,40 @@ class Client {
     History<State, Policy::visible, Delay + 2> history_;
     Metrics metrics_;
 
-    Status display(auto& runtime, Game& game) {
+public:
+    // Called automatically on tick boundaries. Renderers may also sample
+    // between ticks without replaying simulation or touching the wire state.
+    [[nodiscard]] Status present(auto& runtime, Game& game, float fraction = 0) {
+        if (!(fraction >= 0 && fraction <= 1)) return fail("Invalid network interpolation time");
         const Update* frame = history_.latest();
         if (!frame) return {};
+        auto blend = [&](const auto& a, const auto& b, float alpha) { return delta::interpolate(game, a, b, alpha); };
+        const auto interval = history_.interval(view_, fraction);
         for (unsigned i = 0; i < frame->count; ++i) {
             const auto& entity = frame->entities[i];
             auto* object = replicas_.find(runtime, entity.id);
             if (!object) return fail("Missing network replica");
-            auto blend = [&](const State& a, const State& b, float alpha) { return game.blend(a, b, alpha); };
-            const auto& state = entity.id == frame->owner ? prediction_.value() : history_.sample(view_, entity, blend);
+            const auto& state = entity.id == frame->owner ? prediction_.value() : interval.sample(entity, blend);
             if (auto s = Components::apply(*object, state); !s) return s;
+        }
+        if constexpr (Policy::objects) {
+            const auto& objects = *world();
+            const auto bounds = updates_.history.interval(view_, fraction);
+            using Fields = Projection<typename Policy::WorldState>;
+            for (unsigned i = 0; i < objects.count; ++i) {
+                const auto& entity = objects.entities[i];
+                auto* object = findWorld(runtime, entity.id);
+                if (!object) return fail("Missing world replica");
+                if (auto s = Fields::apply(*object, bounds.sample(entity, blend)); !s) return s;
+            }
         }
         return {};
     }
 
-public:
     Client(Endpoint server, unsigned session) : updates_(session), server_(server), session_(session), replicas_(session) {}
     const Metrics& metrics() const { return metrics_; }
+    [[nodiscard]] Status call(const auto& value) requires messaging { return messages_.enqueue(value); }
+    unsigned pendingCalls() const requires messaging { return messages_.pending(); }
     const State& predicted() const { return prediction_.value(); }
     const Update* latest() const { return history_.latest(); }
     unsigned acknowledged() const { return prediction_.acknowledged(); }
@@ -275,7 +356,9 @@ public:
             if (auto s = updates_.objects.reset(runtime, session); !s) return s;
             updates_.history.clear();
             updates_.resync = false;
+            if constexpr (Policy::parts > 1) updates_.assembly.clear();
         }
+        if constexpr (messaging) messages_.clear();
         link_.reset();
         metrics_.worldObjects = 0;
         previous_ = session_;
@@ -341,7 +424,8 @@ public:
                 if (auto s = replicas_.apply(runtime, frame, checked, spawn, [](auto&, const State&) {}, ready); !s)
                     return s;
             }
-            if constexpr (Policy::depth) updates_.remember(message, metrics_);
+            if constexpr (Policy::depth) updates_.remember(message, metrics_, transport::traffic(runtime));
+            else Wire::accountGroup(transport::traffic(runtime), false, frame);
             if (prior) {
                 metrics_.gaps += frame.tick - prior->tick - 1;
                 if (game.different(prediction_.value(), candidate.value())) ++metrics_.corrections;
@@ -367,12 +451,29 @@ public:
             } else return receive(message);
         };
         if (latest() && newer(latest()->tick, view_)) ++view_;
+        auto emit = [&](const auto& packet) { return transport::send(link_, socket, server_, packet, metrics_); };
+        auto filter = [&](Endpoint, transport::Bytes& bytes) -> Status {
+            if constexpr (messaging) {
+                auto deliver = [&](const auto& event) {
+                    if (!game.valid(event)) return false;
+                    game.event(runtime, event);
+                    return true;
+                };
+                if (auto s = messages_.filter(bytes, session_, ticket_, metrics_, deliver, emit); !s) return s;
+            }
+            if constexpr (Policy::depth && Policy::parts > 1) {
+                constexpr auto mtu = std::remove_reference_t<decltype(socket)>::mtu;
+                bytes = updates_.assembly.template accept<mtu>(bytes, session_, ticket_, metrics_);
+            }
+            return {};
+        };
         if constexpr (Policy::depth) {
             auto decode = [&](auto bytes) {
                 return updates_.decode(bytes, metrics_);
             };
-            if (auto s = transport::drain<Incoming>(socket, metrics_, incoming, server_, decode); !s) return s;
-        } else if (auto s = transport::drain<Update>(socket, metrics_, incoming, server_); !s) return s;
+            if (auto s = transport::drain<Incoming>(socket, metrics_, incoming, server_, decode, filter); !s) return s;
+        } else if (auto s = transport::drain<Update>(socket, metrics_, incoming, server_, Packet<Update>::decode, filter);
+                   !s) return s;
         if (latest() && timeout && ++silent_ > timeout) {
             const unsigned next = session_ + 1;
             if (auto s = reconnect(runtime, next ? next : 1); !s) return s;
@@ -390,12 +491,15 @@ public:
                 return transport::send(link_, socket, server_, packet, metrics_);
             } else return transport::send(link_, socket, server_, request, metrics_);
         }();
+        if (!result) return result;
+        if constexpr (messaging) if (latest()) {
+            if (auto s = messages_.flush(session_, ticket_, metrics_, emit); !s) return s;
+        }
         metrics_.pending = prediction_.pending();
 #if !ALPHA_PS1
         FrameProfiler::network(runtime, metrics_);
 #endif
-        if (!result) return result;
-        return display(runtime, game);
+        return present(runtime, game);
     }
 };
 

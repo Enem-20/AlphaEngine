@@ -1,11 +1,13 @@
 #include "Arena.hpp"
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/NetworkMonitor.hpp>
 #if ALPHA_MULTIPLAYER_RENDERER
 #include "View.hpp"
 #endif
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <random>
 #include <thread>
 
@@ -27,19 +29,42 @@ void report(const Net::Metrics& m) {
                 m.worldObjects, m.delayed, m.simulatedDrops);
 }
 
-Status serve(Runtime& runtime, Datagram& socket, Arena::Game game, unsigned ticks) {
+Status publish(std::string_view line) {
+    if (line.empty() || std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||
+        std::fputc('\n', stdout) == EOF || std::fflush(stdout)) return fail("Network monitor output unavailable");
+    return {};
+}
+
+Status serve(Runtime& runtime, Datagram& socket, Arena::Game game, unsigned ticks, bool monitor) {
     Arena::Server server;
     Arena::Match match{game};
     std::random_device random;
     auto ticket = [&] { return (std::uint64_t(random()) << 32) | random(); };
+    std::unique_ptr<FrameProfiler> profiler;
+    if (monitor) {
+        profiler = std::make_unique<FrameProfiler>();
+        profiler->record(true);
+        if (auto s = publish(Net::Monitor::ready); !s) return s;
+    }
     auto next = Clock::now();
     for (unsigned i = 0; !ticks || i < ticks; ++i) {
         if (auto s = match.advance(runtime); !s) return s;
-        if (auto s = server.tick(runtime, socket, match, ticket); !s) return s;
-        if ((i + 1) % 300 == 0) report(server.metrics());
+        if (profiler) {
+            {
+                auto frame = profiler->frame(runtime);
+                if (auto s = server.tick(runtime, socket, match, ticket); !s) return s;
+            }
+            if ((i + 1) % 15 == 0 || i + 1 == ticks) {
+                char buffer[Net::Monitor::capacity];
+                if (auto s = publish(Net::Monitor::write(profiler->network(), buffer)); !s) return s;
+            }
+        } else {
+            if (auto s = server.tick(runtime, socket, match, ticket); !s) return s;
+            if ((i + 1) % 300 == 0) report(server.metrics());
+        }
         std::this_thread::sleep_until(next += interval);
     }
-    report(server.metrics());
+    if (!profiler) report(server.metrics());
     return {};
 }
 
@@ -88,10 +113,12 @@ bool number(std::string_view text, unsigned& value) {
 }
 
 Status run(int argc, char** argv) {
+    const bool monitor = argc > 1 && std::string_view(argv[argc - 1]) == "--profile";
+    if (monitor) --argc;
     const std::string_view mode = argc > 1 ? argv[1] : "server";
     const bool manual = mode == "play";
-    if ((!manual && mode != "client" && mode != "server") || argc > 7)
-        return fail("Usage: AlphaServer [server|client|play] [ticks] [server IPv4] [lag ms] [jitter ms] [loss %]");
+    if ((!manual && mode != "client" && mode != "server") || (monitor && mode != "server") || argc > 7)
+        return fail("Usage: AlphaServer [server|client|play] [ticks] [server IPv4] [lag ms] [jitter ms] [loss %] [--profile]");
     const bool client = mode != "server";
     unsigned ticks = mode == "client" ? 180 : 0;
     if (argc > 2 && !number(argv[2], ticks)) return fail("Invalid tick count");
@@ -130,7 +157,7 @@ Status run(int argc, char** argv) {
     if (auto s = socket.open(client ? local : server); !s) return s;
     const Physics::Queries3D world(Arena::level);
     Arena::Game game{{world, Arena::runner::rig}};
-    return client ? play(*runtime, socket, server, game, ticks, manual) : serve(*runtime, socket, game, ticks);
+    return client ? play(*runtime, socket, server, game, ticks, manual) : serve(*runtime, socket, game, ticks, monitor);
 }
 }
 

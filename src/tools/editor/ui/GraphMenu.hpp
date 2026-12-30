@@ -19,23 +19,29 @@ template<class Action> class GraphMenu {
     struct Choice { Action action{}; int index{}; };
 
   private:
+    using Item = typename ContextMenu<Choice>::Item;
     ContextMenu<Choice> menu_;
-    std::vector<typename ContextMenu<Choice>::Item> items_;
-    Box anchor_{};
+    std::vector<Item> items_;
+    std::vector<std::vector<Item>> branches_;
 
   public:
     bool active() const { return menu_.active(); }
     void close() { menu_.close(); }
     void open(const Surface& ui) {
-        anchor_ = ui.absolute({int(ui.mouse.x), int(ui.mouse.y), 1, 1});
-        reopen();
-    }
-    void reopen() {
+        const auto anchor = ui.absolute({int(ui.mouse.x), int(ui.mouse.y), 1, 1});
         items_.clear();
-        menu_.open(anchor_.x, anchor_.y);
+        branches_.clear();
+        menu_.open(anchor.x, anchor.y);
     }
     void add(std::string_view label, Action action, bool enabled = true, std::string_view key = {}, int index = 0) {
         items_.push_back({label, key, {action, index}, enabled});
+    }
+    void group(std::string_view label, bool enabled, auto build) {
+        auto& children = branches_.emplace_back();
+        build([&](std::string_view title, Action action, bool allowed, int index) {
+            children.push_back({title, {}, {action, index}, allowed});
+        });
+        items_.push_back({label, {}, {}, enabled && !children.empty(), children});
     }
     Choice draw(Surface& ui, const Window* window) {
         return menu_.draw(ui, window, items_, 230, 55);

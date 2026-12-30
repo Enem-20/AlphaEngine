@@ -43,24 +43,27 @@ double fmod(double, double) noexcept;
 inline float sin(float x) noexcept { return static_cast<float>(sin(double(x))); }
 inline float cos(float x) noexcept { return static_cast<float>(cos(double(x))); }
 constexpr float sqrt(float x) noexcept {
-    // Restoring square root of a binary32 significand. Keep the existing
+    // Integer square root of a binary32 significand. Keep the existing
     // libm behaviour for negative inputs, subnormals, zeros and non-finites.
     const unsigned bits = __builtin_bit_cast(unsigned, x);
     if (bits < 0x00800000u || bits >= 0x7f800000u) return static_cast<float>(sqrt(double(x)));
     const int exponent = int(bits >> 23) - 127;
-    unsigned remainder = ((bits & 0x007fffffu) | 0x00800000u) << (exponent & 1);
-    unsigned twiceRoot{};
-    for (unsigned bit = 1u << 23; bit; bit >>= 1) {
-        const unsigned trial = twiceRoot + bit;
-        if (remainder >= trial) {
-            remainder -= trial;
-            twiceRoot += 2 * bit;
-        }
-        remainder <<= 1;
-    }
-    // For integral radicand n, sqrt(n) rounds up from r exactly when
-    // n - r² > r. Both operands of this comparison are doubled.
-    const unsigned rounded = (twiceRoot >> 1) + (remainder > twiceRoot);
+    // Normalize the radicand into [2^30, 2^32). Only the significand
+    // and parity enter the root, so there are 2^24 distinct cases.
+    const unsigned n = ((bits & 0x007fffffu) | 0x00800000u) << (7 + (exponent & 1));
+    // On 1 <= x < 4 the affine seed 47/64 + 5x/16 approximates
+    // sqrt(x) within 4.7%. Two rounded Newton steps then have
+    // |y - sqrt(n)| < 1, even after truncation in these two shifts.
+    unsigned y = 24064u + (n >> 17) + (n >> 19);
+    y = (y + n/y + 1) >> 1;
+    y = (y + n/y + 1) >> 1;
+    // Final Newton step at 8 extra bits. Before division truncation the
+    // error is <= 128/y. The signed residual fits in 32 bits even though
+    // the individual squares wrap. Compare the two half-integer cutoffs
+    // exactly to round in either direction.
+    const unsigned r = (y << 8) + int(n - y*y) * 128 / int(y);
+    const int residual = int((n << 16) - r*r);
+    const unsigned rounded = r + (residual > int(r)) - (residual <= -int(r));
     const unsigned result = (unsigned((exponent >> 1) + 126) << 23) + rounded;
     return __builtin_bit_cast(float, result);
 }

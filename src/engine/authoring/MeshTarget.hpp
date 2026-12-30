@@ -28,8 +28,9 @@ struct MeshTarget {
     PreviewTiles& tiles;
     std::vector<const Material*> paints{};
     bool tiled{};
+    bool allowTiles{true};
     Status batch(auto&& emit) {
-        tiled = meshes.size() >= PreviewTiles::threshold && tiles.begin(box) &&
+        tiled = allowTiles && meshes.size() >= PreviewTiles::threshold && tiles.begin(box) &&
                 std::ranges::all_of(paints,[&](auto* paint) { return tiles.include(runtime,paint); });
         if (!tiled) {
             tiles.clear();

@@ -8,6 +8,25 @@ using namespace Alpha::Engine::Physics;
 namespace {
 bool near(float a, float b, float epsilon = .003f) { return std::abs(a - b) <= epsilon; }
 
+void footprints() {
+    using motor::Footprint;
+    auto obstacle = Footprint::sweep({}, {}, .5f);
+    CHECK(obstacle.intersects(Footprint::sweep({-2, 1, 0}, {2, 1, 0}, .25f)));
+    CHECK(obstacle.intersects(Footprint::sweep({1, 0, -1}, {1, 0, 1}, .5f)));
+    CHECK(!obstacle.intersects(Footprint::sweep({-2, 0, -2}, {2, 0, -2}, .5f)));
+    CHECK(obstacle.intersects(Footprint::sweep({1.e20f, 0, 0}, {1.e20f, 0, 0}, .5f)));
+    // The union of the snapshots at both ends of a drive must cover
+    // everything the original continuous sweep did, including overflow.
+    const Vec3 from{-.003f, 0, -3};
+    for (float x : {-1.e20f, -1.f, -0.f, .12f, 18.f, 1.e20f}) {
+        const Vec3 to{x, 1, 2};
+        const auto moving = Footprint::sweep(from, to, .35f);
+        const auto combined = Footprint::sweep(from, from, .35f).include(Footprint::sweep(to, to, .35f));
+        CHECK(combined.left == moving.left && combined.right == moving.right);
+        CHECK(combined.front == moving.front && combined.back == moving.back);
+    }
+}
+
 void controls() {
     CharacterMotor motor;
     Vec3 feet{};
@@ -327,6 +346,7 @@ void surfaces(char* executable) {
 }
 
 int main(int, char** argv) {
+    footprints();
     controls();
     collision();
     platforms(argv[0]);

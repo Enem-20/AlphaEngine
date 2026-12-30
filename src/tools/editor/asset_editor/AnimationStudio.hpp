@@ -141,7 +141,7 @@ class AnimationStudio {
             bool ctrl = e.key.mod & KeyModifier::Control;
             if (key == Escape) {
                 if (pending_ != Pending::None) pending_ = {};
-                else if (d.machine && states_.linking()) states_.cancel();
+                else if (d.machine && states_.interacting()) states_.cancel();
                 else if (preview_.dragging() || timeline_.dragging() || tree_.dragging()) {
                     preview_.cancel();
                     timeline_.cancel();
@@ -149,15 +149,17 @@ class AnimationStudio {
                 } else request(Pending::Close);
                 return;
             }
-            if (pending_ != Pending::None || preview_.dragging() || timeline_.dragging() || tree_.dragging()) continue;
+            if (pending_ != Pending::None || preview_.dragging() || timeline_.dragging() || tree_.dragging() ||
+                (d.machine && states_.interacting())) continue;
             if (ctrl && key == S) controls_.report(save(),"Saved");
             else if (ctrl && (key == Z || key == Y)) d.undo(key == Y || (e.key.mod & KeyModifier::Shift));
             else if (key == Space && !e.key.repeat) d.play();
             else if (key == Left || key == Right) d.seek(d.snap(d.player.time+(key == Left ? -1.f : 1.f)/d.asset().fps));
             else if (key == Home) d.seek(0);
             else if (key == End) d.seek(d.duration());
+            else if (key == Delete && d.machine) states_.deleteTransition(d,controls_);
             else if (key == Delete && !d.rest && d.key()) controls_.report(d.removeKey());
-            else if (key == K && !d.tree() && !d.rest && !d.key())
+            else if (key == K && !d.machine && !d.tree() && !d.rest && !d.key())
                 controls_.report(d.set(Anim::component(d.pose[d.bone].local,d.channel)));
         }
     }
@@ -353,6 +355,7 @@ class AnimationStudio {
         if (ui.button({x+84,5,92,25}, document_.machine ? "Timeline" : "States")) {
             document_.machine = !document_.machine;
             states_.graph = true;
+            states_.cancel();
         }
     }
     bool dirty() const { return active_ && document_.dirty(); }

@@ -3,6 +3,7 @@
 #include "Surface.hpp"
 #include "BuildReport.hpp"
 #include "WorldPanel.hpp"
+#include "NetworkLaunch.hpp"
 #include <Alpha/Engine/FrameProfiler.hpp>
 
 namespace Editor {
@@ -12,6 +13,9 @@ class ProfilerPanel {
     static constexpr std::array<std::string_view, 8> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World", "Network"};
     Profiler profiler_;
     Alpha::Engine::Net::Simulation link_{};
+    NetworkLaunch launch_;
+    unsigned clients_{2};
+    bool bots_{}, projectServer_{};
     void applyLink(Alpha::Engine::Runtime& runtime) const;
     WorldPanel world_;
     View view_{};

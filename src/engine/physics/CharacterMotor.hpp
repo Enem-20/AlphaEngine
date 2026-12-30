@@ -1,4 +1,5 @@
 #pragma once
+#include <Alpha/Engine/FixedMath.hpp>
 
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Engine/CharacterController3D.hpp>
@@ -37,8 +38,9 @@ struct CharacterMotor {
     }
 
     bool valid() const {
-        return speed >= 0 && gravity >= 0 && jumpSpeed >= 0 && maxFallSpeed > 0 &&
-               std::isfinite(speed + gravity + jumpSpeed + maxFallSpeed) && std::isfinite(verticalSpeed) &&
+        return FixedMath::nonnegative(speed) && FixedMath::nonnegative(gravity) &&
+               FixedMath::nonnegative(jumpSpeed) && FixedMath::positive(maxFallSpeed) &&
+               FixedMath::finiteSum(speed, gravity, jumpSpeed, maxFallSpeed) && std::isfinite(verticalSpeed) &&
                query::finite(desiredVelocity) && query::finite(rootMotion) && query::finite(velocity) &&
                query::finite(groundNormal) && query::finite(platformLocal) && query::finite(platformFoot);
     }

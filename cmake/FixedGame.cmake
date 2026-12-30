@@ -33,7 +33,7 @@ function(alpha_fixed_headers sdk)
             modules/detail/ModuleEntry.hpp modules/detail/StaticModules.hpp
             scene/detail/SceneCodec.hpp scene/detail/ComponentArena.hpp scene/detail/SceneTraversal.hpp graphics/detail/SceneGeometry.hpp
             scene/detail/SceneColumns.hpp scene/detail/SceneObjects.hpp scene/detail/TypedScene.hpp core/detail/GameSession.hpp
-            graphics/detail/Primitive.hpp graphics/detail/PackedModel.hpp resources/detail/PackedResources.hpp resources/detail/PackedSlots.hpp graphics/detail/SceneMaterials.hpp graphics/detail/RectangleCache.hpp
+            graphics/detail/Primitive.hpp graphics/detail/FarProjection.hpp graphics/detail/BoxProjection.hpp graphics/detail/PackedModel.hpp resources/detail/PackedResources.hpp resources/detail/PackedSlots.hpp graphics/detail/SceneMaterials.hpp graphics/detail/RectangleCache.hpp
             graphics/detail/SceneMaterialAssets.hpp graphics/detail/MaterialClass.hpp
             graphics/detail/SceneMaterialTypes.hpp graphics/detail/MaterialSampling.hpp scripting/detail/SceneScriptDiscovery.hpp)
         cmake_path(GET header FILENAME name)
@@ -43,6 +43,7 @@ function(alpha_fixed_headers sdk)
             core/SimulationFeatures.hpp core/AdaptiveUpdate.hpp core/Datagram.hpp core/Authority.hpp core/Replication.hpp
             core/NetworkSession.hpp core/NetworkCharacter.hpp core/NetworkMetrics.hpp core/NetworkProfile.hpp
             core/NetworkDelta.hpp core/NetworkSimulation.hpp
+            core/NetworkTraffic.hpp core/NetworkReliable.hpp core/NetworkPackets.hpp core/NetworkMonitor.hpp
             graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/RenderQuality.hpp graphics/LightingFields.hpp
             graphics/Animation.hpp graphics/AnimationMotion.hpp graphics/AnimationLayers.hpp graphics/AnimationPhysics.hpp graphics/AnimationSkin.hpp graphics/Particles.hpp
             scene/BehaviorTrace.hpp

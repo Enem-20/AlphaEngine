@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include <Alpha/Engine/AnimationActor.hpp>
 #include <Alpha/Engine/SceneStorage.hpp>
+#include <limits>
 
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Animation;
@@ -65,7 +66,32 @@ struct Fixture {
     Status update(float dt=.05f) { return actors.update(runtime,scene,dt,catalog,GroundPlane{}); }
 };
 
+void strides() {
+    constexpr Key linear[]{{0,3,Curve::Linear},{2,-1}};
+    const Rig::Track single[]{{0,Channel::Z,linear}};
+    const Rig::Track extended[]{{0,Channel::Z,linear},{1,Channel::Roll,walking}};
+    const Rig::Clip strides[]{{"Short",2,true,single},{"Extended",2,true,extended},{"Stop",2,false,single}};
+    const Rig rig{.bones=bones,.clips=strides,.motionRoot=0};
+    for (float speed : {1.f,-1.f,0.f,2.5f}) {
+        Player player{.time=.5f,.speed=speed};
+        float end{};
+        CHECK(player.advance(rig,5,&end));
+        CHECK(end==.5f+5*speed && player.time>=0 && player.time<2);
+        Vec3 fast,full{};
+        CHECK(displacement(rig,{0},0,.5f,end,{},fast));
+        CHECK(displacement(rig,{1},0,.5f,end,{},full));
+        CHECK(fast.x==0 && fast.y==0 && fast.z==-10*speed && fast.z==full.z);
+    }
+    Vec3 stopped{};
+    CHECK(displacement(rig,{2},0,1,7,{},stopped) && stopped.z==-2);
+}
+
 void states() {
+    CHECK(MotionLink::finiteSpeed({1,-2,3}));
+    CHECK(!MotionLink::finiteSpeed({0x1p64f,0,0}));
+    CHECK(!MotionLink::finiteSpeed({0,0,std::numeric_limits<float>::quiet_NaN()}));
+    CHECK(MotionLink::horizontal({-1,0,4.4e-8f})==1);
+    CHECK(MotionLink::horizontal({3,0,-4})==5);
     Fixture f;
     auto& link = f.object().link;
     link.rootMotion = false;
@@ -263,6 +289,7 @@ void sceneBones() {
 }
 
 int main() {
+    strides();
     states();
     navigation();
     graph();

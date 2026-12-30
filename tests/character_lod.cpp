@@ -3,6 +3,7 @@
 #include <Alpha/Engine/SceneStorage.hpp>
 #if !ALPHA_PS1
 #include <Alpha/Engine/Authoring/AnimationHeader.hpp>
+#include <Alpha/Engine/Authoring/CharacterImpostor.hpp>
 #endif
 
 using namespace Alpha::Engine;
@@ -10,6 +11,39 @@ using namespace Alpha::Engine::Animation;
 
 namespace {
 bool near(float a, float b) { return std::abs(a-b) < .0001f; }
+
+constexpr Rig ordinary{};
+constexpr Foot foot[]{{1,1}};
+constexpr Rig linked{.feet=foot};
+constexpr Character physical{"Near",linked,{}};
+constexpr Character plainCatalog[]{{"Near",ordinary,{}}};
+constexpr Character reducedCatalog[]{{"Near",ordinary,{},&physical}};
+static_assert(!needsPhysicalPose(plainCatalog));
+static_assert(needsPhysicalPose(reducedCatalog));
+
+void translatedJoints() {
+    Matrix base{};
+    base.origin = {3,4,-5};
+    base.y.z = -0.f;
+    CHECK(base.translationOnly());
+    Matrix child{{0,1,0},{-1,0,0},{0,0,1},{2,-4,1}};
+    CHECK(!child.translationOnly());
+    const auto nested = base.child(child);
+    const auto point = nested.point({1,2,3});
+    CHECK(point.x == 3 && point.y == 1 && point.z == -1);
+    Vec3 local{};
+    CHECK(base.local(point,local));
+    CHECK(local.x == 0 && local.y == -3 && local.z == 4);
+    constexpr ModelVertex vertices[]{{0,2,3,0,1,0,.5f,1}, {1,2,3}, {0,0,0}};
+    constexpr Weights weights[]{{{0},{1,-0.f}},{{1},{1}},{{0,1},{.25f,.75f}}};
+    const Matrix matrices[]{base,child};
+    Skin skin{{},weights,vertices,{}};
+    ModelVertex output[3];
+    CHECK(skin.deform<false>(matrices,output));
+    CHECK(output[0].x==3 && output[0].y==6 && output[0].z==-2 && output[0].u==.5f);
+    CHECK(output[1].x==0 && output[1].y==-3 && output[1].z==4);
+    CHECK(output[2].x==2.25f && output[2].y==-2 && output[2].z==-.5f);
+}
 
 void selection() {
     using Level = CharacterLod::Level;
@@ -36,6 +70,36 @@ void selection() {
     CHECK(quad[0].u==0 && quad[0].v==1 && quad[2].u==1 && quad[2].v==0);
     t.scale.z = 0;
     CHECK(!lod.billboard(t,{50,0,1},quad));
+    CharacterLod automatic;
+    CHECK(!automatic.choose({}, {0,0,35}, {}, true).mix);
+    automatic.transition=.08f;
+    auto farChoice=automatic.choose({}, {0,0,35}, {}, true);
+    CHECK(farChoice.level==Level::Reduced && farChoice.mix>0 && farChoice.mix<1);
+    automatic.transition=0;
+    CHECK(!automatic.choose({}, {0,0,35}, {}, true).mix);
+    CHECK(automatic.choose({}, {0,0,40}, {}, true).level==Level::Impostor);
+    automatic.autoImpostor=false;
+    CHECK(automatic.choose({}, {0,0,40}, {}, true).level==Level::Reduced);
+    automatic.autoImpostor=true;
+    automatic.screenSize=true;
+    Transform body{};
+    CHECK(automatic.choose(body,{0,0,20},{},true).level==Level::Reduced);
+    body.scale.y=2;
+    CHECK(automatic.choose(body,{0,0,20},{},true).level==Level::Full);
+    body.scale.y=1;
+    CHECK(automatic.choose(body,{0,0,20},{{},120},true).level==Level::Impostor);
+    CHECK(automatic.choose(body,{0,0,-20},{{0,180,0},60},true).level==Level::Reduced);
+    automatic.impostorScreen=automatic.reducedScreen;
+    CHECK(!automatic.valid());
+    const CharacterAtlas atlas{"atlas.mat",2,3,-1};
+    unsigned angle{};
+    for (unsigned i=0;i<8;++i) {
+        CHECK(lod.billboard(body,CharacterAtlas::views[i],quad,&atlas,&angle));
+        CHECK(angle==i && near(quad[0].u,(i%4)*.25f) && near(quad[2].v,(i/4)*.5f));
+        CHECK(near(quad[0].y,-1) && near(quad[2].y,2));
+    }
+    body.rotation.y=90;
+    CHECK(lod.billboard(body,{4,0,0},quad,&atlas,&angle) && angle==0);
 }
 
 #if !ALPHA_PS1
@@ -70,10 +134,40 @@ void bake() {
     CHECK(reduced.asset.clips[0].tracks.size()==1 && reduced.asset.clips[0].tracks[0].bone==1);
     CHECK(skin.joints[0].bone==0 && near(skin.joints[0].inverse.origin.x,0));
     CHECK(reduced.skin(1).indices.size()==3);
+    const auto& low=reduced.parts.front();
+    CHECK(low.remap.size()==p.vertices.size());
+    CHECK(low.sourceBones==std::vector<unsigned>{0});
+    std::vector<Pose> pose(asset.bones.size());
+    CHECK(Animation::bind(asset,pose));
+    Matrix scratch[1];
+    auto morphed=p.vertices;
+    CHECK(CharacterMorph::reduce(morphed,skin,low.remap,low.sourceBones,pose,scratch,1));
+    for (unsigned i=0;i<morphed.size();++i) {
+        const auto& v=skin.vertices[low.remap[i]];
+        CHECK(near(v.x,morphed[i].x) && near(v.y,morphed[i].y));
+    }
+    CHECK(!CharacterMorph::reduce(morphed,skin,{},low.sourceBones,pose,scratch,1));
+    auto noImages=[](unsigned,std::size_t){ return DecodedImage{}; };
+    auto atlas=CharacterImpostor::bake(asset,parts,16,noImages);
+    CHECK(atlas.width==64 && atlas.height==32 && atlas.bitmap().size()==64*32*4+54);
+    CHECK(near(atlas.bounds.bottom,-20.f/14));
+    CHECK(CharacterImpostor::bake(asset,parts,0,noImages).rgba.empty());
+    CHECK(CharacterMorph::flatten(morphed,p.skin(),asset,scratch,{},&atlas.bounds,{}, {0,0,3},1));
+    CHECK(near(morphed.back().x,20) && near(morphed.back().y,20));
+    for (unsigned i=0;i<8;++i) {
+        unsigned solid{};
+        for (unsigned y=0;y<16;++y)
+            for (unsigned x=0;x<16;++x)
+                solid+=atlas.rgba[4*((i/4*16+y)*64+i%4*16+x)+3]!=0;
+        CHECK(solid>0 && solid<16*16);
+    }
     auto header = AnimationHeader::encode(asset,"Example",parts);
     CHECK(header.contains("#if ALPHA_HAS_CHARACTER_LOD") && header.contains("&Reduced::actor"));
     CHECK(header.find("A::Key keys0_1") == header.rfind("A::Key keys0_1"));
     CHECK(header.contains("parts[1].skin.vertices"));
+    atlas.bounds.material="materials/lod/Example.mat";
+    auto generated=AnimationHeader::encode(asset,"Example",parts,{},atlas.bounds);
+    CHECK(generated.contains("materials/lod/Example.mat") && generated.contains("&atlas"));
     parts[0].weights.front().joints[0] = 2;
     CHECK(CharacterLodBake::reduce(asset,parts).parts.empty());
 }
@@ -143,7 +237,8 @@ void actorsAndSprites() {
     const Part full[]{{{joint,weights,vertices,indices},"skin.slang","full.mat"}};
     const Part low[]{{{joint,{weights,3},{vertices,3},{indices,3}},"skin.slang","low.mat"}};
     const Character simpler{"Hero",reduced,low};
-    const Character catalog[]{{"Hero",rig,full,&simpler}};
+    const CharacterAtlas atlas{"atlas.mat",2,3,0};
+    const Character catalog[]{{"Hero",rig,full,&simpler,&atlas}};
     Scene scene;
     auto& a = scene.actor[0];
     auto& b = scene.actor[1];
@@ -188,6 +283,20 @@ void actorsAndSprites() {
     step();
     CHECK(actors.pose(0).data()!=actors.pose(1).data());
     CHECK(near(a.world.position.x,1.4f) && near(b.world.position.x,1.2f));
+    a.lod.impostorMaterial[0]='\0';
+    scene.eye.world.position.z=35;
+    step(0);
+    if constexpr (Skin::hardware()) CHECK(a.material.shader=="skin.slang");
+    a.lod.transition=.08f;
+    step(0);
+    CHECK(a.material.shader.empty() && a.drawable.vertices.size()==3);
+    scene.eye.world.position.z=40;
+    step(0);
+    CHECK(a.material.source=="atlas.mat" && a.drawable.vertices.size()==4 && near(a.drawable.vertices[1].u,.25f));
+    scene.eye.world.position.z=20;
+    step(0);
+    CHECK(a.material.source=="low.mat" && a.drawable.vertices.size()==3);
+    if constexpr (Skin::hardware()) CHECK(a.material.shader=="skin.slang" && a.attributes.channels.size()==2);
 #if !ALPHA_PS1
     // A motor may select another clip between preparation and drawing.
     // Its change must not mutate the other actor's copy of this sample.
@@ -212,6 +321,7 @@ void actorsAndSprites() {
 }
 
 int main() {
+    translatedJoints();
     selection();
 #if !ALPHA_PS1
     bake();

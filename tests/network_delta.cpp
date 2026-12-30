@@ -1,8 +1,7 @@
 #include "Check.hpp"
 #include "../src/examples/Multiplayer/Arena.hpp"
 #include <Alpha/Engine/Runtime.hpp>
-#include <deque>
-#include <vector>
+#include "NetworkPort.hpp"
 
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Net;
@@ -52,32 +51,8 @@ void encoding() {
     CHECK(missing);
 }
 
-struct PacketData {
-    Endpoint from;
-    std::vector<unsigned char> bytes;
-};
-using Network = std::array<std::deque<PacketData>, 4>;
-struct Port {
-    static constexpr unsigned mtu = Datagram::mtu;
-    Network& wire;
-    Endpoint local;
-    Status send(Endpoint to, std::span<const unsigned char> bytes) {
-        CHECK(to.port < wire.size() && bytes.size() <= mtu);
-        wire[to.port].push_back({local, {bytes.begin(), bytes.end()}});
-        return {};
-    }
-    Result<unsigned> receive(Endpoint& from, std::span<unsigned char> bytes) {
-        auto& inbox = wire[local.port];
-        if (inbox.empty()) return 0u;
-        const auto& packet = inbox.front();
-        const unsigned size = packet.bytes.size();
-        CHECK(size <= bytes.size());
-        std::memcpy(bytes.data(), packet.bytes.data(), size);
-        from = packet.from;
-        inbox.pop_front();
-        return size;
-    }
-};
+using Port = network_test::Port<>;
+using network_test::Network;
 
 void session(Runtime& runtime) {
     Network wire;

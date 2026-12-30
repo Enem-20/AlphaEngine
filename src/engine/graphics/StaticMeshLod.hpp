@@ -147,6 +147,7 @@ public:
             if (a!=b && b!=d && d!=a) out.indices.insert(out.indices.end(),{a,b,d});
         }
         if (out.indices.size()<3 || out.indices.size()>=indices.size()) return Buffer{};
+        if constexpr (requires { out.remap=std::move(remap); }) out.remap=std::move(remap);
         return out;
     }
 };

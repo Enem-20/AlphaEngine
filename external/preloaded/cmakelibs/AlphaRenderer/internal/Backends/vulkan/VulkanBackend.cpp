@@ -172,7 +172,7 @@ struct VulkanBackend::Impl {
         SDL_WaitThread(thread, nullptr);
     }
 
-    Status draw(Textures& textures, std::span<Quad> sorted) {
+    Status recordFrame(Textures& textures, std::span<Quad> sorted) {
         Output* first = nullptr;
         for (auto* output : views) {
             auto status = output->frames->acquire(output->size, output->view.presentMode, output->view.style.get());
@@ -193,11 +193,66 @@ struct VulkanBackend::Impl {
             return output.frames->record(output.view.id, quads, *batch, &output == first,
                                          output.view.style.get(), &output == &primary ? profile : GpuProfile::Request{});
         };
-        auto recorded = single ? record(0) : host.jobs.parallelFor(views.size(), record, 1);
+        return single ? record(0) : host.jobs.parallelFor(views.size(), record, 1);
+    }
+
+    void releaseTask() {
+        task = Task::Idle;
+        changed.notify_one();
+    }
+
+    void releaseSnapshot() {
+        views.clear();
+        releaseTask();
+    }
+
+    void updateStats(std::span<Output* const> targets) {
+        for (auto* output : targets) {
+            const auto info = output->frames->info();
+            output->presented = info.presentedFrames;
+            output->activeMode = output->frames->activePresentMode();
+            stats.peakRecordingWorkers = std::max(stats.peakRecordingWorkers, info.peakRecordingWorkers);
+            stats.peakCommandBuffers = std::max(stats.peakCommandBuffers, info.peakCommandBuffers);
+        }
+        stats.presentedFrames = primary.presented;
+        stats.activeMsaaSamples = primary.frames->info().activeMsaaSamples;
+    }
+
+    void sampleMemory(const Textures& textures) {
+        auto usage = textures.memory();
+        usage.targets += primary.frames->targetBytes();
+        for (const auto& [_, output] : additional)
+            if (output->frames) usage.targets += output->frames->targetBytes();
+        profile.publishMemory(usage);
+    }
+
+    Status draw(Textures& textures, std::unique_lock<std::mutex>& lock) {
+        auto recorded = pending.consume([&](auto items) { return recordFrame(textures, items); });
         if (!recorded) return recorded;
+
+        // After recording, the frame slot owns all GPU resources through
+        // completion. A single immediate window can return the CPU snapshot
+        // while submitting, without another queued snapshot or GPU slot.
+        if (!embedded.publish && !profile && views.size() == 1 &&
+            primary.frames->activePresentMode() == PresentMode::Immediate) {
+            // publish() may now replace views, profile, and pending. The
+            // primary output lives until the render thread has exited.
+            lock.lock();
+            releaseSnapshot();
+            lock.unlock();
+            if (auto status = primary.frames->present(); !status) return status;
+            lock.lock();
+            Output* const target = &primary;
+            updateStats({&target, 1});
+            return {};
+        }
         for (auto* output : views) {
             if (auto status = output->frames->present(); !status) return status;
         }
+        if (profile.sampleMemory) sampleMemory(textures);
+        lock.lock();
+        updateStats(views);
+        releaseSnapshot();
         return {};
     }
 
@@ -212,38 +267,20 @@ struct VulkanBackend::Impl {
             if (task == Task::Idle) return {};
             lock.unlock();
             if (task == Task::Draw) {
-                auto status = pending.consume([&](auto items) { return draw(textures, items); });
-                if (!status) return status;
-                if (profile.sampleMemory) {
-                    auto usage = textures.memory();
-                    usage.targets += primary.frames->targetBytes();
-                    for (const auto& [_, output] : additional)
-                        if (output->frames) usage.targets += output->frames->targetBytes();
-                    profile.publishMemory(usage);
-                }
-            } else if (task == Task::Attach) {
+                if (auto status = draw(textures, lock); !status) return status;
+                continue;
+            }
+            if (task == Task::Attach) {
                 changeStatus = changing->attach(host, gpu, textures.layout());
             } else {
                 changing->frames.reset();
                 changeStatus = {};
             }
             lock.lock();
-            if (task == Task::Draw) {
-                for (auto* output : views) {
-                    const auto info = output->frames->info();
-                    output->presented = info.presentedFrames;
-                    output->activeMode = output->frames->activePresentMode();
-                    stats.peakRecordingWorkers = std::max(stats.peakRecordingWorkers, info.peakRecordingWorkers);
-                    stats.peakCommandBuffers = std::max(stats.peakCommandBuffers, info.peakCommandBuffers);
-                }
-                stats.presentedFrames = primary.presented;
-                stats.activeMsaaSamples = primary.frames->info().activeMsaaSamples;
-                views.clear();
-            } else if (task == Task::Attach && changeStatus) {
+            if (task == Task::Attach && changeStatus) {
                 changing->activeMode = changing->frames->activePresentMode();
             }
-            task = Task::Idle;
-            changed.notify_one();
+            releaseTask();
         }
     }
 

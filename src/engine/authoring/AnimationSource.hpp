@@ -15,6 +15,9 @@ struct AnimationPart {
     float baseColor[4]{1,1,1,1};
     unsigned image{~0u};
     std::string defaultMaterial;
+    // Only a reduced part carries the mapping from the next finer mesh.
+    std::vector<unsigned> remap;
+    std::vector<unsigned> sourceBones;
     Animation::Skin skin() const { return {joints,weights,vertices,indices}; }
 };
 struct AnimationSource {

@@ -278,7 +278,7 @@ Status behaviors(const std::filesystem::path& root, Surface& ui) {
     if (editor.dirty()) return fail("ECS menu disconnect was not one undo step");
     click(610,240,true);
     click(625,252);
-    click(625,274);
+    click(855,274);
     if (!editor.dirty()) return fail("ECS menu did not insert a constant");
     click(245,18);
     if (editor.dirty()) return fail("ECS menu insertion was not one undo step");
@@ -376,6 +376,7 @@ Status checkStudios(const std::filesystem::path& root, Surface& ui, Runtime& run
     if (auto s = behaviors(root,ui); !s) return s;
     if (auto s = checkStudioAccess(root / "studio-access", ui, runtime); !s) return s;
     if (auto s = checkBehaviorLogic(); !s) return s;
+    if (auto s = checkBehaviorInteractions(ui); !s) return s;
     if (auto s = checkLivePanelSources(root); !s) return s;
     return reload(root / "reload");
 }

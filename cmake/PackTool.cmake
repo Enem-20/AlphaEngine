@@ -14,7 +14,8 @@ function(alpha_package_packer package mode)
     set(importer_api_dir pack/Alpha/Engine/Authoring)
     set(importer_engine_dir pack/Alpha/Engine)
     set(importer "${src}/tools/AssetPipeline.cpp" "${src}/tools/import/ImportCache.hpp")
-    set(importer_api AnimationSource AnimationHeader CharacterLodBake AnimationImport AnimationGLTF AnimationFBX AssetInput ModelImport)
+    set(importer_api AnimationSource AnimationHeader CharacterLodBake CharacterImpostor ImageDecode
+        AnimationImport AnimationGLTF AnimationFBX AssetInput ModelImport)
     set(importer_engine Animation AnimationFile AnimationMotion AnimationLayers AnimationPhysics AnimationSkin StaticMeshLod)
     list(TRANSFORM importer_api PREPEND "${src}/engine/authoring/")
     list(TRANSFORM importer_engine PREPEND "${src}/engine/graphics/")
@@ -171,7 +172,8 @@ function(alpha_prepare_importer result)
         if(NOT EXISTS "${tool}" OR "${input}" IS_NEWER_THAN "${tool}")
             message(STATUS "Building host asset importer")
             execute_process(COMMAND "${cxx}" -std=c++23 -O0 -fno-exceptions -DALPHA_IMPORT_STANDALONE
-                "-I${src}" "-I${dir}" "-I${src}/models" "-I${src}/ufbx"
+                "-I${src}" "-I${dir}" "-I${src}/models" "-I${src}/ufbx" "-I${src}/stb"
+                "${src}/models/ImageDecode.cpp"
                 "${src}/import/AssetPipeline.cpp" "${src}/json/Parser.cpp" "${src}/json/Serializer.cpp"
                 "${src}/ufbx/ufbx.c" ${multiarch} ${flags} -o "${tool}" COMMAND_ERROR_IS_FATAL ANY)
             break()

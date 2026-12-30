@@ -68,7 +68,7 @@ struct ShaderStudio::State {
         to.push_back(std::move(doc.graph));
         doc.graph = std::move(from.back());
         from.pop_back();
-        canvas.wire = canvas.selected = 0;
+        canvas.clearSelection();
         slider = -1;
         message.clear();
         edited();
@@ -184,9 +184,7 @@ struct ShaderStudio::State {
                 if (mode==Mode::Formula) rebuild=true;
                 if (mode != Mode::Editor)
                     mode = Mode::Editor;
-                else if (canvas.wire)
-                    canvas.wire = 0;
-                else
+                else if (!canvas.cancel())
                     close();
                 return;
             }
@@ -213,8 +211,7 @@ struct ShaderStudio::State {
         }
     }
     void remove() {
-        edit([&] { doc.graph.remove(canvas.selected); });
-        canvas.wire = canvas.selected = 0;
+        edit([&] { canvas.removeSelection(doc.graph); });
         slider = -1;
     }
     void choose(bool reference=false) {
@@ -508,7 +505,8 @@ struct ShaderStudio::State {
                 ui.text({0, top, w, 22}, gpu.available() ? "GPU samples built assets." : "CPU uses a checker.", Palette::muted);
                 top += 24;
             }
-            if (ui.button({0, top + 3, w, 24}, "Remove node", false, !Shaders::terminal(node->op))) remove();
+            if (ui.button({0, top + 3, w, 24}, canvas.multiple() ? "Remove selection" : "Remove node",
+                          false, canvas.multiple() || !Shaders::terminal(node->op))) remove();
         });
     }
     void palette(Surface& ui, Box area, Box board) {
@@ -591,9 +589,9 @@ struct ShaderStudio::State {
         ui.text({10, h - 54, w - 20, 26}, order, Palette::secondary);
         bool issue = !warning.empty();
         std::string tip =
-            canvas.wire
-                ? "Select an input. Escape cancels the connection."
-                : "Save generates a material and render profile. Apply FX changes the default graphics profile.";
+            canvas.connecting()
+                ? "Drop on a port to connect or on empty space to disconnect. Esc cancels."
+                : "LMB select   /   Drag a port or wire to connect   /   MMB pan   /   Wheel zoom";
         ui.text({10, h - 29, w - 20, 25},
                 issue             ? warning
                 : message.empty() ? tip

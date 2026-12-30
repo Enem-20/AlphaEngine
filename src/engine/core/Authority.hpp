@@ -41,6 +41,7 @@ public:
         return Players;
     }
     bool connected(Endpoint from) const { return slot(from) < Players; }
+    unsigned player(unsigned index) const { return index < Players ? peers_[index].id : 0; }
     [[nodiscard]] Status accept(auto& runtime, Endpoint from, const Request& message,
                                 auto validate, auto spawn) {
         if (!from.address || (from.address >> 24) >= 224 || !from.port || !message.session ||

@@ -10,20 +10,52 @@ using namespace Alpha::Engine::Physics;
 namespace {
 using System = NpcSystem<4, 4, 16, 4>;
 void facing() {
+    auto rotate = [](float radians) {
+        const auto value = FixedMath::rotation(radians);
+        CHECK(std::bit_cast<unsigned>(value.sine) == std::bit_cast<unsigned>(float(std::sin(double(radians)))));
+        CHECK(std::bit_cast<unsigned>(value.cosine) == std::bit_cast<unsigned>(float(std::cos(double(radians)))));
+    };
+    for (float special : {-0.f, 0.f, .00001f, 0x1p-12f, 1.5707964f, -1.5707964f, 3.1415927f, -3.1415927f, 4.f, -18.f})
+        rotate(special);
+    for (int i = -32768; i <= 32768; ++i) rotate(i * (1.f/8192));
     // Exercise every quadrant, signed zeros, equal components and vectors
     // close to an axis. The console ultimately rounds libm's double to float.
+    auto check = [](float a, float b) {
+        const float reference = float(std::atan2(double(a), double(b)));
+        CHECK(std::bit_cast<unsigned>(FixedMath::heading(a, b)) == std::bit_cast<unsigned>(reference));
+    };
+    for (float zero : {0.f, -0.f}) {
+        check(zero, 0.f);
+        check(zero, -0.f);
+    }
     for (int i = -32; i <= 32; ++i) {
         for (float y : {-1.f, -0.f, 0.f, 1.f}) {
             const float x = std::ldexp(y < 0 ? -1.f : 1.f, i);
-            const auto check = [](float a, float b) {
-                const float reference = float(std::atan2(double(a), double(b)));
-                CHECK(std::bit_cast<unsigned>(FixedMath::heading(a, b)) == std::bit_cast<unsigned>(reference));
-            };
             check(y, x);
             check(y, -x);
             check(x, y);
             check(-x, y);
         }
+    }
+    // Include table knots, halfway points and their adjacent floats.
+    for (int i = 0; i <= 64; ++i) {
+        const float r = i / 64.f;
+        for (float edge : {std::nextafter(r, -1.f), r, std::nextafter(r, 2.f)})
+            for (float x : {-1.f, 1.f}) {
+                check(edge, x);
+                check(-edge, x);
+                check(x, edge);
+                check(x, -edge);
+            }
+    }
+    unsigned state = 0x126578u;
+    auto sample = [&] {
+        state = state * 1664525u + 1013904223u;
+        return std::bit_cast<float>((state & 0x807fffffu) | 0x3f800000u);
+    };
+    for (unsigned i = 0; i < 65536; ++i) {
+        const auto x = sample();
+        check(std::ldexp(sample(), int(i % 17) - 8), x);
     }
 }
 void neighbourhood() {
@@ -57,6 +89,14 @@ void neighbourhood() {
             const auto seen = senses.updateLocal(empty, self.id, self.position, {0, 0, -1}, sources);
             CHECK(seen.id == 5 && seen.sense == Observation::Sight);
         }
+        NeighbourRange range;
+        CHECK(crowd.neighbours(self, 2, 1, range).size() == 2);
+        CHECK(crowd.neighbours(self, 2, .5f, range).size() == 1);
+        CHECK(crowd.neighbours(self, 2, 1, range).size() == 2);
+        crowd.agents[1].velocity = {};
+        crowd.prepare(N, N);
+        CHECK(crowd.neighbours(self, 2, 1, range).size() == 1);
+        CHECK(crowd.neighbours(self, 10, 1, range).size() == 2);
         crowd.prepare(1, 0);
         CHECK(crowd.neighbours(self, 2, 1).empty() && crowd.sources(self, senses, false).empty());
     };
@@ -114,6 +154,18 @@ void sharedRoutes(char* executable) {
             served[i] += guards[i]->getComponent<Npc>()->mode == Npc::Mode::Patrol;
     }
     for (unsigned turns : served) CHECK(turns == 2);
+
+    // Limiting decisions also schedules uncached paths fairly. Positions
+    // still update for every actor whose route is already available.
+    system.invalidate();
+    system.plansPerStep = 4;
+    system.decisionsPerStep = 1;
+    for (unsigned tick = 0; tick < 4; ++tick) {
+        MUST(system.step(game, mesh, .001f));
+        CHECK(system.plans() == 1 && system.queuedPlans() == 3 - tick);
+        CHECK(system.reducedDecisions() == tick);
+    }
+    system.decisionsPerStep = 4;
 
     // The door now owns the previously shared edge. Neither previous
     // private paths nor the shared prefix may bypass its new state.
@@ -238,7 +290,13 @@ void motorControl(char* executable) {
     step->transform() = {{2, .1f, 0}, {}, {2, .2f, 4}};
     MUST(step->addComponent(RigidBody3D{.fixed = true}));
     constexpr float dt = 1.f / 60;
-    MUST(npcs.update(game, scene, dt));
+    FrameProfiler samples;
+    samples.record(true);
+    {
+        auto scope = samples.frame(game);
+        MUST(npcs.update(game, scene, dt));
+    }
+    CHECK(samples.latest().count == 3 && std::string_view(samples.latest().entries[0].phase) == "AI");
     CHECK(guard->transform().position.x == 0 && motor->desiredVelocity.x == 2 && !npc->velocity.x);
     unsigned routes{};
     npcs.visitRoutes([&](auto id, std::span<const Vec3> path) {
@@ -247,7 +305,11 @@ void motorControl(char* executable) {
     });
     CHECK(routes == 1);
     motor->addRootMotion({.01f, 0, 0});
-    MUST(motors.update(game, scene, dt));
+    {
+        auto scope = samples.frame(game);
+        MUST(motors.update(game, scene, dt));
+    }
+    CHECK(samples.latest().count == 3 && std::string_view(samples.latest().entries[1].name) == "Collision bounds");
     CHECK(std::abs(npc->velocity.x - .6f) < .001f && motor->velocity.x == npc->velocity.x);
     bool stepped{};
     for (unsigned i = 0; i < 95 && npc->mode != Npc::Mode::Waiting; ++i) {

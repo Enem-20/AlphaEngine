@@ -1,6 +1,7 @@
 #pragma once
 #include "ContextMenu.hpp"
 #include "ProjectTreeModel.hpp"
+#include "vcs/RevisionMenu.hpp"
 #include <array>
 
 namespace Editor {
@@ -8,11 +9,11 @@ class FileMenu {
     using Path = ProjectTreeModel::Path;
     using Row = ProjectTreeModel::Row;
 public:
-    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete, Rename, Convert, Cpp, Lua, Json, CopyGuid, ImportSettings, Compare };
+    enum class Action { None, NewFile, NewFolder, Cut, Copy, Paste, Delete, Rename, Cpp, Lua, Json, CopyGuid, ImportSettings };
 private:
-    using Menu = ContextMenu<Action>;
+    using Command = Vcs::ContextCommand<Action>;
+    using Menu = ContextMenu<Command>;
     Menu menu_;
-    bool formats_{};
     static constexpr Menu::Item formatActions_[]{
         {"C++", ".hpp", Action::Cpp},
         {"Lua", ".lua", Action::Lua},
@@ -33,24 +34,23 @@ private:
         {"Delete", {}, Action::Delete},
         {"Rename", {}, Action::Rename},
         {"Import Settings", {}, Action::ImportSettings},
-        {"Convert UI", ">", Action::Convert},
+        {"Convert UI", {}, {}},
         {"Copy GUID", {}, Action::CopyGuid},
-        {"Version Control", ">", Action::Compare}
+        {"Version Control", {}, {}}
     };
 public:
     bool active() const { return menu_.active(); }
     void close() { menu_.close(); }
     void open(int x, int y) {
-        formats_ = false;
         menu_.open(x, y);
     }
 
-    Action draw(Surface& ui, Box area, bool entry, const auto& rows, const auto& entries,
-                bool allowed, bool movable, bool paste, bool guid, auto&& convert) {
+    Command draw(Surface& ui, const Window* window, bool entry, const auto& rows, const auto& entries,
+                 bool allowed, bool movable, bool paste, bool guid, bool draft) {
         if (!entry) {
             auto folders = std::to_array(folderActions_);
             folders[2].enabled = paste;
-            return menu_.draw(ui, area, folders);
+            return menu_.draw(ui, window, folders);
         }
         auto items = std::to_array(fileActions_);
         items[2].enabled = items[5].enabled = movable;
@@ -63,38 +63,29 @@ public:
             return row != rows.end() && (row->folder || ext == ".json" || ext == ".lua" ||
                    ext == ".hpp" || ext == ".h" || ext == ".inc" || ext == ".cpp");
         });
-        if (formats_) {
-            auto formats = std::to_array(formatActions_);
+        auto formats = std::to_array(formatActions_);
+        size_t count = 8;
+        if (convertible) {
             for (auto& format : formats)
                 format.enabled = allowed && std::ranges::any_of(entries, [&](const Path& path) {
                     return path.extension() != format.shortcut;
                 });
-            auto action = menu_.draw(ui, area, formats);
-            if (action != Action::None)
-                convert(entries, action == Action::Cpp ? "cpp" : action == Action::Lua ? "lua" : "json");
-            return Action::None;
+            items[count].enabled = allowed;
+            items[count].children = formats;
+            items[count++].childWidth = 160;
         }
-        items[8].enabled = allowed;
-        size_t count = 8;
-        if (convertible) ++count;
         if (guid) items[count++] = items[9];
+        const Vcs::RevisionMenu::Options options{.single = entries.size() == 1, .draft = draft};
+        const auto commands = Vcs::RevisionMenu::commands<Command>(options);
         if (!entries.empty() && std::ranges::all_of(entries, [&](const Path& path) {
                 auto row = std::ranges::find(rows, path, &Row::path);
                 return row != rows.end() && !row->folder && !row->link;
             })) {
-            if (int(count + 1) * 22 + 6 > area.h) {
-                std::move_backward(items.begin(), items.begin() + count, items.begin() + count + 1);
-                items[0] = fileActions_[10];
-            } else items[count] = fileActions_[10];
-            ++count;
+            items[count] = fileActions_[10];
+            items[count].childWidth = 270;
+            items[count++].children = options.visible(commands);
         }
-        auto action = menu_.draw(ui, area, std::span(items).first(count), 212, 18);
-        if (action == Action::Convert) {
-            formats_ = true;
-            menu_.open(int(ui.mouse.x) - 8, int(ui.mouse.y));
-            return Action::None;
-        }
-        return action;
+        return menu_.draw(ui, window, std::span(items).first(count), 212);
     }
 };
 }

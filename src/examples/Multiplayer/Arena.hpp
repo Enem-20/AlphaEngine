@@ -62,7 +62,7 @@ struct ObjectState {
 };
 
 struct Game {
-    using Replication = Net::Delta<players, ObjectState, 2, 16>;
+    using Replication = Net::Delta<players, ObjectState, 2, 16, 4>;
     struct Input {
         static constexpr auto type = "Arena.Input.v1";
         Net::Character::Input movement{};
@@ -167,6 +167,10 @@ struct Match {
     static bool relevant(const State& player, const auto& other) {
         return nearby(player, other.state.character.pose.position);
     }
+    static float priority(const State& player, const Net::Snapshot<State, players>::Entity& other) {
+        const auto d = Physics::query::sub(player.character.pose.position, other.state.character.pose.position);
+        return 1.f / (1.f + Physics::query::dot(d, d));
+    }
     Status world(auto& runtime, const State& player, Net::Snapshot<ObjectState, 2>& visible) const {
         auto capture = [&](unsigned id, std::uint64_t handle) -> Status {
             const auto* object = runtime.findObject(handle);
@@ -192,10 +196,10 @@ struct Match {
         history.push(positions);
     }
     void action(auto& object, const Input& input, unsigned tick) const {
-        if (!input.tag || tick - input.view > 12) return;
+        if (!input.tag) return;
         auto& score = *object.template getComponent<Score>();
         if (score.cooldown) return;
-        const auto* frame = history.at(input.view);
+        const auto* frame = history.rewind(tick, input.view);
         if (!frame) return;
         const auto* origin = frame->find(score.id);
         if (!origin) return;

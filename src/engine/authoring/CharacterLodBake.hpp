@@ -67,6 +67,7 @@ class CharacterLodBake {
                 j.inverse = Animation::Matrix::from(b.bind).child(j.inverse);
                 j.bone = unsigned(b.parent);
             }
+            part.sourceBones.push_back(j.bone);
             j.bone = unsigned(map[j.bone]);
             for (auto v : {j.inverse.x, j.inverse.y, j.inverse.z, j.inverse.origin})
                 if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return false;
@@ -87,6 +88,7 @@ class CharacterLodBake {
             part.vertices = std::move(result.vertices);
             part.weights = std::move(result.weights);
             part.indices = std::move(result.indices);
+            part.remap = std::move(result.remap);
             break;
         }
         return true;

@@ -39,6 +39,14 @@ template<class Body> void checkBody(bool spatial) {
     body.vx = 4;
     tick();
     CHECK(x > 17 && x < 20);
+    body.vx = 0;
+    for (unsigned i = 0; i < 120; ++i) tick();
+    const float resting = x;
+    tick();
+    CHECK(x == resting);
+    body.vx = 2;
+    tick();
+    CHECK(x > resting);
     MUST(object->removeComponent<Body>());
     tick();
     tick();

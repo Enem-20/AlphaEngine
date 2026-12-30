@@ -105,6 +105,7 @@ private:
     bool recording_{}, capturing_{}, cancelled_{}, unavailable_{};
     Net::Profile network_;
     std::optional<Net::Metrics> pendingNetwork_;
+    Net::Traffic pendingTraffic_;
     History latency_;
     Snapshot& pending() { return frames_[1 - current_]; }
 
@@ -173,6 +174,7 @@ private:
             if (!profiler.recording_ || profiler.capturing_ || slot_) return;
             auto& next = profiler.pending();
             profiler.pendingNetwork_.reset();
+            profiler.pendingTraffic_.clear();
             next.count = next.dropped = 0;
             if (Clock::now() >= profiler.nextMemory_) {
                 process_ = processMemory();
@@ -222,6 +224,7 @@ private:
             if (const auto& sample = profiler_->pendingNetwork_) {
                 const auto previous = profiler_->network_.latest().rttSamples;
                 const bool restart = profiler_->network_.sample(*sample, now);
+                profiler_->network_.traffic.merge(profiler_->pendingTraffic_);
                 if (restart) profiler_->latency_ = {};
                 if (sample->rttSamples && (restart || sample->rttSamples != previous))
                     profiler_->latency_.push(sample->rttMs);
@@ -271,6 +274,10 @@ public:
     }
     const Memory& memory() const { return memory_; }
     const Net::Profile& network() const { return network_; }
+    static Net::Traffic* componentTraffic(auto& runtime) noexcept {
+        auto* profiler = runtime.profiler_;
+        return profiler ? &profiler->pendingTraffic_ : nullptr;
+    }
     const History& latencyHistory() const { return latency_; }
     // Publish the most recent session tick on the same thread as frame().
     static void network(auto& runtime, const Net::Metrics& sample) noexcept {
@@ -300,7 +307,8 @@ public:
         return Capture(runtime, *this, peakResidentBytes);
     }
     [[nodiscard]] static auto zone(auto& runtime, std::string_view phase, std::string_view name) {
-        return Zone(runtime.profiler_, phase, name);
+        if constexpr (requires { runtime.profiler_; }) return Zone(runtime.profiler_, phase, name);
+        else return Zone(nullptr, phase, name);
     }
 };
 }

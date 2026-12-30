@@ -91,7 +91,8 @@ class SceneView {
         auto eye = update(nav);
         const bool animated = !animation_.meshes.empty();
         animation_.update(project.root,runtime.assetRevision(),scene.objects,
-                          std::min(.1f,std::chrono::duration<float>(now-previous_).count()),eye.position);
+                          std::min(.1f,std::chrono::duration<float>(now-previous_).count()),eye.position,
+                          fieldOfView_,eye.rotation);
         previous_ = now;
         if (animated || !animation_.meshes.empty()) {
             picker_.invalidate();
@@ -127,8 +128,11 @@ class SceneView {
                         const auto& object = scene.objects[mesh.object];
                         if (!(object.renderMask() & mask)) continue;
                         const auto pose = object.placement().transform();
-                        const auto* paint = pick ? nullptr : surface(mesh.material);
-                        if (paint) {
+                        const auto* paint = pick || mesh.atlas ? nullptr : surface(mesh.material);
+                        if (!pick && mesh.atlas) {
+                            if (auto s=mesh.bindAtlas(runtime.draw(),renderer); !s) return s;
+                            paintTarget.allowTiles=false;
+                        } else if (paint) {
                             paintTarget.paints.push_back(paint);
                             renderer.setSurface({.material=paint},{},0xffffff);
                         }
@@ -140,9 +144,9 @@ class SceneView {
                         auto status = renderer.draw(pose,mesh.vertices.data(),mesh.vertices.size(),
                             mesh.indices.data(),mesh.indices.size(),tint,false,false,[&](auto& a,auto& b,auto& c,unsigned base) {
                                 if (lit) return shade(a,b,c,base);
-                                return pick || paint ? base : light(a,b,c,base);
+                                return pick || paint || mesh.atlas ? base : light(a,b,c,base);
                             });
-                        if (paint) renderer.setSurface({},{},0xffffff);
+                        if (paint || mesh.atlas) renderer.setSurface({},{},0xffffff);
                         if (!status) return status;
                     }
                     return {};
@@ -239,12 +243,18 @@ class SceneView {
                 if (!mesh.showLod || (mesh.animator!=unsigned(edit.index) && mesh.object!=unsigned(edit.index))) continue;
                 using Level = Alpha::Engine::CharacterLod::Level;
                 const auto name = mesh.level==Level::Impostor ? "Sprite" : mesh.level==Level::Reduced ? "Reduced" : "Full";
-                unsigned triangles{};
+                unsigned triangles{}, vertices{};
                 for (const auto& part : animation_.meshes)
-                    if (part.animator==mesh.animator) triangles+=unsigned(part.indices.size()/3);
-                char label[96];
-                std::snprintf(label,sizeof(label),"LOD   %s    %u bones    %u triangles",name,mesh.bones,triangles);
-                Box badge{frame.x+6,frame.y+frame.h-28,std::min(frame.w-12,360),22};
+                    if (part.animator==mesh.animator) {
+                        triangles+=unsigned(part.indices.size()/3);
+                        vertices+=unsigned(part.vertices.size());
+                    }
+                char label[128], detail[36]{};
+                if (mesh.atlas) std::snprintf(detail,sizeof(detail),"   View %u/8",mesh.angle+1);
+                else if (mesh.transition>0) std::snprintf(detail,sizeof(detail),"   Blend %.0f%%",100.*mesh.transition);
+                std::snprintf(label,sizeof(label),"LOD %s   %u tris   %u verts   %u bones   %.1f%% high%s",
+                              name,triangles,vertices,mesh.bones,mesh.coverage*100.,detail);
+                Box badge{frame.x+6,frame.y+frame.h-28,std::min(frame.w-12,550),22};
                 ui.fill(badge,Palette::field);
                 ui.text(badge,label,Palette::heading,true);
                 break;

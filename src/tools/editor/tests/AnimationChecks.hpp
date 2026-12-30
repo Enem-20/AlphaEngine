@@ -3,7 +3,88 @@
 #include "AnimationMotionChecks.hpp"
 
 namespace Editor {
+inline Status checkAnimationGraphGestures(Surface& ui) {
+    AnimationDocument doc;
+    doc.install(AnimationDocument::create(true));
+    AnimationGraph graph;
+    AnimationControls controls;
+    int scroll{};
+    auto frame = [&](PointerState mouse, MouseFrame gestures={}) {
+        ui.begin(nullptr);
+        ui.mouse = mouse;
+        ui.gestures = std::move(gestures);
+        graph.draw(ui,{40,50,720,260},doc,controls,2,scroll);
+    };
+    auto press = [&](float x,float y) { frame({.x=x,.y=y,.down=true,.pressed=true,.inside=true}); };
+    auto hold = [&](float x,float y) { frame({.x=x,.y=y,.down=true,.inside=true}); };
+    auto release = [&](float x,float y) { frame({.x=x,.y=y,.released=true,.inside=true}); };
+    auto drag = [&](float x,float y,float u,float v) {
+        press(x,y);
+        hold(u,v);
+        release(u,v);
+    };
+    auto edge = [&](Anim::Target from, Anim::Target to) {
+        const auto& edges = doc.asset().transitions;
+        return edges.size()==1 && edges[0].from==from && edges[0].to==to &&
+               edges[0].input==2 && edges[0].fade==doc.fade && edges[0].threshold==.5f;
+    };
+    drag(200,129,340,129);
+    if (!edge({0},{1}) || graph.linking()) return fail("Dragging + did not create one state transition");
+    auto first = doc.revision();
+    press(270,129);
+    hold(550,129);
+    if (doc.revision()!=first) return fail("State drag mutated the asset before release");
+    graph.cancel();
+    release(550,129);
+    drag(270,129,100,129); // Self-link.
+    drag(230,129,270,129); // Still over the same wire.
+    drag(270,129,795,129); // Outside the graph.
+    if (doc.revision()!=first || !edge({0},{1})) return fail("Cancelled transition was detached");
+    drag(270,129,550,129);
+    if (!edge({0},{0,true})) return fail("Transition destination did not follow the pointer");
+    doc.undo(false);
+    if (doc.revision()!=first || !edge({0},{1})) return fail("Reconnecting must be a single undo step");
+    drag(230,129,550,129);
+    if (!edge({0,true},{1})) return fail("Transition source did not follow the pointer");
+    doc.undo(false);
+    drag(270,129,280,207);
+    if (!doc.asset().transitions.empty()) return fail("Dropping a transition on the background did not detach it");
+    doc.undo(false);
+    if (doc.revision()!=first || !edge({0},{1})) return fail("Transition detach undo");
+    if (!doc.edit("Finished",[](auto& asset){
+        asset.clips[0].loop = false;
+        asset.transitions[0].trigger = Anim::Trigger::Finished;
+    })) return fail("Cannot prepare a finished transition");
+    const auto finished = doc.revision();
+    drag(230,129,550,129);
+    if (!controls.failed || doc.revision()!=finished || !edge({0},{1}))
+        return fail("Invalid finished transition damaged the original");
+    doc.undo(false);
+    doc.undo(false);
+    drag(54,94,448,169); // Frame the two clips, leaving the tree outside.
+    press(95,125);
+    hold(95,210);
+    graph.cancel();
+    release(95,210);
+    drag(95,125,95,210);
+    if (doc.dirty()) return fail("Workspace layout modified the animation asset");
+    // Use both moved positions. The release position is distinct from the final pointer sample.
+    press(200,214);
+    frame({.x=100,.y=260,.released=true,.inside=true,.releaseX=315,.releaseY=214,
+           .hasEdgePositions=true,.releaseInside=true});
+    if (!edge({0},{1})) return fail("Marquee did not move both selected clips or cancel the first drag");
+    doc.undo(false);
+    frame({.x=95,.y=260,.inside=true},{.pressed=MiddleButton,.held=MiddleButton});
+    frame({.x=145,.y=260,.inside=true},{.held=MiddleButton});
+    frame({.x=145,.y=260,.inside=true});
+    drag(250,214,600,129);
+    if (!edge({0},{0,true})) return fail("Middle pan or isolated tree position is wrong");
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Status checkAnimationMenus(Surface& ui) {
+    if (auto s=checkAnimationGraphGestures(ui); !s) return s;
     AnimationDocument doc;
     doc.install(AnimationDocument::create(true));
     AnimationGraph graph;

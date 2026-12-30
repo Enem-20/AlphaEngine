@@ -158,6 +158,30 @@ template <class S> void checkLayers() {
     for (int i = 0; i < 180; ++i)
         space.tick(dt, [&](unsigned index) { return index ? &ball : &floor; });
     CHECK(std::abs(ball.t.position.y - 1.f) < .001f);
+
+    // A stationary body with gravity off may sleep. Both an external
+    // velocity and moving a fixed support into it must wake it immediately.
+    auto tick = [&] { space.tick(dt, [&](unsigned index) { return index ? &ball : &floor; }); };
+    ball.t.position = {0, 3, 0};
+    ball.body = {.gravity = false};
+    tick();
+    CHECK(space.sleeping());
+    tick();
+    CHECK(space.sleeping() && ball.t.position.y == 3);
+    ball.body.vx = 1;
+    tick();
+    CHECK(!space.sleeping() && ball.t.position.x > 0);
+    ball.body.vx = 0;
+    tick();
+    CHECK(space.sleeping());
+    floor.t.position.y = 2;
+    tick();
+    CHECK(!space.sleeping() && ball.t.position.y > 3);
+    floor.t.position.y = -.5f;
+    tick();
+    ball.body.gravity = true;
+    tick();
+    CHECK(!space.sleeping() && ball.body.vy < 0);
 }
 
 void checkStaticSensors() {

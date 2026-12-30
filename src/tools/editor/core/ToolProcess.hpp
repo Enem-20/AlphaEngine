@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #if defined(_WIN32)
@@ -145,6 +146,9 @@ class ToolProcess {
     void terminate() {
         TerminateJobObject(job_.value, 1);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        // The job can report zero members while the child is still exiting.
+        // Wait for its process handle before reusing resources such as ports.
+        WaitForSingleObject(process_.value, 100);
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
         while (
             QueryInformationJobObject(job_.value, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) &&
@@ -232,8 +236,10 @@ class ToolProcess {
 #endif
 
   public:
+    template<class Sink = std::nullptr_t>
     Alpha::Engine::Status run(Args& args, std::string& output, auto&& stopped, std::string_view tool = "C++26 compiler",
-                              bool binary = false, std::size_t limit = 128 * 1024, std::string_view input = {}) {
+                              bool binary = false, std::size_t limit = 128 * 1024, std::string_view input = {},
+                              Sink sink = nullptr) {
         using Alpha::Engine::fail;
         binary_ = binary;
         const auto name = std::string(tool);
@@ -248,6 +254,7 @@ class ToolProcess {
                 return fail(binary ? name + " cancelled" : "C++26 check cancelled");
             }
             if (const auto n = read(buffer, sizeof(buffer))) {
+                if constexpr (!std::is_same_v<Sink, std::nullptr_t>) sink(std::string_view(buffer, n));
                 if (binary_ && n > limit - output.size()) {
                     if (!code) terminate();
                     return fail(name + " output exceeds size limit");

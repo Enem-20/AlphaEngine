@@ -13,6 +13,7 @@ foreach(header IN ITEMS
         authoring/ImageDecode.hpp
         authoring/AnimationHeader.hpp
         authoring/CharacterLodBake.hpp
+        authoring/CharacterImpostor.hpp
         authoring/CharacterLodFields.hpp
         authoring/WorldFiles.hpp
         authoring/WorldBuilder.hpp

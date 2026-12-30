@@ -5,9 +5,6 @@
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <Alpha/Engine/PortablePhysics.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-#include <Alpha/Engine/AdaptiveUpdate.hpp>
-#endif
 
 namespace Alpha::Engine::Physics {
 #if ALPHA_PHYSICS_FIXED
@@ -28,27 +25,46 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
     };
     detail::GameBuffer<Mass, limit> masses_;
     float unit_{1};
+    bool sleeping_{};
 
-    void read(Body& body, Mass& mass, const auto& transform, const Component& rb) const {
+    // Sleep only a contact-free layer with zero velocity and no effective
+    // gravity. Transform edits or new neighbours must wake the entire layer
+    // before this step's solver, including previously stationary bodies.
+    static bool quiet(const Body& b, const PortableSolver<D, S>& solver) {
+        if (b.sensor) return false;
+        if (b.inverseMass == S{}) return true;
+        for (unsigned k = 0; k < D; ++k)
+            if (b.velocity[k] != S{} || (b.gravityScale != S{} && solver.gravity[k] != S{})) return false;
+        return true;
+    }
+
+    bool read(Body& body, Mass& mass, const auto& transform, const Component& rb) const {
+        bool changed = rb.fixed != (body.inverseMass == S{});
         if (mass.density != rb.density || mass.inverse == S{}) {
             mass.density = rb.density;
             mass.inverse = S(1) / contact::maxOf(S(.001f), S(rb.density) * mass.volume);
         }
         body.inverseMass = rb.fixed ? S{} : mass.inverse;
         auto receive = [&](unsigned axis, float value) {
-            if (value != float(body.position[axis]) * unit_)
+            if (value != float(body.position[axis]) * unit_) {
                 body.position[axis] = S(value / unit_);
+                changed = true;
+            }
         };
         receive(0, transform.position.x);
         receive(1, transform.position.y);
-        if (rb.fixed || rb.vx != float(body.velocity[0]))
-            body.velocity[0] = rb.fixed ? S{} : S(rb.vx);
-        if (rb.fixed || rb.vy != float(body.velocity[1]))
-            body.velocity[1] = rb.fixed ? S{} : S(rb.vy);
+        auto velocity = [&](unsigned axis, float value) {
+            if (rb.fixed) body.velocity[axis] = S{};
+            else if (value != float(body.velocity[axis])) {
+                body.velocity[axis] = S(value);
+                changed = true;
+            }
+        };
+        velocity(0, rb.vx);
+        velocity(1, rb.vy);
         if constexpr (D == 3) {
             receive(2, transform.position.z);
-            if (rb.fixed || rb.vz != float(body.velocity[2]))
-                body.velocity[2] = rb.fixed ? S{} : S(rb.vz);
+            velocity(2, rb.vz);
             body.gravityScale = rb.gravity ? S(1) : S{};
         } else {
             body.gravityScale = S(rb.gravity);
@@ -56,6 +72,7 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
         body.damping = S(rb.damping);
         body.restitution = S(rb.restitution);
         body.friction = S(rb.friction);
+        return changed;
     }
 
   public:
@@ -63,7 +80,8 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
     PortableSolver<D, S> solver;
 
     PortableLayer() { solver.gravity[1] = S(D == 2 ? 9.81f : -9.81f); }
-    void reset() { count_ = used_ = 0; }
+    void reset() { count_ = used_ = 0; sleeping_ = false; }
+    bool sleeping() const { return sleeping_; }
     void inheritSettings(const PortableLayer& other) {
         solver = other.solver;
         unit_ = other.unit_;
@@ -82,11 +100,12 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
         if (count_ == used_)
             order_[count_] = used_++;
         unsigned id = order_[count_++];
+        sleeping_ = false;
         body.user = invalid;
         bodies_[id] = body;
         return id;
     }
-    Body& at(unsigned id) { return bodies_[id]; }
+    Body& at(unsigned id) { sleeping_ = false; return bodies_[id]; }
     bool release(unsigned id) {
         for (unsigned i = 0; i < count_; ++i) {
             if (order_[i] != id) continue;
@@ -97,6 +116,7 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
         return false;
     }
     void step(float dt) {
+        sleeping_ = false;
         solver.advance(bodies_.data(), order_.data(), count_, S(dt), [](const auto&, const auto&, const auto&) {});
     }
     bool contains(unsigned index) const {
@@ -157,15 +177,12 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
     void tick(S dt, auto&& find) {
         unsigned active = 0;
         bool writeBack = false;
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-        bool stationary = D == 3;
-#endif
+        bool stationary = dt > S{} && solver.iterations;
+        bool moved{};
         for (unsigned i = 0; i < count_;) {
             auto& body = bodies_[order_[i]];
             if (body.user == invalid) {
-#if ALPHA_HAS_ADAPTIVE_UPDATE
                 stationary = false;
-#endif
                 if (i != active) {
                     auto id = order_[i];
                     order_[i] = order_[active];
@@ -185,39 +202,27 @@ template <unsigned D, class Component, PhysicsScalar S = SceneScalar> class Port
             }
             if constexpr (requires { obj->active(); }) {
                 if (!obj->active()) {
+                    stationary = false;
                     ++i;
                     continue;
                 }
             }
             auto id = order_[i];
-            bool refresh = true;
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-            if constexpr (D == 3 && requires { obj->id(); }) {
-                // Do not remove a distant body from the active partition: a
-                // nearby dynamic body can hit it on this very step. Only the
-                // fixed body's unchanged input sync can be deferred.
-                if (rb->fixed && body.inverseMass == S{} && !body.sensor &&
-                    AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*obj)) {
-                    const auto p = obj->transform().position;
-                    refresh = float(body.position[0]) != p.x || float(body.position[1]) != p.y ||
-                              float(body.position[2]) != p.z || masses_[id].density != rb->density ||
-                              body.friction != S(rb->friction) || body.restitution != S(rb->restitution) ||
-                              body.damping != S(rb->damping) || body.gravityScale != S(rb->gravity ? 1 : 0);
-                }
-                stationary &= !refresh;
-            }
-            else stationary = false;
-#endif
-            if (refresh) read(body, masses_[id], obj->transform(), *rb);
+            moved |= read(body, masses_[id], obj->transform(), *rb);
+            stationary = stationary && quiet(body, solver);
             writeBack |= body.inverseMass != S{};
             order_[i] = order_[active];
             order_[active++] = id;
             ++i;
         }
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-        if (stationary) return;
-#endif
-        solver.advance(bodies_.data(), order_.data(), active, dt, [](const auto&, const auto&, const auto&) {});
+        if (stationary && !writeBack) {
+            sleeping_ = true;
+            return;
+        }
+        if (sleeping_ && stationary && !moved) return;
+        sleeping_ = stationary;
+        solver.advance(bodies_.data(), order_.data(), active, dt,
+                       [&](const auto&, const auto&, const auto&) { sleeping_ = false; });
         if (!writeBack) return;
         for (unsigned i = 0; i < active; ++i) {
             auto& body = bodies_[order_[i]];

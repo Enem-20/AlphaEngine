@@ -253,16 +253,23 @@ class Workspace {
         if (!path.empty()) report(checkout_.start(Editor::project.root, path), "Checking out " + path.filename().string());
     }
     std::vector<std::filesystem::path> revisionPaths_;
-    void fileActions(std::vector<std::filesystem::path> paths) {
+    void fileActions(std::vector<std::filesystem::path> paths, Vcs::FileAction action = Vcs::FileAction::None) {
         if (paths.empty() || assetsBusy()) return;
         if (paths.front().empty()) return report(fail("Save the scene before using version control"), {});
+        if (action != Vcs::FileAction::None) {
+            auto file = paths.front();
+            if (action == Vcs::FileAction::Checkout && paths.size() == 1 && Vcs::OfflineEdits::active())
+                checkOut(file);
+            else openStudio("VersionStudio", file, {action, std::move(paths)});
+            return;
+        }
         revisionPaths_ = std::move(paths);
         auto point = ui_.absolute({int(ui_.mouse.x), int(ui_.mouse.y), 1, 1});
         revisionMenu_.open(point.x, point.y);
     }
     bool contextOpen() const {
         auto* widget = stages_.get<WidgetEditor>();
-        return revisionMenu_.active() || hierarchyMenu_.active() || graph_.menuActive() || dock_.menuActive() ||
+        return files_.menuActive() || revisionMenu_.active() || hierarchyMenu_.active() || graph_.menuActive() || dock_.menuActive() ||
                (widget && widget->stage.menuActive());
     }
     void resetInspector() {
@@ -1082,7 +1089,6 @@ class Workspace {
         auto& edit = objectDoc().edit;
         if (HierarchyMenu::writes(command) && !requestEdit(objectPath())) return;
         switch (command) {
-        case Action::Versions: fileActions({objectPath()}); return;
         case Action::None: return;
         case Action::New:
         case Action::Empty2D:
@@ -1361,6 +1367,43 @@ class Workspace {
         focusRequested_=true;
         report({}, "Added " + path->key + " (" + std::to_string(path->parts.size()) + " parts) " + path->warning);
     }
+    void projectFiles(Window* window, std::optional<Box> pane) {
+        auto within = [](const auto& path, const auto& file) {
+            auto relative = file.lexically_relative(path);
+            return !relative.empty() && *relative.begin() != "..";
+        };
+        auto modifiedFile = [&](const auto& path) {
+            return (asset_.slicing() && within(path, asset_.path)) || script_.modified(path);
+        };
+        auto closePreview = [&](const auto& path) {
+            stages_.closeFiles([&](const auto& file) { return within(path, file); });
+            if (asset_.active() && within(path, asset_.path)) asset_.close();
+            if (within(path, pendingPreview_)) pendingPreview_.clear();
+        };
+        auto locked = [&](const auto& path) {
+            if (AssetMovePlan::fixed(path.lexically_relative(Editor::project.root).generic_string())) return true;
+            if (!Vcs::OfflineEdits::active()) return false;
+            std::error_code ec;
+            return !std::filesystem::is_directory(path, ec) &&
+                   !Vcs::OfflineEdits::workspaceWritable(Vcs::OfflineEdits::access(path).state);
+        };
+        auto open = [&](const auto& path) { browse(path); };
+        auto result = [&](Status status) {
+            report(std::move(status), componentFiles_.busy() ? "Checking component changes" : "File operation complete");
+        };
+        auto moved = [&](auto& model, FileMoves::Batch moves) { return relocateFiles(model, moves); };
+        if (pane) {
+            files_.draw(ui_, pane->w, pane->y, window, modifiedFile, locked, open, result, moved,
+                        [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); },
+                        [&](const auto& file, const auto& target) { return changeComponent(file, target); });
+        } else {
+            files_.drawMenu(ui_, window, modifiedFile, locked, open, result, moved,
+                            [&](const auto& paths, auto format) {
+                                report(conversion_.start(output_, paths, format), "Converting UI");
+                            }, [&](const auto& paths, auto action) { fileActions(paths, action); });
+        }
+    }
+
     void project(int width, int bottom, Window* window) {
         auto& edit = document_.edit;
         auto& scenes = edit.data.scenes;
@@ -1396,18 +1439,6 @@ class Workspace {
             } else if (script_.active) {
                 if (ui_.button({4, bottom + 31, width - 8, 22}, "Back to game   Ctrl+W")) dispatch(Cmd::Close);
             } else ui_.text({5, bottom + 31, width - 10, 22}, "Open C++, Lua or UI", dim);
-            auto within = [](const auto& path, const auto& file) {
-                auto relative = file.lexically_relative(path);
-                return !relative.empty() && *relative.begin() != "..";
-            };
-            auto modifiedFile = [&](const auto& path) {
-                return (asset_.slicing() && within(path, asset_.path)) || script_.modified(path);
-            };
-            auto closePreview = [&](const auto& path) {
-                stages_.closeFiles([&](const auto& file) { return within(path, file); });
-                if (asset_.active() && within(path, asset_.path)) asset_.close();
-                if (within(path, pendingPreview_)) pendingPreview_.clear();
-            };
             int fileTop = bottom + 56;
             if (idle && (componentFiles_.available(false) || componentFiles_.available(true))) {
                 for (bool redo : {false, true})
@@ -1416,23 +1447,7 @@ class Workspace {
                         componentUndo(redo);
                 fileTop += 24;
             }
-            files_.draw(ui_, width, fileTop, window, modifiedFile,
-                        [&](const auto& path) {
-                            if (AssetMovePlan::fixed(path.lexically_relative(Editor::project.root).generic_string())) return true;
-                            if (!Vcs::OfflineEdits::active()) return false;
-                            std::error_code ec;
-                            return !std::filesystem::is_directory(path, ec) &&
-                                   !Vcs::OfflineEdits::workspaceWritable(Vcs::OfflineEdits::access(path).state);
-                        },
-                        [&](const auto& path) { browse(path); },
-                        [&](Status status) { report(std::move(status), componentFiles_.busy() ?
-                            "Checking component changes" : "File operation complete"); },
-                        [&](auto& model, FileMoves::Batch moves) { return relocateFiles(model, moves); },
-                        [&](const auto& path) { closePreview(path); return script_.fileRemoved(path); },
-                        [&](const auto& paths, auto format) {
-                            report(conversion_.start(output_, paths, format), "Converting UI");
-                        }, [&](const auto& file, const auto& target) { return changeComponent(file, target); },
-                        [&](const auto& entries) { fileActions(entries); });
+            projectFiles(window, Box{0, fileTop, width, 0});
             return;
         }
         files_.cancel();
@@ -2771,6 +2786,7 @@ class Workspace {
             if (confirming || reviewing || finding || history_.open || play_.playing() || dropdownOpen() ||
                 platforms_ || themes_.active() || extensions_.active() || menu_.active()) {
                 hierarchyMenu_.close();
+                files_.closeMenu();
                 revisionMenu_.close();
                 graph_.closeMenu();
                 dock_.closeMenu();
@@ -2782,26 +2798,25 @@ class Workspace {
                     ui_.mouse.pressed = false;
                     ui_.gestures.pressed = 0;
                 }
-                const auto* input = contextMenu ? window : nullptr;
-                if (revisionMenu_.active()) {
+                auto* input = contextMenu ? window : nullptr;
+                if (files_.menuActive()) projectFiles(input, std::nullopt);
+                else if (revisionMenu_.active()) {
                     const bool single = revisionPaths_.size() == 1;
                     const bool draft = single && Vcs::OfflineEdits::drafted(revisionPaths_.front());
                     auto action = revisionMenu_.draw(ui_, input, {.single = single, .draft = draft});
-                    if (action == Vcs::FileAction::Checkout && single && Vcs::OfflineEdits::active())
-                        checkOut(revisionPaths_.front());
-                    else if (action != Vcs::FileAction::None) {
-                        auto file = revisionPaths_.front();
-                        openStudio("VersionStudio", file, {action, std::move(revisionPaths_)});
-                    }
+                    if (action != Vcs::FileAction::None) fileActions(std::move(revisionPaths_), action);
                     if (!revisionMenu_.active()) revisionPaths_.clear();
                 } else if (graph_.menuActive()) graph_.drawMenu(script_, ui_, input);
                 else if (dock_.menuActive()) dock_.drawMenu(input);
                 else if (widget && widget->stage.menuActive()) {
                     if (widget->stage.drawMenu(ui_, input)) openSource(widget->path());
                 } else {
-                    auto command = hierarchyMenu_.draw(ui_, objectDoc(), input, !editableScene(), Vcs::OfflineEdits::active());
-                    if (command != HierarchyMenu::Action::None) {
-                        hierarchyAction(command, hierarchyMenu_.placement());
+                    const bool versions = Vcs::OfflineEdits::active();
+                    auto command = hierarchyMenu_.draw(ui_, objectDoc(), input, !editableScene(), versions,
+                                                       versions && Vcs::OfflineEdits::drafted(objectPath()));
+                    if (command.revision != Vcs::FileAction::None) fileActions({objectPath()}, command.revision);
+                    else if (command.local != HierarchyMenu::Action::None) {
+                        hierarchyAction(command.local, hierarchyMenu_.placement());
                         syncStages();
                     }
                 }

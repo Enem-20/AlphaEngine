@@ -5,6 +5,28 @@
 #include <cstdint>
 
 namespace Alpha::Engine::Animation {
+// The importer and the runtime use the same camera order and cell layout.
+struct CharacterAtlas {
+    static constexpr unsigned columns=4, rows=2;
+    static constexpr float d=.70710678118f;
+    static constexpr Vec3 views[columns*rows]{
+        {0,0,1}, {d,0,d}, {1,0,0}, {d,0,-d},
+        {0,0,-1}, {-d,0,-d}, {-1,0,0}, {-d,0,d}
+    };
+    const char* material{};
+    float width{}, height{}, bottom{};
+
+    static unsigned angle(Vec3 local) {
+        unsigned best=0;
+        float score=local.z;
+        for (unsigned i=1;i<columns*rows;++i) {
+            const float alignment=local.x*views[i].x+local.z*views[i].z;
+            if (alignment>score) { best=i; score=alignment; }
+        }
+        return best;
+    }
+};
+
 // Joints address a compact palette. One joint may have a different bind in another mesh.
 struct Joint {
     unsigned bone{};
@@ -44,12 +66,34 @@ struct Skin {
         }
         return true;
     }
+    template<bool normals = true>
     bool deform(std::span<const Matrix> matrices, std::span<ModelVertex> output) const {
         using namespace motion;
         if (weights.size() != vertices.size() || output.size() < vertices.size()) return false;
+        const Matrix* last{};
+        bool translation{};
         for (unsigned i = 0; i < vertices.size(); ++i) {
-            auto v = vertices[i];
+            const auto& v = vertices[i];
             const auto& w = weights[i];
+            if constexpr (!normals) {
+                // Flat lighting consumes positions and UVs only. Rigid parts
+                // need no accumulation, and adjacent vertices often share a joint.
+                if (scalar::one(w.values[0]) && scalar::zero(w.values[1]) &&
+                    scalar::zero(w.values[2]) && scalar::zero(w.values[3])) {
+                    if (w.joints[0] >= matrices.size()) return false;
+                    const auto& m = matrices[w.joints[0]];
+                    if (last != &m) {
+                        last = &m;
+                        translation = m.translationOnly();
+                    }
+                    const auto p = translation ? Vec3{scalar::zero(m.origin.x) ? v.x : v.x+m.origin.x,
+                                                       scalar::zero(m.origin.y) ? v.y : v.y+m.origin.y,
+                                                       scalar::zero(m.origin.z) ? v.z : v.z+m.origin.z}
+                                               : m.point({v.x,v.y,v.z});
+                    output[i] = {p.x,p.y,p.z,v.nx,v.ny,v.nz,v.u,v.v};
+                    continue;
+                }
+            }
             Vec3 position{}, normal{};
             for (unsigned k = 0; k < 4; ++k) {
                 float influence = w.values[k];
@@ -57,15 +101,18 @@ struct Skin {
                 if (w.joints[k] >= matrices.size()) return false;
                 const auto& m = matrices[w.joints[k]];
                 const auto p = m.point({v.x,v.y,v.z});
-                const auto n = m.direction({v.nx,v.ny,v.nz});
                 position.x += influence*p.x;
                 position.y += influence*p.y;
                 position.z += influence*p.z;
-                normal.x += influence*n.x;
-                normal.y += influence*n.y;
-                normal.z += influence*n.z;
+                if constexpr (normals) {
+                    const auto n = m.direction({v.nx,v.ny,v.nz});
+                    normal.x += influence*n.x;
+                    normal.y += influence*n.y;
+                    normal.z += influence*n.z;
+                }
             }
-            normal = unit(normal);
+            if constexpr (normals) normal = unit(normal);
+            else normal = {v.nx,v.ny,v.nz};
             output[i] = {position.x,position.y,position.z,normal.x,normal.y,normal.z,v.u,v.v};
         }
         return true;
@@ -100,6 +147,7 @@ struct Skin {
         }
         return true;
     }
+    template<bool normals = true>
     bool apply(std::span<const Pose> pose, std::span<Matrix> scratch, auto& drawable,
                auto* material, bool gpu = hardware()) const {
         if (drawable.vertices.size() != vertices.size() || !palette(pose,scratch)) return false;
@@ -115,7 +163,7 @@ struct Skin {
                 return true;
             }
         }
-        return !gpu && deform(scratch.first(joints.size()),{drawable.vertices.data(),drawable.vertices.size()});
+        return !gpu && deform<normals>(scratch.first(joints.size()),{drawable.vertices.data(),drawable.vertices.size()});
     }
 };
 }

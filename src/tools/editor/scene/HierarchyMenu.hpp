@@ -1,6 +1,7 @@
 #pragma once
 #include "ContextMenu.hpp"
 #include "SceneEdits.hpp"
+#include "vcs/RevisionMenu.hpp"
 
 namespace Editor {
 class HierarchyMenu {
@@ -9,13 +10,14 @@ class HierarchyMenu {
         None, New, Empty2D, Empty3D, Child, Focus, Rename, Duplicate, Detach, Delete,
         CreateOrigin, ViewOrigin, ApplyOrigin, RevertOrigin, UnpackOrigin, AddComponent,
         ResetView, ToggleGrid, ToggleSnap, NewScene2D, NewScene3D, RenameScene, DeleteScene,
-        ViewUI, IsolateUI, OpenSource, Versions
+        ViewUI, IsolateUI, OpenSource
     };
     struct Point { int x, y; };
 
   private:
-    ContextMenu<Action> menu_;
-    std::vector<ContextMenu<Action>::Item> items_;
+    using Command = Vcs::ContextCommand<Action>;
+    ContextMenu<Command> menu_;
+    std::vector<ContextMenu<Command>::Item> items_;
     const Document* document_{};
     std::uint64_t revision_{};
     int page_{}, index_{};
@@ -109,22 +111,27 @@ class HierarchyMenu {
         switch (action) {
         case Action::Focus: case Action::ResetView: case Action::ToggleGrid: case Action::ToggleSnap:
         case Action::ViewOrigin: case Action::ViewUI: case Action::IsolateUI: case Action::OpenSource:
-        case Action::Versions: case Action::None: return false;
+        case Action::None: return false;
         default: return true;
         }
     }
-    Action draw(Surface& ui, Document& doc, const Window* window, bool readOnly = false, bool versions = false) {
+    Command draw(Surface& ui, Document& doc, const Window* window, bool readOnly = false, bool versions = false,
+                 bool draft = false) {
         if (document_ != &doc || revision_ != doc.revision() || page_ != doc.edit.page || index_ != doc.edit.index ||
             selection_ != doc.edit.selection() || (ui.gestures.pressed & Editor::RightButton)) {
             close();
             return {};
         }
-        if (versions && (items_.empty() || items_.back().action != Action::Versions))
-            items_.push_back({"Version Control", ">", Action::Versions});
         if (readOnly)
             for (auto& item : items_)
-                if (writes(item.action)) item.enabled = false;
-        return menu_.draw(ui, window, items_);
+                if (writes(item.action.local)) item.enabled = false;
+        if (!versions) return menu_.draw(ui, window, items_);
+        const Vcs::RevisionMenu::Options options{.draft = draft};
+        const auto commands = Vcs::RevisionMenu::commands<Command>(options);
+        items_.push_back({"Version Control", {}, {}, true, options.visible(commands), 270});
+        auto choice = menu_.draw(ui, window, items_);
+        items_.pop_back();
+        return choice;
     }
 };
 }

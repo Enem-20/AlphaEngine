@@ -6,6 +6,50 @@
 #include <array>
 
 namespace Editor {
+inline Status checkSubmenus(Surface& ui) {
+    using Menu = ContextMenu<int>;
+    const Menu::Item first[]{{"Disabled", {}, 1, false}, {"A2", {}, 2}, {"A3", {}, 3}};
+    const Menu::Item second[]{{"B1", {}, 4}};
+    const Menu::Item rows[]{{"A", {}, 0, true, first, 140}, {"B", {}, 0, true, second, 140},
+                            {"Disabled", {}, 0, false, second, 140}, {"End", {}, 5}};
+    Menu menu;
+    auto draw = [&](int x, int y, bool press = false) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=float(y), .pressed=press, .inside=true};
+        return menu.draw(ui, Box{0,0,600,400}, rows, 160);
+    };
+    menu.open(20, 20);
+    // Cross the next group diagonally towards the final row of A.
+    if (draw(30,30) || draw(156,58) || draw(179,64) || draw(200,74,true) != 3 || menu.active())
+        return fail("Diagonal motion lost the hovered submenu");
+    menu.open(20, 20);
+    if (draw(30,30) || draw(30,52) || draw(200,52,true) != 4 || menu.active())
+        return fail("Vertical motion did not switch menu groups");
+    menu.open(20, 20);
+    if (draw(30,30) || draw(30,74) || draw(200,74,true) || menu.active())
+        return fail("Disabled group retained active children");
+    menu.open(590, 390);
+    // At the lower right the menu opens to the left, within the clip.
+    if (draw(480,318,true) || !menu.active() || draw(420,340,true) != 2)
+        return fail("Click failed to open a left-facing submenu");
+    menu.open(20, 20);
+    menu.key(MenuKey::Down, rows);
+    menu.key(MenuKey::Right, rows);
+    if (menu.key(MenuKey::Accept, rows) != 2) return fail("Keyboard selected a disabled child");
+    menu.open(20, 20);
+    menu.key(MenuKey::Down, rows);
+    menu.key(MenuKey::Accept, rows);
+    menu.key(MenuKey::Left, rows);
+    menu.key(MenuKey::Down, rows);
+    menu.key(MenuKey::Right, rows);
+    if (menu.key(MenuKey::Accept, rows) != 4) return fail("Keyboard submenu navigation lost its parent");
+    menu.open(20, 20);
+    draw(30,30);
+    if (draw(410,318,true) || menu.active()) return fail("Outside click left the submenu open");
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Status checkDockViewport() {
     auto runtime = Runtime::create(Config{.workers = 1, .headless = true});
     if (!runtime) return fail(runtime.error());
@@ -98,6 +142,6 @@ inline Status checkDockViewport() {
         if (!picked) return fail("Dock popup exceeded the visible part of its document");
         if (auto s = ui.finish(); !s) return s;
     }
-    return {};
+    return checkSubmenus(ui);
 }
 }

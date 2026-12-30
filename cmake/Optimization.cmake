@@ -184,7 +184,12 @@ function(alpha_apply_optimization target)
 
     if(ALPHA_OPTIMIZATION STREQUAL "AUTO")
 
-        if(ALPHA_PLATFORM STREQUAL "PS1" OR
+        # The installed SDK and in-tree games both import psn00bsdk.
+        # Keep hot loops at -O2 but limit code duplication in the final
+        # link. Libraries still use the smaller size-oriented profile.
+        if(TARGET psn00bsdk AND type STREQUAL "EXECUTABLE")
+            set(release -O2 --param=inline-unit-growth=5 -finline-limit=50)
+        elseif(ALPHA_PLATFORM STREQUAL "PS1" OR
            ALPHA_MANAGED_TARGET STREQUAL "ps1-mipsel")
             set(release -Os)
         else()

@@ -1,4 +1,5 @@
 #pragma once
+#include <Alpha/Engine/FixedMath.hpp>
 
 #include <Alpha/Engine/AnimationMotion.hpp>
 #include <Alpha/Engine/Animator.hpp>
@@ -31,27 +32,37 @@ struct MotionLink {
         visit("ragdoll", v.ragdoll);
         visit("ragdollFade", v.ragdollFade);
     }
+    static bool finiteSpeed(Vec3 velocity) {
+#if ALPHA_PS1
+        // Below 2^63 per axis the sum of squares cannot overflow binary32.
+        constexpr unsigned bound = std::bit_cast<unsigned>(0x1p63f);
+        if ((std::bit_cast<unsigned>(velocity.x)&0x7fffffffu) < bound &&
+            (std::bit_cast<unsigned>(velocity.z)&0x7fffffffu) < bound) return true;
+#endif
+        return std::isfinite(velocity.x*velocity.x + velocity.z*velocity.z);
+    }
     bool valid() const {
         return idle >= -1 && walk >= -1 && run >= -1 && jump >= -1 &&
-               walkSpeed > 0 && runSpeed > walkSpeed && fade >= 0 && ragdollFade >= 0 &&
-               std::isfinite(runSpeed + fade + ragdollFade) && std::isfinite(velocity.x*velocity.x + velocity.z*velocity.z) &&
-               std::isfinite(velocity.y) && blend >= 0 && blend <= 1 && state <= State::Jump;
+               FixedMath::positive(walkSpeed) && runSpeed > walkSpeed &&
+               FixedMath::nonnegative(fade) && FixedMath::nonnegative(ragdollFade) &&
+               FixedMath::finiteSum(runSpeed, fade, ragdollFade) && finiteSpeed(velocity) &&
+               std::isfinite(velocity.y) && FixedMath::nonnegative(blend) && blend <= 1 && state <= State::Jump;
     }
     static float horizontal(Vec3 v) { return motion::horizontal(v); }
     float speed() const { return horizontal(velocity); }
-    float weight() const { return blend * blend * (3 - 2 * blend); }
+    float weight() const { return scalar::zero(blend) ? 0 : blend * blend * (3 - 2 * blend); }
 
     // Keep the ramp reversible, including a second hit during recovery.
     void advance(float dt, bool released = false) {
-        if (!(ragdoll || released || blend)) return;
+        if (!ragdoll && !released && scalar::zero(blend)) return;
         const float step = ragdollFade > 0 ? dt / ragdollFade : 1;
         blend = ragdoll || released ? std::min(1.f, blend + step) : std::max(0.f, blend - step);
     }
     // Hysteresis on deceleration keeps noisy contacts from restarting a fade.
     void select(Animator& animator, float pace) {
         if (!grounded) state = State::Jump;
-        else if (pace >= runSpeed * (state == State::Run ? .9f : 1.f)) state = State::Run;
-        else if (pace >= walkSpeed * (state == State::Walk || state == State::Run ? .8f : 1.f)) state = State::Walk;
+        else if (pace >= (state == State::Run ? runSpeed * .9f : runSpeed)) state = State::Run;
+        else if (pace >= (state == State::Walk || state == State::Run ? walkSpeed * .8f : walkSpeed)) state = State::Walk;
         else state = State::Idle;
         animator.input0 = pace;
         animator.input1 = grounded ? 1.f : 0.f;

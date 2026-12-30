@@ -4,6 +4,8 @@
 #include <numeric>
 #include "BuildResults.hpp"
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/System.hpp>
+#include "EditorProject.hpp"
 
 namespace Editor {
 void ProfilerPanel::chart(Surface& ui, Box box, const Profiler::History& history) const {
@@ -186,21 +188,68 @@ static Box simulateLink(Surface& ui, Box box, Alpha::Engine::Net::Simulation& li
     return {box.x,top,box.w,std::max(0,bottom-top)};
 }
 
+static std::filesystem::path multiplayerExecutable(bool useProject) {
+    std::filesystem::path file;
+    if (useProject) {
+        const auto name = std::filesystem::path(project.name);
+        if (!name.has_filename() || name.has_parent_path()) return {};
+        file = project.root / "build/editor-game-release/bin" / name;
+    } else if (auto base = Alpha::Engine::executableDirectory(nullptr)) file = *base / "AlphaServer";
+#if defined(_WIN32)
+    file += ".exe";
+#endif
+    return file;
+}
+
 void ProfilerPanel::network(Surface& ui, Box box) {
     box=simulateLink(ui,box,link_);
+    if (box.h<22 || box.w<246) return;
+    NetworkLaunch::State remote;
+    if (launch_.started()) launch_.poll(remote);
+    const bool idle = !remote.running;
+    int x = box.x;
+    auto button = [&](int width, std::string_view title, bool enabled, bool active=false) {
+        const Box area{x,box.y,width-2,21};
+        x += width;
+        return ui.button(area, title, active, enabled);
+    };
+    if (button(66,projectServer_?"Project":"Sample",idle,projectServer_)) projectServer_=!projectServer_;
+    if (button(22,"-",idle && clients_>1)) --clients_;
+    ui.text({x,box.y,18,21},std::to_string(clients_),Palette::heading,true);
+    x+=18;
+    if (button(22,"+",idle && clients_<8)) ++clients_;
+    if (button(62,bots_?"Bots":"Players",idle,bots_)) bots_=!bots_;
+    if (button(56,idle?"Run":"Stop",true,!idle)) {
+        if (idle) launch_.start(multiplayerExecutable(projectServer_),clients_,bots_,link_);
+        else launch_.stop();
+        offset_=0;
+        return;
+    }
+    if (box.w<510) {
+        box.y+=24;
+        box.h-=24;
+        x=box.x;
+    }
+    if (box.h>=21) ui.text({x+2,box.y,box.x+box.w-x-2,21},
+        remote.message.empty() ? "Local clients   /   Start server + clients" : std::string_view(remote.message),
+        idle && !remote.message.empty() ? Palette::warning : Palette::muted);
+    box.y+=24;
+    box.h-=24;
     if (box.h<20) return;
-    const auto& profile = profiler_.network();
+    const auto& profile = idle ? profiler_.network() : remote.profile;
     if (!profile.active()) {
-        ui.text({box.x + 2, box.y, box.w - 4, 19}, recording() ? "Waiting for session in Play" : "Play + Record for network stats", Palette::muted);
+        ui.text({box.x + 2, box.y, box.w - 4, 19}, !idle ? "Waiting for server data" :
+            recording() ? "Waiting for session in Play" : "Play + Record for network stats", Palette::muted);
         return;
     }
     const auto& m = profile.latest();
     const auto& latency = profiler_.latencyHistory();
-    const bool split = box.w >= 560 && latency.count;
+    const bool split = idle && box.w >= 560 && latency.count;
     const int width = split ? 316 : box.w;
     const int rows = std::max(0, box.h / 20);
-    constexpr int lines = 12;
-    offset_ = std::clamp(offset_ - ui.scroll(box), 0, std::max(0, lines - rows));
+    const auto traffic = profile.traffic.entries();
+    const int lines = 14 + int(traffic.size()) + !traffic.empty();
+    offset_ = std::clamp(offset_ + ui.scroll(box), 0, std::max(0, lines - rows));
     int row = -offset_;
     auto line = [&](unsigned color, const char* format, auto... args) {
         const int i = row++;
@@ -210,10 +259,16 @@ void ProfilerPanel::network(Surface& ui, Box box) {
         ui.text({box.x + 2, box.y + i * 20, width - 4, 19}, text, color);
     };
     line(Palette::heading, "Peers %u   Pending %u", m.peers, m.pending);
-    if (latency.count) line(Palette::heading, "RTT %.1f ms   P95 %.1f ms", m.rttMs, latency.p95());
+    if (!traffic.empty()) line(Palette::heading, "Component    Out / In (KiB)");
+    for (const auto& item : traffic)
+        line(Palette::text, "%s   %.2f / %.2f", item.name, item.sentBytes/1024., item.receivedBytes/1024.);
+    if (!idle && m.rttSamples) line(Palette::heading, "RTT %.1f ms", m.rttMs);
+    else if (idle && latency.count) line(Palette::heading, "RTT %.1f ms   P95 %.1f ms", m.rttMs, latency.p95());
     else line(Palette::muted, "No RTT samples");
     line(Palette::text, "Simulated drops %u   Delayed %u", m.simulatedDrops, m.delayed);
     line(Palette::text, "Full %u   Delta %u", m.fullUpdates, m.deltaUpdates);
+    line(Palette::text, "Fragments   %u out   %u in", m.fragmentsSent, m.fragmentsReceived);
+    line(Palette::text, "Reliable   %u / %u    Retries %u", m.reliableSent, m.reliableReceived, m.retries);
     line(Palette::text, "Objects %u   Resyncs %u", m.worldObjects, m.resyncs);
     line(Palette::text, "Out %.2f KiB/s   In %.2f KiB/s", profile.perSecond.sentKiB, profile.perSecond.receivedKiB);
     line(Palette::secondary, "Sent %u   %.1f KiB", m.sentPackets, m.sentBytes / 1024.);
@@ -222,7 +277,7 @@ void ProfilerPanel::network(Surface& ui, Box box) {
     line(Palette::text, "Stale %u   Rejected %u", m.stale, m.rejected);
     line(Palette::text, "Corrections %u   Replay %u", m.corrections, m.replayed);
     line(Palette::text, "Reconnects %u", m.reconnects);
-    if (latency.count) {
+    if (idle && latency.count) {
         const int left = split ? width + 6 : 0, top = split ? 0 : lines * 20;
         if (box.h - top >= 16) chart(ui, {box.x + left, box.y + top, box.w - left, box.h - top}, latency);
     }

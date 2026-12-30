@@ -170,14 +170,17 @@ public:
             }
             return src;
         }
+        // Dense small batches spend more time scanning empty buckets than
+        // sorting. Keep full key precision, but bound each pass to 7 bits.
+        constexpr unsigned radix = 128;
         while (varying) {
             const unsigned shift = std::countr_zero(varying);
-            varying &= ~(511u << shift);
-            IndexType offsets[512]{};
-            auto digit = [&](unsigned i) { return (key(i) >> shift) & 511; };
+            varying &= ~((radix-1) << shift);
+            IndexType offsets[radix]{};
+            auto digit = [&](unsigned i) { return (key(i) >> shift) & (radix-1); };
             for (unsigned i = 0; i < count; ++i) ++offsets[digit(i)];
             unsigned position = 0;
-            for (unsigned j = 512; j--;) {
+            for (unsigned j = radix; j--;) {
                 const auto n = offsets[j];
                 offsets[j] = position;
                 position += n;

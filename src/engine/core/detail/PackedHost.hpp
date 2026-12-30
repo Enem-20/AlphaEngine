@@ -14,17 +14,17 @@ public:
         return session_->sceneRevision;
     }
     [[nodiscard]] Result<unsigned long long> membershipRevision() const {
-        if (auto status = session_->access().requireOwner(); !status) return fail(status.error());
+        if (auto error = session_->access().ownerError()) return fail(error);
         const auto* objects = session_->active->objects.value;
         return (session_->sceneRevision << 32) | (objects ? objects->membershipRevision() : 0u);
     }
     template<class T> bool mayHaveComponent() const noexcept {
         if constexpr (std::is_same_v<std::remove_cv_t<T>, Transform>) return true;
-        if (!session_->access().requireOwner()) return true;
+        if (session_->access().ownerError()) return true;
         return session_->scene().template has<std::remove_cv_t<T>>();
     }
     template<class... T, class F> void each(F&& fn) {
-        if (!session_->access().requireOwner()) return;
+        if (session_->access().ownerError()) return;
         session_->scene().eachVisible<T...>([&](unsigned id) { return !session_->creations.hidden(id); },
                                               static_cast<F&&>(fn));
     }
@@ -50,7 +50,7 @@ public:
     }
 #endif
     GameObject* findObject(unsigned long long id) noexcept {
-        if (!session_->access().requireOwner() || id > ~0u || session_->creations.hidden(id)) return nullptr;
+        if (session_->access().ownerError() || id > ~0u || session_->creations.hidden(id)) return nullptr;
         return session_->scene().findObject(static_cast<unsigned>(id));
     }
     [[nodiscard]] Status destroyObject(unsigned long long id) {

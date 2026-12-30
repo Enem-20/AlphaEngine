@@ -42,7 +42,7 @@ inline Status checkHierarchyTree(Surface& ui) {
     auto choose = [&](int y) {
         pointer(90, y);
         ui.mouse.pressed = true;
-        return menu.draw(ui, doc, nullptr);
+        return menu.draw(ui, doc, nullptr).local;
     };
     context(106, false);
     if (menu.active()) return fail("Hierarchy commands available during Play");

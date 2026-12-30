@@ -77,6 +77,11 @@ Status GameAudio::activate() {
 }
 
 Status GameAudio::transfer(const void* adpcm, unsigned, unsigned blocks) {
+    // The runtime reserves the sound bank at startup. Only a validated
+    // upload needs a mixer and a physical playback device.
+    if (!state_) {
+        if (auto status = activate(); !status) return status;
+    }
     const auto* data = static_cast<const unsigned char*>(adpcm);
     constexpr int coefficients[][2]{{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
     const unsigned count = blocks * 28;
@@ -120,6 +125,7 @@ void GameAudio::release(unsigned slot) {
 }
 
 void GameAudio::deactivate() {
+    if (!state_) return;
     SDL_DestroyAudioStream(state_->stream);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
     delete state_;

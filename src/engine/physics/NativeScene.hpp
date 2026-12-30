@@ -1,10 +1,6 @@
 #pragma once
-#include <Alpha/Engine/SimulationFeatures.hpp>
 #include <Alpha/Contracts/Transform.hpp>
 #include <Alpha/Engine/RigidBody.hpp>
-#if ALPHA_HAS_ADAPTIVE_UPDATE
-#include <Alpha/Engine/AdaptiveUpdate.hpp>
-#endif
 #include <memory>
 #include <vector>
 #include <algorithm>
@@ -28,9 +24,7 @@ template<class Adapter> class Layer {
         typename Adapter::Pose pose;
         Component previous;
         bool active{true};
-#if ALPHA_HAS_ADAPTIVE_UPDATE
         bool sleeping{};
-#endif
     };
     std::unique_ptr<World> world_;
     std::vector<Entry> entries_;
@@ -84,20 +78,18 @@ template<class Adapter> class Layer {
             if (!active) return false;
             auto pose = adapter_.pose(obj->transform());
             bool moved = pose != e.pose;
-#if ALPHA_HAS_ADAPTIVE_UPDATE
             if constexpr (requires { adapter_.sleeping(e.body); }) {
                 e.sleeping = false;
-                if (!moved && !rb->fixed && !e.previous.fixed && adapter_.sleeping(e.body) &&
-                    AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*obj)) {
+                if (!moved && !rb->fixed && !e.previous.fixed && adapter_.sleeping(e.body)) {
                     const auto& old = e.previous;
-                    e.sleeping = rb->vx == old.vx && rb->vy == old.vy && rb->vz == old.vz &&
+                    e.sleeping = rb->vx == old.vx && rb->vy == old.vy &&
                                  rb->gravity == old.gravity && rb->lockRotation == old.lockRotation &&
                                  rb->density == old.density && rb->friction == old.friction &&
                                  rb->damping == old.damping && rb->restitution == old.restitution;
+                    if constexpr (requires { rb->vz; }) e.sleeping &= rb->vz == old.vz;
                     if (e.sleeping) return false;
                 }
             }
-#endif
             adapter_.update(e.body, *rb, e.previous, moved);
             if (moved) adapter_.move(e.body, pose);
             if (rb->fixed) {
@@ -116,11 +108,9 @@ template<class Adapter> class Layer {
         world_->step(dt);
         for (auto& e : entries_) {
             if (!e.active || e.previous.fixed) continue;
-#if ALPHA_HAS_ADAPTIVE_UPDATE
             // A collision can wake the body during world_->step.
             if constexpr (requires { adapter_.sleeping(e.body); })
                 if (e.sleeping && adapter_.sleeping(e.body)) continue;
-#endif
             auto* obj = find(e.index);
             auto* rb = obj ? obj->template getComponent<Component>() : nullptr;
             if (!rb) continue;
@@ -157,6 +147,7 @@ struct Plane {
         return id;
     }
     static bool valid(Handle id) { return b2Body_IsValid(id); }
+    static bool sleeping(Handle id) { return !b2Body_IsAwake(id); }
     static void destroy(World&, Handle id) { b2DestroyBody(id); }
     static void enable(Handle id, bool on) { on ? b2Body_Enable(id) : b2Body_Disable(id); }
     static void velocity(Handle id, const Component& rb) { b2Body_SetLinearVelocity(id, {rb.vx, rb.vy}); }

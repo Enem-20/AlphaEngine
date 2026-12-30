@@ -1,4 +1,5 @@
 #pragma once
+#include <Alpha/Engine/FixedMath.hpp>
 #include <Alpha/Engine/SimulationFeatures.hpp>
 
 #include <Alpha/Engine/AI.hpp>
@@ -36,7 +37,7 @@ struct Npc {
     Physics::CharacterController3D capsule(const auto& object) const {
         if (auto* shape = object.template getComponent<Physics::CharacterController3D>()) return *shape;
         Physics::CharacterController3D shape{radius, height};
-        shape.skin = std::min(shape.skin, radius * .5f);
+        if (radius < 2 * shape.skin) shape.skin = radius * .5f;
         return shape;
     }
 
@@ -64,11 +65,13 @@ struct Npc {
             return false;
 #endif
         const auto& p = perception;
-        return speed >= 0 && chaseSpeed >= 0 && stopDistance >= 0 && radius > 0 && height >= 2 * radius &&
-               horizon > 0 && p.sight >= 0 && p.hearing >= 0 && p.remember >= 0 && p.minDot >= -1 && p.minDot <= 1 &&
-               std::isfinite(speed + chaseSpeed + stopDistance + height + horizon + p.sight + p.hearing + p.remember) &&
+        return FixedMath::nonnegative(speed) && FixedMath::nonnegative(chaseSpeed) &&
+               FixedMath::nonnegative(stopDistance) && Physics::limits::capsule(radius, height) &&
+               FixedMath::positive(horizon) && FixedMath::nonnegative(p.sight) && FixedMath::nonnegative(p.hearing) &&
+               FixedMath::nonnegative(p.remember) && std::abs(p.minDot) <= 1 &&
+               FixedMath::finiteSum(speed, chaseSpeed, stopDistance, height, horizon, p.sight, p.hearing, p.remember) &&
                Physics::query::finite(velocity) && Physics::query::finite(focus.position) &&
-               focus.age >= 0 && std::isfinite(focus.age) && focus.sense <= Observation::Sight && mode <= Mode::Traversing;
+               FixedMath::nonnegative(focus.age) && focus.sense <= Observation::Sight && mode <= Mode::Traversing;
     }
 };
 
@@ -105,7 +108,8 @@ struct Patrol {
         visit("x4", v.points[3].x); visit("y4", v.points[3].y); visit("z4", v.points[3].z);
     }
     bool valid() const {
-        if (count > points.size() || !(pause >= 0 && waiting >= 0 && std::isfinite(pause + waiting))) return false;
+        if (count > points.size() || !(FixedMath::nonnegative(pause) && FixedMath::nonnegative(waiting) &&
+                                       FixedMath::finiteSum(pause, waiting))) return false;
         for (unsigned i = 0; i < count; ++i)
             if (!Physics::query::finite(points[i])) return false;
         return true;

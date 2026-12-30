@@ -244,6 +244,104 @@ void groupInstances() {
     CHECK(!frame.groupInstances);
 }
 
+void sharedGeometry(Host host) {
+    Meshes geometry(2);
+    Snapshot frame(2), retained(2);
+    RenderQuality quality{.batchInstances=true};
+    auto add = [&](unsigned worker, unsigned id, const Drawable& source, MaterialBlend blend = MaterialBlend::Opaque) {
+        auto& items = frame.shards[worker].quads;
+        MUST(geometry.add(worker, items.size(), id, source, Transform{.position={float(id),0,0}}));
+        items.push_back(Quad{.id=id, .blend=blend});
+    };
+    auto resolve = [&] {
+        MUST(geometry.begin(host, frame, {}, quality));
+        MUST(geometry.finish(host, frame, quality, true));
+        return frame.collect();
+    };
+    auto mesh = triangle();
+    mesh.space = "world";
+    add(0, 1, mesh);
+    add(1, 2, mesh);
+    add(1, 3, mesh, MaterialBlend::Alpha);
+    const auto first = resolve();
+    CHECK(frame.models.size() == 1 && first.size() == 3);
+    CHECK(compatibleMeshes(first[0], first[1], 1, 1));
+    CHECK(!compatibleMeshes(first[0], first[2], 1, 1));
+    CHECK(first[0].mesh->rowX != first[1].mesh->rowX);
+    const auto version = frame.models[0].version();
+    std::swap(frame, retained);
+
+    auto different = mesh;
+    MUST(different.setNormal(0, 1, 0, 0));
+    auto reversed = mesh;
+    std::swap(reversed.indices[1], reversed.indices[2]);
+    add(0, 1, different);
+    add(0, 3, reversed);
+    add(1, 2, mesh);
+    const auto split = resolve();
+    CHECK(frame.models.size() == 3 && split[0].mesh->model->version() != version);
+    CHECK(split[1].mesh->model->version() == version);
+    CHECK((*split[0].mesh->model)->vertices[0].nx == 1 && (*first[0].mesh->model)->vertices[0].ny == 1);
+    frame.discard();
+
+    // A changed object on the first worker can reuse an existing alias.
+    add(0, 1, mesh);
+    add(1, 2, mesh);
+    const auto joined = resolve();
+    CHECK(frame.models.size() == 1 && joined[0].mesh->model->version() == version);
+    frame.discard();
+    quality.batchInstances = false;
+    add(0, 1, mesh);
+    add(1, 2, mesh);
+    const auto separate = resolve();
+    CHECK(frame.models.size() == 2 && separate[0].mesh->model != separate[1].mesh->model);
+}
+
+void cachedDrawables(Host host) {
+    Meshes geometry(2);
+    Snapshot frame(2);
+    auto mesh = triangle();
+    auto add = [&](unsigned worker, unsigned id, unsigned pass = 0) {
+        auto& items = frame.shards[worker].quads;
+        MUST(geometry.add(worker, items.size(), id, mesh, Transform{.position={float(id),0,0}}));
+        items.push_back(Quad{.id=id, .pass=pass});
+    };
+    auto version = [&](unsigned worker, unsigned index) {
+        const auto& quad = frame.shards[worker].quads[index];
+        CHECK(quad.mesh && quad.mesh->rowX[3] == float(quad.id));
+        return quad.mesh->model->version();
+    };
+    add(0, 1);
+    add(1, 2);
+    MUST(geometry.resolve(host, frame));
+    const auto first = version(0, 0), second = version(1, 0);
+    frame.discard();
+
+    // An object may move between workers or participate in multiple passes.
+    // Cached, unlit draws need neither a load job nor a projection barrier.
+    auto local = host;
+    local.jobs.dispatch = nullptr;
+    add(0, 2);
+    add(1, 1);
+    add(1, 2, 1);
+    MUST(geometry.resolve(local, frame));
+    CHECK(frame.models.size() == 2 && version(0, 0) == second);
+    CHECK(version(1, 0) == first && version(1, 1) == second);
+    frame.discard();
+
+    // Insertions, queue growth and eviction must not invalidate cache hits.
+    add(0, 1);
+    for (unsigned i = 3; i <= 160; ++i) add(0, i);
+    MUST(geometry.resolve(host, frame));
+    CHECK(frame.models.size() == 159 && version(0, 0) == first);
+    CHECK(version(0, 158) != first);
+    frame.discard();
+    add(1, 1);
+    add(0, 2);
+    MUST(geometry.resolve(host, frame));
+    CHECK(frame.models.size() == 2 && version(1, 0) == first && version(0, 0) != second);
+}
+
 void automaticLod(Host host) {
     const Drawable sphere{.shape="sphere", .segments=64};
     auto dense = MUST(primitive("sphere", sphere.segments));
@@ -589,6 +687,8 @@ int main() {
     drawables(host);
     meshLighting(host);
     groupInstances();
+    sharedGeometry(host);
+    cachedDrawables(host);
     automaticLod(host);
     importedLod(host);
     invalidDrawables(host);

@@ -161,16 +161,30 @@ void perception(char* exe) {
     npc->perception.remember = .15f;
     MUST(system.update(game, scene, .1f));
     CHECK(!npc->focus && npc->mode == Npc::Mode::Patrol && actor->transform().position.x > 0);
+    CHECK(system.reducedDecisions() == 1);
     other->transform().position.x = -2;
     target->noise = 5;
     MUST(system.update(game, scene, .1f));
     CHECK(npc->focus.sense == Observation::Sound);
+    CHECK(!system.reducedDecisions());
     target->noise = 0;
     other->transform().position.x = -100;
     MUST(system.update(game, scene, .1f));
     CHECK(npc->focus.sense == Observation::Memory);
     MUST(system.update(game, scene, .1f));
     CHECK(!npc->focus && npc->mode == Npc::Mode::Patrol);
+
+    // A reduced decision checks the entire stride. When the wall moves
+    // away, the patrol can resume without incurring a failed-path delay.
+    auto& position = actor->transform().position;
+    position = {};
+    Collider3D wall[]{Collider3D::box({.5f, 1, 0}, {.1f, 1, 2}, 99)};
+    for (unsigned i = 0; i < 3; ++i)
+        MUST(system.update(game, scene, .1f, Queries3D(wall)));
+    CHECK(system.reducedDecisions() == 1 && near(position.x, .1f) && near(position.z, 0));
+    policy->due = true;
+    MUST(system.update(game, scene, .1f));
+    CHECK(position.x > .2f && !system.reducedDecisions());
 }
 
 void animation(char* exe) {
@@ -220,6 +234,29 @@ void animation(char* exe) {
     CHECK(near(instance.pose()[0].world.origin.x, 0));
     step(1.3f);
     CHECK(near(actor->transform().position.x, 3));
+    // A shared step must not copy an actor's age, visibility or pause state.
+    Playback other;
+    other.started = true;
+    other.controller.player = instance.playback.controller.player;
+    other.controller.player.elapsed = 10;
+    StrideSample sample;
+    Pose joints[1]{};
+    CHECK(instance.playback.reuse(rig,settings,.2f,instance.pose(),{},nullptr,&sample));
+    CHECK(sample.rig==&rig);
+    CHECK(other.reuse(rig,settings,.2f,joints,{},rate,&sample));
+    CHECK(other.deferred && !other.sampled && !instance.playback.deferred);
+    CHECK(near(other.controller.player.elapsed,10.2f));
+    CHECK(other.controller.player.time==instance.playback.controller.player.time);
+    CHECK(other.controller.delta.x==instance.playback.controller.delta.x);
+    other.controller.player.time = sample.time;
+    CHECK(other.reuse(rig,settings,.45f,joints,{},nullptr,&sample));
+    CHECK(near(other.controller.delta.x,.9f));
+    other.controller.player.time = sample.time;
+    settings.speed = -1;
+    CHECK(other.reuse(rig,settings,.45f,joints,{},nullptr,&sample));
+    CHECK(near(other.controller.delta.x,-.9f));
+    other.controller.player.playing = false;
+    CHECK(!other.reuse(rig,settings,.45f,joints,{},nullptr,&sample));
 }
 
 void rigid(char* exe) {

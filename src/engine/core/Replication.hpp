@@ -6,6 +6,14 @@
 
 namespace Alpha::Engine::Net {
 
+// Whole value component. A single declaration in the snapshot opts in to
+// replicating its stored fields. Use a partial group for private game state.
+template<class T> struct Replicate {
+    static_assert(std::is_trivially_copyable_v<T>);
+    using Component = T;
+    T value{};
+};
+
 // The packet defines the allow-list. Each nested record names its source
 // component and contains just the public value fields to be replicated.
 // No lookup table, offsets or type erasure survive compilation.
@@ -30,6 +38,24 @@ private:
     static auto* component(auto& object, const auto& group) {
         return object.template getComponent<typename std::remove_cvref_t<decltype(group)>::Component>();
     }
+    template<class T>
+    static void copy(T& dst, const T& src) {
+        if constexpr (std::is_bounded_array_v<T>) {
+            for (unsigned i = 0; i < std::extent_v<T>; ++i) copy(dst[i], src[i]);
+        } else if constexpr (fixed_detail::arrayExtent<T> != ~std::size_t{}) {
+            for (unsigned i = 0; i < dst.size(); ++i) copy(dst[i], src[i]);
+#if ALPHA_HAS_STATIC_REFLECTION
+        } else if constexpr (binary::userRecord<T>()) {
+            // A nested record may also carry local caches and injected
+            // dependencies. Only project the fields present on the wire.
+            static constexpr auto fields = binary::storedMembers<T>();
+            template for (constexpr auto field : fields) {
+                static_assert(std::meta::is_public(field), "Network component fields must be public");
+                copy(dst.[:field:], src.[:field:]);
+            }
+#endif
+        } else dst = src;
+    }
 
 public:
     template<bool Write, class Group, class Component>
@@ -37,17 +63,25 @@ public:
         using Wire = std::remove_cv_t<Group>;
         using Source = typename Wire::Component;
         static_assert(std::is_same_v<std::remove_cv_t<Component>, Source>);
+        constexpr bool whole = std::is_same_v<Wire, Replicate<Source>>;
+        auto& data = [&]() -> auto& {
+            if constexpr (whole) return group.value;
+            else return group;
+        }();
 #if ALPHA_HAS_STATIC_REFLECTION
-        static constexpr auto fields = binary::storedMembers<Wire>();
+        static constexpr auto fields = binary::storedMembers<std::remove_cvref_t<decltype(data)>>();
         template for (constexpr auto field : fields) {
             constexpr auto member = source<Source>(field);
             static_assert(member != std::meta::info{}, "Missing or incompatible network component field");
-            if constexpr (Write) component.[:member:] = group.[:field:];
-            else group.[:field:] = component.[:member:];
+            if constexpr (Write) copy(component.[:member:], data.[:field:]);
+            else copy(data.[:field:], component.[:member:]);
         }
 #else
         // The C++23 compatibility build needs an explicit member list.
-        fixed_detail::fields(group, [&](auto&... values) {
+        if constexpr (whole) {
+            if constexpr (Write) component = data;
+            else data = component;
+        } else fixed_detail::fields(group, [&](auto&... values) {
             Wire::members(component, [&](auto&... members) {
                 if constexpr (Write) ((members = values), ...);
                 else ((values = members), ...);
@@ -174,6 +208,21 @@ struct Snapshot {
     [[nodiscard]] bool add(unsigned id, const State& state) {
         if (!id || count >= Max || find(id)) return false;
         entities[count++] = {id, state};
+        return true;
+    }
+    // Keep the highest-priority entries in descending order. Equal priorities
+    // retain source order. A valid entity below the cut is simply not visible.
+    [[nodiscard]] bool select(unsigned id, const State& state, auto rank, unsigned reserved = 0) {
+        if (!id || reserved > count || count > Max || find(id)) return false;
+        Entity entry{id, state};
+        const auto score = rank(entry);
+        unsigned i = count;
+        while (i > reserved && rank(entities[i - 1]) < score) {
+            if (i < Max) entities[i] = entities[i - 1];
+            --i;
+        }
+        if (i < Max) entities[i] = entry;
+        if (count < Max) ++count;
         return true;
     }
     bool valid(auto validate) const {

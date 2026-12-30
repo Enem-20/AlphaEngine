@@ -1,4 +1,5 @@
 #include <Alpha/Engine/GameAudio.hpp>
+#include <SDL3/SDL_init.h>
 #include <memory>
 
 using namespace Alpha::Engine;
@@ -8,6 +9,7 @@ static int run(bool silent) {
     alignas(4) unsigned char samples[8][16]{};
     if (audio.uploadSound(samples, sizeof(samples))) return 1;
     if (!audio.open(silent) || audio.open(silent)) return 2;
+    if (bool(SDL_WasInit(SDL_INIT_AUDIO)) != !silent) return 14;
     if (audio.uploadSound(samples, sizeof(samples))) return 3;
     for (unsigned i = 0; i < 8; ++i) {
         samples[i][0] = (i % 5) * 16 + 4;
@@ -33,13 +35,22 @@ static int deferred(bool silent) {
     std::shared_ptr<GameAudio> storage;
     auto& audio = detail::desktopAudio(storage, silent);
     alignas(4) unsigned char samples[4][16]{};
+    // Invalid data must not open a stream. A valid upload can still retry.
+    if (audio.uploadSound(samples, sizeof(samples)) || SDL_WasInit(SDL_INIT_AUDIO)) return 15;
     samples[3][1] = 1;
     auto sound = audio.uploadSound(samples, sizeof(samples));
     if (!sound || audio.open(silent)) return 10;
+    if (bool(SDL_WasInit(SDL_INIT_AUDIO)) != !silent) return 16;
     auto& again = detail::desktopAudio(storage, silent);
     if (&again != &audio || !again.play(*sound, 22050)) return 11;
     audio.close();
-    if (audio.uploadSound(samples, sizeof(samples))) return 12;
+    if (audio.uploadSound(samples, sizeof(samples)) || SDL_WasInit(SDL_INIT_AUDIO)) return 12;
+
+    std::shared_ptr<GameAudio> invalid;
+    auto& unused = detail::desktopAudio(invalid, silent);
+    if (unused.uploadSound(nullptr, 64)) return 17;
+    unused.close();
+    if (SDL_WasInit(SDL_INIT_AUDIO)) return 18;
 
     std::shared_ptr<GameAudio> manual;
     auto& unopened = detail::desktopAudio(manual, silent);

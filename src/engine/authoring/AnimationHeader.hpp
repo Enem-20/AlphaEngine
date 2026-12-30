@@ -111,9 +111,20 @@ struct AnimationHeader {
                 if (i) out += "namespace Part"+n(i)+" {\n";
                 const bool same = original && originals[i].indices.size() == parts[i].indices.size();
                 geometry(out,parts[i].skin(),same ? "parts["+n(i)+"].skin" : "");
+                const auto prefix=i ? "Part"+n(i)+"::" : std::string{};
+                auto stream=[&](std::string name,const auto& values) {
+                    if (values.empty()) return std::string("{}");
+                    out+="inline constexpr unsigned "+name+"[]{";
+                    for (auto value : values) out+=n(value)+",";
+                    out+="};\n";
+                    return prefix+name;
+                };
+                auto remap=stream("remap",parts[i].remap);
+                auto bones=stream("sourceBones",parts[i].sourceBones);
                 if (i) out += "}\n";
-                slots += "{"+(i ? "Part"+n(i)+"::" : std::string{})+"skin,"+quote(shaderPath(id,i))+
-                         ","+quote(parts[i].defaultMaterial)+"},\n";
+                slots += "{"+prefix+"skin,"+quote(shaderPath(id,i))+","+quote(parts[i].defaultMaterial);
+                if (original) slots+=","+remap+","+bones;
+                slots+="},\n";
             }
             out += "inline constexpr A::Part parts[]{\n"+slots+"};\n";
         }
@@ -138,7 +149,8 @@ struct AnimationHeader {
                ","+n(a.motionRoot)+",{},"+layers+","+feet+","+bodies+"};\n";
     }
     static std::string encode(const Animation::Asset& a, std::string_view id,
-                              std::span<const AnimationPart> parts = {}, std::string_view actorKey = {}) {
+                              std::span<const AnimationPart> parts = {}, std::string_view actorKey = {},
+                              Animation::CharacterAtlas atlas = {}) {
         std::string out = "#pragma once\n";
         if (parts.empty()) out += "#include <Alpha/Engine/AnimationSkin.hpp>\n";
         else out += "// AlphaEngine character v1\n#include <Alpha/Engine/AnimationActor.hpp>\n";
@@ -149,14 +161,23 @@ struct AnimationHeader {
         if (!parts.empty()) {
             const auto key = quote(actorKey.empty() ? id : actorKey);
             auto reduced = CharacterLodBake::reduce(a,parts);
+            const bool detail=!reduced.parts.empty() || atlas.material;
+            if (detail) out += "#if ALPHA_HAS_CHARACTER_LOD\n";
             if (!reduced.parts.empty()) {
-                out += "#if ALPHA_HAS_CHARACTER_LOD\nnamespace Reduced {\n";
+                out += "namespace Reduced {\n";
                 arrays(out,reduced.asset,id,reduced.parts,&a,parts);
                 out += "inline constexpr A::Character actor{"+key+",rig,parts};\n}\n";
-                out += "inline constexpr A::Character actor{"+key+",rig,parts,&Reduced::actor};\n#else\n";
+            }
+            if (atlas.material)
+                out += "inline constexpr A::CharacterAtlas atlas{"+quote(atlas.material)+","+number(atlas.width)+
+                       ","+number(atlas.height)+","+number(atlas.bottom)+"};\n";
+            if (detail) {
+                out += "inline constexpr A::Character actor{"+key+",rig,parts,"+
+                       (reduced.parts.empty() ? "nullptr" : "&Reduced::actor")+
+                       (atlas.material ? ",&atlas" : "")+"};\n#else\n";
             }
             out += "inline constexpr A::Character actor{"+key+",rig,parts};\n";
-            if (!reduced.parts.empty()) out += "#endif\n";
+            if (detail) out += "#endif\n";
         }
         return out+"}\n";
     }

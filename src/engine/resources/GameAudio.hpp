@@ -80,16 +80,11 @@ private:
         retired_ = true;
     }
 
-public:
-    GameAudio() = default;
-    GameAudio(const GameAudio&) = delete;
-    GameAudio& operator=(const GameAudio&) = delete;
-    ~GameAudio() { close(); }
-
-    [[nodiscard]] Status open(bool silent = false) {
+    enum class Activation { Immediate, OnUpload };
+    [[nodiscard]] Status initialize(bool silent, Activation activation) {
         if (retired_) return fail("Runtime is shut down");
         if (next_) return fail("Audio device already open");
-        if (!silent) {
+        if (!silent && activation == Activation::Immediate) {
             if (auto status = activate(); !status) return status;
         }
 #if !ALPHA_PS1
@@ -102,10 +97,20 @@ public:
         return {};
     }
 
+public:
+    GameAudio() = default;
+    GameAudio(const GameAudio&) = delete;
+    GameAudio& operator=(const GameAudio&) = delete;
+    ~GameAudio() { close(); }
+
+    [[nodiscard]] Status open(bool silent = false) {
+        return initialize(silent, Activation::Immediate);
+    }
+
     [[nodiscard]] Result<Sound> uploadSound(const void* adpcm, unsigned bytes) {
 #if !ALPHA_PS1
         if (deferred_) {
-            if (auto status = open(silent_); !status) return fail(std::move(status).error());
+            if (auto status = initialize(silent_, Activation::OnUpload); !status) return fail(std::move(status).error());
         }
 #endif
         if (!next_) return fail("Audio device is closed");

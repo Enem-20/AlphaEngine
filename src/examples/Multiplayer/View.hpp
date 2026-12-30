@@ -67,7 +67,11 @@ inline Status draw(Runtime& runtime, const Game& game, const Client& client) {
     if (const auto* world = client.world()) {
         // Draw the plate below the patrolling NPC even when they overlap.
         for (unsigned i = world->count; i; --i) {
-            const auto& obj = world->entities[i - 1].state;
+            const auto* replica = client.findWorld(runtime, world->entities[i - 1].id);
+            if (!replica) return fail("Missing visible arena object");
+            auto rendered = Net::Projection<ObjectState>::capture(*replica);
+            if (!rendered) return fail(rendered.error());
+            const auto& obj = *rendered;
             const auto p = obj.pose.position;
             if (obj.signal.kind == Signal::Kind::Plate) {
                 rect(p.x, p.z, 1.5f, .72f, 0x0f1b2b);

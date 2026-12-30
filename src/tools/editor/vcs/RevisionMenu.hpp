@@ -4,6 +4,14 @@
 #include <array>
 
 namespace Editor::Vcs {
+template<class Local> struct ContextCommand {
+    Local local{};
+    FileAction revision{};
+    constexpr ContextCommand() = default;
+    constexpr ContextCommand(Local action) : local(action) {}
+    constexpr ContextCommand(FileAction action) : revision(action) {}
+};
+
 // The project browser, inspector and changes panel all hand the same
 // intent to VersionStudio. Only the latter can confirm a server write.
 class RevisionMenu {
@@ -18,11 +26,14 @@ class RevisionMenu {
     struct Options {
         bool single{true}, changes{}, canWrite{true}, numbered{}, hasFiles{true};
         bool draft{};
+        auto visible(const auto& commands) const {
+            const auto size = commands.size();
+            return std::span(commands).first(changes ? size : size - 2).subspan(draft ? 0 : 1);
+        }
     };
-    A draw(Surface& ui, const Alpha::Engine::Window* window, Options options) {
-        if (!active()) return {};
+    template<class Command> static auto commands(Options options) {
         const bool write = options.canWrite && options.hasFiles;
-        const Menu::Item actions[] {
+        return std::to_array<typename ContextMenu<Command>::Item>({
             {"View local draft", {}, A::Drafts, options.draft},
             {"Compare / History", {}, A::Compare, options.single && options.hasFiles},
             {"Check out", {}, A::Checkout, write},
@@ -35,9 +46,12 @@ class RevisionMenu {
             {"Move to default...", {}, A::DefaultList, write},
             {"Review changelist", {}, A::Review, options.numbered},
             {"Clean ignored adds...", {}, A::IgnoredAdds, options.canWrite}
-        };
-        auto items = std::span(actions).first(options.changes ? std::size(actions) : std::size(actions) - 2);
-        return menu_.draw(ui, window, items.subspan(options.draft ? 0 : 1), 270);
+        });
+    }
+    A draw(Surface& ui, const Alpha::Engine::Window* window, Options options) {
+        if (!active()) return {};
+        const auto list = commands<A>(options);
+        return menu_.draw(ui, window, options.visible(list), 270);
     }
 };
 } // namespace Editor::Vcs

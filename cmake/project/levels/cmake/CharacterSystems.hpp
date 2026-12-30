@@ -58,11 +58,12 @@ struct CharacterAnimationSystem {
     static constexpr int order = -2;
 #endif
     using Resource = Alpha::Engine::Animation::Actors<Scenes>;
+    static constexpr bool physical = Alpha::Engine::Animation::needsPhysicalPose(characterRigs);
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt, Resource& actors) {
 #if ALPHA_CHARACTER_MOVEMENT
         return actors.prepare(runtime, scenes, dt, characterRigs);
 #else
-        return actors.update(runtime, scenes, dt, characterRigs);
+        return actors.update<physical>(runtime, scenes, dt, characterRigs);
 #endif
     }
 };
@@ -83,7 +84,7 @@ struct CharacterPoseSystem {
     static constexpr auto phase = Alpha::Engine::Game::Phase::Animation;
     Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt,
                                  CharacterAnimationSystem::Resource& actors) {
-        return actors.finish(runtime, scenes, dt);
+        return actors.finish<CharacterAnimationSystem::physical>(runtime, scenes, dt);
     }
 };
 template<class Base>

@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationControls.hpp"
+#include "GraphInteraction.hpp"
 #include "GraphViewport.hpp"
 
 namespace Editor {
@@ -9,9 +10,17 @@ class AnimationGraph {
     static constexpr int width = 146, height = 51;
     std::vector<Node> nodes_;
     GraphViewport view_;
-    int drag_{-1}, offsetX_{}, offsetY_{};
-    bool middle_{};
-    int link_{-1}, selected_{-1};
+    GraphSelection selection_;
+    GraphDrag move_;
+    Node origin_{}, delta_{}, pan_{};
+    bool panning_{};
+    struct Link {
+        int fixed{-1}, edge{-1};
+        bool source{};
+        GraphDrag drag;
+    } link_;
+    int selected_{-1};
+    unsigned revision_{};
     enum class Action { None, Auto, Reset, Cancel, Link, Play, Edit, Copy, Delete, Clip, Tree,
                         Start, End, Remove, Earlier, Later };
     GraphMenu<Action> menu_;
@@ -21,6 +30,66 @@ class AnimationGraph {
     }
     static Anim::Target target(unsigned i, unsigned clips) {
         return i<clips ? Anim::Target{i} : Anim::Target{i-clips,true};
+    }
+    Node position(int id) const {
+        auto p = nodes_[id];
+        if (move_.active() && selection_.contains(id)) {
+            p.x += delta_.x;
+            p.y += delta_.y;
+        }
+        return p;
+    }
+    Box card(int id) const {
+        auto p = position(id);
+        return view_.project({p.x,p.y,width,height});
+    }
+    Box plus(Node p) const { return view_.project({p.x+width-29,p.y+13,25,24}); }
+    void moveSelection(const Surface& ui, Node cursor) {
+        auto drop = move_.update(ui);
+        if (drop == GraphDrop::Release || move_.moved())
+            delta_ = {cursor.x-origin_.x,cursor.y-origin_.y};
+        if (drop != GraphDrop::Release) return;
+        for (int id : selection_.ids()) {
+            nodes_[id].x += delta_.x;
+            nodes_[id].y += delta_.y;
+        }
+    }
+    void startEdge(const Surface& ui, const Anim::Transition& edge, int id, unsigned clips, Node mouse) {
+        const int from=index(edge.from,clips), to=index(edge.to,clips);
+        auto distance = [&](Node p, int offset) {
+            const auto x = double(mouse.x) - p.x - offset, y = double(mouse.y) - p.y - height/2;
+            return x*x + y*y;
+        };
+        link_.source = distance(nodes_[from],width) < distance(nodes_[to],0);
+        link_.fixed = link_.source ? to : from;
+        link_.edge = id;
+        link_.drag.begin(ui);
+    }
+    void dropLink(AnimationDocument& d, AnimationControls& c, unsigned input, int& scroll, int hit) {
+        const int id = link_.edge;
+        const auto clips = unsigned(d.asset().clips.size());
+        if (hit < 0) {
+            if (id >= 0) {
+                c.report(remove(d,id));
+                if (!c.failed) selected_ = -1;
+            }
+        } else if (hit != link_.fixed) {
+            const auto state = target(hit,clips);
+            if (id < 0) {
+                c.report(connect(d,target(link_.fixed,clips),state,input));
+                if (!c.failed) scroll = selected_ = int(d.asset().transitions.size()) - 1;
+            } else {
+                // Edit in place only on a valid drop. Priority, condition and fade stay intact.
+                const auto& edge = d.asset().transitions[id];
+                if (state != (link_.source ? edge.from : edge.to))
+                    c.report(d.edit("Reconnect transition",[&](auto& a) {
+                        auto& e = a.transitions[id];
+                        (link_.source ? e.from : e.to) = state;
+                    }));
+            }
+        }
+        revision_ = d.revision();
+        link_ = {};
     }
     bool wire(Surface& ui,Node from,Node to,unsigned color) {
         bool hit{};
@@ -43,13 +112,76 @@ class AnimationGraph {
             stroke(end-8,std::min(mid,row),2,std::abs(mid-row)+2);
             stroke(end-8,row,10,2);
         }
-        ui.textWithFont(view_.project({end-3,row-11,14,22}),">",color,"",14*view_.scale,true);
+        const auto arrow = view_.project({end-3,row-11,14,22});
+        ui.textWithFont(arrow,">",color,"",14*view_.scale,true);
+        return hit || ui.hover(arrow);
+    }
+    int stateAt(const PointerState& mouse) const {
+        if (mouse.inside)
+            for (int i = int(nodes_.size()); i-- > 0;)
+                if (card(i).contains(mouse.x,mouse.y)) return i;
+        return -1;
+    }
+    int drawEdges(Surface& ui, const AnimationDocument& d, unsigned clips) {
+        int hit = -1;
+        const auto& edges = d.asset().transitions;
+        for (int i=0; i<int(edges.size()); ++i) {
+            if (i == link_.edge && link_.drag.moved() && !ui.mouse.released) continue;
+            const auto& edge=edges[i];
+            unsigned color = i==selected_ ? Palette::handle :
+                             edge.from==d.player.target ? Palette::focus : Palette::secondary;
+            if (wire(ui,position(index(edge.from,clips)),position(index(edge.to,clips)),color)) hit=i;
+        }
         return hit;
+    }
+    void drawCards(Surface& ui, AnimationDocument& d, unsigned clips, int hit, Node cursor) {
+        const bool preview = linking() && (!link_.drag.active() || link_.drag.moved());
+        const int snap = preview && hit != link_.fixed ? hit : -1;
+        if (preview) {
+            auto loose = snap >= 0 ? nodes_[snap] : Node{cursor.x - (link_.source ? width : 0),cursor.y-height/2};
+            auto fixed = nodes_[link_.fixed];
+            if (link_.source) wire(ui,loose,fixed,Palette::handle);
+            else wire(ui,fixed,loose,Palette::handle);
+        }
+        for (int i=0; i<int(nodes_.size()); ++i) {
+            auto p=position(i);
+            auto t=target(i,clips);
+            const bool active=d.player.target==t, chosen=selection_.contains(i);
+            const auto b=card(i);
+            ui.fill(b,chosen ? Palette::selection : Palette::section);
+            ui.outline(b,link_.fixed==i || snap==i ? Palette::handle :
+                         chosen || active ? Palette::focus : Palette::border);
+            const auto font=float(14*view_.scale);
+            if (view_.scale>=.55) {
+                ui.textWithFont(view_.project({p.x+6,p.y+2,width-39,23}),d.name(t),Palette::text,"",font);
+                ui.textWithFont(view_.project({p.x+6,p.y+24,width-40,22}),
+                                (t.tree ? "Tree " : "Clip ")+std::to_string(t.index),Palette::secondary,"",font);
+            }
+            ui.button(plus(p),"",link_.fixed==i);
+            ui.textWithFont(plus(p),"+",Palette::text,"",font,true);
+            if (active) ui.fill(view_.project({p.x,p.y+height-3,int(width*d.player.time/d.duration()),3}),Palette::handle);
+        }
+    }
+    void navigate(Surface& ui, Box body) {
+        if (!(ui.gestures.held & MiddleButton)) panning_ = false;
+        if (!dragging()) {
+            view_.navigate(body,ui);
+            if (ui.hover(body) && (ui.gestures.pressed & MiddleButton)) {
+                panning_ = true;
+                pan_ = {int(std::lround(ui.mouse.x-view_.x)),int(std::lround(ui.mouse.y-view_.y))};
+            }
+        }
+        if (panning_) {
+            view_.x = std::clamp(double(ui.mouse.x)-pan_.x,-65536.,65536.);
+            view_.y = std::clamp(double(ui.mouse.y)-pan_.y,-65536.,65536.);
+        }
     }
     void reset() {
         nodes_.clear();
         view_ = {};
         cancel();
+        selection_.clear();
+        selected_ = -1;
     }
     void openMenu(Surface& ui, AnimationDocument& d, int hit, int x, int y) {
         const auto& asset = d.asset();
@@ -57,6 +189,8 @@ class AnimationGraph {
         menu_.open(ui);
         if (linking()) menu_.add("Cancel transition",Action::Cancel,true,"Esc");
         if (hit >= 0) {
+            if (!selection_.contains(hit)) selection_.only(hit);
+            selected_ = -1;
             auto state = target(hit,unsigned(asset.clips.size()));
             if (state != d.player.target) d.select(state);
             menu_.add("Start transition",Action::Link,
@@ -77,11 +211,24 @@ class AnimationGraph {
         }
     }
 public:
-    void cancel() { drag_=link_=-1; }
-    bool linking() const { return link_>=0; }
+    void cancel() {
+        move_.cancel();
+        selection_.cancel();
+        link_ = {};
+        panning_ = false;
+    }
+    bool linking() const { return link_.fixed >= 0; }
+    bool dragging() const { return panning_ || move_.active() || selection_.active() || link_.drag.active(); }
+    void deleteTransition(AnimationDocument& d, AnimationControls& c) {
+        if (selected_ < 0 || revision_ != d.revision()) return;
+        c.report(remove(d,selected_));
+        if (!c.failed) selected_ = -1;
+    }
     bool menuActive() const { return menu_.active(); }
     void edgeMenu(Surface& ui, const AnimationDocument& d, int edge, int& scroll) {
         scroll = selected_ = edge;
+        revision_ = d.revision();
+        selection_.clear();
         menu_.open(ui);
         menu_.add("Play from source",Action::Start);
         menu_.add("Select destination",Action::End);
@@ -90,27 +237,33 @@ public:
         menu_.add("Delete transition",Action::Remove);
     }
     static Status remove(AnimationDocument& d, int i) {
+        if (i < 0 || i >= int(d.asset().transitions.size())) return fail("Select a transition");
         return d.edit("Remove transition",[&](auto& a) { a.transitions.erase(a.transitions.begin()+i); });
     }
     void drawMenu(Surface& ui,const Window* window,AnimationDocument& d,AnimationControls& c,int& scroll) {
         auto choice = menu_.draw(ui,window);
         if (choice.action == Action::None) return;
         cancel();
+        if (revision_ != d.revision()) return;
         switch (choice.action) {
         case Action::Auto: reset(); break;
         case Action::Reset: view_ = {}; break;
-        case Action::Link: link_ = choice.index; break;
+        case Action::Link: link_.fixed = choice.index; break;
         case Action::Play: d.seek(0); d.play(); break;
         case Action::Edit: d.machine = false; break;
         case Action::Delete:
             c.report(d.removeTarget());
-            if (!c.failed) nodes_.erase(nodes_.begin()+choice.index);
+            if (!c.failed) {
+                nodes_.erase(nodes_.begin()+choice.index);
+                selection_.clear();
+            }
             break;
         case Action::Clip: case Action::Tree: case Action::Copy: {
             c.report(choice.action == Action::Tree ? d.addTree() : d.addClip(choice.action == Action::Copy));
             if (!c.failed) {
                 const int i = index(d.player.target,unsigned(d.asset().clips.size()));
                 nodes_.insert(nodes_.begin()+i,insertion_);
+                selection_.only(i);
             }
             break;
         }
@@ -134,93 +287,89 @@ public:
             break;
         default: break;
         }
+        revision_ = d.revision();
     }
     void draw(Surface& ui,Box bounds,AnimationDocument& d,AnimationControls& c,unsigned input,int& scroll) {
         unsigned clips=unsigned(d.asset().clips.size()), count=clips+unsigned(d.asset().blends.size());
-        if (nodes_.size()!=count) { cancel(); nodes_.clear(); }
+        if (revision_ != d.revision() || nodes_.size()!=count) {
+            cancel();
+            menu_.close();
+            selected_ = -1;
+            revision_ = d.revision();
+            if (nodes_.size()!=count) {
+                nodes_.clear();
+                selection_.clear();
+            }
+        }
         Box body{bounds.x,bounds.y+30,bounds.w,bounds.h-30};
         if (ui.button({bounds.x+7,bounds.y+3,55,22},"Auto")) reset();
         if (linking() && ui.button({bounds.x+66,bounds.y+3,60,22},"Cancel")) cancel();
-        ui.text({bounds.x+133,bounds.y+3,bounds.w-138,22},linking() ?
-            "Select a destination state" : "RMB menu    Wheel zoom    MMB pan    + to connect",Palette::secondary);
+        const int left = linking() ? 133 : 70;
+        ui.text({bounds.x+left,bounds.y+3,bounds.w-left-5,22},
+            link_.edge>=0 ? "Drop on a state to reconnect or empty space to detach" :
+            linking() ? "Select a destination state    Esc cancels" :
+            "Drag to select    MMB pan    Drag + or a transition",Palette::secondary);
         if (nodes_.empty()) {
             const int columns=std::max(1,bounds.w/(width+80));
             for (int i=0;i<int(count);++i)
                 nodes_.push_back({30+(i%columns)*(width+80),24+(i/columns)*(height+60)});
         }
-        if (middle_ ? !(ui.gestures.held & MiddleButton) : !ui.mouse.down) drag_=-1;
-        if (drag_==-1) view_.navigate(body,ui);
-        const int px = int(ui.mouse.x), py = int(ui.mouse.y);
-        auto startPan = [&](bool middle) {
-            middle_=middle;
-            drag_=-2;
-            offsetX_=px-int(std::lround(view_.x));
-            offsetY_=py-int(std::lround(view_.y));
-        };
-        if (ui.hover(body) && (ui.gestures.pressed & MiddleButton)) startPan(true);
-        if (drag_==-2) {
-            view_.x=std::clamp(px-offsetX_,-65536,65536);
-            view_.y=std::clamp(py-offsetY_,-65536,65536);
-        }
+        navigate(ui,body);
         ui.fill(body,Palette::background);
         ui.region(body,0,0,body.w,body.h,[&] {
-            const int x=view_.units(ui.mouse.x-view_.x), y=view_.units(ui.mouse.y-view_.y);
-            if (drag_>=0) nodes_[drag_] = {x-offsetX_,y-offsetY_};
-            auto plus = [&](Node p) { return view_.project({p.x+width-29,p.y+13,25,24}); };
-            int hit=-1;
-            const bool context = graphContext(ui) && !c.field.active() && drag_==-1;
-            for (int i=0;i<int(count);++i) {
-                auto p=nodes_[i];
-                if ((context || ui.mouse.pressed) && ui.hover(view_.project({p.x,p.y,width,height}))) hit=i;
-            }
-            auto& edges=d.asset().transitions;
-            if (selected_>=int(edges.size())) selected_=-1;
-            int edgeHit = -1;
-            for (int i=0;i<int(edges.size());++i) {
-                const auto& edge=edges[i];
-                unsigned color = i==selected_ ? Palette::handle :
-                                 edge.from==d.player.target ? Palette::focus : Palette::secondary;
-                if (wire(ui,nodes_[index(edge.from,clips)],nodes_[index(edge.to,clips)],color)) edgeHit=i;
-            }
-            for (unsigned i=0;i<count;++i) {
-                auto p=nodes_[i];
-                auto t=target(i,clips);
-                bool active=d.player.target==t;
-                auto b=view_.project({p.x,p.y,width,height});
-                ui.fill(b,active ? Palette::selection : Palette::section);
-                ui.outline(b,link_==int(i) ? Palette::handle : active ? Palette::focus : Palette::border);
-                const auto font=float(14*view_.scale);
-                if (view_.scale>=.55) {
-                    ui.textWithFont(view_.project({p.x+6,p.y+2,width-39,23}),d.name(t),Palette::text,"",font);
-                    ui.textWithFont(view_.project({p.x+6,p.y+24,width-40,22}),
-                                    (t.tree ? "Tree " : "Clip ")+std::to_string(t.index),Palette::secondary,"",font);
+            const auto mouse = GraphDrag::pointer(ui);
+            const Node cursor{view_.units(mouse.x-view_.x),view_.units(mouse.y-view_.y)};
+            const bool idle = !dragging() && !c.field.active();
+            ui.mouse = mouse;
+            if (move_.active()) moveSelection(ui,cursor);
+            if (idle && ui.mouse.pressed) ui.mouse = GraphDrag::pressPointer(ui);
+            const int hit = stateAt(ui.mouse);
+            const int edge = drawEdges(ui,d,clips);
+            if (idle && graphContext(ui)) {
+                if (hit<0 && edge>=0) edgeMenu(ui,d,edge,scroll);
+                else openMenu(ui,d,hit,cursor.x,cursor.y);
+            } else if (idle && ui.mouse.pressed && ui.mouse.inside) {
+                const Node press{view_.units(ui.mouse.x-view_.x),view_.units(ui.mouse.y-view_.y)};
+                if (linking()) dropLink(d,c,input,scroll,hit);
+                else if (hit>=0) {
+                    selected_=-1;
+                    if (ui.hover(plus(nodes_[hit]))) {
+                        link_.fixed = hit;
+                        link_.drag.begin(ui);
+                    } else if (selection_.pick(hit,ui)) {
+                        d.select(target(hit,clips));
+                        origin_ = press;
+                        delta_ = {};
+                        move_.begin(ui);
+                        ui.mouse = mouse;
+                        moveSelection(ui,cursor);
+                    }
+                } else if (edge>=0) {
+                    selection_.clear();
+                    scroll = selected_ = edge;
+                    startEdge(ui,d.asset().transitions[edge],edge,clips,press);
+                } else {
+                    selected_=-1;
+                    selection_.begin(ui);
                 }
-                ui.button(plus(p),"",link_==int(i));
-                ui.textWithFont(plus(p),"+",Palette::text,"",font,true);
-                if (active) ui.fill(view_.project({p.x,p.y+height-3,int(width*d.player.time/d.duration()),3}),Palette::handle);
             }
-            if (context) {
-                if (hit<0 && edgeHit>=0) edgeMenu(ui,d,edgeHit,scroll);
-                else openMenu(ui,d,hit,x,y);
-            } else if (hit>=0) {
-                auto p=nodes_[hit];
-                if (linking() && link_!=hit) {
-                    scroll=selected_=int(edges.size());
-                    c.report(connect(d,target(link_,clips),target(hit,clips),input));
-                    cancel();
-                } else if (ui.click(plus(p)))
-                    link_=link_==hit ? -1 : hit;
-                else {
-                    d.select(target(hit,clips));
-                    drag_=hit;
-                    middle_=false;
-                    offsetX_=x-p.x;
-                    offsetY_=y-p.y;
+            ui.mouse = mouse;
+            const int destination = stateAt(mouse);
+            if (link_.drag.active()) {
+                auto drop = link_.drag.update(ui);
+                if (drop == GraphDrop::Release) {
+                    if (destination < 0 && edge >= 0 && !mouse.pressed) link_ = {};
+                    else dropLink(d,c,input,scroll,destination);
                 }
-            } else if (edgeHit>=0 && ui.mouse.pressed) scroll=selected_=edgeHit;
-            else if (ui.mouse.pressed) {
-                cancel();
-                startPan(false);
+                else if (drop == GraphDrop::Cancel || (drop == GraphDrop::Click && link_.edge >= 0))
+                    link_ = {};
+            }
+            drawCards(ui,d,clips,destination,cursor);
+            if (selection_.update(ui,[&](auto add){
+                for (int i=0; i<int(count); ++i) add(i,card(i));
+            }) && mouse.released && selection_.primary() >= 0) {
+                const auto state=target(selection_.primary(),clips);
+                if (state!=d.player.target) d.select(state);
             }
         });
     }

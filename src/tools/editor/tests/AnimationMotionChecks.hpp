@@ -208,6 +208,18 @@ Connections: {
     preview.update(root,1,items,.25f,{0,0,2});
     if (preview.meshes.size()!=2 || !close(preview.meshes[1].vertices[1].x,2) || !preview.meshes.front().bones)
         return fail("Preview lost the paused pose after switching LOD");
+    fields={{"screenSize",1}};
+    preview.update(root,1,items,.25f,{0,0,100});
+    if (!preview.error().empty() || preview.meshes.size()!=1 || !preview.meshes.front().atlas ||
+        preview.meshes.front().angle!=0 || preview.meshes.front().coverage>.05f)
+        return fail("Expected automatically generated directional character sprite");
+    auto atlas=preview.meshes.front().atlas;
+    preview.update(root,1,items,.25f,{100,0,0},60,{0,90,0});
+    if (preview.meshes.size()!=1 || preview.meshes.front().atlas!=atlas || preview.meshes.front().angle!=2)
+        return fail("Rotating the camera must reuse its atlas and select the matching cell");
+    preview.update(root,1,items,.25f,{0,0,100},4);
+    if (preview.meshes.size()!=2 || preview.meshes.front().atlas || !preview.meshes.front().bones)
+        return fail("A narrower FOV must restore character detail");
     items[0].components.pop_back();
     items[1].components[0].fields[1].value=2;
     preview.update(root,1,items,.25f);

@@ -29,6 +29,30 @@ struct ScanlineClock {
         return us > 65535u * 64 ? 65535 : static_cast<unsigned short>((us + 63) / 64);
     }
 };
+
+// An operation is atomic. Allow at least one per step to avoid starvation.
+// A zero budget makes the update deterministic and avoids timer reads.
+class StepDeadline {
+#if ALPHA_PS1
+    unsigned short limit_, start_;
+public:
+    explicit StepDeadline(unsigned us) : limit_(ScanlineClock::lines(us)), start_(limit_ ? ScanlineClock::now() : 0) {}
+    bool expired(unsigned completed) const {
+        return completed && limit_ && ScanlineClock::elapsed(start_, ScanlineClock::now()) >= limit_;
+    }
+#else
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point deadline_{};
+public:
+    explicit StepDeadline(unsigned microseconds) {
+        if (microseconds) deadline_ = Clock::now() + std::chrono::microseconds(microseconds);
+    }
+    bool expired(unsigned completed) const {
+        return completed && deadline_ != Clock::time_point{} && Clock::now() >= deadline_;
+    }
+#endif
+};
+
 } // namespace detail
 
 class FrameClock {

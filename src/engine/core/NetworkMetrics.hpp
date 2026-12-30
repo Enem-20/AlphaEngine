@@ -19,6 +19,7 @@ struct Metrics {
     float rttMs{};
     unsigned rttSamples{}; // Accepted echoes in this connection, including a valid zero-ms RTT.
     unsigned simulatedDrops{}, delayed{}, fullUpdates{}, deltaUpdates{}, resyncs{}, worldObjects{};
+    unsigned fragmentsSent{}, fragmentsReceived{}, reliableSent{}, reliableReceived{}, retries{};
 };
 
 } // namespace Alpha::Engine::Net

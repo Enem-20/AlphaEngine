@@ -67,7 +67,7 @@ struct WorldAssetUsage {
 namespace detail {
 
 struct AssetFrame {
-    StreamDeadline deadline;
+    StepDeadline deadline;
     unsigned limit, count{};
     explicit AssetFrame(AssetWork work) : deadline(work.microsecondsPerFrame), limit(work.operationsPerFrame) {}
     bool available() const { return count < limit && !deadline.expired(count); }

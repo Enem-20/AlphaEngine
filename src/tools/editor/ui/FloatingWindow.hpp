@@ -30,6 +30,7 @@ class FloatingWindow {
         Surface ui{runtime};
         TextInput input;
         ContextMenu<bool> menu;
+        static constexpr ContextMenu<bool>::Item menuItems[]{{"Dock", {}, true}};
         std::string title;
         int minWidth, minHeight;
         std::shared_ptr<Target> target;
@@ -105,8 +106,7 @@ class FloatingWindow {
             ui.text({10, bottom + 3, ui.width - 105, 24}, title, Palette::secondary);
             if (ui.button({std::max(0, ui.width - 84), bottom + 3, std::min(78, ui.width), 24}, "Dock"))
                 docking = true;
-            constexpr ContextMenu<bool>::Item items[]{{"Dock", {}, true}};
-            if (menu.draw(ui, opening ? nullptr : &window, items, 140)) docking = true;
+            if (menu.draw(ui, opening ? nullptr : &window, menuItems, 140)) docking = true;
             if (auto status = ui.finish(); !status) return status;
             if (!result) return result;
             if (docking || !window.isOpen()) {

@@ -1,8 +1,92 @@
 #pragma once
 #include "BehaviorDebugger.hpp"
 #include "BehaviorGraph.hpp"
+#include "BehaviorStudio.hpp"
 
 namespace Editor {
+inline Status checkBehaviorInteractions(Surface& ui) {
+    using namespace Behavior;
+    BehaviorStudio studio;
+    auto& graph = studio.doc_.value;
+    graph.nodes = {{Constant, 40, 40}, {Constant, 40, 160}, {Add, 380, 40, {0, 1, -1}},
+                   {Native, 720, 40, {2, -1, -1}, "Half"}, {Not, 380, 230}, {Boolean, 40, 280}};
+    studio.inspector_.catalog.add(Native, "Half", {"Half.hpp", Kind::Number, {{Kind::Number, "x"}}});
+    const auto original = graph;
+    enum Phase { Press, Hold, Release, Click };
+    auto frame = [&](int x, int y, Phase phase, bool ctrl = false, bool shift = false, Key key = Key::Unknown) {
+        ui.begin(nullptr);
+        const bool held = phase == Press || phase == Hold;
+        ui.mouse = {.x = float(x + 10), .y = float(y + 92), .down = held, .pressed = phase == Press || phase == Click,
+                    .released = phase == Release || phase == Click, .inside = true};
+        ui.gestures.held = held ? LeftButton : 0;
+        ui.gestures.control = ctrl;
+        ui.gestures.shift = shift;
+        std::vector<TextInput::Input> keys;
+        if (key != Key::Unknown) keys.push_back({{key}});
+        studio.draw(ui, keys, nullptr, 0);
+    };
+    auto drag = [&](int x, int y, int endX, int endY, bool ctrl = false, bool shift = false) {
+        frame(x, y, Press, ctrl, shift);
+        frame(endX, endY, Hold);
+        frame(endX, endY, Release);
+    };
+    auto undo = [&] {
+        frame(235, -74, Click); // toolbar Undo
+        return graph == original && !studio.doc_.undo();
+    };
+    auto selected = [&](std::initializer_list<int> ids) { return std::ranges::equal(ids, studio.selection_.ids()); };
+
+    drag(12, 18, 302, 225);
+    if (!selected({0, 1})) return fail("ECS marquee missed a node");
+    frame(420, 52, Click, false, true);
+    frame(80, 170, Click, true);
+    if (!selected({0, 2})) return fail("ECS Shift/Ctrl click lost the primary selection");
+    drag(360, 20, 640, 140, true);
+    drag(20, 137, 304, 223, false, true);
+    if (!selected({0, 1})) return fail("ECS Ctrl/Shift marquee used the evolving selection");
+    frame(84, 52, Press);
+    frame(103, 72, Hold);
+    if (graph != original) return fail("ECS move preview changed the document");
+    frame(103, 72, Hold, false, false, Key::Escape);
+    frame(103, 72, Release);
+    if (graph != original || !selected({0, 1}) || studio.doc_.undo()) return fail("ECS Esc committed a move");
+    drag(84, 52, 103, 72);
+    if (graph.nodes[0].x != 59 || graph.nodes[1].y != 180 || graph.nodes[2].x != 380 || !undo())
+        return fail("ECS group move was not one undo step");
+    drag(12, 18, 302, 225);
+    frame(12, 18, Hold, false, false, Key::Delete);
+    if (graph.nodes.size() != 4 || graph.nodes[0].inputs != std::array{-1, -1, -1} ||
+        graph.nodes[1].inputs[0] != 0 || !undo()) return fail("ECS group delete failed to remap wires or undo");
+
+    drag(305, 81, 287, 201); // source end of the horizontal cable
+    if (graph.nodes[2].inputs[0] != 1 || !undo()) return fail("ECS cable source drag failed");
+    drag(360, 81, 381, 103);
+    if (graph.nodes[2].inputs != std::array{-1, 0, -1} || !undo()) return fail("ECS cable destination drag failed");
+    drag(381, 81, 381, 271); // incompatible boolean input
+    drag(381, 81, 967, 81);  // would close a cycle through Half
+    drag(381, 81, 405, 49);  // body, not a pin
+    drag(381, 81, -30, 350); // outside canvas
+    frame(381, 81, Press);
+    frame(340, 410, Hold, false, false, Key::Escape);
+    frame(340, 410, Release);
+    if (graph != original || studio.doc_.undo()) return fail("ECS invalid or cancelled drag lost a wire");
+    drag(360, 81, 340, 410);
+    if (graph.nodes[2].inputs[0] != -1 || !undo()) return fail("ECS empty drop did not detach one wire");
+    drag(287, 321, 381, 271);
+    if (graph.nodes[4].inputs[0] != 5 || !undo()) return fail("ECS output drag failed");
+    drag(381, 271, 287, 321);
+    if (graph.nodes[4].inputs[0] != 5 || !undo()) return fail("ECS empty input drag failed");
+    const CanvasLayout layout(graph, studio.inspector_.catalog);
+    if (layout.hit(graph, 721, 103).pin.input()) return fail("ECS hit a hidden call input");
+    frame(287, 81, Click);
+    frame(721, 81, Click);
+    if (graph.nodes[3].inputs[0] != 0 || !undo()) return fail("ECS click wiring to a C++ call failed");
+    frame(721, 81, Click);
+    if (graph.nodes[3].inputs[0] != -1 || !undo()) return fail("ECS click disconnect failed");
+    ui.begin(nullptr);
+    return {};
+}
+
 inline Alpha::Engine::Status checkBehaviorLogic() {
     using namespace Behavior;
     using Trace = Alpha::Engine::BehaviorTrace;

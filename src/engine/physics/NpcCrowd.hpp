@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/AI.hpp>
-#include <bit>
+#include <Alpha/Engine/FixedMath.hpp>
 
 namespace Alpha::Engine::AI {
 
@@ -24,18 +24,12 @@ class NpcSpatial {
     std::array<unsigned, Capacity> local_{};
     unsigned count_{};
 
-    // Order finite coordinates with integer compares on the PS1, merging ±0.
-    static unsigned key(float x) {
-        auto bits = std::bit_cast<unsigned>(x);
-        return bits & 0x80000000u ? 0u - bits : bits ^ 0x80000000u;
-    }
-
   public:
     void build(const std::array<T, Capacity>& items, unsigned count) {
         count_ = count;
         for (unsigned i = 0; i < count; ++i) {
             const auto p = items[i].position;
-            entries_[i] = {key(p.x), key(p.z), i};
+            entries_[i] = {FixedMath::orderKey(p.x), FixedMath::orderKey(p.z), i};
         }
         if constexpr (Capacity <= 16) {
             // Keep the small fixed populations free of two full sort
@@ -59,8 +53,8 @@ class NpcSpatial {
     // The view lasts until the next query. Filter once for the entire
     // steering fan, with no arbitrary cap on the number of close neighbours.
     NpcSelection<T> select(const std::array<T, Capacity>& items, Vec3 center, float reach, auto accept) {
-        const auto x0 = key(center.x - reach), x1 = key(center.x + reach);
-        const auto z0 = key(center.z - reach), z1 = key(center.z + reach);
+        const auto x0 = FixedMath::orderKey(center.x - reach), x1 = FixedMath::orderKey(center.x + reach);
+        const auto z0 = FixedMath::orderKey(center.z - reach), z1 = FixedMath::orderKey(center.z + reach);
         const auto end = entries_.begin() + count_;
         auto it = std::lower_bound(entries_.begin(), end, x0, [](Entry e, unsigned x) { return e.x < x; });
         unsigned count{};
@@ -70,6 +64,27 @@ class NpcSpatial {
             if (accept(candidate)) local_[count++] = it->index;
         }
         return {items.data(), {local_.data(), count}};
+    }
+};
+
+// Scoped to one simulation step. Identically configured agents can share
+// the conservative search radius, never the result of a spatial query.
+class NeighbourRange {
+    struct Key {
+        unsigned radius, speed, horizon, maxRadius, maxSpeed;
+        bool operator==(const Key&) const = default;
+    } key_{};
+    float reach_{.0001f};
+
+  public:
+    float reach(float radius, float speed, float horizon, float maxRadius, float maxSpeed) {
+        auto bits = [](float v) { return std::bit_cast<unsigned>(v); };
+        const Key key{bits(radius), bits(speed), bits(horizon), bits(maxRadius), bits(maxSpeed)};
+        if (key != key_) {
+            key_ = key;
+            reach_ = radius + maxRadius + (speed + maxSpeed) * horizon * 1.001f + .0001f;
+        }
+        return reach_;
     }
 };
 
@@ -98,9 +113,14 @@ class NpcCrowd {
     }
 
     NpcSelection<Agent> neighbours(const Agent& self, float speed, float horizon) {
+        NeighbourRange range;
+        return neighbours(self, speed, horizon, range);
+    }
+
+    NpcSelection<Agent> neighbours(const Agent& self, float speed, float horizon, NeighbourRange& range) {
         if (!maxRadius_) return {};
         // Bound every sampled velocity, including a fast incoming agent.
-        const float reach = self.radius + maxRadius_ + (speed + maxSpeed_) * horizon * 1.001f + .0001f;
+        const float reach = range.reach(self.radius, speed, horizon, maxRadius_, maxSpeed_);
         return agents_.select(agents, self.position, reach, [&](const Agent& other) {
             return self.id != other.id;
         });

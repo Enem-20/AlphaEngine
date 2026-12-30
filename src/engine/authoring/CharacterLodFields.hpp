@@ -6,6 +6,9 @@
 #include <optional>
 
 namespace Alpha::Engine::Authoring {
+inline constexpr auto characterLodHint =
+    "Use 0 < reducedDistance < impostorDistance, 0 < impostorScreen < reducedScreen <= 1, "
+    "transition 0 to 0.5, positive dimensions and an optional materials/*.mat";
 // Validate the same typed values for both scene edits and live preview.
 inline std::optional<CharacterLod> characterLodFields(const auto& fields) {
     CharacterLod lod;

@@ -1,8 +1,20 @@
 #pragma once
 
 #include <Alpha/Engine/PhysicsQueries.hpp>
+#include <Alpha/Engine/FixedMath.hpp>
 
 namespace Alpha::Engine::Physics {
+namespace limits {
+constexpr bool capsule(float radius, float height) {
+#if ALPHA_PS1
+    const auto r = std::bit_cast<unsigned>(radius), h = std::bit_cast<unsigned>(height);
+    // Doubling a subnormal shifts its significand instead of the exponent.
+    return FixedMath::positive(radius) && h < 0x7f800000u && h >= r + std::min(r, 0x800000u);
+#else
+    return radius > 0 && height >= 2 * radius && std::isfinite(height);
+#endif
+}
+}
 struct CharacterMotion3D {
     Vec3 position{}, groundNormal{};
     std::uint64_t ground{};
@@ -14,9 +26,9 @@ struct CharacterController3D {
     static constexpr auto type = "Alpha.CharacterController3D.v1";
     float radius{.35f}, height{1.8f}, slopeLimit{45}, stepHeight{.3f}, snapDistance{.08f}, skin{.001f};
     bool valid() const {
-        return radius > 0 && height >= 2 * radius && slopeLimit >= 0 && slopeLimit < 90 && stepHeight >= 0 &&
-               snapDistance >= 0 && skin > 0 && skin < radius && std::isfinite(height) && std::isfinite(stepHeight) &&
-               std::isfinite(snapDistance);
+        return limits::capsule(radius, height) && FixedMath::nonnegative(slopeLimit) && slopeLimit < 90 &&
+               FixedMath::nonnegative(stepHeight) && FixedMath::nonnegative(snapDistance) &&
+               FixedMath::positive(skin) && skin < radius;
     }
     template<bool Indexed>
     CharacterMotion3D move(const PhysicsQueries<3, Indexed>& world, Vec3 start, Vec3 displacement,

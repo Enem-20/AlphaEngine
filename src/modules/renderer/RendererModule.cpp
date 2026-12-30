@@ -174,14 +174,13 @@ void* create(const Host* host) noexcept {
 }
 
 template<class View>
-void gather(State& state, const View* object) noexcept {
+void gather(State& state, const View* object, std::size_t index) noexcept {
     if (state.renderer.backend() == GraphicsBackend::None) return;
     const DrawSources sources(*object);
     const auto* camera = object->template get<Camera3D>();
     const auto* profile = object->template get<GraphicsProfile>();
 
     const auto& t = *object->transform;
-    const auto index = state.host.jobs.workerIndex();
     if (index >= state.scene.shards.size()) {
         state.host.reportError(state.host.context, "Invalid renderer worker index");
         return;
@@ -214,19 +213,35 @@ void gather(State& state, const View* object) noexcept {
 }
 
 void process(void* instance, Object* object, float) noexcept {
-    gather(*static_cast<State*>(instance), object);
+    auto& state = *static_cast<State*>(instance);
+    gather(state, object, state.host.jobs.workerIndex());
+}
+
+Status collectFrame(State& state, const RenderFrame& frame) {
+    const auto* trace = FrameCapture::world(&frame);
+    auto visit = [&](std::size_t i, std::size_t shard) noexcept {
+        const auto& object = frame.objects[i];
+        auto collect = [&] { gather(state, &object, shard); };
+        if (trace) trace->measure(object.id, collect);
+        else collect();
+    };
+    // The object processors have joined before the presentation phase.
+    // A short frame can use the first shard without waking the worker pool.
+    constexpr std::size_t inlineLimit = 16;
+    if (frame.objectCount <= inlineLimit) {
+        for (std::size_t i = 0; i < frame.objectCount; ++i) visit(i, 0);
+        return {};
+    }
+    return state.host.jobs.parallelFor(frame.objectCount, [&](std::size_t i) noexcept -> Status {
+        visit(i, state.host.jobs.workerIndex());
+        return {};
+    });
 }
 
 void update(void* instance, float) noexcept {
     auto& state = *static_cast<State*>(instance);
     if (auto* frame = state.host.frame; frame && frame->objectCount) {
-        auto status = state.host.jobs.parallelFor(frame->objectCount, [&](std::size_t i) noexcept -> Status {
-            auto collect = [&] { gather(state, &frame->objects[i]); };
-            if (auto* trace = FrameCapture::world(frame)) trace->measure(frame->objects[i].id, collect);
-            else collect();
-            return {};
-        });
-        if (!status) {
+        if (auto status = collectFrame(state, *frame); !status) {
             state.scene.discard();
             state.host.reportError(state.host.context, status.error().c_str());
             return;

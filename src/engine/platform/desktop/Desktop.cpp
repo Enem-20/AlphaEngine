@@ -44,8 +44,8 @@ Status GameDevice::open(const GameConfig& config, const char* executable) {
     options.fullscreen = config.fullscreen;
     auto runtime = DesktopGame::create(executable, std::move(options));
     if (!runtime) return fail(runtime.error());
-    if (auto status = audio_.open(config.silent || config.headless || config.graphics.backend == GraphicsBackend::None); !status)
-        return status;
+    const bool silent = config.silent || config.headless || config.graphics.backend == GraphicsBackend::None;
+    if (auto status = audio_.initialize(silent, GameAudio::Activation::OnUpload); !status) return status;
     remaining_ = config.frameLimit;
     runtime_ = new (std::nothrow) Desktop{std::move(*runtime)};
     if (!runtime_) {

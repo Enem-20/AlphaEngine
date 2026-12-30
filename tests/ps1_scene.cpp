@@ -1,6 +1,8 @@
 #include "Check.hpp"
+#include <Alpha/Engine/AdaptiveUpdate.hpp>
 #include <Alpha/Engine/detail/SceneObjects.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
+#include <Alpha/Engine/AnimationSkin.hpp>
 #include <Alpha/Engine/detail/RectangleCache.hpp>
 #include <Alpha/Engine/GameFrame.hpp>
 #include <Alpha/Engine/GameUI.hpp>
@@ -693,6 +695,116 @@ void checkDepthOrder() {
     }
 }
 
+void checkAdaptiveBands() {
+    using Band = AdaptiveView::Band;
+    for (float fov : {15.f, 58.f, 91.f, 165.f}) {
+        AdaptiveView view({{-.123f, 2.07f, 6.22f}}, {fov}, 4.f / 3, 2);
+        auto check = [&](Vec3 p, float close, float distant, float radius, unsigned layers) {
+            const auto d = view.distanceSquared(p);
+            Band expected = Band::Full;
+            if (d > close * close && std::isfinite(d)) {
+                if (!view.visible(p, radius, layers)) expected = Band::Hidden;
+                else if (d >= distant * distant) expected = Band::Distant;
+            }
+            CHECK(view.classify(p, close, distant, radius, layers) == expected);
+        };
+        for (int z = -140; z <= 132; z += 2)
+            for (int x = -135; x <= 130; x += 3)
+                for (float radius : {0.f, 1.5f, 3.13f}) {
+                    const Vec3 p{float(x), .012f * (x + z), z + .217f};
+                    check(p, 8, 24, radius, 2);
+                    check(p, 0, 16, radius, 1);
+                    const float threshold = std::sqrt(view.distanceSquared(p));
+                    check(p, 0, threshold, radius, 2);
+                    check(p, threshold, threshold, radius, 1);
+                }
+    }
+}
+
+void checkFastProjection() {
+    using detail::BoxProjection;
+    using Result = BoxProjection::Result;
+    static_assert(BoxProjection::outside({321,40},{320,10},{331,16}));
+    static_assert(!BoxProjection::outside({321,40},{319,10},{331,16}));
+    BoxProjection box;
+    Transform pose{};
+    auto project = [&](float distance) { return box.project(pose, {0,0,distance}, 180, .1f, 64); };
+    CHECK(project(5) == Result::Ready);
+    for (unsigned i=0;i<8;++i) {
+        const float z = i<4 ? 4.5f : 5.5f;
+        const float offset = 90/z;
+        const auto p = box.corner(i);
+        CHECK(box.depth(i)==int(z*4096));
+        CHECK(std::abs(p.x - 160 - ((i%4==1 || i%4==2) ? offset : -offset)) < .51f);
+        CHECK(std::abs(p.y - 120 - (i&2 ? -offset : offset)) < .51f);
+    }
+    CHECK(project(-4)==Result::Outside);
+    CHECK(project(.4f)==Result::Clip);
+    CHECK(project(64)==Result::Clip);
+    pose.rotation.y=90;
+    CHECK(project(5)==Result::Ready && box.depth(0)<box.depth(1));
+    pose.rotation.x=1;
+    CHECK(project(5)==Result::Clip);
+    pose.rotation={};
+    pose.position.x=8;
+    CHECK(project(5)==Result::Outside);
+    pose.scale.y=64;
+    CHECK(project(5)==Result::Clip);
+    // Compare whole-side culling with the signed area of each triangle.
+    constexpr unsigned sides[][6]{{0,1,2,0,2,3}, {1,5,6,1,6,2}, {5,4,7,5,7,6},
+                                  {4,0,3,4,3,7}, {3,2,6,3,6,7}, {4,5,1,4,1,0}};
+    FixedMeshRenderer<8,12> renderer;
+    for (float height : {-1.f, -.001f, 0.f, .001f, 1.f}) {
+        for (int yaw = -180; yaw <= 180; yaw += 5) {
+            Transform t{};
+            t.scale.y = height;
+            t.rotation.y = float(yaw);
+            MUST(renderer.begin(320, 240, {.position={0,0,5}}, {.verticalFov=90}));
+            CHECK(box.project(t, {0,0,5}, 120, .1f, 4096) == Result::Ready);
+            unsigned expected{}, mask{}, drawn{};
+            for (unsigned i=0; i<6; ++i) {
+                for (unsigned k : {0u,3u}) {
+                    auto a = box.corner(sides[i][k]), b = box.corner(sides[i][k+1]), c = box.corner(sides[i][k+2]);
+                    if ((b.x-a.x)*(c.y-a.y) < (b.y-a.y)*(c.x-a.x)) {
+                        ++expected;
+                        mask |= 1u << i;
+                    }
+                }
+            }
+            auto shade = [&](const auto&, unsigned side) { drawn |= 1u << side; return 0xffffffu; };
+            Status result{};
+            CHECK(renderer.tryBox(t, sides, shade, result));
+            CHECK(result && drawn == mask && renderer.size() == expected);
+        }
+    }
+    for (float depth : {1.f,6.999f,7.f,13.99f,14.f,512.f,4095.f}) {
+        const detail::FarProjection lens(depth);
+        CHECK(lens.scale(depth)<7 && lens.restore(lens.scale(depth))==depth);
+        CHECK(lens.scale(-depth)==-lens.scale(depth));
+        CHECK(lens.scale(0)==0);
+    }
+}
+
+void checkFlatSkin() {
+    using namespace Animation;
+    Matrix joints[2]{};
+    joints[0].origin = {1,2,3};
+    joints[1].x = {0,1,0};
+    joints[1].y = {-1,0,0};
+    const ModelVertex input[]{{1,2,3,1,0,0,.5f,1},{2,3,4,1,0,0,1,0},{1,1,1,1,0,0,0,.75f}};
+    Weights weights[]{{{0},{1}},{{1},{1}},{{0,1},{.25f,.75f}}};
+    Skin skin{.weights=weights,.vertices=input};
+    ModelVertex lit[3], flat[3];
+    CHECK(skin.deform(joints,lit));
+    CHECK(skin.deform<false>(joints,flat));
+    for (unsigned i=0;i<3;++i) {
+        CHECK(flat[i].x==lit[i].x && flat[i].y==lit[i].y && flat[i].z==lit[i].z);
+        CHECK(flat[i].u==lit[i].u && flat[i].v==lit[i].v);
+    }
+    weights[0].joints[0]=2;
+    CHECK(!skin.deform<false>(joints,flat));
+}
+
 void checkAnimation() {
     using namespace FixedMath;
     static_assert(fromFloat<8>(-1.5f) == -384 && toFloat<8>(-384) == -1.5f);
@@ -862,6 +974,9 @@ int main() {
     checkAnimation();
     checkDepthOrder();
     checkProjectedMesh();
+    checkFastProjection();
+    checkAdaptiveBands();
+    checkFlatSkin();
     unsigned char bytes[65536]{};
     unsigned size{};
     {

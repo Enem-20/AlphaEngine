@@ -56,7 +56,10 @@ class AnimationStates {
         diagram_.draw(ui,bounds,d,c,input_,scroll_);
     }
     void cancel() { diagram_.cancel(); }
-    bool linking() const { return diagram_.linking(); }
+    bool interacting() const { return graph && (diagram_.linking() || diagram_.dragging()); }
+    void deleteTransition(AnimationDocument& d, AnimationControls& c) {
+        if (graph) diagram_.deleteTransition(d,c);
+    }
     bool menuActive() const { return diagram_.menuActive(); }
     void drawMenu(Surface& ui,const Window* window,AnimationDocument& d,AnimationControls& c) {
         diagram_.drawMenu(ui,window,d,c,scroll_);
