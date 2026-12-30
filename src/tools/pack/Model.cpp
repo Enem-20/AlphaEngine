@@ -1,6 +1,6 @@
 #include "Pack.hpp"
 #include <ModelSource.hpp>
-#include <ModelBuffer.hpp>
+#include <Alpha/Contracts/ModelBuffer.hpp>
 
 namespace pack {
 Bytes model(const fs::path& path) {

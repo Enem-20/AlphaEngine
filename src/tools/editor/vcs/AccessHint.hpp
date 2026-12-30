@@ -1,15 +1,16 @@
 #pragma once
 
-#include "OfflineEdits.hpp"
+#include "../project/EditorProject.hpp"
+#include "Repository.hpp"
 #include "Surface.hpp"
 
 namespace Editor::Vcs {
 struct AccessHint {
     static bool writable(const SaveCheckout& file) {
-        return OfflineEdits::editable(file);
+        return file.editable();
     }
     static bool canCheckout(const SaveCheckout& file) {
-        return !file.syncing && !file.added && !OfflineEdits::workspaceWritable(file.state) &&
+        return !file.syncing && !file.added && !SaveCheckout::writable(file.state) &&
                (file.reason == AccessReason::None || file.reason == AccessReason::Checkout);
     }
     static std::string_view checkoutLabel(const SaveCheckout& file) {
@@ -50,7 +51,7 @@ struct AccessHint {
         }
     }
     static std::string_view help(const SaveCheckout& file) {
-        if (OfflineEdits::canDraft(file)) {
+        if (file.canDraft()) {
             if (file.reason == AccessReason::Locked)
                 return "Keep editing. Saves stay local until the owner releases the lock and you check out.";
             if (file.reason == AccessReason::Outdated)
@@ -136,7 +137,7 @@ struct AccessHint {
             });
     }
     static void draw(Surface& ui, const std::filesystem::path& path, Box box) {
-        if (ui.hover(box)) tooltip(ui, OfflineEdits::access(path));
+        if (ui.hover(box)) tooltip(ui, Editor::project.files().access(path));
     }
 };
 } // namespace Editor::Vcs

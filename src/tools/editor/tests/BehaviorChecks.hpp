@@ -122,6 +122,112 @@ inline Status checkBehaviorInteractions(Surface& ui) {
     drag(381, 81, 340, 410);
     if (studio.menu_.active() || graph.nodes[2].inputs[0] != -1 || !undo())
         return fail("ECS menu stole a connected input's detach gesture");
+
+    studio.fields_ = {{"Actor.hp", {"Actor", "hp", "components/Actor.hpp", true}},
+                      {"Actor.speed", {"Actor", "speed", "components/Actor.hpp"}}};
+    graph.nodes = {{Read, 40, 40, {-1, -1, -1}, "Actor.hp"},
+                   {Write, 380, 40, {0, -1, -1}, "Actor.hp"}};
+    const WireInsertion writes({0}, graph, studio.fields_, catalog, "Demo");
+    bool foundWrite{};
+    for (const auto& option : writes.options) {
+        if (option.node.op != Write && option.node.op != OtherWrite) continue;
+        if (option.node.field != "Actor.speed") return fail("ECS menu offered an occupied field");
+        foundWrite |= option.node.op == Write;
+    }
+    studio.append({OtherWrite});
+    if (!foundWrite || graph.nodes.back().field != "Actor.speed" || studio.canAdd(Write) ||
+        studio.canAdd(OtherWrite) || !studio.doc_.undo()) return fail("ECS write availability differs by menu");
+    studio.reset();
+
+    graph.nodes = {{Argument}, {Constant}, {Add, 0, 0, {1, 1, -1}}, {Store, 0, 0, {2, -1, -1}, "Result"}};
+    const WireInsertion locals({0}, graph, studio.fields_, catalog, "Demo");
+    for (const auto& option : locals.options)
+        if (option.node.op == Store || option.node.op == Write || option.node.op == Native)
+            return fail("ECS suggested an invalid use of a function argument");
+    studio.rewire({}, {2, 0}, 0);
+    if (graph.nodes[2].inputs[0] != 1 || studio.doc_.undo()) return fail("ECS argument escaped through Add");
+    graph.nodes[2].inputs[0] = 0;
+    if (Compiler::generate(graph, studio.fields_, "Demo", catalog)) return fail("ECS accepted an escaped argument");
+
+    {
+        BehaviorStudio draft;
+        auto& g = draft.doc_.value;
+        auto& exports = draft.inspector_.catalog;
+        exports.add(Native, "Double", {"Math.hpp", Kind::Number, {{Kind::Number, "x"}}});
+        exports.add(Subgraph, "Half", {"Half.graph.hpp", Kind::Number, {{Kind::Number, "x"}}});
+        auto offers = [&](GraphPin pin, Op op) {
+            const WireInsertion menu(pin, g, {}, exports, "Example");
+            return std::ranges::any_of(menu.options, [&](const auto& item) { return item.node.op == op; });
+        };
+        for (auto op : {Native, Subgraph}) {
+            g.nodes = {{Argument}};
+            if (!offers({0}, op)) return fail("ECS hid a reusable call before Return");
+            g.nodes.push_back({op, 0, 0, {-1, -1, -1}, op == Native ? "Double" : "Half"});
+            if (!offers({1, 0}, Argument)) return fail("ECS hid Argument from a reusable call input");
+            draft.rewire({}, {1, 0}, 0);
+            if (g.nodes[1].inputs[0] != 0 || !draft.canAdd(ReturnValue) || !offers({1}, ReturnValue) ||
+                offers({1}, Function) || offers({1}, Store))
+                return fail("ECS draft scope disagreed with the subgraph compiler");
+            g.nodes.push_back({ReturnValue});
+            draft.rewire({}, {2, 0}, 1);
+            const auto created = Compiler::generate(g, {}, "Example", exports);
+            g.nodes[1].inputs[0] = -1;
+            draft.rewire({}, {1, 0}, 0);
+            if (!created || Compiler::generate(g, {}, "Example", exports) != created)
+                return fail("ECS subgraph generation depends on wiring order");
+        }
+
+        auto& call = exports.functions.at({Native, "Double"});
+        g.nodes = {{Integer}, {Native, 0, 0, {0, -1, -1}, "Double"}};
+        for (bool outputChanged : {false, true}) {
+            call.output = outputChanged ? Kind::Integer : Kind::Number;
+            call.args[0].first = outputChanged ? Kind::Number : Kind::Integer;
+            if (draft.canAdd(ReturnValue) || offers({1}, ReturnValue))
+                return fail("ECS offered Return for an incompatible external signature");
+            g.nodes.push_back({ReturnValue, 0, 0, {1, -1, -1}});
+            const CanvasLayout changed(g, exports);
+            if (changed.items[1].invalid != unsigned(!outputChanged) ||
+                changed.items[2].invalid != unsigned(outputChanged) ||
+                Compiler::generate(g, {}, "Example", exports))
+                return fail("ECS did not isolate the changed subgraph call port");
+            const GraphPin stale = outputChanged ? GraphPin{2, 0} : GraphPin{1, 0};
+            const int old = std::exchange(g.nodes[stale.node].inputs[0], -1);
+            draft.rewire({}, stale, old);
+            if (g.nodes[stale.node].inputs[0] != -1)
+                return fail("ECS accepted a stale subgraph call port");
+            g.nodes[stale.node].inputs[0] = old;
+            g.nodes.pop_back();
+        }
+    }
+
+    graph.nodes = {{Constant, 40, 40}, {Constant, 40, 160}, {Native, 380, 40, {0, 1, -1}, "Half"},
+                   {Store, 720, 40, {2, -1, -1}, "Result"}};
+    auto& signature = studio.inspector_.catalog.functions.at({Native, "Half"});
+    signature.args = {{Kind::Number, "x"}, {Kind::Number, "y"}};
+    if (!Compiler::generate(graph, studio.fields_, "Demo", catalog)) return fail("Invalid ECS signature fixture");
+    const auto beforeRefresh = graph;
+    signature.args = {{Kind::Boolean, "x"}};
+    signature.output = Kind::Boolean;
+    frame(420, 52, Click);
+    const CanvasLayout refreshed(graph, catalog, studio.fields_);
+    if (refreshed.items[2].invalid != 3 || refreshed.items[3].invalid != 1 ||
+        refreshed.hit(graph, 381, 103).pin != GraphPin{2, 1} || graph != beforeRefresh ||
+        Compiler::generate(graph, studio.fields_, "Demo", catalog))
+        return fail("ECS signature change hid or silently modified stale wires");
+    frame(ui.width - 270, 113, Click); // Disconnect invalid wires
+    if (graph.nodes[2].inputs != std::array{-1, -1, -1} || graph.nodes[3].inputs[0] != -1 ||
+        !studio.doc_.undo() || graph != beforeRefresh || studio.doc_.undo())
+        return fail("ECS signature repair did not restore all connections in one Undo");
+    studio.reset();
+
+    graph.nodes = {{Boolean, 40, 40}, {Visible, 380, 40, {0, -1, -1}, "Hud#hp"}};
+    frame(420, 52, Click);
+    frame(ui.width - 270, 83, Click); // widget address
+    ui.begin(nullptr);
+    studio.draw(ui, {{{}, "Hud##hp"}, {{Key::Enter}}}, nullptr, 0);
+    if (!studio.typing() || graph.nodes[1].field != "Hud#hp" || studio.doc_.undo())
+        return fail("ECS inspector committed an invalid widget address");
+    frame(0, 0, Hold, false, false, Key::Escape);
     ui.begin(nullptr);
     return {};
 }
@@ -163,6 +269,11 @@ inline Alpha::Engine::Status checkBehaviorLogic() {
     actions.nodes[9].inputs[0] = 4;
     actions.nodes[8].field = "Hud#bad\"key";
     if (Compiler::generate(actions, {}, "Demo", calls)) return fail("Invalid widget address");
+    for (const auto* address : {"#hp", "Hud#", "Hud##hp", "Hud#space here"}) {
+        actions.nodes[8].field = address;
+        if (WidgetAddress::parse(address) || Compiler::generate(actions, {}, "Demo", calls))
+            return fail("ECS screen#widget validation differs from generation");
+    }
     Bindings fields{{"Actor.hp", {"Actor", "hp", "components/Actor.hpp", true}},
                     {"Peer.energy", {"Peer", "energy", "components/Peer.hpp"}}};
     Graph graph;

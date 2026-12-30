@@ -1,4 +1,5 @@
 #include "StudioChecks.hpp"
+#include "DocumentSession.hpp"
 #include "AnimationChecks.hpp"
 #include "AudioChecks.hpp"
 #include "BehaviorStudio.hpp"
@@ -17,6 +18,41 @@
 
 namespace Editor {
 namespace {
+Status checkProjectFiles(const std::filesystem::path& root) {
+    using Path = std::filesystem::path;
+    const auto path = root / "storage.lua";
+    if (auto status = writeDocumentFile(path, "disk"); !status) return status;
+    auto draft = workspaceFiles();
+    draft.read = [](const Path&) -> Result<std::string> { return "draft"; };
+    draft.access = [](const Path&) { return SaveCheckout{.state=SaveState::Draft, .localSave=true}; };
+    draft.drafted = [](const Path&) { return true; };
+    draft.publish = [](const Path&, std::span<const ProjectChange> changes, ProjectChangeDirection,
+                       std::stop_token, ProjectProgress, void*) -> Status {
+        if (changes.size()!=1 || changes[0].before!="draft" || changes[0].after!="new draft")
+            return fail("Wrong revision in draft transaction");
+        return {};
+    };
+    StudioFiles files;
+    files.provider = &draft;
+    StudioDocument<std::string> asset;
+    asset.files = &files;
+    if (auto s = asset.open(root, path, {}, "", "", [](const auto& text) -> Result<std::string> {
+        return text;
+    }); !s) return s;
+    if (asset.value != "draft") return fail("Studio ignored the project reader");
+    asset.value = "new draft";
+    if (auto s = asset.commit(asset.value); !s) return s;
+    if (files.nextDraft() != path || asset.dirty()) return fail("Studio lost the draft after commit");
+
+    DocumentSession session;
+    session.current().provider = &draft;
+    if (auto s = session.open(path, false); !s) return s;
+    session.current().replace("new ");
+    if (auto s = session.save(); !s) return s;
+    if (session.current().dirty() || readDocumentFile(path) != "disk")
+        return fail("Local draft escaped the file provider");
+    return {};
+}
 Status effects(const std::filesystem::path& root) {
     ParticleEmitter spec;
     ParticlePool<8> pool;
@@ -373,6 +409,7 @@ Status checkStudios(const std::filesystem::path& root, Surface& ui, Runtime& run
     if (auto s = checkTerrainStudio(root / "terrain"); !s) return s;
     if (auto s = checkWorldEditor(root / "world"); !s) return s;
     if (auto s = effects(root); !s) return s;
+    if (auto s = checkProjectFiles(root); !s) return s;
     if (auto s = behaviors(root,ui); !s) return s;
     if (auto s = checkStudioAccess(root / "studio-access", ui, runtime); !s) return s;
     if (auto s = checkBehaviorLogic(); !s) return s;

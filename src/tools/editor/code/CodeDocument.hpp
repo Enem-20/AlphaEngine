@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include <Alpha/Engine/SaveFile.hpp>
 #include <Alpha/Engine/GameUI.hpp>
@@ -16,7 +17,6 @@
 #include "LspChange.hpp"
 #include "WidgetCompletion.hpp"
 #include "SchemaCatalog.hpp"
-#include "../vcs/OfflineEdits.hpp"
 
 namespace Editor {
 using namespace Alpha::Engine;
@@ -96,11 +96,13 @@ class CodeDocument {
 
   public:
     std::filesystem::path path;
+    const ProjectFiles* provider{};
+    const ProjectFiles& storage() const { return provider ? *provider : Editor::project.files(); }
     bool readOnly{};
-    bool editable() const { return !readOnly && (path.empty() || Vcs::OfflineEdits::editable(path)); }
+    bool editable() const { return !readOnly && (path.empty() || storage().editable(path)); }
     std::string readOnlyReason() const {
         if (!readOnly) {
-            auto status = Vcs::OfflineEdits::access(path);
+            auto status = storage().access(path);
             if (!status.message.empty()) return status.message;
         }
         return "Read-only file";
@@ -485,10 +487,10 @@ class CodeDocument {
     }
     Status open(const std::filesystem::path& file, bool discard = false) {
         if (!discard && dirty()) return fail("Save or undo your file changes first");
-        auto bytes = Vcs::OfflineEdits::read(file);
+        auto bytes = storage().read(file);
         if (!bytes) return fail(bytes.error());
         if (bytes->contains('\0')) return fail("Expected a text file");
-        Vcs::OfflineEdits::preview(file);
+        storage().preview(file);
         bool same = file == path;
         crlf_ = bytes->contains("\r\n");
         bom_ = bytes->starts_with("\xef\xbb\xbf");
@@ -535,10 +537,10 @@ class CodeDocument {
     Status write() {
         if (!editable()) return fail(readOnlyReason());
         if (path.empty()) return fail("No file selected");
-        auto file = Vcs::OfflineEdits::read(path);
+        auto file = storage().read(path);
         if (!file || *file != encode(original_))
             return fail("File changed on disk. Copy your changes before reloading.");
-        if (auto result = Vcs::OfflineEdits::write(path,*file,encode(text)); !result) return result;
+        if (auto result = storage().write(path,*file,encode(text)); !result) return result;
         original_ = text;
         history_.markSaved();
         compared_ = 0;

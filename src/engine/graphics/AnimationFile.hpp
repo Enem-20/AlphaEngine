@@ -137,6 +137,21 @@ class File {
     static constexpr unsigned maxBones = 256, maxClips = 128, maxBlends = 32, maxKeys = 65536;
     static constexpr unsigned maxTransitions = 256, maxInputs = 32, maxLayers = 32, maxFeet = 16;
 
+    static bool canAddTransition(const Asset& asset) noexcept {
+        return asset.transitions.size() < maxTransitions;
+    }
+    // A null result means the candidate is valid. The editor can test individual
+    // targets without allocating an error string or copying the animation.
+    static const char* transitionError(const Asset& asset, const Transition& edge) noexcept {
+        if (!asset.duration(edge.from) || !asset.duration(edge.to) || edge.from == edge.to)
+            return "Select two different animation states";
+        if (edge.input >= maxInputs || edge.trigger > Trigger::Finished || !number(edge.threshold) ||
+            !(edge.fade >= 0 && edge.fade <= 30)) return "Invalid transition condition or fade";
+        if (edge.trigger == Trigger::Finished && (edge.from.tree || asset.clips[edge.from.index].loop))
+            return "Finished requires a non-looping source clip";
+        return nullptr;
+    }
+
     static Status validate(const Asset& asset) {
         if (asset.bones.empty() || asset.bones.size() > maxBones || asset.clips.empty() ||
             asset.clips.size() > maxClips || asset.blends.size() > maxBlends ||
@@ -195,14 +210,8 @@ class File {
             return fail("Select a valid root motion bone");
         if (asset.skinSource.size() > 1024) return fail("Animation source path too long");
         if (asset.transitions.size() > maxTransitions) return fail("Too many transitions");
-        for (auto edge : asset.transitions) {
-            if (!asset.duration(edge.from) || !asset.duration(edge.to) || edge.from == edge.to)
-                return fail("Select two different animation states");
-            if (edge.input >= maxInputs || edge.trigger > Trigger::Finished || !number(edge.threshold) ||
-                !(edge.fade >= 0 && edge.fade <= 30)) return fail("Invalid transition condition or fade");
-            if (edge.trigger == Trigger::Finished && (edge.from.tree || asset.clips[edge.from.index].loop))
-                return fail("Disable Loop before adding a Finished transition");
-        }
+        for (const auto& edge : asset.transitions)
+            if (auto error = transitionError(asset,edge)) return fail(error);
         return checkEffects(asset);
     }
 

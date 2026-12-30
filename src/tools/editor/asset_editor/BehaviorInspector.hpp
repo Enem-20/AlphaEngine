@@ -1,5 +1,5 @@
 #pragma once
-#include "BehaviorCatalog.hpp"
+#include "BehaviorRules.hpp"
 #include "StudioDocument.hpp"
 #include "TextInput.hpp"
 
@@ -17,6 +17,14 @@ class Inspector {
         left_ = 0;
         editing_ = index;
         error_.clear();
+    }
+    void invalidWires(StudioDocument<Graph>& doc, const Bindings& fields, int index, auto visit) const {
+        const bool library = doc.value.library();
+        for (auto& target : doc.value.nodes)
+            for (int pin = 0; pin < int(target.inputs.size()); ++pin)
+                if ((&target == &doc.value.nodes[index] || target.inputs[pin] == index) &&
+                    invalidCallWire(doc.value, library, fields, catalog, target, pin))
+                    visit(target.inputs[pin]);
     }
 
   public:
@@ -55,8 +63,12 @@ class Inspector {
                 error_ = "Use up to 48 letters, digits and underscores";
                 return;
             }
-            if (!variable(n.op) && (!text_.text.contains('#') || text_.text.size() > 128)) {
-                error_ = "Enter screen#widget (up to 128 bytes)";
+            if (!variable(n.op) && !WidgetAddress::parse(text_.text)) {
+                error_ = "Use screen#widget with A-Z a-z 0-9 -_.:/ (max 128 bytes)";
+                return;
+            }
+            if (!destinationFree(doc.value, n.op, text_.text, &n)) {
+                error_ = "This variable already has a Set var node";
                 return;
             }
             if (n.field != text_.text) {
@@ -72,7 +84,7 @@ class Inspector {
             editing_ = -1;
         }
     }
-    void draw(Surface& ui, StudioDocument<Graph>& doc, int index, Box area, int& first) {
+    void draw(Surface& ui, StudioDocument<Graph>& doc, const Bindings& fields, int index, Box area, int& first) {
         auto& n = doc.value.nodes[index];
         int x = area.x + 8, y = area.y + 72, w = area.w - 16;
         auto note = [&](std::string_view s) {
@@ -102,7 +114,7 @@ class Inspector {
                     if (variable(other.op) && names.insert(other.field).second) {
                         if (y + 26 > area.y + area.h) break;
                         if (ui.button({x, y, w, 24}, other.field + "   " + typeName(other.kind),
-                                      n.field == other.field) &&
+                                      n.field == other.field, destinationFree(doc.value, n.op, other.field, &n)) &&
                             n.field != other.field) {
                             doc.checkpoint();
                             n.field = other.field;
@@ -119,13 +131,23 @@ class Inspector {
         if (n.op == Animate) note("Plays this clip on the Animator.");
         if (!external(n.op)) return;
         if (ui.button({x, y, w, 24}, "Refresh functions")) {
-            catalog = Catalog::scan(doc.root / "src");
+            catalog = Catalog::scan(doc.root / "src", doc.storage().read);
             first = 0;
         }
         y += 29;
+        int invalid = 0;
+        invalidWires(doc, fields, index, [&](int) { ++invalid; });
+        if (invalid) {
+            if (ui.button({x, y, w, 24}, "Disconnect invalid wires (" + std::to_string(invalid) + ")")) {
+                doc.checkpoint();
+                invalidWires(doc, fields, index, [](int& link) { link = -1; });
+            }
+            y += 29;
+        }
         if (auto* sig = catalog.find(n.op, n.field)) {
             note(sig->file);
             note(n.field + "   " + sig->describe());
+            if (!allowedCall(*sig, doc.value.library())) note(libraryCallError);
             if (n.op == Script)
                 note(catalog.find(Native, n.field) ? "C++ candidate on Lua-off builds"
                                                    : "Requires Lua or C++ fallback");
@@ -142,12 +164,10 @@ class Inspector {
             if (row >= rows) break;
             if (row >= 0 &&
                 ui.button({x, y + 26 * row, w, 24}, k.second + (s.ambiguous ? "  (duplicate)" : "  " + s.describe()),
-                          n.field == k.second, !s.ambiguous) &&
+                          n.field == k.second, allowedCall(s, doc.value.library())) &&
                 n.field != k.second) {
                 doc.checkpoint();
                 n.field = k.second;
-                for (unsigned j = s.args.size(); j < 3; ++j)
-                    n.inputs[j] = -1;
             }
             ++row;
         }

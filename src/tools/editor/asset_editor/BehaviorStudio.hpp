@@ -61,8 +61,14 @@ class BehaviorStudio {
         selected_ = -1;
         first_ = 0;
     }
+    auto firstField(Behavior::Op op) const {
+        return std::ranges::find_if(fields_, [&](const auto& field) {
+            return Behavior::destinationFree(doc_.value, op, field.first);
+        });
+    }
     bool canAdd(Behavior::Op op) const {
-        return doc_.value.nodes.size() < Behavior::Graph::limit && (!Behavior::usesField(op) || !fields_.empty());
+        return Behavior::canPlace(doc_.value, op, inspector_.catalog) &&
+               (!Behavior::usesField(op) || firstField(op) != fields_.end());
     }
     void insert(Behavior::Node node) {
         doc_.checkpoint();
@@ -74,11 +80,11 @@ class BehaviorStudio {
     }
     void append(Behavior::Node node) {
         using namespace Behavior;
-        if (usesField(node.op)) node.field = fields_.begin()->first;
-        if (variable(node.op)) node.field = "Value";
+        if (usesField(node.op)) node.field = firstField(node.op)->first;
+        if (variable(node.op)) node.field = variableName(doc_.value, node.op, node.kind);
         if (external(node.op))
             for (const auto& [key, sig] : inspector_.catalog.functions)
-                if (key.first == node.op && !sig.ambiguous) {
+                if (key.first == node.op && allowedCall(sig, doc_.value.library())) {
                     node.field = key.second;
                     break;
                 }
@@ -148,7 +154,7 @@ class BehaviorStudio {
                 menu_.add("Disconnect input", Action::Disconnect, true, {}, pin);
             if (!writes(node.op) && output_ != hit) menu_.add("Connect output", Action::Connect);
             menu_.add("Focus node", Action::Focus);
-            menu_.add("Duplicate", Action::Duplicate, doc_.value.nodes.size() < Graph::limit);
+            menu_.add("Duplicate", Action::Duplicate, canAdd(node.op));
             menu_.add(selection_.ids().size() > 1 ? "Delete selection" : "Delete node", Action::Delete, true, "Del");
         }
     }
@@ -160,6 +166,8 @@ class BehaviorStudio {
         case Action::InsertLinked: insertLinked(choice.index); break;
         case Action::Duplicate: {
             auto copy = nodes[selected_];
+            if (copy.op == Store) copy.field = variableName(doc_.value, copy.op, copy.kind);
+            if (copy.op == Write || copy.op == OtherWrite) copy.field = firstField(copy.op)->first;
             copy.x = std::min(10000, copy.x + 28);
             copy.y = std::min(10000, copy.y + 118);
             insert(std::move(copy));
@@ -194,6 +202,10 @@ class BehaviorStudio {
             }
             if (graph.dependsOn(source, target.node)) {
                 doc_.error("A wire would form a cycle");
+                return;
+            }
+            if (auto* error = WireScope(graph, catalog, graph.nodes[source], node, target.port).check()) {
+                doc_.error(error);
                 return;
             }
         }
@@ -304,7 +316,7 @@ class BehaviorStudio {
     void canvas(Surface& ui, const Alpha::Engine::BehaviorTrace::Sample* sample) {
         using namespace Behavior;
         const auto& nodes = doc_.value.nodes;
-        CanvasLayout layout(doc_.value, inspector_.catalog);
+        CanvasLayout layout(doc_.value, inspector_.catalog, fields_);
         if (ui.gestures.held & MiddleButton) {
             panX_ = std::clamp(panX_ + int(ui.gestures.relativeX), -10000, 10000);
             panY_ = std::clamp(panY_ + int(ui.gestures.relativeY), -10000, 10000);
@@ -352,7 +364,8 @@ class BehaviorStudio {
                     ui.text({b.x + width - 81, b.y + 30, 66, 22}, typeName(kind), Palette::muted);
             }
             if (n.op == Boolean) ui.text({b.x + 14, b.y + 31, 139, 22}, n.number ? "True" : "False");
-            if (external(n.op) && !sig) ui.text({b.x + 14, b.y + 31, 139, 22}, "Select function", Palette::warning);
+            if (external(n.op) && !sig && !item.pins)
+                ui.text({b.x + 14, b.y + 31, 139, 22}, "Select function", Palette::warning);
             if (usesField(n.op))
                 ui.text({b.x + 14, b.y + 31, writes(n.op) ? width - 28 : width - 102, 22},
                         n.field.empty() ? "Select field" : n.field,
@@ -365,14 +378,22 @@ class BehaviorStudio {
             }
             for (int pin = 0; pin < item.pins; ++pin) {
                 Box port = item.input(pin);
-                ui.fill(port, functionPin(n.op, pin) ? Palette::success
+                const bool invalid = item.invalid & (1u << pin);
+                if (pin >= item.declared && !invalid) continue;
+                ui.fill(port, invalid               ? Palette::error
+                              : functionPin(n.op, pin) ? Palette::success
                               : n.inputs[pin] < 0    ? (optionalPin(n.op, pin) ? Palette::muted : Palette::warning)
                                                      : Palette::axisZ);
+                if (pin >= item.declared) {
+                    ui.text({port.x + 23, port.y - 3, 146, 22}, "Removed input", Palette::error);
+                    continue;
+                }
                 if (!usesField(n.op) || pin != 0) {
                     std::string text = sig ? sig->args[pin].second : spec.labels[pin];
                     if (!optionalPin(n.op, pin) || sig)
                         text += "  " + std::string(typeName(inputKind(n, pin, inspector_.catalog)));
-                    ui.text({port.x + 23, port.y - 3, !writes(n.op) && pin == 0 ? 146 : 215, 22}, text);
+                    ui.text({port.x + 23, port.y - 3, !writes(n.op) && pin == 0 ? 146 : 215, 22}, text,
+                            invalid ? Palette::error : Palette::text);
                 }
             }
         }
@@ -401,7 +422,7 @@ class BehaviorStudio {
         }
         auto& n = g.nodes[selected_];
         ui.text({x, y + 34, w, 24}, ops[n.op].title, Palette::heading);
-        inspector_.draw(ui, doc_, selected_, area, first_);
+        inspector_.draw(ui, doc_, fields_, selected_, area, first_);
         if (counted(n.op)) {
             if (ui.button({x, y + 66, 30, 25}, "-", false, n.number > 1)) {
                 doc_.checkpoint();
@@ -435,7 +456,8 @@ class BehaviorStudio {
         int row = -first_;
         for (const auto& [field, binding] : fields_) {
             if (row >= rows) break;
-            if (row >= 0 && ui.button({x, listY + 26 * row, w, 24}, field, n.field == field) && field != n.field) {
+            if (row >= 0 && ui.button({x, listY + 26 * row, w, 24}, field, n.field == field,
+                                      destinationFree(g, n.op, field, &n)) && field != n.field) {
                 doc_.checkpoint();
                 n.field = field;
             }
@@ -449,7 +471,7 @@ class BehaviorStudio {
                 std::span<const ComponentSource> sources, StudioFiles* files = nullptr) {
         doc_.files = files;
         fields_ = Behavior::reflect(sources);
-        inspector_.catalog = Behavior::Catalog::scan(root / "src");
+        inspector_.catalog = Behavior::Catalog::scan(root / "src", doc_.storage().read);
         if (!path.empty() && path.parent_path() != root / "src/systems")
             return fail("ECS graphs belong in src/systems");
         auto result =
@@ -471,7 +493,8 @@ class BehaviorStudio {
     auto editPath() const { return doc_.editPath(); }
     bool dirty() const { return doc_.dirty(); }
     Status save() {
-        auto code = Behavior::Compiler::stage(doc_.file, doc_.value, fields_);
+        inspector_.catalog = Behavior::Catalog::scan(doc_.root / "src", doc_.storage().read);
+        auto code = Behavior::Compiler::stage(doc_.file, doc_.value, fields_, inspector_.catalog, doc_.storage().read);
         if (!code) return fail(code.error());
         auto result = doc_.commit(doc_.value.encode(), {std::move(*code)});
         if (result) debug_.identify(doc_.file, doc_.value);

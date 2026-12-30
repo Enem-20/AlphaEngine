@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 #include <Alpha/Engine/Authoring/ModelImport.hpp>
 #include <Alpha/Engine/Authoring/SpriteFiles.hpp>
 #include <Alpha/Engine/MaterialDocument.hpp>
@@ -6,7 +7,6 @@
 #include "UndoTree.hpp"
 #include "Project.hpp"
 #include "ProjectChanges.hpp"
-#include "../vcs/OfflineEdits.hpp"
 #include <charconv>
 #include <optional>
 
@@ -289,7 +289,7 @@ class SpriteEditor {
         SpriteData data{texture, width, height, {}, {}};
         Source source{key.generic_string(), bytes, {}};
         if (!files_.restore(key, paint, bytes, assets, data, [&](const Path& path) {
-                auto raw = Vcs::OfflineEdits::read(path);
+                auto raw = Editor::project.files().read(path);
                 if (raw) source.metadata = *raw;
                 return raw;
             })) return false;
@@ -304,8 +304,8 @@ class SpriteEditor {
     Result<std::string> save(const Path &assets, const Path &build, auto &&dirty, auto &&invalidate,
                              bool separate = false) {
         if (!source_.key.empty() &&
-            (Vcs::OfflineEdits::draftMode(assets / source_.key) ||
-             (source_.metadata && Vcs::OfflineEdits::draftMode(assets / SpriteData::metadata(source_.key)))))
+            (Editor::project.files().draftMode(assets / source_.key) ||
+             (source_.metadata && Editor::project.files().draftMode(assets / SpriteData::metadata(source_.key)))))
             return saveDraft(assets, dirty, separate);
         SpriteFrames cells;
         if (grid) {
@@ -314,11 +314,10 @@ class SpriteEditor {
             cells = std::move(*result);
         }
         if (separate) cells = state().frames;
-        Vcs::OfflineEdits edits;
-        auto result = files_.save(assets, build, dirty, invalidate, name, clip(), std::move(cells),
-                                  [&](const Path& file, std::string_view before) { return edits.prepare(file, before); });
+        auto result = Editor::project.files().exportAsset([&](ProjectFiles::Prepare prepare) {
+            return files_.save(assets, build, dirty, invalidate, name, clip(), std::move(cells), prepare);
+        });
         if (result) {
-            edits.commit();
             if (!grid && !separate) {
                 const bool metadata = count() > 1 || settings() != SpriteSettings{} ||
                                       (source_.key == *result && source_.metadata);
@@ -438,7 +437,7 @@ class SpriteEditor {
         editor.grid = false;
         auto key = save();
         if (!key || !editor.edit("X", "4")) return fail("Sprite replacement setup");
-        if (!Vcs::OfflineEdits::active()) {
+        if (!Editor::project.files().active()) {
             namespace fs = std::filesystem;
             auto file = folder / "assets" / *key;
             auto before = readDocumentFile(file);

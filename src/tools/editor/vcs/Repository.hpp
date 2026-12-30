@@ -1,4 +1,5 @@
 #pragma once
+#include "../project/FileAccess.hpp"
 #include <Alpha/Contracts/Result.hpp>
 #include <filesystem>
 #include <span>
@@ -16,18 +17,9 @@ enum class Provider { Auto, Git, Perforce };
 enum class Action { Stage, Unstage, Edit, Add, Reconcile };
 enum class Checkout { Edit, LockSubmit, UnlockSubmit, ExclusiveType };
 enum class Publish { Shelve, Submit };
-enum class SaveState { Open, Untracked, Blocked, Offline, Checking, Unbound, Draft };
-enum class AccessReason { None, Checkout, Locked, Outdated, Mapping, Pending };
-struct SaveCheckout {
-    std::string path;
-    SaveState state{SaveState::Blocked};
-    std::string message;
-    bool exclusive{};
-    AccessReason reason{AccessReason::None};
-    bool added{}; // An open for add is not an edit of the synced file.
-    bool localSave{}; // Private storage is available independently of workspace permissions.
-    bool syncing{};   // A checkout is running. Local saves remain available.
-};
+using Editor::SaveState;
+using Editor::AccessReason;
+using Editor::SaveCheckout;
 struct Changelist {
     std::string id, owner, client, description, stamp;
     bool submitted{}, shelved{};

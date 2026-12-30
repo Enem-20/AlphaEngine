@@ -165,6 +165,26 @@ inline Status checkShaderCanvas(Surface& ui) {
     auto options = choices({depth});
     if (options.size() != 1 || options[0].op != Op::Scene || options[0].port != 0)
         return fail("Shadow map offered a non-depth input");
+    {
+        Shaders::Canvas palette;
+        palette.reset(true);
+        palette.wire = depth;
+        auto copy = graph;
+        int changes{};
+        auto edit = [&](auto apply) { ++changes; apply(); };
+        palette.insert(copy,Op::Blur,board,edit);
+        if (changes || copy != graph || palette.wire != depth)
+            return fail("Incompatible palette pass consumed the wire or changed history");
+        palette.insert(copy,Op::Scene,board,edit);
+        const auto linked = palette.selected;
+        if (changes != 1 || palette.wire || !copy.get(linked) || copy.get(linked)->inputs[0] != depth)
+            return fail("Palette pass was not connected atomically");
+        palette.wire = linked;
+        palette.insert(copy,Op::Bloom,board,edit,1);
+        auto* bloom = copy.first(Op::Bloom);
+        if (changes != 2 || !bloom || bloom->inputs[0] || bloom->inputs[1] != linked)
+            return fail("Palette ignored the selected port");
+    }
     remembered = 0;
     quick(217,73,405,120);
     canvas.menu.draw(ui,nullptr);

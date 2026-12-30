@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "PlayModules.hpp"
 #include "ProjectChanges.hpp"
@@ -141,7 +142,7 @@ class Document {
         const bool exists = std::filesystem::exists(path_, ec);
         if (ec || exists != stamp_.has_value()) return fail("File changed on disk. Reload before saving.");
         if (!exists) return {};
-        if (!Vcs::OfflineEdits::active()) {
+        if (!Editor::project.files().active()) {
             if (std::filesystem::last_write_time(path_, ec) != *stamp_ || ec)
                 return fail("File changed on disk. Reload before saving.");
             return {};
@@ -157,7 +158,7 @@ class Document {
                 result = fail("Scene index missing or invalid. Reload before saving.");
                 return;
             }
-            auto current = Vcs::OfflineEdits::read(path_);
+            auto current = Editor::project.files().read(path_);
             if (!current || *current != index) {
                 result = fail("Scene index changed on disk. Reload before saving.");
                 return;
@@ -239,10 +240,10 @@ class Document {
         std::error_code ec;
         if (std::filesystem::canonical(file, ec) != file || ec)
             return fail("Missing or invalid Origin: " + name);
-        auto bytes = Vcs::OfflineEdits::read(file);
+        auto bytes = Editor::project.files().read(file);
         if (!bytes)
             return fail(bytes.error());
-        Vcs::OfflineEdits::preview(file);
+        Editor::project.files().preview(file);
         auto& version = versions_.try_emplace(name, *bytes, *bytes).first->second;
         if (version.saved != *bytes)
             return fail("Origin changed on disk. Reopen the project before applying.");
@@ -292,7 +293,7 @@ class Document {
         if (!std::filesystem::exists(path_, ec) && !ec && !stamp_)
             return {};
         SceneFiles files;
-        auto file = files.load<Project>(path_, validator(catalog), Vcs::OfflineEdits::read);
+        auto file = files.load<Project>(path_, validator(catalog), Editor::project.files().read);
         if (!file) return fail(file.error());
         const bool existing = stamp_.has_value() || dirty;
         if (auto result = syncStamp(); !result)
@@ -306,9 +307,9 @@ class Document {
         const auto page = edit.page;
         edit = {std::move(*file)};
         if (schemaChanged && page >= 0 && std::size_t(page) < edit.data.scenes.size()) edit.page = page;
-        if (Vcs::OfflineEdits::active()) {
-            Vcs::OfflineEdits::preview(path_);
-            Vcs::OfflineEdits::preview(sceneFile());
+        if (Editor::project.files().active()) {
+            Editor::project.files().preview(path_);
+            Editor::project.files().preview(sceneFile());
         }
         ++revision_;
         for (const auto& [name, version] : versions_)
@@ -323,7 +324,7 @@ class Document {
             return result;
         if (auto result = verifySources(); !result) return result;
         auto commit = [&](auto writes) { return commitFiles(writes, progress, context); };
-        if (auto result = files_.save(path_, edit.data, commit, Vcs::OfflineEdits::read); !result)
+        if (auto result = files_.save(path_, edit.data, commit, Editor::project.files().read); !result)
             return result;
         if (auto result = syncStamp(); !result)
             return result;

@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "AssetFingerprint.hpp"
 #include "StudioDocument.hpp"
@@ -160,7 +161,7 @@ struct Output {
             if (!path.filename().generic_string().ends_with(".world.json")) continue;
             if (!ProjectChanges::inside(root, path) || it->file_size(ec) > 1024 * 1024 || ec)
                 return fail("Invalid world file in assets/worlds");
-            auto bytes = Vcs::OfflineEdits::read(path);
+            auto bytes = Editor::project.files().read(path);
             if (!bytes) return fail(bytes.error());
             if (bytes->size() > 1024 * 1024) return fail("Oversized world file in assets/worlds");
             auto json = Alpha::Json::Codec{}.parse(*bytes);
@@ -320,7 +321,7 @@ struct Output {
                 if (i >= hashes.size() || !ProjectChanges::inside(root, change.path) ||
                     std::filesystem::file_size(change.path, error) > 4 * 1024 * 1024 || error)
                     return fail("Refusing to replace unrelated file " + change.path.filename().string());
-                auto bytes = Vcs::OfflineEdits::read(change.path);
+                auto bytes = Editor::project.files().read(change.path);
                 if (!bytes || bytes->size() > 4 * 1024 * 1024 || AssetFingerprint::hash(*bytes) != hashes[i])
                     return fail("Generated world file was changed. Back it up before re-export");
                 change.before = std::move(*bytes);

@@ -1,5 +1,5 @@
 #pragma once
-#include "BehaviorCatalog.hpp"
+#include "BehaviorRules.hpp"
 #include "GraphWiring.hpp"
 
 namespace Editor::Behavior {
@@ -29,13 +29,14 @@ struct WireInsertion {
                 return name;
             };
             if (port.input()) {
-                if (accepts(endpoint, port.port, resultKind(node, fields, catalog), catalog))
+                if (accepts(endpoint, port.port, resultKind(node, fields, catalog), catalog) &&
+                    !WireScope(graph, catalog, node, endpoint, port.port).check(true))
                     options.push_back({node, -1, title()});
                 return;
             }
             const int pins = inputCount(node, sig);
             for (int p = 0; p < pins; ++p) {
-                if (!accepts(node, p, type, catalog)) continue;
+                if (!accepts(node, p, type, catalog) || WireScope(graph, catalog, endpoint, node, p).check(true)) continue;
                 auto label = title();
                 if (pins > 1) {
                     label += " / ";
@@ -47,14 +48,11 @@ struct WireInsertion {
         for (int i = 0; i < Count; ++i) {
             const Op op = Op(i);
             if ((port.input() && writes(op)) || (port.output() && !ops[op].pins)) continue;
-            if (library && !reusable(op)) continue;
-            if (op == ReturnValue &&
-                (library || std::ranges::any_of(graph.nodes, [](const Node& n) { return !reusable(n.op); })))
-                continue;
+            if (!canPlace(graph, op, catalog)) continue;
             Node node{op};
             if (external(op)) {
                 for (const auto& [key, sig] : catalog.functions) {
-                    if (key.first != op || sig.ambiguous || (library && !sig.numeric())) continue;
+                    if (key.first != op || !allowedCall(sig, library)) continue;
                     if (op == Subgraph) {
                         std::set<std::string> visited;
                         if (catalog.recursive(key.second, graphName, visited)) continue;
@@ -67,6 +65,7 @@ struct WireInsertion {
                 // A float at the top of the list must not hide an int below.
                 const auto before = options.size();
                 for (const auto& field : fields) {
+                    if (!destinationFree(graph, op, field.first)) continue;
                     node.field = field.first;
                     offer(node);
                     if (before != options.size() || port.output() || op == HasField || type != Kind::Integer) break;
@@ -75,13 +74,7 @@ struct WireInsertion {
                 if (variable(op)) {
                     if (type == Kind::Function) continue;
                     node.kind = type;
-                    node.field = "Value";
-                    auto conflicts = [&](const Node& other) {
-                        return variable(other.op) && other.field == node.field &&
-                               (other.kind != type || (op == Store && other.op == Store));
-                    };
-                    for (int suffix = 2; std::ranges::any_of(graph.nodes, conflicts); ++suffix)
-                        node.field = "Value" + std::to_string(suffix);
+                    node.field = variableName(graph, op, type);
                 }
                 offer(node);
             }

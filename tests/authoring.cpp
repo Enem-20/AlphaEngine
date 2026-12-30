@@ -9,6 +9,7 @@
 #include <Alpha/Engine/Authoring/SceneFiles.hpp>
 #include <Alpha/Engine/Authoring/SpriteFiles.hpp>
 #include <Alpha/Engine/Authoring/SpriteSlicer.hpp>
+#include <random>
 
 using namespace Alpha::Engine;
 namespace tools = Alpha::Engine::Authoring;
@@ -83,7 +84,113 @@ void checkLighting() {
     CHECK(floor.components.front().fields.size() == 1);
 }
 
+void checkDialogueLocales() {
+    using Locales = tools::DialogueGraphLocales;
+    using Path = std::filesystem::path;
+    const auto folder = std::filesystem::temp_directory_path() /
+                        ("alpha-dialogue-" + std::to_string(std::random_device{}()));
+    CHECK(std::filesystem::create_directory(folder));
+    const auto en = folder / "en.json", ru = folder / "ru.json";
+    tools::DialogueProfile profile{.locales = {en, ru}};
+    const std::string original = R"({"characters":[{"id":"p","name":"P"}],"nodes":[
+        {"id":"a","characterId":"p","sentences":["One","Two"],"options":[
+            {"text":"Yes","id":"b"},{"text":"No","action":"end"}]},
+        {"id":"b","characterId":"p","sentences":["End"],"options":[]}]})";
+    const std::string translated = R"({"characters":[{"id":"p","name":"P"}],"nodes":[
+        {"id":"a","characterId":"p","sentences":["Раз","Два"],"options":[
+            {"text":"Да","id":"b"},{"text":"Нет","action":"end"}]},
+        {"id":"b","characterId":"p","sentences":["Конец"],"options":[]}]})";
+    MUST(writeDocumentFile(en, original));
+    MUST(writeDocumentFile(ru, translated));
+    Locales history;
+    auto save = [&](const std::string& before, const std::string& after, unsigned prior, unsigned revision) {
+        return Locales::save(profile, {{en, {before, after, history, revision, prior}}},
+                             [](const Path&, const std::string& text) { return text; },
+                             [](const Path&, std::string) {});
+    };
+
+    // Insert a node before b and append a reply to a before saving either edit.
+    tools::DialogueGraphData graph;
+    auto draft = original;
+    auto replace = tools::TextEdit{draft, [&](auto begin, auto end, auto bytes) {
+        draft.replace(begin, end - begin, bytes);
+    }};
+    CHECK(graph.load(draft));
+    auto node = graph.newNode(0, "b");
+    CHECK(node);
+    draft.insert(graph.nodes.back().range.end, node->item);
+    graph.connect(replace, graph.nodes[0].outputs[0], node->name, false);
+    CHECK(graph.load(draft) && graph.addNode(replace, 0, true));
+    MUST(save(original, draft, 1, 3));
+    CHECK(graph.load(MUST(readDocumentFile(ru))) && !graph.broken);
+    const auto& replies = graph.nodes[0].outputs;
+    CHECK(replies.size() == 3 && replies[0].target == node->name && replies[0].label.text == "Да");
+    CHECK(replies[1].label.text == "Нет" && replies[1].action == "end" && replies[2].label.text == "New answer");
+    MUST(save(draft, original, 3, 1));
+    const auto baseline = MUST(readDocumentFile(ru));
+
+    // Removing only a reply must still preserve the translated payload for Undo.
+    draft = original;
+    CHECK(graph.load(draft));
+    graph.removeChoice(replace, graph.nodes.front());
+    MUST(save(original, draft, 1, 4));
+    auto removed = MUST(readDocumentFile(ru));
+    CHECK(!removed.contains("Нет"));
+    auto external = removed;
+    external.replace(external.find("Да"), std::string_view("Да").size(), "Конечно");
+    MUST(writeDocumentFile(ru, external));
+    CHECK_ERROR(save(draft, original, 4, 1));
+    CHECK(MUST(readDocumentFile(en)) == draft && MUST(readDocumentFile(ru)) == external);
+    MUST(writeDocumentFile(ru, removed));
+    MUST(save(draft, original, 4, 1));
+    CHECK(MUST(readDocumentFile(ru)) == baseline);
+
+    draft = original;
+    draft.erase(draft.find("\"One\","), 6);
+    MUST(save(original, draft, 1, 5));
+    CHECK(graph.load(MUST(readDocumentFile(ru))) && graph.nodes[0].lines.size() == 1 &&
+          graph.nodes[0].lines[0].text == "Два");
+    MUST(save(draft, original, 5, 1));
+    CHECK(MUST(readDocumentFile(ru)) == baseline);
+
+    // Identical final shapes can still leave different lines in each language.
+    MUST(writeDocumentFile(ru, translated));
+    auto other = translated;
+    const std::string second = ",\"Два\"";
+    other.erase(other.find(second), second.size());
+    Locales otherHistory;
+    auto conflict = Locales::save(profile, {{en, {original, draft, history, 8, 1}},
+                                           {ru, {translated, other, otherHistory, 2, 1}}},
+                                  [](const Path&, const std::string& text) { return text; },
+                                  [](const Path&, std::string) {});
+    CHECK_ERROR(conflict);
+    CHECK(MUST(readDocumentFile(ru)) == translated && MUST(readDocumentFile(en)) == original);
+
+    // Undo just the deletion, leaving an earlier edit in a different node.
+    auto retained = original;
+    retained.replace(retained.find("End"), 3, "Finish");
+    draft = retained;
+    draft.erase(draft.find("\"One\","), 6);
+    MUST(save(original, draft, 1, 10));
+    CHECK(!MUST(readDocumentFile(ru)).contains("Раз"));
+    MUST(save(draft, retained, 10, 9));
+    CHECK(MUST(readDocumentFile(ru)) == translated && MUST(readDocumentFile(en)) == retained);
+
+    // Identical source replies may have different translations. Never guess which was removed.
+    auto ambiguous = original;
+    const std::string no = R"({"text":"No","action":"end"})";
+    ambiguous.insert(ambiguous.find(no), no + ",");
+    auto localized = translated;
+    localized.insert(localized.find(R"({"text":"Нет")"), R"({"text":"Не надо","action":"end"},)");
+    MUST(writeDocumentFile(en, ambiguous));
+    MUST(writeDocumentFile(ru, localized));
+    CHECK_ERROR(save(ambiguous, original, 6, 7));
+    CHECK(MUST(readDocumentFile(en)) == ambiguous && MUST(readDocumentFile(ru)) == localized);
+    std::filesystem::remove_all(folder);
+}
+
 int main() {
+    checkDialogueLocales();
     checkLighting();
     CHECK(tools::AssetImport::model("car.FBX"));
     CHECK(tools::modelPath("models/car.obj"));

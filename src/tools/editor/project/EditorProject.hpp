@@ -1,4 +1,5 @@
 #pragma once
+#include "ProjectFiles.hpp"
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -10,6 +11,8 @@ struct EditorProject {
     std::string name, library, cmake, target, title;
     bool lua{true};
     std::string sdk;
+    const ProjectFiles* storage{};
+    const ProjectFiles& files() const { return storage ? *storage : workspaceFiles(); }
     bool readManifest() {
         auto manifest = build/"editor.project";
         std::ifstream input(manifest);

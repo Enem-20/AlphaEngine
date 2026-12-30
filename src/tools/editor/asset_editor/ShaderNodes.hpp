@@ -30,27 +30,33 @@ struct WireNode {
     Op op;
     int port; // Input on the new node, or -1 when it supplies the output.
 
+    bool available(const Graph& graph, GraphPin fixed) const {
+        const auto* node = graph.get(fixed.node);
+        if (!node || !graph.canAdd(op) || terminal(op)) return false;
+        if (fixed.input())
+            return port == -1 && compatible(op, node->op, fixed.port) && !node->inputs[fixed.port];
+        return compatible(node->op, op, port);
+    }
+
+    Text inputName() const {
+        const auto& ports = spec(op).ports;
+        return port >= 0 && !ports[1].empty() ? ports[port] : Text{};
+    }
+
     static void choices(const Graph& graph, GraphPin fixed, auto offer) {
         const auto* node = graph.get(fixed.node);
         if (!node || graph.nodes.size() >= Graph::limit) return;
-        if (fixed.input() && (unsigned(fixed.port) >= node->inputs.size() || node->inputs[fixed.port])) return;
         for (auto group : nodeGroups(render(node->op))) group.each([&](Op op) {
-            if (!graph.canAdd(op)) return;
-            if (fixed.input()) {
-                if (compatible(op, node->op, fixed.port)) offer(WireNode{op, -1});
-            } else {
-                for (int i = 0; i < int(spec(op).ports.size()); ++i)
-                    if (compatible(node->op, op, i)) offer(WireNode{op, i});
+            const int end = fixed.input() ? 0 : int(spec(op).ports.size());
+            for (int i = fixed.input() ? -1 : 0; i < end; ++i) {
+                WireNode candidate{op, i};
+                if (candidate.available(graph, fixed)) offer(candidate);
             }
         });
     }
 
     int insert(Graph& graph, GraphPin fixed, int x, int y) const {
-        const auto* node = graph.get(fixed.node);
-        if (!node) return 0;
-        if (fixed.input()) {
-            if (!compatible(op, node->op, fixed.port) || node->inputs[fixed.port]) return 0;
-        } else if (!compatible(node->op, op, port)) return 0;
+        if (!available(graph, fixed)) return 0;
         const int id = graph.add(op, x, y);
         if (!id) return 0;
         auto status = fixed.input() ? graph.link(id, fixed.node, fixed.port) : graph.link(fixed.node, id, port);

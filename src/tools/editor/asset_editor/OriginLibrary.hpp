@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "OriginMerge.hpp"
 #include "SceneEdits.hpp"
@@ -52,7 +53,7 @@ class OriginLibrary {
             if (auto draft = doc_.edit.origins.find(name); draft != doc_.edit.origins.end()) {
                 if (auto result = index(name, draft->second); !result) return result;
             } else {
-                auto bytes = Vcs::OfflineEdits::read(it->path());
+                auto bytes = Editor::project.files().read(it->path());
                 if (!bytes) return fail(bytes.error());
                 if (auto result = index(name, *bytes); !result) return result;
             }

@@ -46,7 +46,7 @@ else()
                             AnimationGLTF AnimationFBX AssetInput ModelImport)
         configure_file("../engine/authoring/${header}.hpp" "include/Alpha/Engine/Authoring/${header}.hpp" COPYONLY)
     endforeach()
-    foreach(header IN ITEMS Transform ModelVertex Result)
+    foreach(header IN ITEMS Transform ModelVertex ModelBuffer Result)
         configure_file("../contracts/${header}.hpp" "include/Alpha/Contracts/${header}.hpp" COPYONLY)
     endforeach()
     foreach(header IN ITEMS Animation AnimationFile AnimationMotion AnimationLayers AnimationPhysics AnimationSkin StaticMeshLod)
@@ -62,7 +62,8 @@ else()
     configure_file(CanvasTemplates.hpp.in include/CanvasTemplates.hpp @ONLY)
     add_executable(AlphaTool main.cpp Canvas.cpp Components.cpp Hints.cpp Signatures.cpp LuaScripts.cpp AssetPipeline.cpp
         Shader.cpp Shade.cpp Slang.cpp "${json}/Parser.cpp" "${json}/Serializer.cpp")
-    target_sources(AlphaTool PRIVATE ../engine/authoring/ImageDecode.cpp)
+    target_sources(AlphaTool PRIVATE ../engine/authoring/ImageDecode.cpp
+        ../engine/authoring/ModelImport.cpp ../engine/authoring/AnimationFBX.cpp)
     target_include_directories(AlphaTool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../modules/resources/loaders"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../external/preloaded/includes/stb")
     if(TARGET ufbx)

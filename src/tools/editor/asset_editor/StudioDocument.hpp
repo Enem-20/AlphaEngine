@@ -31,6 +31,7 @@ template <class T> class StudioDocument {
   public:
     T value{};
     StudioFiles* files{};
+    const ProjectFiles& storage() const { return StudioFiles::resolve(files); }
     Path file, root;
     bool active() const { return active_; }
     Path editPath() const { return saved_ ? file : Path{}; }
@@ -52,13 +53,13 @@ template <class T> class StudioDocument {
         }
         if (!ProjectChanges::inside(root, path) || std::filesystem::file_size(path, ec) > 1024 * 1024 || ec)
             return fail("Expected a project file up to 1 MiB");
-        auto bytes = Vcs::OfflineEdits::read(path);
+        auto bytes = storage().read(path);
         if (!bytes) return fail(bytes.error());
         if (bytes->size() > 1024 * 1024) return fail("Expected a project file up to 1 MiB");
         auto result = parse(*bytes);
         if (!result) return fail(result.error());
         file = std::move(path);
-        Vcs::OfflineEdits::preview(file);
+        storage().preview(file);
         original_ = std::move(*bytes);
         value = std::move(*result);
         saved_ = value;

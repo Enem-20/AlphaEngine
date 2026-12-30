@@ -267,7 +267,7 @@ class OfflineEdits {
 
   public:
     static bool workspaceWritable(SaveState state) {
-        return state == SaveState::Open || state == SaveState::Untracked || state == SaveState::Unbound;
+        return SaveCheckout::writable(state);
     }
     static void invalidate(const Path& file) {
         std::scoped_lock guard(mutex_);
@@ -351,9 +351,9 @@ class OfflineEdits {
                            (result.state == SaveState::Draft || result.reason != AccessReason::Mapping);
         return result;
     }
-    static bool editable(const SaveCheckout& info) { return info.localSave || workspaceWritable(info.state); }
+    static bool editable(const SaveCheckout& info) { return info.editable(); }
     static bool editable(const Path& file) { return editable(access(file)); }
-    static bool canDraft(const SaveCheckout& file) { return file.localSave && file.state != SaveState::Draft; }
+    static bool canDraft(const SaveCheckout& file) { return file.canDraft(); }
     static bool draftMode(const Path& file) { return access(file).localSave; }
     static bool drafted(const Path& file) {
         std::scoped_lock guard(mutex_);

@@ -2259,21 +2259,22 @@ struct WorkspaceChecks {
                                       std::pair{"Rebuild", BuildOperation::Rebuild},
                                       std::pair{"ResetCMake", BuildOperation::Reconfigure}}) {
             w.action(key);
-            if (!w.buildRequest_ || w.buildRequest_->operation != operation || w.buildRequest_->jobs.empty())
+            auto& pending = w.builds_.pending_;
+            if (!pending || pending->operation != operation || pending->jobs.empty())
                 return fail("Missing confirmation for selected builds");
-            w.buildRequest_->jobs = {{.id = "test", .directory = "build/test"}};
+            pending->jobs = {{.id = "test", .directory = "build/test"}};
             w.menu_.beginFrame();
             if (auto status = click(editMenu, 19); !status) return status;
-            if (!w.menu_.visible() || w.menu_.active() || !w.buildRequest_)
+            if (!w.menu_.visible() || w.menu_.active() || !w.builds_.confirming())
                 return fail("Build confirmation must keep the workspace visible and block background clicks");
             if (auto status = click(870,463); !status) return status;
-            if (w.buildRequest_ || w.build_.running() || w.cleanupOnExit_) return fail("Cancel changed builds");
+            if (w.builds_.active() || w.build_.running() || w.cleanupOnExit_) return fail("Cancel changed builds");
         }
         w.action("Platforms");
-        if (!w.platforms_) return fail("Platform menu missing");
+        if (!w.builds_.platforms()) return fail("Platform menu missing");
         if (auto status = click(410,24); !status) return status;
         if (auto status = click(1210,24); !status) return status;
-        if (w.platforms_) return fail("Platform menu did not close");
+        if (w.builds_.active()) return fail("Platform menu did not close");
         w.ui_.begin(nullptr);
         if (auto status = checkFileTreeModel(file.parent_path() / "hierarchy" / "file-tree"); !status)
             return status;

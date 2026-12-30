@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 project(AlphaEditor LANGUAGES C CXX)
 if(PROJECT_IS_TOP_LEVEL)
-    find_package(AlphaEngine CONFIG REQUIRED)
+    find_package(AlphaEngine CONFIG REQUIRED COMPONENTS Authoring)
 endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp"
@@ -37,6 +37,7 @@ set(vterm "${editor_sources}/terminal/libvterm")
 file(GLOB vterm_sources "${vterm}/src/*.c")
 target_sources(AlphaEditor PRIVATE
     "${editor_sources}/project/ProjectLauncher.cpp"
+    "${editor_sources}/vcs/WorkspaceFiles.cpp"
     "${editor_sources}/vcs/RevisionJob.cpp"
     "${editor_sources}/vcs/VersionStudio.cpp"
     "${editor_sources}/vcs/LocalChanges.cpp"
@@ -101,7 +102,6 @@ else()
     target_compile_definitions(AlphaEditor PRIVATE ALPHA_DEBUG_VULKAN=0)
 endif()
 if(PROJECT_IS_TOP_LEVEL)
-    include("${AlphaEngine_DIR}/Authoring.cmake")
     add_custom_command(TARGET AlphaEditor POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE:Alpha::PortableLua>" "$<TARGET_FILE_DIR:AlphaEditor>")
     install(FILES "$<TARGET_FILE:Alpha::PortableLua>" DESTINATION bin)

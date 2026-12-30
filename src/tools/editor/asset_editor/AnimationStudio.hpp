@@ -42,13 +42,13 @@ class AnimationStudio {
     }
     void fresh(bool example) {
         bool spatial = active_ && document_.asset().spatial;
-        storage_ = AnimationStorage(project.root);
+        storage_ = AnimationStorage(project.root, &StudioFiles::resolve(files_));
         name_ = example ? "Wave" : "Motion";
         document_.install(AnimationDocument::create(example,spatial),example);
         reset();
     }
     Status load(const Path& file) {
-        AnimationStorage next(project.root);
+        AnimationStorage next(project.root, &StudioFiles::resolve(files_));
         if (auto status = next.load(file,document_); !status) return status;
         storage_ = std::move(next);
         name_ = storage_.name();
@@ -58,7 +58,7 @@ class AnimationStudio {
     Status importSource() {
         auto data = storage_.model(source_,document_.asset().fps);
         if (!data) return fail(data.error());
-        storage_ = AnimationStorage(project.root);
+        storage_ = AnimationStorage(project.root, &StudioFiles::resolve(files_));
         auto stem = Path(std::u8string(source_.begin(),source_.end())).stem().u8string();
         name_.assign(stem.begin(),stem.end());
         if (storage_.file(name_).empty()) name_ = "Motion";
@@ -333,7 +333,7 @@ class AnimationStudio {
     void open() { if (!active_) fresh(false); }
     Status open(const Path& requested) {
         if (active_ && dirty()) return fail("Save the current animation before opening another");
-        AnimationStorage store(project.root);
+        AnimationStorage store(project.root, &StudioFiles::resolve(files_));
         if (!requested.has_parent_path()) {
             auto file = matches(requested) ? project.root/"assets/animations"/requested : store.file(requested.string());
             return load(file);

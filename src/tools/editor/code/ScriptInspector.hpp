@@ -436,7 +436,8 @@ class ScriptInspector {
     void limitWrites(bool (*filter)(const Path&)) { session_.limitWrites(filter); }
     void onSaved(DocumentWriter::Saved saved) { session_.onSaved(std::move(saved)); }
     // An asset studio owns one file. Project-wide navigation and refactors belong to the workspace.
-    void singleFile(DocumentWriter::Validate validate) {
+    void singleFile(DocumentWriter::Validate validate, const ProjectFiles* provider = nullptr) {
+        session_.current().provider = provider;
         singleFile_ = true;
         session_.validateSave(std::move(validate));
     }

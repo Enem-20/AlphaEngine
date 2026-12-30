@@ -199,6 +199,7 @@ class DocumentSession {
             if (auto status = current_.load(doc.path, true); !status) return status;
         } else {
             OpenFile incoming;
+            incoming.doc.provider = doc.provider;
             if (auto status = incoming.load(doc.path); !status) return status;
             const auto saved = doc.history().saved();
             const bool same = incoming.doc.encode(incoming.doc.original()) == doc.encode(doc.original());
@@ -223,6 +224,7 @@ class DocumentSession {
         auto it = std::ranges::find_if(recent_, [&](const auto& entry) { return entry.doc.path == file; });
         if (current_.doc.path.empty() && it == recent_.end()) return current_.load(file);
         OpenFile fresh;
+        fresh.doc.provider = current_.doc.provider;
         auto& next = it == recent_.end() ? fresh : *it;
         if (!changed(next) && !linked_.pending(next)) {
             if (auto result = next.load(file); !result) return result;

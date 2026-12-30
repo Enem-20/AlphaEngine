@@ -2,7 +2,7 @@
 #include <Alpha/Engine/Module.hpp>
 #include <ResourceMemory.hpp>
 #include "ModelSource.hpp"
-#include "ModelBuffer.hpp"
+#include <Alpha/Contracts/ModelBuffer.hpp>
 
 #include <cmath>
 #include <limits>

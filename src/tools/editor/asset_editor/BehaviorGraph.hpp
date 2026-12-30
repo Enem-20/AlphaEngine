@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 #include "BehaviorEmission.hpp"
 #include "ProjectChanges.hpp"
 
@@ -10,11 +11,11 @@ struct Compiler {
         if (!program) return fail(program.error());
         return Emission{*program}.generate();
     }
-    static Result<ProjectChange> stage(const std::filesystem::path& path, const Graph& graph, const Bindings& fields) {
+    static Result<ProjectChange> stage(const std::filesystem::path& path, const Graph& graph, const Bindings& fields,
+                                       const Catalog& catalog, ProjectFiles::Reader read = Editor::project.files().read) {
         std::string name = path.stem().string();
         if (!name.ends_with(".ecs") || path.extension() != ".json") return fail("Expected a .ecs.json asset");
         name.resize(name.size() - 4);
-        auto catalog = Catalog::scan(path.parent_path().parent_path());
         auto bytes = generate(graph, fields, name, catalog);
         if (!bytes) return fail(bytes.error());
         ProjectChange result;
@@ -31,7 +32,7 @@ struct Compiler {
             if (ec || std::filesystem::is_symlink(result.path, ec) || ec ||
                 std::filesystem::file_size(result.path, ec) > 1024 * 1024 || ec)
                 return fail("Unsafe system path");
-            auto old = Vcs::OfflineEdits::read(result.path);
+            auto old = read(result.path);
             if (!old) return fail(old.error());
             if (old->size() > 1024 * 1024) return fail("Oversized generated system");
             auto newline = old->find('\n');

@@ -40,7 +40,10 @@ class DialogueGraph {
     bool fromOutput_{};
     std::optional<DialogueNodeInsert> insert_;
     Position insertPosition_;
-    unsigned insertedAt_{};
+    struct PendingInsert {
+        unsigned revision{};
+        std::optional<Position> position;
+    } pendingInsert_;
     Focus focus_{};
     bool afterDelete_{}, fitRequested_{}, focusRequested_{}, autoRequested_{}, panned_{};
     int pageStep_{};
@@ -145,6 +148,8 @@ class DialogueGraph {
             autoRequested_ = false;
         }
         bool changed = path_ != doc.path;
+        // Undo can restore the displayed revision before the next draw.
+        const auto pending = std::exchange(pendingInsert_, {});
         if (!changed && revision_ == doc.history().head()) return;
         closeMenu();
         cancelGesture();
@@ -158,15 +163,16 @@ class DialogueGraph {
             layoutIssue_ = !saved_.open(Editor::project.build / "dialogue-layout", path_);
         }
         revision_ = doc.history().head();
-        const bool inserted = std::exchange(insertedAt_, 0u) == revision_ && !changed;
         auto previous = std::move(graph_);
-        auto profile = DialogueProfile::load(path_, Vcs::OfflineEdits::read);
+        auto profile = DialogueProfile::load(path_, editor.document().storage().read);
         if (!profile) {
             graph_.error = profile.error();
             return;
         }
         if (!graph_.load(doc.text, std::move(*profile))) return;
         page_ = std::min(page_, int(graph_.roots.size()) - 1);
+        const bool inserted = !changed && pending.revision == revision_ &&
+                              graph_.nodes.size() == previous.nodes.size() + 1;
         if (inserted) {
             selected_ = int(graph_.nodes.size()) - 1;
             recenter_ = true;
@@ -183,8 +189,9 @@ class DialogueGraph {
                    });
         };
         bool rearrange = changed || recenter_ || !std::ranges::equal(previous.nodes, graph_.nodes, sameNode);
-        layout(w, h, rearrange && !inserted);
-        if (inserted) positions_[selected_] = insertPosition_;
+        const bool placed = inserted && pending.position.has_value();
+        layout(w, h, rearrange && !placed);
+        if (placed) positions_[selected_] = *pending.position;
         if (std::exchange(afterDelete_, false)) {
             selected_ = graph_.roots[page_];
             select(editor, selected_, graph_.nodes[selected_].name);
@@ -355,7 +362,7 @@ class DialogueGraph {
     void insertNode(ScriptInspector& editor, DialogueNodeInsert plan) {
         editor.commit(std::move(plan.change), "Insert dialogue node");
         if (editor.document().history().head() == revision_) return;
-        insertedAt_ = editor.document().history().head();
+        pendingInsert_ = {editor.document().history().head(), insertPosition_};
         saved_.set(plan.name, insertPosition_);
         layoutIssue_ = !saved_.save();
     }
@@ -491,8 +498,7 @@ class DialogueGraph {
             editor.info = "Dialogue exceeds 2 MiB";
             return;
         }
-        selected_ = int(graph_.nodes.size());
-        recenter_ = true;
+        pendingInsert_ = {editor.document().history().head(), {}};
     }
     void openMenu(ScriptInspector& editor, Surface& ui, Pin hit) {
         insert_.reset();
@@ -516,7 +522,7 @@ class DialogueGraph {
         }
         menuPin_ = hit;
         menu_.open(ui);
-        const auto access = Vcs::OfflineEdits::access(path_);
+        const auto access = editor.document().storage().access(path_);
         if (!editable_ || access.localSave)
             menu_.add(Vcs::AccessHint::checkoutLabel(access), Action::Checkout, Vcs::AccessHint::canCheckout(access));
         if (pin_.node >= 0) menu_.add("Cancel connection", Action::Cancel, true, "Esc");
@@ -568,7 +574,7 @@ class DialogueGraph {
         switch (action) {
         case Action::Checkout: {
             // A background checkout can start or finish while this menu is open.
-            const auto access = Vcs::OfflineEdits::access(path_);
+            const auto access = editor.document().storage().access(path_);
             if ((!editable_ || access.localSave) && Vcs::AccessHint::canCheckout(access)) checkout_ = path_;
             break;
         }
@@ -706,6 +712,26 @@ class DialogueGraph {
         auto reload = [&] { return data.load(edit.document().text, *rules) && !data.broken; };
         if (!reload() || data.nodes.size() != 2 || data.roots.size() != 1)
             return fail("Invalid dialogue graph");
+        {
+            DialogueGraph view;
+            view.refresh(edit, 720, 480);
+            for (bool reply : {false, true}) {
+                view.add(edit, reply);
+                if (view.selected_ != 0 || edit.document().text == source)
+                    return fail("Selected a dialogue node before the graph was refreshed");
+                edit.undo(false);
+                view.refresh(edit, 720, 480);
+                if (view.selected_ != 0 || view.pendingInsert_.revision || edit.document().text != source)
+                    return fail("Early Undo left a pending dialogue selection");
+                view.add(edit, reply);
+                view.refresh(edit, 720, 480);
+                if (view.selected_ != 2 || !view.selection_.contains(2))
+                    return fail("New dialogue node was not selected after refresh");
+                edit.undo(false);
+                view.refresh(edit, 720, 480);
+                view.selectTitle(edit, 0);
+            }
+        }
         {
             const auto& out = data.nodes[0].outputs[0];
             if (DialogueNodeInsert::prepare(data, source, 0, out, true))
@@ -1009,7 +1035,7 @@ class DialogueGraph {
         return editor.active && matches(editor.document().path);
     }
     void draw(ScriptInspector& editor, Surface& ui, Box region, bool inTab = false) {
-        const auto status = Vcs::OfflineEdits::access(editor.document().path);
+        const auto status = editor.document().storage().access(editor.document().path);
         const bool local = status.localSave;
         int w = region.w, h = std::max(1, region.h - 56 - (local ? 26 : 0));
         refresh(editor, w, h);

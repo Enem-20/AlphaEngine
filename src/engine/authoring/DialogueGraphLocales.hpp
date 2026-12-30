@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <span>
 #include <set>
+#include <tuple>
 
 namespace Alpha::Engine::Authoring {
 class DialogueGraphLocales {
@@ -38,7 +39,7 @@ class DialogueGraphLocales {
         Path path;
         std::string before, after;
     };
-    unsigned restoreAt_{};
+    unsigned restoreAt_{}, removedAt_{};
     std::vector<Change> removed_;
 
     template <class T> static const T* field(const Value& value, Text key) {
@@ -121,53 +122,113 @@ class DialogueGraphLocales {
                 object.erase(key);
         }
     }
-    using ReplyMap = std::vector<std::vector<std::size_t>>;
-    static Result<ReplyMap> matchReplies(const Graph& old, const Graph& next, const Array& previous,
-                                         const Array& source) {
-        ReplyMap matches(next.nodes.size());
+    // Match in the edited language only. Localized text is never compared with
+    // source text. Each old position can supply at most one translated value.
+    struct Alignment {
+        std::vector<std::size_t> from;
+        std::vector<bool> used;
+        std::size_t count{};
+
+        Alignment(std::size_t before, std::size_t after) : from(after, before), used(before) {}
+        bool complete() const { return count == std::min(used.size(), from.size()); }
+        void pair(std::size_t before, std::size_t after) {
+            from[after] = before;
+            used[before] = true;
+            ++count;
+        }
+        void by(auto before, auto after) {
+            if (complete()) return;
+            struct Group { std::vector<std::size_t> old, next; };
+            std::map<decltype(before(0)), Group> groups;
+            for (std::size_t i = 0; i < used.size(); ++i)
+                if (!used[i]) groups[before(i)].old.push_back(i);
+            for (std::size_t i = 0; i < from.size(); ++i)
+                if (from[i] == used.size()) groups[after(i)].next.push_back(i);
+            for (auto& [_, group] : groups) {
+                // Preserve the order of repeated identical entries only when
+                // none was added or removed. Otherwise try a stronger clue.
+                if (group.old.size() != group.next.size()) continue;
+                for (std::size_t i = 0; i < group.old.size(); ++i) pair(group.old[i], group.next[i]);
+            }
+        }
+        void inPlace() {
+            if (used.size() != from.size() || complete()) return;
+            for (std::size_t i = 0; i < from.size(); ++i)
+                if (!used[i] && from[i] == used.size()) pair(i, i);
+        }
+    };
+    struct Fields {
+        std::vector<std::size_t> lines, replies;
+        bool operator==(const Fields&) const = default;
+    };
+    struct Mapping {
+        std::vector<Fields> nodes;
+        bool removed{};
+    };
+    static Result<Mapping> matchFields(const Graph& old, const Graph& next, const Array& previous,
+                                       const Array& source) {
+        Mapping matches;
+        matches.nodes.resize(next.nodes.size());
+        matches.removed = std::ranges::any_of(old.nodes, [&](const Node& n) { return !next.index.contains(n.id); });
         for (std::size_t i = 0; i < next.nodes.size(); ++i) {
             const auto& node = next.nodes[i];
             auto found = old.index.find(node.id);
             if (found == old.index.end()) continue;
-            const auto& prior = old.nodes[found->second].options;
+            const auto& prior = old.nodes[found->second];
+            if (prior == node) continue;
+            const auto& x = *field<Array>(previous[found->second], "sentences");
+            const auto& y = *field<Array>(source[i], "sentences");
+            Alignment lines(x.size(), y.size());
+            lines.inPlace();
+            lines.by([&](std::size_t k) { return Text(*x[k].getIf<std::string>()); },
+                     [&](std::size_t k) { return Text(*y[k].getIf<std::string>()); });
+            if (!lines.complete())
+                return Alpha::Engine::fail("Cannot match translated sentence in " + std::string(node.id));
+
             const auto& a = *field<Array>(previous[found->second], "options");
             const auto& b = *field<Array>(source[i], "options");
-            std::size_t j = 0;
-            for (std::size_t k = 0; k < b.size(); ++k) {
-                const auto& route = node.options[k];
-                while (j < a.size() && !prior[j].target.empty() && !next.index.contains(prior[j].target) &&
-                       (a.size() - j > b.size() - k || text(a[j], "text") != text(b[k], "text")))
-                    ++j;
-                if (j == a.size()) break;
-                if (b.size() - k > a.size() - j && !route.target.empty() &&
-                    !old.index.contains(route.target)) {
-                    matches[i].push_back(a.size());
-                    continue;
-                }
-                if (b.size() < a.size() && text(a[j], "text") != text(b[k], "text") &&
-                    (prior[j].target != route.target || prior[j].action != route.action))
-                    return Alpha::Engine::fail("Cannot match translated reply in " + std::string(node.id));
-                matches[i].push_back(j++);
-            }
+            Alignment replies(a.size(), b.size());
+            auto key = [](const Value& choice, const Route& route) {
+                return std::tuple{text(choice, "text"), route.target, route.action, route.alternate};
+            };
+            replies.by([&](auto k) { return key(a[k], prior.options[k]); },
+                       [&](auto k) { return key(b[k], node.options[k]); });
+            // An inserted node changes the destination of an existing answer.
+            // A new destination alone does not make the answer new.
+            replies.by([&](auto k) { return text(a[k], "text"); }, [&](auto k) { return text(b[k], "text"); });
+            auto route = [](const Route& r) { return std::pair{r.target, r.action}; };
+            replies.by([&](auto k) { return route(prior.options[k]); },
+                       [&](auto k) { return route(node.options[k]); });
+            replies.inPlace();
+            if (!replies.complete())
+                return Alpha::Engine::fail("Cannot match translated reply in " + std::string(node.id));
+            matches.removed |= lines.count < x.size() || replies.count < a.size();
+            matches.nodes[i] = {std::move(lines.from), std::move(replies.from)};
         }
         return matches;
     }
-    static Value localize(Value node, const Value& source, const std::vector<std::size_t>& replies) {
+    static Value localize(Value node, const Value& source, const Fields& matches) {
         copyKeys(node, source, {"entry", "characterId", "nextId"});
         auto& fields = *node.getIf<Object>();
         auto& lines = *fields.at("sentences").getIf<Array>();
         const auto& incoming = *field<Array>(source, "sentences");
-        if (lines.size() > incoming.size()) lines.resize(incoming.size());
-        lines.insert(lines.end(), incoming.begin() + lines.size(), incoming.end());
+        Array sentences;
+        sentences.reserve(incoming.size());
+        for (std::size_t i = 0; i < incoming.size(); ++i) {
+            auto index = matches.lines[i];
+            if (index < lines.size()) sentences.push_back(std::move(lines[index]));
+            else sentences.push_back(incoming[i]);
+        }
+        lines = std::move(sentences);
         auto& items = *fields.at("options").getIf<Array>();
         const auto& choices = *field<Array>(source, "options");
         Array translated;
         translated.reserve(choices.size());
         for (std::size_t i = 0; i < choices.size(); ++i) {
-            if (i >= replies.size() || replies[i] >= items.size())
+            if (matches.replies[i] >= items.size())
                 translated.push_back(choices[i]);
             else {
-                translated.push_back(std::move(items[replies[i]]));
+                translated.push_back(std::move(items[matches.replies[i]]));
                 copyKeys(translated.back(), choices[i], {"id", "alternate", "action"});
             }
         }
@@ -175,7 +236,7 @@ class DialogueGraphLocales {
         return node;
     }
     static Result<std::string> merge(Text bytes, const Graph& old, const Graph& next, const Array& source,
-                                     const ReplyMap& matches) {
+                                     const Mapping& matches) {
         using Alpha::Engine::fail;
         const auto body = content(bytes);
         auto doc = Json{}.parse(body);
@@ -203,7 +264,7 @@ class DialogueGraphLocales {
             } else {
                 auto encoded = Json{}.serialize(
                     it == old.index.end() ? source[i]
-                                          : localize(translations[it->second], source[i], matches[i]));
+                                          : localize(translations[it->second], source[i], matches.nodes[i]));
                 if (!encoded) return fail(encoded.error());
                 out += *encoded;
             }
@@ -256,7 +317,11 @@ class DialogueGraphLocales {
             return validate(next, profile);
         }
 
-        bool losesEdits(const Graph& target, const ReplyMap& matches) const {
+        Result<Mapping> alignment() const {
+            return matchFields(old, next, *field<Array>(original, "nodes"), *field<Array>(edited, "nodes"));
+        }
+
+        bool losesEdits(const Graph& target, const Mapping& matches) const {
             const auto& a = *field<Array>(original, "nodes");
             const auto& b = *field<Array>(edited, "nodes");
             for (std::size_t i = 0; i < a.size(); ++i) {
@@ -264,18 +329,33 @@ class DialogueGraphLocales {
                 auto found = target.index.find(old.nodes[i].id);
                 if (found == target.index.end()) return true;
                 const auto j = found->second;
+                if (old.nodes[i] == target.nodes[j]) continue;
                 const auto& x = *field<Array>(a[i], "sentences");
                 const auto& y = *field<Array>(b[i], "sentences");
-                for (std::size_t k = target.nodes[j].lines; k < x.size(); ++k)
-                    if (x[k] != y[k]) return true;
+                for (std::size_t k = 0; k < x.size(); ++k)
+                    if (x[k] != y[k] && !std::ranges::contains(matches.nodes[j].lines, k)) return true;
                 const auto& u = *field<Array>(a[i], "options");
                 const auto& v = *field<Array>(b[i], "options");
                 for (std::size_t k = 0; k < u.size(); ++k)
-                    if (u[k] != v[k] && !std::ranges::contains(matches[j], k)) return true;
+                    if (u[k] != v[k] && !std::ranges::contains(matches.nodes[j].replies, k)) return true;
             }
             return false;
         }
     };
+
+    // Undo can stop between the previous save and a deletion, e.g. after
+    // editing a different node. Never restore a snapshot into a different graph.
+    Result<std::string> restore(const Change& current, const Graph& target) const {
+        auto saved = std::ranges::find(removed_, current.path, &Change::path);
+        if (saved == removed_.end() || saved->after != current.after)
+            return fail("Translation changed since dialogue deletion");
+        auto doc = Json{}.parse(content(saved->before));
+        if (!doc) return fail(doc.error());
+        auto shape = graph(*doc);
+        if (!shape || shape->nodes != target.nodes)
+            return fail("Partial Undo would lose translated dialogue fields");
+        return saved->before;
+    }
 
     static Status commit(const std::map<Path, Change>& changes) {
         using namespace Alpha::Engine;
@@ -311,10 +391,11 @@ class DialogueGraphLocales {
     struct Plan {
         std::map<Path, Change> changes;
         Path driver;
-        unsigned restoreAt{};
+        unsigned restoreAt{}, removedAt{};
         std::vector<Change> removed;
         void remember(DialogueGraphLocales& history) {
             history.restoreAt_ = restoreAt;
+            history.removedAt_ = removedAt;
             history.removed_ = std::move(removed);
         }
     };
@@ -344,32 +425,47 @@ class DialogueGraphLocales {
         if (driver) {
             const auto& draft = drafts.at(*driver);
             const auto& source = *field<Array>(draft.edited, "nodes");
-            auto matches = matchReplies(draft.old, draft.next, *field<Array>(draft.original, "nodes"), source);
-            if (!matches) return fail(matches.error());
-            const auto& history = docs.at(*driver).history;
+            const auto& document = docs.at(*driver);
+            const auto& history = document.history;
+            const bool restoring = !history.removed_.empty() &&
+                (document.currentRevision == history.restoreAt_ ||
+                 (document.currentRevision < history.removedAt_ && document.currentRevision > history.restoreAt_));
+            std::optional<Mapping> matches;
             for (const auto& path : profile.locales) {
                 if (path == *driver) continue;
                 auto& change = changes[path];
-                if (auto it = drafts.find(path); it != drafts.end()) {
-                    const auto& other = it->second;
-                    if (other.old.nodes != draft.old.nodes) return fail("Dialogue locale topology conflict");
-                    if (other.next.nodes == draft.next.nodes) continue;
-                    if (other.losesEdits(draft.next, *matches))
-                        return fail("Unsaved translation would be deleted / " + path.filename().string());
+                auto other = drafts.find(path);
+                const bool independent = other != drafts.end() && other->second.next.nodes == draft.next.nodes;
+                if (!matches && (independent || !restoring)) {
+                    auto mapped = draft.alignment();
+                    if (!mapped) return fail(mapped.error());
+                    matches = std::move(*mapped);
+                }
+                if (other != drafts.end()) {
+                    if (other->second.old.nodes != draft.old.nodes) return fail("Dialogue locale topology conflict");
+                    if (independent) {
+                        // The same final lengths do not imply the same deletions.
+                        auto candidate = other->second.alignment();
+                        if (!candidate) return fail(candidate.error());
+                        if (candidate->nodes != matches->nodes)
+                            return fail("Conflicting dialogue field changes / " + path.filename().string());
+                        continue;
+                    }
                 } else {
                     auto bytes = read(path, reader);
                     if (!bytes) return fail(bytes.error());
                     change = {path, *bytes, std::move(*bytes)};
                 }
-                if (history.restoreAt_ && docs.at(*driver).currentRevision == history.restoreAt_) {
-                    auto saved = std::ranges::find(history.removed_, path, &Change::path);
-                    if (saved == history.removed_.end() || saved->after != change.after)
-                        return fail("Translation changed since node deletion");
-                    change.after = saved->before;
+                if (restoring) {
+                    auto restored = history.restore(change, draft.next);
+                    if (!restored) return fail(restored.error());
+                    change.after = std::move(*restored);
                 } else {
+                    if (other != drafts.end() && other->second.losesEdits(draft.next, *matches))
+                        return fail("Unsaved translation would be deleted / " + path.filename().string());
                     auto out = merge(change.after, draft.old, draft.next, source, *matches);
                     if (!out) return fail(path.filename().string() + " / " + out.error());
-                    if (draft.old.nodes.size() > draft.next.nodes.size())
+                    if (matches->removed)
                         removed.push_back({path, std::move(change.after), *out});
                     change.after = std::move(*out);
                 }
@@ -378,6 +474,7 @@ class DialogueGraphLocales {
         if (driver) {
             plan.driver = *driver;
             plan.restoreAt = removed.empty() ? 0 : docs.at(*driver).savedRevision;
+            plan.removedAt = removed.empty() ? 0 : docs.at(*driver).currentRevision;
             plan.removed = std::move(removed);
         }
         return plan;

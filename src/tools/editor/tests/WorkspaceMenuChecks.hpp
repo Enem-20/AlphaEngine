@@ -1,9 +1,28 @@
 #pragma once
 
 #include "WorkspaceMenu.hpp"
+#include "WorkspaceInput.hpp"
+#include "WorkspaceCommands.hpp"
 
 namespace Editor {
 inline Status checkWorkspaceMenu(Surface& ui) {
+    static_assert(WorkspaceCommands::edit("UndoScene") == EditorCommand::Undo);
+    static_assert(WorkspaceCommands::edit("RedoScene") == EditorCommand::Redo);
+    static_assert(WorkspaceCommands::edit("Save") == EditorCommand::SaveAll);
+    static_assert(WorkspaceCommands::create("NewUI") == Creator::Screen);
+    static_assert(WorkspaceCommands::create("NewDialogue") == Creator::Graph);
+    static_assert(!WorkspaceCommands::create("New"));
+    static_assert(WorkspaceFocus{.field=true}.captured() && !WorkspaceFocus{.field=true}.modal(false,false));
+    static_assert(WorkspaceFocus{.context=true}.modal(false,false));
+    ui.begin(nullptr);
+    ui.mouse = {.x=91,.y=62,.pressed=true,.inside=true};
+    ui.gestures.rows = 2;
+    auto pointer = WorkspacePointer::take(ui);
+    if (ui.mouse.pressed || ui.gestures.rows) return fail("Dialog forwarded input to the workspace");
+    pointer.restore(ui, false);
+    if (ui.mouse.pressed || ui.mouse.x!=91) return fail("Popup consumed its opening click");
+    std::move(pointer).restore(ui);
+    if (!ui.mouse.pressed || ui.gestures.rows!=2) return fail("Dialog lost a click or wheel input");
     WorkspaceMenu menu;
     auto click = [&](int x, int y, WorkspaceMenu::State state = {}) {
         ui.begin(nullptr);

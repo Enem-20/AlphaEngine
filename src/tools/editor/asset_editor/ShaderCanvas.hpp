@@ -81,17 +81,18 @@ class Canvas {
         menu.open(ui, mouse);
         suggestions_.clear();
     }
-    void offerNodes(const Surface& ui, const Graph& graph, GraphPin fixed, const PointerState& drop) {
-        openAt(ui, drop);
+    void linkedChoices(const Graph& graph, GraphPin fixed) {
         fixed_ = fixed;
         WireNode::choices(graph, fixed, [&](WireNode choice) {
-            const auto& node = spec(choice.op);
-            const Text input = choice.port >= 0 && !node.ports[1].empty() ? node.ports[choice.port] : Text{};
-            menu.add(node.name, Action::InsertLinked, true, input, int(suggestions_.size()));
+            menu.add(spec(choice.op).name, Action::InsertLinked, true, choice.inputName(), int(suggestions_.size()));
             suggestions_.push_back(choice);
         });
-        if (menu.empty())
+        if (suggestions_.empty())
             menu.add(graph.nodes.size() >= Graph::limit ? "Node limit reached" : "No compatible nodes", Action::None, false);
+    }
+    void offerNodes(const Surface& ui, const Graph& graph, GraphPin fixed, const PointerState& drop) {
+        openAt(ui, drop);
+        linkedChoices(graph, fixed);
     }
     void openMenu(Surface& ui, const Graph& graph, int id, int port) {
         openAt(ui, ui.mouse);
@@ -106,6 +107,8 @@ class Canvas {
             menu.add("Duplicate", Action::Duplicate, canAdd(graph, n->op));
             menu.add(selection_.ids().size() > 1 ? "Delete selection" : "Delete node", Action::Delete,
                      !terminal(n->op) || selection_.ids().size() > 1, "Del");
+        } else if (wire) {
+            linkedChoices(graph, {wire});
         } else {
             for (auto group : nodeGroups(passes)) {
                 if (passes) group.each([&](Op op) {
@@ -164,12 +167,14 @@ class Canvas {
         view_.x = region.w * .5 - (node.x + width * .5) * view_.scale;
         view_.y = region.h * .5 - (node.y + height(node.op) * .5) * view_.scale;
     }
-    void insert(Graph& graph, Op op, Box region, auto edit) {
+    void insert(Graph& graph, Op op, Box region, auto edit, int port = 0) {
         int x = view_.units(region.w * .5 - view_.x) - width / 2;
         int y = view_.units(region.h * .5 - view_.y) - height(op) / 2;
-        insertAt(graph, op, x, y, edit);
+        const WireNode choice{op, port};
+        insertAt(graph, op, x, y, edit, wire ? &choice : nullptr, {wire});
     }
-    void insertAt(Graph& graph, Op op, int x, int y, auto edit, const WireNode* suggestion = nullptr) {
+    void insertAt(Graph& graph, Op op, int x, int y, auto edit, const WireNode* suggestion, GraphPin fixed) {
+        if (suggestion ? !suggestion->available(graph, fixed) : wire || !canAdd(graph, op)) return;
         while (std::ranges::any_of(graph.nodes, [&](auto& n) {
             return render(n.op) == passes && std::abs(n.x - x) < 20 && std::abs(n.y - y) < 20;
         })) {
@@ -179,11 +184,10 @@ class Canvas {
         x = std::clamp(x, -32768, 32768);
         y = std::clamp(y, -32768, 32768);
         edit([&] {
-            const int id = suggestion ? suggestion->insert(graph, fixed_, x, y) : graph.add(op, x, y);
+            const int id = suggestion ? suggestion->insert(graph, fixed, x, y) : graph.add(op, x, y);
             if (!id) return;
             select(id);
             if (op == Op::Shadow || op == Op::Scene || op == Op::Depth) graph.connectShadowMap();
-            if (!suggestion && wire && !spec(op).ports[0].empty()) (void)graph.link(wire, selected, 0);
             wire = 0;
         });
     }
@@ -198,7 +202,7 @@ class Canvas {
             const Op op = suggestion ? suggestion->op : Op(choice.index);
             const Box anchor = suggestion ? socket(suggestion->port) : Box{0, 0, width, height(op)};
             insertAt(graph, op, context_.x - anchor.x - anchor.w / 2,
-                     context_.y - anchor.y - anchor.h / 2, edit, suggestion);
+                     context_.y - anchor.y - anchor.h / 2, edit, suggestion, fixed_);
             break;
         }
         case Action::Output:

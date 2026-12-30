@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Authoring/Terrain.hpp>
-#include <ModelBuffer.hpp>
+#include <Alpha/Contracts/ModelBuffer.hpp>
 #include <limits>
 #include <span>
 #include <Alpha/Contracts/Transform.hpp>

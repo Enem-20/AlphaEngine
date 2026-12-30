@@ -1,4 +1,5 @@
 #pragma once
+#include "HierarchyAction.hpp"
 #include "ContextMenu.hpp"
 #include "SceneEdits.hpp"
 #include "vcs/RevisionMenu.hpp"
@@ -6,12 +7,7 @@
 namespace Editor {
 class HierarchyMenu {
   public:
-    enum class Action {
-        None, New, Empty2D, Empty3D, Child, Focus, Rename, Duplicate, Detach, Delete,
-        CreateOrigin, ViewOrigin, ApplyOrigin, RevertOrigin, UnpackOrigin, AddComponent,
-        ResetView, ToggleGrid, ToggleSnap, NewScene2D, NewScene3D, RenameScene, DeleteScene,
-        ViewUI, IsolateUI, OpenSource
-    };
+    using Action = HierarchyAction;
     struct Point { int x, y; };
 
   private:
@@ -107,14 +103,6 @@ class HierarchyMenu {
         }
         items_.push_back({"Delete", "Del", Action::Delete, movable && edit.scene().canErase(selected)});
     }
-    static bool writes(Action action) {
-        switch (action) {
-        case Action::Focus: case Action::ResetView: case Action::ToggleGrid: case Action::ToggleSnap:
-        case Action::ViewOrigin: case Action::ViewUI: case Action::IsolateUI: case Action::OpenSource:
-        case Action::None: return false;
-        default: return true;
-        }
-    }
     Command draw(Surface& ui, Document& doc, const Window* window, bool readOnly = false, bool versions = false,
                  bool draft = false) {
         if (document_ != &doc || revision_ != doc.revision() || page_ != doc.edit.page || index_ != doc.edit.index ||
@@ -124,7 +112,7 @@ class HierarchyMenu {
         }
         if (readOnly)
             for (auto& item : items_)
-                if (writes(item.action.local)) item.enabled = false;
+                if (writesHierarchy(item.action.local)) item.enabled = false;
         if (!versions) return menu_.draw(ui, window, items_);
         const Vcs::RevisionMenu::Options options{.draft = draft};
         const auto commands = Vcs::RevisionMenu::commands<Command>(options);

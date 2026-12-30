@@ -3,7 +3,6 @@
 #include "AudioStudio.hpp"
 #include "BehaviorStudio.hpp"
 #include "DialogueStudio.hpp"
-#include "EditorProject.hpp"
 #include "EffectStudio.hpp"
 #include "ShaderStudio.hpp"
 #include "WorldStudio.hpp"
@@ -150,7 +149,7 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                 // The current document can change inside a studio, e.g. when opening a shader
                 // from a material. Always check the resolved source, never the launch argument.
                 const auto& path = tool.editPath();
-                const auto access = Vcs::OfflineEdits::access(path);
+                const auto access = files_.storage().access(path);
                 if (access.localSave) draft = path;
                 const bool readOnly = !Vcs::AccessHint::writable(access);
                 if (readOnly || state_->confirmDiscard) {
@@ -190,10 +189,10 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                     return true;
                 }
             }
-            if (!files_.blocked.empty() && Vcs::OfflineEdits::editable(files_.blocked)) files_.blocked.clear();
+            if (!files_.blocked.empty() && files_.storage().editable(files_.blocked)) files_.blocked.clear();
             if constexpr (std::is_same_v<std::decay_t<decltype(tool)>, DialogueStudio>) {
                 // The graph already shows the checkout status of its primary locale.
-                const auto access = Vcs::OfflineEdits::access(tool.editPath());
+                const auto access = files_.storage().access(tool.editPath());
                 if (!access.localSave)
                     draft = files_.nextDraft();
             } else if constexpr (requires { tool.editPath(); }) {
@@ -211,7 +210,7 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
             if constexpr (requires { tool.takeCheckout(); }) checkout_ = tool.takeCheckout();
             if (!files_.blocked.empty()) {
                 ui.fill(notice,Palette::panel);
-                const auto access = Vcs::OfflineEdits::access(files_.blocked);
+                const auto access = files_.storage().access(files_.blocked);
                 Vcs::AccessHint::icon(ui, {8, notice.y+4, 18, 26}, access);
                 ui.text({30,notice.y+4,ui.width-225,26},"Required for save    " +
                         files_.blocked.lexically_relative(project.root).generic_string(),Palette::warning);
@@ -220,7 +219,7 @@ void StudioHost::draw(Surface& ui, const std::vector<TextInput::Input>& events, 
                 if (ui.button({ui.width-76,notice.y+4,68,26},"Hide",false,show)) files_.blocked.clear();
                 if (!files_.blocked.empty()) Vcs::AccessHint::draw(ui, files_.blocked, notice);
             } else if (!draft.empty()) {
-                const auto access = Vcs::OfflineEdits::access(draft);
+                const auto access = files_.storage().access(draft);
                 if (!access.localSave) return tool.active();
                 ui.fill(notice, Palette::panel);
                 const bool canCheckout = Vcs::AccessHint::canCheckout(access);

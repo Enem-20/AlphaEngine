@@ -14,12 +14,19 @@ class AnimationStates {
         int x = row.x+4, y = row.y+2, width = (row.w-470)/2;
         ui.fill(row,active ? Palette::selection : Palette::inset);
         auto modify = [&d,index](auto change) {
-            return d.edit("Transition",[&](auto& asset) {change(asset.transitions[index]);});
+            if (index >= d.asset().transitions.size()) return Status(fail("Select a transition"));
+            auto edge = d.asset().transitions[index];
+            change(edge);
+            return d.replaceTransition(index,edge);
         };
         auto target = [&](int left, bool source) {
             c.target(ui,{left,y,width,23},d,source ? e.from : e.to,unsigned(d.asset().blends.size()),
                 [modify,source](Anim::Target target) {
                     return modify([&](auto& t){(source ? t.from : t.to) = target;});
+                },[&](Anim::Target target){
+                    auto option = e;
+                    (source ? option.from : option.to) = target;
+                    return !Anim::File::transitionError(d.asset(),option);
                 });
         };
         target(x,true);
@@ -29,7 +36,12 @@ class AnimationStates {
                 return modify([&](auto& t){t.input=unsigned(f);});
             },InspectorNumber::integer(0,Anim::File::maxInputs-1),false);
         c.choose(ui,{x+42,y,92,23},triggers[unsigned(e.trigger)],int(e.trigger),3,[](int i){ return std::string(triggers[i]); },
-            [modify](int i){return modify([&](auto& t){t.trigger=Anim::Trigger(i);});});
+            [modify](int i){return modify([&](auto& t){t.trigger=Anim::Trigger(i);});},
+            [&](int i) {
+                auto option = e;
+                option.trigger = Anim::Trigger(i);
+                return !Anim::File::transitionError(d.asset(),option);
+            });
         if (e.trigger != Anim::Trigger::Finished)
             c.number(ui,{x+138,y,71,23},"Threshold",e.threshold,[modify](float f) {
                 return modify([&](auto& t){t.threshold=f;});
@@ -68,12 +80,13 @@ class AnimationStates {
         auto& asset = d.asset();
         int x = b.x+9, y = b.y+1;
         int total = int(asset.transitions.size());
-        if (ui.button({x,y,102,23},"+ Transition",false,asset.clips.size()+asset.blends.size()>1)) {
+        if (ui.button({x,y,102,23},"+ Transition",false,
+                      asset.clips.size()+asset.blends.size()>1 && Anim::File::canAddTransition(asset))) {
             Anim::Target destination;
             if (d.player.target == destination)
                 destination = asset.clips.size()>1 ? Anim::Target{1} : Anim::Target{0,true};
             c.report(AnimationGraph::connect(d,d.player.target,destination,input_));
-            scroll_ = total;
+            if (!c.failed) scroll_ = d.selectedTransition = total;
             return;
         }
         ui.text({x+110,y,80,23},"Test input",Palette::heading);

@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 #include "BehaviorModel.hpp"
 #include "ProjectChanges.hpp"
 #include <set>
@@ -99,7 +100,7 @@ struct Catalog {
             source.remove_prefix(pos + 1);
         }
     }
-    static Catalog scan(const std::filesystem::path& src) {
+    static Catalog scan(const std::filesystem::path& src, ProjectFiles::Reader read = Editor::project.files().read) {
         Catalog c;
         namespace fs = std::filesystem;
         for (auto folder : {"graphs", "systems"}) {
@@ -118,7 +119,7 @@ struct Catalog {
                 if (!identifier(key) || !ProjectChanges::inside(src, file) || fs::file_size(file, ec) > 1024 * 1024 ||
                     ec)
                     continue;
-                auto bytes = Vcs::OfflineEdits::read(file);
+                auto bytes = read(file);
                 if (!bytes || bytes->size() > 1024 * 1024) continue;
                 if (graph) {
                     auto g = Graph::parse(*bytes);

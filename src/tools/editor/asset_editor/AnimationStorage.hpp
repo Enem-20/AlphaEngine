@@ -1,5 +1,5 @@
 #pragma once
-#include "../vcs/OfflineEdits.hpp"
+#include "EditorProject.hpp"
 #include "AnimationDocument.hpp"
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -11,6 +11,8 @@ class AnimationStorage {
     using Path = std::filesystem::path;
     using Status = Alpha::Engine::Status;
     Path root_, path_;
+    const ProjectFiles* provider_{};
+    const ProjectFiles& storage() const { return provider_ ? *provider_ : Editor::project.files(); }
     std::string original_;
     static Status ensure(const Path& root, const Path& folder) {
         std::error_code ec;
@@ -29,7 +31,8 @@ class AnimationStorage {
                std::ranges::none_of(name, [](unsigned char c){return c < 32;});
     }
   public:
-    explicit AnimationStorage(Path root = {}) : root_(std::move(root)) {}
+    explicit AnimationStorage(Path root = {}, const ProjectFiles* provider = nullptr)
+        : root_(std::move(root)), provider_(provider) {}
     std::vector<std::string> rigs() const {
         std::vector<std::string> names;
         auto dir=root_/"assets/animations";
@@ -94,7 +97,7 @@ class AnimationStorage {
             if (part == ".." || std::filesystem::is_symlink(source,ec) || ec) return fail("Cannot open animation asset");
         }
         if (std::filesystem::file_size(path,ec) > 16*1024*1024 || ec) return fail("Missing or oversized animation file");
-        auto bytes = Vcs::OfflineEdits::read(path);
+        auto bytes = storage().read(path);
         if (!bytes) return fail(bytes.error());
         if (bytes->size() > 16*1024*1024) return fail("Oversized animation file");
         auto parsed = Anim::File::decode(*bytes);
@@ -112,10 +115,10 @@ class AnimationStorage {
         if (!bytes) return fail(bytes.error());
         if (target == path_) {
             std::error_code ec;
-            auto current = Vcs::OfflineEdits::read(path_);
+            auto current = storage().read(path_);
             if (!current || *current != original_ || std::filesystem::is_symlink(path_,ec) || ec)
                 return fail("File changed outside the editor. Use Save As");
-            if (auto status = Vcs::OfflineEdits::write(path_,*current,*bytes); !status) return status;
+            if (auto status = storage().write(path_,*current,*bytes); !status) return status;
         } else {
             if (auto status = ensure(root_,"assets/animations"); !status) return status;
             if (auto status = createDocumentFile(target,*bytes); !status) return status;

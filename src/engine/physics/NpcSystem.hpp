@@ -398,11 +398,206 @@ class NpcSystem {
         return true;
     }
 
+    using Mode = Npc::Mode;
+    struct Destination {
+        Vec3 goal;
+        float speed, stop;
+    };
+    struct Stride {
+        Vec3 start;
+        float dt, speed, limit;
+    };
+
+#if ALPHA_SCENE_MOTION_LINK || ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
+    static bool hasFallen(auto& object) {
+        bool fallen{};
+#if ALPHA_SCENE_MOTION_LINK || ALPHA_EDITOR
+        if (auto* link = object.template getComponent<Animation::MotionLink>())
+            fallen = link->ragdoll || link->blend > 0;
+#endif
+#if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
+        if (auto* ragdoll = object.template getComponent<Physics::Ragdoll3D>()) fallen |= ragdoll->released;
+#endif
+        return fallen;
+    }
+#endif
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+    static bool canTraverse(const Npc& npc, const Mesh* mesh) {
+        // Before departure a disabled connection cancels boarding. After
+        // departure a streamed-out source cannot strand a rider in space.
+        if (npc.elapsed > npc.crossing.wait) return true;
+        if (mesh)
+            for (const auto& c : mesh->links())
+                if (!c.obstructed && (c.link == npc.crossing ||
+                    (c.link.bidirectional && c.link.oriented(true) == npc.crossing))) return true;
+        return false;
+    }
+#endif
+
+    void observe(Npc& npc, const Agent& self, float yaw, float dt, const auto& queries, bool deferred) {
+        // Even on deferred ticks observe a one-tick sound or an arriving
+        // target immediately, and age existing memories at simulation rate.
+        if (!npc.focus && !stimulusCount_) return;
+        const auto sources = stimulusCount_ ? population_->crowd.sources(self, npc.perception, deferred)
+                                            : NpcSelection<Stimulus>{};
+        if (!npc.focus && sources.empty()) return;
+        Vec3 forward{0, 0, -1};
+        if (!sources.empty() && npc.perception.sight) {
+            const float angle = yaw * Levels::Basis::rad;
+#if ALPHA_PS1
+            const auto [s, c] = FixedMath::rotation(angle);
+            forward = {-s, 0, -c};
+#else
+            forward = {-std::sin(angle), 0, -std::cos(angle)};
+#endif
+        }
+        npc.focus = npc.perception.updateLocal(queries, self.id, self.position, forward, sources, npc.focus, dt);
+        // Visibility uses the eye position. Navigate to the observed floor
+        // so a low ceiling cannot attract a pursuer onto the floor above.
+        if (npc.focus && npc.focus.sense != Observation::Memory)
+            for (unsigned i = 0; i < stimulusCount_; ++i)
+                if (population_->crowd.stimuli[i].id == npc.focus.id) {
+                    npc.focus.position.y = population_->targetFloor[i];
+                    break;
+                }
+    }
+
+    static bool chooseDestination(Npc& npc, Patrol* patrol, float dt, Destination& target) {
+        if (npc.focus) {
+            npc.mode = npc.focus.sense == Observation::Sight ? Mode::Pursuit : Mode::Investigate;
+            target = {npc.focus.position, npc.chaseSpeed, npc.stopDistance};
+        } else if (patrol && patrol->count) {
+            if (patrol->next >= patrol->count) patrol->next = 0;
+            if (patrol->waiting > 0) {
+                patrol->waiting = std::max(0.f, patrol->waiting - dt);
+                npc.mode = Mode::Waiting;
+                return false;
+            }
+            npc.mode = Mode::Patrol;
+            target = {patrol->points[patrol->next], npc.speed, 0};
+        } else {
+            npc.mode = Mode::Idle;
+            return false;
+        }
+        return true;
+    }
+
+    static void face(Transform& pose, Route& route, Vec3 d) {
+        if (d.x != route.facingX || d.z != route.facingZ) {
+            if (std::abs(d.x) <= epsilon && std::abs(d.z) <= epsilon && planar(d) <= epsilon) return;
+            route.facingX = d.x;
+            route.facingZ = d.z;
+#if ALPHA_PS1
+            route.yaw = FixedMath::heading(-d.x, -d.z) / Levels::Basis::rad;
+#else
+            route.yaw = std::atan2(-d.x, -d.z) / Levels::Basis::rad;
+#endif
+        }
+        if (d.x || d.z) pose.rotation.y = route.yaw;
+    }
+
+    enum class Leg {
+        Ready, Retry, Queued, Blocked, Capacity,
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+        Crossing,
+#endif
+    };
+    template<class Policy>
+    Leg plan(const Mesh& mesh, Route& route, Vec3 start, Vec3 goal, float dt, bool overBudget, const Policy& policy) {
+        using namespace Physics::query;
+        if (length(sub(route.goal, goal)) > .2f) route.clear();
+        if (route.retry > 0) {
+            route.retry -= dt;
+            return Leg::Retry;
+        }
+        while (route.next < route.count && planar(sub(route.steps[route.next], start)) <= epsilon)
+            ++route.next;
+        if (route.next == route.count) {
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+            if (route.link < mesh.links().size()) return Leg::Crossing;
+#endif
+            reuse(mesh, start, goal, policy, route);
+        }
+        if (route.next == route.count) {
+            if (plans_ >= plansPerStep || overBudget) {
+                ++queued_;
+                return Leg::Queued;
+            }
+            ++plans_;
+            auto path = mesh.findPath<Policy, dynamic>(start, goal, visits_.values, path_.values, policy);
+            if (!path) {
+                if (path.status == Physics::NavPath::Status::NeedScratch ||
+                    path.status == Physics::NavPath::Status::NeedWaypoints)
+                    return Leg::Capacity;
+                return Leg::Blocked;
+            }
+            remember(mesh, start, goal, path);
+            route.clear();
+            route.goal = goal;
+            for (unsigned i = 1; i < path.size && route.count < route.steps.size(); ++i) {
+#if ALPHA_HAS_DYNAMIC_NAVIGATION
+                if (i == path.entry) {
+                    route.link = path.link;
+                    route.reverse = path.reverse;
+                    if (planar(sub(path_.values[i], start)) > epsilon) route.steps[route.count++] = path_.values[i];
+                    if (!route.count) return Leg::Crossing;
+                    break;
+                }
+#endif
+                if (planar(sub(path_.values[i], start)) <= epsilon) continue;
+                route.steps[route.count++] = path_.values[i];
+            }
+            if (!route.count) return Leg::Blocked;
+        }
+        return Leg::Ready;
+    }
+
+    Steering avoid(const Agent& self, Vec3 desired, float speed, const Avoidance& avoidance, bool simple,
+                   NeighbourRange& range, const auto& queries, const auto& stepLift) {
+        const auto neighbours = population_->crowd.neighbours(self, speed, avoidance.horizon, range);
+        // A full capsule contains the raised probe. An isolated agent
+        // over a clear floor needs neither a capsule copy nor a lift.
+        if (neighbours.empty() && clearPath(self, desired, avoidance.horizon, avoidance.obstacles))
+            return Steering{desired, avoidance.horizon};
+        const auto lift = stepLift();
+        Agent probe = self;
+        probe.position.y += lift;
+        probe.height -= 2 * lift;
+        if (lift && neighbours.empty() && clearPath(probe, desired, avoidance.horizon, avoidance.obstacles))
+            return Steering{desired, avoidance.horizon};
+        return avoidance.steerLocal(queries, probe, desired, neighbours, !simple);
+    }
+
+    template<bool Navigable, class World>
+    static bool advance(Transform& pose, Route& route, Vec3& velocity, [[maybe_unused]] Vec3* motorVelocity,
+                        const Stride& stride, const Steering& steering, const Mesh* mesh,
+                        const Physics::NavObstaclePolicy<World>& policy) {
+        using namespace Physics::query;
+        const auto& [start, dt, speed, limit] = stride;
+        // A full step can pass its velocity straight through to the motor.
+        // Only divide to truncate the last stride or to recover a velocity
+        // from a displacement corrected by the mesh.
+        float time = std::min(dt, steering.safeTime);
+        if (speed * time > limit) time = limit / speed;
+        auto motion = mul(steering.velocity, time);
+        if constexpr (Navigable) motion = mesh->steer<World, dynamic>(start, motion, policy);
+        if (!finite(motion) || (!motion.x && !motion.y && !motion.z)) return false;
+        face(pose, route, motion);
+#if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_MOTOR
+        if (motorVelocity) {
+            *motorVelocity = !mesh && time == dt ? steering.velocity : Vec3{motion.x / dt, 0, motion.z / dt};
+            return true;
+        }
+#endif
+        pose.position = add(start, motion);
+        velocity = !mesh && time == dt ? steering.velocity : Vec3{motion.x / dt, motion.y / dt, motion.z / dt};
+        return true;
+    }
+
     template<bool Navigable>
     Status move(auto& object, const Agent& self, Route& route, const Mesh* source, float dt,
                 const auto& queries, bool overBudget, NeighbourRange& range) {
         using namespace Physics::query;
-        using Mode = Npc::Mode;
         const auto* mesh = Navigable ? source : nullptr;
         auto& pose = object.transform();
         auto& npc = *object.template getComponent<Npc>();
@@ -412,9 +607,11 @@ class NpcSystem {
         auto* patrol = object.template getComponent<Patrol>();
 #if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_MOTOR
         auto* motor = object.template getComponent<Physics::CharacterMotor>();
-        if (motor) motor->desiredVelocity = {};
+        Vec3* motorVelocity = motor ? &motor->desiredVelocity : nullptr;
+        if (motorVelocity) *motorVelocity = {};
         else npc.velocity = {};
 #else
+        constexpr Vec3* motorVelocity = nullptr;
         npc.velocity = {};
 #endif
         // Leave low risers to the motor. A full-height lookahead would
@@ -426,15 +623,7 @@ class NpcSystem {
             return 0.f;
         };
 #if ALPHA_SCENE_MOTION_LINK || ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
-        bool fallen{};
-#if ALPHA_SCENE_MOTION_LINK || ALPHA_EDITOR
-        if (auto* link = object.template getComponent<Animation::MotionLink>())
-            fallen = link->ragdoll || link->blend > 0;
-#endif
-#if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
-        if (auto* ragdoll = object.template getComponent<Physics::Ragdoll3D>()) fallen |= ragdoll->released;
-#endif
-        if (fallen) {
+        if (hasFallen(object)) {
 #if ALPHA_HAS_DYNAMIC_NAVIGATION
             npc.crossing.enabled = false;
 #endif
@@ -449,84 +638,22 @@ class NpcSystem {
                                                               {npc.obstacles, self.id}};
 #if ALPHA_HAS_DYNAMIC_NAVIGATION
         if (npc.crossing.enabled) {
-            // Before departure a disabled connection cancels boarding. After
-            // departure a streamed-out source cannot strand a rider in space.
-            bool boarded = npc.elapsed > npc.crossing.wait;
-            if (!boarded && mesh) {
-                for (const auto& c : mesh->links())
-                    if (!c.obstructed && (c.link == npc.crossing ||
-                        (c.link.bidirectional && c.link.oriented(true) == npc.crossing))) {
-                        boarded = true;
-                        break;
-                    }
-            }
-            if (boarded) return traverse(npc, pose, dt, policy);
+            if (canTraverse(npc, mesh)) return traverse(npc, pose, dt, policy);
             npc.crossing.enabled = false;
         }
-        auto enter = [&]() -> Status {
-            const auto& connection = mesh->links()[route.link];
-            npc.crossing = connection.link.oriented(route.reverse);
-            npc.elapsed = 0;
-            route.clear();
-            return traverse(npc, pose, dt, policy);
-        };
 #endif
 #if ALPHA_HAS_ADAPTIVE_UPDATE
         const bool deferred = overBudget || AdaptiveUpdate::deferred<&AdaptiveUpdate::npc>(object) != nullptr;
 #else
         const bool deferred = overBudget;
 #endif
-        // Even on deferred ticks observe a one-tick sound or an arriving
-        // target immediately, and age existing memories at simulation rate.
-        if (npc.focus || stimulusCount_) {
-            const auto sources = stimulusCount_ ? population_->crowd.sources(self, npc.perception, deferred)
-                                                : NpcSelection<Stimulus>{};
-            if (npc.focus || !sources.empty()) {
-                Vec3 forward{0, 0, -1};
-                if (!sources.empty() && npc.perception.sight) {
-                    const float angle = pose.rotation.y * Levels::Basis::rad;
-#if ALPHA_PS1
-                    const auto [s, c] = FixedMath::rotation(angle);
-                    forward = {-s, 0, -c};
-#else
-                    forward = {-std::sin(angle), 0, -std::cos(angle)};
-#endif
-                }
-                npc.focus = npc.perception.updateLocal(queries, self.id, self.position, forward, sources, npc.focus, dt);
-            }
-        }
-        Vec3 goal;
-        float speed, stop;
-        if (npc.focus) {
-            npc.mode = npc.focus.sense == Observation::Sight ? Mode::Pursuit : Mode::Investigate;
-            // Visibility uses the eye position. Navigate to the observed floor
-            // so a low ceiling cannot attract a pursuer onto the floor above.
-            if (npc.focus.sense != Observation::Memory)
-                for (unsigned i = 0; i < stimulusCount_; ++i)
-                    if (population_->crowd.stimuli[i].id == npc.focus.id) {
-                        npc.focus.position.y = population_->targetFloor[i];
-                        break;
-                    }
-            goal = npc.focus.position;
-            speed = npc.chaseSpeed;
-            stop = npc.stopDistance;
-        } else if (patrol && patrol->count) {
-            if (patrol->next >= patrol->count) patrol->next = 0;
-            if (patrol->waiting > 0) {
-                patrol->waiting = std::max(0.f, patrol->waiting - dt);
-                npc.mode = Mode::Waiting;
-                route.clear();
-                return {};
-            }
-            npc.mode = Mode::Patrol;
-            goal = patrol->points[patrol->next];
-            speed = npc.speed;
-            stop = 0;
-        } else {
-            npc.mode = Mode::Idle;
+        observe(npc, self, pose.rotation.y, dt, queries, deferred);
+        Destination target;
+        if (!chooseDestination(npc, patrol, dt, target)) {
             route.clear();
             return {};
         }
+        auto& [goal, speed, stop] = target;
         auto blocked = [&]() -> Status {
             npc.mode = Mode::Blocked;
             route.clear();
@@ -541,21 +668,8 @@ class NpcSystem {
         } else goal.y = start.y;
         auto delta = sub(goal, start);
         const float remaining = mesh ? length(delta) : planar(delta);
-        auto face = [&](Vec3 d) {
-            if (d.x != route.facingX || d.z != route.facingZ) {
-                if (std::abs(d.x) <= epsilon && std::abs(d.z) <= epsilon && planar(d) <= epsilon) return;
-                route.facingX = d.x;
-                route.facingZ = d.z;
-#if ALPHA_PS1
-                route.yaw = FixedMath::heading(-d.x, -d.z) / Levels::Basis::rad;
-#else
-                route.yaw = std::atan2(-d.x, -d.z) / Levels::Basis::rad;
-#endif
-            }
-            if (d.x || d.z) pose.rotation.y = route.yaw;
-        };
         if (remaining <= stop + epsilon) {
-            if (npc.focus) face(delta);
+            if (npc.focus) face(pose, route, delta);
             else {
                 patrol->advance();
                 if (patrol->waiting > 0) npc.mode = Mode::Waiting;
@@ -569,51 +683,19 @@ class NpcSystem {
         }
         Vec3 waypoint = goal;
         if constexpr (Navigable) {
-            if (length(sub(route.goal, goal)) > .2f) route.clear();
-            if (route.retry > 0) {
-                route.retry -= dt;
-                npc.mode = Mode::Blocked;
-                return {};
-            }
-            while (route.next < route.count && planar(sub(route.steps[route.next], start)) <= epsilon)
-                ++route.next;
-            if (route.next == route.count) {
+            switch (plan(*mesh, route, start, goal, dt, overBudget, policy)) {
+            case Leg::Ready: break;
+            case Leg::Queued: npc.mode = Mode::Planning; return {};
+            case Leg::Retry: npc.mode = Mode::Blocked; return {};
+            case Leg::Blocked: return blocked();
+            case Leg::Capacity: return fail("NPC navigation capacity exceeded");
 #if ALPHA_HAS_DYNAMIC_NAVIGATION
-                if (route.link < mesh->links().size()) return enter();
-#endif
-                reuse(*mesh, start, goal, policy, route);
-            }
-            if (route.next == route.count) {
-                if (plans_ >= plansPerStep || overBudget) {
-                    npc.mode = Mode::Planning;
-                    ++queued_;
-                    return {};
-                }
-                ++plans_;
-                auto path = mesh->findPath<decltype(policy), dynamic>(start, goal, visits_.values, path_.values, policy);
-                if (!path) {
-                    if (path.status == Physics::NavPath::Status::NeedScratch ||
-                        path.status == Physics::NavPath::Status::NeedWaypoints)
-                        return fail("NPC navigation capacity exceeded");
-                    return blocked();
-                }
-                remember(*mesh, start, goal, path);
+            case Leg::Crossing:
+                npc.crossing = mesh->links()[route.link].link.oriented(route.reverse);
+                npc.elapsed = 0;
                 route.clear();
-                route.goal = goal;
-                for (unsigned i = 1; i < path.size && route.count < route.steps.size(); ++i) {
-#if ALPHA_HAS_DYNAMIC_NAVIGATION
-                    if (i == path.entry) {
-                        route.link = path.link;
-                        route.reverse = path.reverse;
-                        if (planar(sub(path_.values[i], start)) > epsilon) route.steps[route.count++] = path_.values[i];
-                        if (!route.count) return enter();
-                        break;
-                    }
+                return traverse(npc, pose, dt, policy);
 #endif
-                    if (planar(sub(path_.values[i], start)) <= epsilon) continue;
-                    route.steps[route.count++] = path_.values[i];
-                }
-                if (!route.count) return blocked();
             }
             waypoint = route.steps[route.next];
         } else {
@@ -634,21 +716,8 @@ class NpcSystem {
         const bool simple = overBudget || (deferred && !npc.focus);
         reduced_ += simple;
         Avoidance avoidance{simple ? dt : std::max(npc.horizon, dt), 0, npc.obstacles};
-        const auto neighbours = population_->crowd.neighbours(self, speed, avoidance.horizon, range);
-        auto steer = [&] {
-            // A full capsule contains the raised probe. An isolated agent
-            // over a clear floor needs neither a capsule copy nor a lift.
-            if (neighbours.empty() && clearPath(self, desired, avoidance.horizon, npc.obstacles))
-                return Steering{desired, avoidance.horizon};
-            const auto lift = mesh ? blockers.lift : stepLift();
-            Agent probe = self;
-            probe.position.y += lift;
-            probe.height -= 2 * lift;
-            if (lift && neighbours.empty() && clearPath(probe, desired, avoidance.horizon, npc.obstacles))
-                return Steering{desired, avoidance.horizon};
-            return avoidance.steerLocal(queries, probe, desired, neighbours, !simple);
-        };
-        const auto steering = steer();
+        const auto steering = avoid(self, desired, speed, avoidance, simple, range, queries,
+                                    [&] { return mesh ? blockers.lift : stepLift(); });
         if (simple && !steering.safeTime) {
             // Only the direct stride was checked. A full decision can still
             // avoid this obstacle without discarding the route or retrying A*.
@@ -656,23 +725,8 @@ class NpcSystem {
             return {};
         }
         const float limit = std::max(0.f, std::min(distance, remaining - stop));
-        // A full step can pass its velocity straight through to the motor.
-        // Only divide to truncate the last stride or to recover a velocity
-        // from a displacement corrected by the mesh.
-        float time = std::min(dt, steering.safeTime);
-        if (speed * time > limit) time = limit / speed;
-        auto motion = mul(steering.velocity, time);
-        if constexpr (Navigable) motion = mesh->steer<decltype(blockers), dynamic>(start, motion, policy);
-        if (!finite(motion) || (!motion.x && !motion.y && !motion.z)) return blocked();
-        face(motion);
-#if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_MOTOR
-        if (motor) {
-            motor->desiredVelocity = !mesh && time == dt ? steering.velocity : Vec3{motion.x / dt, 0, motion.z / dt};
-            return {};
-        }
-#endif
-        pose.position = add(start, motion);
-        npc.velocity = !mesh && time == dt ? steering.velocity : Vec3{motion.x / dt, motion.y / dt, motion.z / dt};
+        if (!advance<Navigable>(pose, route, npc.velocity, motorVelocity, {start, dt, speed, limit},
+                                steering, mesh, policy)) return blocked();
         return {};
     }
 

@@ -50,7 +50,7 @@ class AudioAssets {
             if (!ProjectChanges::inside(root_, change.path) || fs::file_size(change.path, ec) > 65536)
                 return fail("Unsafe or oversized mixer asset");
             if (auto s = files_->check(change.path); !s) return s;
-            auto bytes = Vcs::OfflineEdits::read(change.path);
+            auto bytes = StudioFiles::resolve(files_).read(change.path);
             if (!bytes) return fail(bytes.error());
             if (bytes->size() > 65536) return fail("Oversized mixer asset");
             change.before = std::move(*bytes);
@@ -119,7 +119,7 @@ class AudioAssets {
         std::error_code ec;
         if (!ProjectChanges::inside(root_, file) || std::filesystem::file_size(file, ec) > 4 * 1024 * 1024)
             return fail("Choose a WAV up to 4 MiB under imports/audio");
-        auto bytes = Vcs::OfflineEdits::read(file);
+        auto bytes = StudioFiles::resolve(files_).read(file);
         if (!bytes) return fail(bytes.error());
         if (bytes->size() > 4 * 1024 * 1024) return fail("Choose a WAV up to 4 MiB under imports/audio");
         return Clip::wave(*bytes);

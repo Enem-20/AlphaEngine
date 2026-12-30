@@ -23,8 +23,9 @@ function(alpha_package_packer package mode)
     list(TRANSFORM importer_engine APPEND ".hpp")
     set(models_dir pack/models)
     set(ufbx_dir pack/ufbx)
-    set(models "${src}/modules/resources/loaders/ModelSource.hpp" "${src}/modules/resources/loaders/ModelBuffer.hpp")
-    list(APPEND models "${src}/modules/resources/loaders/ImageSource.hpp" "${src}/engine/authoring/ImageDecode.cpp")
+    set(models "${src}/modules/resources/loaders/ModelSource.hpp")
+    list(APPEND models "${src}/modules/resources/loaders/ImageSource.hpp" "${src}/engine/authoring/ImageDecode.cpp"
+        "${src}/engine/authoring/ModelImport.cpp" "${src}/engine/authoring/AnimationFBX.cpp")
     set(ufbx_root "${root}/external/preloaded/cmakelibs/ufbx")
     set(ufbx "${ufbx_root}/ufbx.h" "${ufbx_root}/ufbx.c" "${ufbx_root}/LICENSE")
     set(pack_dir pack)
@@ -36,7 +37,7 @@ function(alpha_package_packer package mode)
     endif()
     file(GLOB pack ${track_sources} "${src}/tools/pack/*.cpp" "${src}/tools/pack/*.hpp")
     set(json "${src}/modules/json/Parser.cpp" "${src}/modules/json/Json.hpp" "${src}/modules/json/Utf8.hpp")
-    set(contracts "${src}/contracts/ModelVertex.hpp" "${src}/contracts/Result.hpp" "${src}/contracts/Material.hpp" "${src}/contracts/MaterialRules.hpp" "${src}/contracts/Reflection.hpp" "${src}/contracts/PaletteRow.hpp" "${src}/contracts/DiscLocation.hpp")
+    set(contracts "${src}/contracts/ModelVertex.hpp" "${src}/contracts/ModelBuffer.hpp" "${src}/contracts/Result.hpp" "${src}/contracts/Material.hpp" "${src}/contracts/MaterialRules.hpp" "${src}/contracts/Reflection.hpp" "${src}/contracts/PaletteRow.hpp" "${src}/contracts/DiscLocation.hpp")
     list(APPEND json "${src}/modules/json/Serializer.cpp")
     list(APPEND contracts "${src}/contracts/Transform.hpp")
     set(stb "${root}/external/preloaded/includes/stb/stb_image.h")
@@ -117,7 +118,7 @@ function(alpha_prepare_packer)
     foreach(header IN ITEMS Json.hpp Utf8.hpp)
         configure_file("${json}/${header}" "${dir}/Alpha/Json/${header}" COPYONLY)
     endforeach()
-    foreach(header IN ITEMS Result.hpp Reflection.hpp Material.hpp MaterialRules.hpp ModelVertex.hpp PaletteRow.hpp DiscLocation.hpp)
+    foreach(header IN ITEMS Result.hpp Reflection.hpp Material.hpp MaterialRules.hpp ModelVertex.hpp ModelBuffer.hpp PaletteRow.hpp DiscLocation.hpp)
         configure_file("${contracts}/${header}" "${dir}/Alpha/Contracts/${header}" COPYONLY)
     endforeach()
     set(sources "${src}/Main.cpp" "${src}/Bindings.cpp" "${src}/Material.cpp"
@@ -173,7 +174,7 @@ function(alpha_prepare_importer result)
             message(STATUS "Building host asset importer")
             execute_process(COMMAND "${cxx}" -std=c++23 -O0 -fno-exceptions -DALPHA_IMPORT_STANDALONE
                 "-I${src}" "-I${dir}" "-I${src}/models" "-I${src}/ufbx" "-I${src}/stb"
-                "${src}/models/ImageDecode.cpp"
+                "${src}/models/ImageDecode.cpp" "${src}/models/ModelImport.cpp" "${src}/models/AnimationFBX.cpp"
                 "${src}/import/AssetPipeline.cpp" "${src}/json/Parser.cpp" "${src}/json/Serializer.cpp"
                 "${src}/ufbx/ufbx.c" ${multiarch} ${flags} -o "${tool}" COMMAND_ERROR_IS_FATAL ANY)
             break()

@@ -42,7 +42,7 @@ class Storage {
     }
     Result<std::string> read(const Path& file) const {
         if (!safe(file)) return fail("Invalid file or unsafe path");
-        auto bytes = Vcs::OfflineEdits::read(file);
+        auto bytes = StudioFiles::resolve(files_).read(file);
         if (bytes && bytes->size() > 1024 * 1024) return fail("Oversized shader graph file");
         return bytes;
     }

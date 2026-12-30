@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 #include "ProjectChanges.hpp"
 #include <functional>
 #include <set>
@@ -12,10 +13,15 @@ struct StudioFiles {
     std::set<Path> changes, localWrites;
     Path blocked;
 
+    const ProjectFiles* provider{};
+    const ProjectFiles& storage() const { return provider ? *provider : Editor::project.files(); }
+    static const ProjectFiles& resolve(const StudioFiles* files) {
+        return files ? files->storage() : Editor::project.files();
+    }
     Status requireEdit(const Path& path) {
         if (path.empty()) return {};
-        const auto access = Vcs::OfflineEdits::access(path);
-        if (Vcs::OfflineEdits::editable(access)) return {};
+        const auto access = storage().access(path);
+        if (access.editable()) return {};
         blocked = path;
         return Alpha::Engine::fail("Cannot edit " + path.filename().string() + ". " +
                                    (access.message.empty() ? "Check Perforce access." : access.message));
@@ -34,12 +40,12 @@ struct StudioFiles {
     }
     void written(const Path& path) {
         changes.insert(path);
-        if (Vcs::OfflineEdits::drafted(path)) localWrites.insert(path);
+        if (storage().drafted(path)) localWrites.insert(path);
     }
     Path nextDraft() {
         while (!localWrites.empty()) {
             auto first = localWrites.begin();
-            if (Vcs::OfflineEdits::drafted(*first)) return *first;
+            if (storage().drafted(*first)) return *first;
             localWrites.erase(first);
         }
         return {};
@@ -50,7 +56,7 @@ struct StudioFiles {
             if (change.kind == ProjectChange::Kind::Edit && change.before != change.after)
                 if (auto s = requireEdit(change.path); !s) return s;
         }
-        if (auto s = ProjectChanges::commit(root, batch); !s) return s;
+        if (auto s = storage().commit(root, batch); !s) return s;
         for (auto& change : batch)
             written(change.path);
         return {};

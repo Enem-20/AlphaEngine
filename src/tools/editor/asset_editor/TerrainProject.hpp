@@ -31,10 +31,10 @@ class TerrainProject {
                 if (auto s = draft.files->check(path); !s) return s;
             std::error_code ec;
             if (std::filesystem::exists(path, ec)) {
-                if (!ProjectChanges::inside(assets, path) || (!Vcs::OfflineEdits::drafted(path) &&
+                if (!ProjectChanges::inside(assets, path) || (!draft.storage().drafted(path) &&
                     (std::filesystem::file_size(path, ec) != output.bytes.size() || ec)))
                     return fail("Terrain output was replaced: " + output.path);
-                auto disk = Vcs::OfflineEdits::read(path);
+                auto disk = draft.storage().read(path);
                 if (!disk || *disk != output.bytes) return fail("Terrain output was edited: " + output.path);
             } else {
                 if (ec) return fail("Cannot check " + output.path);

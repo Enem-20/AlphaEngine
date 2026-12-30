@@ -1,5 +1,5 @@
 #pragma once
-#include "../vcs/OfflineEdits.hpp"
+#include "EditorProject.hpp"
 
 #include <Alpha/Engine/SaveFile.hpp>
 #include <Alpha/Json/Json.hpp>
@@ -112,7 +112,7 @@ class PlatformProfiles {
         std::error_code error;
         if (!std::filesystem::exists(file_, error) && !error)
             return {};
-        auto source = Vcs::OfflineEdits::read(file_);
+        auto source = Editor::project.files().read(file_);
         if (!source)
             return fail(source.error());
         original_ = std::move(*source);
@@ -189,7 +189,7 @@ class PlatformProfiles {
         }
         std::error_code ec;
         if (original_) {
-            auto disk = Vcs::OfflineEdits::read(file_);
+            auto disk = Editor::project.files().read(file_);
             if (!disk || *disk != *original_)
                 return fail("Profiles changed on disk. Reopen Platforms.");
         } else if (std::filesystem::exists(file_, ec) || ec)
@@ -212,7 +212,7 @@ class PlatformProfiles {
         if (!json)
             return fail(json.error());
         json->push_back('\n');
-        if (auto status = original_ ? Vcs::OfflineEdits::write(file_, *original_, *json)
+        if (auto status = original_ ? Editor::project.files().write(file_, *original_, *json)
                                     : createDocumentFile(file_, *json); !status)
             return status;
         original_ = std::move(*json);

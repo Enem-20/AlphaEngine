@@ -681,41 +681,47 @@ struct Instance {
         return {};
     }
 };
-}
 
-// All render passes reuse this pose until the next Animation phase. The largest palette is shared.
-template<class Scenes>
-class Actors {
-    using Storage = typename Scenes::Storage;
-    typename Storage::template Indexed<actors::Instance,"Animator"> actors_;
-    typename Storage::template Indexed<actors::Renderer,"SkinnedMeshRenderer"> renderers_;
-    material_storage::List<Matrix,256,true> matrices_;
-    unsigned revision_{};
 #if ALPHA_HAS_CHARACTER_LOD
-    actors::PoseSamples samples_;
-    Vec3 eye_{};
-    CharacterLod::Lens lens_{};
+// Both binding and rendering use the same camera sample for this update.
+struct LodView {
+    Vec3 eye{};
+    CharacterLod::Lens lens{};
 
-    bool camera(auto& runtime, Scenes& scenes) {
+    bool select(auto& runtime, auto& scenes) {
         if constexpr (requires { runtime.template mayHaveComponent<CharacterLod>(); })
             if (!runtime.template mayHaveComponent<CharacterLod>()) return false;
         if constexpr (requires { scenes.camera(runtime); scenes.object(runtime,0u); }) {
             const int selected = scenes.camera(runtime);
             if (selected >= 0) {
                 if (auto* camera = scenes.object(runtime,unsigned(selected))) {
-                    eye_ = camera->transform().position;
+                    eye = camera->transform().position;
                     float fov=60;
                     if constexpr (requires { camera->template getComponent<Camera3D>(); })
                         if (const auto* settings=camera->template getComponent<Camera3D>()) fov=settings->verticalFov;
-                    lens_=CharacterLod::Lens(camera->transform().rotation,fov);
+                    lens=CharacterLod::Lens(camera->transform().rotation,fov);
                     return true;
                 }
             }
         }
         return false;
     }
+
+    Status bind(Instance& instance, std::span<const Character> catalog, const Animator& settings,
+                auto& obj, bool view) const {
+        const CharacterLod* lod = nullptr;
+        if constexpr (requires { static_cast<const CharacterLod*>(obj.template getComponent<CharacterLod>()); })
+            if (view) lod = obj.template getComponent<CharacterLod>();
+#if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
+        if (lod && obj.template getComponent<Physics::Ragdoll3D>()) lod = nullptr;
+#endif
+        return instance.bind(catalog,settings,lod,obj.transform(),eye,lens);
+    }
+};
 #endif
 
+// Keep collider queries and support-plane fallback local to the physics adapter.
+class SceneGround {
     static bool support(Vec3 p, float& y, Vec3 feet, Vec3 normal, bool mesh = false) {
         if (normal.y > 0) {
             y = feet.y - ((p.x-feet.x)*normal.x + (p.z-feet.z)*normal.z)/normal.y;
@@ -725,7 +731,8 @@ class Actors {
         return !mesh;
     }
 
-    Status withGround(auto& runtime, Scenes& scenes, auto run) {
+  public:
+    static Status withGround(auto& runtime, auto& scenes, auto run) {
 #if ALPHA_SCENE_ADVANCED_PHYSICS
         // Query only when an authored chain actually needs a surface. Resolve
         // mesh handles in the physics adapter, never retain a borrowed model.
@@ -761,55 +768,13 @@ class Actors {
         return run(ground);
 #endif
     }
+};
 
-    Status visitActors(auto& runtime, Scenes& scenes, std::span<const Character> catalog, auto visit) {
-        // The registered pipeline replaces its session on scene changes. Also support direct SDK use.
-        if (revision_ != scenes.revision()) {
-            revision_ = scenes.revision();
-            actors_.eraseIf([](auto&) { return true; });
-            renderers_.eraseIf([](auto&) { return true; });
-            matrices_ = {};
-        }
-        for (auto& actor : actors_) actor.group = 0;
-#if ALPHA_HAS_CHARACTER_LOD
-        samples_ = {};
-        const bool view = camera(runtime,scenes);
-#endif
-        return scenes.template each<Animator>(runtime,[&](unsigned i,auto& obj,Animator& settings)->Status {
-            if (settings.group)
-                for (auto& a : actors_) if (a.group == settings.group) return fail("Duplicate Animator group");
-            auto* state = actors_.find(i);
-            if (!state) {
-                if (!actors_.append({.index=i})) return fail("Animator capacity");
-                state = &actors_.back();
-            }
-#if ALPHA_HAS_CHARACTER_LOD
-            const CharacterLod* lod = nullptr;
-            if constexpr (requires { static_cast<const CharacterLod*>(obj.template getComponent<CharacterLod>()); })
-                if (view) lod = obj.template getComponent<CharacterLod>();
-#if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
-            if (lod && obj.template getComponent<Physics::Ragdoll3D>()) lod = nullptr;
-#endif
-            if (auto s = state->bind(catalog,settings,lod,obj.transform(),eye_,lens_); !s) return s;
-#else
-            if (auto s = state->bind(catalog,settings); !s) return s;
-#endif
-            return visit(*state,settings,obj);
-        });
-    }
-
-    Status advance(actors::Instance& state, Animator& settings, auto& obj, float dt, StrideSample& stride) {
-#if ALPHA_HAS_CHARACTER_LOD
-        return state.prepare(settings,obj,dt,&samples_,&stride);
-#else
-        return state.prepare(settings,obj,dt,&stride);
-#endif
-    }
-
+class PoseResolver {
 #if (ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR) && (!ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK)
     // Fixed bodies track their named bones until release. During recovery
     // they retain their final world pose until the blend reaches zero.
-    Status rigidPose(auto& runtime, Scenes& scenes, actors::Instance& actor, auto& object, float weight) {
+    static Status rigidPose(auto& runtime, auto& scenes, Instance& actor, auto& object, float weight) {
         unsigned owner{};
         if constexpr (requires { scenes.sourceId(actor.index); }) owner = scenes.sourceId(actor.index);
         if (!owner) owner = unsigned(object.id());
@@ -829,9 +794,10 @@ class Actors {
         return status;
     }
 #endif
+  public:
     template<bool Physical>
-    Status resolve(auto& runtime, Scenes& scenes, actors::Instance& state, Animator& settings,
-                   auto& obj, float dt, auto& ground) {
+    static Status resolve(auto& runtime, auto& scenes, Instance& state, Animator& settings,
+                          auto& obj, float dt, auto& ground) {
         if (auto s = state.finish<Physical>(settings,obj,dt,ground); !s) return s;
 #if (ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR) && (!ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK)
         if (auto* rig = obj.template getComponent<Physics::Ragdoll3D>(); rig && state.playback.sampled)
@@ -840,15 +806,33 @@ class Actors {
 #endif
         return {};
     }
+};
 
-    Status draw(auto& runtime, Scenes& scenes) {
-        actors::SkinSample last;
+// Bindings survive between frames. Only the last software skin sample is
+// borrowed, within a single draw pass. All meshes reuse one palette buffer.
+template<class Storage>
+class SkinPass {
+    typename Storage::template Indexed<Renderer,"SkinnedMeshRenderer"> renderers_;
+    material_storage::List<Matrix,256,true> matrices_;
+
+  public:
+    void reset() {
+        renderers_.eraseIf([](auto&) { return true; });
+        matrices_ = {};
+    }
+
+    Status draw(auto& runtime, auto& scenes, auto& instances
+#if ALPHA_HAS_CHARACTER_LOD
+                , const Vec3& eye
+#endif
+                ) {
+        SkinSample last;
         return scenes.template each<SkinnedMeshRenderer>(runtime,
             [&](unsigned i,auto& obj,const SkinnedMeshRenderer& settings)->Status {
-                auto* state = actors_.find(i);
+                auto* state = instances.find(i);
                 if (settings.group) {
                     state = nullptr;
-                    for (auto& a : actors_) if (a.group == settings.group) { state = &a; break; }
+                    for (auto& a : instances) if (a.group == settings.group) { state = &a; break; }
                 } else if (!obj.template getComponent<Animator>()) state = nullptr;
                 bool visible = settings.visible && state;
 #if ALPHA_HAS_CHARACTER_LOD
@@ -868,7 +852,7 @@ class Actors {
 #if ALPHA_HAS_CHARACTER_LOD
                 if (state->impostor) {
                     state->drawn = true;
-                    return renderer->sprite(obj,*state->policy,eye_,state->atlas());
+                    return renderer->sprite(obj,*state->policy,eye,state->atlas());
                 }
 #endif
                 auto& part = state->character->parts[settings.part];
@@ -884,7 +868,7 @@ class Actors {
                     auto blend=[&](std::span<ModelVertex> vertices) {
                         if (state->policy)
                             return CharacterMorph::flatten(vertices,part.skin,state->character->rig,scratch,
-                                *state->policy,state->atlas(),obj.transform(),eye_,state->transition);
+                                *state->policy,state->atlas(),obj.transform(),eye,state->transition);
                         const auto parts=state->original->reduced->parts;
                         if (settings.part>=parts.size()) return false;
                         const auto& low=parts[settings.part];
@@ -896,6 +880,65 @@ class Actors {
 #endif
                 return renderer->draw(obj,settings,part,state->view(),{matrices_.data(),matrices_.size()},last);
             });
+    }
+};
+} // namespace actors
+
+// All render passes reuse this pose until the next Animation phase.
+template<class Scenes>
+class Actors {
+    using Storage = typename Scenes::Storage;
+    typename Storage::template Indexed<actors::Instance,"Animator"> actors_;
+    actors::SkinPass<Storage> skins_;
+    unsigned revision_{};
+#if ALPHA_HAS_CHARACTER_LOD
+    actors::PoseSamples samples_;
+    actors::LodView lod_;
+#endif
+
+    Status visitActors(auto& runtime, Scenes& scenes, std::span<const Character> catalog, auto visit) {
+        // The registered pipeline replaces its session on scene changes. Also support direct SDK use.
+        if (revision_ != scenes.revision()) {
+            revision_ = scenes.revision();
+            actors_.eraseIf([](auto&) { return true; });
+            skins_.reset();
+        }
+        for (auto& actor : actors_) actor.group = 0;
+#if ALPHA_HAS_CHARACTER_LOD
+        samples_ = {};
+        const bool view = lod_.select(runtime,scenes);
+#endif
+        return scenes.template each<Animator>(runtime,[&](unsigned i,auto& obj,Animator& settings)->Status {
+            if (settings.group)
+                for (auto& a : actors_) if (a.group == settings.group) return fail("Duplicate Animator group");
+            auto* state = actors_.find(i);
+            if (!state) {
+                if (!actors_.append({.index=i})) return fail("Animator capacity");
+                state = &actors_.back();
+            }
+#if ALPHA_HAS_CHARACTER_LOD
+            if (auto s = lod_.bind(*state,catalog,settings,obj,view); !s) return s;
+#else
+            if (auto s = state->bind(catalog,settings); !s) return s;
+#endif
+            return visit(*state,settings,obj);
+        });
+    }
+
+    Status advance(actors::Instance& state, Animator& settings, auto& obj, float dt, StrideSample& stride) {
+#if ALPHA_HAS_CHARACTER_LOD
+        return state.prepare(settings,obj,dt,&samples_,&stride);
+#else
+        return state.prepare(settings,obj,dt,&stride);
+#endif
+    }
+
+    Status draw(auto& runtime, Scenes& scenes) {
+#if ALPHA_HAS_CHARACTER_LOD
+        return skins_.draw(runtime,scenes,actors_,lod_.eye);
+#else
+        return skins_.draw(runtime,scenes,actors_);
+#endif
     }
 
 public:
@@ -925,14 +968,16 @@ public:
         auto result = scenes.template each<Animator>(runtime,[&](unsigned i,auto& obj,Animator& settings)->Status {
             auto* state = actors_.find(i);
             if (!state || !state->character) return fail("Animator was not prepared");
-            return resolve<Physical>(runtime,scenes,*state,settings,obj,dt,ground);
+            return actors::PoseResolver::resolve<Physical>(runtime,scenes,*state,settings,obj,dt,ground);
         });
         if (!result) return result;
         return draw(runtime,scenes);
     }
     template<bool Physical = true>
     Status finish(auto& runtime, Scenes& scenes, float dt) {
-        return withGround(runtime,scenes,[&](auto& ground) { return finish<Physical>(runtime,scenes,dt,ground); });
+        return actors::SceneGround::withGround(runtime,scenes,[&](auto& ground) {
+            return finish<Physical>(runtime,scenes,dt,ground);
+        });
     }
 
     // The one-pass path also serves scenes that have no character motors.
@@ -951,7 +996,7 @@ public:
             return {};
 #else
             if (auto s = advance(state,settings,obj,dt,stride); !s) return s;
-            return resolve<Physical>(runtime,scenes,state,settings,obj,dt,ground);
+            return actors::PoseResolver::resolve<Physical>(runtime,scenes,state,settings,obj,dt,ground);
 #endif
         });
         if (!result) return result;
@@ -959,7 +1004,9 @@ public:
     }
     template<bool Physical = true>
     Status update(auto& runtime, Scenes& scenes, float dt, std::span<const Character> catalog) {
-        return withGround(runtime,scenes,[&](auto& ground) { return update<Physical>(runtime,scenes,dt,catalog,ground); });
+        return actors::SceneGround::withGround(runtime,scenes,[&](auto& ground) {
+            return update<Physical>(runtime,scenes,dt,catalog,ground);
+        });
     }
 };
 }

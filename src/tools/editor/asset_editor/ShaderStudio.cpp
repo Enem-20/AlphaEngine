@@ -515,21 +515,35 @@ struct ShaderStudio::State {
         ui.text({x, area.y + 1, w, 24}, canvas.passes ? "Add pass" : "Add node", Palette::heading);
         int top = area.y + 28;
         const auto groups = Shaders::nodeGroups(canvas.passes);
+        const auto choices = [&](auto visit) {
+            if (canvas.wire) Shaders::WireNode::choices(doc.graph, {canvas.wire}, visit);
+            else for (auto group : groups) group.each([&](Op op) { visit(Shaders::WireNode{op,-1}); });
+        };
         int count = 0;
-        for (auto group : groups) count += group.size();
+        choices([&](auto) { ++count; });
         int rows = std::max(1, (area.h - 63) / 26);
         scroll = std::clamp(scroll + ui.scroll(area), 0, std::max(0, count - rows));
         int index = 0;
-        for (auto group : groups) group.each([&](Op op) {
+        std::optional<Shaders::WireNode> picked;
+        choices([&](Shaders::WireNode choice) {
             const int line = index++ - scroll;
             if (line < 0 || line >= rows) return;
-            if (ui.button({x, top, w, 23}, spec(op).name, false, canvas.canAdd(doc.graph, op))) {
-                canvas.insert(doc.graph, op, board, [&](auto fn) { edit(fn); });
-                page = 0;
-                if (op==Op::Subgraph) choose(true);
+            std::string label;
+            std::string_view title = spec(choice.op).name;
+            if (auto input = choice.inputName(); !input.empty()) {
+                label.append(title).append(" / ").append(input);
+                title = label;
             }
+            if (ui.button({x, top, w, 23}, title, false, canvas.canAdd(doc.graph, choice.op)))
+                picked = choice;
             top += 26;
         });
+        if (picked) {
+            canvas.insert(doc.graph, picked->op, board, [&](auto fn) { edit(fn); }, picked->port);
+            page = 0;
+            if (picked->op==Op::Subgraph) choose(true);
+        } else if (!count && canvas.wire)
+            ui.text({x,top,w,24}, "No compatible nodes", Palette::muted);
         if (ui.button({x, area.y + area.h - 31, w, 24}, "Go to output")) {
             auto* n = doc.graph.first(canvas.passes ? Op::Screen : Op::Material);
             if (n) canvas.focus(*n, board);

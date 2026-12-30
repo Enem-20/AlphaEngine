@@ -9,6 +9,15 @@ inline Status checkAnimationStateCreation(Surface& ui) {
     AnimationGraph graph;
     AnimationControls controls;
     int scroll{};
+    auto frame = [&](PointerState pointer={}) {
+        ui.begin(nullptr);
+        ui.mouse = pointer;
+        graph.draw(ui,{40,50,720,260},doc,controls,5,scroll);
+    };
+    auto drag = [&](float x,float y,float u,float v) {
+        frame({.x=x,.y=y,.down=true,.pressed=true,.inside=true});
+        frame({.x=u,.y=v,.released=true,.inside=true});
+    };
     auto drop = [&](float x) {
         ui.begin(nullptr);
         ui.mouse = {.x=110,.y=125,.pressed=true,.released=true,.inside=true,
@@ -32,14 +41,30 @@ inline Status checkAnimationStateCreation(Surface& ui) {
     if (!drop(200) || doc.dirty()) return fail("Dragging to empty space should open the state menu without editing");
     graph.cancel();
     if (graph.menuActive() || doc.dirty()) return fail("Cancelling the state menu modified the document");
+    drag(90,125,110,125);
+    drag(54,94,448,169);
+    const auto positions=doc.layout.nodes;
+    const auto selection=doc.layout.selection;
+    const auto original=doc.player.target;
+    if (positions[0].x!=50 || selection!=std::vector<int>{0,1}) return fail("Animation selection setup");
     if (!drop(650)) return fail("Could not create from a blend tree");
     choose(0);
     if (!linked({0,true},{2}) || doc.asset().clips.size()!=3)
         return fail("Adding a clip shifted the source of its new transition");
+    const auto inserted=doc.layout.nodes;
+    if (inserted.size()!=4 || inserted[3]!=positions[2] || doc.layout.selection!=std::vector<int>{2})
+        return fail("Inserting a clip moved the blend tree");
     doc.undo(false);
+    frame();
+    if (doc.layout.nodes!=positions || doc.layout.selection!=selection || doc.player.target!=original ||
+        doc.selectedTransition!=-1) return fail("Undo lost animation state placement or selection");
     if (doc.dirty() || doc.asset().clips.size()!=2 || !doc.asset().transitions.empty())
         return fail("The new state and its transition must be one undo operation");
     doc.undo(true);
+    frame();
+    if (doc.layout.nodes!=inserted || doc.layout.selection!=std::vector<int>{2} ||
+        doc.player.target!=Anim::Target{2} || doc.selectedTransition!=0)
+        return fail("Redo lost animation state placement or selection");
     if (doc.asset().clips.size()!=3 || doc.asset().transitions.size()!=1) return fail("Connected clip redo");
     doc.undo(false);
     if (!drop(425)) return fail("Could not open the blend tree creation menu");
@@ -93,6 +118,13 @@ inline Status checkAnimationGraphGestures(Surface& ui) {
     release(550,129);
     drag(270,129,100,129); // Self-link.
     drag(230,129,270,129); // Still over the same wire.
+    for (float x : {230.f,200.f}) {
+        frame({.x=335,.y=210,.pressed=true,.released=true,.inside=true,
+               .pressX=x,.pressY=129,.releaseX=270,.releaseY=129,
+               .hasEdgePositions=true,.pressInside=true,.releaseInside=true});
+        if (doc.revision()!=first || graph.menuActive() || graph.linking())
+            return fail("One-frame drag onto a wire treated it as empty space");
+    }
     drag(270,129,795,129); // Outside the graph.
     if (doc.revision()!=first || !edge({0},{1})) return fail("Cancelled transition was detached");
     drag(270,129,550,129);
@@ -105,12 +137,16 @@ inline Status checkAnimationGraphGestures(Surface& ui) {
     drag(270,129,280,207);
     if (!doc.asset().transitions.empty() || graph.menuActive()) return fail("Dropping a transition on the background did not detach it");
     doc.undo(false);
-    if (doc.revision()!=first || !edge({0},{1})) return fail("Transition detach undo");
+    if (doc.revision()!=first || !edge({0},{1}) || doc.selectedTransition!=0) return fail("Transition detach undo");
     if (!doc.edit("Finished",[](auto& asset){
         asset.clips[0].loop = false;
         asset.transitions[0].trigger = Anim::Trigger::Finished;
     })) return fail("Cannot prepare a finished transition");
     const auto finished = doc.revision();
+    auto candidate=doc.asset().transitions[0];
+    if (Anim::File::transitionError(doc.asset(),candidate)) return fail("Non-looping source rejected");
+    candidate.from={0,true};
+    if (!Anim::File::transitionError(doc.asset(),candidate)) return fail("Finished accepted a blend tree source");
     drag(230,129,550,129);
     if (!controls.failed || doc.revision()!=finished || !edge({0},{1}))
         return fail("Invalid finished transition damaged the original");
@@ -134,6 +170,12 @@ inline Status checkAnimationGraphGestures(Surface& ui) {
     frame({.x=145,.y=260,.inside=true});
     drag(250,214,600,129);
     if (!edge({0},{0,true})) return fail("Middle pan or isolated tree position is wrong");
+    auto full=doc.asset();
+    auto transition=full.transitions.front();
+    full.transitions.assign(Anim::File::maxTransitions,transition);
+    doc.install(std::move(full));
+    if (Anim::File::canAddTransition(doc.asset()) || doc.connect(transition) || doc.addTree(transition) || doc.dirty())
+        return fail("Transition capacity differs between controls and document commands");
     ui.begin(nullptr);
     return {};
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 #include <Alpha/Engine/Authoring/TerrainScene.hpp>
 #include <Alpha/Engine/GameLimits.hpp>
 #include "Project.hpp"
@@ -24,7 +25,7 @@ class WorldStudio {
     void limits() {
         desktop_ = Alpha::Engine::desktopWorldLimits;
         ps1_ = Alpha::Engine::ps1WorldLimits;
-        auto data = Vcs::OfflineEdits::read(doc_.root / "limits.json");
+        auto data = Editor::project.files().read(doc_.root / "limits.json");
         if (!data) return;
         auto json = Alpha::Json::Codec{}.parse(*data);
         if (!json) return;

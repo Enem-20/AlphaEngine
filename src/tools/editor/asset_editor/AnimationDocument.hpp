@@ -1,6 +1,7 @@
 #pragma once
 #include <Alpha/Engine/AnimationFile.hpp>
 #include <Alpha/Engine/AnimationPhysics.hpp>
+#include "AnimationLayout.hpp"
 #include "UndoTree.hpp"
 #include <memory>
 #include <optional>
@@ -12,11 +13,21 @@ class AnimationDocument {
     using Channel = Anim::Channel;
     using Status = Alpha::Engine::Status;
     using Clock = Anim::Player;
+    struct LayoutChange {
+        AnimationLayout other;
+        Anim::Target active;
+        // UndoTree charges once on append. Keep that charge stable when undo swaps sides.
+        std::size_t bytes = other.nodes.capacity()*sizeof(AnimationLayout::Position) +
+                            other.selection.capacity()*sizeof(int);
+    };
     struct Snapshot {
         std::shared_ptr<const Asset> before, after;
+        int selectedTransition{-1};
+        std::unique_ptr<LayoutChange> layout;
         std::size_t retainedBytes() const {
             const auto& data = *after;
             std::size_t bytes = data.bones.capacity() * sizeof(Asset::Bone);
+            if (layout) bytes += sizeof(LayoutChange) + layout->bytes;
             for (auto& b : data.bones) bytes += b.name.capacity();
             for (auto& clip : data.clips) {
                 bytes += sizeof(clip) + clip.name.capacity() + clip.tracks.capacity() * sizeof(Asset::Track);
@@ -54,6 +65,7 @@ class AnimationDocument {
         return std::ranges::find_if(clip.tracks, [=](auto& t) { return t.bone == bone && t.channel == channel; });
     }
     Status addState(std::string label, std::optional<Anim::Transition> incoming, auto append) {
+        if (incoming && !Anim::File::canAddTransition(asset())) return Alpha::Engine::fail("Transition limit reached");
         const auto source = incoming ? incoming->from : player.target;
         if (!asset().duration(source)) return Alpha::Engine::fail("Select a source state");
         Anim::Target state;
@@ -68,6 +80,8 @@ class AnimationDocument {
         return status;
     }
   public:
+    AnimationLayout layout;
+    int selectedTransition{-1};
     Clock player;
     std::vector<Anim::Pose> pose;
     std::vector<Anim::BodyState> physical;
@@ -94,11 +108,18 @@ class AnimationDocument {
     void undo(bool redo) {
         if (history_.visit(history_.target(redo),[&](auto& entry,bool forward) {
             current_ = forward ? entry.after : entry.before;
+            std::swap(selectedTransition,entry.selectedTransition);
+            if (entry.layout) {
+                std::swap(layout,entry.layout->other);
+                std::swap(player.target,entry.layout->active);
+            }
         })) sync();
     }
     void install(Asset data, bool fresh = false) {
         history_.reset();
         current_ = std::make_shared<const Asset>(std::move(data));
+        layout = {};
+        selectedTransition = -1;
         player = {};
         bone = branch = 0;
         channel = Channel::Roll;
@@ -131,10 +152,27 @@ class AnimationDocument {
         auto next = std::make_shared<Asset>(asset());
         change(*next);
         if (auto status = Anim::File::validate(*next); !status) return status;
-        history_.append(std::move(label),{current_,next});
+        Snapshot changeSet{current_,next,selectedTransition,{}};
+        if (AnimationLayout::changed(asset(),*next)) {
+            changeSet.layout = std::make_unique<LayoutChange>(layout,player.target);
+            layout.reconcile(asset(),*next,player.target);
+            selectedTransition = -1;
+        }
+        if (next->transitions.size()!=asset().transitions.size()) selectedTransition = -1;
+        history_.append(std::move(label),std::move(changeSet));
         current_ = std::move(next);
         sync();
         return {};
+    }
+    Status connect(Anim::Transition edge) {
+        if (!Anim::File::canAddTransition(asset())) return Alpha::Engine::fail("Transition limit reached");
+        if (auto error = Anim::File::transitionError(asset(),edge)) return Alpha::Engine::fail(error);
+        return edit("Transition",[&](auto& a){a.transitions.push_back(edge);});
+    }
+    Status replaceTransition(unsigned index, Anim::Transition edge) {
+        if (index>=asset().transitions.size()) return Alpha::Engine::fail("Select a transition");
+        if (auto error = Anim::File::transitionError(asset(),edge)) return Alpha::Engine::fail(error);
+        return edit("Edit transition",[&](auto& a){a.transitions[index]=edge;});
     }
     void select(Anim::Target target) {
         if (!(asset().duration(target) > 0)) return;

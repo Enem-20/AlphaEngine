@@ -322,7 +322,7 @@ class FileTree {
         }
         Path dropDestination;
         bool dropTarget{};
-        const bool perforce = Vcs::OfflineEdits::active();
+        const bool perforce = Editor::project.files().active();
         for (int i = first_; i < std::min(int(rows.size()), first_ + count); ++i) {
             const auto& row = rows[i];
             Box box{3, top + 21 * (i - first_), listWidth - 6, 21};
@@ -333,7 +333,7 @@ class FileTree {
             if (row.folder && x >= 0)
                 ui.text({x, box.y, 15, 21}, row.expanded ? "-" : "+", Palette::warning);
             else if (perforce && !row.folder && !row.link && x >= 0 && x + 15 < listWidth) {
-                auto access = Vcs::OfflineEdits::access(row.path);
+                auto access = Editor::project.files().access(row.path);
                 Box icon{x, box.y, 15, 21};
                 Vcs::AccessHint::icon(ui, icon, access);
                 if (ui.hover(icon)) hoverAccess_ = std::move(access);
@@ -456,7 +456,7 @@ class FileTree {
             return it != rows.end() && !it->link && !it->folder &&
                    AssetRegistry::managed(file.lexically_relative(model_.root()));
         });
-        const bool draft = entries.size() == 1 && Vcs::OfflineEdits::drafted(entries.front());
+        const bool draft = entries.size() == 1 && Editor::project.files().drafted(entries.front());
         auto command = menu_.draw(ui, window, contextEntry_, rows, entries, allowed, movable, canPaste, guid, draft);
         if (command.revision != Vcs::FileAction::None) return versions(entries, command.revision);
         auto action = command.local;

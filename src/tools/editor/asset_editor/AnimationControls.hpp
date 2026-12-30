@@ -5,6 +5,7 @@
 
 namespace Editor {
 class AnimationControls {
+    struct AnyOption { bool operator()(auto) const { return true; } };
   public:
     StageField field;
     std::string message;
@@ -31,10 +32,13 @@ class AnimationControls {
             return {};
         },motion);
     }
-    void choose(Surface& ui, Box b, std::string_view caption, int selected, int count, auto name, auto change) {
+    template<class Filter=AnyOption>
+    void choose(Surface& ui, Box b, std::string_view caption, int selected, int count, auto name, auto change,
+                Filter allowed={}) {
         if (ui.button(b,"",false,count > 0 && !field.active())) {
             StageField::Options rows;
-            for (int i = 0; i < count; ++i) rows.emplace_back(name(i),std::to_string(i));
+            for (int i = 0; i < count; ++i)
+                if (allowed(i)) rows.emplace_back(name(i),std::to_string(i));
             field.openMenu(ui,b,std::to_string(selected),std::move(rows),[this,change](std::string input)->Status{
                 int selected{};
                 std::from_chars(input.data(),input.data()+input.size(),selected);
@@ -45,12 +49,15 @@ class AnimationControls {
         ui.text({b.x+7,b.y,b.w-28,b.h},caption,Palette::text);
         ui.text({b.x+b.w-19,b.y,16,b.h},"v",Palette::secondary,true);
     }
-    void target(Surface& ui, Box b, AnimationDocument& d, Anim::Target current, unsigned blends, auto apply) {
+    template<class Filter=AnyOption>
+    void target(Surface& ui, Box b, AnimationDocument& d, Anim::Target current, unsigned blends, auto apply,
+                Filter allowed={}) {
         auto clips = unsigned(d.asset().clips.size());
         auto at = [clips](unsigned i){return Anim::Target{i < clips ? i : i-clips,i >= clips};};
         choose(ui,b,d.name(current),int(current.index+(current.tree ? clips : 0)),int(clips+blends),
             [&](int i) {return std::string(unsigned(i) < clips ? "Clip   " : "Tree   ") + d.name(at(i));},
-            [at,apply](int index){return apply(at(index));});
+            [at,apply](int index){return apply(at(index));},
+            [&](int index){return allowed(at(index));});
     }
 };
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 #include "AssetDrop.hpp"
 #include "MeshPreview.hpp"
 #include "SpritePanel.hpp"
@@ -57,7 +58,7 @@ class AssetPreview {
         key_ = file.lexically_relative(assets).generic_string();
         if (key_.empty() || key_.starts_with("..")) return fail("Preview requires a project asset");
         if (ext==".mat" && key_.starts_with("materials/sprites/")) {
-            auto bytes = Vcs::OfflineEdits::read(file);
+            auto bytes = Editor::project.files().read(file);
             if (!bytes) return fail(bytes.error());
             auto material = Alpha::Engine::MaterialDocument::decode(std::as_bytes(std::span(*bytes)));
             if (material && ModelImport::image((**material).texture)) {

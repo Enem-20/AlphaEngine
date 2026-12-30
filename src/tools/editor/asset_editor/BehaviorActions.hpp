@@ -22,12 +22,12 @@ struct Actions {
             commit = "var_" + n.field + " = " + target + ";";
             check = "Alpha::Engine::Levels::assign(" + target + ", " + a + ")";
         } else if (n.op == Visible || n.op == Progress) {
-            auto split = n.field.find('#');
+            const auto address = *WidgetAddress::parse(n.field); // checked by Program::validate
             const auto kind = n.op == Visible ? "RectTransform" : "ProgressBar";
             check = valid(a);
             if (n.op == Progress) check += " && " + a + " >= 0 && " + a + " <= 1";
-            auto lookup =
-                "runtime.ui().widget(\"" + n.field.substr(0, split) + "\", \"" + n.field.substr(split + 1) + "\")";
+            auto lookup = "runtime.ui().widget(\"" + std::string(address.screen) + "\", \"" +
+                          std::string(address.key) + "\")";
             const auto w = "widget" + id;
             result.prefix = "auto* " + w + " = " + guard + " ? " + lookup + " : nullptr;\n";
             result.prefix += "auto* " + target + " = " + w + " ? " + w + "->getComponent<Alpha::Engine::UI::" + kind +

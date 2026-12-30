@@ -2,6 +2,7 @@
 #include "Surface.hpp"
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <vector>
 
 namespace Editor {
@@ -69,6 +70,12 @@ class GraphSelection {
     void only(int id) {
         clear();
         if (id >= 0) ids_.push_back(id);
+    }
+    void restore(std::span<const int> ids) {
+        clear();
+        ids_.assign(ids.begin(),ids.end());
+        std::sort(ids_.begin(),ids_.end());
+        ids_.erase(std::unique(ids_.begin(),ids_.end()),ids_.end());
     }
     void cancel() {
         if (!active_) return;

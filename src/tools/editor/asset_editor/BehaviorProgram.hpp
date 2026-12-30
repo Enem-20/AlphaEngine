@@ -1,5 +1,5 @@
 #pragma once
-#include "BehaviorCatalog.hpp"
+#include "BehaviorRules.hpp"
 #include <set>
 
 namespace Editor::Behavior {
@@ -44,7 +44,7 @@ struct Program {
         if (external(n.op)) {
             auto* sig = catalog.find(n.op, n.field);
             if (!sig || !identifier(n.field)) return problem("Select a unique exported function");
-            if (library && !sig->numeric()) return problem("Reusable subgraphs call float functions");
+            if (!allowedCall(*sig, library)) return problem(libraryCallError);
             if (n.op == Subgraph) {
                 std::set<std::string> visited;
                 if (catalog.recursive(n.field, name, visited)) return problem("Recursive or missing subgraph");
@@ -63,12 +63,7 @@ struct Program {
                     return problem("Connect exactly " + std::to_string(sig->args.size()) + " arguments");
         }
         if (n.op == Visible || n.op == Progress) {
-            auto hash = n.field.find('#');
-            if (hash == std::string::npos || hash == 0 || hash + 1 >= n.field.size() || n.field.size() > 128 ||
-                n.field.find('#', hash + 1) != n.field.npos ||
-                n.field.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#-_.:/") !=
-                    n.field.npos)
-                return problem("Enter screen#widget");
+            if (!WidgetAddress::parse(n.field)) return problem("Enter screen#widget");
             headers.emplace("Alpha/Engine/UI.hpp");
         }
         if (n.op == Velocity2D || n.op == Velocity3D) {
@@ -100,18 +95,17 @@ struct Program {
         Program p{g, fields, name, std::move(*order), catalog};
         p.library = g.library();
         if (p.library && std::ranges::count(g.nodes, ReturnValue, &Node::op) != 1) return fail("Use a single Return");
-        std::set<std::string> destinations;
         for (int i : p.order) {
             const Node& n = g.nodes[i];
             if (auto s = p.validate(n, i); !s) return fail(s.error());
-            if (n.op == Store && !destinations.insert(n.field).second) return fail("Use one Set var per variable");
+            if (!destinationFree(g, n.op, n.field, &n))
+                return fail(n.op == Store ? "Use one Set var per variable" :
+                                            "Use one Write per field. Combine alternatives with Select");
             if (p.library) continue;
             if (usesField(n.op)) {
                 auto key = fields.find(n.field);
                 if (key == fields.end()) return fail("Select an available numeric field for " + n.field);
                 const auto& binding = key->second;
-                if (writes(n.op) && !destinations.insert(n.field).second)
-                    return fail("Use one Write per field. Combine alternatives with Select");
                 p.headers.emplace(binding.header);
                 if (peer(n.op)) {
                     const int source = n.inputs[n.op == OtherWrite ? 1 : 0];
@@ -122,19 +116,9 @@ struct Program {
             for (int link : n.inputs)
                 if (link >= 0 && g.nodes[link].op != Function) p.closure[i] |= p.closure[link];
             bool local = (p.closure[i] & p.locals) != 0 || n.op == Argument;
-            if (n.op == Function) {
-                if (!local) return fail("Connect an expression using Argument to Function");
-                // Do not propagate local variables to callers.
-                continue;
-            }
-            if (local) {
-                if (writes(n.op))
-                    return fail("Use Argument inside a Function, then connect Call or "
-                                "Repeat to Write");
-                if (peer(n.op) || n.op == Call || n.op == Repeat || external(n.op))
-                    return fail("Keep lookups and nested calls outside the function body");
-                p.locals |= bit(i);
-            }
+            if (auto* error = scopeError(n.op, local)) return fail(error);
+            if (n.op == Function) continue; // Do not propagate local variables to callers.
+            if (local) p.locals |= bit(i);
             p.closure[i] |= bit(i);
         }
         if (!p.library && p.actors.empty() && p.sdkActors.empty())

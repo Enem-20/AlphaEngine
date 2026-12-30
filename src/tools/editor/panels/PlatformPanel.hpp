@@ -1,4 +1,5 @@
 #pragma once
+#include "EditorProject.hpp"
 
 #include "PlatformExport.hpp"
 #include "PlatformTree.hpp"
@@ -277,8 +278,8 @@ class PlatformPanel {
             offset_ = 0;
         }
         const bool selected = !model_.builds.empty();
-        const auto access = Vcs::OfflineEdits::access(root_ / "game.platforms.json");
-        const bool writable = Vcs::OfflineEdits::editable(access);
+        const auto access = Editor::project.files().access(root_ / "game.platforms.json");
+        const bool writable = access.editable();
         if (ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
             auto project = Editor::project;
             project.root = root_;

@@ -59,17 +59,18 @@ class LspEdits {
                                (path.extension() == ".json" || path.extension() == ".mat");
             if ((!asset && lspLanguage(path) == LspLanguage::None) || !ProjectChanges::inside(base, path))
                 return fail("Expected a project source file: " + name);
-            if (!session.permits(path) || (editable && !editable(path)) || !Vcs::OfflineEdits::editable(path))
+            if (!session.permits(path) || (editable && !editable(path)) || !session.current().storage().editable(path))
                 return fail("Cannot edit a read-only file: " + name);
             auto found = opened.find(path);
             OpenFile* file;
             if (found == opened.end()) {
                 file = &fresh[path];
+                file->doc.provider = session.current().provider;
                 if (auto result = file->load(path); !result) return fail(name + ": " + result.error());
             } else {
                 file = found->second;
                 if (file->doc.readOnly) return fail("Cannot edit a read-only file: " + name);
-                const auto disk = Vcs::OfflineEdits::read(path);
+                const auto disk = session.current().storage().read(path);
                 if (!disk || *disk != file->doc.encode(file->doc.original()))
                     return fail("File changed on disk: " + name);
             }
