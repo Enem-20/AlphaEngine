@@ -643,7 +643,29 @@ int main() {
     CHECK((*secondPage)->pixels[0] == 101 && (*stream.frameAtlases[0])->pixels[0] == 202);
     CHECK((*stream.frameAtlases[0])->pixels.data() == buffer);
     std::weak_ptr<const Asset<Texture>> idle = stream.frameAtlases[0];
+    std::weak_ptr<const Asset<Texture>> spare = secondPage;
+    for (int i = 0; i < 60; ++i) {
+        MUST(stream.consume([&](auto quads) -> Status {
+            CHECK(quads.size() == 1 && quads[0].texture == idle.lock().get());
+            return {};
+        }));
+        CHECK(idle.use_count() == 2);
+        MUST(overlay.append(host, stream, materials));
+    }
+    CHECK(spare.use_count() == 1 && (*secondPage)->pixels[0] == 101);
+    secondPage.reset();
+    CHECK(spare.expired());
     view.count = 0;
     for (int i = 0; i < 120; ++i) update();
-    CHECK(idle.expired() && (*secondPage)->pixels[0] == 101);
+    CHECK(idle.expired());
+
+    view.atlas = {pixels, 2, 2, 1};
+    view.count = 1;
+    update();
+    idle = stream.frameAtlases[0];
+    view.count = 0;
+    for (int i = 0; i < 59; ++i) update();
+    CHECK(!idle.expired());
+    update();
+    CHECK(idle.expired());
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Authoring/WorldNavigation.hpp>
+#include <Alpha/Engine/GameLimits.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -116,11 +117,13 @@ struct WorldBake {
     std::vector<unsigned> interests;
     Vec3 fallback{};
     std::vector<WorldRegionData> regions;
-    WorldBudget forecast(unsigned budget, bool disc) const {
+    WorldBudget forecast(unsigned budget, bool disc, unsigned slots = 4) const {
         WorldBudget report{.index = unsigned(regions.size()) * (disc ? 12u : 4u), .budget = budget};
-        std::array<unsigned, 4> largest{};
+        std::array<unsigned, WorldLimits::maxSlots> values{};
+        auto largest = std::span(values).first(std::clamp(slots, 1u, WorldLimits::maxSlots));
         for (const auto& region : regions) {
             auto value = region.upperBytes(disc);
+            if (value <= largest.back()) continue;
             for (auto& slot : largest)
                 if (value > slot) std::swap(value, slot);
         }

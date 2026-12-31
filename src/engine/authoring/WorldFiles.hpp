@@ -3,7 +3,7 @@
 #include <Alpha/Engine/Authoring/AssetInput.hpp>
 #include <Alpha/Engine/Authoring/WorldBuilder.hpp>
 #include <Alpha/Json/Json.hpp>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <map>
 #include <set>
 
@@ -38,7 +38,7 @@ class WorldFiles {
     std::map<std::string, std::set<std::string>> materials_;
     std::set<std::string> external_;
     static unsigned measure(const std::filesystem::path& path, bool image) {
-        std::ifstream stream(path, std::ios::binary);
+        Alpha::IO::InputFile stream(path, Alpha::IO::binary);
         unsigned char h[32]{};
         stream.read(reinterpret_cast<char*>(h), sizeof h);
         if (stream.gcount() < 26) return 0;
@@ -52,8 +52,8 @@ class WorldFiles {
         if (!image) {
             if (word(0) != 0x314f4d41u || !word(4) || !word(8) || word(8) % 3) return 0;
             const unsigned bytes = checked(32ull * word(4) + 4ull * word(8));
-            stream.seekg(0, std::ios::end);
-            return stream.tellg() == std::streamoff(bytes + 12) ? bytes : 0;
+            stream.seekg(0, Alpha::IO::end);
+            return stream.tellg() == std::int64_t(bytes + 12) ? bytes : 0;
         }
         auto pixels = [&](unsigned w, unsigned height) {
             return w <= 65536 && height <= 65536 ? checked(4ull * w * height) : 0u;
@@ -78,7 +78,7 @@ class WorldFiles {
                 const int height = read(), width = read();
                 return stream ? pixels(width, height) : 0;
             }
-            stream.seekg(size - 2, std::ios::cur);
+            stream.seekg(size - 2, Alpha::IO::cur);
         }
         return 0;
     }

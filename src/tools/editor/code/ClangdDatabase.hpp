@@ -7,7 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -88,7 +88,7 @@ class ClangdDatabase {
                 fs::file_size(metadata, ec) != expected.size() || ec)
                 return false;
             std::string stored(expected.size(), '\0');
-            return std::ifstream(metadata, std::ios::binary).read(stored.data(), stored.size()) && stored == expected;
+            return Alpha::IO::InputFile(metadata, Alpha::IO::binary).read(stored.data(), stored.size()) && stored == expected;
         }
     };
 
@@ -140,35 +140,55 @@ class ClangdDatabase {
         return object->contains("command");
     }
 
-    static bool convert(std::istream& source, std::ostream& target, auto&& stopped) {
+    static bool convert(Alpha::IO::InputFile& source, Alpha::IO::OutputFile& target, auto&& stopped) {
         Alpha::Json::Codec json;
-        std::istreambuf_iterator<char> it(source), end;
-        auto next = [&]() -> char {
-            while (it != end && !stopped()) {
-                const char c = *it++;
-                if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return c;
+        constexpr std::size_t recordLimit = 1024 * 1024;
+        char block[8192];
+        std::size_t pos{}, size{};
+        auto refill = [&] {
+            if (stopped()) return false;
+            source.read(block, sizeof block);
+            size = source.gcount();
+            pos = 0;
+            return size != 0;
+        };
+        auto next = [&]() -> int {
+            while (pos < size || refill()) {
+                const char c = block[pos++];
+                if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return static_cast<unsigned char>(c);
             }
-            return 0;
+            return EOF;
         };
         if (next() != '[') return false;
         target << '[';
         std::string record;
         for (;;) {
             if (stopped() || next() != '{') return false;
-            record = "{";
+            record.clear();
+            auto start = pos - 1;
             bool quoted{}, escaped{};
             unsigned depth = 1;
             while (depth) {
-                if (it == end || record.size() >= 1024 * 1024) return false;
-                const char c = *it++;
-                record += c;
+                if (pos == size) {
+                    if (record.size() + (pos - start) >= recordLimit) return false;
+                    record.append(block + start, pos - start);
+                    if (!refill()) return false;
+                    start = 0;
+                }
+                const char c = block[pos++];
                 if (escaped) escaped = false;
                 else if (quoted && c == '\\') escaped = true;
                 else if (c == '"') quoted = !quoted;
                 else if (!quoted && c == '{') ++depth;
                 else if (!quoted && c == '}') --depth;
             }
-            auto entry = json.parse(record);
+            // Parse contiguous objects directly. Only objects spanning multiple reads need a copy.
+            std::string_view view(block + start, pos - start);
+            if (!record.empty()) {
+                if (record.size() + view.size() > recordLimit) return false;
+                view = record.append(view);
+            }
+            auto entry = json.parse(view);
             if (!entry || !filter(*entry)) return false;
             auto result = json.serialize(*entry);
             if (!result || !(target << *result)) return false;
@@ -178,7 +198,7 @@ class ClangdDatabase {
             target << ",\n";
         }
         target << "]\n";
-        return !next() && it == end && !source.bad() && target.good();
+        return next() == EOF && source.eof() && !source.bad() && target.good();
     }
 
     bool update(Snapshot& cache, auto&& stopped) const {
@@ -202,14 +222,14 @@ class ClangdDatabase {
         if (!fs::create_directory(staging, ec)) return false;
         Staging cleanup{staging};
         const auto temporary = staging / "compile_commands.json";
-        std::ifstream input(source, std::ios::binary);
+        Alpha::IO::InputFile input(source, Alpha::IO::binary);
         if (!input) return false;
-        std::ofstream output(temporary, std::ios::binary);
+        Alpha::IO::OutputFile output(temporary, Alpha::IO::binary);
         if (!output) return false;
         const bool converted = convert(input, output, stopped);
         output.close();
         if (!converted || !output || stopped() || !next.target.read(temporary)) return false;
-        std::ofstream fingerprint(staging / "fingerprint", std::ios::binary);
+        Alpha::IO::OutputFile fingerprint(staging / "fingerprint", Alpha::IO::binary);
         fingerprint << next.key();
         fingerprint.close();
         if (!fingerprint || stopped() || !next.source.file.current(source) ||

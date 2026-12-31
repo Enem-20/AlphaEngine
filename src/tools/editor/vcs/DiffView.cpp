@@ -3,7 +3,7 @@
 #include "ThemePreference.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Editor::Vcs {
 void DiffView::load(const std::filesystem::path& file, std::string a, std::string b) {
@@ -50,14 +50,14 @@ int externalDiff(int argc, char** argv) {
     // No project discovery, module loading, asset sync or user script execution
     // when started with temporary snapshots from P4V or git difftool.
     if (argc < 4) {
-        std::cerr << "Usage: AlphaEditor --diff <left> <right> [--as name.ext]\n";
+        Alpha::IO::err() << "Usage: AlphaEditor --diff <left> <right> [--as name.ext]\n";
         return 1;
     }
     std::filesystem::path left(argv[2]), right(argv[3]), kind = left;
     if (!ModelDiff::supports(left) && !ImageDiff::supports(left)) kind = right;
     auto a = readSnapshot(left), b = readSnapshot(right);
     if (!a || !b) {
-        std::cerr << (a ? b.error() : a.error()) << '\n';
+        Alpha::IO::err() << (a ? b.error() : a.error()) << '\n';
         return 1;
     }
     char* executable = argv[0];
@@ -71,13 +71,13 @@ int externalDiff(int argc, char** argv) {
                                         return fail("Expected --as name.ext or an editor launch option");
                                     });
     if (!launch) {
-        std::cerr << launch.error() << '\n';
+        Alpha::IO::err() << launch.error() << '\n';
         return 1;
     }
     DiffView view;
     view.load(kind, std::move(*a), std::move(*b));
-    if (!view.warning().empty()) std::cerr << view.warning() << '\n';
-    std::cout << view.sizes() << '\n';
+    if (!view.warning().empty()) Alpha::IO::err() << view.warning() << '\n';
+    Alpha::IO::out() << view.sizes() << '\n';
     auto& config = launch->config;
     config.width = 1360;
     config.height = 810;
@@ -88,7 +88,7 @@ int externalDiff(int argc, char** argv) {
     if (!ec) config.assetRoot = folder.parent_path() / "assets";
     auto game = Game::create(executable, config);
     if (!game) {
-        std::cerr << game.error() << '\n';
+        Alpha::IO::err() << game.error() << '\n';
         return 1;
     }
     Surface ui(*game);
@@ -108,7 +108,7 @@ int externalDiff(int argc, char** argv) {
     });
     auto stopped = game->shutdown();
     if (!result || !stopped) {
-        std::cerr << (result ? stopped.error() : result.error()) << '\n';
+        Alpha::IO::err() << (result ? stopped.error() : result.error()) << '\n';
         return 1;
     }
     return 0;

@@ -15,6 +15,16 @@ auto componentLowerBound(auto& components, std::string_view type) noexcept {
         [](const Data& data, std::string_view name) { return data.descriptor->first < name; });
 }
 
+// A set bit is only a hint. Collisions and bits left behind on removal
+// always fall back to the full name check, including across module boundaries.
+std::uint32_t componentBit(std::string_view name) noexcept {
+    // Component names often share a namespace. Sample their suffix in constant time.
+    const auto length = name.size();
+    if (!length) return 0;
+    const auto suffix = name[length >= 4 ? length - 4 : 0];
+    return 1u << ((length + 7u * suffix + name.back()) & 31u);
+}
+
 ComponentView readComponent(const void* context, const char* name) noexcept {
     if (!name) return {};
     const auto& components = static_cast<const ObjectState*>(context)->components;
@@ -124,13 +134,20 @@ std::vector<Data>::iterator ObjectState::lowerBound(std::string_view type) noexc
     return componentLowerBound(components, type);
 }
 
+Data& ObjectState::insertAt(std::vector<Data>::iterator it, const Codecs::value_type& descriptor, Data::Storage value) {
+    auto& entry = *components.insert(it, Data{&descriptor, std::move(value)});
+    componentMask |= componentBit(descriptor.first);
+    if (entry.script()) ++scripted;
+    return entry;
+}
+
 Result<void*> ObjectState::insertData(const Codecs::value_type& descriptor, Data::Storage value) {
-    const auto it = lowerBound(descriptor.first);
+    const auto it = !components.empty() && components.back().descriptor->first < descriptor.first
+        ? components.end() : lowerBound(descriptor.first);
     if (it != components.end() && it->descriptor == &descriptor)
         return fail("Duplicate component: " + descriptor.first);
-    auto* result = components.insert(it, Data{&descriptor, std::move(value)})->value.get();
+    auto* result = insertAt(it, descriptor, std::move(value)).value.get();
     ++compositionRevision;
-    if (descriptor.second.native && descriptor.second.native->script) ++scripted;
     world.scene.invalidateMembership();
     world.scene.invalidateSchedule();
     return result;
@@ -138,12 +155,34 @@ Result<void*> ObjectState::insertData(const Codecs::value_type& descriptor, Data
 
 void* ObjectState::getData(const char* type, std::size_t size, std::size_t alignment) noexcept {
     if (!type || components.empty()) return nullptr;
+    // A typed query often originates in the same module as registration.
+    // For short lists a bounded pointer scan avoids strlen and lexical comparisons.
+    // Identical names in different shared libraries can have distinct addresses.
+    auto checked = [&](const Data& item) -> void* {
+        const auto& codec = item.descriptor->second;
+        if (item.retired || item.removing || codec.size != size || codec.alignment != alignment)
+            return nullptr;
+        return item.value.get();
+    };
+    if (components.size() == 1) {
+        const auto& item = components.front();
+        auto* value = checked(item);
+        if (!value || item.descriptor->second.type == type) return value;
+        return item.descriptor->first == std::string_view(type) ? value : nullptr;
+    }
+    if (components.size() <= 4)
+        for (const auto& item : components)
+            if (item.descriptor->second.type == type) return checked(item);
     const std::string_view name(type);
-    auto it = components.size() == 1 ? components.begin() : lowerBound(name);
-    if (it == components.end() || it->descriptor->first != name || it->retired || it->removing) return nullptr;
-    const auto& codec = it->descriptor->second;
-    if (codec.size != size || codec.alignment != alignment) return nullptr;
-    return it->value.get();
+    if (!(componentMask & componentBit(name))) return nullptr;
+    if (components.size() <= 4) {
+        for (const auto& item : components)
+            if (item.descriptor->first == name) return checked(item);
+        return nullptr;
+    }
+    auto it = lowerBound(name);
+    if (it == components.end() || it->descriptor->first != name) return nullptr;
+    return checked(*it);
 }
 
 void SceneStore::detach(const Plugin& plugin) {

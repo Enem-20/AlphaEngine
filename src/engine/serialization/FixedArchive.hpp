@@ -246,11 +246,11 @@ private:
             } else if (data_) fixed_detail::write(data_ + cursor_, fixed_detail::bitsOf<Bits>(value));
             cursor_ += sizeof(U);
             return true;
-        } else if constexpr (fixed_detail::nativeWords && fixed_detail::wordRecord<U>()) {
+        } else if constexpr (fixed_detail::wordRecord<U>()) {
             if (sizeof(U) > size_ - cursor_) return false;
             if constexpr (reading) {
-                if constexpr (Apply) fixed_detail::copyBytes(std::addressof(value), data_ + cursor_, sizeof(U));
-            } else if (data_) fixed_detail::copyBytes(data_ + cursor_, std::addressof(value), sizeof(U));
+                if constexpr (Apply) fixed_detail::copyWords(std::addressof(value), data_ + cursor_, sizeof(U));
+            } else if (data_) fixed_detail::copyWords(data_ + cursor_, std::addressof(value), sizeof(U));
             cursor_ += sizeof(U);
             return true;
         } else {

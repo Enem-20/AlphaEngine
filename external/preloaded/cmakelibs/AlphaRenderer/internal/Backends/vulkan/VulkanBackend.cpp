@@ -412,6 +412,15 @@ Status VulkanBackend::removeWindow(WindowId id) {
     return {};
 }
 
+bool VulkanBackend::reclaimAtlases() noexcept {
+    // Only the producer releases CPU pages. Synchronize with the recording
+    // thread before letting FrameOverlay reuse the last page's storage.
+    std::unique_lock lock(impl_->mutex, std::try_to_lock);
+    if (!lock || impl_->task != Impl::Task::Idle) return false;
+    impl_->pending.frameAtlases.clear();
+    return true;
+}
+
 Status VulkanBackend::publish(Snapshot& frame, std::span<const WindowView> views) {
     RendererLogScope logging(&impl_->host);
     return impl_->publish(frame, views);

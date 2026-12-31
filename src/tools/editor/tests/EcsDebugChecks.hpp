@@ -116,13 +116,27 @@ inline Alpha::Engine::Status checkEcsDebug() {
     } play{game};
     EcsPanel panel;
     Surface ui(*runtime);
+    PlayApi api{};
+    api.describe = [](std::vector<ComponentSource>& out) {
+        auto& source = out.emplace_back();
+        source.value.type = "Sample";
+        source.value.fields.push_back({"visible", 1});
+        source.choices = {{"visible", "Off", 0}, {"visible", "On", 1}};
+    };
+    api.assign = [](GameObject* object, const PlayApi::Component& type, const Levels::Property& property) {
+        auto* sample = object->getComponent<ecs_check::Sample>();
+        if (!sample || type.type != "Sample" || property.name != "visible") return false;
+        sample->visible = property.value == 1;
+        return true;
+    };
     auto display = [&](bool schedule, int x = 0, int y = 0) {
         ui.begin(nullptr);
         ui.mouse.inside = true;
         ui.mouse.pressed = x > 0;
         ui.mouse.x = float(x);
         ui.mouse.y = float(y);
-        panel.draw(ui, {0, 0, 200, 21}, {0, 25, 720, 106}, nullptr, *runtime, play, schedule);
+        if (ui.mouse.pressed) panel.blur();
+        panel.draw(ui, {0, 0, 200, 21}, {0, 25, 720, 106}, nullptr, *runtime, play, schedule, &api);
     };
     display(false, 20, 9);
     if (!panel.typing() || panel.selected() != (*owner)->id()) return fail("ECS panel selection");
@@ -141,6 +155,50 @@ inline Alpha::Engine::Status checkEcsDebug() {
     panel.events({{{}, "editor"}}, nullptr);
     display(false);
     if (panel.selected() != (*added)->id()) return fail("ECS panel included editor controls");
+    auto enter = [&](std::string text, Key key = Key::Enter) {
+        TextInput::Input event{};
+        event.key.scancode = key;
+        panel.events({{{}, std::move(text)}, event}, nullptr);
+        display(false);
+    };
+    display(false, 395, 35);
+    if (!play.paused || (*added)->active()) return fail("ECS activity toggle missed a spawned object");
+    display(false, 395, 35);
+    if (!(*added)->active()) return fail("ECS could not reactivate a spawned object");
+    play.paused = false;
+    display(false, 600, 53);
+    if (!play.paused || !panel.typing()) return fail("ECS edit did not pause");
+    enter("1, 2, nan");
+    if (!panel.typing() || (*added)->transform().position.x != 0) return fail("ECS vector partial update");
+    enter("2, -4, 0.25");
+    auto p = (*added)->transform().position;
+    if (panel.typing() || p.x != 2 || p.y != -4 || p.z != .25f) return fail("ECS position edit");
+    display(false, 600, 73);
+    enter("1, 2, 3", Key::Escape);
+    if (panel.typing() || (*added)->transform().rotation.x) return fail("ECS Escape changed the object");
+#if ALPHA_HAS_STATIC_REFLECTION && ALPHA_DOCUMENT_FORMATS
+    display(false, 260, 73);
+    Debug::components(*runtime, (*added)->id(), components);
+    const auto& fields = components[1].fields;
+    auto visible = std::ranges::find_if(fields, [](const auto& field) { return field.name == "visible"; });
+    if (visible == fields.end()) return fail("ECS bool field missing");
+    display(false, 600, 53 + int(visible - fields.begin()) * 20);
+    enter("2");
+    if (!panel.typing() || !(*added)->getComponent<ecs_check::Sample>()->visible)
+        return fail("ECS accepted an invalid choice");
+    enter("false");
+    if (panel.typing() || (*added)->getComponent<ecs_check::Sample>()->visible)
+        return fail("ECS registered field update");
+    display(false, 260, 53);
+#endif
+    display(false, 600, 53);
+    if (!panel.typing()) return fail("ECS edit focus");
+    if (auto status = runtime->destroyObject((*added)->id()); !status) return status;
+    auto replacement = runtime->createObject("Editor");
+    if (!replacement) return fail(replacement.error());
+    enter("8, 9, 10");
+    if (panel.typing() || (*replacement)->transform().position.x)
+        return fail("ECS stale draft applied to another object");
     if (auto result = ui.finish(); !result) return result;
     return {};
 }

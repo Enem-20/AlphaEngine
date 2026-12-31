@@ -70,4 +70,20 @@ inline void copyBytes(void* output, const void* input, unsigned n) noexcept {
     std::memcpy(output, input, n);
 #endif
 }
+
+// The archive is little-endian and may start at an odd address. A reflected
+// record of 32-bit words needs just one bounds check on either CPU.
+inline void copyWords(void* output, const void* input, unsigned n) noexcept {
+    if constexpr (nativeWords) copyBytes(output, input, n);
+    else {
+        auto* dest = static_cast<Byte*>(output);
+        auto* src = static_cast<const Byte*>(input);
+        for (unsigned i = 0; i < n; i += 4) {
+            dest[i] = src[i + 3];
+            dest[i + 1] = src[i + 2];
+            dest[i + 2] = src[i + 1];
+            dest[i + 3] = src[i];
+        }
+    }
+}
 } // namespace Alpha::Engine::fixed_detail

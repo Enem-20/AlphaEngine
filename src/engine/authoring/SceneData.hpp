@@ -209,7 +209,8 @@ struct Scene {
         }
         return layers;
     }
-    int duplicate(int index) {
+    int duplicate(int index) { return copyBranch(index, true); }
+    int copyBranch(int index, bool offset) {
         Links links;
         if (!links.resolve(objects))
             return -1;
@@ -218,7 +219,7 @@ struct Scene {
             return -1;
         auto layers = originLayers(links, group, false);
         std::vector<int> mapping(objects.size(), -1), copies;
-        std::vector<bool> shifts(objects.size());
+        std::vector<bool> shifts(offset ? objects.size() : 0);
         objects.reserve(objects.size() + group.size());
         int fresh = nextId();
         const bool sequential = fresh > 0 &&
@@ -232,12 +233,13 @@ struct Scene {
             copy.parent = parent < 0 ? 0 : objects[parent].id;
             mapping[i] = int(objects.size());
             objects.push_back(std::move(copy));
+            if (!offset) continue;
             shifts[i] = i == index || (shifts[links.parents[i]] &&
                                        objects[i].spatial() == objects[links.parents[i]].spatial());
             if (shifts[i]) copies.push_back(mapping[i]);
         }
         const bool solid = !copies.empty() && objects[copies.front()].spatial();
-        move(copies, solid ? 50 : 8, solid ? 0 : 8);
+        if (offset) move(copies, solid ? 50 : 8, solid ? 0 : 8);
         return mapping[index];
     }
     using Transform = decltype(std::declval<Object>().placement().transform());

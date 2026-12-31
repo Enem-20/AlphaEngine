@@ -3,6 +3,9 @@
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 uv;
+#ifdef ALPHA_VULKAN_SKIN
+#include "../../MeshSkin.glsl"
+#endif
 #ifdef ALPHA_MESH_INSTANCES
 layout(location=3) in vec4 rowX;
 layout(location=4) in vec4 rowY;
@@ -33,7 +36,12 @@ layout(location = 2) out vec3 alphaNormal;
 layout(location = 3) out vec3 alphaPosition;
 
 void main() {
+#ifdef ALPHA_VULKAN_SKIN
+    vec3 n=normal;
+    vec4 p=vec4(skinVertex(position,n),1.0);
+#else
     vec4 p = vec4(position, 1.0);
+#endif
 #ifdef ALPHA_MESH_INSTANCES
     float w = dot(rowW, p);
     gl_Position = vec4(dot(rowX * aspect, p), dot(rowY, p), w - 0.05, w);
@@ -45,6 +53,10 @@ void main() {
     texCoord = mesh.uvRect.xy + vec2(uv.x, 1.0 - uv.y) * mesh.uvRect.zw;
     color = mesh.color;
 #endif
+#ifdef ALPHA_VULKAN_SKIN
+    alphaNormal = n;
+#else
     alphaNormal = normal;
-    alphaPosition = position;
+#endif
+    alphaPosition = p.xyz;
 }

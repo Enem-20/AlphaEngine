@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <fstream>
 #include <thread>
 
 #if defined(_WIN32)
@@ -49,6 +50,63 @@ void waitFor(auto&& done) {
         CHECK(std::chrono::steady_clock::now() < deadline);
         std::this_thread::sleep_for(2ms);
     }
+}
+
+void builtinChecks() {
+    set("ALPHA_CLANGD", nullptr);
+    const auto root = fs::temp_directory_path() / ("AlphaCpp-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    CHECK(fs::create_directories(root / "src"));
+    CHECK(fs::create_directory(root / "build"));
+    const auto file = root / "src/main.cpp";
+    const auto header = root / "src/Move.hpp";
+    std::ofstream(header) << "struct Move { int speed; };\n";
+    std::ofstream(root / "build/ignore.cpp") << "class Move {};\n";
+    std::ofstream(file) << "class Move {};\n";
+    CHECK(builtinCpp() && lspServer(LspLanguage::Cpp, root).executable.empty());
+    LspClient client;
+    client.start(LspLanguage::Cpp, root, root / "build");
+    CHECK(client.ready() && !client.failed() && !client.indexing() && !client.takeHintRefresh());
+    CHECK(client.supports(LspAction::Definition) && !client.supports(LspAction::Rename));
+    auto request = [&](LspAction action, LspPosition pos, std::string prefix = {}) {
+        client.request(action, pos, prefix);
+        std::optional<LspClient::Reply> reply;
+        waitFor([&] { reply = client.poll(); return reply.has_value(); });
+        CHECK(reply->action == action);
+        return std::move(*reply);
+    };
+    const std::string source = "/* 😀 */ Move m; // Move\nvoid advance(int step) {}\n"
+                               "void run() { advance(2); }\nconst char* text = R\"(Move)\";\n";
+    client.sync(file, source, true);
+    CHECK(client.diagnostics().empty() && !client.takeSemantics()->empty());
+    auto move = lspPosition(source, source.find("Move"));
+    auto defs = request(LspAction::Definition, move);
+    CHECK(defs.targets.size() == 1 && defs.targets[0].path == header);
+    auto refs = request(LspAction::References, move);
+    CHECK(refs.targets.size() == 2 && refs.targets[0].range.start == move && move.character == 9);
+    CHECK(request(LspAction::Signature, {2, 21}).help.contains("advance(int step)"));
+    CHECK(request(LspAction::Hover, {2, 15}).help.contains("advance(int step)"));
+    auto choices = request(LspAction::Completion, {2, 16}, "adv").choices;
+    CHECK(choices.size() == 1 && choices.front().text == "advance");
+    CHECK(!request(LspAction::Rename, move, "Other").error.empty());
+    CHECK(!request(LspAction::Hover, {999, 0}).error.empty());
+    client.sync(header, "struct Other {};", false);
+    CHECK(request(LspAction::Definition, move).targets.empty());
+    client.retain({file});
+    client.request(LspAction::References, move);
+    client.cancel(LspAction::References);
+    CHECK(!client.poll());
+    client.sync(file, "int main() {", true);
+    CHECK(!client.diagnostics().empty());
+    client.invalidate();
+    CHECK(client.diagnostics().empty() && !client.takeSemantics());
+    client.sync(file, "void advance(); //" + std::string(300, 'x') + "😀", true);
+    CHECK(request(LspAction::Hover, {0, 6}).help == "void advance(); //" + std::string(300, 'x'));
+    client.sync(file, std::string(1024 * 1024 + 1, 'a'), true);
+    CHECK(client.status().contains("partial") && client.diagnostics().empty());
+    client.stop();
+    CHECK(!client.ready() && !fs::exists(root / "build/.alpha-clangd"));
+    fs::remove_all(root);
 }
 
 void sendPacket(std::string_view packet) {
@@ -187,6 +245,10 @@ int serve(std::string_view arg) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--builtin") {
+        builtinChecks();
+        return 0;
+    }
     if (argc > 1) return serve(argv[1]);
     auto file = fs::absolute(argv[0]);
     auto root = file.parent_path();

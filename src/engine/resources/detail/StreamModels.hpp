@@ -137,13 +137,19 @@ public:
 // Only the I/O job accesses a borrowed transfer buffer. Cache mutation is
 // deferred until completion, after cancellation and size checks. A runtime
 // resource binding remains safe to release after the world has shut down.
-template <class RuntimeType> class StreamModels {
+template <class RuntimeType, bool Borrowed = false> class StreamModels {
+    template<class, bool> friend class StreamModels;
     using Resources = decltype(std::declval<RuntimeType&>().resources());
     Resources resources_;
 #if ALPHA_PACKED_GAME && __has_include(<Alpha/Engine/GameMaterials.hpp>)
     RuntimeType* runtime_{};
     const WorldAsset* first_{};
-    RegionBuffer files_, buffer_;
+    struct IndexView {
+        const unsigned char* data{};
+        void clear() { data = nullptr; }
+    };
+    std::conditional_t<Borrowed, IndexView, RegionBuffer> files_;
+    RegionBuffer buffer_;
 #if !ALPHA_PS1
     DecodedAsset decoded_;
 #endif
@@ -210,7 +216,15 @@ template <class RuntimeType> class StreamModels {
 
   public:
     void relocate(RuntimeType& runtime) noexcept { runtime_ = &runtime; }
-    Status bind(RuntimeType& runtime, const WorldAssetPlan& plan) {
+    Status bindShared(RuntimeType& runtime, const WorldAssetPlan& plan,
+                      const StreamModels<RuntimeType>& owner) requires Borrowed {
+        files_.data = owner.files_.data;
+        first_ = plan.assets.data();
+        resources_ = runtime.resources();
+        runtime_ = &runtime;
+        return {};
+    }
+    Status bind(RuntimeType& runtime, const WorldAssetPlan& plan) requires (!Borrowed) {
         if (plan.assets.empty() || plan.assets.size() > plan.ramBudget / sizeof(RegionRecord))
             return fail("World asset index exceeds RAM budget");
         for (const auto& a : plan.assets)
@@ -304,6 +318,9 @@ template <class RuntimeType> class StreamModels {
         resources_ = runtime.resources();
         return {};
     }
+    Status bindShared(RuntimeType& runtime, const WorldAssetPlan& plan, const StreamModels<RuntimeType>&) {
+        return bind(runtime, plan);
+    }
     Status begin(const WorldAsset& asset) {
         job_ = runtime_->jobs().submit([resources = resources_, asset]() -> Status {
             if (asset.kind == WorldAssetKind::Texture) {
@@ -337,6 +354,9 @@ template <class RuntimeType> class StreamModels {
     Status release(const WorldAsset& asset) { return resources_.unload(asset.path); }
 #else
   public:
+    Status bindShared(RuntimeType& runtime, const WorldAssetPlan& plan, const StreamModels<RuntimeType>&) {
+        return bind(runtime, plan);
+    }
     Status bind(RuntimeType&, const WorldAssetPlan&) {
         return fail("World assets require a generated game asset catalog");
     }

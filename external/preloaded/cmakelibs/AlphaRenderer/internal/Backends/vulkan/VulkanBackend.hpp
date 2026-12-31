@@ -20,6 +20,7 @@ public:
     Result<SDL_Window*> addWindow(WindowId, const char* title, std::uint32_t width, std::uint32_t height,
                                   PresentMode mode = PresentMode::Fifo);
     Status removeWindow(WindowId);
+    bool reclaimAtlases() noexcept;
     Status publish(Snapshot&, std::span<const WindowView>);
     std::uint64_t presentedFrames(WindowId) const noexcept;
     PresentMode activePresentMode(WindowId) const noexcept;

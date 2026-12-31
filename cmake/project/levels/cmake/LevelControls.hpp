@@ -8,6 +8,9 @@
 #include <Alpha/Engine/SceneApplication.hpp>
 #if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
 #include <Alpha/Engine/CharacterMotor.hpp>
+#if ALPHA_SCENE_CHARACTER_LOCOMOTION || ALPHA_EDITOR
+#include <Alpha/Engine/CharacterLocomotion.hpp>
+#endif
 #endif
 #if !ALPHA_PS1
 #include <vector>
@@ -149,6 +152,10 @@ struct LevelMovementSystem {
 #if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
             if (auto* motor = player->getComponent<Physics::CharacterMotor>()) {
                 motor->drive(float(dx), float(dy), keys.down(GameButton::Cross));
+#if ALPHA_SCENE_CHARACTER_LOCOMOTION || ALPHA_EDITOR
+                if (keys.down(GameButton::Square))
+                    if (auto* control = player->getComponent<Physics::CharacterLocomotion>()) control->dash();
+#endif
                 // Like NPC steering, the starter faces local -Z down the
                 // requested path before sampling the world-space root delta.
                 if (dx || dy) {

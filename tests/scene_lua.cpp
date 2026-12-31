@@ -13,6 +13,12 @@ detail::SceneBehaviours scripts;
 }
 
 int main() {
+    if (GameScripts::count) {
+        const auto utf8 = GameScripts::lookup("utf8 text.lua");
+        const auto empty = GameScripts::lookup("empty.lua");
+        if (!utf8.source || std::strcmp(utf8.source, "return \"Привет\"")) return 30;
+        if (!empty.source || *empty.source) return 31;
+    }
     objects.attach(scripts.host());
     auto made = objects.createObject("Ship");
     if (!made || !(*made)->addComponent(Pilot{})) return 1;

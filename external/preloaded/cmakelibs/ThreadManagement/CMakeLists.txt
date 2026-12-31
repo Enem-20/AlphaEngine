@@ -4,7 +4,7 @@ project(AlphaThreadManagement VERSION 2.2.0 LANGUAGES CXX)
 find_package(Threads REQUIRED)
 set(src "${CMAKE_CURRENT_SOURCE_DIR}/internal/src")
 set(headers "${CMAKE_CURRENT_BINARY_DIR}/include")
-foreach(name Export Result IndexTask EventLoop HotThread MainThread ThreadManager ThreadScheduler)
+foreach(name Export Result IndexTask Task EventLoop HotThread MainThread ThreadManager ThreadScheduler)
     configure_file("${src}/${name}.hpp" "${headers}/Alpha/ThreadManagement/${name}.hpp" COPYONLY)
 endforeach()
 

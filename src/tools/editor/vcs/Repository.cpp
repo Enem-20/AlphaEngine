@@ -4,7 +4,7 @@
 #include "PerforceSync.hpp"
 #include "RepositoryCommands.hpp"
 #include "ProjectHistory.hpp"
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <map>
 #include <set>
 
@@ -1055,7 +1055,7 @@ Result<std::string> Repository::read(const std::string& path, const std::string&
         auto size = fs::file_size(file, ec);
         if (ec || size > maxBytes) return fail("Expected a file up to 64 MiB");
         std::string bytes(size, '\0');
-        std::ifstream in(file, std::ios::binary);
+        Alpha::IO::InputFile in(file, Alpha::IO::binary);
         if (!in.read(bytes.data(), size) || in.peek() != EOF) return fail("Cannot read local file");
         return bytes;
     }

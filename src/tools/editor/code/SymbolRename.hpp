@@ -96,6 +96,7 @@ class SymbolRename {
                                r.after, std::move(drafts));
                 r.mode = Pending::Shader;
             } else {
+                if (builtinCpp()) return fail("Verifying native references requires ALPHA_CLANGD");
                 r.cpp.start(LspLanguage::Cpp, project.root, project.build);
                 r.mode = Pending::Cpp;
             }

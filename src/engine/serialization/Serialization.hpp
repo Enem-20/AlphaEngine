@@ -1,6 +1,7 @@
 #pragma once
 #include <Alpha/Engine/detail/BinarySchema.hpp>
 #include <Alpha/Engine/detail/BinaryStream.hpp>
+#include <cstring>
 
 namespace Alpha::Engine {
 namespace binary {
@@ -50,10 +51,35 @@ template<class T> Result<T> readLink(Reader& io, T* location = nullptr) {
     }, location);
 }
 
+// The archive uses little-endian integers. Only copy a contiguous block when
+// every byte is significant and the scalar codec would emit exactly these bytes.
+template<class T> inline constexpr bool integerBlock = [] {
+    if constexpr (std::is_integral_v<T> && !std::is_volatile_v<T> && !std::same_as<std::remove_cv_t<T>, bool>)
+        return std::endian::native == std::endian::little && std::has_unique_object_representations_v<T>;
+    else return false;
+}();
+
+template<class Archive, class T> Status transferBlock(Archive& io, T* data, std::size_t count) {
+    static_assert(integerBlock<T>);
+    if (!count) return {};
+    if (count > maxBytes / sizeof(T)) return fail("Archive too large");
+    const auto bytes = count * sizeof(T);
+    if constexpr (std::is_same_v<Archive, Reader>) {
+        auto source = io.take(bytes);
+        if (!source) return std::unexpected(std::move(source).error());
+        std::memcpy(data, source->data(), bytes);
+        return {};
+    } else return io.append({reinterpret_cast<const char*>(data), bytes});
+}
+
 template<class U> Status readItems(Reader& io, U& value, std::uint32_t count) {
     value.clear();
     if constexpr (sequence<U> && std::is_arithmetic_v<typename U::value_type>) {
         if (count > io.bytes.size() / sizeof(typename U::value_type)) return fail("Invalid vector length");
+        if constexpr (instanceOf<U, std::vector> && integerBlock<typename U::value_type>) {
+            value.resize(count);
+            return transferBlock(io, value.data(), count);
+        }
         if constexpr (requires { value.reserve(count); }) value.reserve(count);
     }
     if constexpr (sequence<U> && requires { value.resize(count); } && !std::same_as<typename U::value_type, bool> &&
@@ -116,6 +142,8 @@ template<class Archive, class T> Status transferContainer(Archive& io, T& value)
         io.limits.elements -= count;
         if (auto status = io.limits.charge(count, elementCost<U>); !status) return status;
         if constexpr (!reading) {
+            if constexpr (instanceOf<U, std::vector> && integerBlock<typename U::value_type>)
+                return transferBlock(io, value.data(), count);
             for (const auto& item : std::as_const(value)) {
                 if (auto status = transfer(io, item); !status) return status;
             }
@@ -192,6 +220,8 @@ template<class Archive, class T> [[nodiscard]] Status transfer(Archive& io, T& v
         };
         if constexpr (array<U>) {
             if (std::size(value) == 0) return empty();
+            if constexpr (integerBlock<std::remove_reference_t<decltype(*std::data(value))>>)
+                return transferBlock(io, std::data(value), std::size(value));
             for (auto& item : value) {
                 if (auto status = transfer(io, item); !status) return status;
             }

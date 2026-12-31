@@ -3,6 +3,33 @@
 #include "Surface.hpp"
 
 namespace Editor {
+struct ViewportTabs {
+    enum Tab { Scene, Play };
+    Tab selected{Scene};
+    static constexpr Box tab(Box region, Tab which) {
+        const auto width = std::min(84, region.w - 4);
+        const auto scene = width * 5 / 9;
+        return which == Scene ? Box{region.x + 2, region.y + 3, scene, 28}
+                              : Box{region.x + 2 + scene, region.y + 3, width - scene, 28};
+    }
+    void draw(Surface& ui, Box region, bool enabled, auto choose) const {
+        if (selected == Play && ui.click(tab(region, Scene))) choose(Scene);
+        else if (selected == Scene && enabled && ui.click(tab(region, Play))) choose(Play);
+        for (auto which : {Scene, Play}) {
+            const auto box = tab(region, which);
+            const bool available = enabled || which == Scene;
+            if (available && ui.hover(box)) ui.cursor(box, CursorShape::Hand);
+            const bool active = selected == which;
+            if (active || (available && ui.hover(box)))
+                ui.fill(box, active ? Palette::panel : Palette::hover);
+            if (active) ui.fill({box.x, box.y + box.h - 2, box.w, 2}, Palette::focus);
+            const bool small = region.w < 84;
+            ui.text(box, which == Scene ? (small ? "S" : "Scene") : (small ? "P" : "Play"),
+                    available ? Palette::text : Palette::disabled, true);
+        }
+    }
+};
+
 struct SceneToolbar {
     int title{};
     bool spatial{}, overlay{};

@@ -189,6 +189,7 @@ VkDeviceSize VulkanFrames::targetBytes() const noexcept {
     if (graph_) result += graph_->targetBytes();
     if (post_) result += post_->targetBytes();
     for (const auto& target : targets_) result += target.depth.bytes + target.color.bytes;
+    for (const auto& pass : outputs_) if (pass) result += pass->targetBytes();
     return result;
 }
 
@@ -206,7 +207,7 @@ void VulkanFrames::clearTargets() noexcept {
         target.color.destroy(gpu_.device);
     }
     targets_.clear();
-    outputs_ = {};
+    for (auto& pass : outputs_) if (pass) pass->clearTargets();
     post_.reset();
     graph_.reset();
 }
@@ -338,12 +339,24 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
     const auto oldDepth = depthFormat_;
     const auto oldSamples = samples_;
     if (auto status = selectAttachments(offscreen, graph && style->graph->hdr); !status) return status;
+    for (std::size_t i = 0; i < outputs_.size(); ++i) {
+        auto& pass = outputs_[i];
+        if (pass && !pass->rebind(display_.extent, display_.format,
+                                  i ? depthFormat_ : VK_FORMAT_UNDEFINED, display_.views.size()))
+            pass.reset();
+    }
+    info_.activeMsaaSamples = static_cast<std::uint16_t>(samples_);
+    // A single-sample window can render straight to the acquired view.
+    // Wait for its actual draw runs before choosing a depth/stencil pass.
+    if (!offscreen && samples_ == VK_SAMPLE_COUNT_1_BIT) {
+        pipeline_.reset();
+        return {};
+    }
     if (!pipeline_ || reroute || oldFormat != colorFormat_ || oldDepth != depthFormat_ || oldSamples != samples_) {
         pipeline_ = std::make_unique<Pipeline>(gpu_.device);
         auto status = pipeline_->init(colorFormat_, textureLayout_, depthFormat_, samples_, offscreen || display_.embedded);
         if (!status) return status;
     }
-    info_.activeMsaaSamples = static_cast<std::uint16_t>(samples_);
     if (graph) {
         graph_ = std::make_unique<GraphTargets>(gpu_, display_, *pipeline_);
         return graph_->init(style->graph, textureLayout_, colorFormat_, depthFormat_, samples_);
@@ -391,6 +404,21 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         return status;
     const auto& draws = frame.sprites.draws();
     const auto runs = draws.runs();
+    const auto windowTarget = [&](std::span<const vulkan::DrawRun> visible, Pipeline*& pipeline)
+            -> Result<Fullscreen::Output> {
+        const bool depth = textures->needsVariants() && vulkan::WindowPass::needsDepth(quads, visible);
+        auto pass = outputPass(depth);
+        if (!pass) return std::unexpected(std::move(pass).error());
+        pipeline = &(*pass)->pipeline;
+        // A mesh-only view can skip compilation of all built-in sprite variants.
+        if (!pipeline->sprite(0) && !visible.empty() && (!textures->needsVariants() ||
+                std::ranges::any_of(visible, [&](const auto& run) { return Pipeline::builtInSprite(quads[run.first]); }))) {
+            if (auto status = pipeline->ensureSprites(); !status) return std::unexpected(std::move(status).error());
+        }
+        return (*pass)->output(*image_, display_.views[*image_]);
+    };
+    Pipeline* colorPipeline = pipeline_.get();
+    bool clearDepth = true;
     const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer(), frame.sprites.meshOffset()};
     const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
     const auto workload = adaptive ? std::bit_width(runs.size()) : 0;
@@ -414,7 +442,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         return true;
     };
     const auto addScene = [&](GraphTargets::View view, bool depth, std::size_t first, std::size_t end) {
-        frame.scenes.push_back({view, depth ? graph_->depthPipeline() : pipeline_.get(),
+        frame.scenes.push_back({view, depth ? graph_->depthPipeline() : colorPipeline,
                                 depth ? &frame.depthPrograms : &frame.programs, frame.jobs.size(), 0, depth});
         return addRange(first, end);
     };
@@ -434,10 +462,18 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
                 return fail("Invalid Vulkan graph draw range");
         }
     } else {
+        VkFramebuffer framebuffer{};
+        if (colorPipeline) framebuffer = targets_[*image_].framebuffer;
+        else {
+            auto target = windowTarget(runs, colorPipeline);
+            if (!target) return std::unexpected(std::move(target).error());
+            framebuffer = target->framebuffer;
+            clearDepth = target->depth;
+        }
         // Preserve independent scene/overlay recording for custom pipelines,
         // GPU timestamps and passes that perform resource transfers.
         const bool contiguous = plainWindow && ui.first == ui.sceneEnd && vulkan::WindowCommands::simplePass(*textures);
-        if (!addScene({display_.extent, targets_[*image_].framebuffer, {}}, false, 0, contiguous ? ui.end : ui.sceneEnd) ||
+        if (!addScene({display_.extent, framebuffer, {}}, false, 0, contiguous ? ui.end : ui.sceneEnd) ||
             (!post_ && !contiguous && ui.first != ui.end && !addRange(ui.first, ui.end)))
             return fail("Invalid Vulkan window draw range");
     }
@@ -445,7 +481,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         if (!textures->needsVariants() || ranges.empty()) return pipeline.prepare({}, *textures, batch);
         return pipeline.prepare(quads, *textures, batch, ranges);
     };
-    if (auto status = prepare(*pipeline_, frame.programs, frame.colorRanges); !status) return status;
+    if (auto status = prepare(*colorPipeline, frame.programs, frame.colorRanges); !status) return status;
     if (!frame.depthRanges.empty()) {
         auto status = prepare(*graph_->depthPipeline(), frame.depthPrograms, frame.depthRanges);
         if (!status) return status;
@@ -453,16 +489,9 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     Fullscreen::Output output{};
     Pipeline* overlayPipeline{};
     if (graph_ || post_) {
-        const bool depth = textures->needsVariants() && vulkan::WindowPass::needsDepth(quads, draws.overlays());
-        auto pass = outputPass(depth);
-        if (!pass) return std::unexpected(std::move(pass).error());
-        auto target = (*pass)->output(*image_, display_.views[*image_]);
+        auto target = windowTarget(draws.overlays(), overlayPipeline);
         if (!target) return std::unexpected(std::move(target).error());
         output = *target;
-        overlayPipeline = &(*pass)->pipeline;
-        if (!draws.overlays().empty()) {
-            if (auto status = overlayPipeline->ensureSprites(); !status) return status;
-        }
         const std::array ranges{Pipeline::DrawRange{ui.first, ui.end}};
         if (auto status = prepare(*overlayPipeline, frame.overlayPrograms, ranges); !status) return status;
     }
@@ -486,8 +515,10 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     info_.peakCommandBuffers = std::max(info_.peakCommandBuffers, static_cast<std::uint32_t>(count));
 
     const auto background = style ? style->background : FrameStyle{}.background;
+    // Only standard sprites without depth, stencil or custom states are
+    // cacheable. A frame requiring a different pass invalidates its slot.
     const auto plan = frame.cached.select(direct && plainWindow, quads, frame.sprites, *textures,
-                                          background, targets_.size(), *image_);
+                                          background, display_.views.size(), *image_);
     if (plan.recorded) {
         frame.command = plan.recorded;
         return {};
@@ -518,7 +549,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
         values[1].depthStencil = {1.f, 0};
         if (scene.depth) values[0].color = {{1, 1, 1, 1}};
         const VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, scene.pipeline->renderPass,
-            scene.view.framebuffer, {{0, 0}, scene.view.extent}, 2, values};
+            scene.view.framebuffer, {{0, 0}, scene.view.extent}, clearDepth ? 2u : 1u, values};
         vkCmdBeginRenderPass(frame.command, &pass, direct ? VK_SUBPASS_CONTENTS_INLINE :
                                                            VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
         if (direct && scene.count) {

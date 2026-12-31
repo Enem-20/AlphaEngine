@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.28)
+
+string(RANDOM LENGTH 12 token)
+set(root "${CMAKE_CURRENT_BINARY_DIR}/library test ${token}")
+set(sdk "${root}/prefix")
+set(package "${sdk}/lib/cmake/AlphaEngine")
+
+function(run)
+    execute_process(COMMAND ${ARGV} RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE errors)
+    if(NOT "${status}" STREQUAL "0")
+        message(FATAL_ERROR "${ARGV}\n${log}\n${errors}")
+    endif()
+endfunction()
+
+# Install to a private prefix without replacing the user's registered SDK.
+set(ENV{XDG_CONFIG_HOME} "${root}/settings")
+set(ENV{LOCALAPPDATA} "${root}/settings")
+unset(ENV{DESTDIR})
+if(CONFIG)
+    set(build_config --config "${CONFIG}")
+    set(test_config -C "${CONFIG}")
+endif()
+run("${CMAKE_COMMAND}" --install "${ENGINE_BUILD}" ${build_config} --prefix "${sdk}")
+if(EXISTS "${sdk}/lib/cmake/tools")
+    file(RENAME "${sdk}/lib/cmake/tools" "${root}/unused-tools")
+endif()
+foreach(script IN ITEMS AlphaGame AlphaModule DesktopOptimization Optimization)
+    if(EXISTS "${package}/${script}.cmake")
+        file(RENAME "${package}/${script}.cmake" "${root}/${script}.cmake")
+    endif()
+endforeach()
+set(ENV{ALPHA_HOST_TOOLS_DIR} "${root}/missing")
+run("${CMAKE_COMMAND}" -S "${sdk}/examples/Library" -B "${root}/build" -G "${GENERATOR}"
+    "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DCMAKE_CXX_COMPILER=${CXX}" "-DAlphaEngine_DIR=${package}"
+    -DBUILD_TESTING=ON -DALPHA_LIBRARY_SNOWFALL=ON)
+run("${CMAKE_COMMAND}" --build "${root}/build" ${build_config})
+run("${CMAKE_CTEST_COMMAND}" --test-dir "${root}/build" ${test_config} --output-on-failure --no-tests=error)
+file(REMOVE_RECURSE "${root}")

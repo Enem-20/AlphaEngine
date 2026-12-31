@@ -30,6 +30,8 @@ class DrawList {
     std::vector<const ShaderProgram*> programs_;
     std::vector<const ShadowPlan*> shadows_;
     std::vector<const Geometry*> casters_;
+    std::vector<unsigned> masks_;
+    std::vector<unsigned> skins_;
 
 public:
     std::span<const DrawRange> ranges() const { return ranges_; }
@@ -38,6 +40,10 @@ public:
     std::span<const ShadowPlan* const> shadows() const { return shadows_; }
     std::span<const Geometry* const> casters() const { return casters_; }
     void addCaster(const Geometry* geometry) { casters_.push_back(geometry); }
+    std::span<const unsigned> masks() const { return masks_; }
+    void addMask(unsigned texture) { masks_.push_back(texture); }
+    std::span<const unsigned> skins() const { return skins_; }
+    void addSkin(unsigned attributes) { skins_.push_back(attributes); }
 
     void clear() {
         ranges_.clear();
@@ -45,6 +51,8 @@ public:
         programs_.clear();
         shadows_.clear();
         casters_.clear();
+        masks_.clear();
+        skins_.clear();
     }
 
     std::size_t append(std::span<const Quad> sorted, std::size_t i, std::span<const unsigned> textures,

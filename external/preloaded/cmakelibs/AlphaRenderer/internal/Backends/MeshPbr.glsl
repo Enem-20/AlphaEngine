@@ -5,6 +5,9 @@ uniform sampler2D skyCube;
 #ifdef ALPHA_CLUSTERED
 uniform sampler2D lightGrid;
 #endif
+#ifdef ALPHA_BAKED
+uniform sampler2D lightAtlas;
+#endif
 #endif
 
 vec3 linearize(vec3 c) {
@@ -72,13 +75,30 @@ float depthTap(int tile,vec2 uv,float depth) {
     int res=int(params[13].x), columns=int(params[13].y), radius=int(params[13].z);
     ivec2 origin=ivec2(tile%columns,tile/columns)*res;
     ivec2 base=ivec2(uv*float(res));
+#ifdef ALPHA_BAKED
+    // Quadratic B-spline weights vary continuously across texel boundaries.
+    // Keep the same nine depth comparisons as the existing 3x3 filter.
+    vec2 t=fract(uv*float(res));
+    vec2 weights[3];
+    weights[0]=.5*(1.-t)*(1.-t);
+    weights[2]=.5*t*t;
+    weights[1]=1.-weights[0]-weights[2];
+#endif
     float lit=0.0;
     for(int y=-radius;y<=radius;++y) for(int x=-radius;x<=radius;++x) {
         ivec2 p=origin+clamp(base+ivec2(x,y),ivec2(0),ivec2(res-1));
         float z=texelFetch(depthAtlas,p,0).r;
+#ifdef ALPHA_BAKED
+        lit+=depth<=z ? (radius==0 ? 1. : weights[x+1].x*weights[y+1].y) : 0.;
+#else
         lit+=depth<=z ? 1.0 : 0.0;
+#endif
     }
+#ifdef ALPHA_BAKED
+    return lit;
+#else
     return lit/float((2*radius+1)*(2*radius+1));
+#endif
 }
 float visibility(int i, vec3 p, float nl) {
     vec4 cones=lightRow(i,3);
@@ -205,6 +225,27 @@ vec3 environment(vec3 p,vec3 r,float rough) {
     return result;
 }
 
+vec3 axisSample(vec3 n) {
+    vec3 weights=n*n;
+    return weights.x*params[n.x>=0.0?6:7].rgb+
+           weights.y*params[n.y>=0.0?8:9].rgb+
+           weights.z*params[n.z>=0.0?10:11].rgb;
+}
+
+#ifdef ALPHA_BAKED
+bool planarSample(vec3 p,vec3 n,out vec3 light) {
+    vec3 offset=p-params[6].xyz;
+    vec2 uv=.5+vec2(dot(offset,params[7].xyz),dot(offset,params[8].xyz));
+    if(dot(n,params[10].xyz)<.99 || abs(dot(offset,params[10].xyz))>.001 ||
+       any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return false;
+    // Clamp at texel centers before filtering, including for adjacent tiles.
+    float side=params[9].z;
+    vec2 pixel=params[9].xy+clamp(uv*side,vec2(.5),vec2(side-.5));
+    light=textureLod(lightAtlas,pixel/vec2(textureSize(lightAtlas,0)),0.).rgb*params[11].x;
+    return true;
+}
+#endif
+
 vec4 shade(vec2 uv,vec4 tint) {
     vec4 texel=texture(albedo,uv)*tint;
     vec3 base=linearize(texel.rgb);
@@ -213,22 +254,28 @@ vec4 shade(vec2 uv,vec4 tint) {
     vec3 p=params[0].xyz+axes*(alphaPosition*scale);
     vec3 view=safeUnit(params[4].xyz-p);
     vec3 geometric=cross(dFdx(p),dFdy(p));
+#ifdef ALPHA_CUTOUT
+    if (texel.a < params[10].w) discard;
+    texel.a = 1.;
+#endif
     vec3 n=safeUnit(axes*(alphaNormal*sign(scale)/max(abs(scale),vec3(1e-8))));
     if(dot(n,n)<.01) n=safeUnit(dot(geometric,view)<0.0?-geometric:geometric);
     float rough=max(.08,params[0].w), metal=params[4].w;
     vec3 f0=mix(vec3(.04),base,metal);
     vec3 color=base*(.08+params[5].x);
-    if(params[5].w>.5) {
-        vec3 weights=n*n;
-        vec3 irradiance=weights.x*params[n.x>=0.0?6:7].rgb+
-                        weights.y*params[n.y>=0.0?8:9].rgb+
-                        weights.z*params[n.z>=0.0?10:11].rgb;
-        color+=base*irradiance*(1.0-metal);
-    }
+    bool baked=params[5].w>.5;
+#ifdef ALPHA_BAKED
+    if(params[5].w>2.5) {
+        vec3 light;
+        baked=planarSample(p,n,light);
+        if(baked) color+=base*light*(1.0-metal);
+    } else
+#endif
+    if(baked) color+=base*axisSample(n)*(1.0-metal);
     ivec2 range=lightRange(p);
     for(int i=range.x;i<range.y;++i) {
         int j=lightAt(i);
-        if(params[5].w>.5 && lightRow(j,2).w>.5) continue;
+        if(baked && lightRow(j,2).w>.5) continue;
         color+=shadeLight(j,p,n,view,base,f0,metal,rough);
     }
     if(params[5].y>0.0) {
@@ -237,7 +284,14 @@ vec4 shade(vec2 uv,vec4 tint) {
         float grazing=1.-sat(dot(n,view));
         float g2=grazing*grazing;
         vec3 f=mix(f0,max(f0,vec3(1.-rough)),g2*g2*grazing)*params[5].y;
-        color+=environment(p,reflect(-view,n),rough)*f/(1.+rough*rough);
+        vec3 r=reflect(-view,n);
+        vec3 reflected=environment(p,r,rough);
+#ifdef ALPHA_BAKED
+        // A probe captures a low-frequency local environment. Fade it out on
+        // mirrors where the cubemap and screen-space hits carry the detail.
+        if(params[5].w==2.) reflected+=axisSample(r)*(rough*rough);
+#endif
+        color+=reflected*f/(1.+rough*rough);
         if(params[9].w>0.)
             texel.a=1.+params[9].w*(1.-rough)*(1.-rough)*max(f.r,max(f.g,f.b));
     }

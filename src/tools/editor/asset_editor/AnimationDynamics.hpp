@@ -1,14 +1,64 @@
 #pragma once
 #include "AnimationControls.hpp"
 #include "AnimationStorage.hpp"
+#include <map>
 
 namespace Editor {
+// The donor is immutable. Keep destination names until the moment of transfer
+// so deleting a sibling or undoing a rig edit cannot redirect a manual binding.
+struct AnimationMapping {
+    std::map<unsigned,std::string> targets; // empty destination explicitly omits a bone
+
+    static std::string_view local(std::string_view name) {
+        const auto split=name.find_last_of(":|/");
+        return split==name.npos ? name : name.substr(split+1);
+    }
+    static auto names(const Anim::Asset& rig) {
+        std::map<std::string_view,int> index;
+        for (unsigned i=0;i<rig.bones.size();++i) {
+            const auto key=local(rig.bones[i].name);
+            if (key.empty()) continue;
+            const auto [it,inserted]=index.emplace(key,int(i));
+            if (!inserted) it->second=-1;
+        }
+        return index;
+    }
+    unsigned match(const Anim::Asset& source,const Anim::Asset& destination) {
+        const auto candidates=names(destination);
+        unsigned added{};
+        for (const auto& [key,index]:names(source)) {
+            if (index<0 || targets.contains(unsigned(index)) ||
+                destination.bone(source.bones[index].name)>=0) continue;
+            auto found=candidates.find(key);
+            if (found==candidates.end() || found->second<0) continue;
+            const auto& name=destination.bones[found->second].name;
+            if (std::ranges::any_of(targets,[&](auto& item){return item.second==name;})) continue;
+            targets.emplace(unsigned(index),name);
+            ++added;
+        }
+        return added;
+    }
+    Alpha::Engine::Result<std::vector<Anim::BoneMap>> resolve(const Anim::Asset& destination) const {
+        std::vector<Anim::BoneMap> map;
+        map.reserve(targets.size());
+        for (const auto& [source,name]:targets) {
+            if (name.empty()) map.push_back({source,Anim::BoneMap::skip});
+            else {
+                const int index=destination.bone(name);
+                if (index<0) return Alpha::Engine::fail("Choose a replacement for missing bone "+name);
+                map.push_back({source,unsigned(index)});
+            }
+        }
+        return map;
+    }
+};
+
 // Retargeting is an explicit copy into the destination document. The donor is
 // read only on selection, never every time a frame of the timeline is drawn.
 class AnimationTransfer {
     std::string name_;
     Anim::Asset donor_;
-    std::vector<Anim::BoneMap> map_;
+    AnimationMapping mapping_;
     unsigned source_{}, clip_{};
 public:
     void draw(Surface& ui,int w,AnimationDocument& d,AnimationControls& c,const AnimationStorage& storage) {
@@ -16,20 +66,27 @@ public:
         if (ui.button(pick,name_.empty() ? "Choose source rig" : name_,false,!c.field.active())) {
             StageField::Options list;
             for (const auto& name : storage.rigs()) list.emplace_back(name,name);
-            if (list.empty()) c.report(Alpha::Engine::fail("Save a rig in assets/animations first"));
-            else c.field.openMenu(ui,pick,name_,std::move(list),[this,&storage](std::string s)->Status {
-                auto donor=storage.donor(s);
-                if (!donor) return Alpha::Engine::fail(donor.error());
-                donor_=std::move(*donor);
+            for (const auto& path : storage.sources()) list.emplace_back(path,path);
+            if (list.empty()) c.report(Alpha::Engine::fail("Save a rig or add an FBX, GLB or glTF source"));
+            else c.field.openMenu(ui,pick,name_,std::move(list),[this,&storage,&d](std::string s)->Status {
+                if (s.find('/')!=s.npos) {
+                    auto donor=storage.model(s,d.asset().fps);
+                    if (!donor) return Alpha::Engine::fail(donor.error());
+                    donor_=std::move(donor->asset);
+                } else {
+                    auto donor=storage.donor(s);
+                    if (!donor) return Alpha::Engine::fail(donor.error());
+                    donor_=std::move(*donor);
+                }
                 name_=std::move(s);
                 source_=clip_=0;
-                map_.clear();
+                mapping_.targets.clear();
                 return {};
             });
         }
         if (name_.empty()) {
             ui.text({10,42,w,20},"Load a saved .anim.json",Palette::secondary);
-            ui.text({10,64,w,20},"from assets/animations.",Palette::secondary);
+            ui.text({10,64,w,20},"or an FBX, GLB or glTF.",Palette::secondary);
             return;
         }
         c.choose(ui,{10,39,w,22},donor_.clips[clip_].name,int(clip_),int(donor_.clips.size()),
@@ -40,22 +97,40 @@ public:
                  [&](int i){return donor_.bones[i].name;},
                  [this](int i)->Status{source_=unsigned(i);return {};});
         ui.text({10,125,w,20},"Destination bone",Palette::secondary);
-        auto target=std::ranges::find(map_,source_,&Anim::BoneMap::source);
-        int selected=target==map_.end() ? 0 : int(target->target)+1;
+        auto target=mapping_.targets.find(source_);
+        int selected=0;
+        if (target!=mapping_.targets.end()) {
+            if (target->second.empty()) selected=1;
+            else {
+                const int index=d.asset().bone(target->second);
+                selected=index<0 ? -1 : index+2;
+            }
+        }
         auto label=[&](int i)->std::string {
+            if (i<0) return "Missing: "+target->second;
             if (!i) return d.asset().bone(donor_.bones[source_].name)<0 ? "Auto (skip)" : "Auto (same name)";
-            return unsigned(i)<=d.asset().bones.size() ? d.asset().bones[i-1].name : "Choose again";
+            return i==1 ? "Skip this bone" : d.asset().bones[i-2].name;
         };
-        c.choose(ui,{10,147,w,22},label(selected),selected,int(d.asset().bones.size())+1,label,
-                 [this](int i)->Status{
-                     std::erase_if(map_,[this](auto m){return m.source==source_;});
-                     if (i) map_.push_back({source_,unsigned(i-1)});
+        c.choose(ui,{10,147,w,22},label(selected),selected,int(d.asset().bones.size())+2,label,
+                 [this,&d](int i)->Status{
+                     if (!i) mapping_.targets.erase(source_);
+                     else mapping_.targets[source_]=i==1 ? "" : d.asset().bones[i-2].name;
                      return {};
                  });
-        ui.text({10,185,w,20},"Overrides   "+std::to_string(map_.size()),Palette::secondary);
-        if (ui.button({10,210,w,23},"Clear overrides")) map_.clear();
-        if (ui.button({10,241,w,24},"Retarget clip",true))
-            c.report(d.transfer(donor_,clip_,map_),"Copied clip to current animation");
+        ui.text({10,180,w,20},"Overrides   "+std::to_string(mapping_.targets.size()),Palette::secondary);
+        if (ui.button({10,207,w,23},"Match local names")) {
+            auto count=mapping_.match(donor_,d.asset());
+            c.report({},"Added "+std::to_string(count)+" unambiguous bone matches");
+        }
+        if (ui.button({10,236,w,23},"Clear overrides")) mapping_.targets.clear();
+        const auto copy=[&](bool all) {
+            auto map=mapping_.resolve(d.asset());
+            if (!map) return c.report(Alpha::Engine::fail(map.error()));
+            c.report(d.transfer(donor_,clip_,*map,all),all ? "Copied all clips" : "Copied clip");
+        };
+        if (ui.button({10,267,w,24},"Retarget clip",true)) copy(false);
+        if (ui.button({10,297,w,24},"Retarget all ("+std::to_string(donor_.clips.size())+")",
+                      false,donor_.clips.size()>1)) copy(true);
     }
 };
 
@@ -171,7 +246,7 @@ public:
                  [this](int i)->Status{panel_=i;return {};});
         return panel_;
     }
-    int height() const { return panel_==Transfer ? 278 : panel_==Layers ? 300 : 390; }
+    int height() const { return panel_==Transfer ? 332 : panel_==Layers ? 300 : 390; }
     void draw(Surface& ui,int w,AnimationDocument& d,AnimationControls& c,const AnimationStorage& storage) {
         switch (panel_) {
         case Layers: items(ui,w,d,c,&Asset::layers); break;

@@ -132,6 +132,13 @@ inline Status checkLocalChanges() {
     if (!reset || !reset->changes.empty() || !writeDocumentFile(archive.revisions() / "worktree-v1", "partial") ||
         client.refresh())
         return fail("Incomplete offline data treated as a clean workspace");
+    auto baseline = [&](const std::string& records) {
+        return writeDocumentFile(archive.revisions() / "worktree-v1", AssetFingerprint::hash(records) + records);
+    };
+    if (!baseline("\"client\" 0 2 0\n\"z.txt\" 1 2 \"\"\n\"a.txt\" 3 4 \"\"\n") || !client.refresh())
+        return fail("Unordered worktree records were rejected");
+    if (!baseline("\"client\" 0 2 0\n\"z.txt\" 1 2 \"\"\n\"z.txt\" 3 4 \"\"\n") || client.refresh())
+        return fail("Duplicate worktree paths were accepted");
     return {};
 }
 } // namespace Editor::Vcs

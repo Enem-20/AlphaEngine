@@ -5,6 +5,7 @@
 #include "SceneProjection.hpp"
 #include "MeshLighting.hpp"
 #include "MeshOcclusion.hpp"
+#include "MeshShell.hpp"
 #include <Alpha/Engine/Drawable.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
 #include <Alpha/Engine/MeshLod.hpp>
@@ -47,7 +48,7 @@ class Meshes {
         static View view(const auto& source) { return {source.kind, source.name, source.parameter}; }
         bool operator()(const auto& a, const auto& b) const { return view(a) < view(b); }
     };
-    struct Instance { std::size_t index; Transform transform; bool screen{}, manualLod{}; };
+    struct Instance { std::size_t index; Transform transform; bool screen{}, manualLod{}, small{}; };
     struct PendingLod {
         Instance instance;
         const MeshRenderer* renderer;
@@ -55,7 +56,7 @@ class Meshes {
         bool customProgram;
     };
     struct Levels {
-        std::array<Asset<Model>,2> assets;
+        std::array<Asset<Model>,StaticMeshLod::importedLevels> assets;
         std::string prefix;
         std::uint64_t checked{};
 
@@ -70,6 +71,7 @@ class Meshes {
         std::string diagnostic;
         std::size_t index{};
         bool active{};
+        MeshShell shell{};
         // A candidate key only. A hit still needs exact geometry equality.
         unsigned geometryKey{};
     };
@@ -88,6 +90,7 @@ class Meshes {
         std::vector<PendingLod> pending;
         std::vector<Custom> custom;
         std::map<Key, Group, Less> models;
+        decltype(models)::value_type* last{};
         Group& group(View source);
         bool empty() const { return pending.empty() && custom.empty() && models.empty(); }
     };
@@ -112,7 +115,7 @@ class Meshes {
     } shared_;
     struct Batch {
         std::size_t worker, offset, model;
-        std::span<const Instance> instances;
+        std::span<Instance> instances;
     };
     std::vector<Bin> bins_;
     Cache cache_;
@@ -144,7 +147,7 @@ public:
     Status begin(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes, const RenderQuality& q) {
         return prepare(services, scene, passes, q);
     }
-    Status finish(const Host&, Snapshot&, const RenderQuality&, bool accepted);
+    Status finish(const Host&, Snapshot&, const RenderQuality&, bool accepted,const BakedLighting3D* bake=nullptr);
     Status resolve(const MeshServices&, Snapshot&, std::span<const ScenePass> = {});
 };
 

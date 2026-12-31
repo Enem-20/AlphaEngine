@@ -4,6 +4,14 @@
 #include <string_view>
 
 namespace Alpha::Engine::Authoring {
+constexpr bool splineSource(std::string_view key) {
+    return key.starts_with("splines/") && key.ends_with(".spline.json");
+}
+
+constexpr bool bakedSource(std::string_view key) {
+    return key.ends_with(".mat.ps1.json") || splineSource(key);
+}
+
 inline bool materialPath(std::string_view path) {
     if (path.empty())
         return true;

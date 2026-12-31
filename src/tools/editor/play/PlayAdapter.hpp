@@ -102,10 +102,18 @@ public:
         if constexpr (requires { game.scenes.view = value; }) game.scenes.view = value;
     }
     static Status paint(void* data, Runtime& runtime) {
+        auto& game = instance(data).game_;
 #if ALPHA_PLAY_MODULE
+        // A paused frame skips the normal hierarchy update. Propagate live
+        // parent edits even if Scene owns presentation instead of Play.
+        if constexpr (requires { { game.scenes.sync(runtime) } -> std::same_as<Status>; }) {
+            if (auto status = game.scenes.sync(runtime); !status) return status;
+        } else if constexpr (requires { game.scenes.sync(runtime); }) {
+            game.scenes.sync(runtime);
+        }
+        if (!runtime.gameViewVisible()) return {};
         Panels::Scope scope(panels(data));
 #endif
-        auto& game = instance(data).game_;
         if constexpr (requires { { game.paint(runtime) } -> std::same_as<Status>; })
             return game.paint(runtime);
         else if constexpr (requires { { game.scenes.draw(runtime) } -> std::same_as<Status>; })

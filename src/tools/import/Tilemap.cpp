@@ -1,11 +1,11 @@
 #include <png.h>
 #include <algorithm>
-#include <iostream>
+#include "../../contracts/IO.hpp"
 #include <vector>
 
 int main(int argc, char** argv) {
     int columns, rows, size;
-    if (argc != 3 || !(std::cin >> columns >> rows >> size) || size <= 0 || size > 256 ||
+    if (argc != 3 || !(Alpha::IO::in() >> columns >> rows >> size) || size <= 0 || size > 256 ||
         columns > 8192 / size || rows > 8192 / size || columns < 1 || rows < 1 || columns > 256 || rows > 256)
         return 1;
     png_image atlas{};
@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
     std::vector<unsigned char> tiles(PNG_IMAGE_SIZE(layer));
     int x, y, u, v;
     unsigned tint[4];
-    while (std::cin >> x >> y >> u >> v >> tint[0] >> tint[1] >> tint[2] >> tint[3]) {
+    while (Alpha::IO::in() >> x >> y >> u >> v >> tint[0] >> tint[1] >> tint[2] >> tint[3]) {
         bool solid = u == -1 && v == -1;
         if (*std::max_element(tint, tint + 4) > 255)
             return 4;
@@ -41,6 +41,6 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (!std::cin.eof() || !png_image_write_to_file(&layer, argv[2], 0, tiles.data(), 0, nullptr))
+    if (!Alpha::IO::in().eof() || !png_image_write_to_file(&layer, argv[2], 0, tiles.data(), 0, nullptr))
         return 5;
 }

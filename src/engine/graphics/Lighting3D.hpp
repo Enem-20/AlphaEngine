@@ -41,11 +41,30 @@ struct Light3D {
 };
 
 struct Surface3D {
+#if ALPHA_PS1
     static constexpr auto type = "Alpha.Surface3D.v1";
+#else
+    static constexpr auto type = "Alpha.Surface3D.v2";
+    struct Previous {
+        static constexpr auto type = "Alpha.Surface3D.v1";
+        float metallic{}, roughness{.5f}, reflection{1}, emissive{};
+        bool castShadows{true}, receiveShadows{true};
+        unsigned bakePX{}, bakeNX{}, bakePY{}, bakeNY{}, bakePZ{}, bakeNZ{};
+        bool baked{};
+    };
+    static Surface3D upgrade(const Previous& old) noexcept {
+        return {old.metallic,old.roughness,old.reflection,old.emissive,old.castShadows,old.receiveShadows,
+                old.bakePX,old.bakeNX,old.bakePY,old.bakeNY,old.bakePZ,old.bakeNZ,old.baked};
+    }
+#endif
     float metallic{}, roughness{.5f}, reflection{1}, emissive{};
     bool castShadows{true}, receiveShadows{true};
     unsigned bakePX{}, bakeNX{}, bakePY{}, bakeNY{}, bakePZ{}, bakeNZ{};
     bool baked{};
+#if !ALPHA_PS1
+    // RGBA8 threshold for desktop PBR. Fits the existing tail padding.
+    unsigned char alphaCutoff{};
+#endif
 
     bool valid() const noexcept {
         return metallic >= 0 && metallic <= 1 && roughness >= 0 && roughness <= 1 &&
@@ -383,6 +402,20 @@ public:
         return shadows_.insert(id,transform,half,center);
     }
     void prepareShadows() { shadows_.prepare(); }
+
+#if !ALPHA_PS1
+    // Keep HDR values until the final quantization of a desktop lightmap.
+    Vec3 staticIrradiance(unsigned id, Vec3 at, Vec3 normal) const {
+        Vec3 sum{};
+        incident(id,at,normal,{},true,[&](const light3d::Ray& ray,float cosine) {
+            sum = light3d::add(sum,light3d::mul(ray.illumination,cosine));
+        });
+        return sum;
+    }
+    bool occluded(unsigned id, Vec3 at, Vec3 unitDirection, float distance) const {
+        return shadows_.blocked(id,at,{unitDirection,distance,{}});
+    }
+#endif
 
     void bake(unsigned id, const Transform& transform, Surface3D& surface) const {
         auto sample = [&](Vec3 axis) {

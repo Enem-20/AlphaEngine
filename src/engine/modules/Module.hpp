@@ -25,7 +25,12 @@ namespace Alpha::Engine {
 
 struct Material;
 
-inline constexpr std::uint32_t ModuleABI = 37;
+// Keep this literal in sync with binary layout changes. SDKManifest.cmake
+// reads it when packaging the SDK. The ABI tag must remain the first field.
+inline constexpr std::uint32_t ModuleABI = 38;
+#ifdef ALPHA_SDK_MODULE_ABI
+static_assert(ModuleABI == ALPHA_SDK_MODULE_ABI, "Mixed AlphaEngine SDK headers. Reconfigure with one SDK.");
+#endif
 
 struct Behaviour;
 
@@ -41,6 +46,7 @@ struct Object {
 
     ComponentReader components{};
     bool active = true;
+    GameInput stepInput{};
 
     template<class T> T* get() const noexcept {
         return static_cast<T*>(getData(context, detail::componentName<T>(), sizeof(T), alignof(T)));

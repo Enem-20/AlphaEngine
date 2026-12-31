@@ -1,4 +1,5 @@
 #include "ProfilerPanel.hpp"
+#include "ProfileExport.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <numeric>
@@ -283,10 +284,10 @@ void ProfilerPanel::network(Surface& ui, Box box) {
     }
 }
 
-void ProfilerPanel::systems(Surface& ui, Box box) {
+void ProfilerPanel::systems(Surface& ui, Box box, const Profiler::Snapshot& frame) {
     if (box.h < 21) return;
-    const auto& frame = profiler_.latest();
     const bool memory = view_ == View::Allocations;
+    const bool historical = view_ == View::Timeline;
     const bool wide = box.w >= 286;
     const int phase = box.w >= 405 ? 106 : 0;
     const int metrics = wide ? 154 : 76;
@@ -298,7 +299,7 @@ void ProfilerPanel::systems(Surface& ui, Box box) {
     char label[96];
     std::snprintf(label, sizeof(label), frame.dropped ? "System (+%u omitted)" : "System", frame.dropped);
     ui.text({name, y, width, 20}, label, Palette::secondary);
-    if (wide) ui.text({cols, y, 76, 20}, memory ? "Calls" : "p95 ms", Palette::secondary);
+    if (wide) ui.text({cols, y, 76, 20}, memory ? "Calls" : historical ? "Frame %" : "p95 ms", Palette::secondary);
     const Box sort{right - 76, y, 76, 20};
     if (ui.click(sort)) {
         hottest_ = !hottest_;
@@ -333,6 +334,7 @@ void ProfilerPanel::systems(Surface& ui, Box box) {
         ui.text({name, y, width, 20}, item.name);
         if (wide) {
             if (memory) std::snprintf(label, sizeof(label), "%llu", static_cast<unsigned long long>(item.allocations.calls));
+            else if (historical) std::snprintf(label, sizeof(label), "%.1f%%", total > 0 ? value * 100 / total : 0.);
             else std::snprintf(label, sizeof(label), "%.3f", double(profiler_.systemHistory(index).p95()));
             ui.text({cols, y, 76, 20}, label, Palette::secondary);
         }
@@ -341,15 +343,136 @@ void ProfilerPanel::systems(Surface& ui, Box box) {
     }
 }
 
+void ProfilerPanel::exportTimeline() {
+    // Explicit export freezes the recording before doing any I/O.
+    profiler_.record(false);
+    timeline_.arm(false);
+    exportFailed_ = true;
+    const auto directory = project.build / "profiles";
+    std::error_code ec;
+    if (!project.build.empty()) std::filesystem::create_directories(directory, ec);
+    if (project.build.empty() || ec || std::filesystem::is_symlink(directory, ec) || ec) {
+        notice_ = "Cannot create profiles in project build directory";
+        return;
+    }
+    using namespace std::chrono;
+    const auto stamp = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    const auto name = std::to_string(stamp) + ".json";
+    if (auto status = ProfileExport::save(directory / name, timeline_, profiler_); !status) {
+        notice_ = status.error();
+        return;
+    }
+    notice_ = "Saved profiles/" + name;
+    exportFailed_ = false;
+}
+
+void ProfilerPanel::timeline(Surface& ui, Box box) {
+    if (box.h < 21) return;
+    int x = box.x, y = box.y;
+    const int end = box.y + box.h;
+    auto button = [&](int width, std::string_view title, bool active = false, bool enabled = true) {
+        const Box target{x, y, width - 2, 21};
+        x += width;
+        return y + 21 <= end && ui.button(target, title, active, enabled);
+    };
+    auto inspect = [&](unsigned index) {
+        profiler_.record(false);
+        timeline_.select(index);
+        notice_.clear();
+        offset_ = 0;
+    };
+    char label[144];
+    const auto count = timeline_.count();
+    std::snprintf(label, sizeof(label), "%u Hz", timeline_.hz());
+    if (button(54, label)) {
+        timeline_.cycleBudget();
+        notice_.clear();
+    }
+    if (button(45, "Trap", timeline_.armed())) {
+        timeline_.arm(!timeline_.armed());
+        if (timeline_.armed()) profiler_.record(true);
+        notice_.clear();
+    }
+    if (button(46, "Peak", false, count > 0)) inspect(timeline_.peak());
+    if (box.w < 245) {
+        x = box.x;
+        y += 23;
+    }
+    if (button(26, "<", false, timeline_.selected() > 0)) inspect(timeline_.selected() - 1);
+    if (button(26, ">", false, timeline_.selected() + 1 < count)) inspect(timeline_.selected() + 1);
+    if (button(48, "JSON", false, count > 0)) exportTimeline();
+    if (box.x + box.w - x < 300) {
+        x = box.x;
+        y += 23;
+    } else x += 5;
+    if (y + 19 > end) return;
+    const Box status{x, y, box.x + box.w - x, 20};
+    if (!count) {
+        ui.text(status, timeline_.armed() ? "Waiting for a late frame" : "Record or Trap a late CPU frame", Palette::muted);
+        return;
+    }
+    const auto& times = profiler_.history();
+    const auto late = timeline_.late();
+    if (!notice_.empty()) ui.text(status, notice_, exportFailed_ ? Palette::warning : Palette::success);
+    else {
+        std::snprintf(label, sizeof(label), "Late %u/%u   p95 %.2f   p99 %.2f ms",
+                      late, count, times.p95(), times.percentile(99));
+        ui.text(status, label, late ? Palette::warning : Palette::secondary);
+    }
+    y += 23;
+    if (end - y >= 86) {
+        const Box plot{box.x, y, box.w, std::clamp((end - y) / 4, 22, 60)};
+        ui.fill(plot, Palette::field);
+        const float target = timeline_.budget();
+        const float high = std::max(target * 1.25f, times[timeline_.peak()]);
+        // Even the minimum panel width is wider than the 120-frame ring.
+        for (unsigned i = 0; i < count; ++i) {
+            const int left = i * plot.w / count, right = (i + 1) * plot.w / count;
+            const Box column{plot.x + left, y, right - left, plot.h};
+            if (ui.click(column)) inspect(i);
+            const int height = std::max(1, int(times[i] * (plot.h - 1) / high));
+            ui.fill({column.x, y + plot.h - height, std::max(1, column.w - 1), height},
+                    times[i] > target ? Palette::warning : Palette::accent);
+            if (ui.hover(column)) ui.outline(column, Palette::secondary);
+        }
+        ui.fill({plot.x, y + plot.h - int(target * (plot.h - 1) / high), plot.w, 1}, Palette::secondary);
+        const auto selected = timeline_.selected();
+        const int left = selected * plot.w / count;
+        ui.outline({plot.x + left, y, int((selected + 1) * plot.w / count) - left, plot.h}, Palette::focus);
+        y += plot.h + 2;
+    }
+    if (y + 19 > end) return;
+    const auto& frame = timeline_[timeline_.selected()];
+    const auto number = static_cast<unsigned long long>(timeline_.number(timeline_.selected()));
+    std::snprintf(label, sizeof(label), "#%llu   CPU %.2f / %.2f ms", number, frame.ms, timeline_.budget());
+    ui.text({box.x, y, box.w, 19}, label, frame.ms > timeline_.budget() ? Palette::warning : Palette::heading);
+#if ALPHA_PROFILE_ALLOCATIONS
+    if (box.w > 430) {
+        std::snprintf(label, sizeof(label), "%llu calls   %.2f KiB", static_cast<unsigned long long>(frame.allocations.calls),
+                      frame.allocations.bytes / 1024.);
+        ui.text({box.x + 250, y, box.w - 250, 19}, label, Palette::secondary);
+    }
+#endif
+    y += 20;
+    systems(ui, {box.x, y, box.w, end - y}, frame);
+}
+
 void ProfilerPanel::draw(Surface& ui, Box box) {
     if (box.w < 155 || box.h < 25) return;
+    observe();
     ui.fill(box, Palette::background);
     const int x = box.x + 4, width = box.w - 8, end = box.y + box.h;
     int y = box.y + 2;
-    if (ui.button({x, y, 58, 21}, recording() ? "Pause" : "Record", recording())) profiler_.record(!recording());
+    if (ui.button({x, y, 58, 21}, recording() ? "Pause" : "Record", recording())) {
+        profiler_.record(!recording());
+        timeline_.arm(false);
+        notice_.clear();
+    }
     if (ui.button({x + 60, y, 44, 21}, "Clear", false, profiler_.history().count != 0)) {
         offset_ = 0;
         profiler_.clear();
+        timeline_.clear();
+        notice_.clear();
         world_.clear();
     }
     int left = x + 114;
@@ -381,6 +504,7 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     tab(View::Builds, 50);
     tab(View::World, 56);
     tab(View::Network, 72);
+    tab(View::Timeline, 76);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -409,6 +533,10 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     }
     if (view_ == View::Network) {
         network(ui, {x, y, width, end - y});
+        return;
+    }
+    if (view_ == View::Timeline) {
+        timeline(ui, {x, y, width, end - y});
         return;
     }
     if (!profiler_.history().count) {
@@ -478,6 +606,6 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         chart(ui, {x, y, width, height}, series);
         y += height + 5;
     }
-    systems(ui, {x, y, width, end - y});
+    systems(ui, {x, y, width, end - y}, frame);
 }
 }

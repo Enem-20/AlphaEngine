@@ -32,7 +32,15 @@ public:
 
     template<class Scheduler>
     [[nodiscard]] Status tick(float dt, GameInput input, Scheduler& jobs) {
+#if ALPHA_MEGADRIVE
+        // On the 68000 compare nonnegative IEEE-754 encodings directly.
+        // Accept both signed zeros and avoid linking software float helpers.
+        const auto bits = __builtin_bit_cast(unsigned, dt);
+        if (bits > __builtin_bit_cast(unsigned, 3.4e38f) && bits != 0x80000000u)
+            return fail("Invalid delta time");
+#else
         if (!(dt >= 0 && dt <= 3.4e38f)) return fail("Invalid delta time");
+#endif
         return jobs.parallelFor(scene_.extent(), [&](std::size_t index) -> Status {
             auto* object = scene_.objectAt(index);
             if (!object) return {};
@@ -104,10 +112,20 @@ private:
         return {};
     }
 
+#if ALPHA_MEGADRIVE
+public:
+    ScriptHost host{};
+private:
+    Status visit(Object& object, GameInput input, float dt, bool destroy) {
+#else
     static Status visit(Object& object, GameInput input, float dt, bool destroy) {
+#endif
         if (!object.template getComponent<Transform>()) return fail("Object lost its transform");
         FixedScriptContext context{object, input, static_cast<Components*>(nullptr)...};
         Status result;
+#if ALPHA_MEGADRIVE
+        context.bind(host);
+#endif
         auto run = [&]<class T>() {
             if constexpr (FixedScript<T>) {
                 if (result) result = dispatch<T>(object, context, dt, destroy);

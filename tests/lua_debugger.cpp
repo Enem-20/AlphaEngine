@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <string>
 #include <thread>
 
 using namespace Alpha::Engine;
@@ -16,6 +17,7 @@ int main() {
     const auto session = root / "session";
     const auto path = root / "src/ui.lua";
     const auto duplicate = root / "src/scripts/lua/ui.lua";
+    const auto standalone = root / "src/standalone.lua";
     CHECK(fs::create_directories(path.parent_path()));
     CHECK(fs::create_directories(duplicate.parent_path()));
     CHECK(fs::create_directory(session));
@@ -29,12 +31,14 @@ int main() {
         "  local y = add(x)\n"
         "  self.setPosition(y, 0, 0)\n"
         "end\n";
-    std::ofstream(path, std::ios::binary) << source;
+    Alpha::IO::OutputFile(path, Alpha::IO::binary) << source;
     CHECK(Editor::LuaSources::scan(root, {}, {}).resolve(Alpha::LuaDebug::key(source)) == path);
-    std::ofstream(duplicate, std::ios::binary) << source;
+    Alpha::IO::OutputFile(duplicate, Alpha::IO::binary) << source;
     CHECK(Editor::LuaSources::scan(root, {}, {}).resolve(Alpha::LuaDebug::key(source)).empty());
+    const std::string uniqueSource = std::string(source) + '\n';
+    Alpha::IO::OutputFile(standalone, Alpha::IO::binary) << uniqueSource;
     Editor::LuaDebugger debug;
-    Editor::DebugBreakpoint points[]{{path, 7}};
+    Editor::DebugBreakpoint points[]{{path, 7}, {standalone, 7}};
     MUST(debug.begin(root, session, points));
     debug.stop();
     CHECK(!debug.active() && !debug.ready() && fs::is_empty(session));
@@ -71,9 +75,6 @@ int main() {
     CHECK(done && !debug.paused());
     other.join();
     MUST(vm.close());
-    transform = {};
-    MUST(vm.open(storage, sizeof(storage), source, sizeof(source) - 1, transform, nullptr, nullptr, nullptr,
-                 {"src/", "ui.lua"}));
     auto wait = [&](int expected, const fs::path& file) {
         const auto until = Clock::now() + 3s;
         while (!debug.paused() && Clock::now() < until) {
@@ -89,6 +90,18 @@ int main() {
             return entry.name == name && entry.value == value;
         });
     };
+    // A portable chunk without a path is identified by its source bytes.
+    MUST(vm.open(storage, sizeof(storage), uniqueSource.data(), unsigned(uniqueSource.size()), transform));
+    std::jthread unnamed([&] { MUST(vm.update(0.25f)); });
+    wait(7, standalone);
+    CHECK(local("x", "40"));
+    debug.resume();
+    unnamed.join();
+    MUST(vm.close());
+
+    transform = {};
+    MUST(vm.open(storage, sizeof(storage), source, sizeof(source) - 1, transform, nullptr, nullptr, nullptr,
+                 {"src/", "ui.lua"}));
     std::jthread run([&] { MUST(vm.update(0.25f)); });
     wait(7, path);
     CHECK(local("x", "40"));
@@ -125,10 +138,10 @@ int main() {
         }
     });
     wait(0, duplicate);
-    CHECK(debug.stopRevision() == 6);
+    CHECK(debug.stopRevision() == 7);
     debug.stepIn();
     wait(0, duplicate);
-    CHECK(debug.stopRevision() == 7);
+    CHECK(debug.stopRevision() == 8);
     next.request_stop();
     debug.stop();
     next.join();
@@ -141,6 +154,7 @@ int main() {
     CHECK(fs::remove(duplicate));
     CHECK(fs::remove(duplicate.parent_path()));
     CHECK(fs::remove(duplicate.parent_path().parent_path()));
+    CHECK(fs::remove(standalone));
     CHECK(fs::remove(path));
     CHECK(fs::remove(path.parent_path()));
     CHECK(fs::remove(session));

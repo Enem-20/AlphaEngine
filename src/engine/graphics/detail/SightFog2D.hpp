@@ -7,6 +7,7 @@
 #include <Alpha/Engine/detail/GpuSightFog2D.hpp>
 #include <Alpha/Engine/detail/FramePixels.hpp>
 #include <Alpha/Engine/Visibility2D.hpp>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -33,6 +34,7 @@ class SightFog2D {
     float opacity_{}, softness_{.2f};
     unsigned width_{}, height_{}, revision_{};
     bool dirty_{true};
+    static constexpr unsigned resolution = 160;
 
     static bool intersect(float delta, float inverse, float low, float high, float& entry, float& exit) {
         if (!delta) return low <= 0 && high >= 0;
@@ -40,6 +42,55 @@ class SightFog2D {
         entry = std::max(entry, std::min(a, b));
         exit = std::min(exit, std::max(a, b));
         return entry <= exit;
+    }
+
+    float coverage(const Bounds& box, float entry, float exit, float depth, float inverseSoftness) const {
+        const float behind = (1 - exit) * depth;
+        const float edge = ViewLight2D::smooth(behind * inverseSoftness);
+        float value = box.opacity * edge;
+        if (box.opacity < 1) {
+            const float observerDistance = entry * depth;
+            const float reach = box.falloffDistance > 0
+                ? std::min(observerDistance, softness_ + box.falloffDistance) : observerDistance;
+            if (behind >= reach) return 0;
+            const float fadeStart = std::min(softness_, reach * .5f);
+            value *= 1 - ViewLight2D::smooth((behind - fadeStart) / (reach - fadeStart));
+        }
+        return value;
+    }
+
+    // All rays in one row share their vertical slab intersection. Restrict
+    // the horizontal tests to columns reaching the near side of each box.
+    void raster(std::uint8_t* pixels, Point corner, float dx, float dy) const {
+        float delta[resolution], inverse[resolution];
+        for (unsigned x = 0; x < width_; ++x) {
+            delta[x] = (corner.x + (x + .5f) * dx) - eye_.x;
+            inverse[x] = delta[x] ? 1 / delta[x] : 0;
+        }
+        const float inverseSoftness = 1 / softness_;
+        for (unsigned y = 0; y < height_; ++y) {
+            const float v = (corner.y - (y + .5f) * dy) - eye_.y;
+            const float inverseY = v ? 1 / v : 0;
+            float amount[resolution]{};
+            for (const auto& box : relative_) {
+                if (std::max(0.f, v) < box.low.y || std::min(0.f, v) > box.high.y) continue;
+                float start = 0, end = 1;
+                if (!intersect(v, inverseY, box.low.y, box.high.y, start, end)) continue;
+                const unsigned first = box.low.x > 0 ?
+                    unsigned(std::lower_bound(delta, delta + width_, box.low.x) - delta) : 0;
+                const unsigned last = box.high.x < 0 ?
+                    unsigned(std::upper_bound(delta, delta + width_, box.high.x) - delta) : width_;
+                for (unsigned x = first; x < last; ++x) {
+                    if (amount[x] >= box.opacity) continue;
+                    float entry = start, exit = end;
+                    if (!intersect(delta[x], inverse[x], box.low.x, box.high.x, entry, exit)) continue;
+                    const float depth = std::max(std::abs(delta[x]), std::abs(v));
+                    amount[x] = std::max(amount[x], coverage(box, entry, exit, depth, inverseSoftness));
+                }
+            }
+            for (unsigned x = 0; x < width_; ++x)
+                pixels[(y * width_ + x) * 4 + 3] = std::uint8_t(opacity_ * amount[x] * 255 + .5f);
+        }
     }
 
     void updateBlockers() {
@@ -102,18 +153,7 @@ class SightFog2D {
             float entry = 0, exit = 1;
             if (!intersect(delta.x, inverse.x, box.low.x, box.high.x, entry, exit) ||
                 !intersect(delta.y, inverse.y, box.low.y, box.high.y, entry, exit)) continue;
-            const float behind = (1 - exit) * depth;
-            const float edge = ViewLight2D::smooth(behind * inverseSoftness);
-            float coverage = box.opacity * edge;
-            if (box.opacity < 1) {
-                const float observerDistance = entry * depth;
-                const float reach = box.falloffDistance > 0
-                    ? std::min(observerDistance, softness_ + box.falloffDistance) : observerDistance;
-                if (behind >= reach) continue;
-                const float fadeStart = std::min(softness_, reach * .5f);
-                coverage *= 1 - ViewLight2D::smooth((behind - fadeStart) / (reach - fadeStart));
-            }
-            amount = std::max(amount, coverage);
+            amount = std::max(amount, coverage(box, entry, exit, depth, inverseSoftness));
             if (amount >= 1) return opacity_;
         }
         return opacity_ * amount;
@@ -137,8 +177,9 @@ class SightFog2D {
             width_ = 0;
             return gpu_.draw(frame, area);
         }
-        const float scale = std::min(1.f, 160.f / std::max(area.w, area.h));
-        const auto width = std::max(1u, unsigned(area.w * scale)), height = std::max(1u, unsigned(area.h * scale));
+        const float scale = std::min(1.f, float(resolution) / std::max(area.w, area.h));
+        const auto width = std::clamp(unsigned(area.w * scale), 1u, resolution);
+        const auto height = std::clamp(unsigned(area.h * scale), 1u, resolution);
         if (recast || width != width_ || height != height_ || camera.centre != lastCamera_.centre ||
             camera.halfWidth != lastCamera_.halfWidth || camera.halfHeight != lastCamera_.halfHeight) {
             width_ = width;
@@ -149,11 +190,7 @@ class SightFog2D {
             pixels.resize(width * height * 4);
             const float dx = 2 * camera.halfWidth / width, dy = 2 * camera.halfHeight / height;
             const Point corner{camera.centre.x - camera.halfWidth, camera.centre.y + camera.halfHeight};
-            for (unsigned y = 0; y < height; ++y)
-                for (unsigned x = 0; x < width; ++x) {
-                    Point world{corner.x + (x + .5f) * dx, corner.y - (y + .5f) * dy};
-                    pixels[(y * width + x) * 4 + 3] = std::uint8_t(darkness(world) * 255 + .5f);
-                }
+            raster(pixels.data(), corner, dx, dy);
             if (!++revision_) ++revision_;
         }
         const auto page = pixels_.bind(frame, width, height, revision_);

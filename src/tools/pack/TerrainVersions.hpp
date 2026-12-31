@@ -1,4 +1,6 @@
 #pragma once
+#include <set>
+#include <Alpha/Contracts/IO.hpp>
 #include "Pack.hpp"
 
 namespace pack {
@@ -45,9 +47,9 @@ class TerrainVersions {
         auto bytes=fs::file_size(path,ec);
         if (ec || bytes>budget_ || bytes>(8u<<20)) return false;
         budget_-=bytes;
-        std::ifstream stream(path,std::ios::binary);
+        Alpha::IO::InputFile stream(path,Alpha::IO::binary);
         std::string data(bytes,'\0');
-        if (!stream.read(data.data(),std::streamsize(bytes))) return false;
+        if (!stream.read(data.data(),std::size_t(bytes))) return false;
         // Escaped or computed references cannot be proven dead. Fall back
         // to including all versions. JSON written by the editor is UTF-8.
         if (data.contains("\\u00") || (source && data.contains("\\x"))) return false;

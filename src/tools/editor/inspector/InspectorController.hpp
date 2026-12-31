@@ -4,6 +4,7 @@
 #include "InspectorBody.hpp"
 #include "InspectorNumberDrag.hpp"
 #include "InspectorUnits.hpp"
+#include "OriginInspector.hpp"
 #include "PlayEditDialog.hpp"
 #include "PanelLayout.hpp"
 #include "FieldError.hpp"
@@ -32,13 +33,17 @@ public:
     std::string activeKey, draft;
     bool selectedText{};
     InspectorNumberDrag numberDrag;
+    OriginInspector overrides;
     PlayEdits playEdits;
     PlayEditDialog playDialog{components_};
     bool numberHover{};
     void beginFrame() { units_.beginFrame(); }
     bool choosingUnit() const { return units_.active(); }
     void drawUnits(Document& doc, Window* window) { units_.draw(ui_, doc, window); }
-    void resetScroll() { body_.reset(); }
+    void resetScroll() {
+        body_.reset();
+        overrides.close();
+    }
     void body(int x, int w, int bottom, auto draw) {
         body_.draw(ui_, x, w, bottom, draw);
     }

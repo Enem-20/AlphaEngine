@@ -119,6 +119,30 @@ inline void frameOwnershipFeatures() {
     CHECK(!rgba.valid());
 }
 
+inline void sightFogScanlines() {
+    using namespace Alpha::Engine;
+    // Compare the CPU scanlines to independent point queries. Exercise
+    // axis-aligned rays, partial opacity and more boxes than the GPU limit.
+    detail::SightFog2D fog;
+    fog.configure(.87f, .5f);
+    for (int i = 0; i < 69; ++i)
+        fog.add({float(i * 13 % 35 - 17), float(i * 11 % 27 - 13)}, {.5f, .75f},
+                i % 3 ? .65f : 1.f, i % 2 ? 1.5f : 0.f);
+    for (Point2D eye : {Point2D{}, Point2D{3.5f, -2.25f}, Point2D{-19, 3}}) {
+        fog.aim(eye);
+        GameFrame frame;
+        frame.begin();
+        CHECK(fog.draw(frame, {0, 0, 159, 123}, {{}, 19.875f, 15.375f}));
+        const auto* rgba = frame.frame().atlas.rgba;
+        CHECK(rgba);
+        for (unsigned y = 0; y < 123; ++y)
+            for (unsigned x = 0; x < 159; ++x) {
+                const Point2D p{x * .25f - 19.75f, 15.25f - y * .25f};
+                CHECK(rgba[(y * 159 + x) * 4 + 3] == std::uint8_t(fog.darkness(p) * 255 + .5f));
+            }
+    }
+}
+
 inline void sightFogSectors() {
     using namespace Alpha::Engine;
     struct Box { Point2D low, high; };
@@ -153,6 +177,7 @@ inline void sightFogSectors() {
 
 inline void gpuLightingFeatures() {
     using namespace Alpha::Engine;
+    sightFogScanlines();
     sightFogSectors();
     struct Provider {
         unsigned revision{};

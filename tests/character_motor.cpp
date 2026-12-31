@@ -59,6 +59,152 @@ void controls() {
     CHECK(near(motor.velocity.y, -2));
 }
 
+void locomotion() {
+    using State = CharacterLocomotion::State;
+    const Collider3D ground[]{Collider3D::box({0, -.5f, 0}, {30, .5f, 30}, 1)};
+    const Queries3D floor(ground), empty({});
+    CharacterMotor motor;
+    CharacterLocomotion control{.acceleration = 10, .braking = 20, .airControl = .25f};
+    CHECK(control.valid());
+    CHECK(!CharacterLocomotion{.airControl = 2}.valid());
+    CHECK(!CharacterLocomotion{.slideAngle = 90}.valid());
+    CHECK(!CharacterLocomotion{.dashDuration = -1}.valid());
+    Vec3 feet{};
+    auto tick = [&](const auto& world, float dt) { MUST(control.step(motor, world, feet, dt)); };
+    motor.drive(1, 1);
+    tick(floor, .1f);
+    CHECK(near(query::length(control.motion.intent), 1) && control.state() == State::Walk);
+    tick(floor, .3f);
+    CHECK(near(query::length(control.motion.intent), 4) && control.state() == State::Run);
+    motor.drive(0, 0);
+    tick(floor, .1f);
+    CHECK(near(query::length(control.motion.intent), 2));
+    tick(floor, .1f);
+    CHECK(control.state() == State::Idle);
+    // Losing contact opens a short window for the normal jump. It must
+    // consume the window but leave one separate air jump.
+    tick(empty, .02f);
+    motor.drive(1, 0, true);
+    tick(empty, .02f);
+    CHECK(near(motor.velocity.x, .05f) && motor.verticalSpeed > 4 && control.state() == State::Jump);
+    tick(empty, .08f);
+    motor.drive(1, 0, true);
+    tick(empty, .02f);
+    CHECK(control.state() == State::DoubleJump && near(motor.verticalSpeed, 5 - .02f*9.81f));
+    const float jump = motor.verticalSpeed;
+    motor.drive(1, 0, true);
+    tick(empty, .02f);
+    CHECK(motor.verticalSpeed < jump && control.motion.jumps == 1);
+    // A jump just before landing is carried across the contact, but expires
+    // when the player remains in the air for too long.
+    for (bool wait : {false, true}) {
+        control.reset();
+        control.extraJumps = 0;
+        feet = {0, .02f, 0};
+        motor = {.verticalSpeed = -1, .initialized = true};
+        motor.drive(0, 0, true);
+        if (wait) tick(empty, .15f);
+        feet = {0, .02f, 0};
+        tick(floor, .03f);
+        CHECK(motor.grounded);
+        tick(floor, .02f);
+        CHECK(motor.grounded == wait);
+        CHECK((control.state() == State::Jump) != wait);
+    }
+    control.reset();
+    feet = {};
+    motor = {};
+    tick(floor, .01f);
+    tick(empty, .12f);
+    motor.drive(0, 0, true);
+    tick(empty, .01f);
+    CHECK(control.state() == State::Fall);
+}
+
+void bursts() {
+    using State = CharacterLocomotion::State;
+    const Collider3D shapes[]{Collider3D::box({0, -.5f, 0}, {30, .5f, 30}, 1),
+                              Collider3D::box({1, 1, 0}, {.05f, 1, 2}, 2)};
+    Queries3D floor({shapes,1});
+    CharacterMotor motor;
+    CharacterLocomotion control{.dashSpeed=10, .dashDuration=.15f};
+    Vec3 feet{};
+    motor.drive(1,0);
+    control.dash();
+    CHECK_ERROR(control.step(motor, floor, feet, -.1f));
+    MUST(control.step(motor, floor, feet, 0));
+    CHECK(control.motion.dashRequested && !motor.initialized);
+    MUST(control.step(motor, floor, feet, .1f));
+    CHECK(near(feet.x, 1) && control.state() == State::Dash);
+    motor.drive(0,0);
+    motor.addRootMotion({0,0,.2f});
+    MUST(control.step(motor, floor, feet, .1f));
+    CHECK(near(feet.x, 1.5f) && near(feet.z,.1f) && !motor.hasRootMotion);
+    control.dash();
+    MUST(control.step(motor, floor, feet, .1f));
+    CHECK(control.state() == State::Idle && near(feet.x, 1.5f));
+    control.reset();
+    motor = {};
+    feet = {};
+    motor.drive(1,0);
+    control.dash();
+    MUST(control.step(motor, Queries3D(shapes), feet, .1f));
+    CHECK(motor.hitWall && feet.x < .61f && !control.motion.burst && control.state() != State::Dash);
+    control.reset();
+    control.airDash = false;
+    motor = {};
+    feet = {0,2,0};
+    control.dash();
+    MUST(control.step(motor, floor, feet, .1f));
+    CHECK(control.state() == State::Fall && near(feet.z,0));
+    motor = {};
+    feet = {};
+    control.dash();
+    MUST(control.step(motor, floor, feet, .1f));
+    CHECK(control.state() == State::Dash && near(feet.z,-1));
+
+    Collider3D ramp[]{Collider3D::box({}, {10,.1f,3})};
+    for (float angle : {15.f, 30.f, 50.f}) {
+        ramp[0].rotation.z = angle;
+        control.reset();
+        control.slideAngle = 25;
+        motor = {};
+        feet = {0,1,0};
+        bool sliding{};
+        for (unsigned i=0; i<120; ++i) {
+            MUST(control.step(motor, Queries3D(ramp), feet, 1.f/60));
+            sliding |= control.state() == State::Slide;
+        }
+        CHECK(sliding == (angle > 25));
+        CHECK(sliding ? feet.x < -1 : near(feet.x,0));
+    }
+}
+
+void locomotionScene(char* executable) {
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
+    CharacterMotorSystem<1,1,true> system;
+    auto* actor = MUST(game.createObject("Runner"));
+    auto id = actor->id();
+    auto* motor = MUST(actor->addComponent<CharacterMotor>());
+    auto* control = MUST(actor->addComponent<CharacterLocomotion>());
+    motor->drive(1,0);
+    control->dash();
+    MUST(system.step(game, .05f, Queries3D({})));
+    CHECK(control->state() == CharacterLocomotion::State::Dash && near(actor->transform().position.x,.6f));
+    auto snapshot = MUST(game.serializeGame());
+    MUST(system.step(game, .05f, Queries3D({})));
+    const auto expected = actor->transform().position;
+    MUST(game.deserializeGame(snapshot));
+    actor = game.findObject(id);
+    control = actor->getComponent<CharacterLocomotion>();
+    CHECK(control && near(control->motion.burst,.1f));
+    MUST(system.step(game, .05f, Queries3D({})));
+    CHECK(near(actor->transform().position.x,expected.x) && near(actor->transform().position.y,expected.y));
+    control->jumpBuffer = -1;
+    CHECK_ERROR(system.step(game, .05f, Queries3D({})));
+    CHECK(near(actor->transform().position.x,expected.x));
+}
+
 void collision() {
     Collider3D shapes[]{
         Collider3D::box({0, -.5f, 0}, {10, .5f, 10}, 1),
@@ -115,6 +261,50 @@ void collision() {
 }
 
 struct Scene {};
+void coincidentFloors(char* executable) {
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
+    CharacterMotorSystem<1,2,true> system;
+    Scene scene;
+    auto* floor = MUST(game.createObject("Ground"));
+    floor->transform() = {{0,-.5f,0},{},{40,1,40}};
+    MUST(floor->addComponent(RigidBody3D{.fixed = true}));
+    auto* slab = MUST(game.createObject("Road"));
+    slab->transform() = {{0,-.01f,0},{},{4,.02f,10}};
+    MUST(slab->addComponent(RigidBody3D{.fixed = true}));
+    auto* actor = MUST(game.createObject("Runner"));
+    auto* motor = MUST(actor->addComponent<CharacterMotor>());
+    auto* control = MUST(actor->addComponent<CharacterLocomotion>());
+    auto& feet = actor->transform().position;
+    feet.x = -3;
+    motor->drive(1,0);
+    auto tick = [&] { MUST(system.update(game, scene, 1.f/60)); };
+    for (unsigned i = 0; i < 90; ++i) {
+        tick();
+        CHECK(motor->ground == floor->id() && !motor->hitWall && near(feet.y,.001f));
+    }
+    CHECK(feet.x > 2 && control->state() == CharacterLocomotion::State::Run);
+    CHECK(near(control->motion.grace,control->coyoteTime) && near(control->motion.intent.x,4));
+    motor->drive(0,0);
+    for (unsigned i=0; i<12; ++i) tick();
+    CHECK(control->state() == CharacterLocomotion::State::Idle);
+    // Moving a covered slab above the first face must restore its own contact.
+    slab->transform().position = {feet.x,.09f,0};
+    tick();
+    CHECK(motor->ground == slab->id() && near(feet.y,.101f));
+    slab->transform().position.y = -.01f;
+    tick();
+    CHECK(motor->ground == floor->id() && near(feet.y,.001f));
+    motor->obstacles = 2;
+    tick();
+    CHECK(!motor->grounded && !motor->attached && feet.y < 0);
+    motor->obstacles = 1;
+    feet.y = 0;
+    tick();
+    motor->drive(0,0,true);
+    tick();
+    CHECK(!motor->grounded && control->state() == CharacterLocomotion::State::Jump);
+}
+
 void platforms(char* executable) {
     auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
     CharacterMotorSystem<2, 2> system;
@@ -348,7 +538,11 @@ void surfaces(char* executable) {
 int main(int, char** argv) {
     footprints();
     controls();
+    locomotion();
+    bursts();
+    locomotionScene(argv[0]);
     collision();
+    coincidentFloors(argv[0]);
     platforms(argv[0]);
     queries(argv[0]);
     automaticQueries(argv[0]);

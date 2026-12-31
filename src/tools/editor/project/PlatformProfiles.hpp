@@ -4,10 +4,12 @@
 #include <Alpha/Engine/SaveFile.hpp>
 #include <Alpha/Json/Json.hpp>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
-#include <sstream>
+#include <span>
 #include <vector>
 
 namespace Editor {
@@ -42,13 +44,29 @@ class PlatformProfiles {
     };
     struct Target {
         Strings facts, port;
-        std::string groups, suffix, output;
+        std::string groups, suffix, output, externalTarget, provider;
         bool limited{};
         std::map<std::string, Option> options;
+        bool desktopX64() const { return port.at("entry") == "DESKTOP" && port.at("arch") == "x86_64"; }
+    };
+    struct CompilerOption {
+        const char *key, *label;
+        std::span<const std::string_view> values, captions;
+    };
+    static constexpr std::string_view cpus[]{"DEFAULT", "X86_64", "X86_64_V2", "X86_64_V3", "X86_64_V4", "NATIVE"};
+    static constexpr std::string_view cpuNames[]{"Default", "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "Native"};
+    static constexpr std::string_view optimizations[]{"AUTO", "BALANCED", "SPEED", "SIZE", "DEBUG"};
+    static constexpr std::string_view optimizationNames[]{"Auto", "Balanced", "Speed", "Size", "Debug"};
+    static constexpr std::string_view lto[]{"AUTO", "ON", "OFF"}, ltoNames[]{"Auto", "On", "Off"};
+    static constexpr CompilerOption compilerOptions[]{
+        {"CPU", "CPU profile", cpus, cpuNames},
+        {"OPTIMIZATION", "Optimization", optimizations, optimizationNames},
+        {"LTO", "Link-time optimization", lto, ltoNames},
     };
     struct Profile {
         std::string base;
         Strings overrides;
+        std::array<int, std::size(compilerOptions)> compiler{};
     };
     std::string host;
     Strings labels, active;
@@ -81,6 +99,11 @@ class PlatformProfiles {
                 return fail("Invalid target " + id);
             auto &target = targets[id];
             target.groups = get(entry, "groups");
+            target.externalTarget = get(entry, "target");
+            target.provider = get(entry, "provider");
+            if (target.externalTarget.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != id.npos ||
+                (!target.provider.empty() && target.provider != "GCC" && target.provider != "LLVM" && target.provider != "MSVC"))
+                return fail("Invalid toolchain for " + id);
             target.suffix = get(entry, "buildSuffix");
             target.output = get(entry, "output") == "." ? "" : "bin";
             target.limited = get(entry, "memoryReport") == "RAM1";
@@ -95,9 +118,9 @@ class PlatformProfiles {
                 auto &option = target.options[key];
                 option.initial = get(it->second, "default");
                 option.reason = get(it->second, "reason");
-                std::istringstream choices(get(it->second, "modes"));
-                for (std::string mode; std::getline(choices, mode, ',');)
-                    option.modes.push_back(mode);
+                const auto modes = get(it->second, "modes");
+                for (auto mode : std::views::split(modes, ','))
+                    if (mode.begin() != modes.end()) option.modes.emplace_back(mode.begin(), mode.end());
                 if (!option.accepts(option.initial))
                     return fail("Invalid default for " + key);
             }
@@ -132,6 +155,17 @@ class PlatformProfiles {
             for (auto &[key, value] : *changes)
                 if (!set(id, key, text(value)))
                     return fail("Unsupported feature " + key + " in " + id);
+            if (auto *compiler = entry.find("compiler")) {
+                auto *options = compiler->getIf<Object>();
+                if (!options || !target(id).desktopX64()) return fail("Invalid compiler settings for " + id);
+                for (auto &[key, value] : *options) {
+                    auto option = std::ranges::find(compilerOptions, key, &CompilerOption::key);
+                    if (option == std::end(compilerOptions)) return fail("Unknown compiler option " + key);
+                    auto choice = std::ranges::find(option->values, text(value));
+                    if (choice == option->values.end()) return fail("Unsupported " + key + " in " + id);
+                    profiles.at(id).compiler[option - compilerOptions] = int(choice - option->values.begin());
+                }
+            }
         }
         for (auto &[base, value] : *selection) {
             auto id = text(value);
@@ -174,7 +208,7 @@ class PlatformProfiles {
     bool clone(const std::string &source, const std::string &id) {
         if (!identifier(id) || !profiles.contains(source) || profiles.contains(id))
             return false;
-        Profile copy{profiles.at(source).base, {}};
+        Profile copy{profiles.at(source).base, {}, profiles.at(source).compiler};
         for (auto &[key, label] : labels)
             copy.overrides[key] = mode(source, key);
         return profiles.emplace(id, std::move(copy)).second;
@@ -199,12 +233,16 @@ class PlatformProfiles {
             if (id != base)
                 selection[base] = id;
         for (auto &[id, p] : profiles) {
-            if (id == p.base && p.overrides.empty())
-                continue;
+            Object compiler;
+            for (std::size_t i = 0; i < p.compiler.size(); ++i)
+                if (p.compiler[i]) compiler[compilerOptions[i].key] = std::string(compilerOptions[i].values[p.compiler[i]]);
+            if (id == p.base && p.overrides.empty() && compiler.empty()) continue;
             Object changes;
             for (auto &[key, value] : p.overrides)
                 changes[key] = value;
-            list[id] = Object{{"base", p.base}, {"features", std::move(changes)}};
+            Object entry{{"base", p.base}, {"features", std::move(changes)}};
+            if (!compiler.empty()) entry["compiler"] = std::move(compiler);
+            list[id] = std::move(entry);
         }
         auto json =
             Alpha::Json::Codec{}.serialize(Object{{"active", std::move(selection)}, {"profiles", std::move(list)},

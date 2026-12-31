@@ -1,6 +1,9 @@
 #pragma once
+#include <Alpha/Contracts/IO.hpp>
 #include "Workspace.hpp"
+#include "SplineChecks.hpp"
 #include "WorkspaceMenuChecks.hpp"
+#include "ReleasePanelChecks.hpp"
 #include "DropdownChecks.hpp"
 #include "ShaderCanvasChecks.hpp"
 #include "BuildConfirmationChecks.hpp"
@@ -69,8 +72,8 @@ struct WorkspaceChecks {
         auto cache = [&](const fs::path& dir, const fs::path& owner) {
             std::error_code ec;
             fs::create_directories(dir, ec);
-            std::ofstream(dir / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << owner.generic_string() << '\n';
-            std::ofstream(dir / "output.bin") << "binary";
+            Alpha::IO::OutputFile(dir / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << owner.generic_string() << '\n';
+            Alpha::IO::OutputFile(dir / "output.bin") << "binary";
         };
         auto game = root / "build/editor-game-release";
         auto other = root / "build/foreign";
@@ -79,8 +82,8 @@ struct WorkspaceChecks {
         cache(other, game);
         cache(project.build, root);
         cache(outside, root);
-        std::ofstream(project.build / "editor.layout") << "layout";
-        std::ofstream(project.build / "editor.dock") << "Profiler GPU 1";
+        Alpha::IO::OutputFile(project.build / "editor.layout") << "layout";
+        Alpha::IO::OutputFile(project.build / "editor.dock") << "Profiler GPU 1";
         std::error_code ec;
         fs::create_directory_symlink(outside, root / "build/link", ec);
         fs::create_directory_symlink(outside, game / "inside", ec);
@@ -139,7 +142,7 @@ struct WorkspaceChecks {
         press(290, 24);
         auto output = root / "build/ps1";
         std::filesystem::create_directories(output, error);
-        std::ofstream(output / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << root.generic_string() << '\n';
+        Alpha::IO::OutputFile(output / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << root.generic_string() << '\n';
         press(1030, 784);
         press(132, 66);
         if (!press(1170, 784) || !press(120, 24) || panel.takeCleanup())
@@ -177,6 +180,14 @@ struct WorkspaceChecks {
             loaded.profiles.at("second").overrides.size() != loaded.labels.size() ||
             !PlatformComparison(loaded).csv().contains("Unavailable")) return fail("Profile persistence failed");
         GameBuildPlan plan(Editor::project, loaded);
+        for (const auto& [base, target] : loaded.targets) {
+            if (target.externalTarget.empty()) continue;
+            auto arm = plan.job(Editor::project, loaded, base);
+            if (!arm.prepare.empty() || arm.directory == plan.job(Editor::project, loaded, loaded.host).directory ||
+                !std::ranges::contains(arm.configure, "-DALPHA_MANAGED_TARGET=" + target.externalTarget) ||
+                !std::ranges::contains(arm.configure, "-DALPHA_GAME_PROFILE=" + base) || !arm.memory.empty())
+                return fail("Incorrect ARM target or desktop SDK fallback");
+        }
         const auto debug = plan.debug(Editor::project,loaded);
         if (debug.id != loaded.active.at(loaded.host) ||
             debug.directory == plan.job(Editor::project,loaded,loaded.host).directory ||
@@ -2230,6 +2241,21 @@ struct WorkspaceChecks {
                 return fail("Unexpected play state after toolbar click");
             return {};
         };
+        auto clickView = [&](ViewportTabs::Tab tab) -> Status {
+            const auto box = ViewportTabs::tab(w.docks_.native(DockSite::Scene), tab);
+            if (auto s = click(box.x + box.w / 2, box.y + box.h / 2); !s) return s;
+            if (w.tabs_.selected != tab || !w.play_.playing())
+                return fail("Viewport tab did not preserve Play");
+            return {};
+        };
+        auto livePointer = [&](float x, float y, bool press, bool release, bool alt = false) -> Status {
+            w.ui_.begin(nullptr);
+            w.ui_.mouse = {.x = x, .y = y, .down = !release, .pressed = press,
+                           .released = release, .inside = true};
+            w.ui_.gestures = {.pressX = x, .pressY = y, .pressed = std::uint8_t(press ? LeftButton : 0),
+                              .held = std::uint8_t(release ? 0 : LeftButton), .alt = alt};
+            return w.drawFrame(nullptr);
+        };
         w.ui_.begin(nullptr);
         if (auto status = checkBuildCleanup(file.parent_path() / "hierarchy/cleanup"); !status) return status;
         if (auto status = checkBuildSelection(file.parent_path() / "hierarchy/build-selection"); !status) return status;
@@ -2253,6 +2279,7 @@ struct WorkspaceChecks {
         if (auto status = click(5, 55); !status) return status;
         if (w.history_.open) return fail("History ignored a new outside click");
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
+        if (auto status = checkReleasePanel(w.ui_, file.parent_path() / "hierarchy/releases"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
         if (auto status = checkPlatformModes(w.ui_, file.parent_path() / "hierarchy/platform-modes"); !status) return status;
         for (auto [key, operation] : {std::pair{"Clean", BuildOperation::Clean},
@@ -2278,6 +2305,7 @@ struct WorkspaceChecks {
         w.ui_.begin(nullptr);
         if (auto status = checkFileTreeModel(file.parent_path() / "hierarchy" / "file-tree"); !status)
             return status;
+        if (auto status = checkSplineEditing(w.ui_,file.parent_path() / "hierarchy/spline"); !status) return status;
         if (auto status = checkComponentCreation(file.parent_path() / "hierarchy/components"); !status)
             return status;
         if (auto status = checkCodeHints(); !status) return status;
@@ -2356,6 +2384,7 @@ struct WorkspaceChecks {
         if (auto s = checkOriginLinks(); !s) return s;
         if (auto s = checkOriginHistory(); !s) return s;
         if (auto s = checkNestedOrigins(file.parent_path() / "hierarchy/nested-origins"); !s) return s;
+        if (auto s = checkOverridePanel(w.ui_, file.parent_path() / "hierarchy/override-panel"); !s) return s;
         if (auto s = checkPanelOwnership(w.ui_); !s) return s;
         if (auto result = checkTiles(); !result) return result;
         if (auto result = checkSelection(w.ui_); !result) return result;
@@ -2452,6 +2481,7 @@ struct WorkspaceChecks {
         } keys{Alpha::Engine::Key::Escape, false};
         w.keyboard(keys);
         if (!w.play_.playing()) return fail("Escape stopped Play");
+        if (!w.showingPlay()) return fail("Play did not activate the game viewport");
         auto* block = w.play_.object(w.runtime_, 0);
         const auto health = w.document_.edit.scene().objects.front().components.front();
         auto hp = [&] { return w.document_.catalog->current(block, health, {"hp", -1}); };
@@ -2459,6 +2489,20 @@ struct WorkspaceChecks {
             return fail("Component round trip failed");
         if (!w.document_.catalog->assign(block, health, {"hp", 7}) || hp() != 7)
             return fail("Cannot edit live component");
+        w.select(0);
+        if (auto s = w.inspector_.playEdits.captureFields(w.document_, block, health.type); !s) return s;
+        if (!w.inspector_.playEdits.pending() || hp() != 7)
+            return fail("Keep did not capture the simulated component");
+        if (!w.document_.catalog->assign(block, health, {"hp", 18})) return fail("Cannot advance live value");
+        w.action("Undo");
+        if (w.inspector_.playEdits.pending() || hp() != 18)
+            return fail("Undo of Keep changed gameplay");
+        w.action("Redo");
+        if (!w.inspector_.playEdits.pending() || hp() != 18 ||
+            std::get<double>(w.inspector_.playEdits.changes().front().after) != 7)
+            return fail("Redo of Keep lost the captured gameplay value");
+        w.action("Undo");
+        if (!w.document_.catalog->assign(block, health, {"hp", 7})) return fail("Cannot restore live value");
         auto checkHeld = [&](bool paused) -> Status {
             const auto frames = w.play_.frames;
             w.action("Files");
@@ -2480,6 +2524,63 @@ struct WorkspaceChecks {
             return result;
         if (w.play_.frames != 2)
             return fail("Step failed");
+        const auto beforeTabs = w.document_.revision();
+        if (auto s = clickView(ViewportTabs::Scene); !s) return s;
+        if (!w.scene_.view.readOnly || !w.play_.paused || w.play_.frames != 2)
+            return fail("Scene tab lost Pause or unlocked the document");
+        if (auto s = clickToolbar(step, true); !s) return s;
+        if (!w.play_.paused || w.play_.frames != 3 || w.showingPlay())
+            return fail("Step did not advance just one hidden game frame");
+        if (auto s = clickToolbar(pause, true); !s) return s;
+        if (auto s = clickView(ViewportTabs::Play); !s) return s;
+        if (w.play_.paused || w.play_.frames != 5 || hp() != 7 || beforeTabs != w.document_.revision())
+            return fail("Switching views restarted Play or wrote the scene");
+        if (auto s = clickToolbar(pause, true); !s) return s;
+        {
+            auto& view = w.scene_.view;
+            auto& edits = w.inspector_.playEdits;
+            const auto saved = block->transform();
+            block->transform().position.x = 83.25f;
+            block->transform().position.y = 76.125f;
+            const auto initial = block->transform();
+            const float x = view.area.x + 83 * view.scale, y = view.area.y + 76 * view.scale;
+            w.select(-1);
+            if (auto s = livePointer(x, y, true, false, true); !s) return s;
+            if (w.document_.edit.index != 0 || !w.showingPlay()) return fail("Alt click missed the live 2D object");
+            w.select(-1);
+            view.canvasView.canvas = {};
+            if (auto s = clickView(ViewportTabs::Scene); !s) return s;
+            block->setActive(false);
+            if (auto s = livePointer(x, y, true, false); !s) return s;
+            if (auto s = livePointer(x, y, false, true); !s) return s;
+            if (w.document_.edit.index != -1) return fail("Inactive Play object remained pickable");
+            block->setActive(true);
+            if (auto s = livePointer(x, y, true, false); !s) return s;
+            if (auto s = livePointer(x, y, false, true); !s) return s;
+            if (w.document_.edit.index != 0) return fail("Scene picked source coordinates instead of live coordinates");
+            view.transform.setMode(TransformTool::Mode::Move);
+            if (!view.transform.gizmoEnabled()) view.transform.toggleGizmo();
+            view.snap = false;
+            w.play_.paused = false;
+            if (auto s = livePointer(x, y, true, false); !s) return s;
+            if (!w.play_.paused || !w.liveScene_.dragging()) return fail("Live drag did not pause the game");
+            if (auto s = livePointer(x + 20, y, false, false); !s) return s;
+            w.keyboard(keys);
+            if (auto s = livePointer(x + 20, y, false, true); !s) return s;
+            if (w.liveScene_.dragging() || !Levels::same(block->transform(), initial) || edits.pending())
+                return fail("Escape committed a live drag");
+            if (auto s = livePointer(x, y, true, false); !s) return s;
+            if (auto s = livePointer(x + 40, y + 28, false, true); !s) return s;
+            if (block->transform().position.x == initial.position.x || block->transform().position.y == initial.position.y ||
+                !edits.pending() || w.document_.revision() != beforeTabs)
+                return fail("Live drag did not exclusively change the running instance");
+            w.action("Undo");
+            if (!Levels::same(block->transform(), initial) || edits.pending() || edits.canUndo())
+                return fail("Live drag cancellation lost precision or grouped unrelated changes");
+            edits.clearHistory();
+            block->transform() = saved;
+            if (auto s = clickView(ViewportTabs::Play); !s) return s;
+        }
         if (auto result = checkPlayEdits(*w.document_.catalog); !result) return result;
         w.select(0);
         w.componentView_ = true;
@@ -2495,6 +2596,37 @@ struct WorkspaceChecks {
         w.inspector_.draft = "53";
         w.commit();
         if (hp() != 53) return fail("Inspector did not write the live component");
+        const auto pausedFrames = w.play_.frames;
+        auto liveControl = [&](int right) {
+            const auto area = w.docks_.native(DockSite::Scene);
+            return click(area.x + area.w - right, area.y + 15);
+        };
+        if (auto s = liveControl(89); !s) return s;
+        if (w.play_.speed() != .5f || !w.play_.paused || w.play_.frames != pausedFrames)
+            return fail("Changing the Play rate advanced a paused simulation");
+        if (auto s = liveControl(52); !s) return s;
+        if (w.play_.speed() != 1.f) return fail("Clicking the Play rate did not reset it");
+        keys = {Alpha::Engine::Key::Z, true};
+        w.keyboard(keys);
+        if (hp() != 7 || w.inspector_.playEdits.pending() || !w.inspector_.playEdits.canRedo())
+            return fail("Ctrl+Z failed to restore the gameplay value independently of the document");
+        keys = {Alpha::Engine::Key::Y, true};
+        w.keyboard(keys);
+        if (hp() != 53 || !w.inspector_.playEdits.pending())
+            return fail("Ctrl+Y failed to restore the Play edit and Stop review");
+        const bool wasActive = block->active();
+        w.hierarchyAction(HierarchyAction::TogglePlayActive);
+        if (block->active() == wasActive) return fail("Play activity did not toggle");
+        if (auto s = liveControl(189); !s) return s;
+        if (block->active() != wasActive || hp() != 53) return fail("Undo changed an unrelated live field");
+        const auto prior = block->transform();
+        block->transform().position.x = 83.25f;
+        w.hierarchyAction(HierarchyAction::ResetPlayPose);
+        if (block->transform().position.x != w.document_.edit.object()->placement().transform().position.x)
+            return fail("Reset pose did not use the source object");
+        w.action("Undo");
+        if (block->transform().position.x != 83.25f) return fail("Undo lost precision after Reset pose");
+        block->transform() = prior;
         std::weak_ptr<const PlayApi> retired;
         if (auto status = checkPlayReload(w.play_, w.runtime_, w.document_, w.catalog_, retired); !status)
             return status;
@@ -2506,6 +2638,9 @@ struct WorkspaceChecks {
         keys = {Alpha::Engine::Key::P, true};
         w.keyboard(keys);
         if (w.play_.playing()) return fail("Ctrl+P did not stop Play");
+        if (w.inspector_.playEdits.canUndo() || w.inspector_.playEdits.canRedo() || w.play_.speed() != 1.f)
+            return fail("Play history or speed leaked into edit mode");
+        if (w.tabs_.selected != ViewportTabs::Scene) return fail("Stop left the Play tab active");
         if (!retired.expired()) return fail("Retained an unused Play module after Stop");
         auto storedHp = [&] { return w.document_.edit.scene().objects.front().components.front().fields.front().value; };
         if (w.inspector_.playEdits.changes().size() != 2 || storedHp() != 75)
@@ -2519,11 +2654,26 @@ struct WorkspaceChecks {
         if (storedHp() != 75) return fail("Cannot undo applied Play changes");
         if (auto result = clickToolbar(playStop, true); !result)
             return result;
-        if (w.play_.paused || w.play_.frames != 1)
+        if (!w.showingPlay() || w.play_.paused || w.play_.frames != 1)
             return fail("Restart failed");
         block = w.play_.object(w.runtime_, 0);
         if (!block || hp() != 75)
             return fail("Play modified the scene component");
+        if (w.catalog_->graphTrace) {
+            auto& trace = w.catalog_->graphTrace();
+            trace.arm(41, 0, Alpha::Engine::BehaviorTrace::Break::Executed, 99);
+            auto* update = trace.begin(41, 0);
+            if (!update) return fail("Graph could not capture a Play update");
+            trace.mark(*update, 99, 2.0, 150);
+            if (auto result = w.play_.tick(w.runtime_); !result) return result;
+            if (!w.play_.paused || w.play_.frames != 2 || w.play_.step)
+                return fail("A graph breakpoint did not pause at the frame boundary");
+            if (auto result = w.play_.tick(w.runtime_); !result) return result;
+            if (w.play_.frames != 2) return fail("Graph breakpoint advanced a paused frame");
+            w.play_.paused = false;
+            if (auto result = w.play_.tick(w.runtime_); !result) return result;
+            if (w.play_.paused || w.play_.frames != 3) return fail("Graph paused again after resume");
+        }
         if (auto result = clickToolbar(playStop, false); !result)
             return result;
         w.document_.edit.scene().objects.clear();
@@ -2560,10 +2710,34 @@ struct WorkspaceChecks {
         if (cube->transform().rotation.y <= 0)
             return fail("Spin component did not run");
         cube->transform().position.x = 2;
+        const auto rotationY = cube->transform().rotation.y;
+        auto& view3D = w.scene_.view;
+        const auto& camera3D = w.document_.edit.scene().objects[0];
+        const auto center = TransformTool::project(camera3D.placement().transform(), camera3D,
+                                                  view3D.area, cube->transform().position);
+        w.select(-1);
+        if (auto s = livePointer(center.x, center.y, true, false, true); !s) return s;
+        if (!w.showingPlay() || w.document_.edit.index != 1) return fail("Alt click missed the live 3D primitive");
+        w.select(-1);
+        view3D.world.camera().reset();
+        if (auto s = clickView(ViewportTabs::Scene); !s) return s;
+        if (auto s = livePointer(center.x, center.y, true, false); !s) return s;
+        if (auto s = livePointer(center.x, center.y, false, true); !s) return s;
+        if (w.document_.edit.index != 1) return fail("Scene missed the moved 3D primitive");
+        if (auto* camera = w.play_.object(w.runtime_, 0)) {
+            camera->setActive(false);
+            const auto preview = w.liveScene_.sync(w.document_, w.runtime_, w.play_, view3D);
+            const int fallback = preview.scene->edit.scene().camera();
+            camera->setActive(true);
+            if (fallback < 0 || w.liveScene_.source(fallback) != -1 || w.liveScene_.source(0) != 1)
+                return fail("Inactive camera lost the preview or shifted the live selection");
+        }
         if (auto result = w.frame(); !result)
             return result;
         if (!w.play_.playing())
             return fail(w.message_);
+        if (w.showingPlay() || cube->transform().rotation.y == rotationY || w.document_.edit.object()->x)
+            return fail("3D Scene did not isolate its preview from the running simulation");
         if (auto result = clickToolbar(playStop, false); !result)
             return result;
         if (!w.document_.edit.object() || w.document_.edit.object()->x != 0)

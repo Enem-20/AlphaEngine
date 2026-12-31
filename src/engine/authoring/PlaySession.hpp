@@ -14,7 +14,7 @@ class DebugDraw;
 template<class Layout, class Modules>
 class PlaySession {
     SceneBuild<Layout> build_;
-    std::filesystem::path assets_;
+    std::filesystem::path assets_, generated_;
     Modules& modules_;
     typename Modules::Lease api_;
     std::vector<typename Modules::Lease> generationOwners_;
@@ -23,6 +23,7 @@ class PlaySession {
     unsigned first_{};
     typename Layout::View view_{};
     bool hasView_{};
+    PlayRate rate_;
     std::string empty_;
     Alpha::Engine::FrameClock clock_;
 
@@ -40,9 +41,15 @@ class PlaySession {
     }
 
   public:
-    explicit PlaySession(Modules& modules,std::filesystem::path assets) : assets_(std::move(assets)), modules_(modules) {}
+    explicit PlaySession(Modules& modules, std::filesystem::path assets, std::filesystem::path generated = {})
+        : assets_(std::move(assets)), generated_(std::move(generated)), modules_(modules) {}
     bool paused{}, step{};
     unsigned frames{};
+    static constexpr auto speeds = PlayRate::speeds;
+    static constexpr auto speedLabels = PlayRate::labels;
+    unsigned speedIndex() const { return rate_.index(); }
+    float speed() const { return rate_.value(); }
+    bool setSpeed(unsigned index) { return rate_.select(index); }
     bool playing() const { return bool(game_); }
     const char* name() const { return api_->scene(game_.get()); }
     int scene() const { return int(api_->index(game_.get())); }
@@ -89,6 +96,7 @@ class PlaySession {
         if (next == api_) return {};
         if (auto status = api_->canReplaceWith(*next); !status) return status;
         if (auto status = project.validate(next->validate); !status) return status;
+        if (auto status = build_.validateAdditions(next->validate); !status) return status;
         if (auto status = runtime.jobs().waitIdle(); !status) return status;
         if (timeline_.active()) return fail("End simulation recording or replay before reloading C++");
         generationOwners_.push_back(std::move(api_));
@@ -117,7 +125,7 @@ class PlaySession {
         if (first >= project.scenes.size()) return fail("Invalid start scene");
         if (auto result = project.validate(api->validate); !result)
             return result;
-        if (auto status = build_.prepare(project, assets_); !status) return status;
+        if (auto status = build_.prepare(project, assets_, generated_, api->validate); !status) return status;
         const auto& levels = build_.levels();
         paused = step = false;
         first_ = first;
@@ -142,6 +150,7 @@ class PlaySession {
         if (auto status = runtime.deserializeGame(empty_); !status) return status;
         timeline_.clear(api_->simulation, game_.get());
         game_.reset();
+        rate_ = {};
         auto cleared = runtime.clearLuaBehaviourSources();
         if (auto status = runtime.endGameScope(); !status) return status;
         api_.reset();
@@ -164,12 +173,22 @@ class PlaySession {
                                            [&] { return restart(runtime); }); !s) return s;
             if (simulation().atEnd()) { paused = true; step = false; }
         }
-        float dt = clock_.tick(!frames || paused);
-        if (paused && step) {
-            const auto info = simulation();
-            if (info.hz) dt = 1.f / info.hz;
-        }
+        const auto elapsed = clock_.tick(!frames || paused);
+        const float dt = rate_.delta(elapsed, paused, step, paused && step ? simulation().hz : 0u);
         auto result = present(runtime, dt, overlay, fallback);
+        // Return to the editable workspace only after releasing all borrows.
+        if constexpr (requires { api_->graphTrace().takePause(); }) {
+            if (api_->graphTrace) {
+                auto&& trace = api_->graphTrace();
+                // Exclude the live inspector wait from the next simulation delta.
+                if constexpr (requires { trace.takeWait(); })
+                    if (trace.takeWait()) clock_.tick(true);
+                if (trace.takePause()) {
+                    paused = true;
+                    step = false;
+                }
+            }
+        }
         if (debugging) {
             const auto info = simulation();
             if (info.atEnd()) paused = true;

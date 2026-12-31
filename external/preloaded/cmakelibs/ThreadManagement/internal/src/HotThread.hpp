@@ -12,7 +12,7 @@ public:
 
     [[nodiscard]] Threading::Status execute(std::size_t intervalMs = 100,
         const std::function<bool()>& stopCondition = {});
-    void push(std::move_only_function<void()> task);
+    void push(Threading::Task task);
 
     std::size_t getId() const noexcept;
     void requestExit();

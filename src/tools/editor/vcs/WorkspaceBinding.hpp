@@ -2,7 +2,7 @@
 #include "LocalChanges.hpp"
 #include "DraftSync.hpp"
 #include <cstdlib>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <thread>
 
 namespace Editor::Vcs {
@@ -17,9 +17,9 @@ class WorkspaceBinding {
         std::error_code ec;
         if (!fs::is_regular_file(fs::symlink_status(file, ec)) || ec || fs::file_size(file, ec) > 65536 || ec)
             return false;
-        std::ifstream stream(file);
+        Alpha::IO::InputFile stream(file);
         std::string line;
-        while (std::getline(stream, line)) {
+        while (Alpha::IO::getline(stream, line)) {
             auto start = line.find_first_not_of(" \t");
             if (start == std::string::npos) continue;
             auto text = std::string_view(line).substr(start);

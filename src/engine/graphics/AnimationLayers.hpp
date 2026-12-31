@@ -47,15 +47,21 @@ inline bool applyLayers(const auto& rig, float phase, auto pose, std::span<const
     return true;
 }
 
-struct BoneMap { unsigned source{}, target{}; };
+struct BoneMap {
+    static constexpr unsigned skip=~0u; // omit even if there is an exact name match
+    unsigned source{}, target{};
+};
 
 // One-way authoring conversion. Preserve key times, interpolation and derivatives.
 // Local axes must agree. Length ratios adapt translation, including root motion.
 inline bool retargetClip(const auto& source, unsigned index, const auto& destination,
                          auto& result, std::span<const BoneMap> remap = {}) {
     if (index>=source.clips.size()) return false;
-    for (const auto& m : remap)
-        if (m.source>=source.bones.size() || m.target>=destination.bones.size()) return false;
+    for (unsigned i=0;i<remap.size();++i) {
+        const auto& m=remap[i];
+        if (m.source>=source.bones.size() || (m.target!=BoneMap::skip && m.target>=destination.bones.size())) return false;
+        for (unsigned j=0;j<i;++j) if (remap[j].source==m.source) return false;
+    }
     auto& src = source.clips[index];
     result.duration = src.duration;
     result.loop = src.loop;
@@ -65,7 +71,7 @@ inline bool retargetClip(const auto& source, unsigned index, const auto& destina
         const auto& from = source.bones[t.bone];
         int match = destination.bone(from.name);
         for (const auto& m : remap)
-            if (m.source==t.bone) { match=int(m.target); break; }
+            if (m.source==t.bone) { match=m.target==BoneMap::skip ? -1 : int(m.target); break; }
         if (match<0) continue;
         for (auto& other : result.tracks)
             if (other.bone==unsigned(match) && other.channel==t.channel) return false;

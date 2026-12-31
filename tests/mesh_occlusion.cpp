@@ -1,5 +1,6 @@
 #include "Check.hpp"
 #include "../src/modules/renderer/MeshOcclusion.hpp"
+#include "../src/modules/renderer/MeshShell.hpp"
 
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Render;
@@ -16,6 +17,54 @@ Quad opaque(MeshDraw& mesh) {
 }
 MeshDraw wall() {
     return {.rowX={2,0,0,0},.rowY={0,-2,0,0},.rowW={0,0,-1,3}};
+}
+
+void importedShells() {
+    ModelVertex points[8];
+    for (unsigned i=0; i<8; ++i)
+        points[i]={i & 1 ? 8.f : -2.f, i & 2 ? 2.f : -2.f, i & 4 ? 1.f : 0.f};
+    using Indices = std::array<std::uint32_t,6>;
+    auto face = [&](Indices triangles) {
+        const Model data{std::span{points,4},triangles};
+        MeshBounds box;
+        box.update(data);
+        return meshShell(data,box.center(),box.half());
+    };
+    CHECK(face({0,1,3,0,3,2}) == MeshShell::Rectangle);
+    CHECK(face({2,1,3,2,1,0}) == MeshShell::Rectangle);
+    CHECK(face({0,1,3,0,1,2}) == MeshShell::None); // shared outer edge leaves a hole
+    CHECK(face({0,1,3,0,3,1}) == MeshShell::None);
+    CHECK(face({0,1,3,0,3,99}) == MeshShell::None);
+    points[0].x = -1.999f;
+    CHECK(face({0,1,3,0,3,2}) == MeshShell::None);
+    points[0].x = -2;
+    std::uint32_t indices[]{0,1,3,0,2,3, 4,5,7,4,6,7, 0,1,5,0,4,5,
+                            2,3,7,2,6,7, 0,2,6,0,4,6, 1,3,7,1,5,7};
+    const Model model{points,indices};
+    MeshBounds box;
+    box.update(model);
+    CHECK(meshShell(model,box.center(),box.half()) == MeshShell::Box);
+    indices[35] = 3;
+    CHECK(meshShell(model,box.center(),box.half()) == MeshShell::None);
+    indices[35] = 6; // triangle spanning three varying axes
+    CHECK(meshShell(model,box.center(),box.half()) == MeshShell::None);
+
+    MeshDraw wall{.rowX={1,0,0,-3},.rowY={0,-1,0,0},.rowW={0,0,-1,5}};
+    MeshDraw target{.rowW={0,0,-1,15}};
+    MeshOcclusion view;
+    view.occluder(opaque(wall),false,box.center(),box.half());
+    CHECK(view.hidden(opaque(target),unit()));
+    target.rowX[3]=21;
+    CHECK(!view.hidden(opaque(target),unit()));
+    target.rowX[3]=0;
+    target.rowY[3]=8;
+    CHECK(!view.hidden(opaque(target),unit()));
+
+    // A large pivot that cancels in the projection must fail open.
+    constexpr ModelVertex distant[]{{100000000.f,100000000.f,0},{100000008.f,100000008.f,1}};
+    box.update(Model{distant,{}});
+    const MeshDraw cancelled{.rowX={1,0,0,-100000008.f},.rowY={0,-1,0,100000008.f},.rowW={0,0,-1,2}};
+    CHECK(box.minimumAspect(cancelled) <= 1.f);
 }
 
 void depthAndCoverage() {
@@ -174,6 +223,7 @@ void silhouette() {
 }
 
 int main() {
+    importedShells();
     depthAndCoverage();
     exclusions();
     silhouette();

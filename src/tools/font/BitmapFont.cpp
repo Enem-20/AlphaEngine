@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
+#include "../../contracts/IO.hpp"
 #include <set>
 #include <utility>
 #include <vector>
@@ -39,9 +39,9 @@ int number(std::string_view value, int max) {
     return n;
 }
 void extra(std::set<unsigned>& codes, const char* file) {
-    std::ifstream input(file, std::ios::binary);
+    Alpha::IO::InputFile input(file, Alpha::IO::binary);
     if (!input) fail("Cannot open extra characters");
-    std::string data(std::istreambuf_iterator<char>(input), {});
+    std::string data = input.rest();
     for (std::size_t i = 0; i < data.size();) {
         auto start = i;
         unsigned c = static_cast<unsigned char>(data[i]);
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
     std::vector<png_byte> pixels(width * height * 4, 255);
     for (size_t i = 3; i < pixels.size(); i += 4)
         pixels[i] = 0;
-    std::ofstream out(argv[2]);
+    Alpha::IO::OutputFile out(argv[2]);
     if (!out) fail("Cannot write font descriptor");
     out << "info face=\"" << (face->family_name ? face->family_name : "") << "\" size=" << size << " unicode=1\n"
         << "common lineHeight=" << base - face->size->metrics.descender / 64 << " base=" << base << " scaleW=" << width

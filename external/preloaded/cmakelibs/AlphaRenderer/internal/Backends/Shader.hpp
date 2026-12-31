@@ -23,6 +23,7 @@ struct ShaderLimits {
     std::uint32_t storageImages{}, vertexAttributes{16}, vertexStride{2048}, storageBuffers{};
     std::array<std::uint32_t, 2> computeGroup{UINT32_MAX, UINT32_MAX};
     std::uint32_t computeInvocations{UINT32_MAX}, computeResources{UINT32_MAX};
+    std::size_t vertexWords = std::numeric_limits<std::size_t>::max();
     bool operator==(const ShaderLimits&) const = default;
 };
 
@@ -31,6 +32,7 @@ struct VertexStream {
     std::vector<std::uint32_t> widths;
     std::uint32_t stride{};
     std::uint64_t version{};
+    unsigned skinJoints{};
 };
 
 enum class ShaderKind { Float, Int, Bool, Vec2, Vec3, Vec4, Sampler };
@@ -79,6 +81,9 @@ struct ShaderDraw {
     std::span<std::uint32_t> words;
     std::span<const Asset<Texture>*> textures;
     const ShadowPlan* shadows{};
+    // Only validated importer streams opt into the built-in skinning passes.
+    // The material packet owns this entry for the lifetime of the draw.
+    const std::shared_ptr<const VertexStream>* skin{};
 
     std::span<const std::uint32_t> pushConstants() const noexcept {
         return words.subspan(program->uniformWords);

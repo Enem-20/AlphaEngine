@@ -1,9 +1,148 @@
 #pragma once
 
 #include "OriginSession.hpp"
+#include "OriginChanges.hpp"
+#include "OriginInspector.hpp"
 
 namespace Editor {
+inline Status checkOverridePanel(Surface& ui, const std::filesystem::path& dir) {
+    Document doc(dir / "scenes.json");
+    doc.edit.scene().append({"Item", "Rectangle", 12, 13, 8, 8, "#ffffff"});
+    doc.edit.select({0}, 0);
+    if (auto s = Origin::create(doc); !s) return s;
+    doc.edit.object()->color = "#123456";
+    OriginInspector panel;
+    auto click = [&](int x, int y, bool enabled = true) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x), .y=float(y), .pressed=true, .inside=true};
+        return panel.draw(ui, doc, 20, 300, enabled);
+    };
+    panel.open(doc);
+    if (!click(280, 222) || doc.edit.object()->color != "#ffffff")
+        return fail("Inspector override button did not restore the value");
+    doc.undo();
+    if (doc.edit.object()->color != "#123456" || !click(280, 222) || doc.edit.object()->color != "#ffffff")
+        return fail("Inspector override list did not refresh after undo");
+    doc.undo();
+    if (click(280, 222, false) || doc.edit.object()->color != "#123456")
+        return fail("Play allowed overriding a scene value");
+    const auto name = doc.edit.object()->origin;
+    if (auto ok = Origin::insert(doc, name); !ok) return ok;
+    if (auto ok = Origin::insert(doc, name); !ok) return ok;
+    doc.edit.object()->color = "#010203";
+    doc.edit.select({0}, 0);
+    doc.edit.object()->x = 67;
+    panel.open(doc);
+    if (!click(215, 222)) return fail("Apply override button missing");
+    auto published = [&] {
+        const auto& items = doc.edit.scene().objects;
+        auto changes = OriginChanges::inspect(doc);
+        auto source = OriginLibrary(doc).load(name);
+        return source && source->objects.front().color == "#123456" && changes && changes->entries().empty() &&
+               items[0].x == 67 && items[0].color == "#123456" && items[1].color == "#123456" &&
+               items[2].color == "#010203";
+    };
+    if (!published()) return fail("Apply lost an instance override, kept a pin or changed placement");
+    doc.undo();
+    if (!doc.edit.origins.empty() || doc.edit.scene().objects[1].color != "#ffffff")
+        return fail("Undo did not restore all Origin instances");
+    doc.undo(true);
+    if (!published()) return fail("Redo did not restore applied override");
+    doc.undo();
+    panel.open(doc);
+    if (!click(30, 164) || click(280, 222)) return fail("Back left origin overrides open");
+    panel.open(doc);
+    doc.edit.scene().append({"Another", "Rectangle", 34, 23, 10, 10, "#aaaaaa"});
+    doc.edit.select({1}, 1);
+    if (click(280, 222)) return fail("Inspector kept overrides from a different object");
+    ui.begin(nullptr);
+    return {};
+}
+
+inline Status checkOriginOverrides(const std::filesystem::path& dir) {
+    Document doc(dir / "scenes.json");
+    auto& edit = doc.edit;
+    auto& scene = edit.scene();
+    scene.append({"Root", "Rectangle", 20, 20, 16, 16, "#fafafa"});
+    scene.append({"Tip", "Rectangle", 25, 26, 4, 4, "#eeeeee"}, 0);
+    scene.append({"Point", "Rectangle", 29, 28, 1, 1, "#eeeeee"}, 1);
+    scene.objects[0].components.push_back({"Stats", {{"value", 2}, {"bonus", 8}}});
+    edit.select({0}, 0);
+    if (auto s = Origin::create(doc); !s) return s;
+    const auto name = edit.object()->origin;
+    auto& root = *edit.object();
+    root.name = "Custom";
+    root.components.front().fields.front().value = 7;
+    root.components.push_back({"Local", {{"flag", 1}}});
+    root.originOverrides = {"color", "field:Stats:bonus"};
+    auto original = edit.scene();
+    root.x += 10;
+    if (auto s = edit.scene().propagate(original); !s) return s;
+    auto changes = OriginChanges::inspect(doc);
+    if (!changes || changes->entries().size() != 5) return fail("Wrong root override or placement count");
+    auto revert = [&](std::string_view title) -> Status {
+        auto list = OriginChanges::inspect(doc);
+        if (!list) return fail(list.error());
+        for (const auto& change : list->entries())
+            if (change.title() == title) return list->revert(doc, change);
+        return fail("Missing override " + std::string(title));
+    };
+    if (auto s = revert("Stats.value"); !s) return s;
+    auto preserved = [&] {
+        return edit.object()->name == "Custom" && edit.object()->x == 30 &&
+               edit.object()->components.size() == 2 && edit.object()->originOverrides.size() == 2;
+    };
+    auto value = [&] { return edit.object()->components.front().fields.front().value; };
+    if (!preserved() || value() != 2) return fail("Reverting one field changed other overrides");
+    doc.undo();
+    if (!preserved() || value() != 7) return fail("Origin field undo lost its previous value");
+    doc.undo(true);
+    if (!preserved() || value() != 2) return fail("Origin field redo lost its new value");
+    if (auto s = revert("Rectangle.color"); !s) return s;
+    if (auto s = revert("Stats.bonus"); !s) return s;
+    if (!edit.object()->originOverrides.empty()) return fail("Matching overrides remained pinned");
+    if (auto s = revert("Local"); !s) return s;
+    if (edit.object()->components.size() != 1) return fail("Added component remained attached");
+    edit.object()->components.clear();
+    edit.object()->originOverrides.push_back("removed:Stats");
+    if (auto s = revert("Stats"); !s) return s;
+    if (!edit.object()->originOverrides.empty() || edit.object()->components.size() != 1 || value() != 2)
+        return fail("Could not restore removed component");
+    if (auto s = revert("Name"); !s) return s;
+    edit.select({1}, 1);
+    auto before = edit.scene();
+    edit.object()->x += 5;
+    if (auto s = edit.scene().propagate(before); !s) return s;
+    auto movement = OriginChanges::inspect(doc);
+    if (!movement || movement->entries().size() != 1 || movement->entries()[0].title() != "Transform2D.x")
+        return fail("Child placement included parent motion");
+    if (auto s = revert("Transform2D.x"); !s) return s;
+    if (edit.object()->x != 35 || edit.scene().objects[2].x != 39)
+        return fail("Child placement did not follow restored transform");
+    auto head = doc.history().head();
+    if (movement->revert(doc, movement->entries().front()) || doc.history().head() != head)
+        return fail("Stale override changed history");
+    auto source = OriginLibrary(doc).load(name);
+    if (!source || source->objects[0].name != "Root" || source->objects[1].x != 25 || !edit.origins.empty())
+        return fail("Selective revert changed shared Origin");
+    edit.select({0}, 0);
+    edit.object()->name = "Local";
+    edit.object()->components.front().fields.front().value = 19;
+    auto update = OriginChanges::inspect(doc);
+    if (!update || update->entries().size() != 2) return fail("Missing override to publish");
+    if (auto ok = update->apply(doc, update->entries().back()); !ok) return ok;
+    source = OriginLibrary(doc).load(name);
+    auto remaining = OriginChanges::inspect(doc);
+    if (!source || source->objects[0].components.front().fields.front().value != 19 ||
+        source->objects[0].name != "Root" || !remaining || remaining->entries().size() != 1 ||
+        remaining->entries().front().title() != "Name" || edit.object()->name != "Local" ||
+        update->apply(doc, update->entries().front()))
+        return fail("Applying a single field published another change or accepted stale input");
+    return {};
+}
+
 inline Status checkNestedOrigins(const std::filesystem::path& dir) {
+    if (auto s = checkOriginOverrides(dir / "overrides"); !s) return s;
     Document doc(dir / "scenes.json");
     auto create = [&](std::string title, bool child) -> Result<std::string> {
         auto& scene = doc.edit.scene();
@@ -80,6 +219,17 @@ inline Status checkNestedOrigins(const std::filesystem::path& dir) {
     if (auto s = child.sync(); !s) return s;
     if (doc.edit.data.scenes[0].objects[1].color != "#445566" || current().color != "#112233")
         return fail("Coincident parent override lost after nested Origin reload");
+    doc.edit.select({3}, 3);
+    doc.edit.object()->color = "#abbaee";
+    auto overrides = OriginChanges::inspect(doc);
+    if (!overrides || overrides->owner() != tree) return fail("Nested override missed outer definition");
+    auto color = std::ranges::find_if(overrides->entries(), [](const auto& entry) {
+        return entry.title() == "Rectangle.color";
+    });
+    if (color == overrides->entries().end()) return fail("Missing nested color override");
+    if (auto s = overrides->revert(doc, *color); !s) return s;
+    if (current().color != "#112233" || current().material != "materials/local.mat")
+        return fail("Nested field reset bypassed parent overrides");
     doc.edit.select({2}, 2);
     const auto tipId = current().id;
     auto& nested = doc.edit.scene();

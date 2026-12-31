@@ -1,12 +1,14 @@
 #include "ProjectLauncher.hpp"
 #include "ProjectBrowser.hpp"
+#include "ProjectBuild.hpp"
+#include "ProjectCreation.hpp"
 #include "ScrollBar.hpp"
 #include "TextInput.hpp"
 #include "ThemePreference.hpp"
 #include "RecentProjects.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 #include <future>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 #include <optional>
 
 namespace Editor {
@@ -22,10 +24,13 @@ class ProjectPicker {
     std::vector<RecentLabel> labels_;
     int labelWidth_{};
     TextInput input_;
-    CodeDocument address_;
+    enum class Focus { None, Address, Name };
+    Focus focus_ = Focus::Address;
+    CodeDocument address_, name_;
     std::string location_, error_;
-    bool focused_{true};
-    int left_{}, firstFolder_{}, firstRecent_{};
+    bool creating_{};
+    ProjectCreation::Template layout_ = ProjectCreation::Template::Levels;
+    int left_{}, nameLeft_{}, firstFolder_{}, firstRecent_{};
     ScrollBar foldersBar_, recentBar_;
     Path selected_;
 
@@ -49,24 +54,51 @@ class ProjectPicker {
 
     void accept() {
         if (!browse(browser_.resolve(address_.text))) return;
-        if (browser_.isProject()) selected_ = browser_.directory();
+        if (!creating_) {
+            if (browser_.isProject()) selected_ = browser_.directory();
+            return;
+        }
+        if (focus_ == Focus::Address) {
+            focus_ = Focus::Name;
+            return;
+        }
+        if (auto s = ProjectCreation::validate(name_.text); !s) {
+            error_ = s.error();
+            focus_ = Focus::Name;
+            return;
+        }
+        selected_ = browser_.directory() / name_.text;
+    }
+
+    void mode(bool create) {
+        creating_ = create;
+        error_.clear();
+        focus_ = create ? Focus::Name : Focus::Address;
+        if (create) {
+            if (name_.text.empty()) name_.text = "MyGame";
+            name_.move(0);
+            name_.move(name_.text.size(), true);
+        }
     }
 
     void keyboard(Window* window) {
         for (auto& event : input_.take(window)) {
             auto key = event.key.scancode;
             if (key == Key::L && hasModifier(event.key.mod, KeyModifier::Control)) {
-                focused_ = true;
+                focus_ = Focus::Address;
                 address_.move(0);
                 address_.move(address_.text.size(), true);
+            } else if (creating_ && key == Key::Tab) {
+                focus_ = focus_ == Focus::Name ? Focus::Address : Focus::Name;
             } else if (key == Key::Enter || key == Key::NumpadEnter) {
                 if (!event.key.repeat) accept();
                 return;
-            } else if (focused_) {
+            } else if (focus_ != Focus::None) {
                 error_.clear();
+                auto& field = focus_ == Focus::Name ? name_ : address_;
                 if (!event.text.empty())
-                    TextInput::insert(address_, std::move(event.text), true);
-                else if (auto s = TextInput::edit(address_, event.key, window, true); !s)
+                    TextInput::insert(field, std::move(event.text), true);
+                else if (auto s = TextInput::edit(field, event.key, window, true); !s)
                     error_ = s.error();
             }
         }
@@ -129,7 +161,7 @@ class ProjectPicker {
     void folders(Surface& ui, Box box) {
         constexpr int height = 35;
         const auto& folders = browser_.folders();
-        ui.text({box.x, box.y - 34, box.w, 28}, "Folders", Palette::heading);
+        ui.text({box.x, box.y - 34, box.w, 28}, creating_ ? "Choose a parent folder" : "Folders", Palette::heading);
         ui.fill(box, Palette::panel);
         const int count = int(folders.size()), rows = box.h / height;
         firstFolder_ += ui.scroll(box);
@@ -144,8 +176,9 @@ class ProjectPicker {
             const auto tint = entry.project ? Palette::heading : Palette::muted;
             ui.fill({x, y - 2, 7, 3}, tint);
             ui.fill({x, y, 15, 11}, tint);
-            ui.text({x + 24, row.y, row.w - (entry.project ? 138 : 65), height}, entry.name);
-            if (entry.project) {
+            const bool open = entry.project && !creating_;
+            ui.text({x + 24, row.y, row.w - (open ? 138 : 65), height}, entry.name);
+            if (open) {
                 if (ui.button({row.x + row.w - 95, row.y + 4, 90, height - 8}, "Open", true)) {
                     if (browse(entry.path) && browser_.isProject()) selected_ = browser_.directory();
                     return;
@@ -162,28 +195,60 @@ class ProjectPicker {
   public:
     ProjectPicker() {
         browse(ProjectBrowser::initial());
-        if (auto s = recent_.load(); !s) std::cerr << s.error() << '\n';
+        if (auto s = recent_.load(); !s) Alpha::IO::err() << s.error() << '\n';
     }
 
-    void failed() { error_ = "Cannot build the game module. Check the build output and try again."; }
+    bool creating() const { return creating_; }
+    auto layout() const { return layout_; }
+    void cancel() { mode(false); }
+    void failed(std::string error) { error_ = std::move(error); }
+    void created(const Path& path) {
+        mode(false);
+        browse(path);
+    }
 
     Result<Path> frame(Surface& ui, Window* window) {
         const int margin = ui.width < 600 ? 12 : 26;
         const int width = ui.width - margin * 2;
         const int bottom = ui.height - 60;
         Box field{margin + 120, 72, width - 120, 34};
-        if (ui.mouse.pressed) focused_ = ui.hover(field);
-        if (auto s = input_.listen(focused_, window); !s) return fail(s.error());
+        Box name{margin + 120, 118, width - 318, 34};
+        if (ui.mouse.pressed)
+            focus_ = ui.hover(field) ? Focus::Address : creating_ && ui.hover(name) ? Focus::Name : Focus::None;
+        if (auto s = input_.listen(focus_ != Focus::None, window); !s) return fail(s.error());
         if (!ui.gestures.files.empty())
             browse(browser_.resolve(ui.gestures.files.front().path));
         else
             keyboard(window);
-        ui.textWithFont({margin, 12, width, 44}, "Open project", Palette::text, "", 25);
-        if (width > 485)
-            ui.text({ui.width - margin - 216, 17, 216, 34}, "Ctrl+L    Enter a folder path", Palette::muted);
+        if (ui.button({ui.width - margin - 140, 17, 140, 34}, creating_ ? "Back" : "New project", !creating_))
+            mode(!creating_);
+        ui.textWithFont({margin, 12, width - 148, 44}, creating_ ? "New project" : "Open project", Palette::text, "", 25);
+        if (width > 575)
+            ui.text({ui.width - margin - 368, 17, 216, 34}, "Ctrl+L    Enter a folder path", Palette::muted);
         if (ui.button({margin, 72, 50, 34}, "Up")) browse(browser_.directory().parent_path());
         if (ui.button({margin + 56, 72, 58, 34}, "Home")) browse(ProjectBrowser::home());
-        TextInput::field(ui, field, address_, left_, focused_, "Project folder");
+        TextInput::field(ui, field, address_, left_, focus_ == Focus::Address,
+                         creating_ ? "Parent folder" : "Project folder");
+        const Box action{ui.width - margin - 140, bottom, 140, 36};
+        Box status{margin, bottom, width - 152, 36};
+        if (creating_) {
+            using Template = ProjectCreation::Template;
+            ui.text({margin, name.y, 115, name.h}, "Project name", Palette::heading);
+            TextInput::field(ui, name, name_, nameLeft_, focus_ == Focus::Name, "MyGame");
+            if (ui.button({ui.width - margin - 186, name.y, 90, name.h}, "Levels", layout_ == Template::Levels))
+                layout_ = Template::Levels;
+            if (ui.button({ui.width - margin - 90, name.y, 90, name.h}, "Empty", layout_ == Template::Empty))
+                layout_ = Template::Empty;
+            ui.text({margin, 155, width, 28}, layout_ == Template::Levels ?
+                        "Sample scenes: Harbor and Beacon (2D), Lookout (3D)." :
+                        "Start with one blank scene.", Palette::secondary);
+            folders(ui, {margin, 222, width, std::max(0, bottom - 237)});
+            if (!error_.empty()) ui.text(status, error_, Palette::error);
+            else if (auto s = ProjectCreation::validate(name_.text); !s) ui.text(status, s.error(), Palette::muted);
+            else ui.text(status, "New folder: " + name_.text, Palette::secondary);
+            if (ui.button(action, "Create and open", true)) accept();
+            return std::exchange(selected_, Path{});
+        }
         const int recentWidth = recent_.paths().empty() || width < 535 ? 0 : std::min(330, width * 2 / 5);
         const int offset = recentWidth ? recentWidth + 20 : 0;
         const int height = std::max(0, bottom - 166);
@@ -191,7 +256,6 @@ class ProjectPicker {
         folders(ui, {margin + offset, 151, width - offset, height});
         const bool typed = address_.text != location_;
         const bool project = browser_.isProject() && !typed;
-        Box status{margin, bottom, width - 152, 36};
         if (!error_.empty())
             ui.text(status, error_, Palette::error);
         else if (project)
@@ -199,7 +263,7 @@ class ProjectPicker {
                     Palette::success);
         else
             ui.text(status, "Drop a project folder here or browse to game.features.cmake.", Palette::secondary);
-        if (ui.button({ui.width - margin - 140, bottom, 140, 36}, typed ? "Go to path" : "Open project",
+        if (ui.button(action, typed ? "Go to path" : "Open project",
                       project || typed, project || typed))
             accept();
         return std::exchange(selected_, Path{});
@@ -225,8 +289,10 @@ Result<bool> launchProjects(const char* executable, Game::Launch options,
     ui.preset = &editorThemes[ThemePreference{}.load()].colors;
     ui.requestedScale = ThemePreference{}.loadScale();
     ProjectPicker picker;
+    std::future<Status> generating;
     std::future<bool> building;
-    bool opened = false;
+    bool opened = false, newProject = false;
+    Path pending;
     std::string projectName;
     std::optional<CursorShape> cursor;
     auto result = Game::loop(*game, options, [&](float dt) -> Status {
@@ -234,25 +300,46 @@ Result<bool> launchProjects(const char* executable, Game::Launch options,
         auto* main = window ? &*window : nullptr;
         ui.begin(main, 600, 360);
         ui.fill({0, 0, ui.width, ui.height}, Palette::background);
-        if (building.valid()) {
+        if (generating.valid() || building.valid()) {
             ui.textWithFont({12, ui.height / 2 - 48, ui.width - 24, 40}, projectName, Palette::heading, "", 23, true);
-            ui.text({12, ui.height / 2, ui.width - 24, 32}, "Preparing assets and building the game module...",
+            ui.text({12, ui.height / 2, ui.width - 24, 32}, generating.valid() ?
+                        "Creating a project from the editor SDK..." : "Preparing assets and building the game module...",
                     Palette::secondary, true);
-            if (building.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            if (generating.valid()) {
+                if (generating.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    if (auto s = generating.get(); !s)
+                        picker.failed(s.error());
+                    else {
+                        picker.created(pending);
+                        building = std::async(std::launch::async, std::cref(prepare), pending);
+                    }
+                }
+            } else if (building.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 opened = building.get();
                 if (opened)
                     game->requestQuit();
                 else
-                    picker.failed();
+                    picker.failed(newProject ? "Project saved. Build failed. Check output and reopen." :
+                                               "Cannot build the game module. Check the build output.");
             }
-        } else if (main && main->isKeyPressed(Key::Escape))
-            game->requestQuit();
-        else {
+        } else if (main && main->isKeyPressed(Key::Escape)) {
+            if (picker.creating()) picker.cancel();
+            else game->requestQuit();
+        } else {
             auto path = picker.frame(ui, main);
             if (!path) return fail(path.error());
             if (!path->empty()) {
-                projectName = ProjectBrowser::display(path->filename());
-                building = std::async(std::launch::async, std::cref(prepare), std::move(*path));
+                pending = std::move(*path);
+                projectName = ProjectBrowser::display(pending.filename());
+                newProject = picker.creating();
+                if (newProject) {
+                    generating = std::async(std::launch::async, [pending, layout = picker.layout()]() -> Status {
+                        auto sdk = ProjectBuild::localSdk();
+                        if (!sdk) return fail(sdk.error());
+                        return ProjectCreation::create(pending, layout, *sdk);
+                    });
+                } else
+                    building = std::async(std::launch::async, std::cref(prepare), pending);
             }
         }
         // Only the focused window owns the system cursor. Offscreen windows
@@ -265,6 +352,7 @@ Result<bool> launchProjects(const char* executable, Game::Launch options,
         if (auto s = ui.finish(); !s) return s;
         return game->tick(dt);
     });
+    if (generating.valid()) generating.wait();
     if (building.valid()) building.wait();
     auto stopped = game->shutdown();
     if (!result) return fail(result.error());

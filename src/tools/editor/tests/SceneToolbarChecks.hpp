@@ -1,9 +1,29 @@
 #pragma once
 
 #include "SceneController.hpp"
+#include "ScenePalette.hpp"
 
 namespace Editor {
 inline Status checkSceneToolbar(Surface& ui) {
+    {
+        Document target({});
+        SceneEdits edits{target};
+        for (auto action : {HierarchyAction::Pyramid, HierarchyAction::PointLight, HierarchyAction::ReflectionProbe}) {
+            auto item = ScenePalette::create(action);
+            item.x = 150;
+            auto added = ScenePalette::insert(edits, std::move(item));
+            if (!added) return fail(added.error());
+        }
+        auto& items = target.edit.scene().objects;
+        if (items.size() != 4 || !items.front().hasCamera() || items[1].parts.shape != "Pyramid" ||
+            items[2].x != 150 || items[2].bits("Light3D", "kind", 0) != Light3D::Point ||
+            items[3].components.front().type != "ReflectionProbe3D")
+            return fail("Incorrect palette object or missing camera");
+        Authoring::SceneLighting lights;
+        if (auto ok = lights.prepare(items, ~0u); !ok) return ok;
+        target.undo();
+        if (target.edit.scene().objects.size() != 3) return fail("Palette undo removed the wrong objects");
+    }
     WorldStepLabels units;
     if (units.get(1, "")[4] != "0.25" || units.get(1, "m")[4] != "0.25 m" ||
         units.get(2.5, "ft")[1] != "0.0625 ft" || units.get(2, "ft")[1] != "0.05 ft")
@@ -84,8 +104,15 @@ inline Status checkSceneToolbar(Surface& ui) {
     edit.object()->components.push_back({"Light3D",{{"baked",1}}});
     if (!click(&SceneToolbar::bake).w || !edit.object()->bits("Surface3D","baked",0))
         return fail("Scene toolbar did not bake the selected light");
+    if (edit.object()->bits("Surface3D","alphaCutoff",999)!=0)
+        return fail("Baked surface is missing its alpha threshold");
+    for (auto& component:edit.object()->components)
+        if (component.type=="Surface3D")
+            for (auto& field:component.fields) if (field.name=="alphaCutoff") field.value=128;
     if (!click(&SceneToolbar::clearBake).w || edit.object()->bits("Surface3D","baked",0))
         return fail("Scene toolbar did not clear baked light");
+    if (edit.object()->bits("Surface3D","alphaCutoff",0)!=128)
+        return fail("Clearing baked light reset the alpha threshold");
     click(&SceneToolbar::camera);
     click(&SceneToolbar::focus);
     if (!scene.navigation.reset || !scene.navigation.focus)

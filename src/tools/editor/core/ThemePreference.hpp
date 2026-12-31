@@ -3,7 +3,7 @@
 #include "EditorThemes.hpp"
 #include <Alpha/Engine/SaveFile.hpp>
 #include <Alpha/Engine/System.hpp>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Editor {
 struct EditorScale {
@@ -34,7 +34,7 @@ class ThemePreference {
 
     int load() const {
         char id[40]{};
-        if (std::ifstream(file_) >> id) {
+        if (Alpha::IO::InputFile(file_) >> id) {
             for (int i = 0; i < int(std::size(editorThemes)); ++i)
                 if (editorThemes[i].id == id) return i;
         }
@@ -46,9 +46,9 @@ class ThemePreference {
     }
     int loadScale() const {
         if (file_.empty()) return 0;
-        std::ifstream input(scaleFile());
+        Alpha::IO::InputFile input(scaleFile());
         int percent{};
-        if (!(input >> percent) || !(input >> std::ws).eof() || !validScale(percent)) return 0;
+        if (!(input >> percent) || !input.atEnd() || !validScale(percent)) return 0;
         return percent;
     }
     Alpha::Engine::Status saveScale(int percent) const {

@@ -1,4 +1,5 @@
 #pragma once
+#include <Alpha/Contracts/IO.hpp>
 #include "AssetDrop.hpp"
 #include "Project.hpp"
 #include "ProjectIndex.hpp"
@@ -43,7 +44,7 @@ struct AssetOpening {
         if (model) return {Kind::Info, drag, "Drag model onto a scene"};
         if (!large && editable(path)) return {Kind::Text, drag};
         if (!large) {
-            std::ifstream stream(path, std::ios::binary);
+            Alpha::IO::InputFile stream(path, Alpha::IO::binary);
             char header[8192];
             stream.read(header, sizeof header);
             if ((stream || stream.eof()) && !std::string_view(header, stream.gcount()).contains('\0'))

@@ -1,4 +1,6 @@
+#include <Alpha/Contracts/IO.hpp>
 #include "import/ImportCache.hpp"
+#include "import/SplineImport.hpp"
 #include <Alpha/Engine/Authoring/AnimationHeader.hpp>
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/Authoring/CharacterImpostor.hpp>
@@ -21,7 +23,7 @@ struct Converter {
         const auto bounds=StaticMeshLod::bounds(mesh.vertices);
         const auto prefix=source.prefix();
         auto count=mesh.indices.size();
-        for (unsigned level=1;level<=2;++level) {
+        for (unsigned level=1;level<=StaticMeshLod::importedLevels;++level) {
             auto data=source.simplify<ModelImport::Buffer>(bounds,level);
             if (data.indices.empty() || data.indices.size()>=count) continue;
             count=data.indices.size();
@@ -79,7 +81,7 @@ struct Converter {
     Status geometry(Batch& batch,ModelImport& model,const std::string& stem) const {
         const auto name="models/"+stem;
         batch.dependencies.insert(batch.dependencies.end(),model.dependencies.begin(),model.dependencies.end());
-        if (!model.warning.empty()) std::cerr<<stem<<": "<<model.warning<<'\n';
+        if (!model.warning.empty()) Alpha::IO::err()<<stem<<": "<<model.warning<<'\n';
         Json::Array parts;
         unsigned index{};
         for (auto& piece : model.parts) {
@@ -273,6 +275,7 @@ Status run(const Path& root,const Path& output,Text platform,const Path& executa
                                                     o.fps,o.maxVertices,o.maxBones,o.influences,o.generateLods});
     if (!profile) return fail(profile.error());
     Cache cache(root,output,"v1:"+digest(executable)+":"+*profile);
+    if (auto status=SplineImport::run(root,cache); !status) return status;
     std::vector<std::string> clips,others;
     for (std::string folder : {"assets/animations","animation-sources","imports","assets/models"}) {
         if (folder=="assets/models" && !o.includeModels) continue;
@@ -320,7 +323,7 @@ int importAssets(const char* root,const char* output,const char* platform,const 
     auto result=imports::run(imports::fs::absolute(root).lexically_normal(),
                              imports::fs::absolute(output).lexically_normal(),platform,executable);
     if (result) return 0;
-    std::cerr<<"Asset import: "<<result.error()<<'\n';
+    Alpha::IO::err()<<"Asset import: "<<result.error()<<'\n';
     return 1;
 }
 

@@ -14,24 +14,40 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <numbers>
 
 namespace {
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Render;
 
+template<class T>
+concept RenderProfile = std::assignable_from<T&, const T&> && requires(const T& profile) {
+    { profile.priority } -> std::convertible_to<int>;
+};
+
 struct State {
-    template<class Profile> struct Selection {
+    template<RenderProfile Profile> struct Selection {
         Profile profile;
         std::uint64_t id{};
         bool accepts(std::uint64_t candidate, int priority) const noexcept {
             return !id || priority > profile.priority || (priority == profile.priority && candidate < id);
+        }
+        bool choose(std::uint64_t candidate, const Profile* value) {
+            if (!value || !accepts(candidate, value->priority)) return false;
+            profile = *value;
+            id = candidate;
+            return true;
+        }
+        void select(const Selection*& winner) const noexcept {
+            if (id && (!winner || winner->accepts(id, profile.priority))) winner = this;
         }
     };
     const Host& host;
     struct alignas(64) Options {
         Selection<GraphicsProfile> style;
         Selection<RenderQuality> quality;
+        BakedLighting3D baked;
     };
     std::vector<Options> profiles;
     FilmPlan film;
@@ -81,20 +97,16 @@ struct State {
         if (renderer.backend() == GraphicsBackend::None) return {};
         const Selection<GraphicsProfile>* choice = nullptr;
         const Selection<RenderQuality>* quality = nullptr;
-        for (auto& options : profiles) {
-            auto select = [](auto& selected, auto& candidate) {
-                if (candidate.id && (!selected || selected->accepts(candidate.id, candidate.profile.priority)))
-                    selected = &candidate;
-            };
-            select(choice,options.style);
-            select(quality,options.quality);
+        for (const auto& options : profiles) {
+            options.style.select(choice);
+            options.quality.select(quality);
         }
         auto style = choice ? plan.style(choice->profile) : plan.style();
+        const auto& caps = renderer.limits();
         RenderQuality q;
         const bool invalid = quality && !quality->profile.valid();
         if (quality && !invalid) {
             q = quality->profile;
-            const auto& caps = renderer.limits();
             const bool modern = renderer.backend() == GraphicsBackend::OpenGL33 || renderer.usesSpirv();
             if (!modern || caps.words < pbr::words || caps.samplers < 3) {
                 q.perPixel = false;
@@ -108,7 +120,14 @@ struct State {
                 q.saturation = q.contrast = 1;
             }
         }
-        for (auto& options : profiles) options.style.id = options.quality.id = 0;
+        BakedLighting3D* baked = nullptr;
+        for (auto& options : profiles) {
+            options.style.id = options.quality.id = 0;
+            if (&options.quality == quality && !invalid && options.baked.field &&
+                options.baked.intensity && caps.samplers >= 4)
+                baked = &options.baked;
+            else options.baked.field.reset();
+        }
         auto geometry = meshes.begin(host, scene, plan.passes(), q);
         auto* capture = host.frame ? host.frame->capture : nullptr;
         // Profiling must not freeze or replay the frame debugger's draw list.
@@ -116,9 +135,10 @@ struct State {
         if (costs) capture = nullptr;
         // FrameOverlay uses draw offsets as IDs. Never charge these to scene objects.
         const auto lastSceneCount = costs ? scene.shards.back().quads.size() : 0;
+        if (host.frame && (host.frame->pageCount || host.frame->atlas.width)) renderer.reclaimAtlases();
         auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
         const auto beforeOverlay = capture ? scene.shards.back().quads.size() : 0;
-        auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), renderer.limits(),
+        auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), caps,
                                           &meshes.projections(), plan.passes());
         catalog.refresh(host);
         bool rejected = false;
@@ -126,7 +146,8 @@ struct State {
             rejected |= shard.rejected;
             shard.rejected = false;
         }
-        auto shading = meshes.finish(host, scene, q, geometry && frame && resolved && !rejected && !invalid);
+        auto shading = meshes.finish(host, scene, q, geometry && frame && resolved && !rejected && !invalid,baked);
+        if (baked) baked->field.reset();
         if (invalid) return fail("Invalid RenderQuality");
         if (!geometry) return geometry;
         if (!shading) return shading;
@@ -191,17 +212,15 @@ void gather(State& state, const View* object, std::size_t index) noexcept {
         const auto* view = object->template get<CameraView>();
         state.meshes.camera(index, object->id, *camera, t, view ? *view : CameraView{});
     }
-    auto choose = [&](auto& selection,const auto* value) {
-        if (value && selection.accepts(object->id, value->priority)) {
-            selection.profile = *value;
-            selection.id = object->id;
-        }
-    };
-    choose(state.profiles[index].style,profile);
+    auto& options = state.profiles[index];
+    options.style.choose(object->id, profile);
     const auto reader = object->components;
     if (reader.find && reader.count && (reader.count > 1 || !sources)) {
         auto option = reader.find(reader.context, RenderQuality::type);
-        choose(state.profiles[index].quality,static_cast<const RenderQuality*>(option.instance));
+        if (options.quality.choose(object->id, static_cast<const RenderQuality*>(option.instance))) {
+            auto view=reader.find(reader.context,BakedLighting3D::type);
+            options.baked=view.instance?*static_cast<const BakedLighting3D*>(view.instance):BakedLighting3D{};
+        }
     }
     if (!sources) return;
     auto& shard = state.scene.shards[index];

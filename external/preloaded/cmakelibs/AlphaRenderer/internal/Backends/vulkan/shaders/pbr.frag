@@ -7,6 +7,13 @@ layout(set=1,binding=2) uniform sampler2D skyCube;
 #ifdef ALPHA_CLUSTERED
 layout(set=1,binding=3) uniform sampler2D lightGrid;
 #endif
+#ifdef ALPHA_BAKED
+#ifdef ALPHA_CLUSTERED
+layout(set=1,binding=4) uniform sampler2D lightAtlas;
+#else
+layout(set=1,binding=3) uniform sampler2D lightAtlas;
+#endif
+#endif
 layout(location=0) flat in vec4 alphaTint;
 layout(location=1) in vec2 alphaUV;
 layout(location=2) in vec3 alphaNormal;

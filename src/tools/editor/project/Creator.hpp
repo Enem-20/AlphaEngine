@@ -4,6 +4,7 @@
 #include "Surface.hpp"
 #include "WidgetFields.hpp"
 #include "StyleDraft.hpp"
+#include "SplineDraft.hpp"
 #include <filesystem>
 #include <utility>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -26,10 +27,11 @@ class Creator {
                                       {"Material", "assets/materials", ".mat", "NewMaterial"},
                                       {"Palette Texture", "assets/materials", ".material.json", "NewTexture"},
                                       {"Dialogue Graph", "assets/dialogues", ".json", "NewDialogue"},
-                                      {"UI Style", "assets/ui/styles", ".style.json", "NewStyle"}};
+                                      {"UI Style", "assets/ui/styles", ".style.json", "NewStyle"},
+                                      {"3D Spline", "assets/splines", ".spline.json", "NewSpline"}};
 
   public:
-    enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph, Style } kind{};
+    enum Kind { Component, Script, Screen, Shader, Material, Palette, Graph, Style, Spline } kind{};
     static inline const auto& widgets = WidgetFields::controls();
     unsigned widget{};
     bool active{};
@@ -53,6 +55,7 @@ class Creator {
     }
     std::string source(unsigned slot = 0) const {
         switch (kind) {
+        case Spline: return {}; // The scene is supplied by save().
         case Style:
             return StyleDraft::create(name);
         case Graph:
@@ -119,12 +122,17 @@ class Creator {
         }
         return Alpha::Engine::createDocumentFile(file, source);
     }
-    Status save(unsigned slot = 0) const {
+    Status save(unsigned slot = 0, std::string_view scene = {}, Vec3 center = {}) const {
         auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
         if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char c) {
                 return letter(c) || c == '_' || (c >= '0' && c <= '9');
             }))
             return fail("Use letters, digits and underscores, starting with a letter");
+        if (kind == Spline) {
+            auto text = SplineDraft::create(path().parent_path(), scene, center);
+            if (!text) return fail(text.error());
+            return create(path(), *text);
+        }
         if (kind != Component) return create(path(), source(slot));
         if (occupied()) return fail("Component header or implementation already exists");
         const auto header = path();
@@ -155,12 +163,13 @@ class Creator {
                 focus.clear();
             }
         }
-        field(329, "File", name);
-        ui.text({x, 360, w, 24}, path().lexically_relative(root_).generic_string(), Palette::muted);
+        constexpr int first = 89 + 30 * std::size(kinds);
+        field(first, "File", name);
+        ui.text({x, first + 31, w, 24}, path().lexically_relative(root_).generic_string(), Palette::muted);
         const bool attach = selected && kind <= Screen;
-        int y = 393;
+        int y = first + 64;
         if (kind == Component) {
-            ui.text({x, 384, w, 24}, implementation().lexically_relative(root_).generic_string(), Palette::muted);
+            ui.text({x, first + 55, w, 24}, implementation().lexically_relative(root_).generic_string(), Palette::muted);
             y += 24;
         }
         if (kind == Screen) {

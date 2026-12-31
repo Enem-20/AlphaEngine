@@ -36,7 +36,9 @@ struct CharacterController3D {
         return moveOn(world, start, displacement, filter);
     }
     // Scene adapters can combine primitive sweeps with mesh and convex casts.
-    CharacterMotion3D moveOn(const auto& world, Vec3 start, Vec3 displacement, QueryFilter filter = {}) const {
+    template<class Contact = std::nullptr_t>
+    CharacterMotion3D moveOn(const auto& world, Vec3 start, Vec3 displacement, QueryFilter filter = {},
+                             Contact&& contact = nullptr) const {
         using namespace query;
         CharacterMotion3D out{start};
         if (!valid() || !std::isfinite(dot(displacement, displacement)) || !std::isfinite(dot(start, start))) {
@@ -112,6 +114,10 @@ struct CharacterController3D {
                 }
                 // A steep positive normal must never convert horizontal input into climbing.
                 if (n.y > 0) {
+                    // A downhill response can redirect the remaining leg of
+                    // the sweep. Other obstacles still constrain that leg.
+                    if constexpr (requires { contact.slide(n, remaining); })
+                        if (contact.slide(n, remaining)) continue;
                     n.y = 0;
                     n = mul(n, 1 / length(n));
                 }

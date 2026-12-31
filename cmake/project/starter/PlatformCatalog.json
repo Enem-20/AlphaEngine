@@ -64,6 +64,156 @@
         "ON"
       ]
     },
+    "linux_aarch64": {
+      "name": "Linux ARM64",
+      "target": "linux-aarch64",
+      "arch": "aarch64",
+      "abi": "gnu",
+      "triple": "aarch64-linux-gnu",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "ARM64",
+        "SDK": "External toolchain + sysroot",
+        "Output": "Static library"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static SDK",
+        "HOT_RELOAD": "Static SDK",
+        "LUA": "LuaJIT not bundled",
+        "GAMEPAD": "No desktop input backend in the library SDK",
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    },
+    "linux_armv7": {
+      "name": "Linux ARM32",
+      "target": "linux-armv7",
+      "arch": "armv7",
+      "abi": "gnueabihf",
+      "triple": "arm-linux-gnueabihf",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "ARMv7",
+        "SDK": "External toolchain + sysroot",
+        "Output": "Static library"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static SDK",
+        "HOT_RELOAD": "Static SDK",
+        "LUA": "LuaJIT not bundled",
+        "GAMEPAD": "No desktop input backend in the library SDK",
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    },
+    "windows_aarch64": {
+      "name": "Windows ARM64",
+      "target": "windows-aarch64",
+      "arch": "aarch64",
+      "abi": "mingw-ucrt",
+      "triple": "aarch64-w64-mingw32",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "ARM64",
+        "SDK": "External toolchain + sysroot",
+        "Output": "Static library"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static SDK",
+        "HOT_RELOAD": "Static SDK",
+        "LUA": "LuaJIT not bundled",
+        "GAMEPAD": "No desktop input backend in the library SDK",
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    },
+    "windows_armv7": {
+      "name": "Windows ARM32 (legacy)",
+      "target": "windows-armv7",
+      "arch": "armv7",
+      "abi": "mingw-ucrt",
+      "triple": "armv7-w64-mingw32",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "ARMv7",
+        "SDK": "Legacy Windows ARM32 SDK + compatible C++23 toolchain",
+        "Output": "Static library"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static SDK",
+        "HOT_RELOAD": "Static SDK",
+        "LUA": "LuaJIT not bundled",
+        "GAMEPAD": "No desktop input backend in the library SDK",
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    },
+    "android_aarch64": {
+      "name": "Android ARM64",
+      "target": "android-aarch64",
+      "arch": "aarch64",
+      "abi": "arm64-v8a",
+      "triple": "aarch64-linux-android",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "ARM64",
+        "SDK": "Android NDK",
+        "Output": "Native library"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static SDK",
+        "HOT_RELOAD": "Static SDK",
+        "LUA": "LuaJIT not bundled",
+        "GAMEPAD": "No desktop input backend in the library SDK",
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    },
+    "android_armv7": {
+      "name": "Android ARM32",
+      "target": "android-armv7",
+      "arch": "armv7",
+      "abi": "armeabi-v7a",
+      "triple": "armv7a-linux-androideabi",
+      "entry": "DESKTOP",
+      "runtime": "HOSTED",
+      "facts": {
+        "CPU": "ARMv7",
+        "SDK": "Android NDK",
+        "Output": "Native library"
+      },
+      "blocked": {
+        "SCRIPT_MODULES": "Static SDK",
+        "HOT_RELOAD": "Static SDK",
+        "LUA": "LuaJIT not bundled",
+        "GAMEPAD": "No desktop input backend in the library SDK",
+        "PS1_COMPACT": "PS1 toolchain only",
+        "PS1_OMIT_SOURCES": "PS1 asset pack only"
+      },
+      "physics": [
+        "PORTABLE"
+      ]
+    },
     "ps1": {
       "name": "PlayStation 1",
       "buildSuffix": "Disc",

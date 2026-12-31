@@ -1,0 +1,18 @@
+#pragma once
+// GCC's freestanding headers intentionally exclude <cstring>. These operations
+// are supplied by Memory.cpp and do not require newlib or a heap.
+#include <cstddef>
+extern "C" {
+void* memcpy(void*, const void*, std::size_t);
+void* memmove(void*, const void*, std::size_t);
+void* memset(void*, int, std::size_t);
+int memcmp(const void*, const void*, std::size_t);
+std::size_t strlen(const char*);
+}
+namespace std {
+using ::memcpy;
+using ::memmove;
+using ::memset;
+using ::memcmp;
+using ::strlen;
+}

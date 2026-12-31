@@ -10,7 +10,7 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <sched.h>
 #include <string>
 #endif
@@ -21,7 +21,7 @@ constexpr std::uint64_t MiB = 1024 * 1024;
 
 #if defined(__linux__)
 std::uint64_t availableMemory() {
-    std::ifstream info("/proc/meminfo");
+    Alpha::IO::InputFile info("/proc/meminfo");
     std::string key;
     while (info >> key) {
         if (key == "MemAvailable:") {
@@ -29,7 +29,7 @@ std::uint64_t availableMemory() {
             if (info >> kib) return kib / 1024;
             break;
         }
-        info.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        info.ignore(std::numeric_limits<std::size_t>::max(), '\n');
     }
     return 0;
 }
@@ -37,17 +37,17 @@ std::uint64_t availableMemory() {
 void applyCgroup(HostResources& resources, const std::filesystem::path& directory) {
     // Numeric extraction skips absent controllers and the literal "max".
     std::uint64_t quota{}, period{};
-    if (std::ifstream(directory / "cpu.max") >> quota >> period && period)
+    if (Alpha::IO::InputFile(directory / "cpu.max") >> quota >> period && period)
         resources.processors = std::min<std::uint64_t>(resources.processors, quota / period);
 
     auto limit = std::numeric_limits<std::uint64_t>::max();
     for (auto name : {"memory.max", "memory.high"}) {
         std::uint64_t bytes{};
-        if (std::ifstream(directory / name) >> bytes) limit = std::min(limit, bytes);
+        if (Alpha::IO::InputFile(directory / name) >> bytes) limit = std::min(limit, bytes);
     }
     if (limit == std::numeric_limits<std::uint64_t>::max()) return;
     std::uint64_t used{};
-    if (std::ifstream(directory / "memory.current") >> used)
+    if (Alpha::IO::InputFile(directory / "memory.current") >> used)
         resources.availableMiB = std::min(resources.availableMiB, (limit - std::min(limit, used)) / MiB);
     else
         resources.availableMiB = 0;
@@ -55,9 +55,9 @@ void applyCgroup(HostResources& resources, const std::filesystem::path& director
 
 void applyCgroupHierarchy(HostResources& resources) {
     const std::filesystem::path root("/sys/fs/cgroup");
-    std::ifstream groups("/proc/self/cgroup");
+    Alpha::IO::InputFile groups("/proc/self/cgroup");
     std::string line;
-    while (std::getline(groups, line)) {
+    while (Alpha::IO::getline(groups, line)) {
         if (!line.starts_with("0::/")) continue;
         auto relative = std::filesystem::path(line.substr(3)).lexically_normal().relative_path();
         // Each ancestor can have a tighter quota or less remaining headroom.

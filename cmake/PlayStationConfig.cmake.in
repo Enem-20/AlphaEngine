@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/SDKVersion.cmake")
+alpha_check_project_sdk("${CMAKE_CURRENT_LIST_DIR}" "${PROJECT_SOURCE_DIR}")
 if(ALPHA_EXPECTED_SDK_TARGET)
     include("${CMAKE_CURRENT_LIST_DIR}/SDKManifest.cmake")
     string(TOLOWER "${CMAKE_BUILD_TYPE}" sdk_config)

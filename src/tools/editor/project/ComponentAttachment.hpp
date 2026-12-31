@@ -43,9 +43,10 @@ struct ComponentAttachment {
         }
         if (std::ranges::find(object.components, entry.type, &Component::type) != object.components.end())
             return Check::Duplicate;
+        if (!Authoring::SceneSchema::supports(object, entry.type)) return Check::Forbidden;
         if (entry.type.empty() || (entry.type == "Camera3D" && !object.spatial()) ||
             (entry.type == "RigidBody2D" && object.spatial()) ||
-            ((entry.type == "RigidBody3D" || Authoring::SceneSchema::requiresSpatialObject(entry.type)) &&
+            (entry.type == "RigidBody3D" &&
              (!object.spatial() || object.parts.legacyCamera)) ||
             (doc.catalog && !doc.catalog->allow(entry, object.components)))
             return Check::Forbidden;

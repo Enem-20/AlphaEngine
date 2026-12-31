@@ -1,6 +1,7 @@
 #pragma once
 
 #if !ALPHA_PS1
+#include <Alpha/Contracts/IO.hpp>
 #include <Alpha/Contracts/LuaDebug.hpp>
 #include <algorithm>
 #include <cstdlib>
@@ -18,7 +19,7 @@ class DebugTransport {
     bool pause_{};
 
     std::string command(Id stop) const {
-        std::ifstream input(folder_ / "command", std::ios::binary);
+        Alpha::IO::InputFile input(folder_ / "command", Alpha::IO::binary);
         Id token{};
         std::string action;
         if (input >> token >> action && token == stop) return action;
@@ -59,7 +60,7 @@ class DebugTransport {
         }
         std::error_code ec;
         pause_ = std::filesystem::exists(folder_ / "pause", ec);
-        std::ifstream input(folder_ / "points", std::ios::binary);
+        Alpha::IO::InputFile input(folder_ / "points", Alpha::IO::binary);
         Id revision{};
         if (!(input >> revision) || revision == pointRevision_) return;
         decltype(sources_) sources;
@@ -87,9 +88,9 @@ class DebugTransport {
         if (!publish(folder_ / "state", [&](auto& out) {
             out << stop << ' ' << frames.size() << '\n';
             for (const auto& frame : frames) {
-                out << frame.source << ' ' << frame.line << ' ' << std::quoted(frame.name) << ' ' << frame.locals.size() << '\n';
+                out << frame.source << ' ' << frame.line << ' ' << Alpha::IO::quoted(frame.name) << ' ' << frame.locals.size() << '\n';
                 for (const auto& [name, value] : frame.locals)
-                    out << std::quoted(name) << ' ' << std::quoted(value) << '\n';
+                    out << Alpha::IO::quoted(name) << ' ' << Alpha::IO::quoted(value) << '\n';
             }
         })) {
             std::filesystem::remove(claim, ec);

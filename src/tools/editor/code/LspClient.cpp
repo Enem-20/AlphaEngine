@@ -1,4 +1,5 @@
 #include "LspClient.hpp"
+#include "CppIndex.hpp"
 #include "LspProtocol.hpp"
 #include "LspSemantic.hpp"
 #include "LspTransport.hpp"
@@ -393,7 +394,7 @@ struct LspClient::State {
 LspClient::LspClient() = default;
 LspClient::~LspClient() = default;
 bool LspClient::ready() const {
-    return state_ && state_->initialized;
+    return local_ || (state_ && state_->initialized);
 }
 bool LspClient::failed() const {
     return state_ && state_->failed;
@@ -402,17 +403,26 @@ bool LspClient::indexing() const {
     return state_ && state_->indexing;
 }
 std::string_view LspClient::status() const {
+    if (local_) return local_->status();
     return state_ ? std::string_view(state_->status) : std::string_view{};
 }
 const std::vector<LspIssue>& LspClient::diagnostics() const {
+    if (local_) return local_->diagnostics();
     static const std::vector<LspIssue> empty;
     return state_ ? state_->diagnostics : empty;
 }
 void LspClient::stop() {
+    local_.reset();
     state_.reset();
 }
 void LspClient::start(LspLanguage language, const Path& root, const Path& build) {
     if (language == LspLanguage::None) return stop();
+    if (language == LspLanguage::Cpp && builtinCpp()) {
+        if (local_ && local_->matches(root)) return;
+        stop();
+        local_ = std::make_unique<CppIndex>(root);
+        return;
+    }
     if (state_ && state_->language == language && state_->root == root && state_->build == build) return;
     stop();
     auto server = lspServer(language, build);
@@ -424,6 +434,7 @@ void LspClient::start(LspLanguage language, const Path& root, const Path& build)
     s.connect(server);
 }
 void LspClient::retain(const std::vector<Path>& files) {
+    if (local_) return local_->retain(files);
     if (!ready()) return;
     auto& s = *state_;
     std::erase_if(s.versions, [&](const auto& item) {
@@ -438,6 +449,7 @@ void LspClient::retain(const std::vector<Path>& files) {
     });
 }
 void LspClient::sync(const Path& file, std::string_view text, bool active, bool saved) {
+    if (local_) return local_->sync(file, text, active);
     if (!ready()) return;
     auto& s = *state_;
     if (active || file == s.active) {
@@ -469,6 +481,7 @@ void LspClient::sync(const Path& file, std::string_view text, bool active, bool 
     }
 }
 void LspClient::cancel(LspAction action) {
+    if (local_) return local_->cancel(action);
     if (!ready()) return;
     auto& s = *state_;
     if (action == LspAction::Completion) s.deferredCompletion.reset();
@@ -477,6 +490,7 @@ void LspClient::cancel(LspAction action) {
     if (id) s.notify("$/cancelRequest", {{"id", id}});
 }
 void LspClient::invalidate() {
+    if (local_) return local_->invalidate();
     if (!state_) return;
     if (ready()) {
         state_->deferredCompletion.reset();
@@ -489,9 +503,10 @@ void LspClient::invalidate() {
     state_->highlightAt = Clock::time_point::max();
 }
 bool LspClient::takeHintRefresh() {
-    return ready() && std::exchange(state_->refreshHints, false);
+    return state_ && ready() && std::exchange(state_->refreshHints, false);
 }
 bool LspClient::supports(LspAction action) const {
+    if (local_) return local_->supports(action);
     if (!ready()) return false;
     if (action == LspAction::QuickFix) return state_->providers.quickFix;
     if (action == LspAction::Format) return state_->providers.formatting;
@@ -500,6 +515,7 @@ bool LspClient::supports(LspAction action) const {
     return true;
 }
 void LspClient::request(LspAction action, LspPosition at, std::string name, LspPosition end) {
+    if (local_) return local_->request(action, at, std::move(name));
     if (!ready() || state_->active.empty() || action == LspAction::Semantic) return;
     cancel(action);
     auto& s = *state_;
@@ -530,7 +546,7 @@ void LspClient::request(LspAction action, LspPosition at, std::string name, LspP
     s.send({{"id", s.serial}, {"method", std::string("textDocument/") + methods[i]}, {"params", std::move(params)}});
 }
 void LspClient::highlight(std::string_view text) {
-    if (!ready() || Clock::now() < state_->highlightAt) return;
+    if (!state_ || !ready() || Clock::now() < state_->highlightAt) return;
     auto& s = *state_;
     s.highlightAt = Clock::time_point::max();
     if (text.empty() || text.size() > SemanticLegend::maxSource || s.active.empty()) return;
@@ -544,10 +560,12 @@ void LspClient::highlight(std::string_view text) {
             {"params", std::move(params)}});
 }
 std::optional<std::vector<SemanticToken>> LspClient::takeSemantics() {
+    if (local_) return local_->takeSemantics();
     if (!state_) return {};
     return std::exchange(state_->tokens, {});
 }
 std::optional<LspClient::Reply> LspClient::poll() {
+    if (local_) return local_->poll();
     if (!state_ || state_->failed) return {};
     auto& s = *state_;
     for (int i = 0; i < 8; ++i) {

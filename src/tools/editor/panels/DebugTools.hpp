@@ -67,7 +67,7 @@ public:
         return result;
     }
     void draw(Surface& ui, Box box, Window* window, Runtime& runtime, auto& play, bool custom,
-              bool available, bool building, auto start, auto open) {
+              bool available, bool building, auto start, auto open, const PlayApi* catalog = nullptr) {
         if (box.w < 160 || box.h < 48) {
             blur();
             return;
@@ -81,7 +81,7 @@ public:
             tools_.button(ui,selector,titles,tab_,tab_ == Simulation && box.w < 430 ? "Sim" : "",false);
             switch (tab_) {
             case Entities:
-            case Systems: ecs.draw(ui,toolbar,area,window,runtime,play,tab_==Systems); break;
+            case Systems: ecs.draw(ui,toolbar,area,window,runtime,play,tab_==Systems,catalog); break;
             case Frame: frame_.draw(ui,toolbar,area,window,play.playing()); break;
             case Draw: geometry.draw(ui,toolbar,area,play.playing(),custom); break;
             case Code: code.draw(ui,toolbar,area,available,building,start,open); break;

@@ -53,6 +53,28 @@ void checkLighting() {
     wall.x = 500;
 
     tools::SceneLighting scene;
+    {
+        auto legacy=MUST(Alpha::Json::Codec{}.parse(R"({"name":"Leaf","id":1,"role":"Cube",
+            "x":0,"y":0,"z":0,"rx":0,"ry":0,"rz":0,"width":100,"height":100,"depth":100,
+            "color":"#ffffff","components":[{"type":"Surface3D","fields":[{"name":"roughness","value":0.7}]}]})"));
+        MUST(tools::SceneFiles::normalizeObject(legacy));
+        MUST(tools::SceneFiles::normalizeObject(legacy));
+        auto leaf=MUST(fromValue<Object>(legacy));
+        CHECK(leaf.bits("Surface3D","alphaCutoff",999)==0);
+        auto& fields=leaf.components.front().fields;
+        CHECK(fields.size()==2 && fields.back().name=="alphaCutoff");
+        fields.back().value=192;
+        auto data=MUST(toValue(leaf));
+        MUST(tools::SceneFiles::normalizeObject(data));
+        std::vector<Object> loaded{MUST(fromValue<Object>(data))};
+        MUST(scene.prepare(loaded));
+        CHECK(scene.surface(0).alphaCutoff==192 && scene.surface(0).roughness==.7f);
+        auto& cutoff=loaded.front().components.front().fields.back();
+        for (auto bad:{-1.,256.,23.5}) {
+            cutoff.value=bad;
+            CHECK_ERROR(scene.prepare(loaded));
+        }
+    }
     MUST(scene.prepare(objects,1));
     CHECK(!scene.lights.active() && scene.surface(0).roughness == .75f);
     MUST(scene.prepare(objects));

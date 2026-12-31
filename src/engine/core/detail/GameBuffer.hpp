@@ -1,6 +1,6 @@
 #pragma once
 
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -22,7 +22,7 @@ public:
     const T& operator[](unsigned i) const noexcept { return items_[i]; }
 };
 
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 template<class T>
 class GameBuffer<T, 0> {
     static_assert(std::is_trivially_copyable_v<T> && std::is_nothrow_default_constructible_v<T>);

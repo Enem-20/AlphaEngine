@@ -27,7 +27,7 @@ struct Example {
         if constexpr (std::is_same_v<T, AudioListener>) return visit(2, ears, listener);
     }
 };
-void spatial() {
+void spatialMixing() {
     AudioSource src;
     AudioMixer mixer;
     auto dry = mixer.route(0);
@@ -106,6 +106,6 @@ void scene() {
 }
 } // namespace
 int main() {
-    spatial();
+    spatialMixing();
     scene();
 }

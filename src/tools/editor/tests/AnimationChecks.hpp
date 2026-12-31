@@ -316,6 +316,44 @@ inline Status checkAnimation(const std::filesystem::path& root) {
     auto original = Anim::File::encode(document.asset()), saved = Anim::File::encode(restored.asset());
     if (!original || !saved || *original != *saved) return fail("Lost animation data");
     {
+        auto donor=AnimationDocument::create(true,true);
+        auto rig=donor;
+        donor.bones[0].name="actor:Root";
+        donor.bones[1].name="actor|Arm";
+        donor.bones[2].name="actor/Hand";
+        rig.bones[1].name="other:Arm";
+        rig.bones.push_back({"other:Hand",1});
+        AnimationMapping mapping;
+        mapping.targets[0]="";
+        if (mapping.match(donor,rig)!=1 || mapping.targets.contains(2) || mapping.targets[1]!="other:Arm")
+            return fail("Retarget ambiguity or manual skip lost");
+        mapping.targets[2]="other:Hand";
+        auto rules=mapping.resolve(rig);
+        if (!rules || rules->size()!=3 || rules->front().target!=Anim::BoneMap::skip ||
+            rules->back().target!=3) return fail("Explicit bone selection");
+        AnimationDocument target;
+        target.install(rig);
+        target.layout.nodes={{10,10},{20,20},{30,30}};
+        if (!target.transfer(donor,1,*rules,true) || target.asset().clips.size()!=4 ||
+            target.asset().clips[2].name!="Idle 2" || target.asset().clips[3].name!="Wave 2" ||
+            target.asset().clips[2].tracks.size()!=1 || target.asset().clips[3].tracks[1].bone!=3 ||
+            target.layout.nodes[4].x!=30 || target.player.target.index!=3)
+            return fail("Batch retarget lost mapping, state layout or active clip");
+        target.undo(false);
+        if (target.asset().clips.size()!=2 || target.layout.nodes[2].x!=30) return fail("Batch undo");
+        auto invalid=*rules;
+        invalid[2].target=1;
+        if (target.transfer(donor,1,invalid,true) || target.asset().clips.size()!=2 ||
+            !target.canUndo(true)) return fail("Conflicting batch changed document or history");
+        target.undo(true);
+        if (target.asset().clips.size()!=4 || !Anim::File::encode(target.asset())) return fail("Batch redo");
+        std::swap(rig.bones[2],rig.bones[3]);
+        auto moved=mapping.resolve(rig);
+        if (!moved || moved->back().target!=2) return fail("Mapping did not follow target name");
+        rig.bones[2].name="Palm";
+        if (mapping.resolve(rig)) return fail("Dangling bone mapping accepted");
+    }
+    {
         AnimationDocument target;
         auto data=AnimationDocument::create(true,true);
         data.layers.push_back({2,1,.5f});

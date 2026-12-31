@@ -10,8 +10,21 @@
 
 namespace Alpha::Engine::Authoring {
 struct SceneSchema {
+    static std::string_view prerequisite(std::string_view type) {
+        if (type == "CharacterLocomotion") return "CharacterMotor";
+        if (type == "CameraRig3D") return "Camera3D";
+        return {};
+    }
+    static bool supports(const auto& object, std::string_view type) {
+        if (requiresSpatialObject(type) && (!object.spatial() || (object.parts.legacyCamera && type != "CameraRig3D")))
+            return false;
+        const auto need = prerequisite(type);
+        if (need == "Camera3D") return object.hasCamera();
+        return need.empty() || std::ranges::any_of(object.components, [=](auto& c) { return c.type == need; });
+    }
     static bool requiresSpatialObject(std::string_view type) {
-        return type == "CharacterController3D" || type == "CharacterMotor" || type == "MotionLink" ||
+        return type == "CharacterController3D" || type == "CharacterMotor" || type == "CharacterLocomotion" ||
+               type == "CameraRig3D" || type == "CameraShot3D" || type == "CameraZone3D" || type == "MotionLink" ||
                type == "AdaptiveUpdate" || type == "CharacterLod" || type == "NavLink" || type == "NavObstacle";
     }
     static bool transform(std::string_view type) { return type == "Transform2D" || type == "Transform3D"; }
@@ -44,7 +57,7 @@ struct SceneSchema {
             const auto* key = type ? type->getIf<std::string>() : nullptr;
             if (key && (transform(*key) || renderer(*key))) return fail("Ambiguous scene component");
         }
-        const bool flat = *role == "Rectangle";
+        const bool flat = *role == "Rectangle" || *role == "Empty2D";
         auto add = [&](const char* type, std::initializer_list<const char*> keys, bool painted = false) -> Status {
             Array fields;
             for (auto key : keys) {
@@ -61,10 +74,30 @@ struct SceneSchema {
         if (flat) {
             item.try_emplace("rz", 0);
             if (auto s = add("Transform2D", {"x", "y", "rz"}); !s) return s;
+            if (*role == "Empty2D") return {};
             return add("Rectangle", {"width", "height", "color"}, true);
+        }
+        if (*role == "Empty3D") {
+            // Legacy placements multiply the transform scale by the size in
+            // centimetres, even for an invisible floor without a renderer.
+            auto axis = [&](const char* size, const char* scale) {
+                auto dimension = item.find(size);
+                if (dimension == item.end()) return true;
+                const auto* cm = dimension->second.getIf<std::int64_t>();
+                if (!cm || *cm < 1 || *cm > 10000) return false;
+                auto& factor = item.at(scale);
+                const auto* f = factor.getIf<double>();
+                const auto* n = factor.getIf<std::int64_t>();
+                if (!f && !n) return false;
+                factor = *cm * .01 * (f ? *f : double(*n));
+                return true;
+            };
+            if (!axis("width", "scaleX") || !axis("height", "scaleY") || !axis("depth", "scaleZ"))
+                return fail("Invalid Empty3D dimensions");
         }
         if (auto s = add("Transform3D", {"x", "y", "z", "rx", "ry", "rz", "scaleX", "scaleY", "scaleZ"}); !s)
             return s;
+        if (*role == "Empty3D") return {};
         if (*role == "Model") return add("MeshRenderer", {"width", "height", "depth", "color", "model"}, true);
         if (*role == "Cube" || *role == "Pyramid")
             return add("Primitive3D", {"width", "height", "depth", "color"}, true);
@@ -216,7 +249,14 @@ struct SceneComposition {
             } else if (SceneSchema::renderer(c.type)) {
                 if (shape) return fail("Duplicate scene renderer");
                 shape = &c;
-            } else o.components.push_back(std::move(c));
+            } else {
+                // Older surfaces need the default in their field list so that
+                // the inspector can edit it without removing the component.
+                if (c.type=="Surface3D" && std::ranges::none_of(c.fields,[](auto& field) {
+                    return field.name=="alphaCutoff";
+                })) c.fields.push_back({"alphaCutoff",0});
+                o.components.push_back(std::move(c));
+            }
         }
         if (!pose) return fail("Missing transform on " + o.name);
         const bool flat = pose->type == "Transform2D";

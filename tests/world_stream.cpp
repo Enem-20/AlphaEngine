@@ -51,14 +51,14 @@ Status settle(auto& stream, auto& runtime, Vec3 eye) {
     return fail("Streaming stalled");
 }
 
-struct Delayed {
+template<bool Varied> struct DelayedReader {
     bool wait{};
     static inline bool ready{true};
     bool available() const { return ready; }
     static inline bool failed{};
     static inline bool rejectEast{};
     Status index(auto&, auto regions, auto* records) {
-        for (unsigned i = 0; i < regions.size(); ++i) records[i].bytes = 64;
+        for (unsigned i = 0; i < regions.size(); ++i) records[i].bytes = Varied && i == 1 ? 96 : 64;
         return {};
     }
     Status begin(auto&, const char* file, const auto&, unsigned char* dest) {
@@ -74,6 +74,246 @@ struct Delayed {
     }
     void finish() {}
 };
+using Delayed = DelayedReader<false>;
+using Uneven = DelayedReader<true>;
+
+// Simulate independent reads without relying on host scheduling or timeouts.
+struct Controlled {
+    struct State {
+        unsigned started{}, active{}, ready{}, cancelled{}, finished{}, failMask{}, reject{}, polls{};
+        bool slow{};
+    };
+    State* state{};
+    unsigned flag{};
+    Status index(State& runtime, auto regions, auto* files) {
+        state = &runtime;
+        for (unsigned i = 0; i < regions.size(); ++i) files[i].bytes = 64;
+        return {};
+    }
+    Status begin(State& runtime, const char* path, const auto&, unsigned char* dest) {
+        const auto id = path[0] == 'w' ? 0 : path[0] == 'e' ? 1 : 2;
+        CHECK(!flag && &runtime == state && !(state->active & (1u << id)));
+        if (state->reject & (1u << id)) return fail("Rejected");
+        flag = 1u << id;
+        state->active |= flag;
+        ++state->started;
+        std::memset(dest, id + 1, 64);
+        return {};
+    }
+    Result<bool> poll(const auto&, unsigned char*, bool cancel) {
+        CHECK(flag && (state->active & flag));
+        ++state->polls;
+        if (state->slow) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (cancel) state->cancelled |= flag;
+        if (!(state->ready & flag)) return false;
+        if (state->failMask & flag) return fail("Read failed");
+        state->active &= ~flag;
+        flag = 0;
+        return true;
+    }
+    void finish() {
+        CHECK(flag);
+        state->active &= ~flag;
+        ++state->finished;
+        flag = 0;
+    }
+};
+
+void simultaneousReads() {
+    constexpr Vec3 seam{5,0,0}, north{0,0,20};
+    using Stream = WorldStream<2, Controlled, 2>;
+    static_assert(Stream::capacity == Stream::readLimit);
+    Stream stream;
+    Controlled::State jobs;
+    Events ev;
+    MUST(stream.open(jobs, map, ev.hooks(), 140, nullptr, {.transitionsPerFrame = 1}));
+    MUST(stream.update(jobs, seam));
+    CHECK(stream.activeReads() == 2 && stream.pending(0) && stream.pending(1));
+    CHECK(stream.usage().used == 140 && stream.view(0).empty() && stream.view(1).empty());
+    stream.each([](unsigned, auto) { CHECK(false); });
+    jobs.ready = 2; // the second read finishes first
+    MUST(stream.update(jobs, seam));
+    CHECK(ev.mask == 2 && stream.pending(0) && !stream.pending(1));
+    MUST(stream.update(jobs, north));
+    CHECK(ev.mask == 0 && stream.usage().transitions == 1 && stream.usage().peak == 140);
+    MUST(stream.update(jobs, north));
+    CHECK(jobs.cancelled == 1 && stream.pending(2));
+    jobs.ready = 7;
+    MUST(settle(stream, jobs, seam)); // cancellation remains sticky on reversal
+    CHECK(ev.mask == 3 && jobs.started == 5 && !jobs.active && stream.usage().cancelled == 2);
+    stream.invalidate();
+    CHECK(ev.mask == 0 && stream.usage().used == 12 && !stream.activeReads());
+    jobs.failMask = 1;
+    MUST(stream.update(jobs, seam));
+    CHECK_ERROR(stream.update(jobs, seam));
+    CHECK(jobs.finished == 1 && jobs.active == 2 && stream.pending(1));
+    jobs.failMask = 0;
+    MUST(settle(stream, jobs, seam));
+    CHECK(ev.mask == 3 && !jobs.active);
+    stream.invalidate();
+    MUST(stream.update(jobs, seam));
+    stream.close();
+    CHECK(!jobs.active && jobs.finished == 3 && !stream.usage().used && ev.enters == ev.leaves);
+    MUST(stream.open(jobs, map, ev.hooks(), 76));
+    MUST(settle(stream, jobs, seam));
+    CHECK(ev.mask == 1 && stream.usage().peak == 76);
+    stream.close();
+    jobs = {.reject=2};
+    MUST(stream.open(jobs, map, {}, 140));
+    MUST(stream.update(jobs, {}));
+    WorldObserver fromEast[]{stream.predict({20,0,0}, {-16,0,0})};
+    MUST(stream.updateObservers(jobs, fromEast));
+    CHECK(jobs.active == 1 && stream.usage().pending && stream.usage().prefetchErrors == 1);
+    jobs.ready = 1;
+    MUST(stream.updateObservers(jobs, fromEast, false));
+    CHECK(!jobs.active && !stream.usage().pending);
+    stream.close();
+    jobs = {.slow=true};
+    MUST(stream.open(jobs, map, {}, 140, nullptr, {.microsecondsPerFrame=500}));
+    MUST(stream.update(jobs, seam));
+    MUST(stream.update(jobs, seam));
+    CHECK(jobs.polls == 1 && !stream.usage().transitions);
+}
+
+void readSchedule() {
+    WorldRegion grid[9]{};
+    for (auto& cell : grid) cell = map[0];
+    auto ticks = [&]<unsigned Reads>() {
+        WorldStream<9, Delayed, Reads> stream;
+        int runtime{};
+        MUST(stream.open(runtime, grid, {}, 612, nullptr, {.transitionsPerFrame = 9}));
+        for (unsigned n = 1; n <= 19; ++n) {
+            MUST(stream.update(runtime, {}));
+            if (stream.usage().pending) continue;
+            CHECK(stream.usage().resident == 9 && stream.usage().peak == 612);
+            return n;
+        }
+        return 0u;
+    };
+    CHECK(ticks.operator()<1>() == 19);
+    CHECK(ticks.operator()<3>() == 7);
+}
+
+void preparationPriority() {
+    Controlled::State jobs;
+    Events ev;
+    struct Stage {
+        unsigned calls{}, slow{1}, cancelled{};
+    } state;
+    RegionPreparation stage{
+        &state,
+        [](void*, unsigned, std::span<const unsigned>) { return true; },
+        [](void* p, unsigned id, bool cancel) -> Result<bool> {
+            auto& s = *static_cast<Stage*>(p);
+            ++s.calls;
+            if (cancel) ++s.cancelled;
+            return cancel || id != s.slow;
+        },
+        [](void*, unsigned) {}};
+    WorldStream<2, Controlled, 2> stream;
+    MUST(stream.open(jobs, map, ev.hooks(), 140, &stage));
+    auto east = [&] { MUST(stream.update(jobs, {}, {16,0,0})); };
+    east();
+    jobs.ready = 2;
+    east();
+    CHECK(!state.calls && jobs.active == 3);
+    jobs.ready = 3;
+    east();
+    CHECK(state.calls == 1 && ev.mask == 1 && jobs.active == 2);
+    stream.invalidate();
+    state.slow = 0;
+    jobs.ready = 1;
+    east();
+    east();
+    CHECK(!ev.mask && state.calls == 2 && jobs.active == 2);
+    jobs.ready = 3;
+    for (unsigned n = 0; n < 3 && !ev.mask; ++n)
+        MUST(stream.update(jobs, {10,0,0}, {-16,0,0}));
+    CHECK(ev.mask == 2 && state.cancelled == 1);
+}
+
+struct PairProbe {
+    unsigned active{}, peak{}, reject{}, error{}, waiting{}, mask{}, loaded{};
+    struct Loader {
+        PairProbe* owner{};
+        unsigned bit{};
+        unsigned scratch(const WorldAsset&) const { return 8; }
+        Status bind(PairProbe& p, const WorldAssetPlan&) { owner = &p; return {}; }
+        Status bindShared(PairProbe& p, const WorldAssetPlan& plan, const Loader& first) {
+            CHECK(&p == first.owner);
+            return bind(p, plan);
+        }
+        Status begin(const WorldAsset& item) {
+            const unsigned key = 1u << (item.path[0] - 'a');
+            CHECK(!bit && !((owner->active | owner->mask) & key));
+            if (owner->reject & key) return fail("Queue full");
+            bit = key;
+            owner->active |= bit;
+            if (owner->peak < owner->active) owner->peak = owner->active;
+            return {};
+        }
+        Result<bool> poll(const WorldAsset& item, bool cancel) {
+            CHECK(bit == 1u << (item.path[0] - 'a'));
+            if (bit & owner->error) return fail("Read error");
+            if (bit & owner->waiting) return false;
+            if (!cancel) {
+                owner->mask |= bit;
+                ++owner->loaded;
+            }
+            finish();
+            return true;
+        }
+        void finish() { owner->active &= ~bit; bit = 0; }
+        void close() { CHECK(!bit && !owner->active && !owner->mask); }
+        Status release(const WorldAsset& item) {
+            owner->mask &= ~(1u << (item.path[0] - 'a'));
+            return {};
+        }
+    };
+};
+
+void pairedAssets() {
+    constexpr WorldAsset files[]{{"a", WorldAssetKind::Model, 32}, {"b", WorldAssetKind::Texture, 16}};
+    constexpr unsigned keys[]{0,1,1}, offsets[]{0,2,3,3};
+    constexpr Vec3 seam{5,0,0}, far{80,0,0};
+    auto check = [&](unsigned ram, unsigned operations, bool pair) {
+        PairProbe p;
+        WorldAssetPlan plan{files, keys, offsets, ram, 48, {operations}};
+        WorldAssets<2, PairProbe::Loader, PairProbe::Loader> assets;
+        WorldStream<2, Delayed, 2> stream;
+        MUST(assets.open(p, plan, 3));
+        MUST(stream.open(p, map, {}, 140, assets.stage()));
+        for (unsigned n = 0; n < 20 && stream.usage().resident < 2; ++n) {
+            MUST(stream.update(p, seam));
+            CHECK(assets.usage().operations <= operations);
+        }
+        CHECK(stream.usage().resident == 2 && p.loaded == 2 && p.mask == 3 && p.peak == (pair ? 3u : 2u));
+        CHECK(!assets.usage().staging && assets.usage().ram == 56 && assets.usage().peakRam == (pair ? 72u : 64u));
+        CHECK(assets.usage().peakVram == 48);
+        MUST(settle(stream, p, far));
+        CHECK(!p.mask && assets.usage().ram == 8 && !assets.usage().vram);
+        if (!pair) return;
+        p.reject = 2;
+        CHECK_ERROR(settle(stream, p, {}));
+        CHECK(!p.active && !p.mask && !assets.usage().staging && assets.usage().ram == 8);
+        p.reject = 0;
+        p.error = 2;
+        CHECK_ERROR(settle(stream, p, {}));
+        CHECK(!p.active && !p.mask && !assets.usage().staging && assets.usage().ram == 8);
+        p.error = 0;
+        p.waiting = 2;
+        for (unsigned n = 0; n < 6 && !p.active; ++n) MUST(stream.update(p, {}));
+        CHECK(p.active == 3 && assets.usage().staging == 16 && assets.regionUsage(0).ram == 64);
+        MUST(stream.update(p, far));
+        CHECK(p.active == 2 && !p.mask && assets.usage().staging == 8);
+        p.waiting = 0;
+        MUST(settle(stream, p, {}));
+        CHECK(p.mask == 3 && assets.usage().cancelled == 2 && assets.usage().ram == 56);
+    };
+    check(72, 2, true);
+    check(64, 2, false);
+    check(72, 1, false);
+}
 
 struct AssetProbe {
     unsigned loaded{}, released{}, inFlight{}, mask{};
@@ -465,6 +705,53 @@ void forecastPriority() {
     CHECK(!events.mask);
 }
 
+void forecastBudget() {
+    int runtime{};
+    Events events;
+    WorldStream<3, Delayed> stream;
+    WorldStreamPolicy policy{.maxDistance = 20, .prefetchSlots = 2, .prefetchBytes = 64};
+    MUST(stream.open(runtime, map, events.hooks(), 224, nullptr, policy));
+    MUST(settle(stream, runtime, {}));
+    // East takes 0.25 s. North takes only 0.10 s, even though the entry
+    // point is 80% along its clipped segment vs. 50% for east.
+    WorldObserver cameras[]{stream.predict({}, {16, 0, 0}), stream.predict({}, {0, 0, 160})};
+    CHECK(cameras[1].travel.z == 20 && cameras[1].horizonFraction == 0.25f);
+    Delayed::ready = false;
+    MUST(stream.updateObservers(runtime, cameras));
+    CHECK(stream.usage().forecastRegions == 1 && stream.usage().forecastBytes == 64);
+    CHECK(!stream.pending(2) && !stream.prepared(2) && stream.usage().pending);
+    Delayed::ready = true;
+    MUST(stream.updateObservers(runtime, cameras, false));
+    CHECK(stream.pending(2) && !stream.pending(1));
+    for (unsigned i = 0; i < 4; ++i) MUST(stream.updateObservers(runtime, cameras, false));
+    CHECK(stream.prepared(2) && !stream.usage().pending && events.mask == 1);
+    CHECK(stream.usage().forecastBytes == 64 && stream.usage().peak <= 160);
+    cameras[1] = {{0, 0, 20}};
+    MUST(stream.updateObservers(runtime, cameras));
+    CHECK(events.mask == 5 && stream.usage().hits == 1 && stream.pending(1));
+    CHECK(stream.usage().forecastBytes == 64 && stream.usage().peak <= 224);
+    cameras[0].horizonFraction = 0;
+    CHECK_ERROR(stream.updateObservers(runtime, cameras));
+    cameras[0].horizonFraction = 1.1f;
+    CHECK_ERROR(stream.updateObservers(runtime, cameras));
+    stream.invalidate();
+    CHECK(!stream.usage().forecastRegions && !stream.usage().forecastBytes);
+    stream.close();
+
+    // East ranks first but exceeds the forecast budget. The next region
+    // lies beyond the sorted prefix and must still be considered.
+    WorldStream<2, Uneven> varied;
+    MUST(varied.open(runtime, map, {}, 224, nullptr, policy));
+    MUST(settle(varied, runtime, {}));
+    cameras[0] = varied.predict({}, {32, 0, 0});
+    cameras[1] = varied.predict({}, {0, 0, 40});
+    MUST(varied.updateObservers(runtime, cameras));
+    CHECK(varied.pending(2) && varied.usage().forecastBytes == 64);
+    MUST(settle(varied, runtime, {10, 0, 0}));
+    CHECK(varied.view(1).size() == 96 && !varied.usage().forecastBytes);
+    varied.close();
+}
+
 void predictedAssets() {
     constexpr WorldAsset files[]{{"a", WorldAssetKind::Texture, 16}, {"b", WorldAssetKind::Model, 32}};
     constexpr unsigned keys[]{0, 0, 1}, offsets[]{0, 1, 3, 3};
@@ -576,6 +863,10 @@ void simulated() {
 }
 
 int main() {
+    simultaneousReads();
+    readSchedule();
+    preparationPriority();
+    pairedAssets();
     demand();
     singleSlotPriority();
     idleRetention();
@@ -585,6 +876,7 @@ int main() {
     simulated();
     prediction();
     forecastPriority();
+    forecastBudget();
     predictedAssets();
     deadline();
     const auto root = std::filesystem::absolute("world-test-assets");
@@ -594,6 +886,15 @@ int main() {
     Config config{.workers = 2, .headless = true};
     config.assetRoot = root;
     auto runtime = MUST(Runtime::create(config));
+    {
+        Events check;
+        WorldStream<2, detail::WorldReader, 2> both;
+        MUST(both.open(runtime, map, check.hooks(), 140));
+        MUST(both.update(runtime, {5,0,0}));
+        CHECK(both.activeReads() == 2);
+        MUST(settle(both, runtime, {5,0,0}));
+        CHECK(check.mask == 3 && both.usage().loaded == 2);
+    }
     Events events;
     constexpr static unsigned both[]{0,1}, west[]{0};
     constexpr static RegionAsset keys[]{{"shared.mat", both}, {"west.mat", west}};

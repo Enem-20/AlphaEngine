@@ -33,6 +33,7 @@ public:
         : host_(host), object_(object), argument_(argument) {}
 
     const Host& host() const noexcept { return host_; }
+    GameInput input() const noexcept { return object_.stepInput; }
     Shared shared() const noexcept { return host_.shared(); }
     AssetReader resources() const noexcept { return host_.resources(); }
     Windows windows() const noexcept { return host_.windows(); }

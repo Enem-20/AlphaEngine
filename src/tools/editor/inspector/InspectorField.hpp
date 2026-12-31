@@ -5,6 +5,7 @@
 
 namespace Editor {
 class InspectorField {
+    friend class PlayEdits;
     using Component = Alpha::Engine::Levels::Component;
     using Property = Alpha::Engine::Levels::Property;
     struct ComponentAddress {

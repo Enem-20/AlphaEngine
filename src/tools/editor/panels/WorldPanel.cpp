@@ -10,7 +10,8 @@ unsigned heat(double value, double peak) {
            ratio >= .1 ? Palette::axisZ : Palette::muted;
 }
 unsigned level(int lod) {
-    return lod < 0 ? Palette::muted : lod == 0 ? Palette::axisX : lod == 1 ? Palette::axisY : Palette::axisZ;
+    return lod < 0 ? Palette::muted : lod == 0 ? Palette::axisX : lod == 1 ? Palette::axisY :
+           lod == 2 ? Palette::axisZ : Palette::warning;
 }
 unsigned resident(const WorldProfile::Region& region) {
     return region.resident ? Palette::success : region.prepared ? Palette::axisZ :
@@ -24,7 +25,7 @@ void describe(Surface& ui, Box line, const Item& item) {
     char text[256];
     std::snprintf(text, sizeof text, "%s   # %llu    %.3f us    %u tris    %s    %s", item.name.c_str(),
                   (unsigned long long)item.id, item.micros, item.triangles,
-                  item.lod < 0 ? "-" : item.lod == 0 ? "L0" : item.lod == 1 ? "L1" : "L2",
+                  item.lod < 0 ? "-" : item.lod == 0 ? "L0" : item.lod == 1 ? "L1" : item.lod == 2 ? "L2" : "L3",
                   item.collider ? item.collider : "No collider");
     ui.fill(line, Palette::panel);
     ui.text(line, text, Palette::heading);
@@ -218,7 +219,7 @@ void WorldPanel::draw(Surface& ui, Box box, bool recording) {
     if (box.h < header + 35) return;
     Box info{box.x, box.y + box.h - 19, box.w, 18};
     constexpr const char* help[]{"Object CPU    Blue to red = low to high    Wheel zoom    MMB pan",
-                                 "Red L0    Green L1    Blue L2    Grey = no mesh",
+                                 "Red L0    Green L1    Blue L2    Amber L3    Grey = no mesh",
                                  "Collider bounds    Green names have colliders    Click a row to focus",
                                  "Green live    Blue prepared    Amber loading    Grey inactive"};
     if (mode_ == Regions && usage.stateBudget) {

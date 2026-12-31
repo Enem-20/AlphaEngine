@@ -55,9 +55,27 @@ struct AnimationImport {
         if (!source) return fail(source.error());
         if (source->parts.empty() || source->asset.bones.size()!=asset.bones.size())
             return fail("Skin or skeleton changed. Reimport before export");
-        for (unsigned i=0;i<asset.bones.size();++i)
-            if (asset.bones[i].name!=source->asset.bones[i].name || asset.bones[i].parent!=source->asset.bones[i].parent)
-                return fail("Bone names and parents must match the skin source");
+        const auto& imported=source->asset.bones;
+        if (std::ranges::equal(asset.bones,imported,[](const auto& a,const auto& b) {
+            return a.name==b.name && a.parent==b.parent;
+        })) return source;
+
+        // A DCC exporter may visit sibling branches in a different order. Only
+        // palette entries address bones directly. Vertex weights address slots
+        // in each mesh's palette and must not be permuted with the skeleton.
+        std::vector<unsigned> target(imported.size());
+        for (unsigned i=0;i<imported.size();++i) {
+            const auto& bone=imported[i];
+            const auto index=asset.bone(bone.name);
+            if (index<0) return fail("Skin bone not found in animation: "+bone.name);
+            const int parent=bone.parent<0 ? -1 : int(target[bone.parent]);
+            if (asset.bones[index].parent!=parent)
+                return fail("Skin hierarchy changed at bone: "+bone.name);
+            target[i]=unsigned(index);
+        }
+        for (auto& part:source->parts)
+            for (auto& joint:part.joints) joint.bone=target[joint.bone];
+        source->asset=asset;
         return source;
     }
 
@@ -65,13 +83,13 @@ struct AnimationImport {
         if (!jointCount || jointCount>256) return {};
         return "#include \"AlphaEngine.slangh\"\nuniform float4 skinRows["+std::to_string(3*jointCount)+R"(];
 struct VertexAttributes {
-    float4 joints;
+    float4 alphaSkinJoints;
     float4 weights;
 };
 void deform(inout float3 p, inout float3 n, inout float2 uv, VertexAttributes skin) {
     float4 x = 0, y = 0, z = 0;
     [unroll] for (int i=0; i<4; ++i) {
-        int row = 3 * int(skin.joints[i]);
+        int row = 3 * int(skin.alphaSkinJoints[i]);
         x += skin.weights[i] * skinRows[row];
         y += skin.weights[i] * skinRows[row+1];
         z += skin.weights[i] * skinRows[row+2];

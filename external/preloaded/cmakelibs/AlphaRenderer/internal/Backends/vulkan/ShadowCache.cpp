@@ -42,19 +42,23 @@ struct ShadowCache::Pass {
     VkExtent2D limit{};
     VkRenderPass clear{}, load{};
     VkPipelineLayout layout{};
-    VkPipeline pipeline{};
+    VkPipeline pipeline{}, cutout{};
+    std::shared_ptr<MaterialLayout> skinLayout;
+    VkPipeline skinned[2]{};
 
     explicit Pass(VkDevice dev) : device(dev) {}
     Pass(const Pass&) = delete;
     Pass& operator=(const Pass&) = delete;
     ~Pass() {
+        for (auto item:skinned) vkDestroyPipeline(device,item,nullptr);
+        vkDestroyPipeline(device, cutout, nullptr);
         vkDestroyPipeline(device, pipeline, nullptr);
         vkDestroyPipelineLayout(device, layout, nullptr);
         vkDestroyRenderPass(device, load, nullptr);
         vkDestroyRenderPass(device, clear, nullptr);
     }
 
-    Status init(VkPhysicalDevice physical) {
+    Status init(VkPhysicalDevice physical, VkDescriptorSetLayout textures) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(physical, &props);
         for (auto candidate : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
@@ -72,8 +76,20 @@ struct ShadowCache::Pass {
         if (!format) return fail("No sampled Vulkan depth format for shadows");
         if (auto s = createPass(device, format, false, clear); !s) return s;
         if (auto s = createPass(device, format, true, load); !s) return s;
-        if (auto s = Pipeline::makeLayout(device, {}, layout); !s) return s;
+        if (auto s = Pipeline::makeLayout(device, {&textures, 1}, layout); !s) return s;
         return Pipeline::makeShadow(device, clear, layout, pipeline);
+    }
+
+    Status skin(VkDescriptorSetLayout textures,bool masked) {
+        if (!skinLayout) {
+            auto candidate=std::make_shared<MaterialLayout>(device);
+            ShaderProgram palette;
+            palette.uniformWords=1; // One dynamic buffer, with per-draw range.
+            if (auto s=candidate->init(textures,palette); !s) return s;
+            skinLayout=std::move(candidate);
+        }
+        if (skinned[masked]) return {};
+        return Pipeline::makeShadow(device,clear,skinLayout->pipeline,skinned[masked],masked,true);
     }
 };
 
@@ -94,7 +110,15 @@ struct ShadowCache::Atlas {
     struct Draw {
         const MeshBuffer* mesh;
         std::array<std::array<float, 4>, 4> transform;
+        unsigned mask, skin;
     };
+    struct Mask {
+        VkDescriptorSet image;
+        std::array<float, 4> uv;
+        std::array<float, 2> alpha;
+    };
+    std::vector<Mask> masks;
+    std::vector<Skin> skins;
     std::vector<Tile> changes;
     std::vector<Draw> draws;
     std::vector<const MeshBuffer*> models;
@@ -116,7 +140,7 @@ struct ShadowCache::Atlas {
         return createHandle(framebuffer, "Create shadow framebuffer", vkCreateFramebuffer, gpu.device, &info);
     }
 
-    Status prepare(const ShadowPlan& plan, Resolve resolve) {
+    Status prepare(const ShadowPlan& plan, Resolve resolve, ResolveMask resolveMask, ResolveSkin resolveSkin) {
         // Retain off-camera casters in the ordinary mesh cache even while their
         // tiles are unchanged. Draws index this plan's unique model table.
         models.clear();
@@ -126,8 +150,17 @@ struct ShadowCache::Atlas {
             if (!mesh) return std::unexpected(std::move(mesh).error());
             models.push_back(*mesh);
         }
+        masks.clear();
+        masks.reserve(plan.masks.size());
+        for (const auto& mask : plan.masks) {
+            auto image = resolveMask(mask);
+            if (!image) return std::unexpected(std::move(image).error());
+            masks.push_back({*image, mask.uv, mask.alpha});
+        }
         changes.clear();
         draws.clear();
+        skins.clear();
+        skins.resize(plan.skins.size());
         const auto count = versions.size();
         versions.resize(plan.tiles.size());
         for (std::size_t i = 0; i < plan.tiles.size(); ++i) {
@@ -135,7 +168,12 @@ struct ShadowCache::Atlas {
             if (i < count && versions[i] == tile.version) continue;
             for (const auto& draw : tile.draws) {
                 const auto* mesh = models[draw.modelIndex];
-                draws.push_back({mesh, {draw.rowX, draw.rowY, draw.rowW, draw.rowDepth}});
+                if (draw.skin && !skins[draw.skin-1].attributes) {
+                    auto binding=resolveSkin(plan.skins[draw.skin-1],pass->skinLayout);
+                    if (!binding) return std::unexpected(std::move(binding).error());
+                    skins[draw.skin-1]=*binding;
+                }
+                draws.push_back({mesh, {draw.rowX, draw.rowY, draw.rowW, draw.rowDepth}, draw.mask, draw.skin});
             }
             const VkOffset2D origin{static_cast<int>(i % plan.columns * side), static_cast<int>(i / plan.columns * side)};
             changes.push_back({{origin, {side, side}}, i, draws.size(), tile.version});
@@ -143,7 +181,7 @@ struct ShadowCache::Atlas {
         return {};
     }
 
-    void record(VkCommandBuffer cmd) {
+    void record(VkCommandBuffer cmd,std::span<const VkDescriptorSet> sets) {
         if (changes.empty()) return;
         const bool full = changes.size() == versions.size();
         VkClearValue value{};
@@ -153,6 +191,9 @@ struct ShadowCache::Atlas {
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->pipeline);
         VkBuffer bound{};
+        VkDescriptorSet texture{};
+        bool cutout{},skinned{};
+        unsigned palette{};
         std::size_t next{};
         for (const auto& [rect, index, end, version] : changes) {
             versions[index] = version;
@@ -167,12 +208,38 @@ struct ShadowCache::Atlas {
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &rect);
             for (; next < end; ++next) {
-                const auto& [mesh, transform] = draws[next];
+                const auto& [mesh, transform, mask, skin] = draws[next];
                 if (bound != mesh->buffer) {
                     constexpr VkDeviceSize zero{};
                     bound = mesh->buffer;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &bound, &zero);
                     vkCmdBindIndexBuffer(cmd, bound, mesh->indexOffset, VK_INDEX_TYPE_UINT32);
+                }
+                if (cutout != bool(mask) || skinned != bool(skin)) {
+                    cutout = mask != 0;
+                    skinned = skin != 0;
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      skinned ? pass->skinned[cutout] : cutout ? pass->cutout : pass->pipeline);
+                }
+                if (skin && skin!=palette) {
+                    const auto& binding=skins[skin-1];
+                    constexpr VkDeviceSize zero{};
+                    vkCmdBindVertexBuffers(cmd,1,1,&binding.attributes,&zero);
+                    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pass->skinLayout->pipeline,
+                                            1,1,&sets[binding.group],1,&binding.offset);
+                    palette=skin;
+                }
+                if (mask) {
+                    const auto& binding = masks[mask - 1];
+                    if (texture != binding.image) {
+                        texture = binding.image;
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass->layout, 0, 1, &texture, 0, nullptr);
+                    }
+                    static_assert(sizeof(transform) + sizeof(binding.uv) == Pipeline::parameterOffset);
+                    vkCmdPushConstants(cmd, pass->layout, VK_SHADER_STAGE_VERTEX_BIT, sizeof(transform),
+                                       sizeof(binding.uv), binding.uv.data());
+                    vkCmdPushConstants(cmd, pass->layout, VK_SHADER_STAGE_FRAGMENT_BIT, Pipeline::parameterOffset,
+                                       sizeof(binding.alpha), binding.alpha.data());
                 }
                 vkCmdPushConstants(cmd, pass->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), transform.data());
                 vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
@@ -184,16 +251,29 @@ struct ShadowCache::Atlas {
         changes.clear();
         draws.clear();
         models.clear();
+        masks.clear();
+        skins.clear();
     }
 };
 
-Result<VkImageView> ShadowCache::bind(Batch& batch, const ShadowPlan& plan, Resolve resolve) {
+Result<VkImageView> ShadowCache::bind(Batch& batch, const ShadowPlan& plan, VkDescriptorSetLayout textures,
+                                     Resolve resolve, ResolveMask resolveMask, ResolveSkin resolveSkin) {
     for (const auto& atlas : batch.atlases)
         if (atlas->id == plan.id) return atlas->depth.view;
     if (!pass_) {
         auto pass = std::make_shared<Pass>(gpu_.device);
-        if (auto status = pass->init(gpu_.physical); !status) return std::unexpected(std::move(status).error());
+        if (auto status = pass->init(gpu_.physical, textures); !status) return std::unexpected(std::move(status).error());
         pass_ = std::move(pass);
+    }
+    if (!plan.masks.empty() && !pass_->cutout) {
+        auto status = Pipeline::makeShadow(pass_->device, pass_->clear, pass_->layout, pass_->cutout, true);
+        if (!status) return std::unexpected(std::move(status).error());
+    }
+    if (!plan.skins.empty()) {
+        if (auto s=pass_->skin(textures,false); !s) return std::unexpected(std::move(s).error());
+        if (!plan.masks.empty()) {
+            if (auto s=pass_->skin(textures,true); !s) return std::unexpected(std::move(s).error());
+        }
     }
     if (!plan.side || plan.tiles.empty() || plan.columns > pass_->limit.width / plan.side ||
         plan.rows > pass_->limit.height / plan.side || plan.tiles.size() > std::uint64_t(plan.columns) * plan.rows)
@@ -210,14 +290,15 @@ Result<VkImageView> ShadowCache::bind(Batch& batch, const ShadowPlan& plan, Reso
         atlas = std::make_shared<Atlas>(pass_, plan);
         if (auto status = atlas->init(gpu_); !status) return std::unexpected(std::move(status).error());
     }
-    if (auto status = atlas->prepare(plan, resolve); !status) return std::unexpected(std::move(status).error());
+    if (auto status = atlas->prepare(plan, resolve, resolveMask, resolveSkin); !status)
+        return std::unexpected(std::move(status).error());
     batch.dirty |= !atlas->changes.empty();
     batch.atlases.push_back(atlas);
     return atlas->depth.view;
 }
 
 void ShadowCache::Batch::record(VkCommandBuffer cmd) const {
-    for (const auto& atlas : atlases) atlas->record(cmd);
+    for (const auto& atlas : atlases) atlas->record(cmd,sets);
 }
 
 VkDeviceSize ShadowCache::bytes() const noexcept {

@@ -80,7 +80,7 @@ Jobs::~Jobs() {
 std::size_t Jobs::workerCount() const noexcept { return state_->scheduler.workerCount(); }
 std::size_t Jobs::workerIndex() const noexcept { return state_->scheduler.workerIndex(); }
 Status Jobs::waitIdle() { return state_->scheduler.waitIdle(); }
-bool Jobs::enqueue(std::move_only_function<void()> fn) {
+bool Jobs::enqueue(Threading::Task fn) {
     State::Submission submission(*state_);
     if (!submission.allowed()) return false;
     state_->scheduler.push(std::move(fn));

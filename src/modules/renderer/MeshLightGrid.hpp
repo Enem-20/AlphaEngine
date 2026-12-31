@@ -115,7 +115,7 @@ class LightGrid {
     std::vector<LightRecord> records_;
     Asset<Texture> cached_;
 public:
-    Result<Asset<Texture>> prepare(const Host& host,const LightVolume& volume,
+    Result<Asset<Texture>> prepare(const auto& nextVersion,const LightVolume& volume,
                                    std::span<const LightRecord> lamps,LightRecord& header) {
         // Bound even the worst case (all lights overlap all cells). Coarsen
         // before dropping any light or exceeding the portable texture budget.
@@ -130,7 +130,7 @@ public:
         const LightCells cells(volume,resolution);
         cells.write(header);
         if (cached_ && volume==volume_ && std::ranges::equal(lamps,records_)) return cached_;
-        const auto version=host.nextResourceVersion?host.nextResourceVersion(host.context):0;
+        const auto version=nextVersion();
         if (!version) return fail("Missing light grid resource version");
         auto image=LightTable::build(version,cells,lamps);
         if (!image) return std::unexpected(image.error());

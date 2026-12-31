@@ -8,7 +8,7 @@
 #elif !ALPHA_PACKED_GAME
 #include <cstring>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #endif
 
 namespace Alpha::Engine {
@@ -76,7 +76,7 @@ struct Library {
         auto count = fs::file_size(path, ec);
         if (ec || !count || count > limit) return fail("Audio asset exceeds size limit");
         std::string bytes(count, '\0');
-        if (!std::ifstream(path, std::ios::binary).read(bytes.data(), count)) return fail("Cannot read audio file");
+        if (!Alpha::IO::InputFile(path, Alpha::IO::binary).read(bytes.data(), count)) return fail("Cannot read audio file");
         return decode(reinterpret_cast<const unsigned char*>(bytes.data()), unsigned(count));
 #endif
     }

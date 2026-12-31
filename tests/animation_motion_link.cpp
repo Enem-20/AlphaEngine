@@ -23,6 +23,9 @@ struct Object {
     Animator animator{"Hero"};
     MotionLink link;
     CharacterMotor* motor{};
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+    CharacterLocomotion* control{};
+#endif
     AI::Npc* npc{};
     Ragdoll3D* ragdoll{};
     std::string_view name() const { return "Arm"; }
@@ -31,6 +34,9 @@ struct Object {
     template<class T> T* getComponent() {
         if constexpr (std::is_same_v<T,MotionLink>) return &link;
         if constexpr (std::is_same_v<T,CharacterMotor>) return motor;
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+        if constexpr (std::is_same_v<T,CharacterLocomotion>) return control;
+#endif
         if constexpr (std::is_same_v<T,AI::Npc>) return npc;
         if constexpr (std::is_same_v<T,Ragdoll3D>) return ragdoll;
         return nullptr;
@@ -161,6 +167,41 @@ void graph() {
     CHECK_ERROR(f.update(-1));
     CHECK(!object.link.blend);
 }
+
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+void locomotion() {
+    using State = CharacterLocomotion::State;
+    constexpr Rig::Clip actions[]{{"Idle",1,true,{}},{"Dash",1,true,run},{"DoubleJump",1,false,jump}};
+    CharacterMotor motor{.initialized=true,.grounded=true};
+    CharacterLocomotion control;
+    Fixture f;
+    f.rig.clips = actions;
+    f.rig.motionRoot = -1;
+    auto& object = f.object();
+    object.link.fade = 0;
+    object.motor = &motor;
+    object.control = &control;
+    CHECK(f.actors.prepare(f.runtime,f.scene,.05f,f.catalog));
+    control.motion.state = State::Dash;
+    CHECK(f.actors.finish(f.runtime,f.scene,.05f));
+    CHECK(near(f.angle(),80) && object.animator.input3 == float(State::Dash));
+    control.motion.state = State::DoubleJump;
+    CHECK(f.update() && near(f.angle(),-40));
+    control.motion.state = State::Slide;
+    CHECK(f.update() && near(f.angle(),0)); // no Slide in this rig
+    object.link.automatic = false;
+    const Transition edges[]{{{0},{2},Trigger::Above,3,6.5f,0}};
+    f.rig.transitions = edges;
+    control.motion.state = State::Dash;
+    CHECK(f.update() && near(f.angle(),-40));
+    control.publishState = false;
+    CHECK(f.update() && object.animator.input3 == object.link.weight());
+    object.link.ragdoll = true;
+    control.dash();
+    control.motion.buffered = .05f;
+    CHECK(f.update() && !control.motion.dashRequested && !control.motion.buffered);
+}
+#endif
 
 void motor() {
     Fixture f;
@@ -293,6 +334,9 @@ int main() {
     states();
     navigation();
     graph();
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+    locomotion();
+#endif
     motor();
     physicalBones();
     platform();

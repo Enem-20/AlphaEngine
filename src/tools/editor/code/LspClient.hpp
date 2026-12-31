@@ -5,11 +5,13 @@
 #include <vector>
 
 namespace Editor {
+class CppIndex;
 // One active language per inspector. No child process or document copies while idle.
 class LspClient {
     using Path = std::filesystem::path;
     struct State;
     std::unique_ptr<State> state_;
+    std::unique_ptr<CppIndex> local_;
 
   public:
     struct Reply {

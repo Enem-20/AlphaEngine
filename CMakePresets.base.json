@@ -43,6 +43,25 @@
         "ALPHA_PROFILE": "Release"
       }
     },
+    {"name": "dos", "displayName": "DOS 8.3 / Pentium (VGA)", "inherits": "base", "cacheVariables": {"ALPHA_PLATFORM": "DOS"}},
+    {"name": "win98", "displayName": "Windows 98 / Pentium (GDI)", "inherits": "base", "cacheVariables": {"ALPHA_PLATFORM": "WIN98"}},
+    {
+      "name": "megadrive",
+      "displayName": "Mega Drive / Genesis cartridge SDK (m68k-elf)",
+      "inherits": "base",
+      "cacheVariables": {
+        "ALPHA_PLATFORM": "MEGADRIVE"
+      }
+    },
+    {
+      "name": "performance",
+      "displayName": "Release CPU benchmarks and regression report",
+      "inherits": "release",
+      "cacheVariables": {
+        "ALPHA_BUILD_BENCHMARKS": true,
+        "ALPHA_BUILD_EXAMPLE": false
+      }
+    },
     {
       "name": "clean-cache",
       "generator": "Ninja",
@@ -129,6 +148,21 @@
       "inherits": "build",
       "configurePreset": "release"
     },
+    {"name": "dos", "configurePreset": "dos", "targets": ["install"]},
+    {"name": "win98", "configurePreset": "win98", "targets": ["install"]},
+    {
+      "name": "megadrive",
+      "configurePreset": "megadrive",
+      "targets": ["install"]
+    },
+    {
+      "name": "performance",
+      "inherits": "build",
+      "configurePreset": "performance",
+      "targets": [
+        "alpha_performance"
+      ]
+    },
     {
       "name": "sdk",
       "inherits": "build",
@@ -199,6 +233,14 @@
     }
   ],
   "testPresets": [
+    {"name": "dos", "configurePreset": "dos", "output": {"outputOnFailure": true}},
+    {"name": "win98", "configurePreset": "win98", "output": {"outputOnFailure": true}},
+    {
+      "name": "megadrive",
+      "configurePreset": "megadrive",
+      "output": {"outputOnFailure": true},
+      "execution": {"noTestsAction": "error"}
+    },
     {
       "name": "debug",
       "configurePreset": "debug",
@@ -235,6 +277,29 @@
         {
           "type": "build",
           "name": "release"
+        }
+      ]
+    },
+    {"name": "dos", "steps": [{"type": "configure", "name": "dos"}, {"type": "build", "name": "dos"}, {"type": "test", "name": "dos"}]},
+    {"name": "win98", "steps": [{"type": "configure", "name": "win98"}, {"type": "build", "name": "win98"}, {"type": "test", "name": "win98"}]},
+    {
+      "name": "megadrive",
+      "steps": [
+        {"type": "configure", "name": "megadrive"},
+        {"type": "build", "name": "megadrive"},
+        {"type": "test", "name": "megadrive"}
+      ]
+    },
+    {
+      "name": "performance",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "performance"
+        },
+        {
+          "type": "build",
+          "name": "performance"
         }
       ]
     },

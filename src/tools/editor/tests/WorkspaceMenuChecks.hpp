@@ -3,12 +3,14 @@
 #include "WorkspaceMenu.hpp"
 #include "WorkspaceInput.hpp"
 #include "WorkspaceCommands.hpp"
+#include "EditorFrame.hpp"
 
 namespace Editor {
 inline Status checkWorkspaceMenu(Surface& ui) {
     static_assert(WorkspaceCommands::edit("UndoScene") == EditorCommand::Undo);
     static_assert(WorkspaceCommands::edit("RedoScene") == EditorCommand::Redo);
     static_assert(WorkspaceCommands::edit("Save") == EditorCommand::SaveAll);
+    static_assert(WorkspaceCommands::edit("BuildAllReleases") == EditorCommand::BuildAllReleases);
     static_assert(WorkspaceCommands::create("NewUI") == Creator::Screen);
     static_assert(WorkspaceCommands::create("NewDialogue") == Creator::Graph);
     static_assert(!WorkspaceCommands::create("New"));
@@ -24,20 +26,36 @@ inline Status checkWorkspaceMenu(Surface& ui) {
     std::move(pointer).restore(ui);
     if (!ui.mouse.pressed || ui.gestures.rows!=2) return fail("Dialog lost a click or wheel input");
     WorkspaceMenu menu;
-    auto click = [&](int x, int y, WorkspaceMenu::State state = {}) {
+    constexpr Box bar{10, 5, 224, 26};
+    auto click = [&](int x, int y, WorkspaceMenu::State state = {}, int space = 0) {
         ui.begin(nullptr);
         ui.mouse = {.x = float(x), .y = float(y), .pressed = true, .inside = true};
         menu.beginFrame();
-        menu.bar(ui, {10, 5, 224, 26});
+        menu.bar(ui, bar, space);
         return menu.draw(ui, nullptr, state);
     };
+    EditorFrame::Drawing layout;
+    layout.panes.emplace("MenuBar", bar);
+    layout.items.push_back({"Fill", {0, 0, 800, 38}});
+    layout.items.push_back({"Button", {446, 5, 60, 26}, "Play"});
+    layout.items.push_back({"Button", {240, 42, 60, 26}, "Other"});
+    const int space = layout.spaceAfterMenu(bar, 800);
+    if (space != 212 || click(310, 16, {}, space) != "BuildAllReleases" || menu.active())
+        return fail("Release toolbar button did not start a one-click build");
+    for (auto state : {WorkspaceMenu::State{.building=true}, WorkspaceMenu::State{.playing=true},
+                       WorkspaceMenu::State{.releaseBlocked=true}})
+        if (!click(310, 16, state, space).empty()) return fail("Release toolbar button enabled while busy");
+    EditorFrame::Drawing narrow;
+    narrow.panes.emplace("CodeNavigation", Box{270, 5, 56, 26});
+    if (!click(310, 16, {}, narrow.spaceAfterMenu(bar, 800)).empty())
+        return fail("Release toolbar button overlaps a custom pane");
     if (!click(140, 10).empty() || !menu.active() || click(152, 68) != "BuildGame" || menu.active())
         return fail("Standalone game command unavailable in Build menu");
     click(140, 10);
     if (!click(152, 68, {.playing=true}).empty() || menu.active())
         return fail("Build Game available in Play");
     int y = 88;
-    for (auto key : {"Clean", "Rebuild", "ResetCMake"}) {
+    for (auto key : {"BuildAllReleases", "ReleaseSettings", "Clean", "Rebuild", "ResetCMake", "Platforms"}) {
         click(140, 10);
         if (click(152, y) != key) return fail("Missing Build menu command");
         for (auto state : {WorkspaceMenu::State{.building=true}, WorkspaceMenu::State{.playing=true}}) {

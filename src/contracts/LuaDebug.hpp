@@ -4,8 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
+#include <Alpha/Contracts/IO.hpp>
 #include <string>
 #include <string_view>
 
@@ -47,7 +46,7 @@ inline bool publish(const Path& path, auto&& write) {
     temp += ".tmp";
     std::error_code ec;
     if (std::filesystem::is_symlink(std::filesystem::symlink_status(temp, ec))) return false;
-    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    Alpha::IO::OutputFile output(temp, Alpha::IO::binary | Alpha::IO::trunc);
     if (!output) return false;
     write(output);
     output.close();

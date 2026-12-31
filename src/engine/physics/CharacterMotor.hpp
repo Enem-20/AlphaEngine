@@ -3,6 +3,7 @@
 
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Engine/CharacterController3D.hpp>
+#include <utility>
 
 namespace Alpha::Engine::Physics {
 
@@ -61,9 +62,9 @@ struct CharacterMotor {
     struct NoPlatforms {
         const Transform* operator()(std::uint64_t) const { return nullptr; }
     };
-    template<class Platform = NoPlatforms>
+    template<class Platform = NoPlatforms, class Contact = std::nullptr_t>
     [[nodiscard]] Status step(const auto& world, Vec3& feet, float dt, const CharacterController3D& shape = {},
-                              std::uint64_t self = 0, Platform platform = {}) {
+                              std::uint64_t self = 0, Platform platform = {}, Contact&& contact = nullptr) {
         using namespace query;
         if (!(dt >= 0 && std::isfinite(dt)) || !valid() || !shape.valid() || !finite(feet))
             return fail("Invalid character motor, capsule or time step");
@@ -92,14 +93,17 @@ struct CharacterMotor {
         }
 
         float initial = verticalSpeed;
-        if (jumpRequested && jumpSpeed > 0 && (!initialized || grounded)) {
+        if (jumpRequested && jumpSpeed > 0) {
             // Check present support even on the first tick, or after a lift
             // disappeared between input sampling and simulation.
-            const auto support = shape.moveOn(world, center, {}, filter);
-            if (support.grounded) {
-                center = support.position;
-                initial = jumpSpeed;
+            bool supported{};
+            if (!initialized || grounded) {
+                const auto support = shape.moveOn(world, center, {}, filter);
+                supported = support.grounded;
+                if (supported) center = support.position;
             }
+            if constexpr (requires { contact.launch(supported); }) supported = contact.launch(supported);
+            if (supported) initial = jumpSpeed;
         }
         const float next = std::max(-maxFallSpeed, initial - gravity * dt);
         Vec3 delta = hasRootMotion ? rootMotion : Vec3{desiredVelocity.x * dt, 0, desiredVelocity.z * dt};
@@ -107,7 +111,7 @@ struct CharacterMotor {
         delta.y += (initial + next) * .5f * falling + next * (dt - falling);
         if (!std::isfinite(dot(delta, delta)) || !std::isfinite(dot(center, center)))
             return fail("Invalid character displacement");
-        const auto result = shape.moveOn(world, center, delta, filter);
+        const auto result = shape.moveOn(world, center, delta, filter, std::forward<Contact>(contact));
         auto end = result.position;
         end.y -= shape.height * .5f;
         const auto measured = mul(sub(end, feet), 1.f / dt);

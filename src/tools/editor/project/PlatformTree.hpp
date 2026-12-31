@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameBuildPlan.hpp"
+#include <ranges>
 
 namespace Editor {
 class PlatformTree {
@@ -32,10 +33,10 @@ class PlatformTree {
     void rebuild(const PlatformProfiles& model, const GameBuildPlan& plan) {
         std::map<std::string, std::set<std::string>> groups;
         for (const auto& [id, profile] : model.profiles) {
-            auto paths = model.target(id).groups;
-            std::istringstream list(paths.empty() ? "other" : paths);
-            for (std::string path; std::getline(list, path, ',');)
-                groups["all/" + path].insert(id);
+            std::string_view paths = model.target(id).groups;
+            if (paths.empty()) paths = "other";
+            for (auto path : std::views::split(paths, ','))
+                if (path.begin() != paths.end()) groups[std::string("all/").append(path.begin(), path.end())].insert(id);
         }
         rows_.clear();
         rows_.push_back({"all", {}, "All"});
@@ -43,18 +44,18 @@ class PlatformTree {
         for (auto& [path, ids] : groups) {
             std::vector<unsigned> parents{0};
             std::string prefix = "all";
-            std::istringstream parts(path.substr(4));
-            for (std::string part; std::getline(parts, part, '/');) {
-                if (part.empty())
-                    continue;
-                prefix += "/" + part;
+            for (auto segment : std::views::split(std::string_view(path).substr(4), '/')) {
+                if (segment.empty()) continue;
+                prefix.push_back('/');
+                prefix.append(segment.begin(), segment.end());
                 auto [it, added] = indices.emplace(prefix, rows_.size());
                 if (added) {
+                    std::string part(segment.begin(), segment.end());
                     if (part == "playstation")
                         part = "PlayStation";
                     else if (part.front() >= 'a' && part.front() <= 'z')
                         part.front() -= 'a' - 'A';
-                    rows_.push_back({prefix, {}, part, int(parents.size())});
+                    rows_.push_back({prefix, {}, std::move(part), int(parents.size())});
                 }
                 parents.push_back(it->second);
             }

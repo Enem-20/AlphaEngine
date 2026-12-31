@@ -22,6 +22,13 @@ inline void lightFields(Surface3D& value, auto&& field) {
     field("emissive",value.emissive);
     field("castShadows",value.castShadows);
     field("receiveShadows",value.receiveShadows);
+#if ALPHA_PS1
+    // Accept the desktop setting in a shared scene without changing the fixed save schema.
+    unsigned char ignoredCutoff{};
+    field("alphaCutoff",ignoredCutoff);
+#else
+    field("alphaCutoff",value.alphaCutoff);
+#endif
     field("bakePX",value.bakePX);
     field("bakeNX",value.bakeNX);
     field("bakePY",value.bakePY);

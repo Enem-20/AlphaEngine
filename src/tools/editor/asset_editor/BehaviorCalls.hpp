@@ -42,7 +42,7 @@ class Calls {
             }
             args += std::string(typeName(s.args[j].first)) + "(" + input + ")";
         }
-        std::string result = "const auto v" + id + " = ";
+        std::string result = "auto v" + id + " = ";
         if (n.op == Subgraph) return result + "::Gameplay::GraphCalls::sub_" + n.field + "(" + args + ");";
         if (n.op == Native) return checked + result + invoke(n.field, s, args) + ";";
         auto vm = std::to_string(p.scripts.at(s.file));

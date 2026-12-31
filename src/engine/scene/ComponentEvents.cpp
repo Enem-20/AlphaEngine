@@ -46,12 +46,13 @@ void ObjectState::shutdownComponent(Data& data) {
     data.awake = data.active = false;
 }
 
-void ObjectState::componentEvents(float dt) {
+void ObjectState::componentEvents(float dt, GameInput input) {
     for (std::size_t i = 0; i < components.size(); ++i) {
         if (!components[i].script() || components[i].retired) continue;
         const auto* descriptor = components[i].descriptor;
         auto emit = [&](Event event) {
             auto object = view();
+            object.stepInput = input;
             const auto revision = compositionRevision;
             world.scheduler.dispatch(object, *descriptor->second.native, event, dt);
             if (revision != compositionRevision)

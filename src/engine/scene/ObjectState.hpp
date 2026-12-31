@@ -78,14 +78,15 @@ struct ObjectState {
     const std::size_t groupIndex;
     std::string name;
     Transform transform;
-    bool active = true;
+    std::uint32_t componentMask{};
     std::vector<Data> components;
     std::uint64_t compositionRevision{};
     std::vector<ComponentEdit> edits;
+    bool active = true;
     bool simulating{}, changing{}, retiring{}, patching{}, staging{};
     unsigned scripted{};
     void finishChanges(bool commit);
-    void componentEvents(float dt);
+    void componentEvents(float dt, GameInput input);
     void shutdownComponent(Data&);
     std::vector<std::unique_ptr<Attachment>> behaviours;
     std::span<Instance* const> stagedPeers;
@@ -97,6 +98,7 @@ struct ObjectState {
     NativeView bindings() noexcept;
     std::uint64_t componentRevision() const noexcept;
     std::vector<Data>::iterator lowerBound(std::string_view type) noexcept;
+    Data& insertAt(std::vector<Data>::iterator, const Codecs::value_type&, Data::Storage);
     Result<void*> insertData(const Codecs::value_type& descriptor, Data::Storage value);
     void* getData(const char*, std::size_t, std::size_t) noexcept;
 };

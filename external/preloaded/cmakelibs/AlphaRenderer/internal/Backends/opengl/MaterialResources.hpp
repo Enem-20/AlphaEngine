@@ -12,13 +12,26 @@ class MaterialResources {
     std::vector<TextureCache::Key> last_;
     std::vector<GLuint> selected_;
 
-    Status casters(const auto& gl, DrawList& list, bool& uploaded) {
+    Status casters(const auto& gl, DrawList& list, ShaderLimits limits, bool shared, bool& uploaded) {
         // Casters outside the camera frustum may have no visible mesh draw.
         for (const auto* plan : list.shadows()) {
             for (const auto& model : plan->models) {
                 auto geometry = meshes_.resolve(gl, model, uploaded);
                 if (!geometry) return std::unexpected(std::move(geometry).error());
                 list.addCaster(*geometry);
+            }
+            for (const auto& mask : plan->masks) {
+                auto image = images_.resolve(TextureUpload{gl}, {mask.texture.version(), mask.filter},
+                                             mask.texture.get(), shared, uploaded);
+                if (!image) return std::unexpected(std::move(image).error());
+                list.addMask(*image);
+            }
+            for (const auto& skin : plan->skins) {
+                if (!skin.stream || skin.rows.size()>limits.vertexWords)
+                    return fail("Invalid OpenGL shadow palette");
+                auto buffer = meshes_.resolveStream(gl,*skin.stream,limits,uploaded);
+                if (!buffer) return std::unexpected(std::move(buffer).error());
+                list.addSkin(*buffer);
             }
         }
         return {};
@@ -76,7 +89,7 @@ public:
             if (!status) break;
             i = list.append(sorted, i, selected_, binding.mesh, binding.attributes);
         }
-        if (status) status = casters(gl, list, uploaded);
+        if (status) status = casters(gl, list, limits, shared, uploaded);
         images_.collect(gl);
         meshes_.collect(gl);
         if (uploaded && shared) gl.finish();

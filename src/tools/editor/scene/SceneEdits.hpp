@@ -124,7 +124,7 @@ struct SceneEdits {
         e.page = 0;
         return true;
     }
-    Result<int> duplicate() {
+    Result<int> duplicate(const Object* placement = nullptr) {
         if (protectedSelection()) return fail("Cannot duplicate the Origin root");
         auto& e = document_.edit;
         auto next = e.scene();
@@ -134,17 +134,45 @@ struct SceneEdits {
         if (auto status = links.resolve(next.objects); !status)
             return fail("Cannot duplicate invalid hierarchy: " + status.error());
         std::vector<int> copies;
+        int pivot = -1;
+        const auto* anchor = e.object();
+        if (placement && (!anchor || placement->spatial() != anchor->spatial()))
+            return fail("Select an object in the viewport");
         for (int root : links.roots(selected)) {
-            const int index = next.duplicate(root);
+            if (placement && next.objects[root].spatial() != anchor->spatial())
+                return fail("Select objects in the same coordinate space");
+            const int index = next.copyBranch(root, !placement);
             if (index < 0)
                 return fail("Cannot duplicate invalid hierarchy");
+            if (root == e.index) pivot = index;
             copies.push_back(index);
         }
         if (copies.empty())
             return -1;
-        document_.store("Duplicate " + std::to_string(copies.size()) + " objects");
+        if (placement) {
+            // Apply the same translation to each copied branch. A 2D overlay
+            // attached to a 3D parent (and vice versa) has its own space.
+            Links tree;
+            if (auto ok = tree.resolve(next.objects); !ok) return fail(ok.error());
+            std::vector<bool> moving(next.objects.size());
+            for (int i : copies) moving[i] = true;
+            for (int i : tree.order) {
+                auto& item = next.objects[i];
+                const int parent = tree.parents[i];
+                if (!moving[i] && (parent < 0 || !moving[parent] || item.spatial() != anchor->spatial())) continue;
+                moving[i] = true;
+                item.x += placement->x - anchor->x;
+                item.y += placement->y - anchor->y;
+                if (item.spatial()) item.z += placement->z - anchor->z;
+            }
+            auto candidate = e.data;
+            candidate.scenes[e.page] = std::move(next);
+            if (auto ok = candidate.validate(validator(document_.catalog), rootIndex < 0); !ok) return fail(ok.error());
+            next = std::move(candidate.scenes[e.page]);
+        }
+        document_.store(placement ? "Duplicate at cursor" : "Duplicate " + std::to_string(copies.size()) + " objects");
         e.scene() = std::move(next);
-        const int active = copies.back();
+        const int active = placement && pivot >= 0 ? pivot : copies.back();
         e.select(std::move(copies), active);
         return active;
     }

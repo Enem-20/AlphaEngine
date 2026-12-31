@@ -497,6 +497,33 @@ struct Textures::MaterialPlan {
     VkDeviceSize bytes{};
     std::uint32_t blocks{}, images{};
 
+    // A palette is uploaded once per changed caster, shared by all depth
+    // tiles and faces. Reuse the material arena and its aligned dynamic UBOs.
+    struct Palette { VkDeviceSize offset; std::span<const float> rows; };
+    std::vector<Palette> palettes{};
+    std::map<std::pair<VkDeviceSize,VkDeviceSize>,std::uint32_t> skinGroups{};
+    Result<vulkan::ShadowCache::Skin> palette(const ShadowSkin& skin,
+                                              const std::shared_ptr<MaterialLayout>& layout) {
+        if (!layout || !skin.stream || skin.rows.empty() || skin.rows.size()>limits.words ||
+            skin.rows.size()!=12*skin.stream->skinJoints)
+            return fail("Invalid Vulkan shadow palette");
+        auto extra=geometry.geometryBuffer(skin.stream->version,{std::as_bytes(std::span(skin.stream->data)),{}});
+        if (!extra) return std::unexpected(std::move(extra).error());
+        const auto offset=bytes;
+        const auto page=offset & ~VkDeviceSize{UINT32_MAX};
+        const auto size=skin.rows.size()*sizeof(float);
+        const auto stride=(size+alignment-1)&~(alignment-1);
+        if (stride>SIZE_MAX-bytes || groups.size()==UINT32_MAX) return fail("Vulkan palette buffer overflow");
+        auto [group,added]=skinGroups.try_emplace({page,size},static_cast<std::uint32_t>(groups.size()));
+        if (added) {
+            groups.push_back({layout,page,size,{}});
+            ++blocks;
+        }
+        palettes.push_back({offset,skin.rows});
+        bytes+=stride;
+        return vulkan::ShadowCache::Skin{(*extra)->buffer,group->second,static_cast<std::uint32_t>(offset)};
+    }
+
     Status add(TextureBatch& batch, std::size_t index, const Quad& quad, auto& resolve) {
         const auto& draw = *quad.shader;
         const auto& program = *draw.program;
@@ -526,18 +553,24 @@ struct Textures::MaterialPlan {
             layout = std::move(candidate);
         }
         batch.layouts_.try_emplace(version, layout);
-        auto& group = groups.emplace_back(Group{layout, page, size, {}});
-        group.images.reserve(sources.size());
+        const auto indexInGroups = groups.size();
+        groups.emplace_back(Group{layout, page, size, {}}).images.reserve(sources.size());
         if (plan) {
-            auto atlas = shadows.bind(batch.shadows_, *plan, [&](const auto& model) { return geometry.modelBuffer(model); });
+            auto atlas = shadows.bind(batch.shadows_, *plan, layoutHandle,
+                [&](const auto& model) { return geometry.modelBuffer(model); },
+                [&](const ShadowMask& mask) -> Result<VkDescriptorSet> {
+                    auto image = resolve(&mask.texture);
+                    if (!image) return std::unexpected(std::move(image).error());
+                    return (*image)->sets[mask.filter == MaterialFilter::Nearest];
+                }, [&](const ShadowSkin& skin,const auto& layout) { return palette(skin,layout); });
             if (!atlas) return std::unexpected(std::move(atlas).error());
-            group.images.push_back({samplers[1], *atlas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            groups[indexInGroups].images.push_back({samplers[1], *atlas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
         }
         for (const auto* asset : draw.textures.subspan(plan ? 1 : 0)) {
             auto texture = resolve(asset);
             if (!texture) return std::unexpected(std::move(texture).error());
-            group.images.push_back({samplers[filter == MaterialFilter::Nearest], (*texture)->view,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            groups[indexInGroups].images.push_back({samplers[filter == MaterialFilter::Nearest], (*texture)->view,
+                                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
         }
         return {};
     }
@@ -555,6 +588,9 @@ struct Textures::MaterialPlan {
             batch.arena_ = arenas.emplace_back(std::make_shared<MaterialArena>(device));
         auto& arena = *batch.arena_;
         if (auto status = arena.prepare(memory, bytes, groups, blocks, images); !status) return status;
+        batch.shadows_.sets=arena.sets;
+        for (const auto& palette:palettes)
+            std::memcpy(arena.uniforms.data()+palette.offset,palette.rows.data(),palette.rows.size_bytes());
         batch.materials_.resize(draws.back().index + 1);
         for (const auto& draw : draws) {
             const auto& group = groups[draw.group];

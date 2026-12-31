@@ -1,5 +1,5 @@
 #include "Hints.hpp"
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Hints {
 namespace {
@@ -7,10 +7,10 @@ bool write(const fs::path& path, const String& data) {
     std::error_code ec;
     if (fs::exists(path, ec) && read(path) == data) return true;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::binary);
+    Alpha::IO::OutputFile out(path, Alpha::IO::binary);
     out << data;
     out.close();
-    if (!out) std::cerr << "Cannot write " << path << '\n';
+    if (!out) Alpha::IO::err() << "Cannot write " << path << '\n';
     return bool(out);
 }
 
@@ -46,7 +46,7 @@ struct Metadata {
             if (path.ends_with('\r')) path.pop_back();
             if (path.empty()) continue;
             auto data = read(path);
-            if (data.empty()) { std::cerr << "Missing metadata input " << path << '\n'; return false; }
+            if (data.empty()) { Alpha::IO::err() << "Missing metadata input " << path << '\n'; return false; }
             lto |= data.starts_with("BC") || data.contains(".gnu.lto_");
             scan(data);
         }

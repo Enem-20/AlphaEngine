@@ -52,16 +52,17 @@ function(configure capacity limits expected_error)
 endfunction()
 
 file(REMOVE "${project}/limits.json")
-configure("" "" "" "dynamic = true")
+configure("" "" "" "dynamic = true" "worldSlots = 4" "worldReads = 1")
 configure("" "absent.json" "file not found")
 file(WRITE "${project}/limits.json" [=[
 {
     "streamBytes": 123456, "objects": 41, "widgets": 9, "drawCommands": 2048,
-    "desktop": { "dynamic": false, "widgets": 25 },
+    "desktop": { "dynamic": false, "widgets": 25, "worldSlots": 9, "worldReads": 3 },
     "ps1": { "streamBytes": 32768, "objects": 18, "drawCommands": 63, "luaInstances": 3, "objectNameBytes": 40 }
 }
 ]=])
-configure("" "" "" "dynamic = false" "objects = 41" "widgets = 25" "drawCommands = 2048" "streamBytes = 123456")
+configure("" "" "" "dynamic = false" "objects = 41" "widgets = 25" "drawCommands = 2048" "streamBytes = 123456"
+    "worldSlots = 9" "worldReads = 3")
 configure(64 "" "" "dynamic = false" "objects = 18" "widgets = 9" "streamBytes = 32768" "drawCommands = 63" "luaInstances = 3" "objectNameBytes = 40")
 configure(62 "" "drawCommands exceeds")
 file(WRITE "${project}/custom.json" [=[{"luaBytes":32768,"resources":21}]=])
@@ -74,6 +75,9 @@ endfunction()
 
 reject([=[{"ps1":{"streamBytes":2097153}}]=] "streamBytes exceeds")
 reject([=[{"ps1":{"worldStateBytes":2097153}}]=] "worldStateBytes exceeds")
+reject([=[{"ps1":{"worldReads":2}}]=] "one disc channel")
+reject([=[{"worldSlots":65}]=] "worldSlots <= 64")
+reject([=[{"worldSlots":3,"worldReads":4}]=] "worldReads <= worldSlots")
 reject([=[{"streamBytes":0}]=] "positive 32-bit")
 reject("[" "JSON object")
 reject("[]" "JSON object")

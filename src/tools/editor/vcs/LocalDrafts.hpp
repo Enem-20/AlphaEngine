@@ -5,7 +5,7 @@
 #include "AssetFingerprint.hpp"
 #include <Alpha/Engine/SaveFile.hpp>
 #include <algorithm>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <map>
 #include <vector>
 
@@ -131,12 +131,12 @@ class LocalDrafts {
     static bool same(const Path& file, std::string_view bytes) {
         std::error_code ec;
         if (!ordinary(file) || std::filesystem::file_size(file, ec) != bytes.size() || ec) return false;
-        std::ifstream stream(file, std::ios::binary);
+        Alpha::IO::InputFile stream(file, Alpha::IO::binary);
         if (!stream) return false;
         char buffer[64 * 1024];
         while (!bytes.empty()) {
             const auto n = std::min(bytes.size(), sizeof buffer);
-            if (!stream.read(buffer, std::streamsize(n)) || std::string_view(buffer, n) != bytes.substr(0, n))
+            if (!stream.read(buffer, std::size_t(n)) || std::string_view(buffer, n) != bytes.substr(0, n))
                 return false;
             bytes.remove_prefix(n);
         }

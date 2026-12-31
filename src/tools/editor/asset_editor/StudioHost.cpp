@@ -2,6 +2,7 @@
 #include "AnimationStudio.hpp"
 #include "AudioStudio.hpp"
 #include "BehaviorStudio.hpp"
+#include "BehaviorPause.hpp"
 #include "DialogueStudio.hpp"
 #include "EffectStudio.hpp"
 #include "ShaderStudio.hpp"
@@ -70,7 +71,7 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
     else if (key == "BehaviorStudio") {
         auto& behavior = next->studio.emplace<BehaviorStudio>();
         if (module && module->graphTrace)
-            behavior.trace({module, &module->graphTrace()});
+            behavior.trace({module, &module->graphTrace()}, Behavior::attachPauseWindow);
         result = behavior.open(project.root, path, sources, &files_);
     } else if (key == "TerrainStudio") {
         if (!document) return fail("Choose a scene first");

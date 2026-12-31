@@ -76,7 +76,7 @@ Status HotThread::execute(std::size_t intervalMs, const std::function<bool()>& s
     return {};
 }
 
-void HotThread::push(std::move_only_function<void()> task) {
+void HotThread::push(Threading::Task task) {
     if (!_ownedLoop) _loop.pushTo(*_thread->inbox, std::move(task));
     else _loop.push(std::move(task));
 }

@@ -1,6 +1,7 @@
 alpha_library(AlphaJson Json LINKED Parser.cpp Serializer.cpp)
 
 alpha_system_headers(AlphaJson
+    Decimal.hpp
     Json.hpp
     Utf8.hpp
 )

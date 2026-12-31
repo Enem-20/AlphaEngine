@@ -300,13 +300,31 @@ class AnimationDocument {
             }
         });
     }
-    Status transfer(const Asset& source,unsigned clip,std::span<const Anim::BoneMap> map={}) {
-        Asset::Clip copy;
-        if (!Anim::retargetClip(source,clip,asset(),copy,map))
-            return Alpha::Engine::fail("Map at least one track and check for duplicate targets");
-        copy.name=unique(asset(),source.clips[clip].name);
-        auto status=edit("Retarget clip",[&](Asset& a){a.clips.push_back(std::move(copy));});
-        if (status) select({unsigned(asset().clips.size()-1)});
+    Status transfer(const Asset& source,unsigned clip,std::span<const Anim::BoneMap> map={},bool all=false) {
+        if (clip>=source.clips.size()) return Alpha::Engine::fail("Select a source clip");
+        const auto first=all ? 0u : clip;
+        const auto end=all ? unsigned(source.clips.size()) : clip+1;
+        const auto start=unsigned(asset().clips.size());
+        if (start+end-first>Anim::File::maxClips) return Alpha::Engine::fail("Animation clip limit reached");
+        std::vector<Asset::Clip> copies;
+        copies.reserve(end-first);
+        for (unsigned i=first;i<end;++i) {
+            const auto& donor=source.clips[i];
+            // Empty bind/rest clips are legitimate states, but dropping every
+            // track from an animated clip must not silently create a rest pose.
+            if (all && donor.tracks.empty()) copies.push_back(donor);
+            else if (!Anim::retargetClip(source,i,asset(),copies.emplace_back(),map))
+                return Alpha::Engine::fail("Cannot copy "+donor.name+". Check unmapped tracks and duplicate targets");
+        }
+        auto status=edit(all ? "Retarget all clips" : "Retarget clip",[&](Asset& a){
+            a.clips.reserve(start+copies.size());
+            for (unsigned i=first;i<end;++i) {
+                auto& copy=copies[i-first];
+                copy.name=unique(a,source.clips[i].name);
+                a.clips.push_back(std::move(copy));
+            }
+        });
+        if (status) select({start+clip-first});
         return status;
     }
     Status addClip(bool copy, std::optional<Anim::Transition> incoming={}) {

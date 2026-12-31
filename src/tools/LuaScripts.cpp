@@ -1,6 +1,6 @@
 #include "Hints.hpp"
 #include <Alpha/Engine/Authoring/LuaTokens.hpp>
-#include <sstream>
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Hints {
 namespace {
@@ -28,7 +28,7 @@ String signature(const Token* arg, const String& docs) {
     std::map<String, String> types;
     List returns, args;
     for (auto& line : split(docs, '\n')) {
-        std::istringstream input(line);
+        Alpha::IO::Reader input(line);
         String key, name, type;
         if (!(input >> key >> name)) continue;
         if (key == "param" && input >> type) types[name] = type;
@@ -69,7 +69,7 @@ String publicFields(View source) {
                 auto value = t[2].text;
                 if (value == "function" && t[3].text == "(") type = signature(t + 4, t->docs);
                 else if (auto pos = t->docs.find("type "); pos != String::npos)
-                    std::istringstream(t->docs.substr(pos + 5)) >> type;
+                    Alpha::IO::Reader(t->docs.substr(pos + 5)) >> type;
                 else if (value == "true" || value == "false") type = "boolean";
                 else if (value == "{") type = "table";
                 else if (!value.empty() && "'\"["sv.contains(value.front())) type = "string";

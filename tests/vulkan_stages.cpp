@@ -435,6 +435,48 @@ void shadowTiles(const VulkanDevice& gpu) {
     render(true, 64, 255);
     plan.side = 32;
     render(true, 255, 255);
+    const std::uint8_t pixels[]{255,255,255,0, 255,255,255,255};
+    const Texture leaves{2,1,pixels};
+    auto mask = MUST(Asset<Texture>::take({"Texture", sizeof(Texture), alignof(Texture), &leaves, 3}));
+    plan.masks.push_back({mask, MaterialFilter::Nearest, {.25f,0,0,0}, {1,.5f}});
+    auto leaf = caster(.25f);
+    leaf.mask = 1;
+    plan.tiles[0] = {5, {caster(.75f),leaf}};
+    plan.tiles[1] = {6, {leaf,caster(.5f)}};
+    render(true, 191, 128); // Transparent texel preserves geometry behind the leaf.
+    render(false, 191, 128);
+    plan.masks.front().uv[0] = .75f;
+    plan.tiles[0].version = 7;
+    plan.tiles[1].version = 8;
+    render(true, 64, 64);
+    plan.masks.front().alpha[0] = .25f;
+    plan.tiles[0].version = 9;
+    plan.tiles[1].version = 10;
+    render(true, 191, 128);
+    // Two poses share one immutable stream. Move only the palette, exercise
+    // both depth variants, then reuse the atlas without updating its UBOs.
+    auto stream=std::make_shared<VertexStream>();
+    stream->widths={4,4};
+    stream->stride=8;
+    stream->version=4;
+    stream->skinJoints=1;
+    for (unsigned i=0;i<3;++i) stream->data.insert(stream->data.end(),{0,0,0,0,1,0,0,0});
+    plan.skins.push_back({stream,{1,0,0,0, 0,1,0,0, 0,0,1,0}});
+    plan.skins.push_back({stream,{1,0,0,1, 0,1,0,0, 0,0,1,0}});
+    auto solid=caster(.25f);
+    solid.skin=1;
+    leaf.skin=2;
+    plan.masks.front().alpha[0]=1;
+    plan.tiles[0]={11,{solid,leaf}};
+    plan.tiles[1]={12,{leaf,caster(.5f)}};
+    render(true,64,128);
+    render(false,64,128);
+    plan.skins[0].rows[3]=1;
+    plan.skins[1].rows[3]=0;
+    plan.tiles[0]={13,{solid}};
+    plan.tiles[1].version=14;
+    render(true,255,64);
+    render(false,255,64);
     MUST(textures.prepare({}));
     CHECK(!textures.memory().targets);
     target.destroy(gpu.device);

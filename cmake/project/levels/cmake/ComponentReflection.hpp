@@ -16,6 +16,12 @@
 #include <Alpha/Engine/PhysicsEffects.hpp>
 #endif
 #include <Alpha/Engine/CharacterController3D.hpp>
+#if ALPHA_SCENE_CAMERA_RIG || ALPHA_EDITOR
+#include <Alpha/Engine/CameraRig3D.hpp>
+#endif
+#if ALPHA_SCENE_CHARACTER_LOCOMOTION || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
+#include <Alpha/Engine/CharacterLocomotion.hpp>
+#endif
 #if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
 #include <Alpha/Engine/CharacterMotor.hpp>
 #endif
@@ -43,6 +49,18 @@
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
     visit.template operator()<Camera3D>("Camera3D");
+#if ALPHA_SCENE_CAMERA_RIG || ALPHA_EDITOR
+    visit.template operator()<Alpha::Engine::CameraRig3D>("CameraRig3D");
+#endif
+#if ALPHA_SCENE_CAMERA_SHOTS || ALPHA_EDITOR
+    visit.template operator()<Alpha::Engine::CameraShot3D>("CameraShot3D");
+#endif
+#if ALPHA_SCENE_CAMERA_ZONES || ALPHA_EDITOR
+    visit.template operator()<Alpha::Engine::CameraZone3D>("CameraZone3D");
+#endif
+#if ALPHA_SCENE_CHARACTER_LOCOMOTION || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
+    visit.template operator()<Alpha::Engine::Physics::CharacterLocomotion>("CharacterLocomotion");
+#endif
 #if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
     visit.template operator()<Alpha::Engine::Physics::CharacterMotor>("CharacterMotor");
 #endif

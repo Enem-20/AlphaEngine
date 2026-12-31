@@ -4,21 +4,11 @@
 #include <Alpha/Json/Utf8.hpp>
 #include <algorithm>
 #include <array>
-#include <bit>
-#include <charconv>
-#include <cmath>
 #include <cstdio>
-#include <cstring>
-#include <numbers>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <map>
-#include <numeric>
+#include <Alpha/Contracts/IO.hpp>
 #include <optional>
-#include <ranges>
-#include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,7 +35,7 @@ inline Bytes read(const fs::path& path, std::size_t limit = 0x7fffffff) {
     std::error_code ec;
     auto size = fs::file_size(path, ec);
     if (ec || size > limit) error("Invalid file size: " + utf8(path));
-    std::ifstream file(path, std::ios::binary);
+    Alpha::IO::InputFile file(path, Alpha::IO::binary);
     Bytes data(size, '\0');
     if (!file.read(data.data(), size) || file.peek() != EOF) error("Cannot read " + utf8(path));
     return data;

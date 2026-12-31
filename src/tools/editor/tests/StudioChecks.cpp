@@ -327,17 +327,77 @@ Status behaviors(const std::filesystem::path& root, Surface& ui) {
     return {};
 }
 
+Status reloadDependencies(const std::filesystem::path& fixture) {
+    namespace fs = std::filesystem;
+    const auto root = fixture / "game", build = root / "build/native", other = fixture / "other";
+    constexpr auto manifest = "scene-code/import/dependencies.txt";
+    constexpr auto model = "assets/characters/hero.gltf";
+    constexpr auto buffer = "assets/characters/hero.bin";
+    constexpr auto unrelated = "assets/characters/other.bin";
+    std::error_code ec;
+    for (const auto& file : {root / model, build / manifest, other / manifest}) {
+        fs::create_directories(file.parent_path(), ec);
+        if (ec) return fail("Cannot prepare import dependency fixture");
+    }
+    for (const auto& file : {root / model, root / buffer, root / unrelated, other / "secret.bin"})
+        if (auto s = writeDocumentFile(file, "initial"); !s) return s;
+    if (auto s = writeDocumentFile(other / manifest, unrelated); !s) return s;
+    auto ordinary = [&](const fs::path& folder) {
+        auto scan = LiveReload::scan(root, folder);
+        return scan && scan->size() == 1 && scan->contains(model);
+    };
+    if (!ordinary(build) || !ordinary(other)) return fail("Read import metadata outside the project");
+    fs::create_directory_symlink(other, root / "build/redirect", ec);
+    if (!ec && !ordinary(root / "build/redirect")) return fail("Read linked import directory");
+    fs::create_directory_symlink(other, root / "assets/redirect", ec);
+    fs::create_symlink(other / "secret.bin", root / "assets/linked.bin", ec);
+    if (auto s = writeDocumentFile(build / manifest,
+            "assets/characters/hero.gltf\r\nassets/characters/hero.bin\n"
+            "assets/redirect/secret.bin\nassets/linked.bin\nassets/../../other/secret.bin\n"
+            "assets/characters/../characters/other.bin\n../other/secret.bin\n"); !s) return s;
+    auto initial = LiveReload::scan(root, build);
+    if (!initial || initial->size() != 2 || !initial->contains(model) || !initial->contains(buffer))
+        return fail("Wrong import dependency scope");
+    LiveReload::Changes changes;
+    changes.observe(*initial);
+    auto changed = [&](std::string_view path) {
+        auto next = LiveReload::scan(root, build);
+        if (!next) return false;
+        changes.pending = {};
+        changes.observe(*next);
+        if (changes.pending.code || changes.pending.imports || !changes.pending.assets.empty()) return false;
+        changes.observe(std::move(*next));
+        return changes.pending.code && changes.pending.imports && changes.pending.requiresModuleBuild() &&
+               changes.pending.assets == std::set<std::string>{std::string(path.substr(7))};
+    };
+    if (!writeDocumentFile(root / buffer, "buffer changed") || !changed(buffer) ||
+        !writeDocumentFile(root / model, "model changed") || !changed(model) ||
+        !fs::remove(root / buffer, ec) || !changed(buffer))
+        return fail("External buffer or skin did not trigger a settled import");
+    if (!fs::remove(build / manifest, ec)) return fail("Cannot remove test dependencies");
+    fs::create_symlink(other / manifest, build / manifest, ec);
+    if (!ordinary(build)) return fail("Read linked import manifest");
+    auto reset = LiveReload::scan(root, build);
+    if (!reset) return fail("Missing ordinary asset scan");
+    changes.pending = {};
+    changes.observe(*reset);
+    changes.observe(std::move(*reset));
+    if (changes.pending.code || !changes.pending.assets.empty())
+        return fail("Changing only the manifest retriggered a model build");
+    return {};
+}
+
 Status reload(const std::filesystem::path& root) {
     LiveReload::Changes changes;
     LiveReload::Files files;
-    files["src/components/X.cpp"].second = 7;
-    files["assets/a.png"].second = 1;
+    files["src/components/X.cpp"].bytes = 7;
+    files["assets/a.png"].bytes = 1;
     changes.observe(files);
-    files["src/components/X.cpp"].second = 10;
-    files["assets/a.png"].second = 2;
+    files["src/components/X.cpp"].bytes = 10;
+    files["assets/a.png"].bytes = 2;
     changes.observe(files);
     if (changes.pending.code || !changes.pending.assets.empty()) return fail("Reloaded a partial write");
-    files["assets/a.png"].second = 3;
+    files["assets/a.png"].bytes = 3;
     changes.observe(files);
     if (!changes.pending.code || !changes.pending.assets.empty()) return fail("Unrelated file delayed C++ reload");
     changes.pending = {};
@@ -355,10 +415,10 @@ Status reload(const std::filesystem::path& root) {
     constexpr auto panel = "assets/ui/Help.ui.json";
     constexpr auto style = "assets/ui/styles/Day.style.json";
     const std::set<std::string> sources{behaviour, hud, menu, panel, style};
-    for (const auto& key : sources) files[key].second = 1;
-    files["src/ui/Panel.lua"].second = 2;
+    for (const auto& key : sources) files[key].bytes = 1;
+    files["src/ui/Panel.lua"].bytes = 2;
     changes.observe(files);
-    files["src/ui/Panel.lua"].second = 5;
+    files["src/ui/Panel.lua"].bytes = 5;
     changes.observe(files);
     if (changes.pending.code || changes.pending.sources != sources) return fail("Play sources triggered a module build");
     changes.pending = {};
@@ -370,8 +430,18 @@ Status reload(const std::filesystem::path& root) {
     changes.observe(files);
     if (!changes.pending.sources.contains(behaviour) || changes.pending.code) return fail("Missed script removal");
 
+    changes.pending = {};
+    files["src/systems/Pulse.ecs.json"].bytes = 10;
+    changes.observe(files);
+    changes.observe(files);
+    if (!changes.pending.code) return fail("Graph addition did not rebuild the module");
+    changes.pending = {};
+    files.erase("src/systems/Pulse.ecs.json");
+    changes.observe(files);
+    changes.observe(files);
+    if (!changes.pending.code) return fail("Removed graph left a stale system");
     LiveReload watcher;
-    for (auto key : {behaviour, hud, menu, panel, style, "include/Test.hpp", "src/ignored.json", "editor/ui.lua"}) {
+    for (auto key : {behaviour, hud, menu, panel, style, "include/Test.hpp", "src/systems/Pulse.ecs.json", "src/ignored.json", "editor/ui.lua"}) {
         std::error_code ec;
         std::filesystem::create_directories((root / key).parent_path(), ec);
         if (ec) return fail(ec.message());
@@ -379,15 +449,30 @@ Status reload(const std::filesystem::path& root) {
         watcher.saved(root, root / key);
     }
     auto scanned = LiveReload::scan(root);
-    if (!scanned || scanned->size() != sources.size() + 1 || !scanned->contains("include/Test.hpp") ||
+    if (!scanned || scanned->size() != sources.size() + 2 ||
+        !scanned->contains("src/systems/Pulse.ecs.json") || !scanned->contains("include/Test.hpp") ||
         watcher.pending().code || !watcher.pending().sources.empty()) return fail("Invalid source watch scope");
     watcher.toggle();
     for (const auto& [key, stamp] : *scanned) watcher.saved(root, root / key);
     if (watcher.pending().sources != sources || !watcher.pending().code) return fail("Missed editor save");
+    watcher.pending() = {};
+    for (auto key : {"import.settings.json", "imports/car/car.mtl", "animation-sources/rig.bin",
+                     "assets/models/House.amesh"}) {
+        std::error_code ec;
+        std::filesystem::create_directories((root / key).parent_path(), ec);
+        if (ec) return fail(ec.message());
+        if (auto s = writeDocumentFile(root / key, "modified"); !s) return s;
+        watcher.saved(root, root / key);
+        if (!watcher.pending().code || !watcher.pending().requiresModuleBuild())
+            return fail("Import change did not schedule a module build");
+        watcher.pending() = {};
+    }
+    auto withImports = LiveReload::scan(root);
+    if (!withImports || withImports->size() != scanned->size() + 4) return fail("Missing import watch");
     watcher.toggle();
     if (!watcher.pending().sources.empty() || watcher.pending().code || !watcher.pending().assets.empty())
         return fail("Disabled watcher retained pending writes");
-    return {};
+    return reloadDependencies(root / "dependencies");
 }
 } // namespace
 Status checkStudios(const std::filesystem::path& root, Surface& ui, Runtime& runtime) {

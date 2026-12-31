@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.28)
+execute_process(COMMAND "${OBJDUMP}" -p "${IMAGE}" COMMAND_ERROR_IS_FATAL ANY OUTPUT_VARIABLE pe)
+if(NOT pe MATCHES "file format pei-i386" OR NOT pe MATCHES "MajorOSystemVersion[ \t]+4\n"
+        OR NOT pe MATCHES "MajorSubsystemVersion[ \t]+4\n"
+        OR NOT pe MATCHES "MinorSubsystemVersion[ \t]+0\n" OR NOT pe MATCHES "Windows GUI")
+    message(FATAL_ERROR "Expected a 32-bit Windows 4.0 GUI executable")
+endif()
+string(REGEX MATCHALL "DLL Name: [^\r\n]+" dlls "${pe}")
+if(NOT dlls)
+    message(FATAL_ERROR "Missing Win32 imports")
+endif()
+foreach(dll IN LISTS dlls)
+    string(TOLOWER "${dll}" name)
+    if(NOT name MATCHES "^dll name: (kernel32|user32|gdi32)[.]dll$")
+        message(FATAL_ERROR "Unexpected Win98 dependency ${dll}")
+    endif()
+endforeach()
+execute_process(COMMAND "${OBJDUMP}" -d "${IMAGE}" COMMAND_ERROR_IS_FATAL ANY OUTPUT_VARIABLE code)
+if(code MATCHES "%(xmm|ymm|zmm|mm)[0-9]" OR
+        code MATCHES "[ \t](cmov|fcmov|fcomi|fucomi|fxsave|fxrstor|lfence|mfence|sfence|prefetch)")
+    message(FATAL_ERROR "Found post-Pentium instructions")
+endif()

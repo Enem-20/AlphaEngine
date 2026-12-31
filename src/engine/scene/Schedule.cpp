@@ -82,7 +82,14 @@ void SceneStore::rebuildSchedule(const ModuleRegistry& modules) {
     groupOrder.clear();
     groupOffsets.clear();
     const auto count = objects.size();
-    if (count < 2) return;
+    auto needsScripts = [](const ObjectState& object) {
+        return !object.behaviours.empty() || object.scripted || object.retiring;
+    };
+    hasScripts_ = false;
+    if (count < 2) {
+        if (count) hasScripts_ = needsScripts(*objects.front()->state_);
+        return;
+    }
 
     std::unordered_set<const Behaviour*> grouped;
     bool groupAll = false;
@@ -101,6 +108,7 @@ void SceneStore::rebuildSchedule(const ModuleRegistry& modules) {
     for (std::size_t i = 0; i < count; ++i) {
         graph.current = i;
         const auto& obj = *objects[i]->state_;
+        hasScripts_ |= needsScripts(obj);
         bool inGroup = groupAll || obj.scripted != 0;
         for (const auto& attachment : obj.behaviours) {
             if (!attachment->instance) continue;
@@ -123,6 +131,8 @@ void SceneStore::rebuildSchedule(const ModuleRegistry& modules) {
         if (graph.opaque) break;
     }
     if (graph.opaque) {
+        // The scan stopped early. Later objects may still have scripts.
+        hasScripts_ = true;
         for (std::size_t i = 1; i < count; ++i) groups.join(0, i);
     } else if (!graph.types.empty()) {
         for (std::size_t i = 0; i < count; ++i) {

@@ -15,6 +15,7 @@ class Emission {
     static std::string suffix(int i) { return std::to_string(i); }
     static std::string value(int i) { return "v" + suffix(i); }
     std::string mark(int i) const { return "trace.mark(" + suffix(i) + ", " + value(i) + ");"; }
+    void inspect(int i) { line("trace.inspect(" + suffix(i) + ", " + value(i) + ");"); }
 
     static std::string number(float f) {
         char text[48];
@@ -119,7 +120,7 @@ class Emission {
         line("auto " + value(i) + " = [&](auto argument) {");
         indent += "    ";
         for (int index : p.order)
-            if (p.closure[i] & p.locals & Program::bit(index)) emit(index);
+            if (p.closure[i][index] && p.locals[index]) emit(index);
         const auto result = value(n.inputs[0]);
         line("trace.mark(" + suffix(i) + ", " + result + ");");
         line("return " + result + ";");
@@ -130,7 +131,7 @@ class Emission {
         const auto& n = p.graph.nodes[i];
         if (external(n.op)) {
             line(Calls{p}.call(n, i));
-            if (!p.library) line(mark(i));
+            if (!p.library) inspect(i);
             return;
         }
         if (action(n.op) || n.op == Store) {
@@ -210,7 +211,7 @@ class Emission {
                  ";");
             line("for (unsigned step=0; step < " + suffix(int(n.number)) + "; ++step) " + v + " = " + a + "(" + v +
                  ");");
-            line(mark(i));
+            inspect(i);
             return;
         case Index:
             expr = "float(index)";
@@ -225,16 +226,22 @@ class Emission {
         default:
             return;
         }
-        line("const auto " + v + " = " + expr + ";");
-        if (!p.library) line(mark(i));
+        line("auto " + v + " = " + expr + ";");
+        // Direct Index lookups are folded into object.getComponent(). A
+        // debugger override must not contradict that compiled selection.
+        if (n.op == Index) line(mark(i));
+        else if (!p.library) inspect(i);
     }
 
   public:
     explicit Emission(const Program& program) : p(program) {}
     Result<std::string> generate() {
-        auto key = Program::signature(p.graph, p.name);
-        if (!key) return fail(key.error());
-        out = "#pragma once\n#include <Scenes.hpp>\n#include "
+        auto document = p.graph.encode();
+        if (!document) return fail(document.error());
+        const auto key = AssetFingerprint::hash(p.name + *document);
+        // Keep the exact single-line source alongside the generated code.
+        // CMake can validate this pair even on a standalone PS1 build host.
+        out = "// ECS source " + *document + "\n#pragma once\n#include <Scenes.hpp>\n#include "
               "<Alpha/Engine/SceneApplication.hpp>\n"
               "#include <Alpha/Engine/BehaviorTrace.hpp>\n#include <type_traits>\n";
         for (const auto& path : p.headers)
@@ -270,11 +277,11 @@ class Emission {
             out += "> selection;\n";
         }
         setup();
-        line("Alpha::Engine::BehaviorTrace trace{0x" + *key + "ULL, index};");
+        line("Alpha::Engine::BehaviorTrace trace{0x" + key + "ULL, index};");
         for (const auto& type : p.actors)
             line("auto& c_" + type + " = *object.getComponent<Components::" + type + ">();");
         for (int i : p.order)
-            if (!(p.locals & Program::bit(i))) emit(i);
+            if (!p.locals[i]) emit(i);
         out += commit + indent + "return {};\n";
         if (selected()) out += "        });\n";
         out += "    }\n};\n}\n";

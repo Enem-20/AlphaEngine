@@ -39,6 +39,7 @@ class StaticMeshLod {
     };
 
 public:
+    static constexpr unsigned importedLevels = 3;
     static constexpr std::size_t minimumIndices = 128*3;
     struct Extents {
         Vec3 center{}, half{};
@@ -106,8 +107,8 @@ public:
     // hard edges and seams. An empty result means keep the finer model.
     template<class Buffer>
     Buffer simplify(const Extents& bounds, unsigned level) const {
-        if (!level || level>2 || indices.size()<minimumIndices) return Buffer{};
-        return cluster<Buffer>(bounds,level==1 ? 14 : 6, [](unsigned){ return 0u; }, [](auto&,unsigned){});
+        if (!level || level>importedLevels || indices.size()<minimumIndices) return Buffer{};
+        return cluster<Buffer>(bounds,level==1 ? 14 : level==2 ? 6 : 3, [](unsigned){ return 0u; }, [](auto&,unsigned){});
     }
 
     // A skinned mesh separates moving regions and keeps the corresponding

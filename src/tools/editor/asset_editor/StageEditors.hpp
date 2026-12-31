@@ -1,8 +1,10 @@
 #pragma once
 
+#include <Alpha/Engine/Authoring/AssetPaths.hpp>
 #include "StageStack.hpp"
 #include "MaterialStage.hpp"
 #include "StyleStage.hpp"
+#include "SplineStage.hpp"
 #include "WidgetStage.hpp"
 #include "OriginStage.hpp"
 #include "Origin.hpp"
@@ -38,6 +40,34 @@ inline Status changeStageText(ScriptInspector& script, bool redo, auto apply) {
     if (!status) script.undo(!redo);
     return status;
 }
+
+struct SplineEditor {
+    struct Inspector { const ScriptInspector& script; };
+    struct Viewport {
+        SceneController& controller;
+        Document& document;
+        PreviewTiles& tiles;
+        std::function_ref<const Material*(std::string_view)> material;
+    };
+    SplineStage stage;
+    static constexpr bool sceneNavigation = true, usesTiles = true;
+    static bool accepts(const std::filesystem::path& path, const std::filesystem::path& assets) {
+        auto key=path.lexically_relative(assets).generic_string();
+        return Alpha::Engine::Authoring::splineSource(key);
+    }
+    const auto& path() const { return stage.path; }
+    bool cancel() { return stage.cancel(); }
+    Status reload(const std::string& text) { return stage.change(text); }
+    Status history(ScriptInspector& script, bool redo) {
+        return changeStageText(script, redo, [&](const auto& text) { return reload(text); });
+    }
+    void hierarchy(Surface& ui, int width, int bottom) { stage.hierarchy(ui,width,bottom); }
+    void inspect(StageInspector panel, Inspector context, auto& actions) {
+        if (stage.inspector(panel.ui,panel.x,panel.width,context.script.modified(path()),context.script.editable()))
+            actions.open(path());
+    }
+    Status draw(StageViewport& frame, Viewport context) { return stage.draw(frame,context); }
+};
 
 struct StyleEditor {
     struct Inspector { const ScriptInspector& script; };
@@ -143,5 +173,5 @@ struct OriginEditor {
     Status history(ScriptInspector&, bool redo) { return stage.undo(redo); }
 };
 
-using AssetStages = StageStack<StyleEditor, MaterialEditor, WidgetEditor, OriginEditor>;
+using AssetStages = StageStack<SplineEditor, StyleEditor, MaterialEditor, WidgetEditor, OriginEditor>;
 }

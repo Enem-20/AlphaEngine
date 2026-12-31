@@ -9,7 +9,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <cstdint>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -44,11 +44,11 @@ struct Scratch {
         std::error_code ec;
         if (!fs::create_directory(temp, ec)) return false;
         directory = std::move(temp);
-        std::ofstream out(directory / "input.hpp", std::ios::binary);
+        Alpha::IO::OutputFile out(directory / "input.hpp", Alpha::IO::binary);
         out.write(text.data(), text.size());
         out.close();
         if (!out) return false;
-        std::ofstream wrapper(directory / "input.cpp");
+        Alpha::IO::OutputFile wrapper(directory / "input.cpp");
         wrapper << "#include \"input.hpp\"\n";
         wrapper.close();
         return bool(wrapper);
@@ -66,9 +66,9 @@ bool gameOptions(const fs::path& build, Args& args) {
     auto path = build / "alpha-reflection-CXX";
     std::error_code ec;
     if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) > 65536 || ec) return false;
-    std::ifstream input(path);
+    Alpha::IO::InputFile input(path);
     bool sdk{}, module{};
-    for (std::string line; std::getline(input, line);) {
+    for (std::string line; Alpha::IO::getline(input, line);) {
         if (line.ends_with('\r')) line.pop_back();
         if (line.empty()) continue;
         if (line.contains('\0') || line.size() > 8192 || args.size() >= 1024) return false;

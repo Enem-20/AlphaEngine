@@ -181,9 +181,14 @@ inline Status checkEditAccess(const std::filesystem::path& root) {
         !OfflineEdits::editable(open) || !OfflineEdits::access(locked).message.contains("offline") ||
         !OfflineEdits::write(locked, "private", "edited") || !OfflineEdits::editable(untracked) ||
         !OfflineEdits::write(untracked, "added", "local") || readDocumentFile(untracked) != "added" ||
-        !OfflineEdits::drafted(untracked) || !OfflineEdits::takeNotice().contains("offline"))
+        !OfflineEdits::drafted(untracked))
         return fail("Connection loss changed a confirmed checkout or unlocked an unverified file");
     auto count = reads.load();
+    // The UI polls once per frame. takeNotice() uses try_to_lock and may
+    // return empty while saving a draft wakes the access worker.
+    std::string notice;
+    if (!wait([&] { return !(notice = OfflineEdits::takeNotice()).empty(); }) || !notice.contains("offline"))
+        return fail("Missing or incorrect Perforce offline notification");
     for (int i = 0; i < 100; ++i) OfflineEdits::preview(untracked);
     if (reads != count || OfflineEdits::checkingAccess()) return fail("Retry loop ignored the offline backoff");
     disconnected = false;

@@ -66,7 +66,7 @@ function(alpha_deploy_runtime target)
             endif()
         endforeach()
     endif()
-    if("Alpha::Lua" IN_LIST ARGN)
+    if("Alpha::Lua" IN_LIST ARGN OR "Alpha::PortableLua" IN_LIST cores)
         file(GLOB lua CONFIGURE_DEPENDS "${bin}/lua51.dll" "${bin}/libluajit*.so*")
         list(APPEND libraries ${lua})
     endif()
@@ -269,6 +269,18 @@ function(alpha_add_game target)
     get_target_property(installed Alpha::Engine IMPORTED)
     if(installed)
         alpha_deploy_runtime(${target} ${modules})
+        # Only a standalone game owns its installation tree. An embedded SDK
+        # or an editor project may install unrelated products alongside it.
+        if(NOT game_PLAY_MODULE AND NOT CMAKE_SKIP_INSTALL_RULES AND
+           CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND target STREQUAL PROJECT_NAME AND
+           CMAKE_SYSTEM_NAME MATCHES "^(Windows|Linux)$")
+            add_custom_target(${target}Package
+                COMMAND "${CMAKE_COMMAND}" "-DBUILD=${CMAKE_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
+                    "-DEXECUTABLE=$<TARGET_FILE_NAME:${target}>" "-DGAME=${target}"
+                    "-DSYSTEM=${CMAKE_SYSTEM_NAME}" "-DARCH=${CMAKE_SYSTEM_PROCESSOR}"
+                    -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/game/Package.cmake"
+                DEPENDS ${target} VERBATIM USES_TERMINAL)
+        endif()
     else()
         add_dependencies(${target} ${modules})
     endif()

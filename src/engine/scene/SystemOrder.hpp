@@ -22,6 +22,9 @@ consteval Phase between() {
     return static_cast<Phase>(first + (last - first) / 2);
 }
 
+// Optional ordering for systems in the same phase and priority.
+template<class... Systems> struct After {};
+
 namespace scene_detail {
 template<class T, class... All>
 inline constexpr bool once = (0u + ... + unsigned(std::same_as<T, All>)) == 1;
@@ -38,11 +41,40 @@ consteval int priority() {
     else return 0;
 }
 
+// Existing projects may have unrelated nested aliases called After.
+template<class T> inline constexpr bool isAfter = false;
+template<class... T> inline constexpr bool isAfter<After<T...>> = sizeof...(T) != 0;
+template<class S>
+concept HasDependencies = requires { typename S::After; } && isAfter<typename S::After>;
+
+template<class S, class T>
+consteval bool waitsFor() {
+    if constexpr (HasDependencies<S>)
+        return []<class... Dependencies>(After<Dependencies...>) {
+            return (std::same_as<T, Dependencies> || ...);
+        }(typename S::After{});
+    else return false;
+}
+
 template<class... Systems>
 struct SystemOrder {
     struct Plan {
         unsigned indices[sizeof...(Systems) + 1]{};
+        bool valid{true};
     };
+    struct Edges {
+        bool needs[sizeof...(Systems) + 1]{};
+        bool valid{true};
+    };
+    template<class S>
+    static consteval Edges edges() {
+        if constexpr (HasDependencies<S>) {
+            return []<class... Dependencies>(After<Dependencies...>) {
+                return Edges{{waitsFor<S, Systems>()...}, (once<Dependencies, Systems...> && ...)};
+            }(typename S::After{});
+        } else return {};
+    }
+
     static consteval Plan sort() {
         Plan result{};
         constexpr Phase phases[]{phaseOf<Systems>()..., Phase::Simulation};
@@ -57,6 +89,30 @@ struct SystemOrder {
                 result.indices[j--] = previous;
             }
             result.indices[j] = i;
+        }
+        if constexpr ((HasDependencies<Systems> || ...)) {
+            constexpr Edges graph[]{edges<Systems>()...};
+            constexpr auto count = sizeof...(Systems);
+            unsigned remaining[count]{};
+            for (unsigned i = 0; i < count; ++i) {
+                if (!graph[i].valid) result.valid = false;
+                for (unsigned j = 0; j < count; ++j) remaining[i] += graph[i].needs[j];
+            }
+            // Stable topological order within a priority. A later phase or
+            // priority cannot be promoted to satisfy a conflicting edge.
+            for (unsigned i = 0; i < count; ++i) {
+                const auto first = result.indices[i];
+                auto j = i;
+                while (j < count && remaining[result.indices[j]]) ++j;
+                const auto selected = result.indices[j];
+                if (j == count || phases[selected] != phases[first] || priorities[selected] != priorities[first]) {
+                    result.valid = false;
+                    break;
+                }
+                for (; j > i; --j) result.indices[j] = result.indices[j - 1];
+                result.indices[i] = selected;
+                for (unsigned k = 0; k < count; ++k) remaining[k] -= graph[k].needs[selected];
+            }
         }
         return result;
     }

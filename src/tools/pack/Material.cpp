@@ -1,4 +1,7 @@
 #include "Pack.hpp"
+#include <charconv>
+#include <ranges>
+#include <set>
 #include <Alpha/Contracts/Material.hpp>
 #include <Alpha/Contracts/MaterialRules.hpp>
 #include <meta>

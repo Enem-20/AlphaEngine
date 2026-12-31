@@ -168,6 +168,27 @@ Connections: {
     AnimationStorage storage(root);
     if (storage.sources() != std::vector<std::string>{rig.skinSource} || storage.model("../Test.gltf",30))
         return fail("Animation source directory");
+    {
+        auto swapped=rig;
+        std::swap(swapped.bones[0],swapped.bones[1]);
+        for (auto& clip:swapped.clips)
+            for (auto& track:clip.tracks) track.bone=1-track.bone;
+        swapped.motionRoot=1;
+        auto rebound=Authoring::AnimationImport::rebind(root,swapped);
+        if (!rebound || !Anim::sample(rebound->asset,{},.5f,pose))
+            return fail("Rebinding reordered skeleton");
+        for (const auto& part:rebound->parts) {
+            ModelVertex vertices[3];
+            if (part.joints[0].bone!=1 || part.weights[0].joints[0]!=0 ||
+                !part.skin().palette(pose,matrices) || !part.skin().deform(matrices,vertices) ||
+                !close(vertices[1].x,2)) return fail("Permuted skin changed deformation");
+        }
+        swapped.bones[1].parent=0;
+        if (Authoring::AnimationImport::rebind(root,swapped)) return fail("Changed skin parent accepted");
+        swapped.bones[1].parent=-1;
+        swapped.bones[1].name="Renamed";
+        if (Authoring::AnimationImport::rebind(root,swapped)) return fail("Missing skin bone accepted");
+    }
     AnimationDocument doc;
     doc.install(rig);
     if (!AnimationGraph::connect(doc,{1},{0},2) || doc.asset().transitions.size()!=2 ||

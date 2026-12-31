@@ -1,7 +1,10 @@
+#include <Alpha/Contracts/IO.hpp>
+#include <Alpha/Engine/Authoring/AssetPaths.hpp>
 #include "Pack.hpp"
 #include "DiscLayout.hpp"
 #include "TerrainVersions.hpp"
 #include "DiscLocation.hpp"
+#include <numeric>
 #include <random>
 
 namespace pack {
@@ -38,7 +41,7 @@ std::vector<Entry> collect(const fs::path& root, bool ps1, const fs::path& proje
         if (!dir->is_regular_file(ec) || name.find_first_of(":\\") != name.npos) error("Unsupported asset path");
         if (terrain.skip(name)) continue;
         // Keep the logical asset key stable. A graph's PS1 material has no shader or GPU bindings.
-        if (name.ends_with(".mat.ps1.json")) continue;
+        if (Alpha::Engine::Authoring::bakedSource(name)) continue;
         if (ps1 && ext==".mat") {
             auto fallback=file;
             fallback+=".ps1.json";
@@ -111,26 +114,40 @@ Bytes index(const std::vector<Entry>& entries, const std::vector<U32>& layout) {
 }
 
 struct Writer {
-    std::ofstream stream;
+    static constexpr std::size_t sector = 2048, payload = sector - 4, batch = 32 * sector;
+    Alpha::IO::OutputFile stream;
     Bytes pending;
+    explicit Writer(const fs::path& path) : stream(path, Alpha::IO::binary) { pending.reserve(batch); }
+
+    void flush() {
+        if (!pending.empty() && !stream.write(pending.data(), pending.size())) error("Cannot write archive");
+        pending.clear();
+    }
+    // Keep a CRC per sector but submit adjacent sectors in one write.
     void emit(View chunk) {
         while (!chunk.empty()) {
-            auto n = std::min(chunk.size(), 2044 - pending.size());
+            const auto room = payload - pending.size() % sector;
+            const auto n = std::min(chunk.size(), room);
             pending.append(chunk.substr(0, n));
             chunk.remove_prefix(n);
-            if (pending.size() == 2044) {
-                u32(pending, crc(pending));
-                if (!stream.write(pending.data(), 2048)) error("Cannot write archive");
-                pending.clear();
+            if (n == room) {
+                u32(pending, crc(View(pending).substr(pending.size() - payload)));
+                if (pending.size() == batch) flush();
             }
         }
+    }
+    void finish() {
+        if (const auto used = pending.size() % sector) emit(Bytes(payload - used, 0));
+        flush();
+        stream.close();
+        if (!stream) error("Cannot finish archive");
     }
     void append(const Entry& e) {
         context = e.name;
         if (e.data)
             emit(*e.data);
         else {
-            std::ifstream file(e.path, std::ios::binary);
+            Alpha::IO::InputFile file(e.path, Alpha::IO::binary);
             std::array<char, 65536> buf;
             std::uintmax_t total = 0;
             while (file.read(buf.data(), buf.size()) || file.gcount()) {
@@ -251,18 +268,16 @@ int run(int argc, auto** argv) {
     if (ps1) orderDiscPayload(layout, entries);
     auto data = index(entries, layout);
     auto archive = stage(args[1]);
-    Writer writer{std::ofstream(archive, std::ios::binary), {}};
+    Writer writer(archive);
     writer.emit(data);
     for (auto i : layout)
         writer.append(entries[i]);
-    if (!writer.pending.empty()) writer.emit(Bytes(2044 - writer.pending.size(), 0));
-    writer.stream.close();
-    if (!writer.stream) error("Cannot finish archive");
+    writer.finish();
     fs::path temp;
     if (args.size() == 3) context = utf8(args[2]);
     if (args.size() == 3 && (!fs::exists(args[2]) || read(args[2]) != header)) {
         temp = stage(args[2]);
-        std::ofstream out(temp, std::ios::binary);
+        Alpha::IO::OutputFile out(temp, Alpha::IO::binary);
         out << header;
         out.close();
         if (!out) error("Cannot write bindings");

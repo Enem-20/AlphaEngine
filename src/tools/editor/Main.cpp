@@ -5,7 +5,7 @@
 #include "vcs/WorkspaceBinding.hpp"
 #include "tests/WorkspaceChecks.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 
 static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>& cleanup) {
     using namespace Alpha::Engine;
@@ -15,26 +15,30 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
     if (argc == 3 && std::string_view(argv[1]) == "--sync-assets") {
         const auto root = Editor::ProjectLocation::root(argv[2]);
         if (root.empty()) {
-            std::cerr << "Expected an AlphaEngine project directory\n";
+            Alpha::IO::err() << "Expected an AlphaEngine project directory\n";
             return 1;
         }
         versioning.start(root, false);
         if (auto result = Editor::ProjectAssets::synchronize(root); !result) {
-            std::cerr << result.error() << '\n';
+            Alpha::IO::err() << result.error() << '\n';
             return 1;
         }
-        std::cout << "Synchronized asset GUIDs and references in " << root << '\n';
+        Alpha::IO::out() << "Synchronized asset GUIDs and references in " << root << '\n';
         return 0;
     }
     auto report = [](const auto& result) {
-        std::cerr << result.error() << '\n';
+        Alpha::IO::err() << result.error() << '\n';
         return 1;
     };
     auto requested = Editor::ProjectLocation::requested(argc, argv);
     if (!requested) return report(requested);
-    bool check = false, scenes = false;
+    bool check = false, scenes = false, releases = false;
     auto options = Game::parseLaunch(argc, argv, "AlphaEditor",
                                      [&](std::string_view flag, int&, int, char**) -> Status {
+                                         if (flag == "--build-releases") {
+                                             releases = true;
+                                             return {};
+                                         }
                                          if (flag == "--check-scenes") {
                                              scenes = true;
                                              return {};
@@ -45,7 +49,7 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
                                          return {};
                                      });
     if (!options) return report(options);
-    const bool interactive = !check && !scenes && !options->config.headless;
+    const bool interactive = !check && !scenes && !releases && !options->config.headless;
     auto& project = Editor::project;
     auto prepare = [&](const std::filesystem::path& directory) {
         Editor::EditorProject candidate;
@@ -53,7 +57,7 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
             versioning.start(root, interactive);
             auto status = Editor::ProjectAssets::synchronize(root);
             if (!status && interactive && status.error().contains("Perforce read-only.")) {
-                std::cerr << "Asset synchronization deferred. " << status.error() << '\n';
+                Alpha::IO::err() << "Asset synchronization deferred. " << status.error() << '\n';
                 return Status{};
             }
             return status;
@@ -63,16 +67,25 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
         return true;
     };
     if (requested->empty()) {
-        if (check || scenes || (!interactive && !options->frames)) {
-            std::cerr << "Expected a project directory for non-interactive launch\n";
+        if (check || scenes || releases || (!interactive && !options->frames)) {
+            Alpha::IO::err() << "Expected a project directory for non-interactive launch\n";
             return 1;
         }
         auto opened = Editor::launchProjects(argv[0], *options, prepare);
         if (!opened) return report(opened);
         if (!*opened) return 0;
     } else if (!prepare(*requested)) {
-        std::cerr << "Cannot open or build game module in " << *requested << '\n';
+        Alpha::IO::err() << "Cannot open or build game module in " << *requested << '\n';
         return 1;
+    }
+    if (releases) {
+        Editor::Output output;
+        Editor::Build build(output);
+        if (auto status = build.release(); !status) return report(status);
+        auto status = build.finish();
+        output.flush();
+        for (const auto& line : output.lines) Alpha::IO::out() << line.text << '\n';
+        return status ? 0 : report(status);
     }
     options->name = project.name.c_str();
     options->config.windowTitle = project.title.c_str();
@@ -86,8 +99,8 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
     if (!game)
         return report(game);
     auto run = [&]() -> Status {
-        std::ifstream plugins(project.build / "editor.modules");
-        for (std::string file; std::getline(plugins,file);) {
+        Alpha::IO::InputFile plugins(project.build / "editor.modules");
+        for (std::string file; Alpha::IO::getline(plugins,file);) {
             if (file.empty() || std::filesystem::path(file).filename()!=file)
                 return fail("Invalid game module filename");
             if (auto result = game->loadModule(project.bin/"modules"/file); !result) return result;
@@ -107,7 +120,7 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
             return result;
         if (interactive && !options->frames) {
             if (auto status = Editor::RecentProjects{}.remember(project.root); !status)
-                std::cerr << "Cannot save recent projects: " << status.error() << '\n';
+                Alpha::IO::err() << "Cannot save recent projects: " << status.error() << '\n';
         }
         if (scenes) return Editor::WorkspaceChecks{workspace}.checkScenes();
         if (check) {
@@ -139,8 +152,8 @@ int main(int argc, char** argv) {
     std::optional<Editor::BuildCleanup> cleanup;
     int code = runEditor(argc, argv, cleanup);
     if (code || !cleanup) return code;
-    auto status = cleanup->run([](const auto& path) { std::cout << "Cleaning " << path << '\n'; });
+    auto status = cleanup->run([](const auto& path) { Alpha::IO::out() << "Cleaning " << path << '\n'; });
     if (status) return 0;
-    std::cerr << status.error() << '\n';
+    Alpha::IO::err() << status.error() << '\n';
     return 1;
 }

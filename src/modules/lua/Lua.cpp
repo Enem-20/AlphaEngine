@@ -14,7 +14,8 @@ extern "C" {
 #include <lualib.h>
 }
 
-#include <cstdio>
+#include <charconv>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <string>
@@ -117,8 +118,18 @@ struct Script {
     void log(const char* message) const noexcept {
         char buffer[1024];
         auto* object = machine ? machine->context.object : nullptr;
-        std::snprintf(buffer, sizeof(buffer), "Lua [%s, %s #%llu] %s", file.path(),
-                      object ? object->name : "object", static_cast<unsigned long long>(id), message);
+        char number[20];
+        auto end = std::to_chars(number, number + sizeof(number), id).ptr;
+        const std::string_view parts[] = {
+            "Lua [", file.path(), ", ", object ? object->name : "object", " #", {number, end}, "] ", message
+        };
+        std::size_t used = 0;
+        for (auto part : parts) {
+            auto clipped = part.substr(0, sizeof(buffer) - used - 1);
+            std::memcpy(buffer + used, clipped.data(), clipped.size());
+            used += clipped.size();
+        }
+        buffer[used] = '\0';
         pool.services().report(buffer);
     }
 

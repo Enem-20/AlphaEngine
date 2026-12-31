@@ -2,6 +2,7 @@
 
 #include <Alpha/Engine/WorldStream.hpp>
 #include <cstring>
+#include <type_traits>
 
 namespace Alpha::Engine {
 
@@ -86,17 +87,28 @@ inline unsigned assetKey(std::span<const WorldAsset> list, const char* path) {
     return ~0u;
 }
 
-// The region loader and the demand queue share this single physical reader.
-// Reserve decoded storage and transfer scratch before allowing any I/O.
-template<class Loader>
+// Both readers publish to the same cache. A companion borrows the primary
+// file table and may only be used alongside a mandatory region read.
+template<class Loader, class Companion = void>
 class AssetTransfers {
     Loader loader_;
+    static constexpr bool paired = !std::is_void_v<Companion>;
+    struct Second {
+        Companion loader;
+        unsigned key{~0u};
+    };
+    struct Empty {};
+    [[no_unique_address]] std::conditional_t<paired, Second, Empty> second_;
     unsigned overhead_{};
     std::span<const WorldAsset> list_{};
     WorldAssetUsage usage_{};
 
 public:
     Loader& loader() { return loader_; }
+    void relocate(auto& runtime) noexcept {
+        if constexpr (requires { loader_.relocate(runtime); }) loader_.relocate(runtime);
+        if constexpr (paired && requires { second_.loader.relocate(runtime); }) second_.loader.relocate(runtime);
+    }
     WorldAssetUsage usage() const { return usage_; }
     unsigned overhead() const { return overhead_; }
     unsigned staging() const { return usage_.staging; }
@@ -125,42 +137,62 @@ public:
                 return fail("Invalid or unsorted world asset");
             previous = asset.path;
         }
-        if (auto status = loader_.bind(runtime, plan); !status) return status;
+        unsigned overhead{};
         if constexpr (requires { loader_.scratch(plan.assets.front()); }) {
-            if (plan.assets.size() > plan.ramBudget / sizeof(RegionRecord)) {
-                loader_.close();
+            if (plan.assets.size() > plan.ramBudget / sizeof(RegionRecord))
                 return fail("World asset index exceeds RAM budget");
-            }
-            overhead_ = unsigned(plan.assets.size() * sizeof(RegionRecord));
+            overhead = unsigned(plan.assets.size() * sizeof(RegionRecord));
         }
+        if (auto status = loader_.bind(runtime, plan); !status) return status;
+        if constexpr (paired) {
+            if (auto status = second_.loader.bindShared(runtime, plan, loader_); !status) {
+                loader_.close();
+                return status;
+            }
+        }
+        overhead_ = overhead;
         list_ = plan.assets;
         usage_ = {.ram=overhead_, .peakRam=overhead_, .ramBudget=plan.ramBudget, .vramBudget=plan.vramBudget};
         return {};
     }
-    Status begin(unsigned key) {
+    Status begin(unsigned key, bool second = false) {
         const auto& item = list_[key];
         if (!fits(item)) return fail("World asset budget exceeded");
-        auto started = loader_.begin(item);
+        auto started = [&] {
+            if constexpr (paired) if (second) return second_.loader.begin(item);
+            return loader_.begin(item);
+        }();
         if (!started) { ++usage_.failures; return started; }
-        usage_.staging = scratch(item);
-        usage_.ram += item.ram() + usage_.staging;
+        if constexpr (paired) if (second) second_.key = key;
+        const unsigned bytes = scratch(item);
+        usage_.staging += bytes;
+        usage_.ram += item.ram() + bytes;
         usage_.vram += item.vram();
         if (usage_.ram > usage_.peakRam) usage_.peakRam = usage_.ram;
         if (usage_.vram > usage_.peakVram) usage_.peakVram = usage_.vram;
         return {};
     }
     Result<bool> poll(unsigned key, bool cancel) {
-        auto done = loader_.poll(list_[key], cancel);
+        auto done = [&] {
+            if constexpr (paired) if (second_.key == key) return second_.loader.poll(list_[key], cancel);
+            return loader_.poll(list_[key], cancel);
+        }();
         if (!done) { ++usage_.failures; return done; }
         if (*done) {
-            usage_.ram -= usage_.staging;
-            usage_.staging = 0;
+            if constexpr (paired) if (second_.key == key) second_.key = ~0u;
+            const unsigned bytes = paired ? scratch(list_[key]) : usage_.staging;
+            usage_.ram -= bytes;
+            usage_.staging -= bytes;
             if (cancel) ++usage_.cancelled;
             else ++usage_.loads;
         }
         return done;
     }
     void finish() {
+        if constexpr (paired) if (second_.key != ~0u) {
+            second_.loader.finish();
+            second_.key = ~0u;
+        }
         loader_.finish();
         usage_.ram -= usage_.staging;
         usage_.staging = 0;
@@ -175,6 +207,10 @@ public:
     }
     void close() {
         if (list_.empty()) return;
+        if constexpr (paired) {
+            second_.loader.close();
+            second_.key = ~0u;
+        }
         loader_.close();
         list_ = {};
         overhead_ = 0;

@@ -4,11 +4,16 @@
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Contracts/Transform.hpp>
 #include <cstring>
+#include <type_traits>
 #if defined(ALPHA_PORTABLE_LUA) && ALPHA_PORTABLE_LUA
 #include <Alpha/Engine/PortableLua.hpp>
 #if !ALPHA_PS1
+#if defined(ALPHA_ANDROID_LUAJIT) && defined(__aarch64__)
+#include <sys/mman.h>
+#else
 #include <memory>
 #include <new>
+#endif
 #endif
 #endif
 
@@ -28,12 +33,33 @@ struct LuaStorage {
 #if !ALPHA_PS1
 template<>
 struct LuaStorage<0> {
+#if defined(ALPHA_ANDROID_LUAJIT) && defined(__aarch64__)
+    // Android heap pointers can be tagged. LuaJIT GC64 requires untagged
+    // addresses. Allocate pages directly without changing process policy.
+    void* memory{};
+    unsigned length{};
+    LuaStorage() = default;
+    LuaStorage(const LuaStorage&) = delete;
+    LuaStorage& operator=(const LuaStorage&) = delete;
+    ~LuaStorage() { release(); }
+    void* acquire(unsigned size) noexcept {
+        auto* pages = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (pages == MAP_FAILED) return nullptr;
+        length = size;
+        return memory = pages;
+    }
+    void release() noexcept {
+        if (memory) munmap(memory, length);
+        memory = nullptr;
+    }
+#else
     std::unique_ptr<unsigned char[]> memory;
     void* acquire(unsigned size) noexcept {
         memory.reset(new (std::nothrow) unsigned char[size]);
         return memory.get();
     }
     void release() noexcept { memory.reset(); }
+#endif
 };
 #endif
 }
@@ -87,6 +113,26 @@ public:
 
     [[nodiscard]] Status open(const char* source, unsigned size, Transform& target) {
         return start(source, size, target, nullptr);
+    }
+
+    // Only for trusted code embedded in the executable, never external files.
+    template<auto& Source>
+        requires (std::is_bounded_array_v<std::remove_reference_t<decltype(Source)>> &&
+                  std::is_same_v<decltype(Source[0]), const char&>)
+    [[nodiscard]] Status openEmbedded(Transform& target) {
+        static_assert(sizeof(Source) <= ~0u);
+        constexpr unsigned size = sizeof(Source) - (Source[sizeof(Source) - 1] == '\0');
+#if !ALPHA_PS1
+        if (active()) return fail("Lua state already open");
+        constexpr unsigned bytes = capacity();
+        auto* memory = memory_.acquire(bytes);
+        if (!memory) return fail("Cannot allocate Lua memory");
+        auto status = script_.openTrusted(memory, bytes, Source, size, target);
+        if (!status) memory_.release();
+        return status;
+#else
+        return open(Source, size, target);
+#endif
     }
 
     [[nodiscard]] Status open(const char* source, unsigned size, Transform& target, const PortableLua::Widgets& widgets,

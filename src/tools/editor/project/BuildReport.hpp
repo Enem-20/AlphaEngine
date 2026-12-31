@@ -1,7 +1,7 @@
 #pragma once
 
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,7 +23,7 @@ struct BuildMemory {
                (free() >= reserve ? "   Margin " + kib(free() - reserve) : "   Short by " + kib(reserve - free()));
     }
     static std::optional<BuildMemory> read(const std::filesystem::path& file) {
-        std::ifstream in(file);
+        Alpha::IO::InputFile in(file);
         std::string version, extra;
         BuildMemory ram;
         if (!(in >> version >> ram.total >> ram.used >> ram.reserve) || version != "RAM1" || !ram.total ||

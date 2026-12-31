@@ -149,7 +149,7 @@ function(copy_sdk src dest target)
         file(REMOVE "${dir}/../tools/AlphaTool" "${dir}/../tools/AlphaTool.exe")
     endif()
     alpha_project_step("${target}" copy_sdk)
-    file(COPY "${modules}/SDKManifest.cmake" "${modules}/Optimization.cmake" "${modules}/GNUStandard.cmake"
+    file(COPY "${modules}/SDKManifest.cmake" "${modules}/SDKVersion.cmake" "${modules}/Optimization.cmake" "${modules}/GNUStandard.cmake"
         "${modules}/FixedGame.cmake" "${modules}/PackTool.cmake" "${modules}/SceneScripts.cmake" DESTINATION "${dir}")
     # Bring old SDKs forward without changing their generated targets or runtimes.
     file(COPY "${modules}/scripts/" DESTINATION "${dir}/scripts"

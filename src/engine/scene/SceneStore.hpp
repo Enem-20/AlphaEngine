@@ -19,6 +19,7 @@ concept ObjectScheduler = requires(T& jobs, std::size_t count, Status (*visit)(s
 class SceneStore {
     std::size_t groupCount_, nextGroup{};
     std::atomic_bool scheduleDirty{true};
+    bool hasScripts_{};
     std::atomic_uint64_t membershipRevision_{};
     std::vector<std::size_t> groupOrder, groupOffsets;
     void rebuildSchedule(const ModuleRegistry&);
@@ -54,7 +55,11 @@ public:
     Result<Replacements> stage(const Host&, const Plugin* current, const Plugin& candidate);
     void attach(Replacements replacements);
     void detach(const Plugin&);
-    void invalidateSchedule() noexcept { scheduleDirty = true; }
+    void invalidateSchedule() noexcept { scheduleDirty.store(true, std::memory_order_release); }
+    bool hasScripts(const ModuleRegistry& modules) {
+        if (scheduleDirty) rebuildSchedule(modules);
+        return hasScripts_;
+    }
     void invalidateMembership() noexcept {
         membershipRevision_.fetch_add(1, std::memory_order_relaxed);
     }

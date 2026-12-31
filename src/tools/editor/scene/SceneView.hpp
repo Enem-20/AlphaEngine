@@ -54,7 +54,7 @@ class SceneView {
     Status draw(Runtime& runtime, Surface& ui, Alpha::Engine::Levels::View view, Document& document,
                 TransformTool& transform, const Navigation& nav, PreviewTiles& tiles, auto&& select,
                 auto&& selectGroup, auto&& surface, bool blocked, auto&& collectOverlay, bool readOnly = false,
-                bool snap = false) {
+                bool snap = false, bool transient = false) {
         using namespace Alpha::Engine::Levels;
         auto& edit = document.edit;
         active_ = true;
@@ -152,7 +152,7 @@ class SceneView {
                     return {};
                 },pick ? nullptr : &lighting_.lights,[&](unsigned i){return lighting_.surface(i);});
         };
-        const bool route = route_.capture(ui, frame, document, !readOnly && !blocked && !transform.dragging());
+        const bool route = !transient && route_.capture(ui, frame, document, !readOnly && !blocked && !transform.dragging());
         const bool pointing = !route && !blocked && ui.hover(frame) && !nav.moving() && !marquee_.active() && !transform.dragging() &&
                               (ui.mouse.pressed || (!ui.mouse.down && !ui.mouse.released));
         bool gizmoHit = false;
@@ -263,8 +263,9 @@ class SceneView {
         if (!route && !readOnly && transform.gizmoEnabled() && selected3D() && edit.selected(edit.index) &&
             edit.object()->parts.legacyCamera == false)
             TransformTool::draw3D(ui, frame, *edit.object(), eye, camera, transform.mode(), transform.activeAxis());
-        route_.draw(runtime.draw(), ui, frame, document, eye, camera, snap ? transform.snapMove3D() : .01f,
-                    nav.moving() || nav.context);
+        if (!transient)
+            route_.draw(runtime.draw(), ui, frame, document, eye, camera, snap ? transform.snapMove3D() : .01f,
+                        nav.moving() || nav.context);
         return result;
     }
 };

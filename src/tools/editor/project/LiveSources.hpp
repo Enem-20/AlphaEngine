@@ -1,10 +1,28 @@
 #pragma once
 
 #include "LivePanelSources.hpp"
+#include <set>
 #include <Alpha/Engine/SaveFile.hpp>
 
 namespace Editor {
 struct LiveSources {
+    static bool scriptsChanged(const std::filesystem::path& root, const std::filesystem::path& build,
+                               const auto& scenes) {
+        using Alpha::Engine::readDocumentFile;
+        std::set<std::string_view> checked;
+        for (const auto& scene : scenes)
+            for (const auto& obj : scene.objects)
+                for (const auto& component : obj.components) {
+                    if (!component.type.starts_with("Lua/") || !checked.insert(component.type).second)
+                        continue;
+                    const auto path = component.type.substr(4);
+                    auto source = readDocumentFile(root / "src/scripts/lua" / path);
+                    auto asset = readDocumentFile(build / "bin/assets" / path);
+                    if (!source || !asset || *asset != *source)
+                        return true;
+                }
+        return false;
+    }
     static Alpha::Engine::Result<unsigned> apply(const std::filesystem::path& root, std::string_view changed,
                                                   auto& play, auto& runtime, float dt) {
         using namespace Alpha::Engine;

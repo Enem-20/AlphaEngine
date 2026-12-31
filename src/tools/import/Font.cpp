@@ -3,10 +3,8 @@
 #include <png.h>
 #include <algorithm>
 #include <cstdint>
-#include <fstream>
+#include "../../contracts/IO.hpp"
 #include <filesystem>
-#include <sstream>
-#include <iostream>
 #include <vector>
 
 bool write(const char* path, int width, int height, const unsigned char* data) {
@@ -20,9 +18,9 @@ bool write(const char* path, int width, int height, const unsigned char* data) {
 
 int main(int argc, char** argv) {
     if (argc == 3) {
-        long offset;
-        std::cin >> offset;
-        std::ifstream source(argv[1], std::ios::binary);
+        long offset{};
+        if (!(Alpha::IO::in() >> offset) || offset < 0) return 1;
+        Alpha::IO::InputFile source(argv[1], Alpha::IO::binary);
         source.seekg(offset);
         unsigned char pixels[32 * 32 * 4];
         for (int y = 31; y >= 0; --y)
@@ -37,7 +35,7 @@ int main(int argc, char** argv) {
     std::vector<unsigned char> image(512 * 512 * 4, 255);
     for (unsigned n = 3; n < image.size(); n += 4)
         image[n] = 0;
-    std::ostringstream metrics;
+    Alpha::IO::Writer metrics;
     unsigned count{};
     int x = 2, y = 2, height = 0;
     for (int code = 32; code < 8600; ++code) {
@@ -65,7 +63,7 @@ int main(int argc, char** argv) {
         x += b.width + 4;
         height = std::max(height, int(b.rows));
     }
-    std::ofstream output(argv[3]);
+    Alpha::IO::OutputFile output(argv[3]);
     output << "info face=\"" << face->family_name << "\" size=36 unicode=1\n"
            << "common lineHeight=41 base=33 scaleW=512 scaleH=512 pages=1 packed=0\npage id=0 file=\""
            << std::filesystem::path(argv[2]).filename().string() << "\"\nchars count=" << count << "\n"

@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.28...3.30)
+project(DriftPlugin LANGUAGES CXX)
+
+find_package(AlphaEngine CONFIG REQUIRED)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/AlphaEngine.lock.json" AND NOT COMMAND alpha_check_project_sdk)
+    include(cmake/SDKVersion.cmake)
+    alpha_check_project_sdk("${AlphaEngine_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+if(NOT COMMAND alpha_module OR (DEFINED AlphaEngine_DYNAMIC_MODULES AND NOT AlphaEngine_DYNAMIC_MODULES))
+    message(FATAL_ERROR "Use a desktop AlphaEngine SDK with ALPHA_DYNAMIC_MODULES=ON")
+endif()
+
+add_library(DriftPlugin SHARED Drift.cpp)
+alpha_module(DriftPlugin NO_API)
+install(TARGETS DriftPlugin RUNTIME DESTINATION bin/modules LIBRARY DESTINATION bin/modules)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(DriftCheck Check.cpp)
+    target_link_libraries(DriftCheck PRIVATE Alpha::Engine)
+    add_dependencies(DriftCheck DriftPlugin)
+    add_test(NAME drift_plugin COMMAND DriftCheck "$<TARGET_FILE:DriftPlugin>")
+    set_tests_properties(drift_plugin PROPERTIES TIMEOUT 30)
+    if(WIN32)
+        set_tests_properties(drift_plugin PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${AlphaEngine_RUNTIME_DIR}")
+    endif()
+endif()

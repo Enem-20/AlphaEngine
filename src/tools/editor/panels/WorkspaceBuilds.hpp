@@ -20,7 +20,7 @@ class WorkspaceBuilds {
 
   public:
     struct Closed {
-        bool saved, build;
+        bool saved, build, releasesSaved, release;
         std::optional<BuildCleanup> cleanup;
     };
     bool platforms() const { return bool(panel_); }
@@ -28,16 +28,16 @@ class WorkspaceBuilds {
     bool active() const { return platforms() || confirming(); }
     bool typing() const { return panel_ && panel_->typing(); }
 
-    Status open(const EditorProject& project, const BuildReport& report) {
+    Status open(const EditorProject& project, const BuildReport& report, bool releases = false) {
         auto panel = std::make_unique<PlatformPanel>();
-        if (auto result = panel->open(project.root, project.build, report); !result) return result;
+        if (auto result = panel->open(project.root, project.build, report, releases); !result) return result;
         panel_ = std::move(panel);
         return {};
     }
     std::optional<Closed> drawPlatforms(Surface& ui, const auto& events, Window* window) {
         if (!panel_ || panel_->draw(ui, events, window)) return {};
         auto panel = std::move(panel_);
-        return Closed{panel->saved(), panel->buildRequested(), panel->takeCleanup()};
+        return Closed{panel->saved(), panel->buildRequested(), panel->releasesSaved(), panel->releaseRequested(), panel->takeCleanup()};
     }
     Status request(const EditorProject& project, BuildOperation operation) {
         PlatformProfiles profiles;

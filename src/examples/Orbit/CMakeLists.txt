@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.28)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    project(Orbit LANGUAGES CXX ASM)
+    find_package(AlphaEngine CONFIG REQUIRED COMPONENTS Engine Cartridge)
+    enable_testing()
+endif()
+alpha_add_cartridge(Orbit SRAM TITLE "ALPHA ENGINE - ORBIT" SOURCES main.cpp)

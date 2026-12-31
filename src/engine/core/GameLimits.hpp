@@ -4,6 +4,8 @@ namespace Alpha::Engine {
 
 struct WorldLimits {
     unsigned streamBytes, worldStateBytes;
+    unsigned worldSlots{4}, worldReads{1};
+    static constexpr unsigned maxSlots = 64;
 };
 inline constexpr WorldLimits desktopWorldLimits{64 * 1024 * 1024, 64 * 1024 * 1024};
 inline constexpr WorldLimits ps1WorldLimits{32 * 1024, 96 * 1024};
@@ -30,6 +32,8 @@ struct DefaultGameLimits {
     static constexpr auto world = dynamic ? desktopWorldLimits : ps1WorldLimits;
     static constexpr unsigned streamBytes = world.streamBytes;
     static constexpr unsigned worldStateBytes = world.worldStateBytes;
+    static constexpr unsigned worldSlots = world.worldSlots;
+    static constexpr unsigned worldReads = world.worldReads;
 };
 }
 

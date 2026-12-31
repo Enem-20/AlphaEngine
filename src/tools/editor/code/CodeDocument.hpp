@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
-#include <sstream>
 #include "UndoTree.hpp"
 #include "TextChange.hpp"
 #include "CodeLanguages.hpp"

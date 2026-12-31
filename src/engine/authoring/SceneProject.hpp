@@ -56,6 +56,10 @@ struct SceneProject {
                 if (!materialPath(o.material) || (!o.renderable() && !o.material.empty()))
                     return fail("Invalid material on " + o.name);
                 for (const auto& component : o.components) {
+                    if (!SceneSchema::supports(o, component.type)) {
+                        const auto need = SceneSchema::prerequisite(component.type);
+                        return fail(component.type + " requires " + (need.empty() ? "a 3D object" : std::string(need)) + " on " + o.name);
+                    }
                     if (component.type == "CharacterLod" && !characterLodFields(component.fields))
                         return fail("Invalid CharacterLod on " + o.name + ". " + characterLodHint);
                     if (component.type == "MeshLod") {
@@ -91,8 +95,6 @@ struct SceneProject {
                         return fail(component.type+" requires a 3D object");
                     if (component.type == "Camera3D" && !o.spatial())
                         return fail("Camera3D requires a 3D object");
-                    if (SceneSchema::requiresSpatialObject(component.type) && (!o.spatial() || o.parts.legacyCamera))
-                        return fail(component.type + " requires a 3D object");
                     if (!materialPath(component.material) ||
                         (!component.material.empty() && !component.type.starts_with("UI/")))
                         return fail("Invalid UI material on " + o.name);

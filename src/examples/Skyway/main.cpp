@@ -1,4 +1,9 @@
 #include "Course.hpp"
+#include "DispatchHud.hpp"
+#if SKYWAY_CAMPAIGN
+#include "CampaignHud.hpp"
+#include "CampaignWorld.hpp"
+#endif
 #include <Alpha/Engine/FrameClock.hpp>
 #include <Alpha/Engine/Game.hpp>
 #include <Alpha/Engine/Levels/Geometry.hpp>
@@ -37,7 +42,8 @@ class View {
         const Transform pose{{units(x), units(y), units(z)}, {}, {units(w), units(h), units(d)}};
         return bool(Levels::solid(meshes_, pose, Levels::Role::Cube, color, false));
     }
-    bool course(const Course& game) {
+    bool course(const Course& game, const Delivery& order) {
+        const bool delivery = order.state != Delivery::State::Endless;
         // Keep the trailing edge of a gap visible until it passes the camera.
         const bool trailing = game.segment && Course::gap(game.segment - 1);
         for (unsigned i = 0; i < 5; ++i) {
@@ -60,6 +66,8 @@ class View {
             if (!Course::gap(section) && start < 300 &&
                 !box(Course::lane(section), 29, start - 192, 58, 58, 58, 0xe37046))
                 return false;
+            // Trade distant lamps for the gate and HUD within the same PS1 command budget.
+            if (delivery && i >= 2) continue;
             const int side = section % 2 ? 1 : -1;
             if (!box(side * 202, 8, start - 280, 32, 160, 32, 0x315274) ||
                 !box(side * 202, 100, start - 280, 42, 24, 42, 0xffca66))
@@ -67,6 +75,16 @@ class View {
             if (i < 3 && start < 260)
                 for (int edge : {-1, 1})
                     if (!box(edge * 158, 0, start - 170, 12, 2, 110, 0x92dcd4)) return false;
+        }
+        if (delivery && order.state == Delivery::State::Running) {
+            const int distance = order.remaining(game);
+            if (distance <= 4 * Course::length) {
+                const int x = Delivery::destination(order.delivered);
+                constexpr int r = Delivery::gateRadius;
+                for (int edge : {-1, 1})
+                    if (!box(x + edge * r, 114, -distance, 10, 228, 14, 0x70f5db)) return false;
+                if (!box(x, 232, -distance, 2 * r + 10, 12, 14, 0xffd46e)) return false;
+            }
         }
         return true;
     }
@@ -84,14 +102,34 @@ class View {
     }
 
 public:
-    Status render(GameDevice& device, const Course& game, float dt) {
-        frame_.begin();
+#if SKYWAY_CAMPAIGN
+    Status render(GameDevice& device, const Course& game, const Campaign& order, float dt) {
+        frame_.begin(DispatchHud::atlas());
+        meshes_.endFrame();
+        if (!CampaignWorld::sky(frame_, game, order.route)) return fail("Sky command budget exceeded");
+        const Transform eye{{units(game.camera), 2.35f, 4.75f}};
+        if (auto s = meshes_.begin(320, 240, eye, {68}); !s) return s;
+        const auto cube = [&](auto... args) { return box(args...); };
+        if (!CampaignWorld::draw(frame_, meshes_, game, order.route, cube) || !courier(game))
+            return fail("Campaign geometry budget exceeded");
+        if (auto s = meshes_.submit(frame_); !s) return s;
+        if (!CampaignHud(frame_).draw(game, order)) return fail("Campaign HUD full");
+        return device.tick(dt, frame_.frame());
+    }
+#else
+    Status render(GameDevice& device, const Course& game, const Delivery& order, float dt) {
+        if constexpr (SKYWAY_REPLAY && !SKYWAY_DELIVERY) frame_.begin();
+        else frame_.begin(DispatchHud::atlas());
         meshes_.endFrame();
         if (!sky(game)) return fail("Sky command budget exceeded");
         const Transform eye{{units(game.camera), 2.35f, 4.75f}};
         if (auto s = meshes_.begin(320, 240, eye, {68}); !s) return s;
-        if (!course(game) || !courier(game)) return fail("Course geometry budget exceeded");
+        if (!course(game, order) || !courier(game)) return fail("Course geometry budget exceeded");
         if (auto s = meshes_.submit(frame_); !s) return s;
+        if constexpr (!SKYWAY_REPLAY || SKYWAY_DELIVERY) {
+            if (!DispatchHud(frame_).draw(game, order)) return fail("Delivery HUD full");
+            if (order.state != Delivery::State::Endless) return device.tick(dt, frame_.frame());
+        }
         if (!frame_.fill(12, 12, 100, 6, 0x1b3449) ||
             !frame_.fill(12, 12, 1 + game.progress / 4, 6, game.flash ? 0xfe7458 : 0xffdb88))
             return fail("HUD full");
@@ -101,12 +139,19 @@ public:
             if (!frame_.fill(300 - i * 9, 12, 6, 6, 0xffdb88)) return fail("HUD full");
         return device.tick(dt, frame_.frame());
     }
+#endif
 };
 } // namespace Skyway
 
 int Alpha::Engine::runGame(GameDevice& device) {
     Skyway::View view;
     Skyway::Course game;
+#if SKYWAY_CAMPAIGN
+    Skyway::Campaign order;
+#else
+    Skyway::Delivery order;
+    if constexpr (SKYWAY_DELIVERY) order.state = Skyway::Delivery::State::Ready;
+#endif
     FrameClock clock;
     constexpr float step = 1.f / 60;
     float elapsed{};
@@ -121,11 +166,22 @@ int Alpha::Engine::runGame(GameDevice& device) {
         pressed |= keys.pressed;
         while (elapsed >= step) {
             keys.pressed = static_cast<unsigned short>(pressed);
-            game.step(keys, SKYWAY_REPLAY);
+#if SKYWAY_CAMPAIGN
+            if constexpr (SKYWAY_REPLAY) {
+                order.step(game, order.replayInput(game));
+                if (order.miss != Skyway::Campaign::Miss::None) return 2;
+            } else order.step(game, keys);
+#else
+            if constexpr (SKYWAY_REPLAY && SKYWAY_DELIVERY) {
+                order.step(game, order.replayInput(game));
+                if (order.tries != Skyway::Delivery::maxTries) return 2;
+            } else if constexpr (SKYWAY_REPLAY) game.step(keys, true);
+            else order.step(game, keys);
+#endif
             pressed = 0;
             elapsed -= step;
         }
-        if (!view.render(device, game, dt)) return 1;
+        if (!view.render(device, game, order, dt)) return 1;
 #if SKYWAY_MEASURE
         frameDone();
 #endif

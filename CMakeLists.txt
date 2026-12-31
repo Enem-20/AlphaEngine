@@ -6,6 +6,26 @@ if(in_tree AND NOT in_build)
     message(FATAL_ERROR "Use cmake -S . -B build or a subdirectory of build/")
 endif()
 
+string(TOUPPER "${ALPHA_PLATFORM}" alpha_requested_platform)
+if(ALPHA_ARM_TARGET OR alpha_requested_platform STREQUAL "ANDROID" OR
+   (ALPHA_TARGET_ARCH MATCHES "^(aarch64|armv7)$" AND
+    (NOT ALPHA_PLATFORM OR alpha_requested_platform MATCHES "^(DESKTOP|LINUX|WINDOWS)$")))
+    include(cmake/platforms/PrepareArm.cmake)
+endif()
+
+if(alpha_requested_platform STREQUAL "DOS")
+    include(cmake/platforms/DOS/Build.cmake)
+    return()
+elseif(alpha_requested_platform STREQUAL "WIN98")
+    include(cmake/platforms/Win98/Build.cmake)
+    return()
+endif()
+# The experimental cartridge SDK has no desktop, host-tool or PlayStation dependencies.
+if(ALPHA_PLATFORM STREQUAL "MEGADRIVE")
+    include(cmake/platforms/MegaDrive/Build.cmake)
+    return()
+endif()
+
 if(ALPHA_CLEAN_CACHE)
     if(CMAKE_HOST_WIN32)
         include(cmake/host-tools/Windows.cmake)
@@ -91,7 +111,25 @@ if(ALPHA_DEMO_SDK)
     return()
 endif()
 
-project(AlphaEngine VERSION 0.35.0 LANGUAGES C CXX)
+project(AlphaEngine VERSION 0.38.0 LANGUAGES C CXX)
+if(ANDROID AND ALPHA_ANDROID_GCC_ROOT)
+    include(cmake/android/Gcc.cmake)
+    alpha_android_gcc("${ALPHA_ANDROID_GCC_ROOT}" C)
+    # NDK probe projects still use Clang. The target compile rule selects
+    # GCC 16.2 with -freflection for the SDK and its generated module API.
+    set(ALPHA_NATIVE_REFLECTION ON)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-frtti>" -fsigned-char)
+endif()
+include(cmake/platforms/Arm.cmake)
+if(NOT ALPHA_ARM_TARGET)
+    alpha_arm_profile(arm_profile)
+    if(arm_profile)
+        string(REPLACE "_" "-" ALPHA_ARM_TARGET "${arm_profile}")
+    endif()
+endif()
+if(ALPHA_ARM_TARGET)
+    alpha_validate_arm_target("${ALPHA_ARM_TARGET}")
+endif()
 include(cmake/toolchains/Parallel.cmake)
 alpha_compile_pool()
 include(cmake/GNUStandard.cmake)
@@ -137,6 +175,10 @@ endif()
 
 include(cmake/DesktopOptimization.cmake)
 alpha_initialize_optimization()
+alpha_desktop_cpu(alpha_cpu_options)
+foreach(option IN LISTS alpha_cpu_options)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${option}>")
+endforeach()
 
 add_library(AlphaSDK INTERFACE)
 if(NOT ALPHA_SIMD)
@@ -178,11 +220,14 @@ include(cmake/Dependencies.cmake)
 alpha_system(AlphaThreadManagement ThreadManagement LINKED)
 alpha_system(ResourceManagement ResourceManagement LINKED)
 include(cmake/AlphaSerialization.cmake)
-add_subdirectory(src/tools)
 add_subdirectory(src/contracts)
 target_link_libraries(AlphaSDK INTERFACE Alpha::Contracts)
 
 add_subdirectory(src/engine)
+add_subdirectory(src/tools)
+if(TARGET AlphaIO AND NOT CMAKE_CROSSCOMPILING)
+    target_link_libraries(AlphaTool PRIVATE AlphaIO)
+endif()
 include(cmake/WidgetSchema.cmake)
 option(ALPHA_GAME_PHYSICS_2D "Build the optional Box2D target" OFF)
 option(ALPHA_GAME_PHYSICS_3D "Build the optional ReactPhysics3D target" OFF)
@@ -239,6 +284,7 @@ if(ALPHA_BUILD_RENDERER)
     )
     target_sources(AlphaDevice PRIVATE src/engine/platform/desktop/DesktopAudio.cpp
         src/engine/platform/desktop/DesktopSystem.cpp
+        src/engine/platform/desktop/DesktopModal.cpp
         src/engine/platform/desktop/GameWindows.cpp
         src/engine/platform/desktop/Gamepad.cpp
         src/engine/platform/desktop/DesktopInput.cpp src/engine/platform/desktop/GameSlot.cpp

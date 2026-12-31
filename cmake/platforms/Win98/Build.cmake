@@ -1,0 +1,48 @@
+set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/Toolchain.cmake" CACHE FILEPATH "Pentium Win32 toolchain")
+project(AlphaEngine VERSION 0.38.0 LANGUAGES CXX)
+if(NOT MINGW OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4 OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "i586")
+    message(FATAL_ERROR "Use the Win98 Toolchain.cmake in a fresh build directory with 32-bit MinGW.")
+endif()
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX "${PROJECT_BINARY_DIR}/install" CACHE PATH "Win98 SDK directory" FORCE)
+endif()
+set(backend "${PROJECT_SOURCE_DIR}/src/engine/platform/win98")
+set(api "${PROJECT_BINARY_DIR}/sdk/include")
+configure_file(src/contracts/Reflection.hpp "${api}/Alpha/Contracts/Reflection.hpp" COPYONLY)
+configure_file(src/engine/core/TextStream.hpp "${api}/Alpha/Engine/TextStream.hpp" COPYONLY)
+configure_file(src/engine/scene/Archetype.hpp "${api}/Alpha/Engine/Archetype.hpp" COPYONLY)
+configure_file("${backend}/Win98.hpp" "${api}/Alpha/Engine/Win98.hpp" COPYONLY)
+
+set(memory src/engine/platform/freestanding/Memory.cpp)
+add_library(AlphaEngine STATIC "${backend}/Win98.cpp" "${backend}/Entry.cpp" "${memory}")
+set_source_files_properties("${memory}" PROPERTIES COMPILE_OPTIONS "-ffreestanding;-fno-tree-loop-distribute-patterns")
+add_library(Alpha::Engine ALIAS AlphaEngine)
+set_target_properties(AlphaEngine PROPERTIES EXPORT_NAME Engine)
+target_include_directories(AlphaEngine PUBLIC "$<BUILD_INTERFACE:${api}>" "$<INSTALL_INTERFACE:include>")
+target_compile_features(AlphaEngine PUBLIC cxx_std_20)
+target_compile_definitions(AlphaEngine PUBLIC ALPHA_WIN98=1 WINVER=0x0400 _WIN32_WINNT=0x0400)
+target_compile_options(AlphaEngine PUBLIC -m32 -march=i586 -mtune=pentium -mfpmath=387 -mno-mmx -mno-sse -mno-sse2
+    -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections)
+target_link_libraries(AlphaEngine PUBLIC user32 kernel32 gdi32)
+include("${backend}/Application.cmake")
+
+include(CMakePackageConfigHelpers)
+set(package lib/cmake/AlphaEngine)
+write_basic_package_version_file("${PROJECT_BINARY_DIR}/AlphaEngineConfigVersion.cmake"
+    VERSION "${PROJECT_VERSION}" COMPATIBILITY SameMajorVersion)
+install(TARGETS AlphaEngine EXPORT AlphaEngineTargets ARCHIVE DESTINATION lib)
+install(EXPORT AlphaEngineTargets NAMESPACE Alpha:: DESTINATION "${package}")
+install(DIRECTORY "${api}/" DESTINATION include)
+install(FILES "${backend}/Application.cmake" "${backend}/Validate.cmake" "${backend}/AlphaEngineConfig.cmake"
+    "${CMAKE_CURRENT_LIST_DIR}/Toolchain.cmake" "${PROJECT_BINARY_DIR}/AlphaEngineConfigVersion.cmake"
+    DESTINATION "${package}")
+install(FILES LICENSE DESTINATION licenses RENAME AlphaEngine.txt)
+
+option(ALPHA_WIN98_EXAMPLE "Build the Pentium Pixel Relay example" ON)
+if(ALPHA_WIN98_EXAMPLE)
+    enable_testing()
+    add_subdirectory(src/examples/Win98)
+    install(DIRECTORY src/examples/Win98 DESTINATION examples)
+    install(FILES src/examples/Pentium/Game.hpp DESTINATION examples/Pentium)
+endif()

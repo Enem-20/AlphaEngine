@@ -18,7 +18,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <string_view>
 
 namespace Alpha::Sync {
@@ -66,7 +66,7 @@ bool readAsset(const fs::path& root, const std::string& name, std::string& resul
     auto size = fs::file_size(path, ec);
     if (ec || size > limit) return false;
     std::string data(size, 0);
-    std::ifstream file(path, std::ios::binary);
+    Alpha::IO::InputFile file(path, Alpha::IO::binary);
     if (!file.read(data.data(), size) || file.peek() != EOF || stamp != fs::last_write_time(path, ec) || ec)
         return false;
 #else

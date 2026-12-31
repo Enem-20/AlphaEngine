@@ -3,7 +3,7 @@
 
 #include "Surface.hpp"
 #include <algorithm>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Editor {
 class PanelLayout {
@@ -38,7 +38,7 @@ class PanelLayout {
     explicit PanelLayout(bool restore = true) {
         if (!restore)
             return;
-        std::ifstream input(path);
+        Alpha::IO::InputFile input(path);
         if (!(input >> side_ >> footer_ >> inspector_[0] >> inspector_[1] >> inspector_[2])) {
             side_ = 0;
             footer_ = 166;
@@ -79,7 +79,7 @@ class PanelLayout {
             if (!m.down || m.released) {
                 drag_ = Edge::None;
                 if (save)
-                    std::ofstream(path) << side_ << ' ' << footer_ << ' ' << inspector_[0] << ' '
+                    Alpha::IO::OutputFile(path) << side_ << ' ' << footer_ << ' ' << inspector_[0] << ' '
                                         << inspector_[1] << ' ' << inspector_[2] << '\n';
             }
             m.down = m.pressed = m.released = m.inside = false;

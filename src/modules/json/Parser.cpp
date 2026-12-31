@@ -1,7 +1,7 @@
 #include <Alpha/Json/Json.hpp>
+#include <Alpha/Json/Decimal.hpp>
 #include <Alpha/Json/Utf8.hpp>
 
-#include <charconv>
 #include <cstdint>
 #include <utility>
 
@@ -108,7 +108,7 @@ namespace Alpha::Json {
             Result<Value> convert(const char* begin) const {
                 const char* end = _input.data() + _pos;
                 T number;
-                auto [ptr, error] = std::from_chars(begin, end, number);
+                auto [ptr, error] = detail::from_chars(begin, end, number);
                 if (error != std::errc{} || ptr != end) return failure("Number out of range");
                 return number;
             }

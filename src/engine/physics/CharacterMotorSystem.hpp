@@ -2,6 +2,7 @@
 #include <Alpha/Engine/SimulationFeatures.hpp>
 
 #include <Alpha/Engine/CharacterMotor.hpp>
+#include <Alpha/Engine/CharacterLocomotion.hpp>
 #if ALPHA_HAS_ADAPTIVE_UPDATE
 #include <Alpha/Engine/AdaptiveUpdate.hpp>
 #endif
@@ -26,17 +27,17 @@ namespace motor {
 // numerical clearance. Larger coordinates use the ordinary swept 3D solver.
 struct Footprint {
     int left, right, back, front;
+    static constexpr int limit = 1 << 20;
+    static bool outside(int v) { return unsigned(v) + limit >= 2u * limit; }
+    static constexpr Footprint unbounded() { return {-2 * limit - 4, 2 * limit + 4, -2 * limit - 4, 2 * limit + 4}; }
+    static Footprint at(Vec3 p, float radius) {
+        const int x = FixedMath::fromFloat<6>(p.x), z = FixedMath::fromFloat<6>(p.z);
+        const int r = FixedMath::fromFloat<6>(radius);
+        if (outside(x) || outside(z) || outside(r)) return unbounded();
+        return {x - r - 3, x + r + 3, z - r - 3, z + r + 3};
+    }
     static Footprint sweep(Vec3 from, Vec3 to, float radius) {
-        auto encode = [](float v) { return FixedMath::fromFloat<6>(v); };
-        const int x = encode(from.x), z = encode(from.z);
-        const int u = encode(to.x), v = encode(to.z);
-        const int r = encode(radius);
-        constexpr int limit = 1 << 20;
-        auto outside = [](int a) { return unsigned(a) + limit >= 2u * limit; };
-        if (outside(x) || outside(z) || outside(u) || outside(v) || outside(r))
-            return {-2 * limit - 4, 2 * limit + 4, -2 * limit - 4, 2 * limit + 4};
-        return {std::min(x, u) - r - 3, std::max(x, u) + r + 3,
-                std::min(z, v) - r - 3, std::max(z, v) + r + 3};
+        return at(from, radius).include(at(to, radius));
     }
     bool intersects(Footprint other) const {
         return left <= other.right && right >= other.left && back <= other.front && front >= other.back;
@@ -51,9 +52,9 @@ struct Footprint {
 // One system per scene. Cache membership, never component pointers or
 // borrowed geometry. A scene with no motors needs no collider buffers.
 #if ALPHA_PS1
-template<unsigned Actors = 12, unsigned Bodies = 32>
+template<unsigned Actors = 12, unsigned Bodies = 32, bool Locomotion = ALPHA_HAS_CHARACTER_LOCOMOTION>
 #else
-template<unsigned Actors = 128, unsigned Bodies = 256>
+template<unsigned Actors = 128, unsigned Bodies = 256, bool Locomotion = ALPHA_HAS_CHARACTER_LOCOMOTION>
 #endif
 class CharacterMotorSystem {
     static_assert(Actors && Bodies);
@@ -148,7 +149,7 @@ class CharacterMotorSystem {
 
     static auto actorBound(const Actor& actor) {
 #if ALPHA_PS1
-        return motor::Footprint::sweep(actor.feet, actor.feet, actor.shape.radius);
+        return motor::Footprint::at(actor.feet, actor.shape.radius);
 #else
         return capsuleBounds(actor);
 #endif
@@ -218,6 +219,9 @@ class CharacterMotorSystem {
             auto p = object->transform().position;
             if (!motor || !motor->valid() || !shape.valid() || !query::finite(p))
                 return fail("Invalid character motor or capsule");
+            if constexpr (Locomotion)
+                if (auto* control = object->template getComponent<CharacterLocomotion>(); control && !control->valid())
+                    return fail("Invalid character locomotion");
 #if ALPHA_SCENE_RAGDOLLS || ALPHA_EDITOR
             if (auto* rig = object->template getComponent<Ragdoll3D>(); rig && rig->released) {
                 // The dynamic skeleton owns the transform until recovery.
@@ -226,6 +230,8 @@ class CharacterMotorSystem {
                 motor->ground = 0;
                 motor->verticalSpeed = 0;
                 motor->groundNormal = motor->rootMotion = motor->velocity = {};
+                if constexpr (Locomotion)
+                    if (auto* control = object->template getComponent<CharacterLocomotion>()) control->reset();
                 continue;
             }
 #endif
@@ -255,10 +261,43 @@ class CharacterMotorSystem {
         unsigned surfaces, active;
         std::uint64_t self{};
         mutable Status status{};
+        const Status& motionStatus() const { return status; }
+        static constexpr bool mergeSupports = Locomotion && captured;
+        struct Planes { unsigned count{}; };
+        struct AllPlanes {};
+        [[no_unique_address]] std::conditional_t<mergeSupports, Planes, AllPlanes> planes{};
 
         unsigned solids() const {
             if constexpr (captured || indexed) return bodies.count;
             else return 0;
+        }
+
+        // A road slab completely inside an earlier floor cannot be the
+        // first contact from above. Keep every collider for ordinary casts,
+        // including the carry sweep which explicitly ignores the support.
+        void preparePlanes() requires (mergeSupports) {
+            auto& count = planes.count;
+            count = solids();
+            if (count < 2) return;
+            auto box = [](const Collider3D& c) {
+                return !c.radius && !c.rotation.x && !c.rotation.y && !c.rotation.z;
+            };
+            const auto& first = data.solids[0];
+            if (!box(first)) return;
+            const auto& outer = data.bodyBounds[0];
+            while (count > 1) {
+                const auto& other = data.solids[count - 1];
+                const auto& inner = data.bodyBounds[count - 1];
+                if (other.layer != first.layer || !box(other) || inner.max.y != outer.max.y ||
+                    inner.min.y < outer.min.y || !onSupport(outer,inner.min,inner.max)) break;
+                --count;
+            }
+        }
+
+        unsigned supports(std::uint64_t ignore) const {
+            if constexpr (mergeSupports)
+                return planes.count < solids() && ignore == data.solids[0].id ? solids() : planes.count;
+            else return solids();
         }
 
         bool candidates(const SpatialBounds& reach, auto&& visit) const {
@@ -335,9 +374,10 @@ class CharacterMotorSystem {
                 !(motor.obstacles & 1u) || motor.jumpRequested || motor.rootMotion.y || motor.verticalSpeed ||
                 motor.groundNormal.y != 1 || feet.x != motor.platformFoot.x || feet.y != motor.platformFoot.y ||
                 feet.z != motor.platformFoot.z) return false;
+            const auto count = supports(self);
             unsigned support{};
-            while (support < solids() && data.solids[support].id != motor.ground) ++support;
-            if (support == solids()) return false;
+            while (support < count && data.solids[support].id != motor.ground) ++support;
+            if (support == count) return false;
             const auto& platform = data.solids[support];
             auto supportBounds = [&]() -> decltype(auto) {
                 if constexpr (indexed) return bounds(platform);
@@ -352,7 +392,8 @@ class CharacterMotorSystem {
             if (anchor.x != feet.x || anchor.z != feet.z || anchor.y != feet.y) {
                 const auto carry = sub(anchor, feet);
                 const auto travel = dot(carry, carry);
-                if (!std::isfinite(travel) || (travel > 1.e-12f && (!deferred || carry.x || carry.z))) return false;
+                if (!std::isfinite(travel) ||
+                    (travel > 1.e-12f && (!deferred || carry.x || carry.z || count < solids()))) return false;
             }
             const auto stride = motor.hasRootMotion ? motor.rootMotion : mul(motor.desiredVelocity, dt);
             Vec3 end{feet.x + stride.x, endY, feet.z + stride.z};
@@ -369,13 +410,13 @@ class CharacterMotorSystem {
                      std::max(feet.z, end.z) + pad}};
             };
 #if ALPHA_PS1
-            const auto projected = motor::Footprint::sweep(end, end, shape.radius);
+            const auto projected = motor::Footprint::at(end, shape.radius);
             const auto area = data.actorBounds[current].include(projected);
             for (unsigned i = 0; i < active; ++i)
                 if (i != current && area.intersects(data.actorBounds[i])) return false;
-            if (solids() > 1) {
+            if (count > 1) {
                 const auto bounds = reach();
-                for (unsigned i = 0; i < solids(); ++i)
+                for (unsigned i = 0; i < count; ++i)
                     if (i != support && intersects(bounds, data.bodyBounds[i])) return false;
             }
             data.actorBounds[current] = projected;
@@ -394,7 +435,7 @@ class CharacterMotorSystem {
                 bodies.isolated = &platform;
                 return false;
             } else {
-                for (unsigned i = 0; i < solids(); ++i)
+                for (unsigned i = 0; i < count; ++i)
                     if (i != support && intersects(sweep, data.bodyBounds[i])) return false;
             }
 #endif
@@ -463,7 +504,8 @@ class CharacterMotorSystem {
             unsigned floor = ~0u;
             if (filter.mask & 1u) {
                 if (candidates(reach, [](unsigned) { return true; })) return false;
-                for (unsigned i = 0; i < solids(); ++i) {
+                const auto count = supports(filter.ignore);
+                for (unsigned i = 0; i < count; ++i) {
                     const auto& body = data.solids[i];
                     const auto& box = data.bodyBounds[i];
                     if (body.id == filter.ignore || !intersects(reach, box)) continue;
@@ -585,6 +627,7 @@ class CharacterMotorSystem {
         if constexpr (decltype(world)::captured) {
             for (unsigned i = 0; i < world.solids(); ++i) data_->bodyBounds[i] = bounds(data_->solids[i]);
         }
+        if constexpr (decltype(world)::mergeSupports) world.preparePlanes();
         for (unsigned i = 0; i < active_; ++i) data_->actorBounds[i] = actorBound(data_->characters[i]);
 #if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
         data_->geometry.begin();
@@ -609,19 +652,29 @@ class CharacterMotorSystem {
                 motor->verticalSpeed = 0;
                 motor->groundNormal = motor->desiredVelocity = motor->rootMotion = {};
                 motor->velocity = npc->velocity;
+                if constexpr (Locomotion)
+                    if (auto* control = object->template getComponent<CharacterLocomotion>()) control->reset();
                 continue;
             }
 #endif
             auto feet = object->transform().position;
             bool followed = false;
+            CharacterLocomotion* control = nullptr;
+            if constexpr (Locomotion) control = object->template getComponent<CharacterLocomotion>();
 #if ALPHA_HAS_ADAPTIVE_UPDATE
             if constexpr (decltype(world)::captured || decltype(world)::indexed) {
                 const bool deferred = AdaptiveUpdate::deferred<&AdaptiveUpdate::physics>(*object) != nullptr;
-                if (deferred || decltype(world)::captured)
-                    followed = world.follow(*motor, feet, dt, inverse, i, deferred);
+                if (deferred || decltype(world)::captured) {
+                    auto resolve = [&] { return world.follow(*motor, feet, dt, inverse, i, deferred); };
+                    if constexpr (Locomotion) followed = control ? control->follow(*motor,resolve) : resolve();
+                    else followed = resolve();
+                }
             }
 #endif
-            if (!followed) {
+            if constexpr (Locomotion)
+                if (!followed && control)
+                    if (auto s = control->step(*motor, world, feet, dt, shape, actor.id, platform); !s) return s;
+            if (!followed && !control) {
                 auto next = *motor;
                 auto result = next.step(world, feet, dt, shape, actor.id, platform);
                 if (!world.status) return world.status;

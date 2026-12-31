@@ -64,6 +64,9 @@ public:
     ScriptContext(Source& object, GameInput input, detail::ScriptHost host) :
         ScriptContext(object, input) { host_ = host; }
 
+#if ALPHA_MEGADRIVE
+    void bind(detail::ScriptHost host) noexcept { host_ = host; }
+#endif
     const detail::ScriptHost& host() const noexcept { return host_; }
     detail::ScriptText argument() const noexcept { return host_.argument; }
     const Object& gameObject() const noexcept { return object_; }

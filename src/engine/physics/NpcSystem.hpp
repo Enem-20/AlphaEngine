@@ -27,12 +27,39 @@
 
 namespace Alpha::Engine::AI {
 
+struct PatrolDecision {
+    using Mode = Npc::Mode;
+    struct Destination {
+        Vec3 goal;
+        float speed, stop;
+    };
+    static bool chooseDestination(Npc& npc, Patrol* patrol, float dt, Destination& target) {
+        if (npc.focus) {
+            npc.mode = npc.focus.sense == Observation::Sight ? Mode::Pursuit : Mode::Investigate;
+            target = {npc.focus.position, npc.chaseSpeed, npc.stopDistance};
+        } else if (patrol && patrol->count) {
+            if (patrol->next >= patrol->count) patrol->next = 0;
+            if (patrol->waiting > 0) {
+                patrol->waiting = std::max(0.f, patrol->waiting - dt);
+                npc.mode = Mode::Waiting;
+                return false;
+            }
+            npc.mode = Mode::Patrol;
+            target = {patrol->points[patrol->next], npc.speed, 0};
+        } else {
+            npc.mode = Mode::Idle;
+            return false;
+        }
+        return true;
+    }
+};
+
 // One instance per scene, owned by the simulation system. All storage is
 // bounded. Long paths are followed in slices, sharing one A* workspace.
 #if ALPHA_PS1
-template<unsigned Actors = 12, unsigned Targets = 8, unsigned Triangles = 2048, unsigned Bodies = 32>
+template<unsigned Actors = 12, unsigned Targets = 8, unsigned Triangles = 2048, unsigned Bodies = 32, class Decision = PatrolDecision>
 #else
-template<unsigned Actors = 128, unsigned Targets = 64, unsigned Triangles = 4096, unsigned Bodies = 256>
+template<unsigned Actors = 128, unsigned Targets = 64, unsigned Triangles = 4096, unsigned Bodies = 256, class Decision = PatrolDecision>
 #endif
 class NpcSystem {
     static_assert(Actors && Targets && Triangles && Triangles <= ~0u / 2 && Bodies);
@@ -399,10 +426,6 @@ class NpcSystem {
     }
 
     using Mode = Npc::Mode;
-    struct Destination {
-        Vec3 goal;
-        float speed, stop;
-    };
     struct Stride {
         Vec3 start;
         float dt, speed, limit;
@@ -460,26 +483,6 @@ class NpcSystem {
                     npc.focus.position.y = population_->targetFloor[i];
                     break;
                 }
-    }
-
-    static bool chooseDestination(Npc& npc, Patrol* patrol, float dt, Destination& target) {
-        if (npc.focus) {
-            npc.mode = npc.focus.sense == Observation::Sight ? Mode::Pursuit : Mode::Investigate;
-            target = {npc.focus.position, npc.chaseSpeed, npc.stopDistance};
-        } else if (patrol && patrol->count) {
-            if (patrol->next >= patrol->count) patrol->next = 0;
-            if (patrol->waiting > 0) {
-                patrol->waiting = std::max(0.f, patrol->waiting - dt);
-                npc.mode = Mode::Waiting;
-                return false;
-            }
-            npc.mode = Mode::Patrol;
-            target = {patrol->points[patrol->next], npc.speed, 0};
-        } else {
-            npc.mode = Mode::Idle;
-            return false;
-        }
-        return true;
     }
 
     static void face(Transform& pose, Route& route, Vec3 d) {
@@ -648,8 +651,8 @@ class NpcSystem {
         const bool deferred = overBudget;
 #endif
         observe(npc, self, pose.rotation.y, dt, queries, deferred);
-        Destination target;
-        if (!chooseDestination(npc, patrol, dt, target)) {
+        typename Decision::Destination target;
+        if (!Decision::chooseDestination(npc, patrol, dt, target)) {
             route.clear();
             return {};
         }

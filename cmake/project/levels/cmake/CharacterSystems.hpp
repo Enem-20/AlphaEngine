@@ -1,5 +1,13 @@
 #pragma once
 
+#if ALPHA_EDITOR || ALPHA_SCENE_CAMERA_RIG
+#include <Scenes.hpp>
+#include <Alpha/Engine/CameraRigSystem.hpp>
+#if ALPHA_HAS_SPLINE_PATHS
+#include <SplinePaths.hpp>
+#endif
+#endif
+
 // GameSystems.hpp supplies the rig catalogue and the game's own systems.
 // Keep phase ordering and the lifetime of scene resources in the C++ schedule.
 #if ALPHA_SCENE_ADAPTIVE_UPDATE || ALPHA_EDITOR
@@ -98,5 +106,33 @@ using WithCharacters = typename WithAgents<Base>::template Prepend<CharacterMove
 #else
 template<class Base> using WithCharacters = WithAgents<Base>;
 #define ALPHA_CHARACTER_SYSTEM_COUNT ALPHA_CHARACTER_AGENT_COUNT
+#endif
+
+#if ALPHA_EDITOR || ALPHA_SCENE_CAMERA_RIG
+struct CameraDirector {
+    static constexpr auto phase = Alpha::Engine::Game::Phase::Camera;
+    static constexpr int order = 100;
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float dt) {
+        using namespace Alpha::Engine;
+        static constexpr CameraRigSystem::Features available{
+#if ALPHA_EDITOR || ALPHA_SCENE_CAMERA_SHOTS
+            .shots = true,
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_CAMERA_ZONES
+            .zones = true,
+#endif
+        };
+#if ALPHA_HAS_SPLINE_PATHS
+        return CameraRigSystem::update<available>(runtime, scenes, dt, generated::spline);
+#else
+        return CameraRigSystem::update<available>(runtime, scenes, dt);
+#endif
+    }
+};
+template<class Base> using WithCameras = typename WithCharacters<Base>::template Prepend<CameraDirector>;
+#define ALPHA_CAMERA_SYSTEM_COUNT 1
+#else
+template<class Base> using WithCameras = WithCharacters<Base>;
+#define ALPHA_CAMERA_SYSTEM_COUNT 0
 #endif
 }

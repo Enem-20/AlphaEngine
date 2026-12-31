@@ -3,8 +3,8 @@
 #include "Console.hpp"
 #include "EditorStyle.hpp"
 #include "Ascii.hpp"
+#include <Alpha/Contracts/IO.hpp>
 #include <charconv>
-#include <iomanip>
 
 namespace Editor {
 class Commands {
@@ -12,9 +12,9 @@ class Commands {
     Output& output_;
     ConsolePanel& console_;
     static std::string quoted(std::string_view value) {
-        std::ostringstream stream;
-        stream << std::quoted(value);
-        return stream.str();
+        Alpha::IO::Writer stream;
+        stream << Alpha::IO::quoted(value);
+        return std::move(stream).str();
     }
 
   public:

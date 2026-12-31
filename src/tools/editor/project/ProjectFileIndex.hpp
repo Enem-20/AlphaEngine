@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <optional>
 #include <stop_token>
 #include <vector>
@@ -179,7 +179,7 @@ class ProjectFileIndex {
             ++skipped;
             return false;
         }
-        std::ifstream file(path, std::ios::binary);
+        Alpha::IO::InputFile file(path, Alpha::IO::binary);
         char chunk[8192];
         while (file && !stop.stop_requested()) {
             file.read(chunk, sizeof chunk);

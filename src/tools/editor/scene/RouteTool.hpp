@@ -19,16 +19,6 @@ class RouteTool {
     static bool has(const Object* item, const char* name) {
         return item && item->spatial() && ColliderTool::component(*item, name);
     }
-    static Vec3 projectToFloor(Transform eye, const Object& camera, Box frame, float x, float y, Vec3 pivot) {
-        auto p = TransformTool::point(eye, camera, frame, x, y, pivot);
-        const auto ray = Physics::query::sub(p, eye.position);
-        const float t = std::abs(ray.y) > .0001f ? (pivot.y - eye.position.y) / ray.y : 0;
-        // In a head-on view the floor projects to a single line. Use the
-        // screen plane at the pivot depth until the camera is tilted again.
-        if (t > .001f && t < 100) return Physics::query::add(eye.position, Physics::query::mul(ray, t));
-        return p;
-    }
-
   public:
     bool capture(Surface& ui, Box frame, Document& doc, bool editing) {
         auto* item = doc.edit.object();
@@ -118,7 +108,7 @@ class RouteTool {
                 if (p.visible && std::abs(mx - p.x) <= 10 && std::abs(my - p.y) <= 10) hit = int(i);
             }
             auto place = [&](Vec3 pivot) {
-                auto p = projectToFloor(eye, camera, frame, mx, my, pivot);
+                auto p = TransformTool::projectToFloor(eye, camera, frame, mx, my, pivot);
                 return Vec3{snap(p.x), snap(p.y), snap(p.z)};
             };
             if (hit >= 0) {
@@ -142,16 +132,7 @@ class RouteTool {
         }
         if (dragging_ && inside && point_ >= 0 && unsigned(point_) < route.count &&
             (moved_ || std::abs(mx - x_) + std::abs(my - y_) >= 3)) {
-            auto next = initial_;
-            if (vertical_) {
-                const auto depth = project(initial_).depth;
-                const float units = 2 * depth * std::tan(camera.cameraFov() * Levels::Basis::rad * .5f) / frame.h;
-                next.y = snap(initial_.y + (y_ - my) * units);
-            } else {
-                const auto a = projectToFloor(eye, camera, frame, x_, y_, initial_);
-                const auto b = projectToFloor(eye, camera, frame, mx, my, initial_);
-                next = {snap(initial_.x + b.x - a.x), snap(initial_.y + b.y - a.y), snap(initial_.z + b.z - a.z)};
-            }
+            const auto next = TransformTool::dragPoint(eye, camera, frame, initial_, x_, y_, mx, my, vertical_, snap);
             if (!Levels::same(route.points[point_], next)) {
                 route.points[point_] = next;
                 save(link_ ? "Drag navigation endpoint" : "Drag patrol point", !moved_);

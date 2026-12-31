@@ -4,7 +4,7 @@
 #include <Alpha/Engine/detail/ScriptReflection.hpp>
 #include <chrono>
 #include <cstddef>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 #include <type_traits>
 
 namespace Alpha::Engine::Game {
@@ -38,7 +38,7 @@ template<class Step>
 template<class Play, class Options = StandardOptions>
 int launch(int argc, char** argv, const char* name, Play&& play, Options&& options = {}) {
     auto report = [&](const auto& result) {
-        std::cerr << name << ": " << result.error() << '\n';
+        Alpha::IO::err() << name << ": " << result.error() << '\n';
         return 1;
     };
     auto setup = parseLaunch(argc, argv, name, options);

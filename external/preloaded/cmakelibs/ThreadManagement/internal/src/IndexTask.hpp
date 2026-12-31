@@ -28,8 +28,11 @@ public:
                                 std::is_invocable_r_v<Status, F&, std::size_t>)
     IndexTask(F&& fn) noexcept {
         using T = std::remove_reference_t<F>;
-        if constexpr (std::is_same_v<std::remove_cv_t<T>, std::function<Status(std::size_t)>> ||
-                      std::is_same_v<std::remove_cv_t<T>, std::move_only_function<Status(std::size_t)>>)
+        if constexpr (std::is_same_v<std::remove_cv_t<T>, std::function<Status(std::size_t)>>
+#if defined(__cpp_lib_move_only_function)
+                      || std::is_same_v<std::remove_cv_t<T>, std::move_only_function<Status(std::size_t)>>
+#endif
+                      )
             if (!fn) return;
         target_.object = const_cast<void*>(static_cast<const void*>(std::addressof(fn)));
         call_ = [](Target target, std::size_t i) -> Status {

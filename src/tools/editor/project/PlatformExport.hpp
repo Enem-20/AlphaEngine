@@ -81,12 +81,13 @@ struct PlatformPort {
                 return fail("Invalid SDK target descriptor");
         }
         auto arch = port.at("arch");
+        const auto provider = target.provider.empty() ? "GCC" : target.provider;
         auto descriptor = "alpha_register_platform(NAME " + id + " SYSTEM " + id + " ENTRY " + port.at("entry") +
-                          " RUNTIME " + port.at("runtime") + " ARCHITECTURES " + arch + " PROVIDERS GCC)\n" +
+                          " RUNTIME " + port.at("runtime") + " ARCHITECTURES " + arch + " PROVIDERS " + provider + ")\n" +
                           "alpha_register_target(PLATFORM " + id + " ARCH " + arch + " TRIPLE " + port.at("triple") +
-                          " ABI " + port.at("abi") + " PROVIDER GCC PRESET " + id + ")\n";
+                          " ABI " + port.at("abi") + " PROVIDER " + provider + " PRESET " + id + ")\n";
         auto support =
-            "alpha_project_support(PROVIDER GCC TARGETS " + id + "-" + arch + " HOSTS linux-x86_64 windows-x86_64)\n";
+            "alpha_project_support(PROVIDER " + provider + " TARGETS " + id + "-" + arch + " HOSTS linux-x86_64 windows-x86_64)\n";
         std::string features;
         for (auto &[key, label] : model.labels) {
             if (key.empty() || key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != key.npos)

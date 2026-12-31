@@ -3,7 +3,7 @@
 #include <Alpha/Contracts/Result.hpp>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <string>
 #include <string_view>
 
@@ -131,7 +131,7 @@ public:
         if (cache && result->matches(*cache) && cache->digest.size() == 16 &&
             cache->digest.find_first_not_of("0123456789abcdef") == std::string::npos)
             return *cache;
-        std::ifstream file(path, std::ios::binary);
+        Alpha::IO::InputFile file(path, Alpha::IO::binary);
         if (!file) return fail("Cannot open asset for fingerprinting");
         char block[64 * 1024];
         std::uintmax_t count{};

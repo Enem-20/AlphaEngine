@@ -76,12 +76,72 @@ inline bool hasGeometry(const auto& object) {
     return (drawable && isGeometry(*drawable)) || object.template getComponent<MeshRenderer>();
 }
 
+#if ALPHA_SOFTWARE_PREVIEW_LIGHT && !ALPHA_PS1
+template<class Sample>
+struct PreviewTints {
+    Sample sample;
+    unsigned first{};
+    unsigned triangleTint(unsigned face) const { return sample(first + face); }
+
+    // Packed material factors are linear. Convert the combined tint to
+    // display values with a small gamma-2 table, after material modulation.
+    static unsigned display(unsigned color) {
+        static constexpr auto table = [] {
+            std::array<unsigned char, 256> values{};
+            unsigned v = 0;
+            for (unsigned i = 0; i < 256; ++i) {
+                while (v * (v + 1) < i * 255) ++v;
+                values[i] = static_cast<unsigned char>(v);
+            }
+            return values;
+        }();
+        return (unsigned(table[(color >> 16) & 255]) << 16) |
+               (unsigned(table[(color >> 8) & 255]) << 8) | table[color & 255];
+    }
+};
+#endif
+
 inline Status drawLitMesh(GameMeshRenderer& renderer, const Transform& t,
                           const auto* vertices, unsigned count, const auto* indices, unsigned size,
                           unsigned tint, bool screen, [[maybe_unused]] const Lighting3D::Shade* shade) {
 #if !ALPHA_PS1
     if (shade && !screen)
         return renderer.draw(t, vertices, count, indices, size, tint, false, false, *shade);
+#if ALPHA_SOFTWARE_PREVIEW_LIGHT
+    if (!screen) {
+        // A neutral camera light for inspecting models in otherwise unlit scenes.
+        // Evaluate only faces surviving clipping and projection, in object space.
+        using namespace light3d;
+        const auto axes = light3d::axes(t.rotation);
+        const auto view = unit(sub(renderer.eye(), t.position));
+        const auto light = axes.local(unit(add(view, {-.85f, 1.1f, -.35f})));
+        const auto eye = axes.local(view);
+        const auto half = unit(add(light, eye));
+        const auto scale = t.scale;
+        const auto inverse = [](float s) { return std::abs(s) > 1e-8f ? 1.f/s : 0.f; };
+        const Vec3 normalScale{inverse(scale.x), inverse(scale.y), inverse(scale.z)};
+        auto lit = [&](unsigned face) {
+            const auto& a = vertices[indices[3*face]];
+            const auto& b = vertices[indices[3*face+1]];
+            const auto& c = vertices[indices[3*face+2]];
+            Vec3 normal{};
+            if constexpr (requires { a.nx; a.ny; a.nz; })
+                normal = mul(Vec3{a.nx+b.nx+c.nx, a.ny+b.ny+c.ny, a.nz+b.nz+c.nz}, normalScale);
+            if (dot(normal, normal) < 1e-12f) {
+                auto edge = [&](const auto& p) { return mul(Vec3{p.x-a.x,p.y-a.y,p.z-a.z}, scale); };
+                normal = cross(edge(b), edge(c));
+            }
+            normal = unit(normal);
+            if (dot(normal, eye) < 0) normal = mul(normal, -1.f);
+            const auto diffuse = sat(dot(normal, light));
+            auto specular = sat(dot(normal, half));
+            for (int i = 0; i < 5; ++i) specular *= specular;
+            const auto energy = sat(.06f + .77f * diffuse + .6f * specular);
+            return modulate(tint, unsigned(energy * 255 + .5f) * 0x010101u);
+        };
+        return renderer.draw(t, vertices, count, indices, size, tint, false, false, PreviewTints{lit});
+    }
+#endif
 #elif ALPHA_SCENE_LIGHTING_3D
     // A single object sample keeps projection, clipping and ordering on the fixed path.
     if (shade && !screen) tint = shade->tint(tint);

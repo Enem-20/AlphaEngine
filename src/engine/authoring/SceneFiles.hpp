@@ -77,6 +77,25 @@ class SceneFiles {
     // custom commit, e.g. an editor that keeps drafts outside the workspace.
     using Reader = Result<std::string> (*)(const std::filesystem::path&);
 
+    // Source scenes and generated scene additions use the same component
+    // representation. Only legacy source files may omit an object ID.
+    static Status normalizeObject(Alpha::Json::Value& item, int ordinal = 0) {
+        auto* fields = item.getIf<Alpha::Json::Object>();
+        if (!fields) return fail("Expected a scene object");
+        if (ordinal) fields->try_emplace("id", ordinal);
+        fields->try_emplace("parent", 0);
+        fields->try_emplace("components", Alpha::Json::Array{});
+        fields->try_emplace("origin", "");
+        fields->try_emplace("originNode", 0);
+        fields->try_emplace("originOverrides", Alpha::Json::Array{});
+        fields->try_emplace("originPath", Alpha::Json::Array{});
+        if (auto* entries = fields->at("components").getIf<Alpha::Json::Array>())
+            for (auto& component : *entries)
+                if (auto* value = component.getIf<Alpha::Json::Object>())
+                    value->try_emplace("material", "");
+        return SceneSchema::upgrade(*fields);
+    }
+
     struct Write {
         std::filesystem::path path;
         const std::string* before;
@@ -126,23 +145,8 @@ class SceneFiles {
             settings.try_emplace("canvasWidth", 320);
             settings.try_emplace("canvasHeight", 240);
             int ordinal = 0;
-            for (auto& item : *objects) {
-                auto* fields = item.getIf<Alpha::Json::Object>();
-                if (!fields)
-                    return fail("Expected an object");
-                fields->try_emplace("id", ++ordinal);
-                fields->try_emplace("parent", 0);
-                fields->try_emplace("components", Alpha::Json::Array{});
-                fields->try_emplace("origin", "");
-                fields->try_emplace("originNode", 0);
-                fields->try_emplace("originOverrides", Alpha::Json::Array{});
-                fields->try_emplace("originPath", Alpha::Json::Array{});
-                if (Alpha::Json::Array* entries = array(item, "components"))
-                    for (auto& component : *entries)
-                        if (auto* value = component.getIf<Alpha::Json::Object>())
-                            value->try_emplace("material", "");
-                if (auto status = SceneSchema::upgrade(*fields); !status) return fail(status.error());
-            }
+            for (auto& item : *objects)
+                if (auto status = normalizeObject(item, ++ordinal); !status) return fail(status.error());
         }
         auto file = fromValue<Project>(*json);
         if (!file)

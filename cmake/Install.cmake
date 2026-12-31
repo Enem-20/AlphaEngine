@@ -1,4 +1,7 @@
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME AlphaEngine.txt)
+install(FILES src/examples/Library/CMakeLists.txt src/examples/Library/main.cpp
+    src/examples/Library/snowfall.cpp src/examples/Library/README.md
+    DESTINATION examples/Library)
 set_target_properties(AlphaSDK PROPERTIES EXPORT_NAME SDK)
 install(TARGETS AlphaSDK EXPORT AlphaEngineTargets
     RUNTIME DESTINATION bin LIBRARY DESTINATION bin ARCHIVE DESTINATION lib)
@@ -38,6 +41,24 @@ foreach(path IN ITEMS "${ALPHA_RESOURCE_DIR}" "${ALPHA_THREAD_DIR}")
 endforeach()
 
 set(package_dir lib/cmake/AlphaEngine)
+if(ANDROID)
+    install(DIRECTORY src/examples/Android/ DESTINATION examples/Android)
+    install(DIRECTORY cmake/android/ DESTINATION "${package_dir}/android")
+    include("${CMAKE_CURRENT_LIST_DIR}/android/Lua.cmake")
+    alpha_install_android_lua("${package_dir}")
+    install(DIRECTORY src/engine/platform/android/ DESTINATION "${package_dir}/android/fixed"
+        FILES_MATCHING PATTERN "Fixed*" PATTERN "Storage.hpp")
+    install(DIRECTORY src/engine/platform/android/ DESTINATION "${package_dir}/android/full"
+        PATTERN "Fixed*" EXCLUDE)
+    install(FILES src/engine/platform/desktop/GameWindows.cpp
+        src/engine/platform/desktop/HostServices.inc src/engine/platform/android/FixedSlots.cpp
+        DESTINATION "${package_dir}/android/full")
+    install(DIRECTORY tests/android/full/ DESTINATION "${package_dir}/android/tests")
+    install(FILES tests/portable_lua.cpp DESTINATION "${package_dir}/android/tests" RENAME LuaTest.cpp)
+    install(DIRECTORY tests/android/fixed/ DESTINATION "${package_dir}/android/tests")
+    install(FILES src/engine/platform/ps1/GameWindows.cpp src/engine/platform/ps1/Shared.cpp
+            src/engine/platform/ps1/Settings.cpp DESTINATION "${package_dir}/android/fixed")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/SDKManifest.cmake")
 alpha_write_sdk_manifest("${package_dir}")
 install(FILES "${CMAKE_CURRENT_LIST_DIR}/SDKManifest.cmake" "${CMAKE_CURRENT_LIST_DIR}/GNUStandard.cmake"
@@ -62,7 +83,7 @@ if(TARGET AlphaDevice)
             cmake/PlayStationSDK.cmake cmake/PlayStationOptimization.cmake DESTINATION ${package_dir})
     install(FILES cmake/FixedGame.cmake cmake/PanelLayout.cmake cmake/CompileCanvas.cmake cmake/Canvas.hpp.in cmake/CanvasSyntax.cmake cmake/EditorCanvas.hpp.in cmake/ui.cmake cmake/EditorCanvas.cmake cmake/EditorCanvas.lua cmake/Canvas.lua cmake/GameLimits.cmake cmake/PlatformAssets.cmake DESTINATION ${package_dir})
     install(FILES src/engine/platform/Entry.cpp DESTINATION ${package_dir}/platform)
-    install(FILES src/engine/platform/desktop/Desktop.cpp src/engine/platform/desktop/DesktopRuntime.hpp DESTINATION ${package_dir}/platform/desktop)
+    install(FILES src/engine/platform/desktop/Desktop.cpp src/engine/platform/desktop/DesktopRuntime.hpp src/engine/platform/desktop/HostServices.inc DESTINATION ${package_dir}/platform/desktop)
 endif()
 if(TARGET AlphaUI)
     install(DIRECTORY src/modules/ui/assets/ DESTINATION ${package_dir}/ui-assets)
@@ -119,6 +140,11 @@ endif()
 install(DIRECTORY src/examples/AlphaDemo
         DESTINATION examples PATTERN "build" EXCLUDE PATTERN "CMakeUserPresets.json" EXCLUDE)
 install(FILES .luarc.json DESTINATION examples/AlphaDemo)
+if(ALPHA_DYNAMIC_MODULES)
+    install(FILES src/examples/Plugin/CMakeLists.txt src/examples/Plugin/Drift.cpp
+            src/examples/Plugin/Check.cpp src/examples/Plugin/README.md DESTINATION examples/Plugin)
+    install(FILES cmake/CreatePlugin.cmake DESTINATION ${package_dir})
+endif()
 install(DIRECTORY cmake/project cmake/physics DESTINATION ${package_dir})
 if(TARGET AlphaWidgetSchema)
     install(FILES "${PROJECT_BINARY_DIR}/tools/alpha-ui.schema.json" DESTINATION ${package_dir}/project/.vscode)

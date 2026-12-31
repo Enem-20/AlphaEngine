@@ -21,11 +21,18 @@ struct WorldStreamPolicy {
     float maxDistance{}, teleportDistance{};
     unsigned short prefetchSlots{1}, transitionsPerFrame{2};
     unsigned microsecondsPerFrame{}; // Optional soft limit between operations.
+#if !ALPHA_PS1
+    unsigned prefetchBytes{}; // Aggregate forecast buffer allowance, zero shares the full stream budget.
+#endif
 };
 
 // Build with WorldStream::predict(). A zero travel requests only the current view.
 struct WorldObserver {
     Vec3 position{}, travel{};
+#if !ALPHA_PS1
+    // A distance cap can shorten the prediction interval for faster observers.
+    float horizonFraction{1.f};
+#endif
 };
 
 // Hooks run on the game thread. A failed enter must roll back its own partial work.
@@ -42,6 +49,9 @@ struct StreamUsage {
     unsigned resident{}, used{}, peak{}, budget{}, loaded{}, evicted{}, cancelled{};
     bool pending{};
     unsigned prepared{}, hits{}, discarded{}, prefetchErrors{}, transitions{};
+#if !ALPHA_PS1
+    unsigned forecastRegions{}, forecastBytes{}; // Selected estimates, including reads not yet started.
+#endif
     unsigned available() const { return budget - used; }
 };
 
@@ -102,7 +112,7 @@ template<unsigned N> class RegionSelection {
         const auto limit = region.loadRadius + reach;
         float nearest = 3.4e38f, arrival = 2.f;
         for (unsigned n = 0; n < count; ++n) {
-            const auto view = observer(n);
+            const auto& view = observer(n);
             const auto delta = separation(region.center, view.position);
             const auto d = lengthSquared(delta);
             if (d < nearest) nearest = d;
@@ -118,7 +128,13 @@ template<unsigned N> class RegionSelection {
             const auto closest = t < 1 ? t : 1.f;
             if (lengthSquared(separation(delta, {v.x*closest, v.y*closest, v.z*closest})) > radius2) continue;
             const auto hit = lengthSquared(separation(delta, {v.x*t, v.y*t, v.z*t}));
-            const auto entry = t - std::sqrt((hit < radius2 ? radius2-hit : 0.f) / distance2);
+            auto entry = t - std::sqrt((hit < radius2 ? radius2-hit : 0.f) / distance2);
+#if !ALPHA_PS1
+            // Compare times on the original shared horizon, not fractions of
+            // differently clipped segments. Never extend the segment itself.
+            if (entry > 1.f) continue;
+            entry *= view.horizonFraction;
+#endif
             if (entry < arrival) arrival = entry;
         }
         if (nearest <= radius2) return {i, nearest, current};
@@ -129,11 +145,15 @@ template<unsigned N> class RegionSelection {
 
 public:
     void update(std::span<const WorldRegion> regions, unsigned observers, auto observer,
-                const RegionRecord* records, unsigned budget, unsigned prefetchSlots, float reach,
+                const RegionRecord* records, unsigned budget, const WorldStreamPolicy& policy, bool moving,
                 auto resident, const RegionPreparation* preparation) {
         count_ = 0;
+        unsigned prefetchSlots = moving ? policy.prefetchSlots : 0;
+#if !ALPHA_PS1
+        unsigned allowance = policy.prefetchBytes ? policy.prefetchBytes : budget;
+#endif
         auto candidate = [&](unsigned i) {
-            return classify(i, regions[i], observers, observer, resident, prefetchSlots ? reach : 0.f);
+            return classify(i, regions[i], observers, observer, resident, prefetchSlots ? policy.maxDistance : 0.f);
         };
         for (unsigned i = 0; i < regions.size(); ++i) {
             const auto item = candidate(i);
@@ -148,17 +168,29 @@ public:
         }
         unsigned accepted[N];
         auto fits = [&](Candidate item) {
+#if !ALPHA_PS1
+            if (item.priority == forecast && records[item.index].allocation() > allowance) return false;
+#endif
             return (item.priority != forecast || prefetchSlots) && records[item.index].allocation() <= budget &&
                 (!preparation || preparation->fits(preparation->context, item.index, {accepted, count_}));
         };
         auto accept = [&](Candidate item) {
-            if (item.priority == forecast) --prefetchSlots;
-            else ++required_;
+            if (item.priority == forecast) {
+                --prefetchSlots;
+#if !ALPHA_PS1
+                allowance -= records[item.index].allocation();
+#endif
+            } else ++required_;
             budget -= records[item.index].allocation();
             accepted[count_] = item.index;
             near_[count_++] = item;
         };
         const auto found = count_;
+#if !ALPHA_PS1
+        // If the sorted prefix already reached forecasts, every omitted
+        // candidate is speculative too. Don't rescan after spending its cap.
+        const bool forecastsOnly = found == N && near_[N - 1].priority == forecast;
+#endif
         count_ = required_ = 0;
         for (unsigned i = 0; i < found; ++i)
             if (fits(near_[i])) accept(near_[i]);
@@ -166,6 +198,9 @@ public:
         // Only rescan under memory pressure. A skipped large neighbour must not
         // starve smaller regions which still fit the remaining slot and budget.
         while (found == N && count_ < N && budget) {
+#if !ALPHA_PS1
+            if (forecastsOnly && (!prefetchSlots || !allowance)) break;
+#endif
             Candidate next{~0u, 0, outside};
             for (unsigned i = 0; i < regions.size(); ++i) {
                 if (records[i].allocation() > budget || contains(i)) continue;
@@ -196,11 +231,15 @@ public:
 };
 }
 
-// One in-flight read per stream bounds temporary storage even when the camera teleports.
-// Slots describe the maximum simultaneous working set, not the size of the manifest.
-template<unsigned Slots, class Reader = detail::WorldReader>
+// Reads share the resident slots and byte budget. The default keeps a single
+// reader, including on the PlayStation where the CD channel is exclusive.
+template<unsigned Slots, class Reader = detail::WorldReader, unsigned Reads = 1>
 class WorldStream {
     static_assert(Slots > 0);
+    static_assert(Reads > 0 && Reads <= Slots);
+#if ALPHA_PS1
+    static_assert(Reads == 1);
+#endif
     static constexpr unsigned empty = ~0u;
     using Record = detail::RegionRecord;
     struct Slot {
@@ -208,7 +247,7 @@ class WorldStream {
         unsigned index{empty};
         bool prepared{};
     } slots_[Slots];
-    Reader reader_;
+    Reader readers_[Reads];
     detail::RegionBuffer index_;
     std::span<const WorldRegion> regions_;
     detail::RegionSelection<Slots> selected_;
@@ -218,8 +257,8 @@ class WorldStream {
     WorldStreamPolicy policy_{};
     Vec3 last_{};
     unsigned observers_{};
-    Slot* pending_{};
-    bool dirty_{true}, busy_{}, preparing_{}, cancelling_{}, moving_{};
+    Slot* pending_[Reads]{};
+    bool dirty_{true}, busy_{}, preparing_[Reads]{}, cancelling_[Reads]{}, moving_{};
 
     struct UpdateGuard {
         bool& busy;
@@ -255,8 +294,12 @@ class WorldStream {
         return nullptr;
     }
     bool admitted(unsigned id) const { return selected_.contains(id, true); }
+    bool inFlight(const Slot& slot) const {
+        for (auto* item : pending_) if (item == &slot) return true;
+        return false;
+    }
     bool stale(const Slot& slot) const {
-        return slot.index != empty && &slot != pending_ &&
+        return slot.index != empty && !inFlight(slot) &&
                !selected_.contains(slot.index, !slot.prepared);
     }
     Status activate(Slot& slot) {
@@ -284,7 +327,7 @@ class WorldStream {
         // demand always retries and reports the real error if it persists.
         selected_.skipForecast(id);
         ++usage_.prefetchErrors;
-        usage_.pending = usage_.resident + usage_.prepared < selected_.count();
+        usage_.pending = activeReads() || usage_.resident + usage_.prepared < selected_.count();
         return {};
     }
     Status failed(Slot& slot, const auto& error) {
@@ -293,29 +336,32 @@ class WorldStream {
         if (admitted(id)) return fail(error);
         return skipForecast(id);
     }
-    Status complete() {
-        auto& slot = *pending_;
+    Status complete(unsigned channel) {
+        auto& slot = *pending_[channel];
+        auto& reader = readers_[channel];
+        auto& cancelling = cancelling_[channel];
+        auto& preparing = preparing_[channel];
         const auto& file = records()[slot.index];
         auto poll = [&] {
-            if constexpr (requires { reader_.poll(file, slot.buffer.data, cancelling_); })
-                return reader_.poll(file, slot.buffer.data, cancelling_);
-            else return reader_.poll(file, slot.buffer.data);
+            if constexpr (requires { reader.poll(file, slot.buffer.data, cancelling); })
+                return reader.poll(file, slot.buffer.data, cancelling);
+            else return reader.poll(file, slot.buffer.data);
         };
-        auto result = preparing_ ? Result<bool>{true} : poll();
+        auto result = preparing ? Result<bool>{true} : poll();
         if (result && !*result) return {};
-        if (!result) reader_.finish();
-        if (result && preparation_ && (preparing_ || !cancelling_)) {
-            preparing_ = true;
-            result = preparation_->prepare(preparation_->context, slot.index, cancelling_);
+        if (!result) reader.finish();
+        if (result && preparation_ && (preparing || !cancelling)) {
+            preparing = true;
+            result = preparation_->prepare(preparation_->context, slot.index, cancelling);
             if (result && !*result) return {};
-            if (!result || cancelling_) preparation_->rollback(preparation_->context, slot.index);
-            preparing_ = false;
+            if (!result || cancelling) preparation_->rollback(preparation_->context, slot.index);
+            preparing = false;
         }
         ++usage_.transitions;
-        pending_ = nullptr;
-        if (cancelling_) {
+        pending_[channel] = nullptr;
+        if (cancelling) {
             release(slot);
-            cancelling_ = false;
+            cancelling = false;
             ++usage_.cancelled;
             return {};
         }
@@ -325,7 +371,7 @@ class WorldStream {
         ++usage_.prepared;
         return {};
     }
-    Status begin(auto& runtime, unsigned id) {
+    Status begin(auto& runtime, unsigned id, unsigned channel) {
         auto* slot = find(empty);
         if (!slot) return fail("No free world slot");
         const auto& record = records()[id];
@@ -337,24 +383,59 @@ class WorldStream {
             return skipForecast(id);
         }
         addBytes(bytes);
-        auto status = reader_.begin(runtime, regions_[id].path, record, slot->buffer.data);
+        auto status = readers_[channel].begin(runtime, regions_[id].path, record, slot->buffer.data);
         if (!status) return failed(*slot, status.error());
-        pending_ = slot;
+        pending_[channel] = slot;
         usage_.pending = true;
+        return {};
+    }
+    // Read jobs may finish out of order. Only one preparation callback may
+    // spend the shared asset budget in a tick. Cancelled I/O can still drain.
+    Status collectReads(auto exhausted, bool& polled) requires (Reads > 1) {
+        bool stageUsed{};
+        for (unsigned i = 0; i < Reads; ++i) {
+            if (!pending_[i] || (!preparing_[i] && !cancelling_[i])) continue;
+            if (exhausted()) return {};
+            polled = true;
+            stageUsed |= preparing_[i];
+            if (auto s = complete(i); !s) return s;
+        }
+        for (unsigned k = 0; !stageUsed && k < selected_.count(); ++k) {
+            // Speculation may overlap I/O, but must not take the asset
+            // channel away from a foreground read that is still in flight.
+            if (preparation_ && k >= selected_.required() && usage_.resident < selected_.required()) break;
+            for (unsigned i = 0; i < Reads; ++i) {
+                if (!pending_[i] || cancelling_[i] || pending_[i]->index != selected_[k]) continue;
+                if (exhausted()) return {};
+                polled = true;
+                if (auto s = complete(i); !s) return s;
+                if (preparation_ && (!pending_[i] || preparing_[i])) stageUsed = true;
+                break;
+            }
+        }
         return {};
     }
     Status pump(auto& runtime, detail::StepDeadline deadline) {
         usage_.transitions = 0;
         usage_.pending = true;
+        bool polled{};
+        auto timedOut = [&] { return deadline.expired(usage_.transitions + unsigned(polled)); };
         auto exhausted = [&] {
-            return usage_.transitions == policy_.transitionsPerFrame || deadline.expired(usage_.transitions);
+            return usage_.transitions == policy_.transitionsPerFrame || timedOut();
         };
-        if (pending_ && !admitted(pending_->index)) {
+        for (unsigned i = 0; i < Reads; ++i) {
+            if (!pending_[i] || admitted(pending_[i]->index)) continue;
             // Cancellation is sticky, including during a direction reversal
             // while a dependency loader is still draining its previous job.
-            if (!selected_.contains(pending_->index)) cancelling_ = true;
-            for (unsigned i = 0; i < selected_.required() && !cancelling_; ++i)
-                if (!find(selected_[i])) cancelling_ = true;
+            if (!selected_.contains(pending_[i]->index)) cancelling_[i] = true;
+            for (unsigned k = 0; k < selected_.required() && !cancelling_[i]; ++k) {
+                auto* foreground = find(selected_[k]);
+                if (!foreground) cancelling_[i] = true;
+                // The new foreground may already own a read slot while
+                // another read still holds the single preparation callback.
+                else if constexpr (Reads > 1)
+                    if (preparing_[i] && inFlight(*foreground)) cancelling_[i] = true;
+            }
         }
         for (auto& slot : slots_) {
             if (!stale(slot)) continue;
@@ -375,17 +456,31 @@ class WorldStream {
                 if (auto s = activate(*slot); !s) return s;
             }
         }
-        if (pending_) {
-            if (exhausted()) return {};
-            if (auto s = complete(); !s || pending_) return s;
-        }
-        usage_.pending = usage_.resident + usage_.prepared < selected_.count();
-        if (!usage_.pending || deadline.expired(usage_.transitions)) return {};
-        if constexpr (requires { reader_.available(); })
-            if (!reader_.available()) return {};
-        for (unsigned i = 0; i < selected_.count(); ++i) {
+        if constexpr (Reads == 1) {
+            if (pending_[0]) {
+                if (exhausted()) return {};
+                if (auto s = complete(0); !s || pending_[0]) return s;
+            }
+        } else if (auto s = collectReads(exhausted, polled); !s) return s;
+        usage_.pending = activeReads() || usage_.resident + usage_.prepared < selected_.count();
+        if (!usage_.pending || timedOut()) return {};
+        unsigned channel = 0;
+        for (unsigned i = 0; i < selected_.count();) {
             const auto id = selected_[i];
-            if (!find(id)) return begin(runtime, id);
+            if (find(id)) { ++i; continue; }
+            if constexpr (Reads > 1) {
+                while (channel < Reads && pending_[channel]) ++channel;
+                // A cancelled job owns its buffer until its last write has finished.
+                if (channel == Reads || !find(empty) || records()[id].allocation() > usage_.available()) break;
+            }
+            if constexpr (requires { readers_[0].available(); })
+                if (!readers_[channel].available()) break;
+            if constexpr (Reads == 1) return begin(runtime, id, 0);
+            else {
+                if (auto status = begin(runtime, id, channel); !status) return status;
+                if (pending_[channel]) { ++i; ++channel; }
+                if (deadline.expired(usage_.transitions + 1)) break;
+            }
         }
         return {};
     }
@@ -398,6 +493,10 @@ class WorldStream {
             auto view = observer(i);
             if (!detail::validRegionPoint(view.position) || !detail::validRegionPoint(view.travel))
                 return fail("Invalid streaming position or motion");
+#if !ALPHA_PS1
+            if (!(view.horizonFraction > 0 && view.horizonFraction <= 1))
+                return fail("Invalid streaming prediction interval");
+#endif
             const auto d = detail::lengthSquared(view.travel);
             if (d > travel2) travel2 = d;
         }
@@ -408,8 +507,7 @@ class WorldStream {
         const auto eye = observer(0).position;
         if (dirty_ || observers_ != count || (changed && (count > 1 || moving)) || moving != moving_ ||
             last_.x != eye.x || last_.y != eye.y || last_.z != eye.z) {
-            selected_.update(regions_, count, observer, records(), usage_.budget - indexBytes(),
-                             moving ? policy_.prefetchSlots : 0, policy_.maxDistance,
+            selected_.update(regions_, count, observer, records(), usage_.budget - indexBytes(), policy_, moving,
                              [&](unsigned id) { return !view(id).empty(); },
                              preparation_);
             last_ = eye;
@@ -425,18 +523,34 @@ class WorldStream {
         if (preparation_ && preparation_->tick)
             preparation_->tick(preparation_->context, usage_.pending || usage_.transitions || !status);
         if (!status) {
-            usage_.pending = pending_ != nullptr;
+            usage_.pending = activeReads() != 0;
             dirty_ = true;
         }
         return status;
     }
 
 public:
+    static constexpr unsigned capacity = Slots, readLimit = Reads;
+    unsigned activeReads() const {
+        unsigned count{};
+        for (auto* request : pending_) count += request != nullptr;
+        return count;
+    }
     WorldStream() = default;
     WorldStream(const WorldStream&) = delete;
     WorldStream& operator=(const WorldStream&) = delete;
     ~WorldStream() { close(); }
-    StreamUsage usage() const { return usage_; }
+    StreamUsage usage() const {
+        auto snapshot = usage_;
+#if !ALPHA_PS1
+        if (!dirty_ && index_.data) {
+            snapshot.forecastRegions = selected_.count() - selected_.required();
+            for (unsigned i = selected_.required(); i < selected_.count(); ++i)
+                snapshot.forecastBytes += records()[selected_[i]].allocation();
+        }
+#endif
+        return snapshot;
+    }
     // A change in mobile dependencies can alter which neighbours fit even
     // when the observer stands still. Keep all completed reads and slots.
     void refresh() { dirty_ = true; }
@@ -468,7 +582,12 @@ public:
         if (!table.allocate(bytes)) return fail("Cannot allocate region index");
         auto* files = reinterpret_cast<Record*>(table.data);
         for (unsigned i = 0; i < regions.size(); ++i) ::new (files + i) Record{};
-        if (auto status = reader_.index(runtime, regions, files); !status) return status;
+        if (auto status = readers_[0].index(runtime, regions, files); !status) return status;
+        for (unsigned i = 1; i < Reads; ++i) {
+            if constexpr (requires { readers_[i].shareIndex(readers_[0]); })
+                readers_[i].shareIndex(readers_[0]);
+            else if (auto status = readers_[i].index(runtime, regions, files); !status) return status;
+        }
         for (unsigned i = 0; i < regions.size(); ++i)
             if (!files[i].bytes || files[i].allocation() > budget - bytes)
                 return fail("Empty region or region exceeds stream budget");
@@ -481,7 +600,7 @@ public:
         usage_ = {.budget = budget};
         addBytes(bytes);
         dirty_ = true;
-        moving_ = cancelling_ = false;
+        moving_ = false;
         return {};
     }
 
@@ -491,7 +610,14 @@ public:
         auto scale = policy_.lookAheadSeconds;
         const auto speed2 = detail::lengthSquared(velocity);
         const auto limit = policy_.maxDistance;
-        if (speed2 * scale * scale > limit * limit) scale = limit / std::sqrt(speed2);
+        if (speed2 * scale * scale > limit * limit) {
+            scale = limit / std::sqrt(speed2);
+#if !ALPHA_PS1
+            const auto fraction = scale / policy_.lookAheadSeconds;
+            if (!(fraction > 0)) return {eye};
+            return {eye, {velocity.x*scale, velocity.y*scale, velocity.z*scale}, fraction < 1 ? fraction : 1.f};
+#endif
+        }
         return {eye, {velocity.x*scale, velocity.y*scale, velocity.z*scale}};
     }
     // dt is the elapsed simulation time between two samples of the SAME actor.
@@ -515,7 +641,7 @@ public:
         return step(runtime, unsigned(eyes.size()), [&](unsigned i) { return WorldObserver{eyes[i]}; }, changed);
     }
     [[nodiscard]] Status updateObservers(auto& runtime, std::span<const WorldObserver> observers, bool changed = true) {
-        return step(runtime, unsigned(observers.size()), [&](unsigned i) { return observers[i]; }, changed);
+        return step(runtime, unsigned(observers.size()), [&](unsigned i) -> const WorldObserver& { return observers[i]; }, changed);
     }
     bool prepared(unsigned id) const {
         if (id != empty)
@@ -523,31 +649,35 @@ public:
         return false;
     }
 
-    bool pending(unsigned id) const { return pending_ && pending_->index == id; }
+    bool pending(unsigned id) const {
+        for (auto* request : pending_) if (request && request->index == id) return true;
+        return false;
+    }
     unsigned bytes(unsigned id) const {
         return id < regions_.size() && (pending(id) || prepared(id) || !view(id).empty()) ? records()[id].allocation() : 0;
     }
     std::span<const unsigned char> view(unsigned id) const {
         if (id != empty)
             for (const auto& slot : slots_)
-                if (slot.index == id && &slot != pending_ && !slot.prepared)
+                if (slot.index == id && !inFlight(slot) && !slot.prepared)
                     return {slot.buffer.data, records()[id].bytes};
         return {};
     }
     void each(auto&& visitor) const {
         for (const auto& slot : slots_)
-            if (slot.index != empty && &slot != pending_ && !slot.prepared)
+            if (slot.index != empty && !inFlight(slot) && !slot.prepared)
                 visitor(slot.index, std::span<const unsigned char>(slot.buffer.data, records()[slot.index].bytes));
     }
 private:
     void drain() {
         if (preparation_ && preparation_->selected) preparation_->selected(preparation_->context, {});
-        if (pending_) {
-            reader_.finish();
-            if (preparing_) preparation_->rollback(preparation_->context, pending_->index);
-            preparing_ = false;
-            release(*pending_);
-            pending_ = nullptr;
+        for (unsigned i = 0; i < Reads; ++i) {
+            if (!pending_[i]) continue;
+            readers_[i].finish();
+            if (preparing_[i]) preparation_->rollback(preparation_->context, pending_[i]->index);
+            preparing_[i] = cancelling_[i] = false;
+            release(*pending_[i]);
+            pending_[i] = nullptr;
             usage_.pending = false;
             ++usage_.cancelled;
         }

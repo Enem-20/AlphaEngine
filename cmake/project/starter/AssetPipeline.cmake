@@ -2,9 +2,12 @@
 function(alpha_import_assets project output)
     file(GLOB_RECURSE inputs CONFIGURE_DEPENDS
         "${project}/assets/animations/*" "${project}/assets/models/*"
+        "${project}/assets/splines/*.spline.json"
         "${project}/imports/*" "${project}/animation-sources/*")
     file(GLOB settings CONFIGURE_DEPENDS "${project}/import.settings.json")
-    if(NOT inputs AND NOT settings AND NOT EXISTS "${output}/index.json")
+    # Existing output may still contain generated actors after both the last
+    # source and the index disappeared. Let the importer validate ownership.
+    if(NOT inputs AND NOT settings AND NOT EXISTS "${output}")
         return()
     endif()
     if(TARGET Alpha::Tool)
@@ -32,5 +35,11 @@ function(alpha_import_assets project output)
         "${output}/index.json" "${output}/dependencies.txt" ${dependencies} ${generated})
     if(IS_DIRECTORY "${output}/assets")
         set(ALPHA_IMPORTED_ASSETS "${output}/assets" PARENT_SCOPE)
+    endif()
+    if(EXISTS "${output}/spline-objects.json")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${output}/spline-objects.json" "${output}/SplinePaths.hpp")
+        set(ALPHA_SPLINE_OBJECTS "${output}/spline-objects.json" PARENT_SCOPE)
+        add_compile_definitions(ALPHA_HAS_SPLINE_PATHS=1)
     endif()
 endfunction()

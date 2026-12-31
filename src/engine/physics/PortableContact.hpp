@@ -4,7 +4,7 @@
 #include <type_traits>
 
 namespace Alpha::Engine::Physics {
-template <unsigned D, PhysicsScalar S = float> struct PortableBody {
+template <unsigned D, PhysicsScalar S = PortableScalar> struct PortableBody {
     static_assert(D == 2 || D == 3);
     S position[D]{}, velocity[D]{}, half[D]{};
     S radius{}, inverseMass{S(1)}, gravityScale{S(1)}, damping{}, friction{S(.3f)}, restitution{};
@@ -29,7 +29,7 @@ template <unsigned D, PhysicsScalar S = float> struct PortableBody {
     S extent(unsigned axis) const { return half[axis] + radius; }
 };
 
-template <unsigned D, PhysicsScalar S = float> struct PortableContact {
+template <unsigned D, PhysicsScalar S = PortableScalar> struct PortableContact {
     S normal[D]{}, depth{};
 };
 
@@ -47,7 +47,7 @@ template <class S> constexpr S magnitude(S a) {
 }
 
 template <unsigned D, class S> S normalize(S (&v)[D]) {
-    if constexpr (D == 2 && std::is_same_v<S, Fixed16>) {
+    if constexpr (D == 2 && std::is_same_v<S, PortableFixed>) {
         if (v[0] == S{} || v[1] == S{}) {
             auto& x = v[0] == S{} ? v[1] : v[0];
             const S length = magnitude(x);

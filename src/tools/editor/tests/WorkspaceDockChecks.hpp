@@ -25,7 +25,38 @@ inline Status checkWorkspaceDock(Surface& ui, Runtime& runtime, const std::files
         return fail("Closing or returning a tab left a stale dock entry");
 
     Output logs;
-    ConsoleDock console(ui, logs, root, root / "test.dock");
+    const auto path = root / "test.dock";
+    // Keep order within a pane and the native tab selection. Open tool IDs
+    // are session-only and must never round-trip through the preference.
+    groups.move("Terminal", Project);
+    groups.at(Project).select({});
+    DockPreference pref{"Profiler", "GPU", true, DockPreference::capture(groups)};
+    if (auto s = pref.save(path); !s) return s;
+    if (DockPreference::load(path) != pref) return fail("Panel order or active tab did not round trip");
+    {
+        ConsoleDock restored(ui, logs, root, path);
+        StudioTabs studio;
+        WorkspaceDock layout(restored, studio);
+        if (!restored.relocated("Console") || !restored.relocated("Output") || !restored.relocated("Terminal") ||
+            layout.grouped(Scene) || !layout.grouped(Project) || !layout.showing(Project) || layout.showing(Inspector))
+            return fail("Restoring the dock misplaced a tab or reopened an old tool");
+        if (!layout.activate("Console")) return fail("Restored tab is unreachable");
+        if (auto s = layout.save(); !s) return s;
+        auto selected = DockPreference::load(path);
+        if (selected.tab != "Profiler" || selected.view != "GPU" || !selected.hottest ||
+            selected.layout[1].id != "Output" || selected.layout[1].selected ||
+            selected.layout[2].id != "Console" || !selected.layout[2].selected)
+            return fail("Changing the active panel lost tab order or profiler settings");
+    }
+    for (auto suffix : {"", "panels-v1 4", "panels-v1 1 Output Missing 0", "panels-v1 1 tool:3 Scene 1",
+                        "panels-v1 2 Output Project 1 Output Scene 1", "panels-v1 2 Console Scene 1 Terminal Scene 1",
+                        "panels-v1 2 Output Scene 0", "panels-v2 1 Console Inspector 0"}) {
+        if (auto s = writeDocumentFile(path, std::string("Profiler GPU 1\n") + suffix); !s) return s;
+        if (DockPreference::load(path) != DockPreference{"Profiler", "GPU", true})
+            return fail("A legacy or invalid dock extension hid a tab or lost profiler settings");
+    }
+    if (auto s = DockPreference{}.save(path); !s) return s;
+    ConsoleDock console(ui, logs, root, path);
     StudioTabs tools;
     WorkspaceDock dock(console, tools);
     TextInput input;
@@ -48,6 +79,14 @@ inline Status checkWorkspaceDock(Surface& ui, Runtime& runtime, const std::files
     };
     if (!drag(272,551,1100,330) || !console.relocated("Console") || dock.showing(Inspector) ||
         dock.native(Inspector).w != 0) return fail("Console was not moved into the inspector");
+    if (auto s = dock.save(); !s) return s;
+    {
+        ConsoleDock restored(ui, logs, root, path);
+        StudioTabs studio;
+        WorkspaceDock layout(restored, studio);
+        if (!restored.relocated("Console") || layout.showing(Inspector) || restored.activate("Console"))
+            return fail("A completed drag did not survive reopening");
+    }
     if (!draw(1020,51,1) || !draw(1020,51,3) || !dock.showing(Inspector) || dock.native(Inspector).y <= 40)
         return fail("The inspector tab could not be selected beside the console");
     if (!drag(1120,51,100,90) || dock.showing(Hierarchy) || !dock.showing(Inspector) ||
@@ -56,6 +95,8 @@ inline Status checkWorkspaceDock(Surface& ui, Runtime& runtime, const std::files
         return fail("Modal input did not cancel a dock gesture");
     if (!drag(120,51,405,580) || console.relocated("Console") || !dock.showing(Hierarchy))
         return fail("Dropping into the original dock did not return the console");
+    if (auto s = dock.save(); !s) return s;
+    if (DockPreference::load(path) != DockPreference{}) return fail("Returning to Bottom left a stale dock position");
     ui.begin(nullptr);
     return {};
 }

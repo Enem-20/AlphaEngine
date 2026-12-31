@@ -1,3 +1,8 @@
+#include <Alpha/Contracts/IO.hpp>
+#include <bit>
+#include <cctype>
+#include <cstring>
+#include <map>
 #include "Pack.hpp"
 
 namespace pack {
@@ -20,7 +25,7 @@ std::string symbol(View path) {
 
 using Aliases = std::map<std::string, unsigned>;
 
-void materialIndex(std::ostream& out, const Aliases& aliases) {
+void materialIndex(Alpha::IO::Writer& out, const Aliases& aliases) {
     if (aliases.empty()) return;
     const auto slots = std::bit_ceil(aliases.size() + aliases.size() / 2 + 1);
     std::vector<const Aliases::value_type*> table(slots);
@@ -46,7 +51,7 @@ void materialIndex(std::ostream& out, const Aliases& aliases) {
 )";
 }
 
-void texturePaths(std::ostream& out, const Names& symbols, const std::vector<std::vector<unsigned>>& ids,
+void texturePaths(Alpha::IO::Writer& out, const Names& symbols, const std::vector<std::vector<unsigned>>& ids,
                   std::size_t count) {
     std::vector<const std::string*> paths(count + 1);
     for (unsigned i = 0; i < symbols.size(); ++i)
@@ -64,7 +69,7 @@ void texturePaths(std::ostream& out, const Names& symbols, const std::vector<std
 )";
 }
 
-void models(std::ostream& out, const std::vector<Entry>& entries) {
+void models(Alpha::IO::Writer& out, const std::vector<Entry>& entries) {
     std::map<U32, std::vector<const Entry*>> groups;
     for (auto& e : entries)
         if (e.data && e.name.ends_with(".amodel"))
@@ -86,7 +91,7 @@ void models(std::ostream& out, const std::vector<Entry>& entries) {
 }
 
 std::string bindings(const std::vector<Entry>& entries) {
-    std::ostringstream out;
+    Alpha::IO::Writer out;
     out << R"(#pragma once
 #include <Alpha/Engine/GameMaterial.hpp>
 #include <Alpha/Engine/FixedArchive.hpp>
@@ -110,7 +115,7 @@ namespace Alpha::Engine::GameMaterials {
             Bytes header(20, '\0');
             if (e.data)
                 header = e.data->substr(0, 20);
-            else if (!std::ifstream(e.path, std::ios::binary).read(header.data(), 20))
+            else if (!Alpha::IO::InputFile(e.path, Alpha::IO::binary).read(header.data(), 20))
                 error("Short material header");
             auto w = word(header, 4), h = word(header, 6), colors = dword(header, 16);
             if ((!header.starts_with("AMT1") && !header.starts_with("AMT2") && !header.starts_with("AMT3")) ||

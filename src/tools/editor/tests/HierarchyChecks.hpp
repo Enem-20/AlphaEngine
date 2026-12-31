@@ -120,6 +120,32 @@ inline Status checkHierarchyTree(Surface& ui) {
     draw(true, 168);
     if (edit.index != 5 || tree.navigate(edit, Key::PageUp) != 3)
         return fail("Hierarchy scrollbar or page up");
+    {
+        Document level({});
+        SceneEdits placement{level};
+        auto& state = level.edit;
+        auto& initial = state.scene();
+        initial.append({"Base", "Rectangle", 60, 40, 8, 8, "#ffffff"});
+        initial.append({"Child", "Rectangle", 62, 44, 8, 8, "#ffffff"}, 0);
+        initial.append({"Other", "Rectangle", 80, 80, 8, 8, "#ffffff"});
+        state.select({0, 1, 2}, 0);
+        Object point = *state.object();
+        point.x = 125;
+        point.y = 94;
+        auto copy = placement.duplicate(&point);
+        if (!copy || state.scene().objects.size() != 6 || state.selection().size() != 2)
+            return fail("Duplicate at cursor repeated a child or lost the selected group");
+        const auto& items = state.scene().objects;
+        if (items[3].x != 125 || items[4].parent != items[3].id || items[4].y != 98 || items[5].x != 145)
+            return fail("Duplicate at cursor changed offsets or parent links");
+        level.undo();
+        if (state.scene().objects.size() != 3 || state.selection().size() != 3)
+            return fail("Undo did not restore source group");
+        point.x = 320;
+        const auto previous = level.history().head();
+        if (placement.duplicate(&point) || level.history().head() != previous || state.scene().objects.size() != 3)
+            return fail("Off-canvas duplicate partially changed scene");
+    }
     ui.begin(nullptr);
     return ui.finish();
 }

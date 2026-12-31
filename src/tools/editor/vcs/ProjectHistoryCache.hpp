@@ -1,6 +1,7 @@
 #pragma once
 #include "LocalArchive.hpp"
 #include "ProjectHistory.hpp"
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Editor::Vcs {
 // An entirely separate key space from per-file #revisions, pending changes
@@ -15,24 +16,25 @@ class ProjectHistoryCache {
   public:
     explicit ProjectHistoryCache(const LocalArchive& archive) : archive_(archive) {}
     Status store(const std::string& cursor, const ProjectPage& page) const {
-        std::ostringstream out;
+        Alpha::IO::Writer out;
         out << page.hasMore << ' ' << page.history.size() << '\n';
         for (const auto& r : page.history)
-            out << std::quoted(r.id) << ' ' << std::quoted(r.author) << ' ' << std::quoted(r.date) << ' '
-                << std::quoted(r.message) << '\n';
-        return put("history/" + cursor, out.str());
+            out << Alpha::IO::quoted(r.id) << ' ' << Alpha::IO::quoted(r.author) << ' '
+                << Alpha::IO::quoted(r.date) << ' ' << Alpha::IO::quoted(r.message) << '\n';
+        return put("history/" + cursor, out.view());
     }
     Result<ProjectPage> history(const std::string& cursor) const {
         auto raw = get("history/" + cursor);
         if (!raw) return Alpha::Engine::fail(raw.error());
-        std::istringstream in(std::move(*raw));
+        Alpha::IO::Reader in(*raw);
         ProjectPage page;
         unsigned count{};
         if (!(in >> page.hasMore >> count) || count > ProjectPage::limit)
             return Alpha::Engine::fail("Incomplete project log");
         for (unsigned i = 0; i < count; ++i) {
             Revision r;
-            if (!(in >> std::quoted(r.id) >> std::quoted(r.author) >> std::quoted(r.date) >> std::quoted(r.message)) ||
+            if (!(in >> Alpha::IO::quoted(r.id) >> Alpha::IO::quoted(r.author) >>
+                  Alpha::IO::quoted(r.date) >> Alpha::IO::quoted(r.message)) ||
                 !project::changelist(r.id))
                 return Alpha::Engine::fail("Invalid cached changelist");
             page.history.push_back(std::move(r));
@@ -40,24 +42,26 @@ class ProjectHistoryCache {
         return page;
     }
     Status store(const std::string& a, const std::string& b, const std::vector<Change>& changes) const {
-        std::ostringstream out;
+        Alpha::IO::Writer out;
         out << changes.size() << '\n';
         for (const auto& c : changes)
-            out << std::quoted(c.path) << ' ' << std::quoted(c.from) << ' ' << std::quoted(c.status) << '\n';
-        return put("range/" + a + "/" + b, out.str());
+            out << Alpha::IO::quoted(c.path) << ' ' << Alpha::IO::quoted(c.from) << ' '
+                << Alpha::IO::quoted(c.status) << '\n';
+        return put("range/" + a + "/" + b, out.view());
     }
     Result<std::vector<Change>> changes(const std::string& a, const std::string& b) const {
         auto raw = get("range/" + a + "/" + b);
         const bool reverse = !raw;
         if (reverse) raw = get("range/" + b + "/" + a);
         if (!raw) return Alpha::Engine::fail(raw.error());
-        std::istringstream in(std::move(*raw));
+        Alpha::IO::Reader in(*raw);
         std::vector<Change> result;
         unsigned count{};
         if (!(in >> count)) return Alpha::Engine::fail("Incomplete change list");
         for (unsigned i = 0; i < count; ++i) {
             Change c;
-            if (!(in >> std::quoted(c.path) >> std::quoted(c.from) >> std::quoted(c.status)) || !project::valid(c))
+            if (!(in >> Alpha::IO::quoted(c.path) >> Alpha::IO::quoted(c.from) >> Alpha::IO::quoted(c.status)) ||
+                !project::valid(c))
                 return Alpha::Engine::fail("Invalid cached file change");
             if (reverse) {
                 if (c.status == "R")

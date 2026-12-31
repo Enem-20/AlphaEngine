@@ -83,6 +83,13 @@ void DesktopRenderer::embed(void* opaque, FrameOutput::Publish publish) noexcept
 
 Status DesktopRenderer::open() { return impl_->open(); }
 
+bool DesktopRenderer::reclaimAtlases() noexcept {
+    return impl_->drivers.visit(false, [](auto& driver) {
+        if constexpr (requires { driver.reclaimAtlases(); }) return driver.reclaimAtlases();
+        return false;
+    });
+}
+
 Status DesktopRenderer::draw(Snapshot& scene, const std::shared_ptr<const FrameStyle>& style) {
     return impl_->draw(scene, style);
 }

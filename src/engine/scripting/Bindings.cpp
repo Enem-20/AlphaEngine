@@ -2,7 +2,7 @@
 #include <Alpha/Engine/detail/SettingsHints.hpp>
 
 #include <cstring>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <limits>
 #include <new>
 #include <span>
@@ -175,9 +175,7 @@ const char* changeComponent(void* context, const char* name, bool add, std::uint
             return "component already present or awaiting removal";
         Data::Storage value(codec.create(), codec.destroy);
         if (!value) return "component allocation failed";
-        it = state.components.insert(it, Data{&*found, std::move(value)});
-        it->added = true;
-        if (it->script()) ++state.scripted;
+        state.insertAt(it, *found, std::move(value)).added = true;
     } else {
         const auto index = findComponent(state, name);
         if (index >= state.components.size()) return "missing or non-removable component";
@@ -320,8 +318,8 @@ void BindingRegistry::syncLuaHints() const {
     }
 #endif
     if (*previous == content) return;
-    std::ofstream stream(luaHints, std::ios::binary | std::ios::trunc);
-    stream.write(content.data(), static_cast<std::streamsize>(content.size()));
+    Alpha::IO::OutputFile stream(luaHints, Alpha::IO::binary | Alpha::IO::trunc);
+    stream.write(content.data(), static_cast<std::size_t>(content.size()));
     stream.close();
     if (!stream) host.log(host.context, "Cannot update Lua module hints");
 }

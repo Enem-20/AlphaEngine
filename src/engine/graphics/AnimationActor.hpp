@@ -12,7 +12,7 @@
 #include <Alpha/Engine/AdaptiveUpdate.hpp>
 #endif
 #include <type_traits>
-#if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
+#if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK || ALPHA_HAS_CHARACTER_LOCOMOTION
 #include <Alpha/Engine/AnimationMotionLink.hpp>
 #endif
 #if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_MOTOR
@@ -555,6 +555,14 @@ struct Instance {
             }
         }
 #endif
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+        auto* control = object.template getComponent<Physics::CharacterLocomotion>();
+        const LocomotionBinding locomotion{control};
+        locomotion.publish(settings);
+#if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
+        if (link && link->automatic) target = locomotion.target(rig, target);
+#endif
+#endif
 #if ALPHA_HAS_ADAPTIVE_UPDATE || ALPHA_HAS_CHARACTER_LOD
         bool simple = !released;
 #if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
@@ -589,6 +597,10 @@ struct Instance {
         auto& transform = object.transform();
 #if !ALPHA_PS1 || ALPHA_SCENE_MOTION_LINK
         if (link && (link->ragdoll || !scalar::zero(link->blend))) {
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+            // Recovery must not replay an old dash or a buffered jump.
+            if (control) control->reset();
+#endif
 #if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_MOTOR
             if (motor) {
                 motor->jumpRequested = false;
@@ -635,6 +647,9 @@ struct Instance {
     template<bool Physical = true>
     Status finish(Animator& settings, auto& object, float dt, auto& ground) {
         const auto& rig = character->rig;
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+        const LocomotionBinding locomotion{object.template getComponent<Physics::CharacterLocomotion>()};
+#endif
 #if !ALPHA_PS1 || (ALPHA_SCENE_MOTION_LINK && ALPHA_SCENE_CHARACTER_MOTOR)
         const auto* motor = object.template getComponent<Physics::CharacterMotor>();
 #endif
@@ -645,15 +660,27 @@ struct Instance {
 #if !ALPHA_PS1 || ALPHA_SCENE_CHARACTER_MOTOR
             if (motor && motor->initialized) {
                 const auto previous = link->state;
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+                const bool stateChanged = locomotion.changed(settings);
+#else
+                constexpr bool stateChanged = false;
+#endif
                 link->select(settings,link->measure(*motor,link->rootMotion && rig.motionRoot>=0));
                 // Observe a jump, landing or obstruction on the same step.
                 // The motor has already consumed the only root displacement.
-                if (settings.playing && link->automatic && previous != link->state) {
-#if ALPHA_HAS_CHARACTER_LOD
-                    if (!ownPose(settings)) return fail("Cannot restore motor pose");
+                if (settings.playing && link->automatic && (stateChanged || previous != link->state)) {
+                    auto selected = link->target(rig,{settings.clip,settings.tree});
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+                    locomotion.publish(settings);
+                    selected = locomotion.target(rig,selected);
 #endif
-                    if (!playback.animate(rig,settings,0,pose(),link->target(rig,{settings.clip,settings.tree}),link->fade))
-                        return fail("Invalid MotionLink target");
+                    if (previous != link->state || selected != playback.controller.player.target) {
+#if ALPHA_HAS_CHARACTER_LOD
+                        if (!ownPose(settings)) return fail("Cannot restore motor pose");
+#endif
+                        if (!playback.animate(rig,settings,0,pose(),selected,link->fade))
+                            return fail("Invalid MotionLink target");
+                    }
                 }
             }
 #endif
@@ -662,6 +689,9 @@ struct Instance {
         }
 #else
         RigWeights blend;
+#endif
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+        locomotion.publish(settings);
 #endif
         if constexpr (!Physical) return {};
         if (rig.feet.empty() && rig.bodies.empty()) return {};

@@ -10,7 +10,7 @@
 #include <future>
 #if !ALPHA_PACKED_GAME
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #endif
 #endif
 
@@ -81,6 +81,13 @@ public:
 
 #if ALPHA_PS1
     static bool available() { return DiscTransfer::available(); }
+#else
+    // Each channel owns its future. The file table is indexed once per stream.
+    void shareIndex([[maybe_unused]] const WorldReader& indexed) {
+#if !ALPHA_PACKED_GAME
+        root_ = indexed.root_;
+#endif
+    }
 #endif
 
     void finish() {
@@ -154,8 +161,8 @@ public:
         auto task = [source = root_, name = std::string(path), bytes, dest]() -> Status {
             auto path = local(source, name.c_str());
             if (!path) return fail(path.error());
-            std::ifstream in(*path, std::ios::binary | std::ios::ate);
-            if (!in || in.tellg() != std::streampos(bytes)) return fail("Region changed since indexing");
+            Alpha::IO::InputFile in(*path, Alpha::IO::binary | Alpha::IO::ate);
+            if (!in || in.tellg() != std::int64_t(bytes)) return fail("Region changed since indexing");
             if (!in.seekg(0).read(reinterpret_cast<char*>(dest), bytes)) return fail("Cannot read region");
             return {};
         };

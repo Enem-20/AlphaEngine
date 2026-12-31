@@ -20,7 +20,12 @@ struct Counter {
     int value{};
 };
 
-Status measure(double& setup, double& lookup) {
+struct Missing {
+    static constexpr auto type = "benchmark.Counter.Delta";
+    int value{};
+};
+
+Status measure(double& setup, double& lookup, double& miss) {
     auto engine = Runtime::create({.workers = 1, .headless = true});
     if (!engine) return std::unexpected(std::move(engine).error());
     std::vector<GameObject*> objects;
@@ -48,6 +53,10 @@ Status measure(double& setup, double& lookup) {
         }
     }
     const auto end = Clock::now();
+    for (int pass = 0; pass < visits; ++pass)
+        for (auto* object : objects)
+            if (object->getComponent<Missing>()) return fail("Unexpected component");
+    const auto absent = Clock::now();
     for (auto* object : objects) {
         if (object->getComponent<Counter<2>>()->value != visits ||
             object->getComponent<Rectangle>()->g != 255 - visits)
@@ -55,21 +64,24 @@ Status measure(double& setup, double& lookup) {
     }
     setup = std::chrono::duration<double, std::milli>(ready - start).count();
     lookup = std::chrono::duration<double, std::milli>(end - ready).count();
+    miss = std::chrono::duration<double, std::milli>(absent - end).count();
     return {};
 }
 }
 
 int main() {
-    std::array<double, samples> setup{}, lookup{};
+    std::array<double, samples> setup{}, lookup{}, miss{};
     for (std::size_t i = 0; i < samples; ++i) {
-        if (auto result = measure(setup[i], lookup[i]); !result) {
+        if (auto result = measure(setup[i], lookup[i], miss[i]); !result) {
             std::fprintf(stderr, "%s\n", result.error().c_str());
             return 1;
         }
     }
     std::ranges::sort(setup);
     std::ranges::sort(lookup);
+    std::ranges::sort(miss);
     std::printf("objects=%zu components=4 passes=%d samples=%zu\n", count, visits, samples);
     std::printf("create median %.2f ms, lookup and update median %.2f ms\n",
                 setup[samples / 2], lookup[samples / 2]);
+    std::printf("absent component median %.2f ms\n", miss[samples / 2]);
 }

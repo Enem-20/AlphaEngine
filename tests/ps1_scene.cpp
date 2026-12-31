@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "ArchetypeCheck.hpp"
 #include <Alpha/Engine/AdaptiveUpdate.hpp>
 #include <Alpha/Engine/detail/SceneObjects.hpp>
 #include <Alpha/Engine/FixedMesh.hpp>
@@ -954,6 +955,8 @@ void checkScene(detail::SceneObjects& scene) {
 }
 
 int main() {
+    GameJobs serialJobs;
+    CHECK(test::checkArchetype(serialJobs));
     checkRegionScript();
     checkArenas();
     checkPackedValueBuffer();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TextInput.hpp"
+#include "EcsEdit.hpp"
 #include "../core/Time.hpp"
 #include <Alpha/Engine/Authoring/EcsDebug.hpp>
 #include <map>
@@ -24,6 +25,7 @@ class EcsPanel {
     std::uint64_t selected_{};
     int first_{}, part_{}, field_{}, system_{}, left_{};
     bool typing_{};
+    EcsEdit edit_;
 
     static int rows(Surface& ui, Box area, int& offset, int count) {
         const int visible = std::max(0, area.h / row);
@@ -40,6 +42,7 @@ class EcsPanel {
     }
     void select(std::uint64_t id) {
         if (selected_ == id) return;
+        edit_.cancel();
         selected_ = id;
         component_.clear();
         components_.clear();
@@ -111,14 +114,29 @@ class EcsPanel {
         std::erase_if(watches_, [](const auto& item) { return !item.second.seen; });
         for (auto& [_, watch] : watches_) watch.seen = false;
     }
-    void details(Surface& ui, Box area, Runtime& runtime) {
+    void details(Surface& ui, Box area, Runtime& runtime, auto& play, const PlayApi* api) {
         if (!selected_) return;
+        auto* object = Debug::object(runtime, selected_);
+        if (!object || ui.owns(selected_)) { select(0); return; }
+        bool editable = true;
+        if constexpr (requires { play.simulation(); }) {
+            const auto info = play.simulation();
+            editable = !info.recording && !info.replaying && !info.seeking;
+        }
+        if (!editable || !play.paused) edit_.cancel();
         const auto now = ticks();
         track(runtime, now);
         if (components_.empty()) return;
         const int width = std::min(250, area.w * 2 / 5);
         ui.fill({area.x, area.y, width, area.h}, Palette::surface);
-        ui.text({area.x + 7, area.y, width - 12, row}, width < 100 ? "Type" : "Components", Palette::heading);
+        const int button = width >= 160 ? 62 : 38;
+        ui.text({area.x + 7, area.y, width - button - 12, row}, width < 160 ? "Type" : "Components", Palette::heading);
+        if (ui.button({area.x + width - button - 4, area.y + 1, button, row - 2},
+                      object->active() ? "On" : "Off", object->active(), editable)) {
+            play.paused = true;
+            if constexpr (requires { play.step = false; }) play.step = false;
+            object->setActive(!object->active());
+        }
         Box list{area.x, area.y + row, width, area.h - row};
         if (std::ranges::find(components_, component_, &Debug::Component::name) == components_.end()) {
             auto item = std::ranges::find_if(components_, [&](const auto& value) { return matches(value.name); });
@@ -140,15 +158,17 @@ class EcsPanel {
             ui.text({box.x + 5, box.y, box.w - 6, row}, name, changed_[i] > now ? Palette::warning : Palette::text);
         }
         const auto& values = std::ranges::find(components_, component_, &Debug::Component::name)->fields;
+        const auto* schema = edit_.schema(api, component_);
         area.x += width;
         area.w -= width;
         const int key = std::min(170, area.w / 3);
         ui.text({area.x + 7, area.y, key - 10, row}, "Field", Palette::heading);
-        ui.text({area.x + key, area.y, area.w - key, row}, "Live value", Palette::heading);
+        Box heading{area.x + key, area.y, area.w - key, row};
         area.y += row;
         area.h -= row;
         if (values.empty()) ui.text(area, "No reflected fields", Palette::muted, true);
         const int last = rows(ui, area, field_, int(values.size()));
+        bool editing = false;
         for (int i = field_; i < last; ++i) {
             const auto& field = values[i];
             const auto& watch = watches_.at({component_, field.name});
@@ -156,10 +176,16 @@ class EcsPanel {
             ui.text({area.x + 7, y, key - 10, row}, field.name, Palette::secondary);
             const bool changed = watch.until > now;
             Box value{area.x + key, y, area.w - key - 7, row};
+            if (editable && edit_.draw(ui, value, *object, component_, field, schema, play)) {
+                editing = true;
+                continue;
+            }
             if (changed && int(watch.before.size() + field.value.size() + 4) * 8 < value.w)
                 ui.text(value, watch.before + " -> " + field.value, Palette::warning);
             else ui.text(value, field.value, changed ? Palette::warning : Palette::text);
         }
+        if (!editing) edit_.cancel();
+        ui.text(heading, editable ? edit_.heading() : "Read only", edit_.invalid() ? Palette::warning : Palette::heading);
     }
     void schedule(Surface& ui, Box toolbar, Box area, auto& play) {
         play.systems(systems_);
@@ -203,10 +229,11 @@ class EcsPanel {
 
   public:
     void reset() { *this = {}; }
-    void blur() { typing_ = false; }
-    bool typing() const { return typing_; }
+    void blur() { typing_ = false; edit_.cancel(); }
+    bool typing() const { return typing_ || edit_.editing(); }
     std::uint64_t selected() const { return selected_; }
     void events(const std::vector<TextInput::Input>& events, Window* window) {
+        if (edit_.editing()) return edit_.events(events, window);
         for (const auto& event : events) {
             if (!typing_) return;
             const auto key = event.key.scancode;
@@ -217,7 +244,8 @@ class EcsPanel {
             component_.clear();
         }
     }
-    void draw(Surface& ui, Box toolbar, Box area, Window*, Runtime& runtime, auto& play, bool systems) {
+    void draw(Surface& ui, Box toolbar, Box area, Window*, Runtime& runtime, auto& play, bool systems,
+              const PlayApi* api = nullptr) {
         ui.fill(area, Palette::panel);
         if (!play.playing()) {
             blur();
@@ -230,11 +258,12 @@ class EcsPanel {
             schedule(ui, toolbar, area, play);
         } else {
             filter(ui, toolbar);
+            if (area.w < 340 || area.h < row * 2) edit_.cancel();
             if (area.h < row) return;
             if (area.w < 340 || area.h < row * 2) return entities(ui, area, runtime);
             const int left = std::clamp(area.w / 3, 150, 320);
             entities(ui, {area.x, area.y, left, area.h}, runtime);
-            details(ui, {area.x + left, area.y, area.w - left, area.h}, runtime);
+            details(ui, {area.x + left, area.y, area.w - left, area.h}, runtime, play, api);
         }
     }
 };

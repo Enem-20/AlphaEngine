@@ -5,6 +5,7 @@
 #include "scene/BuiltinCodec.hpp"
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Engine/RenderQuality.hpp>
+#include <Alpha/Engine/Lighting3D.hpp>
 #include <Alpha/Engine/FrameCapture.hpp>
 #include <Alpha/Engine/detail/ModuleService.hpp>
 
@@ -30,7 +31,7 @@ struct ComponentRename {
 template<binary::ComponentUpgrade T> constexpr ComponentRename renamed() {
     return {T::Previous::type, T::type, &typeid(T)};
 }
-constexpr ComponentRename renamedBuiltins[]{renamed<RenderQuality>()};
+constexpr ComponentRename renamedBuiltins[]{renamed<RenderQuality>(),renamed<Surface3D>()};
 
 template<class T> void addBuiltin(Codecs& codecs) {
     codecs.emplace(T::type, builtinCodec<T>());
@@ -222,28 +223,30 @@ Status World::update(float dt, FrameUpdate update) {
     return reload;
 }
 
-static void simulateObject(ObjectState& object, Object& view, float dt) {
+static void simulateObject(ObjectState& object, Object& view, float dt, GameInput input) {
     object.simulating = true;
     for (auto& b : object.behaviours) {
         if (!b->instance) continue;
         const auto revision = object.compositionRevision;
+        view.stepInput = input;
         b->instance->tick(view, object.active && b->enabled, dt);
         if (revision != object.compositionRevision) view = object.view();
     }
     const auto revision = object.compositionRevision;
-    if (object.scripted || object.retiring) object.componentEvents(dt);
+    if (object.scripted || object.retiring) object.componentEvents(dt, input);
     if (object.compositionRevision != revision) view = object.view();
     object.simulating = false;
 }
 
-Status World::advanceScripts(float dt) {
+Status World::advanceScripts(float dt, GameInput input) {
     auto zone = FrameProfiler::zone(profile, "Runtime", "Object scripts");
     const auto* costs = layers ? FrameCapture::world(layers->frame) : FrameCapture::world(host.frame);
+    if (!costs && !scene.hasScripts(modules)) return {};
     return scene.parallelObjects(jobs, modules, [&](std::size_t i) -> Status {
         auto& object = *scene.objects[i]->state_;
         auto tick = [&] {
             auto view = object.view();
-            simulateObject(object, view, dt);
+            simulateObject(object, view, dt, input);
         };
         if (costs) costs->measure(object.id, tick);
         else tick();
@@ -269,26 +272,37 @@ Status World::runFrame(float dt, FrameUpdate update) {
         });
     };
     if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt, profile); !status) return status;
+    const auto input = (update.simulate || layers) ? desktopInput(host.windows(), 0) : GameInput{};
     if (update.after) {
         if (update.simulate) {
-            if (auto status = advanceScripts(dt); !status) return status;
+            if (auto status = advanceScripts(dt, input); !status) return status;
         }
         if (auto status = update.after(update.context); !status) return status;
     }
-    if (layers) {
+    const bool hidden = gameScope && gameScope->hidden;
+    if (hidden) {
+        // Keep nonvisual systems running. Build the list once, outside the
+        // object loop, since a module can be replaced between two ticks.
+        gameScope->background.clear();
+        for (auto* p : scheduler.processors())
+            if (!p->api->graphicsInfo && p->api->phase != Phase::Layout) gameScope->background.push_back(p);
+        if (gameScope->preview)
+            if (auto status = gameScope->preview->appendOverlay(); !status) return status;
+    } else if (layers) {
         auto zone = FrameProfiler::zone(profile, "Runtime", "Prepare layers");
-        if (auto status = prepareLayers(); !status) return status;
+        if (auto status = prepareLayers(input); !status) return status;
     }
     const auto& processors = scheduler.processors();
     const auto* interpolation = layers ? layers->frame.interpolation() : nullptr;
     const bool simulate = update.simulate && !update.after;
-    if (simulate || !processors.empty()) {
+    if (!processors.empty() || (simulate && (costs || scene.hasScripts(modules)))) {
         auto zone = FrameProfiler::zone(profile, "Runtime", simulate ? "Object update" : "Object processing");
         auto status = visit([&](std::size_t i) -> Status {
             auto& object = *scene.objects[i]->state_;
             auto view = object.view();
-            if (simulate) simulateObject(object, view, dt);
-            for (auto* p : processors) {
+            if (simulate) simulateObject(object, view, dt, input);
+            const bool background = hidden && !gameScope->owns(gameScope->context, object.id);
+            for (auto* p : background ? gameScope->background : processors) {
                 if (!object.active && p->api->phase != Phase::Layout) continue;
                 // Only the graphics processor sees the detached display pose.
                 // All other modules operate on the authoritative transform.
@@ -311,14 +325,17 @@ Status World::runFrame(float dt, FrameUpdate update) {
 }
 
 Status World::presentFrame(float dt) {
+    const bool hidden = gameScope && gameScope->hidden;
     layingOut = true;
     auto status = scheduler.runPhase(jobs, Phase::Layout, dt, profile);
     layingOut = false;
     if (status) {
         auto* extra = host.frame;
         RenderFrame frame{};
-        if (layers) {
-            frame = layers->frame.frame(extra ? extra->window : 0);
+        auto* shown = hidden ? gameScope->preview.get() : layers.get();
+        if (hidden) host.frame = nullptr;
+        if (shown) {
+            frame = shown->frame.frame(!hidden && extra ? extra->window : 0);
             host.frame = &frame;
         }
         status = scheduler.runPhase(jobs, Phase::MainThread, dt, profile);
@@ -327,14 +344,14 @@ Status World::presentFrame(float dt) {
     return status;
 }
 
-Status World::prepareLayers() {
+Status World::prepareLayers(GameInput input) {
     if (auto status = layers->refresh(RuntimeResources(*this)); !status) return status;
     if (auto status = layers->appendOverlay(); !status) return status;
     auto* extra = host.frame;
     auto target = extra && extra->window ? host.windows().get(extra->window) : host.windows().main();
     const auto width = target ? target->width().value_or(host.width) : host.width;
     const auto height = target ? target->height().value_or(host.height) : host.height;
-    if (auto status = layers->paint(width, height, desktopInput(host.windows(), 0)); !status) return status;
+    if (auto status = layers->paint(width, height, input); !status) return status;
     return extra ? layers->frame.append(*extra) : Status{};
 }
 
@@ -408,6 +425,7 @@ Status detail::DesktopScene::beginGameScope() {
 Status detail::DesktopScene::endGameScope() {
     if (auto status = world_->access.requireIdle(); !status) return status;
     if (!world_->gameScope) return fail("No game scope");
+    if (world_->gameScope->context) return fail("Finish the embedded game frame before releasing its scope");
     if (!world_->scene.objects.empty()) return fail("Clear scene before releasing game scope");
     if (auto status = world_->jobs.waitIdle(); !status) return status;
     auto scope = std::move(world_->gameScope);
@@ -415,6 +433,38 @@ Status detail::DesktopScene::endGameScope() {
     scope->cache.swap(world_->resources.cache);
     for (auto it : scope->codecs) world_->codecs.erase(it);
     return {};
+}
+
+bool detail::DesktopScene::gameViewVisible() const noexcept {
+    return !world_->gameScope || !world_->gameScope->hidden;
+}
+
+Status detail::DesktopScene::withGameView(bool visible, void* context, bool (*owns)(void*, std::uint64_t), Status (*tick)(void*)) {
+    if (auto status = world_->access.requireIdle(); !status) return status;
+    if (!world_->gameScope || world_->gameScope->context) return fail("An idle game scope is required");
+    auto& scope = *world_->gameScope;
+    scope.context = context;
+    scope.owns = owns;
+    scope.hidden = !visible;
+    // The editor already recorded its viewport. Keep it isolated from game
+    // modules that submit their own draws, including custom frame callbacks.
+    if (scope.hidden) scope.preview.swap(world_->layers);
+    world_->windows.muteInput(true);
+    struct Restore {
+        World& world;
+        World::GameScope& scope;
+        ~Restore() {
+            world.windows.muteInput(false);
+            if (scope.hidden) {
+                scope.preview.swap(world.layers);
+                if (world.layers) world.layers->reset();
+            }
+            scope.context = nullptr;
+            scope.owns = nullptr;
+            scope.hidden = false;
+        }
+    } restore{*world_, scope};
+    return tick(context);
 }
 
 Status detail::DesktopScene::registerCodec(detail::ComponentCodec codec) {
@@ -478,10 +528,10 @@ Status detail::DesktopHost::shutdown(SceneCleanup cleanup) {
     return status;
 }
 
-Status detail::DesktopHost::advanceScripts(float dt, GameInput) {
+Status detail::DesktopHost::advanceScripts(float dt, GameInput input) {
     return access().frame([&] {
         world_->acceptingScene = true;
-        auto status = detail::withModuleErrors(world_->errors, [&] { return world_->advanceScripts(dt); });
+        auto status = detail::withModuleErrors(world_->errors, [&] { return world_->advanceScripts(dt, input); });
         world_->acceptingScene = false;
         return status;
     });

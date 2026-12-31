@@ -1,8 +1,10 @@
 #pragma once
 
 #include "MeshPbr.hpp"
+#include "RenderTypes.hpp"
 #include <Alpha/Engine/Lighting3D.hpp>
 #include <algorithm>
+#include <cstring>
 #include <memory>
 
 namespace Alpha::Engine::Render::pbr {
@@ -25,16 +27,39 @@ struct Caster {
     Vec3 center{};
     float radius{-1};
     std::uint64_t object{};
+    const Quad* masked{};
+    float cutoff{};
+    const ShaderDraw* skin{};
     auto order() const { return std::pair{model?model->version():0,object}; }
 
     struct Key {
         std::uint64_t version;
         std::array<float,9> pose;
-        bool operator==(const Key&) const = default;
+        unsigned mask{};
+        unsigned skin{};
     };
-    Key key() const {
+    Key key(unsigned mask=0,unsigned palette=0) const {
         return {model ? model->version() : 0,{pose.position.x,pose.position.y,pose.position.z,pose.rotation.x,pose.rotation.y,
-                         pose.rotation.z,pose.scale.x,pose.scale.y,pose.scale.z}};
+                         pose.rotation.z,pose.scale.x,pose.scale.y,pose.scale.z},mask,palette};
+    }
+    bool matchesMask(const ShadowMask& mask) const {
+        return masked && masked->texture && mask.texture.version()==masked->texture->version() &&
+               mask.filter==masked->filter && mask.uv==masked->uv &&
+               mask.alpha[0]==masked->color[3] && mask.alpha[1]==cutoff;
+    }
+    bool matches(const Key& prior,const ShadowPlan& plan) const {
+        const auto current=key();
+        if (prior.version!=current.version || prior.pose!=current.pose) return false;
+        if (bool(skin)!=bool(prior.skin)) return false;
+        if (skin) {
+            const auto& saved=plan.skins[prior.skin-1];
+            if (saved.stream!=*skin->skin || saved.rows.size()!=skin->words.size() ||
+                std::memcmp(saved.rows.data(),skin->words.data(),skin->words.size_bytes())) return false;
+        }
+        // Geometry outside every tile stays outside until the pose or projections change.
+        if (prior.mask==UINT32_MAX) return true;
+        if (!prior.mask) return !masked;
+        return matchesMask(plan.masks[prior.mask-1]);
     }
 };
 
@@ -99,7 +124,7 @@ class ShadowAtlas {
 
     std::vector<ShadowView> views_;
 public:
-    [[nodiscard]] Result<Plan> prepare(const Host& host,ShadowGrid grid,
+    [[nodiscard]] Result<Plan> prepare(const auto& nextVersion,ShadowGrid grid,
             std::span<const ShadowProjection> maps,std::span<const Caster> casters) {
         if (maps.empty()) {
             cached_.reset();
@@ -109,11 +134,12 @@ public:
             grid.side>4096/std::max(grid.columns,grid.rows) || maps.size()>grid.columns*grid.rows)
             return fail("Invalid 3D shadow grid");
         if (cached_ && grid_==grid && std::ranges::equal(maps,projections_,{},&ShadowProjection::key,&ShadowProjection::key) &&
-            std::ranges::equal(casters,casters_,{},&Caster::key)) return cached_;
+            std::ranges::equal(casters,casters_,[&](const Caster& c,const Caster::Key& key) {
+                return c.matches(key,*cached_);
+            })) return cached_;
 
-        auto version=[&] { return host.nextResourceVersion ? host.nextResourceVersion(host.context) : 0; };
         auto plan=std::make_shared<ShadowPlan>();
-        plan->id=cached_?cached_->id:version();
+        plan->id=cached_?cached_->id:nextVersion();
         if (!plan->id) return fail("Missing shadow atlas resource version");
         plan->side=grid.side;
         plan->columns=grid.columns;
@@ -124,13 +150,41 @@ public:
         std::size_t previous{};
         const auto known=cached_?std::span(cached_->models):std::span<const Asset<Model>>{};
         views_.clear();
+        // Invalidate the quick lookup until this plan succeeds. Cached tile
+        // versions remain available even if validation fails halfway through.
+        projections_.clear();
+        casters_.clear();
+        casters_.reserve(casters.size());
         for (auto map:maps) views_.emplace_back(map);
         for (const auto& caster:casters) {
             if (!caster.model || !*caster.model || !caster.model->version())
                 return fail("Missing 3D shadow caster resource");
             const auto& asset=*caster.model;
+            unsigned mask=UINT32_MAX;
+            unsigned skin{};
+            if (caster.skin) {
+                const auto& draw=*caster.skin;
+                if (!draw.skin || !*draw.skin || !(*draw.skin)->skinJoints ||
+                    draw.words.size()!=12*(*draw.skin)->skinJoints)
+                    return fail("Invalid shadow skin");
+                auto& palette=plan->skins.emplace_back();
+                palette.stream=*draw.skin;
+                palette.rows.resize(draw.words.size());
+                std::memcpy(palette.rows.data(),draw.words.data(),draw.words.size_bytes());
+                skin=unsigned(plan->skins.size());
+            }
             for (std::size_t i=0;i<maps.size();++i) {
                 if (!views_[i].intersects(caster)) continue;
+                if (mask==UINT32_MAX) {
+                    mask=0;
+                    if (const auto* q=caster.masked) {
+                        if (!q->texture || !*q->texture || !q->texture->version())
+                            return fail("Missing shadow alpha mask texture");
+                        if (plan->masks.empty() || !caster.matchesMask(plan->masks.back()))
+                            plan->masks.push_back({*q->texture,q->filter,q->uv,{q->color[3],caster.cutoff}});
+                        mask=unsigned(plan->masks.size());
+                    }
+                }
                 if (plan->models.empty() || plan->models.back().version()!=asset.version()) {
                     while (previous<known.size() && known[previous].version()<asset.version()) ++previous;
                     if ((previous==known.size() || known[previous].version()!=asset.version()) &&
@@ -138,27 +192,31 @@ public:
                         return fail("Invalid triangle in 3D shadow caster");
                     plan->models.push_back(asset);
                 }
-                plan->tiles[i].draws.push_back(views_[i].draw(unsigned(plan->models.size()-1),caster.pose));
+                auto draw=views_[i].draw(unsigned(plan->models.size()-1),caster.pose);
+                draw.mask=mask;
+                draw.skin=skin;
+                plan->tiles[i].draws.push_back(draw);
             }
+            casters_.push_back(caster.key(mask,skin));
         }
         for (std::size_t i=0;i<maps.size();++i) {
             auto& tile=plan->tiles[i];
             auto equivalent=[&](const ShadowDraw& a,const ShadowDraw& b) {
                 return plan->models[a.modelIndex].version()==cached_->models[b.modelIndex].version() &&
-                       a.rowX==b.rowX && a.rowY==b.rowY && a.rowW==b.rowW && a.rowDepth==b.rowDepth;
+                       (a.skin && b.skin ? plan->skins[a.skin-1]==cached_->skins[b.skin-1] : a.skin==b.skin) &&
+                       a.rowX==b.rowX && a.rowY==b.rowY && a.rowW==b.rowW && a.rowDepth==b.rowDepth &&
+                       (a.mask && b.mask ? plan->masks[a.mask-1]==cached_->masks[b.mask-1] : a.mask==b.mask);
             };
             // A caster leaving the view must also invalidate the old tile.
             if (cached_ && grid_==grid && i<cached_->tiles.size() &&
                 std::ranges::equal(tile.draws,cached_->tiles[i].draws,equivalent))
                 tile.version=cached_->tiles[i].version;
-            else tile.version=version();
+            else tile.version=nextVersion();
             if (!tile.version) return fail("Missing shadow tile resource version");
         }
         cached_=std::move(plan);
         grid_=grid;
         projections_.assign(maps.begin(),maps.end());
-        casters_.clear();
-        for (const auto& caster:casters) casters_.push_back(caster.key());
         return cached_;
     }
 };

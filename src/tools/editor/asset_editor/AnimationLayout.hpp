@@ -25,10 +25,10 @@ struct AnimationLayout {
         const auto count=after.clips.size()+after.blends.size();
         nodes.resize(total);
         selection.clear();
-        if (count==total+1) {
-            const auto id = after.clips.size()>clips ? clips : total;
-            nodes.insert(nodes.begin()+id,Position{});
-            selection.push_back(int(id));
+        if (count>total && (after.clips.size()==clips || after.blends.size()==before.blends.size())) {
+            const auto id=after.clips.size()>clips ? clips : total;
+            nodes.insert(nodes.begin()+id,count-total,Position{});
+            for (auto i=0u;i<count-total;++i) selection.push_back(int(id+i));
         } else if (count+1==total) {
             const auto id = current.index + (current.tree ? clips : 0);
             if (id<total) nodes.erase(nodes.begin()+id);

@@ -3,7 +3,8 @@
 #include <Alpha/Contracts/Result.hpp>
 #include <cstddef>
 #include <cstdint>
-#if __has_include(<string_view>) && __has_include(<string>)
+// The cartridge toolchain provides <string> for constant evaluation only.
+#if !ALPHA_MEGADRIVE && __has_include(<string_view>) && __has_include(<string>)
 #include <string>
 #include <string_view>
 #else
@@ -13,11 +14,11 @@
 namespace Alpha::Engine {
 namespace detail {
 
-#if ALPHA_PS1
+#if ALPHA_PS1 || ALPHA_MEGADRIVE
 inline constexpr unsigned sharedMessageLimit = 512;
 #endif
 
-#if __has_include(<string_view>) && __has_include(<string>)
+#if !ALPHA_MEGADRIVE && __has_include(<string_view>) && __has_include(<string>)
 using SharedKey = std::string_view;
 using SharedValue = std::string;
 using SharedCounter = std::int64_t;
@@ -133,7 +134,7 @@ private:
         return service_ ? service_->access(service_->context, request) : "Shared storage unavailable";
     }
     Status write(detail::SharedOp op, detail::SharedKey key, detail::SharedKey value) const {
-#if ALPHA_PS1
+#if ALPHA_PS1 || ALPHA_MEGADRIVE
         if (value.size() > detail::sharedMessageLimit) return fail("Shared message too large");
 #endif
         detail::SharedRequest request{op, key.data(), key.size(), value.data(), value.size()};

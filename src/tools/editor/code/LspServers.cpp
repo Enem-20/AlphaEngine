@@ -204,9 +204,12 @@ Alpha::Json::Object lspSettings(LspLanguage language, const Path& root, const Pa
             {"slang.inlayHints.deducedTypes", true}, {"slang.inlayHints.parameterNames", false}};
 }
 
+bool builtinCpp() { return environment("ALPHA_CLANGD").empty(); }
+
 LspServer lspServer(LspLanguage language, const Path& build) {
     switch (language) {
     case LspLanguage::Cpp: {
+        if (builtinCpp()) return {};
         const auto* setting = std::getenv("ALPHA_CLANGD_JOBS");
         const auto jobs = clangdJobs(setting ? setting : "");
         LspServer server{resolve("ALPHA_CLANGD", "clangd", build),

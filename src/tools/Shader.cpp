@@ -1,14 +1,15 @@
+#include <Alpha/Contracts/IO.hpp>
 #include "Shader.hpp"
 #include <cstring>
 
 namespace Shader {
 Bytes read(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), {}};
+    Alpha::IO::InputFile file(path, Alpha::IO::binary);
+    return file.rest();
 }
 
 Status write(const std::string& path, Text data) {
-    std::ofstream file(path, std::ios::binary);
+    Alpha::IO::OutputFile file(path, Alpha::IO::binary);
     file.write(data.data(), data.size());
     file.close();
     if (!file) return std::unexpected("Cannot write " + path);
@@ -99,6 +100,6 @@ int shaders(int argc, char** argv) {
     if (argc != 4) return 1;
     const bool prepare = std::string_view(argv[2]) == "prepare";
     auto result = std::string_view(argv[1]) == "shade" ? Shader::shade(argv[3], prepare) : Shader::slang(argv[3], prepare);
-    if (!result) std::cerr << result.error() << '\n';
+    if (!result) Alpha::IO::err() << result.error() << '\n';
     return result ? 0 : 1;
 }

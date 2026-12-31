@@ -3,6 +3,31 @@
 #include "SceneReferenceEdits.hpp"
 
 namespace Editor {
+class AssetIndex {
+    AssetWatch assetWatch_;
+    std::string indexError_;
+public:
+    bool changed() { return assetWatch_.changed(); }
+    bool update(auto& files, bool automatic, auto&& apply, auto&& onError) {
+        AssetMovePlan plan;
+        AssetRegistry next;
+        auto& model = files.model();
+        auto status = plan.inspect(model.root(), next, files.deleted(), &assetWatch_);
+        if (status) status = apply(model, plan);
+        if (!status) {
+            assetWatch_.retry();
+            if (!automatic || status.error() != indexError_) {
+                indexError_ = status.error();
+                onError(std::move(status));
+            }
+            return false;
+        }
+        indexError_.clear();
+        files.indexed();
+        return true;
+    }
+};
+
 struct ProjectAssets {
     using Path = std::filesystem::path;
 

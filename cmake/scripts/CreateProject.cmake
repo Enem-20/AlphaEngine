@@ -515,6 +515,9 @@ if(ALPHA_PS1_PACKAGE)
     endif()
 endif()
 
+# Include the optional Windows package and demo projects staged without alpha_stage_game.
+include("${CMAKE_CURRENT_LIST_DIR}/../SDKVersion.cmake")
+alpha_stage_sdk_lock("${out}" "")
 message(STATUS "Created ${GAME_NAME}")
 message(STATUS "Project directory: ${out}")
 message(STATUS "GCC toolchain: ${toolchain}")

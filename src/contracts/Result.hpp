@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(ALPHA_PS1) && (!__has_include(<expected>) || __cplusplus <= 202002L)
+#if ALPHA_MEGADRIVE || (defined(ALPHA_PS1) && (!__has_include(<expected>) || __cplusplus <= 202002L))
 #include <new>
 #include <type_traits>
 

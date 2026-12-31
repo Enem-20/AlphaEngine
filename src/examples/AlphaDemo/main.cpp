@@ -1,3 +1,4 @@
+#include <Alpha/Contracts/IO.hpp>
 #include "Showcase.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
 
@@ -13,7 +14,7 @@ int main(int argc, char** argv) {
         auto stats = Game::loop(game, launch, [&](float dt) -> Status {
             if (auto status = demo.update(dt); !status) return status;
             if (auto status = game.tick(dt); !status)
-                std::cerr << launch.name << ": " << status.error() << '\n';
+                Alpha::IO::err() << launch.name << ": " << status.error() << '\n';
             return demo.controls();
         });
         if (!stats) return fail(std::move(stats).error());

@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/RenderQuality.hpp>
+#include <Alpha/Engine/Lighting3D.hpp>
 
 using namespace Alpha::Engine;
 namespace {
@@ -35,6 +36,18 @@ struct OldQuality {
     int priority{-3};
     material_storage::Path environment{"sky.png"};
 };
+struct OldSurface {
+#if ALPHA_PACKED_GAME
+    static constexpr auto type = "Alpha.Surface3D.v1";
+#else
+    static constexpr auto type = "Alpha.Surface3D.v0";
+#endif
+    float metallic{.25f}, roughness{.75f}, reflection{.5f}, emissive{2};
+    bool castShadows{false}, receiveShadows{true};
+    unsigned bakePX{1}, bakeNX{2}, bakePY{3}, bakeNY{4}, bakePZ{5}, bakeNZ{6};
+    bool baked{true};
+};
+static_assert(sizeof(OldSurface) == sizeof(Surface3D));
 #endif
 
 #if ALPHA_PACKED_GAME
@@ -65,14 +78,18 @@ void check(char* executable, std::string_view format = {}) {
     auto unknown = historical(Unrelated{true}, format);
 #if !ALPHA_PS1
     auto quality = historical(OldQuality{}, format);
+    auto surface = historical(OldSurface{}, format);
 #if !ALPHA_PACKED_GAME
-    const std::string_view fixture = OldQuality::type;
-    auto at = quality.find(fixture);
-    CHECK(at != std::string::npos);
-    do {
-        quality[at + fixture.size() - 1] = '1';
-        at = quality.find(fixture, at + fixture.size());
-    } while (at != std::string::npos);
+    const auto restoreId = [](std::string& archive, std::string_view fixture) {
+        auto at = archive.find(fixture);
+        CHECK(at != std::string::npos);
+        do {
+            archive[at + fixture.size() - 1] = '1';
+            at = archive.find(fixture, at + fixture.size());
+        } while (at != std::string::npos);
+    };
+    restoreId(quality, OldQuality::type);
+    restoreId(surface, OldSurface::type);
 #endif
 #endif
     auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
@@ -104,6 +121,18 @@ void check(char* executable, std::string_view format = {}) {
     auto upgraded = MUST(game.serializeGame(format));
     MUST(game.deserializeGame(upgraded, format));
     CHECK(game.findObject(1)->getComponent<RenderQuality>()->screenReflections == .5f);
+    MUST(game.registerComponents<Surface3D>());
+    MUST(game.deserializeGame(surface, format));
+    auto* material = game.findObject(1)->getComponent<Surface3D>();
+    CHECK(material && material->alphaCutoff == 0 && material->metallic == .25f &&
+          material->roughness == .75f && material->reflection == .5f && material->emissive == 2 &&
+          !material->castShadows && material->receiveShadows && material->baked &&
+          material->bakePX == 1 && material->bakeNX == 2 && material->bakePY == 3 &&
+          material->bakeNY == 4 && material->bakePZ == 5 && material->bakeNZ == 6);
+    material->alphaCutoff = 200;
+    upgraded = MUST(game.serializeGame(format));
+    MUST(game.deserializeGame(upgraded, format));
+    CHECK(game.findObject(1)->getComponent<Surface3D>()->alphaCutoff == 200);
 #endif
 }
 }

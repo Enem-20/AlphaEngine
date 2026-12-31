@@ -11,7 +11,11 @@ struct Entry {
 };
 
 class Store {
+#if ALPHA_MEGADRIVE
+    char data_[1024]{};
+#else
     char data_[4096];
+#endif
     unsigned used_{};
 
     Entry header(unsigned offset) const {

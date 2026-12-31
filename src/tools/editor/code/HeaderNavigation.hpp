@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Contracts/IO.hpp>
 #include "EditorProject.hpp"
 #include "IncludeDirective.hpp"
 #include "Utf8.hpp"
@@ -96,8 +97,8 @@ struct HeaderNavigation {
         std::error_code ec;
         const auto options = file(project.build / "alpha-reflection-CXX");
         if (!options.empty() && std::filesystem::file_size(options, ec) <= 65536 && !ec) {
-            std::ifstream input(options);
-            for (std::string line; std::getline(input, line);) {
+            Alpha::IO::InputFile input(options);
+            for (std::string line; Alpha::IO::getline(input, line);) {
                 if (!line.starts_with('I')) continue;
                 if (line.ends_with('\r')) line.pop_back();
                 auto result = lookup(decode(std::string_view(line).substr(1)));

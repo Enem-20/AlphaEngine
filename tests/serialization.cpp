@@ -170,6 +170,19 @@ void wrongShape() {
 }
 
 void malformed() {
+    const std::array<std::int16_t, 3> signedValues{-2, 0, 0x1234};
+    binary::Writer block;
+    MUST(binary::transfer(block, signedValues));
+    CHECK(block.bytes == std::string("\xfe\xff\x00\x00\x34\x12", 6));
+    CHECK(MUST(deserialize<std::array<std::int16_t, 3>>(MUST(serialize(signedValues)))) == signedValues);
+    binary::Writer list;
+    const std::vector<std::uint32_t> listValues{0x12345678, 0xfedcba98};
+    MUST(binary::transfer(list, listValues));
+    CHECK(list.bytes == std::string("\x02\x00\x00\x00\x78\x56\x34\x12\x98\xba\xdc\xfe", 12));
+    binary::Writer restricted;
+    restricted.limits.elements = 1;
+    CHECK_ERROR(binary::transfer(restricted, listValues));
+    static_assert(!binary::integerBlock<bool> && !binary::integerBlock<float>);
     using Values = std::vector<std::uint32_t>;
     Values values{1, 2, 3, 4};
     auto payload = MUST(serialize(values));

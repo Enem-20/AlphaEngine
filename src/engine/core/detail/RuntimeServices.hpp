@@ -7,10 +7,14 @@
 #endif
 #include <type_traits>
 #include <utility>
+#if !ALPHA_MEGADRIVE
 #include <Alpha/Engine/GameObject.hpp>
+#endif
 #include <Alpha/Engine/detail/ModuleEntry.hpp>
 #include <Alpha/Engine/RuntimeResources.hpp>
-#if ALPHA_PACKED_GAME
+#if ALPHA_MEGADRIVE
+#include <Alpha/Engine/detail/CartridgeHost.hpp>
+#elif ALPHA_PACKED_GAME
 #include <Alpha/Engine/detail/PackedHost.hpp>
 #else
 #include <Alpha/Engine/detail/DesktopHost.hpp>
@@ -30,7 +34,7 @@ using RuntimePath = std::filesystem::path;
 #else
 using RuntimePath = const char*;
 #endif
-#if __has_include(<string>)
+#if !ALPHA_MEGADRIVE && __has_include(<string>)
 using RuntimeName = std::string;
 #else
 using RuntimeName = const char*;

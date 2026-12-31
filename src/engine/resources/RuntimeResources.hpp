@@ -12,7 +12,7 @@
 
 namespace Alpha::Engine {
 namespace acoustics { struct Library; }
-namespace detail { class WorldReader; template<class> class StreamModels; }
+namespace detail { class WorldReader; template<class, bool> class StreamModels; }
 #if ALPHA_PACKED_GAME && (!ALPHA_PS1 || (ALPHA_SCENE_WORLD && ALPHA_SCENE_MESH_LOD))
 namespace detail {
 // One scene-local registration, owned by the active world and never serialized.
@@ -39,7 +39,7 @@ template<class T> class ValueWatch;
 class RuntimeResources {
     friend class detail::WorldReader;
     friend struct acoustics::Library;
-    template<class> friend class Alpha::Engine::detail::StreamModels;
+    template<class, bool> friend class Alpha::Engine::detail::StreamModels;
     template<class> friend class ValueWatch;
 #if ALPHA_PACKED_GAME
     using Backend = detail::PackedResources;

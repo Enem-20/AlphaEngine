@@ -19,9 +19,17 @@ class PortableLua {
     unsigned used_{};
     bool awake_{}, enabled_{}, started_{};
     char error_[160]{};
+#if !defined(ALPHA_PS1)
+    friend class GameLua;
+    // Only GameLua's compile-time source entry can bypass the instruction
+    // budget. Compiled traces cannot be interrupted by the count hook.
+    bool trusted_{};
+    [[nodiscard]] Status openTrusted(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target);
+#endif
 
     static void* allocate(void*, void*, std::size_t, std::size_t);
     static int prepare(lua_State*);
+    void resetBudget();
     [[nodiscard]] Status event(Event, float dt = 0);
     [[nodiscard]] Status failure();
     template<bool KeepDefaults = false>

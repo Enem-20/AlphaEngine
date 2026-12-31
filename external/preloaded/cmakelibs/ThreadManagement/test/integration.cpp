@@ -1,6 +1,7 @@
 #include <Alpha/ThreadManagement/EventLoop.hpp>
 #include <Alpha/ThreadManagement/HotThread.hpp>
 #include <Alpha/ThreadManagement/MainThread.hpp>
+#include <Alpha/ThreadManagement/Task.hpp>
 #include <Alpha/ThreadManagement/ThreadManager.hpp>
 #include <Alpha/ThreadManagement/ThreadScheduler.hpp>
 
@@ -10,7 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <latch>
+#include <memory>
 #include <thread>
+#include <type_traits>
 #if defined(__linux__)
 #  include <sched.h>
 #elif defined(_WIN32)
@@ -28,6 +31,33 @@ namespace {
 } while (false)
 
 using Alpha::Threading::Status;
+
+void taskOwnership() {
+    using Alpha::Threading::Task;
+    static_assert(!std::is_copy_constructible_v<Task> && std::is_nothrow_move_constructible_v<Task>);
+    void (*nullTask)() = nullptr;
+    REQUIRE(!Task{nullTask});
+    int sum{};
+    Task small{[value = std::make_unique<int>(2), &sum] { sum += *value; }};
+    struct alignas(64) Large {
+        std::unique_ptr<int> value;
+        int* sum;
+        void operator()() { *sum += *value; }
+    };
+    Task large{Large{std::make_unique<int>(5), &sum}};
+    small.swap(large);
+    small();
+    REQUIRE(sum == 5);
+    Task active{std::move(large)};
+    active();
+    REQUIRE(sum == 7);
+    active = std::move(small);
+    Task pending;
+    active.swap(pending);
+    REQUIRE(!active && pending);
+    pending();
+    REQUIRE(sum == 12);
+}
 
 void standalone() {
     Alpha::EventLoop loop;
@@ -280,6 +310,7 @@ void restartAndDrain() {
 }
 
 int main() {
+    taskOwnership();
     standalone();
     affinity();
     batches();

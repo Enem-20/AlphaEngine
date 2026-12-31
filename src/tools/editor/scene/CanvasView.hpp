@@ -5,7 +5,7 @@
 
 namespace Editor {
 class CanvasView {
-    Document& document;
+    Document& source_;
     Surface& ui;
     TransformTool& transform;
     std::vector<int> movingBranch_;
@@ -21,10 +21,11 @@ class CanvasView {
         float fit;
         bool snap, grid, dialogue, readOnly{};
         Marquee* shared{};
+        Document* projection{};
     };
     CanvasCamera canvas;
     CanvasView(Document& doc, Surface& surface, TransformTool& tool)
-        : document(doc), ui(surface), transform(tool) {}
+        : source_(doc), ui(surface), transform(tool) {}
     void cancel() {
         dragging_ = false;
         movingBranch_.clear();
@@ -34,7 +35,8 @@ class CanvasView {
     template<class Backdrop = std::nullptr_t>
     Status draw(GameFrame& frame, const Navigation& navigation, Options options, bool& styled,
                 auto select, auto selectGroup, auto spriteFor, auto previewSurface, Backdrop backdrop = {}) {
-        const auto [view, area, fit, snap, grid, dialogue, readOnly, shared] = options;
+        const auto [view, area, fit, snap, grid, dialogue, readOnly, shared, projection] = options;
+        auto& document = projection ? *projection : source_;
         if (readOnly) {
             transform.cancel();
             dragging_ = false;
@@ -180,7 +182,7 @@ class CanvasView {
                 fill(clip({visible.x, originY + int(i * scale), visible.w, 1}, visible),
                          ui.color(i % 64 ? Palette::panel : Palette::button));
         }
-        if (selected2D()) transform.update(document,ui.mouse,snap,view,{},scale);
+        if (selected2D()) transform.update(document,ui.mouse,snap,view,{},scale,projection != nullptr);
         if (transform.gizmoEnabled() || !ui.mouse.down ||
             (dragging_ && (dragPage_ != edit.page || dragRevision_ != document.revision())))
             dragging_ = false;
@@ -193,7 +195,7 @@ class CanvasView {
             auto nx = coordinate(mx - dx_, cw);
             auto ny = coordinate(my - dy_, ch);
             if (o->x != nx || o->y != ny) {
-                if (!moved_)
+                if (!moved_ && !projection)
                     document.store("Move " + o->name);
                 moved_ = true;
                 dragRevision_ = document.revision();

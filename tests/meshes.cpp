@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "benchmarks/CityScene.hpp"
 #include "MeshBatch.hpp"
 #include "../src/modules/renderer/Meshes.hpp"
 #include <Alpha/Engine/Runtime.hpp>
@@ -415,10 +416,12 @@ void importedLod(Host host) {
     auto bounds = source.bounds(full.vertices);
     auto medium = source.simplify<MeshData>(bounds,1);
     auto distant = source.simplify<MeshData>(bounds,2);
+    auto skyline = source.simplify<MeshData>(bounds,3);
+    CHECK(!skyline.indices.empty() && skyline.indices.size() < distant.indices.size());
     CHECK(distant.indices.size() < medium.indices.size() && !distant.indices.empty());
     struct Files {
-        std::array<Model,3> models;
-        std::array<std::string,3> keys;
+        std::array<Model,4> models;
+        std::array<std::string,4> keys;
         std::uint64_t epoch{1}, revision{1};
         unsigned loads{};
         bool missing{};
@@ -426,14 +429,16 @@ void importedLod(Host host) {
     files.models[0] = {full.vertices,full.indices};
     files.models[1] = {medium.vertices,medium.indices};
     files.models[2] = {distant.vertices,distant.indices};
-    files.keys = {"models/globe.amesh",source.path(source.prefix(),1),source.path(source.prefix(),2)};
+    files.models[3] = {skyline.vertices,skyline.indices};
+    files.keys = {"models/globe.amesh",source.path(source.prefix(),1),source.path(source.prefix(),2),
+                  source.path(source.prefix(),3)};
     host.context = &files;
     host.assetEpoch = [](void* p) noexcept { return static_cast<Files*>(p)->epoch; };
     host.loadAsset = [](void* p, const char* path, const char* type, AssetView* out, char*, std::size_t) noexcept {
         auto& f = *static_cast<Files*>(p);
         ++f.loads;
         for (unsigned i=0;i<f.keys.size();++i) {
-            if (f.keys[i]!=path || (i==2 && f.missing)) continue;
+            if (f.keys[i]!=path || (i>=2 && f.missing)) continue;
             *out = {type,sizeof(Model),alignof(Model),&f.models[i],10*f.revision+i};
             return true;
         }
@@ -444,10 +449,10 @@ void importedLod(Host host) {
     Snapshot frame(1);
     const MeshRenderer mesh{{files.keys[0]}};
     const RenderQuality automatic{.autoLod=true,.lodDistance=10};
-    auto render = [&](RenderQuality quality,float distance) {
+    auto render = [&](RenderQuality quality,float distance,float scale=1) {
         frame.discard();
         geometry.camera(0,1,Camera3D{},Transform{});
-        geometry.add(0,0,mesh,Transform{.position={0,0,-distance}});
+        geometry.add(0,0,mesh,Transform{.position={0,0,-distance},.scale={scale,scale,scale}});
         auto& item = frame.shards[0].quads.emplace_back(Quad{.id=2});
         MUST(geometry.begin(host,frame,{},quality));
         auto before = files.loads;
@@ -456,12 +461,16 @@ void importedLod(Host host) {
         return item.mesh->model->get();
     };
     CHECK(render({},1) == &files.models[0] && files.loads == 1);
-    CHECK(render(automatic,1) == &files.models[0] && files.loads == 3);
-    CHECK(render(automatic,10) == &files.models[1] && files.loads == 3);
-    CHECK(render(automatic,30) == &files.models[2] && files.loads == 3);
+    CHECK(render(automatic,1) == &files.models[0] && files.loads == 4);
+    CHECK(render(automatic,10) == &files.models[1] && files.loads == 4);
+    CHECK(render(automatic,30) == &files.models[2] && files.loads == 4);
+    CHECK(render(automatic,89) == &files.models[2]);
+    CHECK(render(automatic,90) == &files.models[3] && files.loads == 4);
+    CHECK(render(automatic,90,80) == &files.models[2]);
     files.missing = true;
     ++files.epoch;
     CHECK(render(automatic,50) == &files.models[1]);
+    CHECK(render(automatic,150) == &files.models[1]);
     files.missing = false;
     ++files.epoch;
     CHECK(render(automatic,50) == &files.models[2]);
@@ -472,6 +481,53 @@ void importedLod(Host host) {
     const auto attempts = files.loads;
     CHECK(render(automatic,20) == &files.models[0] && files.loads == attempts);
     CHECK(source.path(source.prefix(),1) != files.keys[1]);
+}
+
+void importedWalls(Host host) {
+    auto wall = MUST(primitive("quad",0));
+    // The model origin is not the rectangle center.
+    for (auto& v : wall.vertices) { v.x += 2.f; v.y -= 1.f; }
+    Provider file{.model={wall.vertices,wall.indices}};
+    host.context = &file;
+    host.assetEpoch = [](void* p) noexcept { return static_cast<Provider*>(p)->version; };
+    Meshes geometry(1);
+    Snapshot scene(1);
+    const MeshRenderer facade{{"facade.amesh"}};
+    const RenderQuality quality{.occlusion=true};
+    auto render = [&](auto setup) {
+        scene.discard();
+        auto& items = scene.shards.front().quads;
+        geometry.camera(0,1,Camera3D{90},{});
+        geometry.add(0,0,facade,Transform{.position={-16,8,-5},.scale={8,8,1}});
+        geometry.add(0,1,facade,Transform{.position={-2,1,-12}});
+        geometry.add(0,2,facade,Transform{.position={20,1,-12}});
+        for (unsigned i=1; i<=3; ++i)
+            items.push_back(Quad{.id=i,.color={1,1,1,1},.blend=MaterialBlend::Opaque});
+        MUST(geometry.begin(host,scene,{},quality));
+        setup(items.front());
+        MUST(geometry.finish(host,scene,quality,true));
+        geometry.filter(scene);
+        CHECK(items.front().id == 1 && items.back().id == 3);
+        return items.size();
+    };
+    auto unchanged = [](Quad&) {};
+    CHECK(render(unchanged) == 2 && file.loads == 1);
+    CHECK(render([](Quad& item){ item.state.wireframe=true; }) == 3);
+    CHECK(render([](Quad& item){ item.blend=MaterialBlend::Alpha; }) == 3);
+    CHECK(render([](Quad& item){ item.visibility=2; }) == 3);
+    ShaderDraw shader{};
+    CHECK(render([&](Quad& item){ item.shader=&shader; }) == 3);
+    VertexStream stream{};
+    CHECK(render([&](Quad& item){ item.mesh->stream=&stream; }) == 3);
+    CHECK(file.loads == 1);
+    // The same path and bounds no longer guarantee coverage after hot reload.
+    const auto first = wall.indices[0];
+    wall.indices[0] = wall.indices[1];
+    ++file.version;
+    CHECK(render(unchanged) == 3 && file.loads == 2);
+    wall.indices[0] = first;
+    ++file.version;
+    CHECK(render(unchanged) == 2 && file.loads == 3);
 }
 
 void invalidDrawables(Host host) {
@@ -518,7 +574,8 @@ void invalidDrawables(Host host) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--city") { city::report(); return 0; }
     saveScene({});
 #if ALPHA_DOCUMENT_FORMATS
     saveScene("json");
@@ -691,5 +748,6 @@ int main() {
     cachedDrawables(host);
     automaticLod(host);
     importedLod(host);
+    importedWalls(host);
     invalidDrawables(host);
 }

@@ -4,6 +4,10 @@ project(@GAME_NAME@ LANGUAGES CXX)
 set(preloaded "${CMAKE_CURRENT_SOURCE_DIR}/external/preloaded")
 set(AlphaEngine_DIR "${preloaded}/implibs/AlphaEngine/lib/cmake/AlphaEngine")
 set(ALPHA_SHADER_TOOLS_DIR "${preloaded}/shader-tools")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/AlphaEngine.lock.json")
+    include(cmake/SDKVersion.cmake)
+    alpha_check_project_sdk("${AlphaEngine_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
 find_package(AlphaEngine CONFIG REQUIRED NO_DEFAULT_PATH)
 
 @GAME_BUILD@

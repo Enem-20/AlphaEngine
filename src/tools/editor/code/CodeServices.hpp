@@ -33,6 +33,7 @@ class CodeServices {
         return Mode::Auto;
     }()};
     bool requested_{};
+    bool localCpp_{};
     unsigned head_{}, saved_{}, generation_{};
     std::uint64_t drafts_{};
     bool background_{}, saving_{}, reflection_{}, compiling_{}, large_{};
@@ -74,6 +75,7 @@ class CodeServices {
         if (switched) {
             file_ = d.path;
             language_ = d.readOnly && !file_.has_extension() ? LspLanguage::Cpp : lspLanguage(file_);
+            localCpp_ = language_ == LspLanguage::Cpp && builtinCpp();
         }
         large_ = d.text.size() > limit;
         background_ |= switched || drafts_ != session.draftsRevision();
@@ -107,10 +109,11 @@ class CodeServices {
             return;
         }
         if (enabled()) client_.start(language_, project.root, project.build);
+        else if (switched) client_.stop();
         syncAt_ = switched || saving_ ? now : now + std::chrono::milliseconds(155);
         if (switched) reflection_ = false;
         // Detect C++ reflection once after a typing burst, before the ordinary server sync.
-        if (language_ == LspLanguage::Cpp) {
+        if (language_ == LspLanguage::Cpp && !localCpp_) {
             detectAt_ = syncAt_;
             checkAt_ = now + std::chrono::milliseconds(600);
         }
@@ -166,13 +169,15 @@ class CodeServices {
         requested_ = false;
         interactive_ = false;
         language_ = {};
+        localCpp_ = false;
         reflection_ = compiling_ = large_ = false;
         detectAt_ = checkAt_ = never;
         hover_.clear();
         call_.clear();
         checked_.clear();
     }
-    bool enabled() const { return mode_ == Mode::On || requested_; }
+    bool enabled() const { return mode_ == Mode::On || requested_ || (mode_ != Mode::Off && localCpp_ && !large_); }
+    bool localCpp() const { return localCpp_; }
     void observe(const DocumentSession& session) {
         auto& d = session.current();
         if (file_ != d.path || head_ != d.history().head() || saved_ != d.history().saved() ||
@@ -371,7 +376,7 @@ class CodeServices {
                 cancel();
                 return unsupported;
             }
-            if (language_ == LspLanguage::Cpp &&
+            if (language_ == LspLanguage::Cpp && !localCpp_ &&
                 (query_->action == Action::Rename || query_->action == Action::References) &&
                 (now < projectReady_ || client_.indexing()))
                 return {};

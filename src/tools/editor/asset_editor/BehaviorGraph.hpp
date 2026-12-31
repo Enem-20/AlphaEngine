@@ -18,6 +18,8 @@ struct Compiler {
         name.resize(name.size() - 4);
         auto bytes = generate(graph, fields, name, catalog);
         if (!bytes) return fail(bytes.error());
+        if (bytes->size() > 1024 * 1024)
+            return fail("Generated code exceeds 1 MiB. Extract a subgraph before saving.");
         ProjectChange result;
         result.path = path.parent_path() / (name + (graph.library() ? ".graph.hpp" : "System.hpp"));
         result.after = std::move(*bytes);

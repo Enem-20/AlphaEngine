@@ -3,6 +3,7 @@
 #include <Alpha/Contracts/Transform.hpp>
 #include <Alpha/Engine/detail/GameBuffer.hpp>
 #include <Alpha/Engine/detail/GameArenas.hpp>
+#include <concepts>
 #include <new>
 #include <type_traits>
 #if !ALPHA_PS1
@@ -16,6 +17,13 @@ namespace detail {
 template<class Policy, class... Components> class TypedScene;
 struct FixedPersistence;
 template<class Policy, class... T> struct FixedColumns { using Type = void; };
+
+#if ALPHA_MEGADRIVE
+template<class T>
+concept SceneNameTag = requires(const T& tag) {
+    { tag.sceneObjectName() } noexcept -> std::same_as<const char*>;
+};
+#endif
 
 template<class Cell, unsigned N>
 class ArenaColumn {
@@ -161,7 +169,25 @@ public:
         const Transform& transform() const noexcept requires hasComponentType<Transform> { return *find<Transform>(); }
 
         bool active() const noexcept { return enabled_ && scene_; }
+#if ALPHA_MEGADRIVE
+        static constexpr bool named = (detail::SceneNameTag<Components> || ...);
+        const char* rawName() const noexcept requires named {
+            const char* result = "";
+            anyType([&]<class T>() {
+                if constexpr (detail::SceneNameTag<T>)
+                    if (const auto* tag = find<T>()) result = tag->sceneObjectName();
+                return detail::SceneNameTag<T>;
+            });
+            return result;
+        }
+        const char* name() const noexcept requires named { return rawName(); }
+        void setActive(bool value) noexcept {
+            if (scene_ && enabled_ != value) ++scene_->membership_;
+            enabled_ = value;
+        }
+#else
         void setActive(bool value) noexcept { enabled_ = value; }
+#endif
 
         Object(const Object&) = delete;
         Object& operator=(const Object&) = delete;
@@ -172,6 +198,9 @@ public:
             if (data.active[Policy::offset(index_)] || !data.prepare()) return nullptr;
             auto* value = ::new (&data.cells[Policy::offset(index_)].value) T(initial);
             data.active[Policy::offset(index_)] = true;
+#if ALPHA_MEGADRIVE
+            ++scene_->membership_;
+#endif
             return value;
         }
 
@@ -189,6 +218,9 @@ public:
             if (!data.active[Policy::offset(index_)]) return false;
             data.cells[Policy::offset(index_)].empty = 0;
             data.active[Policy::offset(index_)] = false;
+#if ALPHA_MEGADRIVE
+            ++scene_->membership_;
+#endif
             return true;
         }
     };
@@ -201,6 +233,9 @@ public:
         return count <= capacity && pages_.ensure(Policy::pagesFor(count));
     }
 
+#if ALPHA_MEGADRIVE
+    unsigned membershipRevision() const noexcept { return membership_; }
+#endif
     unsigned extent() const noexcept { return end_; }
     unsigned size() const noexcept { return size_; }
 
@@ -378,6 +413,9 @@ private:
 
     detail::ScenePages<Page, Policy::dynamic> pages_;
     unsigned size_{}, end_{}, free_{};
+#if ALPHA_MEGADRIVE
+    unsigned membership_{};
+#endif
 };
 
 template<unsigned Capacity, class... Components>

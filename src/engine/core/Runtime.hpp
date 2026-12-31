@@ -2,7 +2,7 @@
 
 #include <Alpha/Engine/detail/RuntimeServices.hpp>
 #include <Alpha/Engine/SaveExtension.hpp>
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 #include <Alpha/Engine/FrameProfiler.hpp>
 #endif
 
@@ -19,19 +19,19 @@ class Runtime final {
     using SettingsData = typename Services::SettingsData;
 
     Services services_;
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
     friend class Alpha::Engine::FrameProfiler;
     FrameProfiler* profiler_{};
 #endif
     explicit Runtime(Services&& services) noexcept : services_(static_cast<Services&&>(services)) {}
 
 public:
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
     // Per running game, independent of whether the profiler is recording.
     Net::Simulation networkSimulation{};
 #endif
     Runtime(Runtime&& other) noexcept : services_(static_cast<Services&&>(other.services_))
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
         , profiler_(other.profiler_), networkSimulation(other.networkSimulation)
 #endif
     {
@@ -63,7 +63,7 @@ public:
 
     [[nodiscard]] auto resources() const { return services_.resources(); }
     [[nodiscard]] auto assetRevision() const { return services_.assetRevision(); }
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
     [[nodiscard]] auto spriteShaderRevision() const { return services_.device().modules().shaderRevision(); }
     [[nodiscard]] Status validateSpriteShader(const Material& material) const {
         return services_.device().modules().validateSpriteShader(material);
@@ -73,7 +73,7 @@ public:
     [[nodiscard]] Status invalidateResource(const Name& path) { return resources().invalidateResource(path); }
 
     [[nodiscard]] auto sceneRevision() const { return services_.scene().revision(); }
-#if !ALPHA_PS1 && !ALPHA_PACKED_GAME
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && !ALPHA_PACKED_GAME
     // Call between ticks. Live instances run their first updated frame here.
     // New instances read the accepted source until the session is cleared.
     [[nodiscard]] Result<unsigned> reloadLuaBehaviour(std::string_view path, std::string_view source, float dt) {
@@ -84,6 +84,19 @@ public:
     [[nodiscard]] Status clearLuaBehaviourSources(bool pin = false) {
         return services_.scene().clearBehaviourSources("Lua", pin);
     }
+    // Scope input and presentation to one embedded game tick. The host keeps
+    // processing window events even when the editor owns the viewport.
+    [[nodiscard]] Status withGameView(bool visible, bool focused, auto&& hostObject, auto&& tick) {
+        if (visible && focused) return tick();
+        struct View {
+            decltype((hostObject)) owns;
+            decltype((tick)) frame;
+        } view{hostObject, tick};
+        return services_.scene().withGameView(visible, &view,
+            [](void* p, std::uint64_t id) -> bool { return static_cast<View*>(p)->owns(id); },
+            [](void* p) -> Status { return static_cast<View*>(p)->frame(); });
+    }
+    [[nodiscard]] bool gameViewVisible() const noexcept { return services_.scene().gameViewVisible(); }
 #endif
     using CreationScope = typename detail::RuntimeTransaction<Services>::Scope;
     template<class F> requires detail::SceneTransactions<Services>
@@ -194,19 +207,19 @@ public:
         return services_.advanceScripts(dt, input);
     }
     [[nodiscard]] Status tick(float deltaSeconds) {
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
         auto zone = FrameProfiler::zone(*this, "Runtime", "Tick");
 #endif
         return services_.tick(deltaSeconds);
     }
     [[nodiscard]] Status tick(float deltaSeconds, const RenderFrame& frame) {
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
         auto zone = FrameProfiler::zone(*this, "Runtime", "Submit frame");
 #endif
         return services_.tick(deltaSeconds, frame);
     }
     template<class F> [[nodiscard]] Status tick(float dt, bool simulate, F&& afterUpdate) {
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
         auto zone = FrameProfiler::zone(*this, "Runtime", simulate ? "Tick and present" : "Present");
 #endif
         return services_.tick(dt, simulate, static_cast<F&&>(afterUpdate));
@@ -220,5 +233,11 @@ public:
 }
 
 using Runtime = api::Runtime<detail::RuntimeServices>;
+#if ALPHA_MEGADRIVE
+namespace MegaDrive {
+template<unsigned Capacity, class... Components>
+using CartridgeRuntime = api::Runtime<detail::CartridgeHost<Capacity, Components...>>;
+}
+#endif
 
 }

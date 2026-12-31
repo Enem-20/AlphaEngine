@@ -587,6 +587,26 @@ class EditorFrame {
         bool sceneHeader{true};
         bool terminalDock{};
         std::string dockTab;
+        std::optional<int> menuLimit;
+
+        // Reuse the available toolbar space with the rest of a retained layout.
+        int spaceAfterMenu(Box menu, int width) {
+            if (!menu.w) return 0;
+            if (menuLimit) return *menuLimit;
+            const int left = menu.x + menu.w;
+            int right = width;
+            auto reserve = [&](Box b) {
+                if (b.y < menu.y + menu.h && b.y + b.h > menu.y && b.x + b.w > left)
+                    right = std::min(right, b.x);
+            };
+            for (auto& [name, pane] : panes) reserve(pane);
+            for (auto& item : items) {
+                if (item.kind == "Fill" && item.box.contains(menu.x, menu.y)) continue;
+                reserve(item.box);
+            }
+            menuLimit = std::max(0, right - left);
+            return *menuLimit;
+        }
     } drawing;
     bool accepts(const Drawing& cached) const { return cached.reads.matches(script_); }
     bool retain{};

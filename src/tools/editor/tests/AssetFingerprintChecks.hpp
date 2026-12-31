@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Contracts/IO.hpp>
 #include "AssetFingerprint.hpp"
 #include <chrono>
 
@@ -17,8 +18,8 @@ inline Alpha::Engine::Status checkAssetFingerprint(const std::filesystem::path& 
     if (!fs::create_directories(root, ec)) return fail("Cannot create fingerprint test directory");
     if (Fingerprint::read(root) || Fingerprint::read(source)) return fail("Accepted missing asset or directory");
     auto write = [](const fs::path& path, std::string_view data) {
-        std::ofstream file(path, std::ios::binary);
-        file.write(data.data(), std::streamsize(data.size()));
+        Alpha::IO::OutputFile file(path, Alpha::IO::binary);
+        file.write(data.data(), std::size_t(data.size()));
         file.close();
         return bool(file);
     };

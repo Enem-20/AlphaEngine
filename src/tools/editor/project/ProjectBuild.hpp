@@ -2,8 +2,10 @@
 #include "EditorProject.hpp"
 #include "ProjectLocation.hpp"
 #include <Alpha/Engine/System.hpp>
+#include <algorithm>
 #include <cstdlib>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
+#include <iterator>
 
 namespace Editor {
 class ProjectBuild {
@@ -13,7 +15,7 @@ class ProjectBuild {
         std::size_t count{};
         while (args[count]) ++count;
         auto status = Alpha::Engine::runProcess(std::span<const char* const>(args, count));
-        if (!status) std::cerr << status.error() << '\n';
+        if (!status) Alpha::IO::err() << status.error() << '\n';
         return bool(status);
     }
     static Path editorSdk() {
@@ -47,7 +49,7 @@ class ProjectBuild {
         const auto directory = build.string();
         const auto prefix = sdk.string();
         const char* args[]{"cmake", "--install", directory.c_str(), "--prefix", prefix.c_str(), nullptr};
-        std::cout << "Restoring AlphaEngine SDK in " << sdk << '\n';
+        Alpha::IO::out() << "Restoring AlphaEngine SDK in " << sdk << '\n';
         return run(args);
     }
     static bool changed(const Path& path, std::filesystem::file_time_type stamp) {
@@ -61,13 +63,27 @@ class ProjectBuild {
         }
         return bool(ec);
     }
+    // A checkout or SDK restore can move timestamps backwards. Allow the fast
+    // path only for byte-identical generated identities. CMake handles legacy
+    // bundles, equivalent JSON formatting and detailed mismatch diagnostics.
+    bool sameSdk() const {
+        std::error_code ec;
+        auto lock = project.root / "AlphaEngine.lock.json";
+        if (!std::filesystem::exists(lock, ec)) return !ec;
+        Alpha::IO::InputFile expected(lock);
+        Alpha::IO::InputFile installed(Path(project.sdk) / "lib/cmake/AlphaEngine/SDKVersion.json");
+        if (!expected || !installed) return false;
+        const auto wanted = expected.rest();
+        return !wanted.empty() && !expected.bad() && installed.rest() == wanted && !installed.bad();
+    }
     bool current(const Path& marker) const {
         namespace fs = std::filesystem;
         std::error_code ec;
         const auto stamp = fs::last_write_time(marker,ec);
         if (ec || !fs::is_regular_file(project.bin/project.library,ec) ||
             !fs::is_regular_file(project.build/"build.ninja",ec)) return false;
-        for (auto input : {"CMakeLists.txt","game.features.cmake","game.platforms.json","limits.json","src","include","cmake","tools","assets","editor"})
+        for (auto input : {"CMakeLists.txt","AlphaEngine.lock.json","game.features.cmake","game.platforms.json","limits.json",
+                           "import.settings.json","imports","animation-sources","src","include","cmake","tools","assets","editor"})
             if (changed(project.root/input,stamp)) return false;
         if (!project.sdk.empty()) {
             auto installed = Path(project.sdk)/"lib/cmake/AlphaEngine/sdk.stamp";
@@ -81,7 +97,7 @@ class ProjectBuild {
         std::error_code ec;
         if (!init.empty()) {
             if (!fs::is_regular_file(init,ec)) {
-                std::cerr << "Missing editor SDK at " << init << ". Build the native editor workflow or set ALPHA_ENGINE_ROOT.\n";
+                Alpha::IO::err() << "Missing editor SDK at " << init << ". Build the native editor workflow or set ALPHA_ENGINE_ROOT.\n";
                 return false;
             }
             auto cache = init.string();
@@ -96,6 +112,14 @@ class ProjectBuild {
 
   public:
     explicit ProjectBuild(EditorProject& value) : project(value) {}
+    static Alpha::Engine::Result<Path> localSdk() {
+        auto sdk = editorSdk();
+        std::error_code ec;
+        if (sdk.empty() || !restoreLocalSdk(sdk) ||
+            !std::filesystem::is_regular_file(sdk / "lib/cmake/AlphaEngine/EditorBuild.cmake", ec))
+            return Alpha::Engine::fail("Install the editor SDK or set ALPHA_ENGINE_ROOT.");
+        return sdk;
+    }
     bool open(const Path& directory, auto&& prepareAssets) {
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -104,7 +128,7 @@ class ProjectBuild {
         root = ProjectLocation::root(directory);
         if (root.empty()) return false;
         if (auto status = prepareAssets(root); !status) {
-            std::cerr << "Cannot synchronize project assets: " << status.error() << '\n';
+            Alpha::IO::err() << "Cannot synchronize project assets: " << status.error() << '\n';
             return false;
         }
 #if defined(_WIN32)
@@ -130,7 +154,7 @@ class ProjectBuild {
         }
         const auto init = sdk.empty() ? Path{} : sdk / "lib/cmake/AlphaEngine/EditorBuild.cmake";
         const auto marker = build/"editor.ready";
-        if (!hasManifest || !fs::is_regular_file(build/"CMakeCache.txt",ec) ||
+        if (!hasManifest || !sameSdk() || !fs::is_regular_file(build/"CMakeCache.txt",ec) ||
             !fs::is_regular_file(build/"build.ninja",ec) ||
             !fs::is_regular_file(project.cmake,ec) ||
             (!init.empty() && !fs::equivalent(init,Path(project.sdk)/"lib/cmake/AlphaEngine/EditorBuild.cmake",ec))) {
@@ -146,7 +170,7 @@ class ProjectBuild {
         const auto started = fs::file_time_type::clock::now();
         if (!run(compile) || !project.readManifest() || !fs::is_regular_file(project.bin/project.library,ec))
             return false;
-        if (std::ofstream{marker}) fs::last_write_time(marker,started,ec);
+        if (Alpha::IO::OutputFile{marker}) fs::last_write_time(marker,started,ec);
         return true;
     }
 };

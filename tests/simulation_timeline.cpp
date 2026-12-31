@@ -26,9 +26,32 @@ struct Adapter {
     static void* panels(void*) { return nullptr; }
 };
 struct Unsupported { static int& debugGame(void* data) { return *static_cast<int*>(data); } };
+
+void checkPlayRate() {
+    PlayRate rate;
+    CHECK(rate.index() == 3 && rate.value() == 1.f);
+    CHECK(!rate.select(~0u) && rate.value() == 1.f);
+    for (unsigned i = 0; i < PlayRate::speeds.size(); ++i) {
+        CHECK(rate.select(i) && rate.index() == i);
+        CHECK(rate.delta(.05f, true, false, 60) == 0.f);
+        CHECK(rate.delta(.05f, true, true, 120) == 1.f / 120);
+        CHECK(rate.delta(.05f, true, true, 0) == 1.f / 60);
+        Game::FixedClock<60> clock;
+        constexpr unsigned expected[]{6, 15, 30, 60, 120};
+        for (unsigned frame = 0; frame < 60; ++frame) {
+            MUST(clock.advance(rate.delta(1.f / 60, false, false, 60), [](float dt) -> Status {
+                CHECK(dt == 1.f / 60);
+                return {};
+            }));
+        }
+        CHECK(clock.ticks() == expected[i] && !clock.dropped());
+    }
+    CHECK(rate.delta(.1f, false, false, 60) == .1f);
+}
 }
 
 int main(int, char** argv) {
+    checkPlayRate();
     auto runtime = MUST(Runtime::create({.workers=1, .headless=true}, argv[0]));
     SimulationTimeline timeline;
     auto game = std::make_unique<GameState>();
@@ -49,7 +72,10 @@ int main(int, char** argv) {
     CHECK(timeline.active() && !restarts);
     prepare();
     CHECK(!paused && !step && state().recording && state().capacity == 3600);
-    for (int i=0; i<80; ++i) MUST(game->advanceSimulation(runtime, 1.f / 60));
+    PlayRate rate;
+    CHECK(rate.select(2));
+    for (int i=0; i<160; ++i)
+        MUST(game->advanceSimulation(runtime, rate.delta(1.f / 60, paused, step, state().hz)));
     CHECK(state().total == 80 && game->score == 80);
     CHECK_ERROR(timeline.seek(state(), 81));
     MUST(timeline.seek(state(), 70));
@@ -71,6 +97,10 @@ int main(int, char** argv) {
     MUST(timeline.replay(state()));
     prepare();
     CHECK(restarts == 4 && !paused && !state().mismatch && state().replaying);
+    CHECK(rate.select(4));
+    for (int i=0; i<40; ++i)
+        MUST(game->advanceSimulation(runtime, rate.delta(1.f / 60, paused, step, state().hz)));
+    CHECK(!state().mismatch && state().atEnd() && state().tick == 80 && game->score == 80);
     timeline.clear(api, game.get());
     CHECK(!timeline.active() && !state().total && !state().replaying);
 }

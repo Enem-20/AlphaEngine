@@ -49,6 +49,18 @@ void transfer() {
     CHECK(closeTo(clip.tracks[1].keys[1].value,77));
     remap[0].target=99;
     CHECK(!retargetClip(a,1,b,clip,remap));
+    // A sibling was inserted before the arm. Explicitly drop root motion
+    // while preserving the hand's automatic name match at its new index.
+    b.bones.insert(b.bones.begin()+1,{"Head",0});
+    b.bones[3].parent=2;
+    const BoneMap rules[]{{0,BoneMap::skip},{1,2}};
+    CHECK(retargetClip(a,1,b,clip,rules));
+    CHECK(clip.tracks.size()==2 && clip.tracks[0].bone==2 && clip.tracks[1].bone==3);
+    CHECK(closeTo(clip.tracks[0].keys[1].value,77));
+    const BoneMap duplicate[]{{1,1},{1,2}};
+    CHECK(!retargetClip(a,1,b,clip,duplicate));
+    const BoneMap collision[]{{1,3}};
+    CHECK(!retargetClip(a,1,b,clip,collision));
 }
 void groundContact() {
     auto a=makeRig();

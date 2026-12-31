@@ -1,4 +1,9 @@
 #include "Pack.hpp"
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <numbers>
 #include <Alpha/Contracts/PaletteRow.hpp>
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG

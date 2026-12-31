@@ -1,5 +1,6 @@
 #include <Alpha/Contracts/MaterialRules.hpp>
 #include "Materials.hpp"
+#include "MeshPbr.hpp"
 #include <Alpha/Engine/Lighting3D.hpp>
 #include <Alpha/Engine/detail/FieldVisitor.hpp>
 #include <Alpha/Engine/detail/MaterialSampling.hpp>
@@ -81,6 +82,7 @@ Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexA
         return fail("Mesh stages require a Drawable or MeshRenderer");
     if (shader.attributes.empty()) return {};
     if (!source) return fail("Missing VertexAttributes component");
+    const auto joints = pbr::skinJoints(shader);
     if (shader.attributes.size() + (vulkan ? 3 : 9) > limits.vertexAttributes)
         return fail("Too many vertex attributes for this device");
     const auto count = (*quad.mesh->model)->vertices.size();
@@ -92,11 +94,12 @@ Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexA
     std::uint32_t stride{};
     for (const auto& attribute : shader.attributes) {
         const auto& fields = source->channels;
-        const auto it = std::ranges::find(fields, attribute.name, &VertexAttributes::Channel::name);
+        const std::string_view name = joints && !stride ? "joints" : std::string_view(attribute.name);
+        const auto it = std::ranges::find(fields, name, &VertexAttributes::Channel::name);
         if (it == fields.end() || it->width != attribute.components || !it->width ||
             it->values.size() % it->width || it->values.size() / it->width != count)
             return fail("Invalid vertex attribute " + attribute.name);
-        if (std::ranges::find(it + 1, fields.end(), attribute.name, &VertexAttributes::Channel::name) != fields.end())
+        if (std::ranges::find(it + 1, fields.end(), name, &VertexAttributes::Channel::name) != fields.end())
             return fail("Ambiguous vertex attribute " + attribute.name);
         stride += it->width;
         channels.push_back(&*it);
@@ -106,7 +109,7 @@ Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexA
     auto& stream = packet.streams[quad.id];
     if (previous) {
         const auto old = previous->streams.find(quad.id);
-        if (old != previous->streams.end() && old->second->stride == stride &&
+        if (old != previous->streams.end() && old->second->stride == stride && old->second->skinJoints == joints &&
             old->second->data.size() == count * stride &&
             std::ranges::equal(old->second->widths, channels, {}, std::identity{}, &VertexAttributes::Channel::width))
             stream = old->second;
@@ -132,6 +135,8 @@ Status captureStream(const ResourceAccess& host, const Quad& quad, const VertexA
                     if (!std::isfinite(value)) return fail("Non-finite vertex attribute " + channel->name);
                     next->data.push_back(value);
                 }
+        if (joints && !pbr::validSkin(next->data, joints)) return fail("Invalid skin joints or weights");
+        next->skinJoints = joints;
         if (!host.nextResourceVersion) return fail("Missing vertex stream version service");
         next->version = host.nextResourceVersion(host.context);
         stream = std::move(next);
@@ -391,6 +396,8 @@ Status Materials::resolve(const MaterialServices& services, Snapshot& snapshot, 
                         auto it = packet->streams.find(quad.id);
                         if (it == packet->streams.end()) return fail("Missing captured vertex stream");
                         quad.mesh->stream = it->second.get();
+                        if (it->second->skinJoints && pbr::skinFits(limits, entry.words.size()))
+                            entry.skin = &it->second;
                     }
                 }
             }

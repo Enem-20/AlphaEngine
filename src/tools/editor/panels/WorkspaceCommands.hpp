@@ -16,6 +16,7 @@ struct WorkspaceCommands {
         if (key == "RedoScene" || key == "Redo") return Cmd::Redo;
         if (key == "Build") return Cmd::Build;
         if (key == "BuildGame") return Cmd::BuildGame;
+        if (key == "BuildAllReleases") return Cmd::BuildAllReleases;
         if (key == "FindFile") return Cmd::FindFile;
         if (key == "FindText") return Cmd::FindText;
         if (key == "ReplaceText") return Cmd::ReplaceText;

@@ -35,7 +35,7 @@ class SceneLighting {
         auto part = std::ranges::find_if(parts,[](auto& p){ return p.type=="Surface3D"; });
         if (part==parts.end()) {
             if (clear) return;
-            parts.push_back({"Surface3D",{}});
+            parts.push_back({"Surface3D",{{"alphaCutoff",0}}});
             part=std::prev(parts.end());
         }
         auto& fields=part->fields;
@@ -49,7 +49,9 @@ class SceneLighting {
                 it->text.reset();
             } else fields.push_back({std::string(key),double(member)});
         });
-        if (clear && fields.empty() && part->material.empty()) parts.erase(part);
+        const bool generated=fields.size()==1 && fields.front().name=="alphaCutoff" &&
+                             !fields.front().text && fields.front().value==0;
+        if (clear && (fields.empty() || generated) && part->material.empty()) parts.erase(part);
     }
 public:
     Lighting3D lights;

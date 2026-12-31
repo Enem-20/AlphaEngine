@@ -18,6 +18,7 @@ public:
     void connect(const char* title, std::uint32_t width, std::uint32_t height,
                  PresentMode mode, bool fullscreen);
     void disconnect();
+    void muteInput(bool muted);
     void snapshotPrimary(std::uint32_t& width, std::uint32_t& height, PresentMode& mode, bool& fullscreen) const;
     [[nodiscard]] Status applyPrimary(std::uint32_t width, std::uint32_t height, PresentMode mode, bool fullscreen);
     const WindowService service;
@@ -48,7 +49,7 @@ private:
     mutable std::shared_mutex mutex_;
     std::map<WindowId, Entry> entries_;
     WindowId next_ = 1, primary_{}, focus_{};
-    bool dirty_{};
+    bool dirty_{}, muted_{};
     std::size_t open_{};
     std::unique_ptr<DebugWindowInput> debugInput_;
 

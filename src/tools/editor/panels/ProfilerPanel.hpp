@@ -4,14 +4,18 @@
 #include "BuildReport.hpp"
 #include "WorldPanel.hpp"
 #include "NetworkLaunch.hpp"
+#include "ProfileTimeline.hpp"
 #include <Alpha/Engine/FrameProfiler.hpp>
 
 namespace Editor {
 class ProfilerPanel {
     using Profiler = Alpha::Engine::FrameProfiler;
-    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds, World, Network };
-    static constexpr std::array<std::string_view, 8> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World", "Network"};
+    enum class View { CPU, GPU, Allocations, Sizes, Memory, Builds, World, Network, Timeline };
+    static constexpr std::array<std::string_view, 9> labels{"CPU", "GPU", "Alloc", "Sizes", "Memory", "Build", "World", "Network", "Timeline"};
     Profiler profiler_;
+    ProfileTimeline timeline_;
+    std::string notice_;
+    bool exportFailed_{};
     Alpha::Engine::Net::Simulation link_{};
     NetworkLaunch launch_;
     unsigned clients_{2};
@@ -26,7 +30,12 @@ class ProfilerPanel {
     void memory(Surface&, Box);
     void network(Surface&, Box);
     void chart(Surface& ui, Box box, const Profiler::History& history) const;
-    void systems(Surface& ui, Box box);
+    void systems(Surface& ui, Box box, const Profiler::Snapshot& frame);
+    void timeline(Surface& ui, Box box);
+    void exportTimeline();
+    void observe() {
+        if (profiler_.recording() && timeline_.observe(profiler_)) offset_ = 0;
+    }
 
 public:
     WorldPanel& world() { return world_; }
@@ -48,6 +57,7 @@ public:
     }
     bool recording() const { return profiler_.recording(); }
     [[nodiscard]] auto frame(Alpha::Engine::Runtime& runtime) {
+        observe();
         applyLink(runtime);
         return profiler_.frame(runtime);
     }

@@ -37,6 +37,8 @@ class WorldStudio {
             };
             read("streamBytes", limits.streamBytes);
             read("worldStateBytes", limits.worldStateBytes);
+            read("worldSlots", limits.worldSlots);
+            read("worldReads", limits.worldReads);
         };
         value(&*json, desktop_);
         value(&*json, ps1_);
@@ -65,8 +67,8 @@ class WorldStudio {
         bake_ = Authoring::WorldBuilder::bake(source_, doc_.value.settings);
         if (bake_) {
             const auto maximum = doc_.value.settings.budget;
-            pcBudget_ = bake_->forecast(std::min(maximum, desktop_.streamBytes), false);
-            discBudget_ = bake_->forecast(std::min(maximum, ps1_.streamBytes), true);
+            pcBudget_ = bake_->forecast(std::min(maximum, desktop_.streamBytes), false, desktop_.worldSlots);
+            discBudget_ = bake_->forecast(std::min(maximum, ps1_.streamBytes), true, ps1_.worldSlots);
             assets_ = files_.partition(*bake_);
             map_.cache(bake_->grid);
         }
@@ -300,6 +302,10 @@ class WorldStudio {
         ui.text({10, y, 296, 24}, std::to_string(2 * bake_->walkable) + " nav triangles");
         y += 34;
         ui.text({10, y, 296, 22}, "Stream peak / budget (bytes)", Palette::heading);
+        y += 24;
+        ui.text({10, y, 296, 22}, "PC slots " + std::to_string(desktop_.worldSlots) +
+                "   reads " + std::to_string(desktop_.worldReads) + "   PS1 slots " +
+                std::to_string(ps1_.worldSlots), Palette::muted);
         y += 24;
         auto forecast = [&](std::string title, const Authoring::WorldBudget& f) {
             auto color = f.fitsPeak() ? Palette::success : f.fitsOne() ? Palette::warning : Palette::error;

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.28)
+project(AlphaEcsBench LANGUAGES C CXX ASM)
+find_package(AlphaEngine CONFIG REQUIRED COMPONENTS Engine)
+psn00bsdk_add_executable(AlphaEcsBench GPREL main.cpp)
+target_link_libraries(AlphaEcsBench PRIVATE Alpha::Engine)

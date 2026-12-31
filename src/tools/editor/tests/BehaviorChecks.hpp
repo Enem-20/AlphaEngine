@@ -228,6 +228,46 @@ inline Status checkBehaviorInteractions(Surface& ui) {
     if (!studio.typing() || graph.nodes[1].field != "Hud#hp" || studio.doc_.undo())
         return fail("ECS inspector committed an invalid widget address");
     frame(0, 0, Hold, false, false, Key::Escape);
+    // Exercise the Trace controls without relying on the current dock width.
+    auto recorder = std::make_shared<Alpha::Engine::BehaviorTrace::Recorder>();
+    Debugger debugger;
+    using LiveTrace = Alpha::Engine::BehaviorTrace;
+    debugger.trace(recorder, [](std::uint64_t, const Graph&) -> LiveTrace::Inspector {
+        return [](std::uint64_t, const LiveTrace::Sample*, LiveTrace::Output) noexcept {
+            return LiveTrace::Decision{LiveTrace::Command::Detach};
+        };
+    });
+    debugger.identify("Overlay.ecs.json", graph);
+    debugger.toggle();
+    auto id = Program::signature(graph, "Overlay");
+    std::uint64_t key{};
+    if (!id || std::from_chars(id->data(), id->data() + id->size(), key, 16).ec != std::errc{})
+        return fail("No graph signature for trace buttons");
+    auto clickTrace = [&](int x, int y) {
+        ui.begin(nullptr);
+        ui.mouse = {.x = float(x), .y = float(y), .pressed = true, .released = true, .inside = true};
+        debugger.draw(ui, {0, 0, 276, 252}, false, 1, &graph);
+    };
+    clickTrace(60, 40);
+    clickTrace(60, 68);
+    auto* sample = recorder->begin(key, 4);
+    if (!sample || recorder->node() != 1) return fail("Trace did not arm the selected node");
+    recorder->mark(*sample, 0, 5, 400);
+    recorder->mark(*sample, 1, 1, 20);
+    if (!recorder->takePause()) return fail("Break on hit ignored the selected node");
+    clickTrace(110, 125);
+    if (debugger.takeFocus() != 0) return fail("Trace did not select the first step");
+    clickTrace(110, 125);
+    if (debugger.takeFocus() != 1) return fail("Trace did not advance");
+    clickTrace(200, 125);
+    if (debugger.takeFocus() != 0) return fail("Trace did not find the longest interval");
+    clickTrace(225, 68); // Switch Frame to Live
+    clickTrace(60, 68);
+    sample = recorder->begin(key, 4);
+    if (!sample || !recorder->live()) return fail("Live graph inspector was not armed");
+    recorder->mark(*sample, 1, 1, 20);
+    if (!recorder->takeWait() || recorder->takePause() || recorder->recording(key))
+        return fail("Live graph detach left the game paused or the breakpoint armed");
     ui.begin(nullptr);
     return {};
 }
@@ -295,8 +335,23 @@ inline Alpha::Engine::Status checkBehaviorLogic() {
     if (!data || Graph::parse(*data).value_or(Graph{}) != graph || !code || !code->contains("step < 3") ||
         !code->contains("firstUpdate") || !code->contains("ComponentMatch::All, Components::Actor>") ||
         !code->contains("target11 && v10") || !code->contains("target11 = target8;") || code->contains("auto lookup") ||
-        !code->contains("trace.mark(12, v12)"))
+        !code->contains("trace.mark(12, v12)") || !code->contains("trace.inspect(4, v4)") ||
+        !code->contains("trace.inspect(5, v5)") || code->contains("trace.inspect(12, v12)"))
         return fail("Invalid graph event, function, loop or actor code");
+    Graph large;
+    large.nodes = {{Argument}, {Constant}};
+    for (int i = 2; i < Graph::limit - 3; ++i)
+        large.nodes.push_back({Add, 0, 0, {i == 2 ? 0 : i - 1, 1, -1}});
+    large.nodes.push_back({Function, 0, 0, {Graph::limit - 4, -1, -1}});
+    large.nodes.push_back({Call, 0, 0, {Graph::limit - 3, 1, -1}});
+    large.nodes.push_back({Write, 0, 0, {Graph::limit - 2, -1, -1}, "Actor.hp"});
+    auto wide = Compiler::generate(large, fields, "LongChain");
+    auto serialized = large.encode();
+    if (!wide || !wide->contains("trace.mark(255, v255)") || !serialized ||
+        Graph::parse(*serialized).value_or(Graph{}) != large)
+        return fail("Graph lost a dependency across a 64-node boundary");
+    large.nodes.push_back({Constant});
+    if (large.order()) return fail("Accepted an oversized graph");
     auto invalid = graph;
     invalid.nodes[5].number = 129;
     if (invalid.order()) return fail("Accepted unbounded loop");
@@ -328,9 +383,12 @@ inline Alpha::Engine::Status checkBehaviorLogic() {
     if (recorder->begin(key, 1) || recorder->begin(key ^ 1, 2)) return fail("Trace mixed actors or graphs");
     for (int i = 0; i < 18; ++i) {
         auto* frame = recorder->begin(key, 2);
-        if (!frame || frame->hit(63)) return fail("Trace reused stale node values");
-        frame->active = std::uint64_t(1) << 63;
-        frame->values[63] = i;
+        if (!frame || frame->hit(63) || frame->hit(255)) return fail("Trace reused stale node values");
+        frame->record(63, i);
+        frame->record(255, 2 * i);
+        frame->record(256, 0);
+        if (!frame->hit(255) || frame->values[255] != 2 * i || frame->hit(127) || frame->hit(256))
+            return fail("Invalid large graph trace");
     }
     recorder->stop();
     debug.identify("Pulse.ecs.json", graph);
@@ -338,6 +396,28 @@ inline Alpha::Engine::Status checkBehaviorLogic() {
     if (!sample || !sample->hit(63) || sample->values[63] != 17 || debug.sample(true) || recorder->size(key) != 16 ||
         recorder->recent(key, 16) || recorder->begin(key, 2))
         return fail("Incorrect graph debug history");
+    recorder->arm(key, 2, Trace::Break::Nonzero, 255);
+    auto* capture = recorder->begin(key, 2);
+    if (!capture) return fail("Missing capture");
+    recorder->mark(*capture, 255, 0, 4);
+    recorder->mark(*capture, 62, 1, 9);
+    if (recorder->takePause()) return fail("Graph stopped on the wrong node or value");
+    recorder->mark(*capture, 255, 8, 7);
+    recorder->mark(*capture, 255, 9, 2);
+    if (recorder->recording(key) || recorder->begin(key, 2) || !recorder->takePause() ||
+        recorder->takePause() || capture->breakNode != 255 || capture->breakValue != 8 ||
+        capture->count != 3 || capture->steps[0].value != 0 || capture->steps[1].nanoseconds != 9 ||
+        capture->steps[2].node != 255 || capture->values[255] != 8)
+        return fail("Lost first hit or paused the graph more than once");
+    recorder->arm(key, -1, Trace::Break::Zero, 12);
+    capture = recorder->begin(key, 4);
+    if (!capture || capture->count || capture->breakNode >= 0) return fail("Stale graph breakpoint");
+    for (unsigned n = 0; n < Trace::nodeLimit + 3; ++n) recorder->mark(*capture, 12, n + 1, 1);
+    recorder->mark(*capture, 12, 0, 3);
+    if (!recorder->takePause() || capture->count != Trace::nodeLimit || capture->omitted != 4 ||
+        capture->breakNode != 12 || capture->values[12] != 0) return fail("Trace overflow lost breakpoint");
+    debug.identify("Pulse.ecs.json", graph);
+    if (debug.takeFocus() != 12 || debug.takeFocus() >= 0) return fail("Missing graph focus after break");
     graph.nodes[5].number = 2;
     debug.identify("Pulse.ecs.json", graph);
     if (debug.sample(false)) return fail("Trace of an older graph displayed on edited graph");

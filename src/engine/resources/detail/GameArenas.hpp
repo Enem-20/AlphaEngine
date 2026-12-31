@@ -3,12 +3,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 #include <cstdlib>
 #endif
 
 namespace Alpha::Engine::detail {
-#if ALPHA_PS1
+#if ALPHA_PS1 || ALPHA_MEGADRIVE
 class LifetimeArena;
 
 class ArenaPool {
@@ -136,7 +136,11 @@ struct GameArenas {
 GameArenas& gameArenas() noexcept;
 #else
 inline GameArenas& gameArenas() noexcept {
+#if ALPHA_MEGADRIVE
+    alignas(std::max_align_t) static unsigned char storage[4096];
+#else
     alignas(std::max_align_t) static unsigned char storage[2 * 1024 * 1024];
+#endif
     static GameArenas arenas(storage, sizeof(storage));
     return arenas;
 }

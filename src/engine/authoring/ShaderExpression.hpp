@@ -1,6 +1,6 @@
 #pragma once
 #include <Alpha/Engine/Authoring/ShaderGraph.hpp>
-#include <charconv>
+#include <Alpha/Json/Decimal.hpp>
 #include <numbers>
 
 namespace Alpha::Engine::Authoring::Shaders {
@@ -75,7 +75,7 @@ class Expression {
         if (first==pos_) {
             auto start=text_.data()+pos_;
             float value{};
-            auto result=std::from_chars(start,text_.data()+text_.size(),value);
+            auto result=Alpha::Json::detail::from_chars(start,text_.data()+text_.size(),value);
             if (result.ec!=std::errc{} || !std::isfinite(value) || std::abs(value)>10000)
                 return reject("Expected A, B, P or a finite number up to 10000");
             pos_+=std::size_t(result.ptr-start);

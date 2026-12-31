@@ -122,7 +122,12 @@ Result<const Module*> Library::descriptor() {
 Result<const Module*> Library::validate(ModuleEntry entry, ModuleApiEntry discover) {
     if (!entry) return fail("Missing alphaModule entry point");
     const Module* api = entry();
-    if (!api || api->abi != ModuleABI) return fail("Incompatible module ABI");
+    if (!api) return fail("alphaModule returned an empty descriptor");
+    // Only the first field is safe to read before the descriptor layout matches.
+    if (api->abi != ModuleABI)
+        return fail("Incompatible module ABI (engine " + std::to_string(ModuleABI) +
+                    ", module " + std::to_string(api->abi) +
+                    "). Rebuild the module with this SDK (Build Module in AlphaEditor) or restore the matching engine.");
     if (!api->name || !*api->name || bool(api->create) != bool(api->destroy) ||
         (api->behaviourCount && !api->behaviours) || api->phase > Phase::Layout ||
         (api->resources && (!api->resources->read || !api->resources->invalidate)))

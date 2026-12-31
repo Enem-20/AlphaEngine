@@ -31,10 +31,11 @@ class FrameOverlay {
     struct Slot {
         TexturePage source{};
         std::shared_ptr<Atlas> current, spare;
-        unsigned idle{};
+        unsigned idle{}, spareIdle{};
+        static constexpr unsigned releaseAfter = 60;
 
         void unused() {
-            if (source.rgba && ++idle >= 60) *this = {};
+            if (current && ++idle >= releaseAfter) *this = {};
         }
         std::shared_ptr<const Asset<Texture>> texture() const {
             return {current, &current->asset};
@@ -42,6 +43,7 @@ class FrameOverlay {
 
         Status load(const OverlayServices& host, const TexturePage& page) {
             idle = 0;
+            if (spare && ++spareIdle >= releaseAfter) spare.reset();
             if (source == page) return {};
             if (!host.nextResourceVersion) return fail("Missing frame texture version service");
             const auto version = host.nextResourceVersion(host.context) | (std::uint64_t{1} << 63);
@@ -49,7 +51,10 @@ class FrameOverlay {
                 current.reset();
                 spare.reset();
             }
-            if (current.use_count() > 1) current.swap(spare);
+            if (current.use_count() > 1) {
+                current.swap(spare);
+                spareIdle = 0;
+            }
             if (current.use_count() != 1) current = std::make_shared<Atlas>();
             const auto size = page.width * page.height * 4;
             if (page.rgba) current->rgba.assign(page.rgba, page.rgba + size);

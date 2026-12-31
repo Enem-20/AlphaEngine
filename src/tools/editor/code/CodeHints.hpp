@@ -4,13 +4,12 @@
 #include "CodeMethods.hpp"
 #include "CodeBlocks.hpp"
 #include "EditorProject.hpp"
+#include <Alpha/Contracts/IO.hpp>
 #include <Alpha/Contracts/Reflection.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <vector>
-#include <fstream>
 #include <map>
 #include <set>
-#include <sstream>
 #include <Alpha/Engine/GameUI.hpp>
 
 namespace Editor {
@@ -134,8 +133,8 @@ class CodeHints {
         functions_.try_emplace(std::string(name.substr(0, name.find('<'))), signature.substr(0, right + 1));
     }
     void read(const std::filesystem::path& path) {
-        std::ifstream stream(path);
-        for (std::string line; std::getline(stream, line);)
+        Alpha::IO::InputFile stream(path);
+        for (std::string line; Alpha::IO::getline(stream, line);)
             if (line.starts_with("function ")) add(std::string_view(line).substr(9));
     }
 

@@ -11,6 +11,7 @@ public:
 
     void embed(void* opaque, FrameOutput::Publish publish) noexcept;
     Status open();
+    bool reclaimAtlases() noexcept;
     Status draw(Snapshot&, const std::shared_ptr<const FrameStyle>&);
     GraphicsInfo info() const noexcept;
     GraphicsBackend backend() const noexcept;

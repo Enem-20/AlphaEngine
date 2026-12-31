@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Contracts/IO.hpp>
 #include "LuaSources.hpp"
 #include <Alpha/Contracts/Result.hpp>
 
@@ -113,7 +114,7 @@ class LuaDebugger {
             heartbeat_ = now + std::chrono::seconds(1);
         }
         if (paused()) return;
-        std::ifstream input(folder_ / "state", std::ios::binary);
+        Alpha::IO::InputFile input(folder_ / "state", Alpha::IO::binary);
         Id token{};
         unsigned count{};
         if (!(input >> token >> count) || token == stop_ || !count || count > 64) return;
@@ -124,11 +125,11 @@ class LuaDebugger {
             unsigned size{};
             auto& frame = frames.emplace_back();
             frame.level = int(i);
-            if (!(input >> id >> frame.line >> std::quoted(frame.function) >> size) || size > 96) return;
+            if (!(input >> id >> frame.line >> Alpha::IO::quoted(frame.function) >> size) || size > 96) return;
             frame.file = sources_.resolve(id);
             locals[i].resize(size);
             for (auto& var : locals[i])
-                if (!(input >> std::quoted(var.name) >> std::quoted(var.value))) return;
+                if (!(input >> Alpha::IO::quoted(var.name) >> Alpha::IO::quoted(var.value))) return;
         }
         input.close();
         std::error_code ec;

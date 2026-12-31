@@ -37,7 +37,6 @@ if(ALPHA_DOCUMENT_FORMATS)
     target_sources(AlphaLua PRIVATE Settings.cpp)
 endif()
 target_include_directories(AlphaLua PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(AlphaLua PRIVATE Threads::Threads)
 
 if(ALPHA_BUILD_RENDERER)
     add_subdirectory(portable)
@@ -46,6 +45,25 @@ set(lua_targets AlphaLua)
 if(TARGET AlphaPortableLua)
     list(APPEND lua_targets AlphaPortableLua)
 endif()
+
+# Both hosted VMs use the same LuaJIT debugger. Compile it once and keep its
+# state private to each loadable library. PS1 builds portable/ directly.
+add_library(AlphaLuaDebug OBJECT DebugHook.cpp)
+target_link_libraries(AlphaLuaDebug PRIVATE Alpha::SDK)
+set_target_properties(AlphaLuaDebug PROPERTIES CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES ALPHA_DISABLE_LTO TRUE)
+target_compile_options(AlphaLuaDebug PRIVATE $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+alpha_desktop_apply_optimization(AlphaLuaDebug)
+# The debugger parses files and serializes stack frames only when attached.
+# Leave instruction hooks in the VMs on the normal release profile.
+if(ALPHA_OPTIMIZATION STREQUAL "AUTO" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(AlphaLuaDebug PRIVATE "$<$<CONFIG:Release>:-Os>")
+endif()
+foreach(target IN LISTS lua_targets)
+    target_sources(${target} PRIVATE $<TARGET_OBJECTS:AlphaLuaDebug>)
+endforeach()
+list(APPEND lua_targets AlphaLuaDebug)
+
 set(luajit_source "${PROJECT_SOURCE_DIR}/external/submodules/cmakelibs/LuaJIT")
 if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ALPHA_MINGW_X64) AND
    EXISTS "${luajit_source}/src/Makefile" AND NOT LUAJIT_LIBRARY AND NOT LUAJIT_INCLUDE_DIR)
@@ -73,7 +91,7 @@ else()
     endif()
 endif()
 foreach(target IN LISTS lua_targets)
-    target_link_libraries(${target} PRIVATE ${lua_runtime})
+    target_link_libraries(${target} PRIVATE ${lua_runtime} Threads::Threads)
     if(LUAJIT_INCLUDE_DIR)
         target_include_directories(${target} PRIVATE "${LUAJIT_INCLUDE_DIR}")
     endif()

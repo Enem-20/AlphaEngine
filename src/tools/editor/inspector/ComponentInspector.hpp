@@ -191,7 +191,7 @@ class ComponentInspector {
             first_ += 2 + int(c.fields.size()) + int(c.type.starts_with("UI/"));
         }
     }
-    std::string previewRequested, attachmentError;
+    std::string previewRequested, keepRequested, attachmentError;
     void search(std::string_view value) {
         if (filter_ != value) {
             filter_ = value;
@@ -289,7 +289,11 @@ class ComponentInspector {
                 }
                 const bool lastLens = it->type == "Camera3D" && doc.edit.object()->parts.legacyCamera == false &&
                                       !doc.edit.scene().canDetachCamera(doc.edit.index);
-                if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, edit && !lastLens)) {
+                if (live) {
+                    const bool canKeep = !it->fields.empty() && find(it->type) &&
+                        InspectorField::component(it->type, it->fields.front().name).liveEditable();
+                    if (ui.button({x + w - 69, y + 1, 68, 24}, "Keep", false, canKeep)) keepRequested = it->type;
+                } else if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, !lastLens)) {
                     closeChoices();
                     doc.store("Remove " + it->type);
                     entries.erase(it);

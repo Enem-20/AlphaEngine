@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Task.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -10,7 +12,7 @@ namespace Alpha::Threading {
 
 struct Batch;
 struct Work {
-    std::move_only_function<void()> single;
+    Task single;
     std::shared_ptr<Batch> batch;
 };
 

@@ -50,7 +50,7 @@ class DebugMapping {
     Path path_;
     std::size_t bytes_{};
     int file_{-1};
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
     int memory_{-1};
     struct Endpoint {
         std::uint64_t inode;
@@ -93,7 +93,7 @@ class DebugMapping {
         if (create) path_ = path;
         struct stat info{};
         if (fstat(file_, &info) || !S_ISREG(info.st_mode) || info.st_uid != geteuid()) return nullptr;
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
         if (create ? !createMemory() : info.st_size != sizeof(Endpoint) || !connectMemory()) return nullptr;
         const int source = memory_;
 #else
@@ -105,7 +105,7 @@ class DebugMapping {
         if (!create) {
             ::close(file_);
             file_ = -1;
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
             ::close(memory_);
             memory_ = -1;
 #endif
@@ -114,7 +114,7 @@ class DebugMapping {
     }
     void release() {
         if (data_) munmap(data_, bytes_);
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
         if (memory_ >= 0) ::close(memory_);
         memory_ = -1;
 #endif

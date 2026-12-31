@@ -140,11 +140,12 @@ class ScriptInspector {
                         (!action.selection || selection) && (writable || !writes(action.command))};
         }
         auto next = std::size(EditorKeys::editing);
-        const bool enabled = services_.canNavigate();
-        const bool lookup = enabled || symbols_.atCaret(doc()).has_value() || CrossSymbols::shared().busy();
+        const bool enabled = services_.canNavigate() && !services_.localCpp();
+        const bool cross = symbols_.atCaret(doc()).has_value() || CrossSymbols::shared().busy();
+        const bool lookup = services_.canNavigate() || cross;
         items[next++] = {"Go to definition", "F12", Cmd::Definition, lookup || doc().includeAt(doc().cursor).has_value()};
         items[next++] = {"Find references", "Shift+F12", Cmd::References, lookup};
-        items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, lookup && writable};
+        items[next++] = {"Rename symbol", "F2", Cmd::RenameSymbol, (enabled || cross) && writable};
         items[next++] = {"Quick fix", "Ctrl+.", Cmd::QuickFix, enabled && writable};
         items[next++] = {"Format document", "Shift+Alt+F", Cmd::FormatDocument, enabled && writable};
         items[next++] = {services_.hintsEnabled() ? "Hide type hints" : "Show type hints", "", Cmd::InlayHints, enabled};
@@ -744,7 +745,7 @@ class ScriptInspector {
         }
         if (services_.supported()) {
             const auto y = w >= 303 ? 71 : top;
-            if (ui.button({ui.width - 51, y, 45, 23}, "LSP", services_.enabled())) {
+            if (ui.button({ui.width - 51, y, 45, 23}, services_.localCpp() ? "C++" : "LSP", services_.enabled())) {
                 cancelQuery();
                 language_.clear();
                 services_.toggle();

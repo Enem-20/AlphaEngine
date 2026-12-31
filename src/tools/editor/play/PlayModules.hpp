@@ -97,6 +97,9 @@ class PlayModules {
         auto entry = reinterpret_cast<Entry>(*symbol);
         auto* api = entry();
         attempted_ = stamp;
+        if (api && api->version != PlayApi::revision)
+            return fail("Game module Play API " + std::to_string(api->version) + ", editor requires " +
+                        std::to_string(PlayApi::revision) + ". Rebuild the module with the current editor SDK.");
         if (!api || !api->compatible()) return fail("Incompatible game module");
         build->api = api;
         if (auto status = beforePublish(Lease(build, api)); !status) return fail(status.error());

@@ -11,7 +11,7 @@
 #if __has_include(<array>)
 #include <array>
 #endif
-#if __has_include(<vector>) && __has_include(<string>)
+#if !ALPHA_MEGADRIVE && __has_include(<vector>) && __has_include(<string>)
 #include <string>
 #include <vector>
 #endif
@@ -104,7 +104,7 @@ template<class T> inline constexpr std::size_t arrayExtent = ~std::size_t{};
 #if __has_include(<array>)
 template<class T, std::size_t N> inline constexpr std::size_t arrayExtent<std::array<T, N>> = N;
 #endif
-#if __has_include(<vector>) && __has_include(<string>)
+#if !ALPHA_MEGADRIVE && __has_include(<vector>) && __has_include(<string>)
 template<class T, class A> struct Sequence<std::vector<T, A>> {
     static constexpr unsigned tag = 'v';
 };

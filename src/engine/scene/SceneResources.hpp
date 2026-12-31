@@ -50,7 +50,47 @@ struct Access {
     static Status call(std::tuple<Resources...>& data, auto&& invoke) {
         return invoke(static_cast<Types>(std::get<std::remove_cvref_t<Types>>(data))...);
     }
+
+    template<class T>
+    static constexpr bool reads = std::is_const_v<std::remove_reference_t<T>>;
+    template<class T>
+    static constexpr bool permits = ((!std::same_as<std::remove_cvref_t<T>, std::remove_cvref_t<Types>> ||
+                                         (reads<T> && reads<Types>)) && ...);
+    template<class... Other>
+    static consteval bool compatible(Access<Other...>) {
+        return (permits<Other> && ...);
+    }
 };
+
+// Only a static resource-only update can run outside the scene's owner thread.
+template<class... Refs>
+Access<Refs...> resourceSignature(Status (*)(float, Refs...));
+
+template<class S> concept ResourceUpdate = requires { resourceSignature(&S::update); };
+template<class S> using UpdateAccess = decltype(resourceSignature(&S::update));
+
+#if !ALPHA_PS1
+template<class S, class T>
+consteval bool independent() {
+    if constexpr (ResourceUpdate<S> && ResourceUpdate<T>)
+        return phaseOf<S>() == phaseOf<T>() && priority<S>() == priority<T>() &&
+               !waitsFor<T, S>() && UpdateAccess<S>::compatible(UpdateAccess<T>{});
+    else return false;
+}
+
+// Group adjacent updates only. No system can move across a scene mutation,
+// missing hook, explicit dependency, resource conflict or priority boundary.
+template<class Tuple, std::size_t First, std::size_t End = First + 1>
+consteval std::size_t batchSize() {
+    if constexpr (End < std::tuple_size_v<Tuple>) {
+        constexpr bool fits = []<std::size_t... I>(std::index_sequence<I...>) {
+            return (independent<std::tuple_element_t<First + I, Tuple>, std::tuple_element_t<End, Tuple>>() && ...);
+        }(std::make_index_sequence<End - First>{});
+        if constexpr (fits) return batchSize<Tuple, First, End + 1>();
+    }
+    return End - First;
+}
+#endif
 
 template<class... Args>
 struct Signature {
@@ -92,9 +132,12 @@ consteval bool valid() {
     }
     if constexpr (H::starts)
         if (!Lifecycle<Scenes>::template accepts<All...>(&System::start)) return false;
-    if constexpr (H::updates)
-        if (!Update<Scenes, Commands>::template accepts<All...>(&System::update) &&
-            !TimedUpdate<Scenes>::template accepts<All...>(&System::update)) return false;
+    if constexpr (H::updates) {
+        if constexpr (ResourceUpdate<System>) {
+            if (!UpdateAccess<System>::template valid<All...>) return false;
+        } else if (!Update<Scenes, Commands>::template accepts<All...>(&System::update) &&
+                   !TimedUpdate<Scenes>::template accepts<All...>(&System::update)) return false;
+    }
     if constexpr (H::draws)
         if (!Lifecycle<Scenes>::template accepts<All...>(&System::draw)) return false;
     return H::starts || H::updates || H::draws;

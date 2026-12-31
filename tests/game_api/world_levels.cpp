@@ -2,6 +2,7 @@
 #include <Scenes.hpp>
 
 using namespace Alpha::Engine;
+static_assert(GameLimits::worldSlots == 9 && GameLimits::worldReads == 3);
 
 int main(int, char** argv) {
     auto game = MUST(Runtime::create({.workers=1, .silent=true, .headless=true}, argv[0]));

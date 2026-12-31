@@ -9,6 +9,23 @@ using namespace Alpha::Engine::AI;
 using namespace Alpha::Engine::Physics;
 namespace {
 using System = NpcSystem<4, 4, 16, 4>;
+void decisions() {
+    Npc npc;
+    Patrol patrol;
+    PatrolDecision::Destination goal{};
+    auto choose = [&] { return PatrolDecision::chooseDestination(npc, &patrol, .5f, goal); };
+    CHECK(!choose() && npc.mode == Npc::Mode::Idle);
+    patrol.count = 1;
+    patrol.waiting = .5f;
+    patrol.points[0].x = 2;
+    CHECK(!choose() && npc.mode == Npc::Mode::Waiting);
+    CHECK(choose() && npc.mode == Npc::Mode::Patrol && goal.goal.x == 2);
+    npc.focus.sense = Observation::Sound;
+    npc.focus.position.x = 3;
+    CHECK(choose() && npc.mode == Npc::Mode::Investigate && goal.goal.x == 3);
+    npc.focus.sense = Observation::Sight;
+    CHECK(choose() && npc.mode == Npc::Mode::Pursuit && goal.speed == npc.chaseSpeed);
+}
 void facing() {
     auto rotate = [](float radians) {
         const auto value = FixedMath::rotation(radians);
@@ -368,20 +385,19 @@ void meshQueries(char* executable) {
     NpcSystem<1, 1, 8> tiny;
     CHECK_ERROR(tiny.step(game, mesh, .1f));
 }
-// Two adjacent walkable tiles. The guard belongs to the left tile,
-// the observer stays resident and can see both tiles at the seam.
+// Up to three rows of four walkable tiles. The guard starts in tile a.
 struct Reader {
-    Status index(Runtime&, auto, auto* files) {
-        files[0].bytes = 48;
-        files[1].bytes = 44;
+    Status index(Runtime&, auto tiles, auto* files) {
+        for (unsigned i = 0; i < tiles.size(); ++i) files[i].bytes = i ? 44 : 48;
         return {};
     }
     Status begin(Runtime&, const char* path, const auto&, unsigned char* out) {
-        const unsigned region = path[0] == 'b';
+        const unsigned region = path[0] - 'a';
         auto write = [&](unsigned v) {
             for (unsigned shift = 0; shift < 32; shift += 8) *out++ = static_cast<unsigned char>(v >> shift);
         };
-        for (auto word : {WorldChunk::magic, region, 0u, 1u, std::bit_cast<unsigned>(2.f), 0u, 1u - region, 1u, region})
+        for (auto word : {WorldChunk::magic, region % 4, region / 4, 1u, std::bit_cast<unsigned>(2.f),
+                          0u, unsigned(!region), 1u, region})
             write(word);
         if (!region) write(101);
         write(0);
@@ -436,8 +452,59 @@ struct Scene {
         ids[0] = saved[0];
         ids[1] = saved[1];
     }
-    SceneWorld<Runtime, Scene, 2, Reader, false, true> world;
+    SceneWorld<Runtime, Scene, 9, Reader, false, true, 3> world;
 };
+
+void slidingWindow(char* executable) {
+    const char* paths[]{"a","b","c","d","e","f","g","h","i","j","k","l"};
+    WorldRegion tiles[12];
+    unsigned offsets[13]{};
+    for (unsigned i = 0; i < 12; ++i) {
+        tiles[i] = {paths[i], {1.f + 2 * (i % 4), 0, 1.f + 2 * (i / 4)}, 3.f, 3.5f};
+        offsets[i+1] = 1;
+    }
+    constexpr unsigned members[]{101};
+    const WorldDefinition map{"World", tiles, members, offsets, {}, 202, 512, false};
+    auto game = MUST(Runtime::create({.workers = 1, .headless = true}, executable));
+    Scene scene;
+    scene.ids[1] = MUST(game.createPersistentObject("Observer"))->id();
+    auto look = [&](float x, unsigned resident) {
+        scene.object(game, 1)->transform().position = {x, 0, 3};
+        for (unsigned tick = 0; tick < 20; ++tick) {
+            MUST(scene.world.update(game, scene, {&map, 1}));
+            auto stats = scene.world.usage();
+            CHECK(stats.peak <= 512 && stats.transitions <= 2);
+            if (stats.pending) continue;
+            CHECK(stats.resident == resident && MUST(scene.world.navigation()) == 2 * resident);
+            return;
+        }
+        CHECK(false);
+    };
+    look(3, 9);
+    NpcSystem<4, 4, 24, 4> npcs;
+    auto* actor = scene.object(game, 0);
+    CHECK(actor);
+    auto walk = [&](float goal) {
+        auto* patrol = actor->getComponent<Patrol>();
+        patrol->points[0].x = goal;
+        patrol->next = 0;
+        patrol->waiting = 0;
+        for (unsigned i = 0; i < 60 && !patrol->next; ++i) MUST(npcs.update(game, scene, .1f));
+        CHECK(patrol->next == 1 && actor->transform().position.x > goal - .01f);
+    };
+    walk(5.5f);
+    look(5, 9); // drop the spawn tile and stitch a new column into the navigation mesh
+    CHECK(scene.world.find(101) == actor && scene.world.regionUsage(2).objects == 1);
+    walk(7.5f);
+    look(40, 0);
+    CHECK(!scene.world.find(101));
+    auto save = MUST(game.serializeGame());
+    MUST(game.deserializeGame(save));
+    look(5, 9);
+    auto* restored = scene.world.find(101);
+    CHECK(restored && restored->transform().position.x > 7.49f);
+    CHECK(restored->getComponent<Patrol>()->next == 1 && scene.world.regionUsage(3).objects == 1);
+}
 
 void regions(char* executable) {
     constexpr WorldRegion tiles[]{{"a", {1,0,1}, 1.25f, 1.5f}, {"b", {3,0,1}, 1.25f, 1.5f}};
@@ -498,6 +565,7 @@ void regions(char* executable) {
 }
 }
 int main(int, char** argv) {
+    decisions();
     facing();
     neighbourhood();
     sharedRoutes(argv[0]);
@@ -506,4 +574,5 @@ int main(int, char** argv) {
     motorControl(argv[0]);
     meshQueries(argv[0]);
     regions(argv[0]);
+    slidingWindow(argv[0]);
 }

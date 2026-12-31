@@ -62,6 +62,28 @@ int main(int argc, char** argv) {
     CHECK(argc == 3);
 #endif
     auto runtime = MUST(Runtime::create({.workers = 2, .headless = true}));
+    {
+        auto probe = MUST(Runtime::create({.workers = 2, .headless = true}));
+        MUST(probe.loadModule(argv[1]));
+        GameInput pad{unsigned(GameButton::Right), unsigned(GameButton::Cross)};
+        // Warm the no-script schedule, then add and remove scripts between ticks.
+        MUST(probe.advanceScripts(1.f / 60, pad));
+        auto* actor = MUST(probe.createObject("input"));
+        MUST(probe.advanceScripts(1.f / 60, pad));
+        auto handle = MUST(actor->addBehaviour("StepCounter"));
+        MUST(probe.advanceScripts(1.f / 60, pad));
+        pad.pressed = 0;
+        MUST(probe.advanceScripts(1.f / 60, pad));
+        CHECK(actor->transform().position.x == 12);
+        MUST(actor->removeBehaviour(handle));
+        auto* another = MUST(probe.createObject("other"));
+        MUST(probe.tick(1.f / 60));
+        MUST(another->addBehaviour("StepCounter"));
+        MUST(probe.advanceScripts(1.f / 60, pad));
+        CHECK(actor->transform().position.x == 12 && another->transform().position.x == 1);
+        MUST(probe.tick(1.f / 60));
+        CHECK(another->transform().position.y == 2);
+    }
     auto* player = MUST(runtime.createObject("Player"));
     const auto id = player->id();
     CHECK_ERROR(player->addBehaviour("Mover"));

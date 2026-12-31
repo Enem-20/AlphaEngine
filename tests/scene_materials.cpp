@@ -6,11 +6,36 @@
 #include <Alpha/Engine/MeshTint.hpp>
 #include <Alpha/Engine/detail/SceneMaterials.hpp>
 #include <Alpha/Engine/Levels/Geometry.hpp>
+#include <Alpha/Engine/WorldAssets.hpp>
+#include <thread>
 
 using namespace Alpha::Engine;
 
 namespace {
 namespace ship = GameMaterials::shipMaterial;
+void checkPairedTransfers(Runtime& runtime) {
+    constexpr unsigned bytes = 3 * (sizeof(ModelVertex) + sizeof(std::uint32_t));
+    constexpr WorldAsset files[]{{ship::path, WorldAssetKind::Texture, 32},
+                                 {"models/triangle.obj", WorldAssetKind::Model, bytes}};
+    constexpr unsigned keys[]{0, 1}, offsets[]{0, 2};
+    WorldAssetPlan plan{files, keys, offsets, 4096, 32 + bytes};
+    WorldAssets<1, detail::StreamModels<Runtime>, detail::StreamModels<Runtime, true>> assets;
+    MUST(assets.open(runtime, plan, 1));
+    const auto index = assets.usage().ram;
+    CHECK(index == 2 * sizeof(detail::RegionRecord));
+    auto* stage = assets.stage();
+    auto advance = [&] { return MUST(stage->prepare(stage->context, 0, false)); };
+    CHECK(!advance() && assets.usage().operations == 2 && assets.usage().staging > bytes);
+    for (unsigned i = 0; i < 10000 && !advance(); ++i) std::this_thread::yield();
+    CHECK(assets.usage().loads == 2 && !assets.usage().staging);
+    CHECK(assets.usage().ram == index + 32 + bytes && assets.usage().peakRam <= plan.ramBudget);
+    auto resources = runtime.resources();
+    CHECK(MUST(ship::get(resources))->texture().width == 4);
+    auto model = MUST(resources.load<Model>(files[1].path));
+    stage->rollback(stage->context, 0);
+    CHECK(assets.usage().ram == index && !assets.usage().vram && assets.usage().releases == 2);
+    CHECK(model->vertices[2].u == .5f);
+}
 constexpr Drawable quad{.space = "screen", .shape = "quad", .width = 20, .height = 12};
 const Material material{.source = "materials/ship.material.json", .r = .5f};
 
@@ -413,7 +438,9 @@ int main(int, char** argv) {
     auto config = MUST(Game::configuration(argv[0]));
     config.headless = true;
     config.silent = true;
+    config.workers = 2;
     auto game = MUST(Game::create(argv[0], config));
+    checkPairedTransfers(game);
     checkFrame(game.resources());
     checkAssets(game.resources());
     checkClasses(game.resources());

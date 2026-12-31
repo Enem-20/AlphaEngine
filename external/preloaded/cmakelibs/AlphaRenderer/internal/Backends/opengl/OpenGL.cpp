@@ -313,6 +313,9 @@ struct GLWindow {
         if (auto status = checkGL(); !status) return status;
         if (units < 1 || components < 1) return fail("Invalid OpenGL fragment shader limits");
         limits = {static_cast<std::size_t>(components), static_cast<std::size_t>(units - 1)};
+        query(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &components);
+        if (components < 1) return fail("Invalid OpenGL vertex shader limit");
+        limits.vertexWords = static_cast<std::size_t>(components);
         GLint attributes{};
         query(GL_MAX_VERTEX_ATTRIBS, &attributes);
         if (attributes < 9) return fail("OpenGL needs nine vertex attributes for mesh drawing");
@@ -508,6 +511,7 @@ ShaderLimits OpenGL::limits() const noexcept {
     auto result = impl_->main->limits;
     for (const auto& [_, target] : impl_->extra) {
         result.words = std::min(result.words, target.limits.words);
+        result.vertexWords = std::min(result.vertexWords, target.limits.vertexWords);
         result.samplers = std::min(result.samplers, target.limits.samplers);
         result.vertexAttributes = std::min(result.vertexAttributes, target.limits.vertexAttributes);
     }

@@ -3,14 +3,14 @@
 #include <Alpha/Engine/PortableContact.hpp>
 
 namespace Alpha::Engine::Physics {
-template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
+template <unsigned D, PhysicsScalar S = PortableScalar> struct PortableSolver {
     using Body = PortableBody<D, S>;
     S gravity[D]{};
     unsigned iterations{2};
 
     unsigned sweepAxis{};
 
-    void orderByStart(Body* bodies, unsigned* order, unsigned count) const {
+    void orderByStart(auto bodies, unsigned* order, unsigned count) const {
         if (count < 2) return;
         auto start = [&](unsigned id) { return bodies[id].position[sweepAxis] - bodies[id].extent(sweepAxis); };
         S previous = start(order[0]);
@@ -29,7 +29,7 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
         }
     }
 
-    template <class Notify> void advance(Body* bodies, unsigned* order, unsigned count, S dt, Notify&& notify) {
+    template <class Notify> void advance(auto bodies, unsigned* order, unsigned count, S dt, Notify&& notify) {
         if (!(dt > S{}) || !count)
             return;
         S lo[D], hi[D];
@@ -105,7 +105,7 @@ template <unsigned D, PhysicsScalar S = float> struct PortableSolver {
     }
 };
 
-template <unsigned D, unsigned Capacity, PhysicsScalar S = float> class PortableWorld {
+template <unsigned D, unsigned Capacity, PhysicsScalar S = PortableScalar> class PortableWorld {
     static_assert(Capacity > 0);
     using Body = PortableBody<D, S>;
     Body bodies_[Capacity]{};
@@ -143,6 +143,26 @@ template <unsigned D, unsigned Capacity, PhysicsScalar S = float> class Portable
     void reset() {
         if (!stepping_)
             count_ = 0;
+    }
+    // Queries may run inside a contact callback. A body can have been moved
+    // since the last step, so the sweep order cannot exclude any candidates.
+    unsigned overlap(const Body& probe, auto&& notify) {
+        struct QueryScope {
+            bool& active;
+            bool previous;
+            ~QueryScope() { active = previous; }
+        } scope{stepping_, stepping_};
+        stepping_ = true;
+        unsigned hits{};
+        for (unsigned i = 0; i < count_; ++i) {
+            const Body& body = bodies_[order_[i]];
+            if (&body == &probe || !(body.layer & probe.mask) || !(body.mask & probe.layer)) continue;
+            PortableContact<D, S> hit;
+            if (!contact::detect(probe, body, hit)) continue;
+            ++hits;
+            notify(body, hit);
+        }
+        return hits;
     }
     void step(S dt, auto&& notify) {
         if (stepping_ || !(dt > S{}))

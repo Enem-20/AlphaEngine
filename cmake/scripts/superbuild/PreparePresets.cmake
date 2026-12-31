@@ -106,6 +106,19 @@ foreach(target IN LISTS targets)
     endforeach()
 endforeach()
 
+# External ARM SDKs are independent of the managed, offline project recipes.
+include("${root}/cmake/platforms/Arm.cmake")
+alpha_arm_targets(arm_targets)
+foreach(target IN LISTS arm_targets)
+    if(target IN_LIST targets)
+        continue() # An installed platform extension supplies its own managed recipe.
+    endif()
+    set(name "sdk-${target}-release")
+    add_preset(configurePresets "{\"name\":\"${name}\",\"inherits\":\"base\",\"installDir\":\"${build}/${name}/install\",\"cacheVariables\":{\"ALPHA_ARM_TARGET\":\"${target}\",\"ALPHA_PROFILE\":\"Embedded\",\"ALPHA_BUILD_EXAMPLE\":false,\"BUILD_TESTING\":false}}")
+    add_preset(buildPresets "{\"name\":\"${name}\",\"inherits\":\"sdk\",\"configurePreset\":\"${name}\"}")
+    workflow("${name}")
+endforeach()
+
 alpha_group_list(groups)
 list(REMOVE_ITEM groups all)
 list(APPEND groups all)

@@ -7,6 +7,10 @@ foreach(header IN ITEMS
         authoring/Terrain.hpp
         authoring/TerrainBake.hpp
         authoring/TerrainScene.hpp
+        authoring/SplineAsset.hpp
+        authoring/SplineBake.hpp
+        authoring/SceneAdditions.hpp
+        authoring/SplineRails.hpp
         authoring/AudioMixerDocument.hpp
         authoring/WorldNavigation.hpp
         authoring/AssetInput.hpp
@@ -73,6 +77,7 @@ foreach(header IN ITEMS
 endforeach()
 if(ALPHA_BUILD_RENDERER)
     configure_file("core/System.hpp" "${sdk}/System.hpp" COPYONLY)
+    configure_file("core/ModalWindow.hpp" "${sdk}/ModalWindow.hpp" COPYONLY)
 endif()
 set(component_headers graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/Drawable.hpp ../contracts/Material.hpp graphics/MeshRenderer.hpp graphics/MeshLod.hpp graphics/MeshTint.hpp graphics/Camera3D.hpp graphics/Primitive3D.hpp
                       graphics/CharacterLod.hpp ../contracts/Rectangle.hpp graphics/UI.hpp)
@@ -86,6 +91,8 @@ foreach(header IN ITEMS
         core/ModuleSettings.hpp
         core/detail/SettingsHints.hpp
         graphics/AnimationFile.hpp
+        graphics/BakedLighting3D.hpp
+        graphics/LightBaker3D.hpp
         graphics/StaticMeshLod.hpp
         graphics/ParticleFile.hpp
         graphics/UILayout.hpp
@@ -181,6 +188,9 @@ if(ALPHA_STATIC_ENGINE)
     endforeach()
 else()
     add_library(AlphaEngine SHARED)
+    # The core only writes Lua hints from a single translation unit. Keep that
+    # small writer local to the shared library. Modules use the compiled SDK.
+    set_property(TARGET AlphaEngine PROPERTY ALPHA_IO_HEADER_ONLY ON)
     target_compile_definitions(AlphaEngine PRIVATE ALPHA_ENGINE_BUILD)
 endif()
 target_sources(AlphaEngine PRIVATE

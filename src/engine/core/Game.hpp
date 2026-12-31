@@ -48,6 +48,9 @@ inline constexpr bool hasRenderer = true;
 
 int runGame(Runtime& runtime);
 }
-#else
+#elif __has_include(<Alpha/Engine/detail/DesktopGame.hpp>)
 #include <Alpha/Engine/detail/DesktopGame.hpp>
+#else
+// Library consumers own main() and can use scene systems without a generated game entry.
+#include <Alpha/Engine/Runtime.hpp>
 #endif

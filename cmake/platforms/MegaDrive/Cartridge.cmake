@@ -1,0 +1,80 @@
+# Build tools run on the host, independently of the m68k cross compiler.
+# Engine-only projects never need a host compiler or cartridge tools.
+function(alpha_md_host_tool target source)
+    if(TARGET ${target})
+        return()
+    endif()
+    cmake_parse_arguments(PARSE_ARGV 2 host "CXX23" "" "INCLUDES;SOURCES")
+    find_program(ALPHA_MEGADRIVE_HOST_CXX NAMES c++ g++ clang++ cl
+        NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    set(output "${CMAKE_BINARY_DIR}/host/${target}")
+    if(CMAKE_HOST_WIN32)
+        string(APPEND output ".exe")
+    endif()
+    if(ALPHA_MEGADRIVE_HOST_CXX MATCHES "/(clang-)?cl([.]exe)?$")
+        set(options /nologo /O2 /EHsc /utf-8 "/Fe${output}" "/Fo${output}.objects/")
+        if(host_CXX23)
+            list(APPEND options /std:c++latest)
+        else()
+            list(APPEND options /std:c++20)
+        endif()
+        set(inc /I)
+    else()
+        set(options -O2 -o "${output}")
+        if(host_CXX23)
+            list(APPEND options -std=c++23)
+        else()
+            list(APPEND options -std=c++20)
+        endif()
+        set(inc -I)
+        if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND target STREQUAL "AlphaMegaDriveEmulator")
+            list(APPEND options -ldl)
+        endif()
+    endif()
+    foreach(dir IN LISTS host_INCLUDES)
+        list(APPEND options "${inc}${dir}")
+    endforeach()
+    add_custom_command(OUTPUT "${output}.ready" BYPRODUCTS "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${output}.objects"
+        COMMAND "${ALPHA_MEGADRIVE_HOST_CXX}" "${source}" ${host_SOURCES} ${options}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${output}.ready"
+        DEPENDS "${source}" ${host_SOURCES} ${host_UNPARSED_ARGUMENTS} VERBATIM)
+    add_custom_target(${target}Build ALL DEPENDS "${output}.ready")
+    add_executable(${target} IMPORTED GLOBAL)
+    set_target_properties(${target} PROPERTIES IMPORTED_LOCATION "${output}")
+    add_dependencies(${target} ${target}Build)
+endfunction()
+
+include("${CMAKE_CURRENT_LIST_DIR}/Scene2D/Scene.cmake")
+
+function(alpha_add_cartridge target)
+    cmake_parse_arguments(PARSE_ARGV 1 game "SRAM" "TITLE" "SOURCES")
+    if(NOT game_SOURCES OR NOT game_TITLE OR game_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "Usage: alpha_add_cartridge(name TITLE title SOURCES sources...)")
+    endif()
+    if(NOT CMAKE_ASM_COMPILER_LOADED)
+        message(FATAL_ERROR "Enable ASM in project(... LANGUAGES CXX ASM) to link a cartridge.")
+    endif()
+    set(dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    alpha_md_host_tool(AlphaCartridge "${dir}/Cartridge.cpp" "${dir}/Cartridge.hpp")
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/${target}")
+    set(rom "${CMAKE_BINARY_DIR}/bin/${target}.bin")
+    add_executable(${target} ${game_SOURCES} "${dir}/Boot.S")
+    set_target_properties(${target} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${dir}/Cartridge.ld")
+    target_link_libraries(${target} PRIVATE Alpha::Engine gcc)
+    target_link_options(${target} PRIVATE -nostdlib -static "-T${dir}/Cartridge.ld"
+        "-Wl,--gc-sections,--build-id=none,-Map,${out}.map")
+    set(pack_flags)
+    if(game_SRAM)
+        list(APPEND pack_flags --sram)
+        target_link_options(${target} PRIVATE "-Wl,--defsym,__alpha_sram=0x200001")
+    endif()
+    add_custom_command(OUTPUT "${rom}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin"
+        COMMAND "${CMAKE_OBJCOPY}" -O binary "$<TARGET_FILE:${target}>" "${out}.raw"
+        COMMAND "$<TARGET_FILE:AlphaCartridge>" pack "${out}.raw" "${rom}" "${game_TITLE}" ${pack_flags}
+        COMMAND "${CMAKE_SIZE}" "$<TARGET_FILE:${target}>"
+        DEPENDS ${target} AlphaCartridgeBuild "$<TARGET_FILE:AlphaCartridge>" BYPRODUCTS "${out}.raw" VERBATIM)
+    add_custom_target(${target}ROM ALL DEPENDS "${rom}")
+    add_test(NAME ${target}_cartridge COMMAND "$<TARGET_FILE:AlphaCartridge>" verify "${rom}")
+endfunction()

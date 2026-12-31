@@ -152,7 +152,7 @@ template <class RuntimeType, class Scenes, unsigned Slots = 4, class Reader = de
           bool WithAssets = requires(RuntimeType& r) { r.resources(); },
           bool lifecycle = requires(Scenes& s, RuntimeType& r) {
               s.spawnWorld(r, 0u, true); s.releaseWorld(r, 0u); s.restoredWorld(r, 0u);
-          }>
+          }, unsigned Reads = 1>
 class SceneWorld {
     const WorldDefinition* world_{};
     detail::WorldBindings bindings_;
@@ -169,9 +169,10 @@ class SceneWorld {
     static constexpr unsigned stateLimit = GameLimits::worldStateBytes;
     detail::RegionBuffer eyes_;
     unsigned eyeCount_{};
-    [[no_unique_address]] std::conditional_t<WithAssets, WorldAssets<Slots, detail::StreamModels<RuntimeType>>, detail::NoWorldAssets>
+    using Companion = std::conditional_t<(Reads > 1), detail::StreamModels<RuntimeType, true>, void>;
+    [[no_unique_address]] std::conditional_t<WithAssets, WorldAssets<Slots, detail::StreamModels<RuntimeType>, Companion>, detail::NoWorldAssets>
         assets_;
-    WorldStream<Slots, Reader> stream_;
+    WorldStream<Slots, Reader, Reads> stream_;
     unsigned revision_{};
     bool ready_{};
 
@@ -275,6 +276,9 @@ class SceneWorld {
             auto view = same ? stream_.track(p, views[count].position, dt) : WorldObserver{p};
             auto equal = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
             if (!same || !equal(p, views[count].position) || !equal(view.travel, views[count].travel)) changed = true;
+#if !ALPHA_PS1
+            else if (view.horizonFraction != views[count].horizonFraction) changed = true;
+#endif
             views[count] = view;
             sources[count++] = slot;
         };
@@ -430,8 +434,12 @@ class SceneWorld {
         }
         auto result = observe(runtime, scenes, dt);
         if constexpr (lifecycle) {
-            if constexpr (WithAssets)
-                if (result) result = assets_.advance(stream_.usage().pending || stream_.usage().transitions);
+            if constexpr (WithAssets) {
+                if (result) {
+                    const auto usage = stream_.usage();
+                    result = assets_.advance(usage.pending || usage.transitions);
+                }
+            }
             if (result) result = objects_.update(runtime, scenes, *world_,
                 [&](unsigned i) { return !stream_.view(i).empty(); }, assets_);
         }
@@ -513,6 +521,7 @@ class SceneWorld {
 };
 
 template <class RuntimeType, class Scenes, bool WithAssets>
-using WorldSession = SceneWorld<RuntimeType, Scenes, 4, detail::WorldReader, WithAssets, true>;
+using WorldSession = SceneWorld<RuntimeType, Scenes, GameLimits::worldSlots, detail::WorldReader,
+                                WithAssets, true, GameLimits::worldReads>;
 
 } // namespace Alpha::Engine

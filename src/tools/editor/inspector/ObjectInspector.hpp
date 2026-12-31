@@ -26,8 +26,11 @@ struct ObjectInspector {
         return Action::None;
     }
 
-    Action identity(Document& doc, Object& object, bool edit, bool stage, bool protectedSelection) const {
-        auto box = ui.group({x - 7, 158, w + 14, edit && !stage ? 207 : 153}, "Object");
+    Action identity(Document& doc, Object& object, bool edit, bool stage, bool protectedSelection,
+                    const GameObject* live) const {
+        const bool linked = edit && !stage && object.originNode;
+        auto box = ui.group({x - 7, 158, w + 14, edit && !stage ? 207 : 153}, "Object", linked ? 96 : 0);
+        if (linked && ui.button({x + w - 89, 159, 88, 23}, "Overrides")) inspector.overrides.open(doc);
         inspector.textField(box.y, InspectorField::name(), object.name);
         ui.text({x, 218, 53, 23}, "Shape", Palette::muted);
         if (object.rendererType() == "Primitive3D") {
@@ -49,11 +52,20 @@ struct ObjectInspector {
                 return Action::Detach;
         }
         ui.separator({x, 272, w, 5});
+        if (!edit) {
+            const bool active = live && live->active();
+            if (ui.button({x, 278, w / 2 - 2, 25}, active ? "Active" : "Inactive", active, live != nullptr))
+                return Action::TogglePlayActive;
+            if (ui.button({x + w / 2, 278, w - w / 2, 25}, "Reset pose", false, live != nullptr))
+                return Action::ResetPlayPose;
+            if (ui.button({x, 310, w, 24}, "Keep pose on Stop", false, live != nullptr)) return Action::KeepPose;
+            return Action::None;
+        }
         if (ui.button({x, 278, w / 2 - 2, 25}, "Duplicate", false, edit && !protectedSelection))
             return Action::Duplicate;
         if (ui.button({x + w / 2, 278, w / 2, 25}, "Delete", false,
                       edit && !protectedSelection && scene.canErase(doc.edit.index))) return Action::Delete;
-        return edit ? origin(object, stage) : Action::None;
+        return origin(object, stage);
     }
 
     bool appearance(Document& doc, Object& object, bool edit, int top, int bottom, auto& palette) const {
@@ -78,13 +90,14 @@ struct ObjectInspector {
     Action draw(Document& doc, GameObject* runtime, bool edit, bool stage, bool protectedSelection,
                 auto palette, auto list) const {
         auto* object = doc.edit.object();
+        if (inspector.overrides.draw(ui, doc, x, w, edit && !stage)) return Action::None;
         std::optional<LiveInspector> live;
         if (runtime) object = &live.emplace(*object, *runtime).value;
         const int top = object->spatial() ? 600 : 612;
         const int bottom = top + (!object->renderable() ? 0 : object->rendererType() == "MeshRenderer" ? 134 : 104);
         Action action{};
         inspector.body(x, w, bottom, [&] {
-            action = identity(doc, *object, edit, stage, protectedSelection);
+            action = identity(doc, *object, edit, stage, protectedSelection, runtime);
             if (action != Action::None) return;
             const bool expanded = ui.height >= bottom + 195;
             if (!expanded && ui.button({x, 370, w, 24}, "+ Add Component", false, edit)) {

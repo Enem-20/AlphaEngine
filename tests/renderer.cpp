@@ -2,7 +2,11 @@
 #include "Fields.hpp"
 #include <Alpha/Engine/Authoring/DebugStream.hpp>
 #include <Alpha/Engine/Drawable.hpp>
+#if ALPHA_TEST_SLANG
+#include <Alpha/Engine/AnimationSkin.hpp>
+#endif
 #include <Alpha/Engine/Lighting3D.hpp>
+#include <Alpha/Engine/LightBaker3D.hpp>
 #include <Alpha/Engine/Frame.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
 #include <Alpha/Engine/Material.hpp>
@@ -112,6 +116,15 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
         40,0,0,0,6,0,0,0,1,0,0,0,1,0,24,0,0,0,0,0,20};
     cube[54+4*3+1] = char(255);
     MUST(writeDocumentFile(root / "reflection.bmp", {cube.data(),cube.size()}));
+    // Two white texels, one below and one above the leaf's alpha threshold.
+    std::array<char,62> mask{'B','M',62,0,0,0, 0,0,0,0,54,0,0,0,
+        40,0,0,0,2,0,0,0,1,0,0,0,1,0,32,0,0,0,0,0,8};
+    std::fill(mask.begin()+54,mask.end(),char(255));
+    mask[57]=64;
+    MUST(writeDocumentFile(root / "mask.bmp", {mask.data(),mask.size()}));
+#if ALPHA_TEST_SLANG
+    MUST(writeDocumentFile(root / "skin.ashader", MUST(readDocumentFile("skin.ashader"))));
+#endif
     Authoring::DebugStream display;
     MUST(display.create(Authoring::DebugStream::location()));
     constexpr unsigned width = 128, height = 72;
@@ -174,6 +187,35 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
             const auto expected = i % w >= 32 && i % w < 96 ? panel : sprite;
             CHECK(unsigned((p[0] << 16) | (p[1] << 8) | p[2]) == expected);
         }
+    }
+    FrameProfiler timings;
+    if (backend==GraphicsBackend::Vulkan) {
+        // A sprite-only window needs no depth image. An explicit depth test
+        // on one overlay must allocate the attachment and reject its pixels.
+        // Return to plain sprites to exercise command reuse across the switch.
+        Material hidden;
+        MUST(hidden.setDepth(Compare::Never,false));
+        for (unsigned i=0;i<8;++i) {
+            const bool depth=i==1 || i==6;
+            encoder.begin();
+            CHECK(encoder.fill(0,0,width,height,0xff0000));
+            CHECK(encoder.fill(0,0,width,height,0x00ff00,{.material=depth?&hidden:nullptr}));
+            if (i<2) {
+                timings.clear();
+                timings.record(true);
+                {
+                    auto frame=timings.frame(runtime);
+                    MUST(runtime.tick(.01f,encoder.frame()));
+                }
+                CHECK(timings.memory().hasGraphics);
+                CHECK((timings.memory().graphics.targets!=0)==depth);
+            } else MUST(runtime.tick(.01f,encoder.frame()));
+            std::span<const std::uint8_t> pixels;
+            unsigned w{},h{};
+            CHECK(display.read(pixels,w,h) && w==width && h==height);
+            CHECK(pixels[0]==(depth?255:0) && pixels[1]==(depth?0:255));
+        }
+        timings.clear();
     }
     // Interleave instance data with sprite uploads, then change both the
     // transforms and tints without changing the draw count.
@@ -240,7 +282,6 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     auto* settings = MUST(runtime.createObject("quality"));
     auto* quality = MUST(settings->addComponent(RenderQuality{}));
     struct Sample { unsigned red{}, green{}, blue{}, total{}; };
-    FrameProfiler timings;
     timings.record(true);
     auto capture = [&] {
         auto frame = timings.frame(runtime);
@@ -278,6 +319,39 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     *quality = RenderQuality::preset(Preset::Balanced);
     const auto lit = capture();
     CHECK(lit.red > lit.blue + 80);
+    // Light the front of the cube with a green chart while a red static
+    // source is present. Reading the framebuffer catches double-counted lights,
+    // stale atlas descriptors and differences between GL and Vulkan bindings.
+    Lighting3D offline;
+    CHECK(offline.add({},Light3D{.color=0x00ff00,.intensity=2,.baked=true}));
+    LightBaker3D baker(offline);
+    LightmapPlane3D wall{left->id(),Transform{.position={0,0,.5f}}};
+    auto* baked=MUST(settings->addComponent(MUST(baker.bake({&wall,1},{.resolution=8}))));
+    sun->baked=true;
+    const auto chart=capture();
+    CHECK(chart.green>chart.red+80 && chart.green>chart.blue+80);
+    // The lightmap belongs to the winning profile. Equal priorities prefer the lower object ID.
+    auto* other=MUST(runtime.createObject("direct lighting"));
+    auto* direct=MUST(other->addComponent(RenderQuality::preset(Preset::Balanced)));
+    direct->priority=1;
+    const auto unbaked=capture();
+    CHECK(unbaked.red>unbaked.green+80);
+    direct->priority=quality->priority;
+    CHECK(capture().total==(settings->id()<other->id()?chart.total:unbaked.total));
+    MUST(runtime.destroyObject(other->id()));
+    *baked=MUST(baker.bake({},{.probes={{-1,-1,-1},{1,1,1},2,2,2}}));
+    const auto probe=capture();
+    CHECK(probe.green>probe.red+80 && probe.green>probe.blue+80);
+    // Metals reject the diffuse term. Their green target now comes entirely
+    // from the local probe in the reflected view direction.
+    auto* rough=MUST(left->addComponent(Surface3D{.metallic=1,.roughness=.9f}));
+    const auto ambient=capture();
+    rough->reflection=0;
+    CHECK(ambient.green>capture().green+50);
+    MUST(left->removeComponent<Surface3D>());
+    baked->intensity=0;
+    sun->baked=false;
+    CHECK(capture().total==lit.total);
     quality->exposure = .05f;
     const auto dim = capture();
     CHECK(dim.red + 15 < lit.red);
@@ -321,7 +395,86 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     source->transform().rotation.y = 35.f;
     const auto unshadowed = capture();
     sun->shadows = true;
-    CHECK(capture().total + 100 < unshadowed.total);
+    const auto shadowed = capture();
+    CHECK(shadowed.total + 100 < unshadowed.total);
+    // Keep both receivers outside the volume to isolate the weighted PCF
+    // kernel from any indirect light. Moving no geometry preserves the result.
+    *baked=MUST(baker.bake({},{.probes={{10,10,10},{11,11,11},2,2,2}}));
+    const auto smooth=capture();
+    CHECK(smooth.total!=shadowed.total && smooth.total+100<unshadowed.total);
+    CHECK(capture().total==smooth.total);
+    baked->intensity=0;
+    CHECK(capture().total==shadowed.total);
+    // Replace the front cube with identical geometry. Changing only UV or
+    // cutoff must invalidate both the visible surface and its projected shadow.
+    left->setActive(false);
+    const auto background = capture();
+    auto* leaf = MUST(runtime.createObject("leaf"));
+    MUST(leaf->addComponent(Levels::Primitive3D{}));
+    auto* surface = MUST(leaf->addComponent(Surface3D{.alphaCutoff=128}));
+    auto* material = MUST(leaf->addComponent(Material{
+        .texture="mask.bmp",.offsetU=.125f,.scaleU=.25f,.blend="opaque",.filter="nearest"}));
+    CHECK(capture().total == background.total);
+    material->offsetU = .625f;
+    CHECK(capture().total == shadowed.total);
+    material->offsetU = .125f;
+    CHECK(capture().total == background.total);
+    surface->alphaCutoff = 64;
+    CHECK(capture().total == shadowed.total);
+    surface->alphaCutoff = 65;
+    CHECK(capture().total == background.total);
+    leaf->setActive(false);
+#if ALPHA_TEST_SLANG
+    // Move an off-camera bind mesh into view without touching its vertices.
+    // Compare both color and projected shadow with the software deformation.
+    {
+        auto* actor=MUST(runtime.createObject("skinned"));
+        auto* geometry=MUST(actor->addComponent<Drawable>());
+        auto* attributes=MUST(actor->addComponent<VertexAttributes>());
+        auto* paint=MUST(actor->addComponent(Material{.texture="mask.bmp",.offsetU=.625f,.scaleU=.25f,
+                                                     .blend="opaque",.filter="nearest"}));
+        auto* finish=MUST(actor->addComponent(Surface3D{}));
+        const ModelVertex points[]{{9.5f,-.5f,0,0,0,1},{10.5f,-.5f,0,0,0,1},
+                                   {10.5f,.5f,0,0,0,1},{9.5f,.5f,0,0,0,1}};
+        constexpr unsigned triangles[]{0,1,2,0,2,3};
+        const Animation::Joint joints[]{{0},{1}};
+        constexpr Animation::Weights weight{{0,1},{.5f,.5f}};
+        const Animation::Weights weights[]{weight,weight,weight,weight};
+        const Animation::Skin skin{joints,weights,points,triangles};
+        Animation::Pose pose[2];
+        Animation::Matrix palette[2];
+        auto prepare=[&](bool gpu) {
+            paint->shader=gpu?"skin.slang":"";
+            paint->parameters.clear();
+            CHECK(skin.prepare(2,*geometry,attributes,gpu));
+        };
+        auto sample=[&](float shift,bool gpu) {
+            pose[0].world.origin.x=shift-10.5f;
+            pose[1].world.origin.x=shift-9.5f;
+            CHECK(skin.apply(pose,palette,*geometry,paint,gpu));
+            return capture();
+        };
+        prepare(true);
+        const auto center=sample(0,true);
+        CHECK(center.total!=background.total && center.blue>center.red);
+        CHECK(center.total==sample(0,true).total);
+        sun->shadows=false;
+        CHECK(center.total+100<sample(0,true).total);
+        sun->shadows=true;
+        finish->alphaCutoff=128;
+        const auto shifted=sample(-1,true);
+        CHECK(shifted.total==sample(-1,true).total);
+        paint->offsetU=.125f;
+        CHECK(sample(-1,true).total==background.total);
+        paint->offsetU=.625f;
+        CHECK(sample(-1,true).total==shifted.total);
+        prepare(false);
+        CHECK(sample(-1,false).total==shifted.total);
+        CHECK(sample(0,false).total==center.total);
+        MUST(runtime.destroyObject(actor->id()));
+    }
+#endif
+    left->setActive(true);
     source->transform().rotation = {};
 
     right->setActive(false);
@@ -339,11 +492,27 @@ void checkSpriteFrames(GraphicsBackend backend, const std::filesystem::path& roo
     extras.back()->transform().position.x=0;
     const auto local=capture();
     CHECK(local.green>dark.green+60 && local.green>local.red+60);
+    left->setActive(false);
+    leaf->setActive(true);
+    material->offsetU = .625f;
+    CHECK(capture().total == local.total);
+    leaf->setActive(false);
+    left->setActive(true);
     extras.front()->setActive(false);
     CHECK(capture().green==local.green);
     extras.front()->setActive(true);
     extras.back()->transform().position.x=100;
     CHECK(capture().green==dark.green);
+    // Clustered lighting and masked geometry use the same chart binding.
+    wall.receiver=leaf->id();
+    *baked=MUST(baker.bake({&wall,1},{.resolution=8}));
+    left->setActive(false);
+    leaf->setActive(true);
+    const auto cutout=capture();
+    CHECK(cutout.green>cutout.red+80 && cutout.green>cutout.blue+80);
+    MUST(settings->removeComponent<BakedLighting3D>());
+    leaf->setActive(false);
+    left->setActive(true);
     for (auto* lamp:extras) lamp->setActive(false);
     sun->color = 0xff0000;
     sun->intensity = 5.f;
@@ -539,21 +708,20 @@ void checkWindows(Runtime& runtime, const char* renderer, GraphicsProfile& profi
     CHECK(MUST(preview.camera()) == Camera2D{10, 20, 2});
     CHECK(MUST(preview.presentedFrames()) && MUST(overview.presentedFrames()));
     const auto target = nativeWindow("Preview", 3);
+    // Complete the asynchronous fullscreen transition before injecting focus and key events.
+    CHECK(SDL_SyncWindow(SDL_GetWindowFromID(target)));
     SDL_PumpEvents();
     SDL_Event event{};
     event.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
     event.window.windowID = target;
     CHECK(SDL_PushEvent(&event));
-    event.type = SDL_EVENT_KEY_DOWN;
-    event.key.windowID = target;
-    event.key.scancode = SDL_SCANCODE_A;
+    event.key = {.type = SDL_EVENT_KEY_DOWN, .windowID = target, .scancode = SDL_SCANCODE_A, .down = true};
     CHECK(SDL_PushEvent(&event));
     MUST(runtime.tick(0.01f));
     CHECK(MUST(windows.focused()).id() == preview.id() && preview.isFocused());
     CHECK(!main.isFocused() && !main.isKeyPressed(SDL_SCANCODE_A));
     CHECK(preview.isKeyDown(SDL_SCANCODE_A) && preview.isKeyPressed(SDL_SCANCODE_A));
-    event.type = SDL_EVENT_WINDOW_FOCUS_LOST;
-    event.window.windowID = target;
+    event.window = {.type = SDL_EVENT_WINDOW_FOCUS_LOST, .windowID = target};
     CHECK(SDL_PushEvent(&event));
     MUST(runtime.tick(0.01f));
     CHECK(!preview.isFocused() && !preview.isKeyDown(SDL_SCANCODE_A));

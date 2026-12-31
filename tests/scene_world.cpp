@@ -581,6 +581,30 @@ void prediction() {
     CHECK(follow.regionUsage(0).resident && !follow.usage().prepared && !follow.usage().cancelled);
 }
 
+void splitScreenPrediction() {
+    Mock mock;
+    Live scene;
+    SceneWorld<Mock, Live, 4, Reader> session;
+    auto def = world;
+    constexpr unsigned interests[]{202, 404};
+    def.interests = interests;
+    def.streaming.maxDistance = 25;
+    auto step = [&](float first, float second) {
+        scene.items[1]->pose.position.x = first;
+        scene.items[3]->pose.position.x = second;
+        MUST(session.update(mock, scene, {&def, 1}, 0.05f));
+    };
+    step(-10, 52);
+    CHECK(!session.usage().pending);
+    step(-9, 44);
+    CHECK(session.regionUsage(1).pending && !session.regionUsage(0).pending);
+    step(-8, 36);
+    CHECK(session.regionUsage(1).prepared && !scene.items[2] && !scene.items[0]);
+    step(-7, 24);
+    CHECK(session.usage().hits == 1 && scene.items[2] && !scene.items[0]);
+    CHECK(session.regionUsage(0).pending && session.usage().forecastBytes == mock.files[0].size());
+}
+
 void bindings() {
     Mock mock;
     for (bool reverse : {false, true}) {
@@ -707,6 +731,7 @@ int main() {
     journalBatch();
     observers();
     prediction();
+    splitScreenPrediction();
     bindings();
     camera();
     reload();

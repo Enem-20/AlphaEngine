@@ -2,6 +2,7 @@
 
 #include "Export.hpp"
 #include "IndexTask.hpp"
+#include "Task.hpp"
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -17,10 +18,10 @@ public:
     EventLoop();
     ~EventLoop();
 
-    void push(std::move_only_function<void()> task);
-    void pushEvent(std::move_only_function<void()> event);
+    void push(Threading::Task task);
+    void pushEvent(Threading::Task event);
     void execute();
-    std::move_only_function<void()> extract();
+    Threading::Task extract();
 
 private:
     friend class HotThread;
@@ -28,7 +29,7 @@ private:
     friend class ThreadScheduler;
     std::unique_ptr<EventLoopImpl> _impl;
 
-    void pushTo(Threading::WorkQueue& target, std::move_only_function<void()> task);
+    void pushTo(Threading::WorkQueue& target, Threading::Task task);
     void run(std::size_t id, Threading::WorkQueue* inbox, const std::atomic_bool& stop,
              std::size_t intervalMs, const std::function<bool()>& stopCondition);
     void requestExit(std::atomic_bool& stop);

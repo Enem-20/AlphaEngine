@@ -1,10 +1,87 @@
 #pragma once
 
+#include "ProfileExport.hpp"
 #include <Alpha/Engine/FrameProfiler.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <new>
+#include <thread>
 
 namespace Editor {
+inline Alpha::Engine::Status checkProfileTimeline(const std::filesystem::path& output) {
+    using namespace Alpha::Engine;
+    struct Source {
+        FrameProfiler* profiler_{};
+        struct Services {
+            RuntimeProfile channel;
+            Services& device() { return *this; }
+            RuntimeProfile* profile() { return &channel; }
+        } services_;
+    } source;
+    ProfileTimeline timeline;
+    FrameProfiler profiler;
+    if (timeline.observe(profiler) || timeline.count() || ProfileExport::save(output, timeline, profiler))
+        return fail("Empty timeline created a capture");
+    profiler.record(true);
+    for (unsigned i = 0; i < FrameProfiler::window + 2; ++i) {
+        {
+            auto frame = profiler.frame(source);
+            auto zone = FrameProfiler::zone(source, "Tests", i == 2 ? "First" : "Other");
+            FrameProfiler::allocation(100 + i);
+            if (i == 0) {
+                auto request = GpuProfile::request(&source.services_.channel.gpu);
+                request.publishMemory({.textures = 1048576});
+                request.publish(GpuTimings{.total = 2000000, .ns = {0, 0, 2000000}, .breakdown = true});
+            }
+        }
+        timeline.observe(profiler);
+        timeline.observe(profiler);
+    }
+    if (timeline.count() != FrameProfiler::window || timeline.number(0) != 3 ||
+        std::string_view(timeline[0].entries[0].name) != "First" || timeline[0].allocations.bytes != 102)
+        return fail("Timeline lost frame identity or duplicated a result after wrapping");
+    for (unsigned i = 0; i < timeline.count(); ++i)
+        if (timeline[i].ms != profiler.history()[i] || timeline[i].ms > timeline[timeline.peak()].ms)
+            return fail("Timeline chart and selected snapshot disagree");
+    timeline.cycleBudget();
+    timeline.cycleBudget();
+    timeline.arm(true);
+    {
+        auto frame = profiler.frame(source);
+        // Truncated UTF-8 at the edge of a bounded label must still export.
+        auto zone = FrameProfiler::zone(source, "Tests", std::string(54, 'x') + "Я");
+        std::this_thread::sleep_for(std::chrono::milliseconds(9));
+    }
+    if (timeline.hz() != 144 || !timeline.observe(profiler) || timeline.armed() || profiler.recording() ||
+        !timeline.late() || timeline.selected() + 1 != timeline.count())
+        return fail("Frame budget trigger did not stop on the offending frame");
+    timeline.select(0);
+    if (auto status = ProfileExport::save(output, timeline, profiler); !status) return status;
+    if (ProfileExport::save(output, timeline, profiler)) return fail("Profile export replaced an existing file");
+    auto raw = readDocumentFile(output);
+    std::error_code ec;
+    std::filesystem::remove(output, ec);
+    if (!raw || ec) return fail("Cannot verify profile export");
+    auto data = Alpha::Json::Codec{}.parse(*raw);
+    if (!data) return fail(data.error());
+    auto length = [](const Alpha::Json::Value* value) {
+        const auto* items = value ? value->getIf<Alpha::Json::Array>() : nullptr;
+        return items ? items->size() : 0;
+    };
+    const auto* gpu = data->find("gpu");
+    const auto* passes = gpu ? gpu->find("passesMs") : nullptr;
+    const auto* memory = data->find("memory");
+    const auto* selection = data->find("selectedFrame");
+    if (!selection || *selection != Alpha::Json::Value(4) || length(data->find("frames")) != FrameProfiler::window ||
+        !gpu || length(gpu->find("ms")) != 1 || !passes || length(passes->find("geometry")) != 1 ||
+        !memory || length(memory->find("graphicsMiB")) != 1 || memory->find("driverUsageBytes"))
+        return fail("Profile export lost selection or repeated asynchronous samples");
+    timeline.clear();
+    profiler.clear();
+    if (timeline.count() || timeline.total() || timeline.selected() || timeline.hz() != 144)
+        return fail("Clearing the timeline did not preserve the chosen budget");
+    return {};
+}
+
 inline Alpha::Engine::Status checkProfiler(Alpha::Engine::Runtime& runtime) {
     using namespace Alpha::Engine;
     GpuProfile channel;

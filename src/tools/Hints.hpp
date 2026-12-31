@@ -1,7 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <map>
 #include <ranges>
 #include <set>
@@ -35,7 +35,7 @@ inline String join(const List& items, View delimiter = ", ") {
 }
 
 inline String read(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    Alpha::IO::InputFile input(path, Alpha::IO::binary | Alpha::IO::ate);
     if (!input || input.tellg() <= 0) return {};
     String data(input.tellg(), '\0');
     input.seekg(0);

@@ -1,6 +1,7 @@
 #include "LocalChanges.hpp"
 #include "../core/FileStamp.hpp"
 #include "../core/Utf8.hpp"
+#include <Alpha/Contracts/IO.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <chrono>
 #include <condition_variable>
@@ -222,20 +223,21 @@ class BaselineFile {
     Status save(const Snapshot& server, const Files& files) const {
         if (server.changes.size() > fileLimit || server.branches.size() > fileLimit)
             return fail("Too many pending Perforce changes");
-        std::ostringstream text;
-        text << std::quoted(server.branch) << ' ' << server.changes.size() << ' ' << files.size() << ' '
+        Alpha::IO::Writer text;
+        text << Alpha::IO::quoted(server.branch) << ' ' << server.changes.size() << ' ' << files.size() << ' '
              << server.branches.size() << '\n';
         for (auto& label : server.branches)
-            text << std::quoted(label) << '\n';
+            text << Alpha::IO::quoted(label) << '\n';
         for (auto& c : server.changes) {
             if (stop_.stop_requested()) return fail(cancelled);
-            text << std::quoted(c.path) << ' ' << std::quoted(c.status) << ' ' << std::quoted(c.from) << ' '
-                 << std::quoted(c.changelist) << ' ' << c.staged << ' ' << c.unstaged << '\n';
+            text << Alpha::IO::quoted(c.path) << ' ' << Alpha::IO::quoted(c.status) << ' '
+                 << Alpha::IO::quoted(c.from) << ' ' << Alpha::IO::quoted(c.changelist) << ' '
+                 << c.staged << ' ' << c.unstaged << '\n';
         }
         for (auto& [key, stamp] : files) {
             if (stop_.stop_requested()) return fail(cancelled);
-            text << std::quoted(key) << ' ' << stamp.time << ' ' << stamp.size << ' ' << std::quoted(stamp.digest)
-                 << '\n';
+            text << Alpha::IO::quoted(key) << ' ' << stamp.time << ' ' << stamp.size << ' '
+                 << Alpha::IO::quoted(stamp.digest) << '\n';
         }
         if (!text || text.view().size() > byteLimit) return fail("Perforce baseline too large");
         std::error_code ec;
@@ -260,33 +262,34 @@ class BaselineFile {
         if (!bytes || bytes->size() < 16 ||
             bytes->compare(0, 16, AssetFingerprint::hash(std::string_view(*bytes).substr(16))))
             return fail(bad);
-        bytes->erase(0, 16);
-        std::istringstream text(std::move(*bytes));
+        Alpha::IO::Reader text(std::string_view(*bytes).substr(16));
         auto& server = baseline.server;
         server.provider = Provider::Perforce;
         unsigned changes{}, files{}, labels{};
-        if (!(text >> std::quoted(server.branch) >> changes >> files >> labels) || changes > fileLimit ||
+        if (!(text >> Alpha::IO::quoted(server.branch) >> changes >> files >> labels) || changes > fileLimit ||
             files > fileLimit || labels > fileLimit)
             return fail(bad);
         for (unsigned i = 0; i < labels; ++i)
-            if (!(text >> std::quoted(server.branches.emplace_back()))) return fail(bad);
+            if (!(text >> Alpha::IO::quoted(server.branches.emplace_back()))) return fail(bad);
         for (unsigned i = 0; i < changes; ++i) {
             if (stop_.stop_requested()) return fail(cancelled);
             auto& c = server.changes.emplace_back();
-            if (!(text >> std::quoted(c.path) >> std::quoted(c.status) >> std::quoted(c.from) >>
-                  std::quoted(c.changelist) >> c.staged >> c.unstaged))
+            if (!(text >> Alpha::IO::quoted(c.path) >> Alpha::IO::quoted(c.status) >> Alpha::IO::quoted(c.from) >>
+                  Alpha::IO::quoted(c.changelist) >> c.staged >> c.unstaged))
                 return fail(bad);
         }
         for (unsigned i = 0; i < files; ++i) {
             if (stop_.stop_requested()) return fail(cancelled);
             std::string path;
             Stamp stamp;
-            if (!(text >> std::quoted(path) >> stamp.time >> stamp.size >> std::quoted(stamp.digest)) ||
-                !safeName(path) || !baseline.files.emplace(std::move(path), std::move(stamp)).second)
+            if (!(text >> Alpha::IO::quoted(path) >> stamp.time >> stamp.size >> Alpha::IO::quoted(stamp.digest)) ||
+                !safeName(path))
                 return fail(bad);
+            // save() emits sorted paths. An end hint avoids searching the tree for each record.
+            baseline.files.emplace_hint(baseline.files.end(), std::move(path), std::move(stamp));
+            if (baseline.files.size() != i + 1) return fail(bad);
         }
-        text >> std::ws;
-        if (!text.eof()) return fail(bad);
+        if (!text.atEnd()) return fail(bad);
         return true;
     }
 };

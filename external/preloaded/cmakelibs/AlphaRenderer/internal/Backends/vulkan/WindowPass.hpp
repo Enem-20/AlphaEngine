@@ -23,11 +23,29 @@ public:
         : gpu_(gpu), extent_(extent), color_(color), depth_(depth), targets_(count), pipeline(gpu.device) {}
     WindowPass(const WindowPass&) = delete;
     WindowPass& operator=(const WindowPass&) = delete;
-    ~WindowPass() {
+    ~WindowPass() { clearTargets(); }
+
+    VkDeviceSize targetBytes() const noexcept {
+        VkDeviceSize bytes{};
+        for (const auto& target : targets_) bytes += target.depth.bytes;
+        return bytes;
+    }
+
+    // Release framebuffers before destroying the old swapchain's views. The
+    // pipeline only depends on the attachment formats, not the window extent.
+    void clearTargets() noexcept {
         for (auto& target : targets_) {
             vkDestroyFramebuffer(gpu_.device, target.framebuffer, nullptr);
             target.depth.destroy(gpu_.device);
         }
+        targets_.clear();
+    }
+
+    bool rebind(VkExtent2D extent, VkFormat color, VkFormat depth, std::size_t count) {
+        if (!targets_.empty() || color != color_ || depth != depth_) return false;
+        extent_ = extent;
+        targets_.resize(count);
+        return true;
     }
 
     static bool needsDepth(std::span<const Quad> quads, std::span<const DrawRun> runs) {

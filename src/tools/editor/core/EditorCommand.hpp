@@ -34,7 +34,8 @@ enum class EditorCommand {
     CycleBack,
     QuickFix,
     FormatDocument,
-    InlayHints
+    InlayHints,
+    BuildAllReleases
 };
 
 struct EditorKeys {

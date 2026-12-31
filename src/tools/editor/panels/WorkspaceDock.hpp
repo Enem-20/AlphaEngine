@@ -139,8 +139,10 @@ class WorkspaceDock {
 
   public:
     WorkspaceDock(ConsoleDock& console, StudioTabs& tools) : console_(console), tools_(tools) {
+        console_.restoreTabs(groups_);
         console_.trackTabs([this](std::string_view id, Box box) { drag_.tab(Site::Bottom, id, box); });
     }
+    Status save() { return console_.save(&groups_); }
     DockDrag& drag() { return drag_; }
     bool typing() const { return typing_; }
     bool dragging() const { return drag_.dragging(); }

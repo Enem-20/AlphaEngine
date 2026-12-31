@@ -18,7 +18,7 @@ public:
     void processMainThread();
     void execute(std::size_t intervalMs, const std::function<bool()>& exitCondition);
 
-    void push(std::move_only_function<void()> task);
+    void push(Threading::Task task);
     [[nodiscard]] Threading::Status parallelFor(std::size_t count,
         Threading::IndexTask task);
     [[nodiscard]] Threading::Status parallelFor(std::size_t count,

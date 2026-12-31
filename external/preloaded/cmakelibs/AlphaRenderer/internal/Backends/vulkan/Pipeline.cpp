@@ -38,6 +38,18 @@ constexpr std::uint32_t shadowVertex[] =
 constexpr std::uint32_t shadowFragment[] =
 #include "shadow.frag.inc"
 ;
+constexpr std::uint32_t shadowCutoutVertex[] =
+#include "shadow_cutout.vert.inc"
+;
+constexpr std::uint32_t shadowSkinVertex[] =
+#include "shadow_skin.vert.inc"
+;
+constexpr std::uint32_t shadowSkinCutoutVertex[] =
+#include "shadow_skin_cutout.vert.inc"
+;
+constexpr std::uint32_t shadowCutoutFragment[] =
+#include "shadow_cutout.frag.inc"
+;
 constexpr std::uint32_t fragmentCode[] =
 #include "quad.frag.inc"
 ;
@@ -108,7 +120,7 @@ Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCoun
     return createHandle(pass, "vkCreateRenderPass", vkCreateRenderPass, device, &info);
 }
 
-enum class Geometry { Sprite, Effect, ScreenMesh, WorldMesh, Shadow };
+enum class Geometry { Sprite, Effect, ScreenMesh, WorldMesh, Shadow, ShadowCutout };
 
 VkCompareOp comparison(Compare value) {
     switch (value) {
@@ -175,8 +187,9 @@ VkPipelineColorBlendAttachmentState colorState(MaterialBlend mode, VkColorCompon
 Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits count,
                        VkRenderPass pass, VkPipelineLayout layout, std::span<const std::uint32_t> code,
                        Geometry geometry, std::span<VkPipeline> pipelines, std::size_t firstBlend = 0,
-                       const ShaderProgram* shader = nullptr, const RasterState& state = {}) {
-    const bool shadow = geometry == Geometry::Shadow;
+                       const ShaderProgram* shader = nullptr, const RasterState& state = {}, bool skin=false) {
+    const bool cutout = geometry == Geometry::ShadowCutout;
+    const bool shadow = geometry == Geometry::Shadow || cutout;
     const bool mesh = geometry == Geometry::ScreenMesh || geometry == Geometry::WorldMesh || shadow;
     const bool world = geometry == Geometry::WorldMesh;
     const bool tessellate = shader && !shader->hull.spirv.empty();
@@ -204,6 +217,9 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     }
     if (geometry == Geometry::Sprite) vs = spriteCode;
     if (shadow) vs = shadowVertex;
+    if (cutout) vs = shadowCutoutVertex;
+    if (skin) vs = cutout ? std::span<const std::uint32_t>(shadowSkinCutoutVertex)
+                          : std::span<const std::uint32_t>(shadowSkinVertex);
     if (shader && !shader->vertex.spirv.empty()) vs = shader->vertex.spirv;
     if (auto status = addStage(vertex, VK_SHADER_STAGE_VERTEX_BIT, vs); !status) return status;
     if (tessellate) {
@@ -231,6 +247,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ModelVertex, x)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ModelVertex, nx)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ModelVertex, u)}};
+    constexpr VkVertexInputAttributeDescription masked[]{base[0], base[2]};
     std::vector<VkVertexInputAttributeDescription> attributes;
     constexpr auto binding = vulkan::SpriteStream::binding;
     constexpr VkVertexInputBindingDescription spriteBinding{binding, sizeof(SpriteInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
@@ -247,9 +264,18 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     } else if (mesh) {
         vertices.vertexBindingDescriptionCount = 1;
         vertices.pVertexBindingDescriptions = bindings;
-        vertices.vertexAttributeDescriptionCount = shadow ? 1 : std::size(base);
-        vertices.pVertexAttributeDescriptions = base;
-        if (instanced) {
+        vertices.vertexAttributeDescriptionCount = cutout ? std::size(masked) : shadow ? 1 : std::size(base);
+        vertices.pVertexAttributeDescriptions = cutout ? masked : base;
+        if (skin) {
+            bindings[1].stride = 8 * sizeof(float);
+            attributes.push_back(base[0]);
+            if (cutout) attributes.push_back(base[2]);
+            attributes.push_back({3,1,VK_FORMAT_R32G32B32A32_SFLOAT,0});
+            attributes.push_back({4,1,VK_FORMAT_R32G32B32A32_SFLOAT,4*sizeof(float)});
+            vertices.vertexBindingDescriptionCount = 2;
+            vertices.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());
+            vertices.pVertexAttributeDescriptions = attributes.data();
+        } else if (instanced) {
             bindings[1] = {vulkan::SpriteStream::meshBinding, sizeof(MeshInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
             attributes.assign(std::begin(base), std::end(base));
             static_assert(sizeof(MeshInstance) == 7 * sizeof(float) * 4);
@@ -353,12 +379,16 @@ Status Pipeline::colorPass(VkDevice device, VkFormat format, VkRenderPass& pass)
     return createPass(device, format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, true, pass);
 }
 
-Status Pipeline::makeShadow(VkDevice device, VkRenderPass pass, VkPipelineLayout layout, VkPipeline& result) {
+Status Pipeline::makeShadow(VkDevice device, VkRenderPass pass, VkPipelineLayout layout, VkPipeline& result,
+                            bool cutout, bool skin) {
     RasterState state;
     state.depth = Compare::Less;
     state.depthWrite = 1;
+    if (cutout)
+        return createPipelines(device, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowCutoutFragment,
+                               Geometry::ShadowCutout, {&result, 1}, std::to_underlying(MaterialBlend::Opaque), nullptr, state, skin);
     return createPipelines(device, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowFragment,
-                           Geometry::Shadow, {&result, 1}, std::to_underlying(MaterialBlend::Opaque), nullptr, state);
+                           Geometry::Shadow, {&result, 1}, std::to_underlying(MaterialBlend::Opaque), nullptr, state, skin);
 }
 
 Status Pipeline::makeLayout(VkDevice device, std::span<const VkDescriptorSetLayout> sets,

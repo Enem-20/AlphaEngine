@@ -3,8 +3,7 @@
 #include <charconv>
 #include <cmath>
 #include <filesystem>
-#include <fstream>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -123,13 +122,13 @@ struct Declaration {
 };
 
 bool write(const fs::path& path, const std::string& text) {
-    std::ifstream old(path, std::ios::binary);
-    if (old && std::string(std::istreambuf_iterator<char>{old}, {}) == text) return true;
+    Alpha::IO::InputFile old(path, Alpha::IO::binary);
+    if (old && old.rest() == text) return true;
     old.close();
-    std::ofstream output(path, std::ios::binary);
+    Alpha::IO::OutputFile output(path, Alpha::IO::binary);
     output << text;
     output.close();
-    if (!output) std::cerr << "Cannot write " << path << '\n';
+    if (!output) Alpha::IO::err() << "Cannot write " << path << '\n';
     return bool(output);
 }
 }
@@ -138,15 +137,15 @@ int components(int argc, char** argv) {
     if (argc != 4) return 1;
     const fs::path file(argv[1]);
     const auto name = file.stem().string();
-    std::ifstream stream(file, std::ios::binary);
-    std::string source(std::istreambuf_iterator<char>{stream}, {});
+    Alpha::IO::InputFile stream(file, Alpha::IO::binary);
+    std::string source = stream.rest();
     Declaration parser{{source}, {}};
     std::string header = "#pragma once\n#include <Alpha/Engine/GameObject.hpp>\n\n"
         "struct [[=Alpha::Engine::LuaComponent{}]] " + name + " {\n";
     if (!stream || name.empty() || !letters.contains(name.front()) || name == "Transform" ||
         name.find_first_not_of(identifiers) != name.npos || source.contains('\0') || !parser.parse(name, header)) {
         const auto line = 1 + std::ranges::count(std::string_view(source).substr(0, source.size() - parser.tokens.input.size()), '\n');
-        std::cerr << file.string() << ':' << line << ": invalid Lua component declaration, expected unique named number, boolean or string fields\n";
+        Alpha::IO::err() << file.string() << ':' << line << ": invalid Lua component declaration, expected unique named number, boolean or string fields\n";
         return 1;
     }
     header += "};\n";

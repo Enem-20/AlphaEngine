@@ -5,6 +5,7 @@
 #include "PlatformTree.hpp"
 #include "BuildResults.hpp"
 #include "CleanBuildPanel.hpp"
+#include "ReleasePanel.hpp"
 #include "DropdownButton.hpp"
 #include "TextInput.hpp"
 
@@ -14,10 +15,12 @@ class PlatformPanel {
     PlatformTree tree_;
     DropdownButton modeMenu_;
     std::string modeKey_;
+    std::optional<std::size_t> compilerMenu_;
     std::optional<GameBuildPlan> plan_;
     std::optional<CleanBuildPanel> cleaner_;
+    std::optional<ReleasePanel> releases_;
     BuildReport results_;
-    bool showingResults_{}, build_{};
+    bool showingResults_{}, build_{}, releaseBuild_{}, releasesSaved_{};
     std::filesystem::path root_;
     std::string selected_, message_;
     CodeDocument name_;
@@ -34,6 +37,15 @@ class PlatformPanel {
         dirty_ = true;
         error_ = false;
         message_.clear();
+    }
+    Status openReleases() {
+        if (auto s = releases_.emplace().open(root_, model_); !s) {
+            releases_.reset();
+            return s;
+        }
+        comparison_.reset();
+        showingResults_ = typing_ = false;
+        return {};
     }
     void compare(Surface &ui, Box box) {
         auto &rows = comparison_->rows;
@@ -116,7 +128,8 @@ class PlatformPanel {
         ui.fill({box.x, box.y, side, box.h}, Palette::surface);
         ui.text({box.x + 10, box.y + 4, side - 16, 26}, "Build targets", Palette::heading);
         targets(ui, {box.x, box.y + 36, side, box.h - 184}, writable);
-        auto &base = model_.profiles.at(selected_).base;
+        auto &profile = model_.profiles.at(selected_);
+        auto &base = profile.base;
         auto &target = model_.target(selected_);
         int foot = box.y + box.h;
         ui.text({box.x + 10, foot - 147, side - 14, 24}, "Based on " + selected_, Palette::secondary);
@@ -151,11 +164,14 @@ class PlatformPanel {
             changed();
         }
         if (ui.button({x + w - 104, box.y, 104, 26}, "Defaults", false, writable)) {
-            model_.profiles.at(selected_).overrides.clear();
+            profile.overrides.clear();
+            profile.compiler = {};
             changed();
         }
         ui.text({x, box.y, w - 260, 26}, selected_ + "   /   " + target.port.at("name"), Palette::text);
+        const bool desktop = target.desktopX64();
         int count = int(model_.labels.size() + target.facts.size()) + 2;
+        if (desktop) count += 1 + int(profile.compiler.size());
         int rows = std::max(1, (box.h - 36) / 30);
         offset_ = std::clamp(offset_ + ui.scroll({x, box.y, w, box.h}), 0, std::max(0, count - rows));
         int y = box.y + 36 - offset_ * 30;
@@ -194,13 +210,36 @@ class PlatformPanel {
             }
             int detail = x + hit.w + 10;
             if (option.accepts("PORTABLE")) {
-                auto& menu = modeMenu_.active() && key != modeKey_ ? inactive : modeMenu_;
+                auto& menu = modeMenu_.active() && (compilerMenu_ || key != modeKey_) ? inactive : modeMenu_;
                 menu.button(ui, {detail, y - 28, 100, 23}, modes, mode != "ON", {}, false,
                             writable && on && option.accepts("ON"));
-                if (menu.active() && modeKey_ != key) modeKey_ = key;
+                if (menu.active()) {
+                    compilerMenu_.reset();
+                    modeKey_ = key;
+                }
                 detail += 110;
             }
             ui.text({detail, y - 29, x + w - detail, 26}, option.reason, Palette::muted);
+        }
+        if (desktop) {
+            section("Build settings");
+            const int detail = x + std::min(245, w / 2) + 10;
+            for (std::size_t i = 0; i < profile.compiler.size(); ++i) {
+                if (!next()) continue;
+                const auto &option = PlatformProfiles::compilerOptions[i];
+                auto choices = option.captions;
+                if (base != model_.host && option.values.back() == "NATIVE")
+                    choices = choices.first(choices.size() - 1);
+                ui.text({x + 10, y - 29, detail - x - 14, 26}, option.label, Palette::secondary);
+                auto &menu = modeMenu_.active() && compilerMenu_ != i ? inactive : modeMenu_;
+                menu.button(ui, {detail, y - 28, 145, 23}, choices, profile.compiler[i],
+                            option.captions[profile.compiler[i]], true, writable);
+                if (menu.active()) compilerMenu_ = i;
+                if (option.values[profile.compiler[i]] == "NATIVE" && x + w - detail > 180)
+                    ui.text({detail + 155, y - 29, x + w - detail - 155, 26},
+                            base == model_.host ? "Targets this build machine" : "Select a CPU for cross-compiling",
+                            base == model_.host ? Palette::muted : Palette::error);
+            }
         }
         section("Platform capabilities");
         for (auto &[key, value] : target.facts) {
@@ -213,7 +252,7 @@ class PlatformPanel {
 
   public:
     Status open(const std::filesystem::path &root, const std::filesystem::path &build,
-                const BuildReport& results = {}) {
+                const BuildReport& results = {}, bool releases = false) {
         root_ = root;
         if (auto status = model_.open(root, build); !status)
             return status;
@@ -224,15 +263,18 @@ class PlatformPanel {
         results_ = results;
         showingResults_ = false;
         selected_ = *model_.builds.begin();
+        if (releases) return openReleases();
         return {};
     }
     bool buildRequested() const noexcept { return build_; }
+    bool releaseRequested() const noexcept { return releaseBuild_; }
+    bool releasesSaved() const noexcept { return releasesSaved_; }
     std::optional<BuildCleanup> takeCleanup() {
         if (cleaner_) return cleaner_->take();
         return {};
     }
     bool saved() const noexcept { return saved_; }
-    bool typing() const noexcept { return typing_; }
+    bool typing() const noexcept { return releases_ ? releases_->typing() : typing_; }
     bool draw(Surface &ui, const auto &events, Window *window) {
         const bool choosing = modeMenu_.active();
         const auto mouse = ui.mouse;
@@ -257,30 +299,51 @@ class PlatformPanel {
             if (action == CleanBuildPanel::Action::Back) cleaner_.reset();
             return action != CleanBuildPanel::Action::Clean;
         }
-        const int startX = x + (width < 712 ? 106 : 156);
-        const int tab = width < 712 ? 95 : 122;
-        ui.text({x, 10, startX - x - 4, 30}, dirty_ ? "Platforms *" : "Platforms", Palette::text);
-        if (ui.button({startX, 12, tab - 6, 26}, "Configure", !comparison_ && !showingResults_)) {
+        const int startX = x + (width < 716 ? 0 : width < 846 ? 106 : 156);
+        const int tab = std::clamp((x + width - startX - 204) / 4, 6, 122);
+        if (startX > x) ui.text({x, 10, startX - x - 4, 30}, dirty_ ? "Platforms *" : "Platforms", Palette::text);
+        auto leaveReleases = [&] {
+            if (!releases_) return true;
+            if (dirty_) {
+                notify(fail("Apply changes first or close to discard."), {});
+                return false;
+            }
+            releases_.reset();
+            message_.clear();
+            return true;
+        };
+        if (ui.button({startX, 12, tab - 6, 26}, "Configure", !comparison_ && !showingResults_ && !releases_) &&
+            leaveReleases()) {
             comparison_.reset();
             showingResults_ = false;
             offset_ = 0;
         }
-        if (ui.button({startX + tab, 12, tab - 6, 26}, "Compare", bool(comparison_))) {
+        if (ui.button({startX + tab, 12, tab - 6, 26}, "Compare", bool(comparison_)) && leaveReleases()) {
             showingResults_ = false;
             comparison_.emplace(model_);
             typing_ = false;
             offset_ = column_ = 0;
         }
-        if (ui.button({startX + 2 * tab, 12, tab - 6, 26}, "Results", showingResults_, !results_.empty())) {
+        if (ui.button({startX + 2 * tab, 12, tab - 6, 26}, "Results", showingResults_, !results_.empty()) &&
+            leaveReleases()) {
             comparison_.reset();
             showingResults_ = true;
             typing_ = false;
             offset_ = 0;
         }
-        const bool selected = !model_.builds.empty();
-        const auto access = Editor::project.files().access(root_ / "game.platforms.json");
+        if (ui.button({startX + 3 * tab, 12, tab - 6, 26}, "Releases", bool(releases_)) && !releases_) {
+            if (dirty_) notify(fail("Apply changes first or close to discard."), {});
+            else notify(openReleases(), {});
+        }
+        const auto file = releases_ ? "game.releases.json" : "game.platforms.json";
+        const auto access = Editor::project.files().access(root_ / file);
         const bool writable = access.editable();
-        if (ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
+        auto onChange = [&] { changed(); };
+        if (releases_ && !choosing)
+            if (auto s = releases_->input(events, window, writable, onChange); !s) notify(std::move(s), {});
+        const auto valid = releases_ ? releases_->validate() : Status{};
+        const bool selected = releases_ ? bool(valid) : !model_.builds.empty();
+        if (!releases_ && ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
             auto project = Editor::project;
             project.root = root_;
             typing_ = false;
@@ -290,20 +353,26 @@ class PlatformPanel {
             }
             return true;
         }
-        bool start = ui.button({x + width - 184, ui.height - 38, 184, 27},
-            std::string(dirty_ ? "Apply & Build" : "Build Game") + " (" + std::to_string(model_.builds.size()) + ")",
-            false, selected && (writable || !dirty_));
+        const bool canBuild = selected && (writable || !dirty_);
+        bool start = releases_
+            ? ui.button({x + width - 212, ui.height - 38, 212, 27},
+                        dirty_ ? "Apply & Build Releases" : "Build Releases", canBuild, canBuild)
+            : ui.button({x + width - 184, ui.height - 38, 184, 27},
+                        std::string(dirty_ ? "Apply & Build" : "Build Game") + " (" +
+                        std::to_string(model_.builds.size()) + ")", false, canBuild);
         if (ui.button({x + width - 198, 12, 88, 26}, "Apply", false, dirty_ && selected && writable) ||
             (start && dirty_)) {
-            auto result = model_.save();
+            auto result = releases_ ? releases_->save() : model_.save();
             if (result) {
-                saved_ = true;
+                if (releases_) releasesSaved_ = true;
+                else saved_ = true;
                 dirty_ = confirm_ = false;
             }
-            notify(std::move(result), "Saved game.platforms.json. Rebuild to apply.");
+            notify(std::move(result), releases_ ? "Saved release settings." : "Saved game.platforms.json. Rebuild to apply.");
         }
         if (start && !dirty_) {
-            build_ = true;
+            if (releases_) releaseBuild_ = true;
+            else build_ = true;
             return false;
         }
         if (ui.button({x + width - 104, 12, 104, 26}, confirm_ ? "Discard" : "Close"))
@@ -312,11 +381,13 @@ class PlatformPanel {
             if (!dirty_ || confirm_)
                 return false;
             confirm_ = true;
-            message_ = "Unsaved profiles. Apply or discard changes.";
+            message_ = "Unsaved settings. Apply or discard changes.";
         }
         Box box{x, 54, width, ui.height - 100};
         if (width < 620 || box.h < 240)
             ui.text(box, "Enlarge the editor window", Palette::muted, true);
+        else if (releases_)
+            releases_->draw(ui, box, modeMenu_, writable, onChange);
         else if (showingResults_)
             BuildResults::draw(ui, box, results_, offset_);
         else if (comparison_)
@@ -324,21 +395,30 @@ class PlatformPanel {
         else
             settings(ui, box, writable);
         auto& recipe = plan_->recipes.at(model_.profiles.at(selected_).base);
-        auto hint = !selected ? std::string("Select at least one build target") :
+        auto hint = releases_ ? (valid ? std::string("Choose platforms for Build All Releases.") : valid.error()) :
+                    !selected ? std::string("Select at least one build target") :
                     showingResults_ ? "Linked RAM includes code and static data. Runtime peaks are separate." :
                     !recipe.error.empty() ? recipe.error : !recipe.bootstrap.empty() ?
                     "First build will prepare " + recipe.bootstrap : "Check targets to build. Select a name to configure it.";
         if (!writable && !comparison_ && !showingResults_)
-            hint = "game.platforms.json   /   " + access.message;
-        ui.text({x, ui.height - 38, width - 290, 30}, message_.empty() ? hint : message_,
-                error_ ? Palette::error : Palette::secondary);
+            hint = std::string(file) + "   /   " + access.message;
+        ui.text({x, ui.height - 38, width - (releases_ ? 220 : 290), 30}, message_.empty() ? hint : message_,
+                error_ || !valid ? Palette::error : Palette::secondary);
         if (choosing || modeMenu_.active()) {
             ui.mouse = mouse;
             ui.gestures.rows = scroll;
             if (!choosing) ui.mouse.pressed = false;
             const int selectedMode = modeMenu_.draw(ui, choosing ? window : nullptr);
-            if (writable && selectedMode >= 0 && model_.set(selected_, modeKey_, selectedMode ? "PORTABLE" : "ON"))
-                changed();
+            if (writable && selectedMode >= 0) {
+                if (releases_) {
+                    releases_->select(selectedMode);
+                    changed();
+                } else if (compilerMenu_) {
+                    model_.profiles.at(selected_).compiler[*compilerMenu_] = selectedMode;
+                    changed();
+                } else if (model_.set(selected_, modeKey_, selectedMode ? "PORTABLE" : "ON"))
+                    changed();
+            }
             ui.mouse.pressed = false;
         }
         return true;

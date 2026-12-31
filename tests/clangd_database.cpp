@@ -7,8 +7,8 @@ namespace fs = std::filesystem;
 using namespace Alpha::Json;
 
 std::string read(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
+    Alpha::IO::InputFile in(file, Alpha::IO::binary);
+    return in.rest();
 }
 
 std::string option(const fs::path& path) {
@@ -27,11 +27,31 @@ int main() {
     std::atomic_bool stopping{};
     std::vector<std::string> args;
     for (auto invalid : {"", "[]", "[{}", "[{}]", "[{\"file\":\"x\",\"command\":true}]"}) {
-        std::ofstream(source) << invalid;
+        Alpha::IO::OutputFile(source) << invalid;
         args.clear();
         CHECK(!database(args, stopping).joinable());
         CHECK(args.size() == 1 && args.front() == option(build) && !fs::exists(cache));
     }
+
+    auto convert = [&](const std::string& bytes) {
+        Alpha::IO::OutputFile(source, Alpha::IO::binary) << bytes;
+        args.clear();
+        return database(args, stopping).joinable();
+    };
+    const std::string prefix = R"([{"directory":"src","file":"x.cpp","command":"g++ -freflection -D)";
+    for (std::size_t n : {8191, 8192, 8193}) {
+        // Move an escaped quote and a brace inside the string across the buffer boundary.
+        CHECK(convert(prefix + std::string(n - prefix.size(), 'x') + R"(\"x}\""}])"));
+        CHECK(!read(cache).contains("-freflection"));
+        auto exact = prefix + std::string(n - prefix.size() - 3, 'x') + R"("}])";
+        CHECK(convert(exact));
+        CHECK(!convert(exact + '\0'));
+        CHECK(!convert(exact.substr(0, n - 1)));
+    }
+    auto maximum = prefix + std::string(1024 * 1024 - prefix.size() - 1, 'x') + R"("}])";
+    CHECK(convert(maximum));
+    maximum.insert(prefix.size(), 1, 'x');
+    CHECK(!convert(maximum));
 
     const std::string command =
         R"(g++ -I"/include -freflection dir" -DVALUE='a -fno-gnu-unique }' -freflection "-fno-gnu-unique" -funknown -c a.cpp)";
@@ -39,7 +59,7 @@ int main() {
     const auto input = MUST(Codec{}.serialize(Array{
         Object{{"directory", "/tmp/a b"}, {"file", "a.cpp"}, {"command", command}},
         Object{{"directory", "/tmp/a b"}, {"file", "b.cpp"}, {"arguments", words}}}));
-    std::ofstream(source, std::ios::binary) << input;
+    Alpha::IO::OutputFile(source, Alpha::IO::binary) << input;
     args.clear();
     auto watcher = database(args, stopping);
     CHECK(watcher.joinable() && args.size() == 1 && args.front() == option(cache.parent_path()));
@@ -56,7 +76,7 @@ int main() {
 
     const auto stamp = fs::last_write_time(source);
     auto replace = [&](std::string_view flag, fs::file_time_type time) {
-        std::ofstream(source) << R"([{"directory":"x","file":"a.cpp","command":"g++ -freflection -D)"
+        Alpha::IO::OutputFile(source) << R"([{"directory":"x","file":"a.cpp","command":"g++ -freflection -D)"
                               << flag << R"( a.cpp"}])";
         fs::last_write_time(source, time);
     };
@@ -85,10 +105,10 @@ int main() {
     replace("RESTART", fs::last_write_time(source));
     args.clear();
     CHECK(database(args, stopping).joinable() && read(cache).contains("-DRESTART"));
-    std::ofstream(cache) << "[{}]";
+    Alpha::IO::OutputFile(cache) << "[{}]";
     args.clear();
     CHECK(database(args, stopping).joinable() && read(cache).contains("-DRESTART"));
-    std::ofstream(source) << "[";
+    Alpha::IO::OutputFile(source) << "[";
     fs::last_write_time(source, stamp + 4s);
     args.clear();
     CHECK(!database(args, stopping).joinable() && args.front() == option(build));

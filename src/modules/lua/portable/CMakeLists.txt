@@ -28,6 +28,8 @@ if(ALPHA_PLATFORM STREQUAL "PS1")
         -fno-strict-aliasing)
     set_target_properties(AlphaPortableLua PROPERTIES PSN00BSDK_TARGET_TYPE EXECUTABLE_GPREL)
     configure_file("${ALPHA_LUA51_SOURCE_DIR}/COPYRIGHT" "${PROJECT_BINARY_DIR}/bin/Lua-LICENSE.txt" COPYONLY)
+else()
+    target_compile_definitions(AlphaPortableLua PRIVATE "$<$<CONFIG:Release>:ALPHA_GAME_JIT=1>")
 endif()
 
 # Only older SDKs need the pre-generated bindings.

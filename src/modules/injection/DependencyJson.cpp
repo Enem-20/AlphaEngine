@@ -1,6 +1,6 @@
 #include <Alpha/Resolver/DependencyJson.hpp>
 
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <iterator>
 
 namespace Alpha {
@@ -49,9 +49,9 @@ namespace Alpha {
     }
 
     std::expected<void, std::string> DependencyResolver::loadBindingsFile(std::string_view path) {
-        std::ifstream file{std::string(path), std::ios::binary};
+        Alpha::IO::InputFile file{std::string(path), Alpha::IO::binary};
         if (!file) return std::unexpected("Cannot open bindings file: " + std::string(path));
-        std::string json{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        std::string json = file.rest();
         if (file.bad()) return std::unexpected("Cannot read bindings file: " + std::string(path));
         return loadBindingsJson(json);
     }

@@ -1,7 +1,7 @@
 #pragma once
 #include "ProjectFiles.hpp"
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <string>
 #include <string_view>
 
@@ -15,13 +15,13 @@ struct EditorProject {
     const ProjectFiles& files() const { return storage ? *storage : workspaceFiles(); }
     bool readManifest() {
         auto manifest = build/"editor.project";
-        std::ifstream input(manifest);
-        if (!std::getline(input,name) || !std::getline(input,library) || !std::getline(input,cmake) ||
+        Alpha::IO::InputFile input(manifest);
+        if (!Alpha::IO::getline(input,name) || !Alpha::IO::getline(input,library) || !Alpha::IO::getline(input,cmake) ||
             name.empty() || library.empty() || std::filesystem::path(library).filename()!=library || cmake.empty()) return false;
         std::string flag;
-        if (std::getline(input,flag)) lua = flag=="1";
+        if (Alpha::IO::getline(input,flag)) lua = flag=="1";
         sdk.clear();
-        std::getline(input,sdk);
+        Alpha::IO::getline(input,sdk);
         target = name+"Play";
         title = name+" - AlphaEditor";
         return true;

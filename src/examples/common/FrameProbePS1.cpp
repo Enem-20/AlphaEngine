@@ -49,6 +49,8 @@ struct Times {
         const auto p95 = costs[span * 95 / 100 - 1], peak = costs[span-1];
         printf("PROBE %s avg=%u p95=%u max=%u avg_us=%u p95_us=%u max_us=%u\n",
                name, avg, p95, peak, us(avg), us(p95), us(peak));
+        printf("PROBE %s_ticks p50=%u p95=%u p99=%u\n", name, costs[span / 2 - 1], p95,
+               costs[span * 99 / 100 - 1]);
     }
 };
 

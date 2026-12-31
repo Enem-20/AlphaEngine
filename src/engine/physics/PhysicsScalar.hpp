@@ -1,9 +1,18 @@
 #pragma once
 
+#if defined(ALPHA_MEGADRIVE) && ALPHA_MEGADRIVE
+#include <Alpha/Engine/PhysicsFixed.hpp>
+#else
 #include <Alpha/Engine/FixedMath.hpp>
 #include <cmath>
+#endif
 
 namespace Alpha::Engine::Physics {
+#if defined(ALPHA_MEGADRIVE) && ALPHA_MEGADRIVE
+using PortableFixed = MegaDrive::Fixed;
+using PortableScalar = PortableFixed;
+#else
+using PortableScalar = float;
 class Fixed16 {
     int raw_{};
     static constexpr int one = 65536;
@@ -48,12 +57,14 @@ class Fixed16 {
         return bounded(root);
     }
 };
+using PortableFixed = Fixed16;
 inline float squareRoot(float n) {
     return std::sqrt(n);
 }
 inline double squareRoot(double n) {
     return std::sqrt(n);
 }
+#endif
 
 template <class S>
 concept PhysicsScalar = requires(S a, S b) {

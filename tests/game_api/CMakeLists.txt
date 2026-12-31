@@ -34,6 +34,7 @@ if(TARGET AlphaPortableLua AND (NOT DEFINED ALPHA_GAME_LUA OR ALPHA_GAME_LUA))
     add_test(NAME packed_world_journal COMMAND test_packed_world_journal)
     if(ALPHA_FLAG_REFLECTION OR ALPHA_NATIVE_REFLECTION)
         alpha_add_game(test_world_levels OWN_MAIN MAIN world_levels.cpp
+            LIMITS "${CMAKE_CURRENT_SOURCE_DIR}/world_levels/limits.json"
             ASSETS "${PROJECT_SOURCE_DIR}/cmake/project/portable/game/assets")
         set(world_template "${PROJECT_SOURCE_DIR}/cmake/project/levels/cmake")
         file(GLOB world_defaults CONFIGURE_DEPENDS "${world_template}/defaults/*.cpp")

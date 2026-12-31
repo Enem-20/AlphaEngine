@@ -1,11 +1,13 @@
 #include "../src/tools/pack/Pack.hpp"
+#include <bit>
+#include <map>
 #include <format>
 
 namespace {
 using namespace pack;
 
 void write(const fs::path& p, View bytes) {
-    if (!std::ofstream(p, std::ios::binary).write(bytes.data(), bytes.size())) error("Fixture write failed");
+    if (!Alpha::IO::OutputFile(p, Alpha::IO::binary).write(bytes.data(), bytes.size())) error("Fixture write failed");
 }
 
 void fixture() {

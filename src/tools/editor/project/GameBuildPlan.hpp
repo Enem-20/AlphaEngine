@@ -3,6 +3,7 @@
 #include "EditorProject.hpp"
 #include "PlatformProfiles.hpp"
 #include <cstdlib>
+#include <Alpha/Contracts/IO.hpp>
 
 namespace Editor {
 struct GameBuildPlan {
@@ -41,13 +42,17 @@ struct GameBuildPlan {
         return names;
     }
 
+    static std::string targetId(const std::string& base, const PlatformProfiles::Target& target) {
+        return target.externalTarget.empty() ? base + "-" + target.port.at("arch") : target.externalTarget;
+    }
+
     std::map<std::string, Recipe> recipes;
     GameBuildPlan(const EditorProject& project, const PlatformProfiles& model) {
         const Path package = "lib/cmake/AlphaEngine";
         const auto native = Path(project.sdk) / package;
         std::string source;
         if (!project.sdk.empty())
-            std::getline(std::ifstream(native / "EditorSource.txt"), source);
+            Alpha::IO::getline(Alpha::IO::InputFile(native / "EditorSource.txt"), source);
         const Path engine(source);
         const auto workflows = engine.is_absolute() ? presets(engine, "workflowPresets") : std::set<std::string>{};
         const auto available = presets(project.root, "configurePresets");
@@ -67,17 +72,21 @@ struct GameBuildPlan {
                     recipe.error = "Missing EditorTarget.cmake in " + key;
                 continue;
             }
-            const auto workflow = "sdk-" + base + "-release";
+            const auto& presetName = target.externalTarget.empty() ? base : target.externalTarget;
+            const auto workflow = "sdk-" + presetName + "-release";
             auto local = engine / "build" / workflow / "install" / package / "EditorTarget.cmake";
             if (engine.is_absolute() && file(local)) {
                 recipe.init = local;
                 continue;
             }
             const auto bundled = project.root / "external/preloaded/implibs/AlphaEngine" /
-                                 (base + "-" + target.port.at("arch")) / "release" / package;
-            auto preset = available.contains(base + "-release") ? base + "-release" : base;
+                                 targetId(base, target) / "release" / package;
+            auto preset = available.contains(presetName + "-release") ? presetName + "-release" : presetName;
             if (available.contains(preset) && file(bundled / "project/starter/PlatformProfiles.cmake")) {
                 recipe.preset = preset;
+            } else if (!target.externalTarget.empty()) {
+                // The standalone library SDK does not provide a game entry point.
+                recipe.error = "Set " + key + " to a game SDK with EditorTarget.cmake (" + presetName + ")";
             } else if (base != model.host && workflows.contains(workflow)) {
                 recipe.engine = engine;
                 recipe.init = local;
@@ -113,7 +122,8 @@ struct GameBuildPlan {
     }
 
     Job job(const EditorProject& project, const PlatformProfiles& model, const std::string& id, bool debug = false) const {
-        const auto& base = model.profiles.at(id).base;
+        const auto& profile = model.profiles.at(id);
+        const auto& base = profile.base;
         const auto& target = model.targets.at(base);
         const auto& recipe = recipes.at(base);
         Job result;
@@ -141,7 +151,18 @@ struct GameBuildPlan {
             args = {project.cmake, "-S", project.root.string(), "-G", "Ninja", "-C", recipe.init.string()};
         args.insert(args.end(), {"-B", result.directory.string(), debug ? "-DCMAKE_BUILD_TYPE=Debug" : "-DCMAKE_BUILD_TYPE=Release", "-DALPHA_EDITOR=OFF",
                                  "-DALPHA_GAME_PROFILE=" + id, "-DALPHA_EDITOR_BUILD_BASE=" + base,
-                                 "-DALPHA_MANAGED_TARGET=" + base + "-" + target.port.at("arch")});
+                                 "-DALPHA_MANAGED_TARGET=" + targetId(base, target)});
+        // Pass defaults too, so reverting a profile clears its previous CMake cache values.
+        if (target.desktopX64()) {
+            for (std::size_t i = 0; i < profile.compiler.size(); ++i) {
+                const auto& option = PlatformProfiles::compilerOptions[i];
+                if (debug && std::string_view(option.key) != "CPU") continue;
+                const auto value = option.values[profile.compiler[i]];
+                if (value == "NATIVE" && base != model.host)
+                    result.error = "Select an explicit CPU profile for cross-compiling " + id;
+                args.push_back(std::string("-DALPHA_") + option.key + "=" + std::string(value));
+            }
+        }
         if (debug) args.insert(args.end(), {"-DALPHA_OPTIMIZATION=DEBUG", "-DALPHA_LTO=OFF"});
         result.compile = {project.cmake, "--build", result.directory.string(), "--target",
                           project.name + target.suffix};

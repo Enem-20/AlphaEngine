@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Contracts/IO.hpp>
 #include "BuildCleanup.hpp"
 #include "GameBuildPlan.hpp"
 
@@ -22,9 +23,9 @@ inline Alpha::Engine::Status checkBuildSelection(const std::filesystem::path& ro
     const auto empty = directory("empty"), missing = directory("missing"), cli = base / "linux-release";
     auto cache = [&](const fs::path& path, const fs::path& home) {
         fs::create_directories(path, ec);
-        std::ofstream(path / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << home.generic_string()
+        Alpha::IO::OutputFile(path / "CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << home.generic_string()
             << "\nCMAKE_CACHEFILE_DIR:INTERNAL=" << path.generic_string() << '\n';
-        std::ofstream(path / "output.bin") << "data";
+        Alpha::IO::OutputFile(path / "output.bin") << "data";
     };
     auto kept = [](const fs::path& path) { return fs::is_regular_file(path / "output.bin"); };
     auto progress = [](const auto&) {};
@@ -48,11 +49,11 @@ inline Alpha::Engine::Status checkBuildSelection(const std::filesystem::path& ro
     const auto foreign = directory("foreign"), loose = directory("loose");
     cache(foreign, cli);
     fs::create_directories(loose, ec);
-    std::ofstream(loose / "source.cpp") << "user file";
+    Alpha::IO::OutputFile(loose / "source.cpp") << "user file";
     if (plan.select({foreign}) || plan.select({loose}) || !fs::exists(loose / "source.cpp"))
         return fail("Accepted foreign or unmarked build directory");
     cache(foreign, project.root);
-    std::ofstream(foreign / "CMakeCache.txt", std::ios::app)
+    Alpha::IO::OutputFile(foreign / "CMakeCache.txt", Alpha::IO::app)
         << "CMAKE_CACHEFILE_DIR:INTERNAL=" << cli.generic_string() << '\n';
     if (plan.select({foreign})) return fail("Accepted a cache from a different binary directory");
 

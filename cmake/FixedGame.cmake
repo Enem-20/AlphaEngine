@@ -40,6 +40,7 @@ function(alpha_fixed_headers sdk)
         configure_file("${engine}/${header}" "${sdk}/detail/${name}" COPYONLY)
     endforeach()
     foreach(header IN ITEMS core/Basis.hpp core/FrameClock.hpp core/FrameProfiler.hpp core/GameApplication.hpp core/GameList.hpp core/Point2D.hpp
+            core/TextStream.hpp
             core/SimulationFeatures.hpp core/AdaptiveUpdate.hpp core/Datagram.hpp core/Authority.hpp core/Replication.hpp
             core/NetworkSession.hpp core/NetworkCharacter.hpp core/NetworkMetrics.hpp core/NetworkProfile.hpp
             core/NetworkDelta.hpp core/NetworkSimulation.hpp
@@ -49,13 +50,14 @@ function(alpha_fixed_headers sdk)
             scene/BehaviorTrace.hpp
             graphics/LightSettings2D.hpp graphics/SpriteLighting2D.hpp graphics/LightShader2D.hpp
             graphics/PlayerInput2D.hpp graphics/Display2D.hpp graphics/DialogueInput.hpp graphics/SpriteBatch2D.hpp graphics/SceneLights2D.hpp graphics/SpriteShadow2D.hpp
-            graphics/PanelCanvas.hpp graphics/PanelData.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/BehaviorCall.hpp scene/SystemOrder.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
+            graphics/PanelCanvas.hpp graphics/PanelData.hpp graphics/PanelLayout.hpp graphics/PanelWidgets.hpp graphics/WidgetStyle.hpp graphics/PanelStyleSheet.hpp platform/desktop/Gamepad.hpp scene/Dialogue.hpp scene/FixedDialogue.hpp scene/SceneApplication.hpp scene/BehaviorCall.hpp scene/SystemOrder.hpp scene/Archetype.hpp scene/SceneResources.hpp scene/SceneStorage.hpp scene/SceneSelection.hpp graphics/PlayerPorts.hpp graphics/WidgetLayout.hpp
             graphics/BitmapFont.hpp graphics/FontText.hpp graphics/FixedFont.hpp graphics/WidgetCanvas.hpp graphics/DialogueView.hpp graphics/CameraProjection2D.hpp graphics/Motion2D.hpp graphics/LightField2D.hpp graphics/LightShaft2D.hpp graphics/ShadowMap2D.hpp graphics/Visibility2D.hpp graphics/FixedVisibility2D.hpp
             scene/SpatialIndex.hpp scene/SceneSpatial.hpp physics/PhysicsQueries.hpp physics/CharacterController3D.hpp physics/NavMesh.hpp
             physics/AdvancedPhysics.hpp physics/CollisionIndex.hpp physics/CollisionGeometry.hpp physics/PhysicsJoints.hpp physics/PhysicsComponents.hpp
             physics/AI.hpp physics/NavDynamic.hpp physics/NpcComponents.hpp physics/NpcCrowd.hpp physics/NpcNavigation.hpp physics/NpcSystem.hpp
             physics/PhysicsEffects.hpp physics/SceneEffects.hpp
             physics/CharacterMotor.hpp physics/CharacterMotorSystem.hpp graphics/AnimationMotionLink.hpp graphics/CharacterLod.hpp
+            physics/CharacterLocomotion.hpp graphics/Spline3D.hpp graphics/CameraRig3D.hpp graphics/CameraMotion3D.hpp graphics/CameraRigSystem.hpp
             core/Simulation.hpp core/InputReplay.hpp graphics/RenderInterpolation.hpp
             physics/PhysicsScalar.hpp physics/PortableContact.hpp physics/PortablePhysics.hpp physics/PortableScene.hpp
             physics/RigidBody.hpp physics/Physics2D.hpp physics/Physics3D.hpp physics/NativeScene.hpp physics/ScenePhysics.hpp physics/PhysicsReplacement.hpp physics/Controller2D.hpp physics/Interaction2D.hpp
@@ -191,6 +193,40 @@ function(alpha_portable_game target)
     alpha_game_scripts(${target} "${generated}" "${game_LUA}")
 endfunction()
 
+# Return a constexpr reference to a zero-terminated char array. #embed emits
+# unsigned bytes, so direct initialization of signed char would reject UTF-8.
+function(alpha_embed_text out path base)
+    set(expression [=[
+[]() -> const auto& {
+    constexpr unsigned char bytes[]{
+#embed @resource@ suffix(,)
+        0};
+    struct Text { char data[sizeof bytes]; };
+    static constexpr auto text = __builtin_bit_cast(Text, bytes);
+    return text.data;
+}()]=])
+    if(CMAKE_CXX_COMPILER_LOADED AND NOT DEFINED ALPHA_HAS_EMBED_TEXT)
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        if(NOT CMAKE_CXX_STANDARD)
+            set(CMAKE_CXX_STANDARD 23)
+        endif()
+        set(resource "__FILE__ limit(1)")
+        string(CONFIGURE "constexpr auto& text = ${expression};" probe @ONLY)
+        check_cxx_source_compiles("${probe}" ALPHA_HAS_EMBED_TEXT)
+    endif()
+    cmake_path(ABSOLUTE_PATH base BASE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" NORMALIZE)
+    file(RELATIVE_PATH relative "${base}" "${path}")
+    if(ALPHA_HAS_EMBED_TEXT AND EXISTS "${path}" AND NOT relative MATCHES "[\"@\r\n\\\\]")
+        # Compiler depfiles track changes without reconfiguring the project.
+        set(resource "\"${relative}\"")
+        string(CONFIGURE "${expression}" source @ONLY)
+    else()
+        set(source "")
+    endif()
+    set(${out} "${source}" PARENT_SCOPE)
+endfunction()
+
 function(alpha_game_scripts target generated directory)
     target_include_directories(${target} PRIVATE "${generated}")
     set(scripts "")
@@ -213,7 +249,6 @@ function(alpha_game_scripts target generated directory)
     set(used "")
     foreach(file IN LISTS scripts)
         set(path "${directory}/${file}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
         string(REGEX REPLACE "[.]lua$" "" id "${file}")
         string(MAKE_C_IDENTIFIER "${id}" id)
         if(id MATCHES "^(lookup|count|Script|entries|sourcePrefix)$")
@@ -226,9 +261,15 @@ function(alpha_game_scripts target generated directory)
         string(HEX "${file}" key)
         string(REGEX REPLACE "(..)" "\\\\x\\1" key "${key}")
         string(APPEND index "    {\"${key}\", ${id}},\n")
-        file(READ "${path}" data HEX)
-        string(REGEX REPLACE "(..)" "\\\\x\\1" data "${data}")
-        string(APPEND embedded "inline constexpr char ${id}[] = \"${data}\";\n")
+        alpha_embed_text(data "${path}" "${generated}/Alpha/Engine")
+        if(data)
+            string(APPEND embedded "inline constexpr auto& ${id} = ${data};\n")
+        else()
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+            file(READ "${path}" data HEX)
+            string(REGEX REPLACE "(..)" "\\\\x\\1" data "${data}")
+            string(APPEND embedded "inline constexpr char ${id}[] = \"${data}\";\n")
+        endif()
     endforeach()
     string(APPEND embedded "inline constexpr unsigned count = ${script_count};\n"
         "struct Script { const char* name; const char* source; };\n"

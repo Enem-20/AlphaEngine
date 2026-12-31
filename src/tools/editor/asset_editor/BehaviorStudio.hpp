@@ -352,6 +352,7 @@ class BehaviorStudio {
                 ui.fill({b.x, b.y + 24, width, 2}, Palette::success);
             }
             if (selection_.contains(i)) ui.outline(b, Palette::focus);
+            if (sample && sample->breakNode == i) ui.fill({b.x, b.y, 5, 26}, Palette::warning);
             if (!writes(n.op)) {
                 auto port = item.output();
                 auto kind = resultKind(n, fields_, inspector_.catalog);
@@ -466,7 +467,9 @@ class BehaviorStudio {
     }
 
   public:
-    void trace(std::shared_ptr<Alpha::Engine::BehaviorTrace::Recorder> t) { debug_.trace(std::move(t)); }
+    void trace(std::shared_ptr<Alpha::Engine::BehaviorTrace::Recorder> t, Behavior::Debugger::Attach attach = nullptr) {
+        debug_.trace(std::move(t), attach);
+    }
     Status open(const std::filesystem::path& root, const std::filesystem::path& path,
                 std::span<const ComponentSource> sources, StudioFiles* files = nullptr) {
         doc_.files = files;
@@ -546,9 +549,17 @@ class BehaviorStudio {
         auto sample = debug_.sample(dirty());
         ui.region(graph, -panX_, -panY_, graph.w, graph.h, [&] { canvas(ui, sample); });
         Box area{ui.width - 286, 92, 276, graph.h};
-        if (debug_.visible())
-            debug_.draw(ui, area, dirty(), selected_);
-        else
+        if (debug_.visible()) {
+            debug_.draw(ui, area, dirty(), selected_, &doc_.value);
+            const auto focus = debug_.takeFocus();
+            if (!dirty() && focus >= 0 && focus < int(doc_.value.nodes.size())) {
+                selected_ = focus;
+                selection_.only(focus);
+                const auto& node = doc_.value.nodes[focus];
+                panX_ = std::clamp((graph.w - width) / 2 - node.x, -10000, 10000);
+                panY_ = std::clamp((graph.h - 60) / 2 - node.y, -10000, 10000);
+            }
+        } else
             properties(ui, area);
         ui.text({12, ui.height - 70, ui.width - 20, 28},
                 "Drag to select   /   Shift add   /   Ctrl toggle   /   Drag port to create   /   Drop wire on space to detach"

@@ -36,6 +36,8 @@ void route() {
     CHECK(sized.fitsPeak() && sized.index == 96 && sized.largest == 4096);
     CHECK(!open.forecast(4096, true).fitsOne());
     CHECK(!open.forecast(8192, true).fitsPeak());
+    CHECK(open.forecast(8192, true, 1).peak == 96 + 4096);
+    CHECK(open.forecast(65536, true, 9).peak == 96 + 8 * 4096);
     CHECK(open.forecast(8192, false).fitsPeak());
 }
 void packed() {

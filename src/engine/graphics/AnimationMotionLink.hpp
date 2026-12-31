@@ -3,6 +3,10 @@
 
 #include <Alpha/Engine/AnimationMotion.hpp>
 #include <Alpha/Engine/Animator.hpp>
+#include <Alpha/Engine/SimulationFeatures.hpp>
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+#include <Alpha/Engine/CharacterLocomotion.hpp>
+#endif
 
 namespace Alpha::Engine::Animation {
 // The policy is independent of the movement source. A custom controller can
@@ -91,4 +95,33 @@ struct MotionLink {
         return fallback;
     }
 };
+
+#if ALPHA_HAS_CHARACTER_LOCOMOTION
+// An authored graph consumes input 3 directly. An automatic graph can add
+// named clips one by one and use the usual MotionLink targets for the rest.
+struct LocomotionBinding {
+    const Physics::CharacterLocomotion* control;
+    bool changed(const Animator& animator) const {
+        return control && (!control->publishState || animator.input3 != float(control->state()));
+    }
+    void publish(Animator& animator) const {
+        if (control && control->publishState) animator.input3 = float(control->state());
+    }
+    Target target(const auto& rig, Target fallback) const {
+        if (!control) return fallback;
+        using State = Physics::CharacterLocomotion::State;
+        auto prefer = [&](const char* name, const char* lower) {
+            Target value{};
+            return rig.find(name, value) || rig.find(lower, value) ? value : fallback;
+        };
+        switch (control->state()) {
+        case State::DoubleJump: return prefer("DoubleJump", "doublejump");
+        case State::Fall: return prefer("Fall", "fall");
+        case State::Slide: return prefer("Slide", "slide");
+        case State::Dash: return prefer("Dash", "dash");
+        default: return fallback;
+        }
+    }
+};
+#endif
 }

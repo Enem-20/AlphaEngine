@@ -182,10 +182,23 @@ public:
         requested_ = true;
         return true;
     }
-    Alpha::Engine::Status save() {
-        if (saved_.tab == tab_ && saved_.view == profiler_.view() && saved_.hottest == profiler_.hottest()) return {};
-        saved_ = {tab_, std::string(profiler_.view()), profiler_.hottest()};
-        return saved_.save(path_);
+    void restoreTabs(DockGroups& groups) {
+        for (const auto& place : saved_.layout) {
+            if (place.id.empty()) continue;
+            auto& group = groups.at(place.site);
+            group.tabs.push_back(place.id);
+            if (place.selected) group.select(place.id);
+            relocated(place.id, true);
+        }
+    }
+    Alpha::Engine::Status save(const DockGroups* groups = nullptr) {
+        auto layout = groups ? DockPreference::capture(*groups) : saved_.layout;
+        if (saved_.tab == tab_ && saved_.view == profiler_.view() && saved_.hottest == profiler_.hottest() &&
+            saved_.layout == layout) return {};
+        DockPreference next{tab_, std::string(profiler_.view()), profiler_.hottest(), std::move(layout)};
+        if (auto s = next.save(path_); !s) return s;
+        saved_ = std::move(next);
+        return {};
     }
     void begin(bool modal, bool terminalShortcut) {
         debugBox_ = {};

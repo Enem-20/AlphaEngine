@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.28)
+set(prefix "${BUILD}/dos consumer/install")
+set(example "${BUILD}/dos consumer/project")
+set(package "${prefix}/lib/cmake/AlphaEngine")
+execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BUILD}" --prefix "${prefix}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${prefix}/examples/DOS" -B "${example}" -G "${GENERATOR}"
+    "-DCMAKE_TOOLCHAIN_FILE=${package}/Toolchain.cmake" "-DAlphaEngine_DIR=${package}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${example}" --target PixelRelay COMMAND_ERROR_IS_FATAL ANY)
+file(SIZE "${example}/bin/RELAY.COM" size)
+if(NOT size OR size GREATER 65280)
+    message(FATAL_ERROR "Invalid installed DOS game size: ${size}")
+endif()

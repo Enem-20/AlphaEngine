@@ -1,8 +1,7 @@
 #include <Alpha/Engine/Authoring/EditorLayoutSource.hpp>
 #include "CanvasTemplates.hpp"
 #include <charconv>
-#include <fstream>
-#include <iostream>
+#include <Alpha/Contracts/IO.hpp>
 #include <set>
 
 namespace {
@@ -243,27 +242,27 @@ public:
 }
 
 int canvas(std::string_view mode, const char* path) {
-    std::ifstream input(path, std::ios::binary);
+    Alpha::IO::InputFile input(path, Alpha::IO::binary);
     if (!input) return 1;
-    const std::string data{std::istreambuf_iterator<char>(input), {}};
+    const std::string data = input.rest();
     Value document;
     if (std::string_view(path).ends_with(".json")) {
         auto parsed = Codec{}.parse(data);
         if (!parsed) {
-            std::cerr << parsed.error() << '\n';
+            Alpha::IO::err() << parsed.error() << '\n';
             return 1;
         }
         document = std::move(*parsed);
     } else if (!HeaderReader(data).parse(document)) {
-        std::cerr << "Unsupported C++ UI logic or format. Only generated headers with literal properties can be converted: " << path << '\n';
+        Alpha::IO::err() << "Unsupported C++ UI logic or format. Only generated headers with literal properties can be converted: " << path << '\n';
         return 1;
     }
     auto result = mode == "canvas-read" ? Codec{}.serialize(document)
                                         : Alpha::Engine::Authoring::EditorLayoutSource::compile(document);
     if (!result) {
-        std::cerr << result.error() << '\n';
+        Alpha::IO::err() << result.error() << '\n';
         return 1;
     }
-    std::cout << *result;
-    return std::cout ? 0 : 1;
+    Alpha::IO::out() << *result;
+    return Alpha::IO::out() ? 0 : 1;
 }

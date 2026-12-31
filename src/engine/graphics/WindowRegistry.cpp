@@ -24,7 +24,7 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
         [](void* data, bool focused) noexcept {
             auto& self = registry(data);
             std::shared_lock lock(self.mutex_);
-            return focused ? self.focus_ : self.primary_;
+            return focused ? (self.muted_ ? WindowId{} : self.focus_) : self.primary_;
         },
         [](void* data, WindowId id, WindowInfo* out, CopyTitle copy, void* target) noexcept {
             auto& self = registry(data);
@@ -32,6 +32,7 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
             const auto it = self.entries_.find(id);
             if (it == self.entries_.end() || it->second.closed) return false;
             if (out) *out = it->second.info;
+            if (out && self.muted_) out->focused = false;
             if (copy) copy(target, it->second.title.c_str());
             return true;
         },
@@ -39,6 +40,7 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
             if (key <= 0 || static_cast<std::size_t>(key) >= WindowInput::keyCount) return false;
             auto& self = registry(data);
             std::shared_lock lock(self.mutex_);
+            if (self.muted_) return false;
             const auto it = self.entries_.find(id);
             if (it == self.entries_.end() || it->second.closed) return false;
             const auto& input = it->second.input;
@@ -69,6 +71,7 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
             const auto it = self.entries_.find(id);
             if (it == self.entries_.end() || it->second.closed) return false;
             *out = it->second.pointer;
+            if (self.muted_) *out = {.drawableWidth = out->drawableWidth, .drawableHeight = out->drawableHeight};
             return true;
         },
         [](void* data, WindowId id, const char* title, std::uint32_t width, std::uint32_t height,
@@ -81,11 +84,17 @@ WindowRegistry::WindowRegistry(std::atomic_bool& quit)
             std::shared_lock lock(self.mutex_);
             const auto it = self.entries_.find(id);
             if (it == self.entries_.end() || it->second.closed) return false;
-            *out = it->second.input;
+            if (self.muted_) *out = {};
+            else *out = it->second.input;
             return true;
         }}, quit_(quit) {}
 
 WindowRegistry::~WindowRegistry() = default;
+
+void WindowRegistry::muteInput(bool muted) {
+    std::unique_lock lock(mutex_);
+    muted_ = muted;
+}
 
 WindowId WindowRegistry::add(const char* title, std::uint32_t width, std::uint32_t height,
                              WindowPresentation requested) {

@@ -65,7 +65,7 @@ class EventLoopImpl {
     static inline thread_local std::size_t _currentThread = 0;
     WorkQueue _queue;
     WorkQueue _events;
-    std::list<std::move_only_function<void()>> _repeatable;
+    std::list<Threading::Task> _repeatable;
     alignas(64) std::atomic_size_t _outstanding{};
     alignas(64) std::atomic<std::uint32_t> _generation{};
 
@@ -106,7 +106,7 @@ class EventLoopImpl {
     }
 
 public:
-    void push(std::move_only_function<void()> task, WorkQueue* target = nullptr) {
+    void push(Threading::Task task, WorkQueue* target = nullptr) {
         if (!task) return;
         _outstanding.fetch_add(1, std::memory_order_relaxed);
         (target ? *target : _queue).push({std::move(task), {}});
@@ -114,11 +114,11 @@ public:
         else wake();
     }
 
-    void pushEvent(std::move_only_function<void()> event) {
+    void pushEvent(Threading::Task event) {
         if (event) _events.push({std::move(event), {}});
     }
 
-    std::move_only_function<void()> extract() {
+    Threading::Task extract() {
         Work work;
         if (!_queue.pop(work)) return {};
         finish();
@@ -132,7 +132,7 @@ public:
             _repeatable.emplace_back();
             _repeatable.back().swap(event.single);
         }
-        std::list<std::move_only_function<void()>> active;
+        std::list<Threading::Task> active;
         active.splice(active.end(), _repeatable);
         for (auto& fn : active) fn();
         _repeatable.splice(_repeatable.begin(), active);
@@ -223,12 +223,12 @@ public:
 EventLoop::EventLoop() : _impl(std::make_unique<EventLoopImpl>()) {}
 EventLoop::~EventLoop() = default;
 
-void EventLoop::push(std::move_only_function<void()> task) { _impl->push(std::move(task)); }
-void EventLoop::pushEvent(std::move_only_function<void()> event) { _impl->pushEvent(std::move(event)); }
+void EventLoop::push(Threading::Task task) { _impl->push(std::move(task)); }
+void EventLoop::pushEvent(Threading::Task event) { _impl->pushEvent(std::move(event)); }
 void EventLoop::execute() { _impl->execute(); }
-std::move_only_function<void()> EventLoop::extract() { return _impl->extract(); }
+Threading::Task EventLoop::extract() { return _impl->extract(); }
 
-void EventLoop::pushTo(WorkQueue& target, std::move_only_function<void()> task) {
+void EventLoop::pushTo(WorkQueue& target, Threading::Task task) {
     _impl->push(std::move(task), &target);
 }
 

@@ -59,15 +59,20 @@ inline void worldAssetPaths(const auto& object, auto visit) {
 }
 } // namespace detail
 
-// A single request can be in flight. A slot owns the sorted prefix of its
-// dependency list already acquired, plus the pending key when loading. All
-// bookkeeping is bounded by the resident window rather than the map size.
-template <unsigned Slots, class Loader> class WorldAssets {
+// The tail of each acquired prefix holds at most two pending keys. Publish
+// in list order even if the second worker finishes decoding first.
+template <unsigned Slots, class Loader, class Companion = void> class WorldAssets {
     static_assert(Slots > 0);
     static constexpr unsigned empty = ~0u;
     struct Slot {
         unsigned id{empty}, count{};
-        bool loading{}, retain{};
+        unsigned char loading{};
+        bool retain{};
+        unsigned char cancelled{};
+        unsigned ready() const {
+            if constexpr (std::is_void_v<Companion>) return count - loading;
+            else return count - loading - cancelled;
+        }
     } slots_[Slots];
     const WorldAssetPlan* plan_{};
     // One compact allocation for each traveller with stream-owned assets.
@@ -85,7 +90,7 @@ template <unsigned Slots, class Loader> class WorldAssets {
     Claim* claims_{};
     unsigned loading_{empty};
     bool changed_{}, cancelling_{}, drainingDetail_{};
-    detail::AssetTransfers<Loader> transfers_;
+    detail::AssetTransfers<Loader, Companion> transfers_;
     static constexpr bool demand = requires(Loader& loader) { loader.attach(nullptr, nullptr); };
     static constexpr bool reuse = GameLimits::dynamic;
     struct Empty {};
@@ -111,7 +116,7 @@ template <unsigned Slots, class Loader> class WorldAssets {
     }
     bool held(unsigned key) const {
         for (const auto& s : slots_)
-            if (s.id != empty && owns(plan_->region(s.id).first(s.count - unsigned(s.loading)), key)) return true;
+            if (s.id != empty && owns(plan_->region(s.id).first(s.ready()), key)) return true;
         for (auto* c = claims_; c; c = c->next)
             if (c->owns(key, true)) return true;
         return false;
@@ -245,12 +250,15 @@ template <unsigned Slots, class Loader> class WorldAssets {
         return result;
     }
     Result<bool> prepareFiles(Slot& s, std::span<const unsigned> list, detail::AssetFrame& frame, bool cancel) {
-        if (s.loading) {
+        while (s.loading) {
+            if (!frame.available()) return false;
+            const auto key = list[s.count - s.loading];
             ++frame.count;
-            auto done = transfers_.poll(list[s.count - 1], cancel);
+            auto done = transfers_.poll(key, cancel);
             if (!done || !*done) return done;
-            s.loading = false;
-            if (!cancel) publish(list[s.count - 1]);
+            --s.loading;
+            if (!cancel) publish(key);
+            else if constexpr (!std::is_void_v<Companion>) ++s.cancelled;
         }
         if (cancel) return true;
         while (s.count < list.size()) {
@@ -267,7 +275,18 @@ template <unsigned Slots, class Loader> class WorldAssets {
             auto started = transfers_.begin(key);
             if (!started) return fail(started.error());
             ++s.count;
-            s.loading = true;
+            s.loading = 1;
+            if constexpr (!std::is_void_v<Companion>) {
+                if (s.count == list.size() || !frame.available()) return false;
+                const auto next = list[s.count];
+                const auto& item = plan_->assets[next];
+                if (optional(item) || held(next) || !transfers_.fits(item)) return false;
+                if constexpr (demand || reuse) if (details_.status(next) != AssetState::Unknown) return false;
+                ++frame.count;
+                if (auto companion = transfers_.begin(next, true); !companion) return fail(companion.error());
+                ++s.count;
+                ++s.loading;
+            }
             return false;
         }
         return true;
@@ -275,7 +294,8 @@ template <unsigned Slots, class Loader> class WorldAssets {
     void release(unsigned id) {
         for (auto& s : slots_) {
             if (s.id != id) continue;
-            if (s.loading) { transfers_.finish(); s.loading = false; }
+            if (s.loading) { transfers_.finish(); s.loading = 0; }
+            s.cancelled = 0;
             const auto list = plan_->region(id);
             while (s.count) {
                 auto key = list[--s.count];
@@ -295,8 +315,7 @@ template <unsigned Slots, class Loader> class WorldAssets {
     WorldAssets& operator=(const WorldAssets&) = delete;
     ~WorldAssets() { close(); }
     void relocate(auto& runtime) noexcept {
-        if constexpr (requires { transfers_.loader().relocate(runtime); })
-            if (plan_) transfers_.loader().relocate(runtime);
+        if (plan_) transfers_.relocate(runtime);
     }
 
     Status open(auto& runtime, const WorldAssetPlan& plan, unsigned count) {
@@ -448,8 +467,7 @@ template <unsigned Slots, class Loader> class WorldAssets {
             for (auto item : c->keys()) if (!item.ready) return true;
         return false;
     }
-    // Share the one physical transfer channel. A pending region can wait
-    // on a traveller read, but never starts a second read in that interval.
+    // Traveller and detail requests use the primary channel exclusively.
     Status advance(bool busy) {
         if (!plan_) return {};
         if (loading_ != empty) {

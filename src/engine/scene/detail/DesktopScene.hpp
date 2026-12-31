@@ -13,6 +13,8 @@ public:
     explicit DesktopScene(World& world) noexcept : world_(&world) {}
     [[nodiscard]] Status beginGameScope();
     [[nodiscard]] Status endGameScope();
+    [[nodiscard]] Status withGameView(bool visible, void* context, bool (*owns)(void*, std::uint64_t), Status (*tick)(void*));
+    [[nodiscard]] bool gameViewVisible() const noexcept;
     [[nodiscard]] Result<unsigned> reloadBehaviour(std::string_view language, std::string_view path,
                                                    std::string_view source, float dt);
     [[nodiscard]] Status clearBehaviourSources(std::string_view language, bool pin);

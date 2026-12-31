@@ -56,6 +56,11 @@ struct World {
         std::vector<Codecs::iterator> codecs;
         SceneResources cache;
         std::unique_ptr<FrameLayers<RuntimeResources>> layers;
+        std::unique_ptr<FrameLayers<RuntimeResources>> preview;
+        std::vector<Plugin*> background;
+        bool hidden{};
+        void* context{};
+        bool (*owns)(void*, std::uint64_t){};
     };
     std::unique_ptr<GameScope> gameScope;
     const ComponentFactory* gameComponents{};
@@ -73,10 +78,10 @@ struct World {
     Result<const Codecs::value_type*> registerCodec(ComponentCodec codec);
     Status resolveComponent(std::string& type);
     Status update(float dt, FrameUpdate update);
-    Status advanceScripts(float dt);
+    Status advanceScripts(float dt, GameInput input);
     Status runFrame(float dt, FrameUpdate update);
     Status presentFrame(float dt);
-    Status prepareLayers();
+    Status prepareLayers(GameInput input);
 };
 
 }

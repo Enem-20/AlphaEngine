@@ -1,7 +1,8 @@
 #include "PortableLua.hpp"
 #include "../Lifecycle.hpp"
-#if !defined(ALPHA_PS1)
+#if !defined(ALPHA_PS1) && !defined(ALPHA_LUA51) && !defined(ALPHA_ANDROID_LUAJIT)
 #include "../DebugHook.hpp"
+#define ALPHA_LUA_DEBUG_HOOK 1
 #endif
 #include <Alpha/Contracts/Reflection.hpp>
 #include <string>
@@ -15,7 +16,12 @@
 extern "C" {
 #include <lua.h>
 #if !defined(ALPHA_PS1)
+#if !defined(ALPHA_LUA51)
 #include <luajit.h>
+#if defined(ALPHA_GAME_JIT)
+#include <lualib.h>
+#endif
+#endif
 #include <lauxlib.h>
 #endif
 }
@@ -29,19 +35,22 @@ constexpr unsigned budget = 50000;
 using portable::error;
 
 void timeout(lua_State* vm, [[maybe_unused]] lua_Debug* record) {
-#if !defined(ALPHA_PS1)
+#if defined(ALPHA_LUA_DEBUG_HOOK)
     if (record->event == LUA_HOOKLINE) return LuaDebug::DebugHook::trace(vm, record);
 #endif
     error(vm, "Lua instruction limit exceeded");
 }
 
-void installHook(lua_State* vm) {
-    int mask = LUA_MASKCOUNT;
-#if !defined(ALPHA_PS1)
-    if (LuaDebug::DebugHook::active()) mask |= LUA_MASKLINE;
-#endif
-    lua_sethook(vm, timeout, mask, budget);
+#if defined(ALPHA_GAME_JIT)
+int initializeJit(lua_State* vm) {
+    // Initialize CPU flags and trace thresholds without exposing jit controls.
+    lua_pushcfunction(vm, luaopen_jit);
+    lua_call(vm, 0, 0);
+    lua_pushnil(vm);
+    lua_setglobal(vm, LUA_JITLIBNAME);
+    return 0;
 }
+#endif
 
 float number(lua_State* vm, int slot) {
     const float value = static_cast<float>(lua_tonumber(vm, slot));
@@ -488,7 +497,25 @@ int loadLiveBindings(lua_State* vm) {
 }
 #endif
 
+struct GraphCall {
+    const char* name;
+    const float* args;
+    unsigned count;
+    float result;
+    static int run(lua_State*);
+};
+
+#if defined(LUAJIT_VERSION)
+constexpr int graphSlot = static_cast<int>(Event::OnDestroy) + 2;
+#endif
+
 int cacheHooks(lua_State* vm) {
+#if defined(LUAJIT_VERSION)
+    // lua_cpcall creates a new C closure per invocation. Cache this one in
+    // the protected setup phase so even a long series of calls fits 64 KiB.
+    lua_pushcfunction(vm, GraphCall::run);
+    lua_rawseti(vm, LUA_REGISTRYINDEX, graphSlot);
+#endif
     lua_getfield(vm,LUA_REGISTRYINDEX,"widgets");
     if (!lua_isnil(vm,-1)) {
         lua_getglobal(vm,"Update");
@@ -648,10 +675,19 @@ int PortableLua::prepare(lua_State* vm) {
 #if !defined(ALPHA_PS1)
 Status PortableLua::checkSyntax(const char* source, std::size_t size) {
     if (!source) return fail("Missing Lua source");
+#if defined(ALPHA_LUA51)
+    // Lua 5.1 has no text-only mode. Match open() before loading a chunk.
+    if (size && *source == 27) return fail("Expected Lua source");
+#endif
     auto* vm = luaL_newstate();
     if (!vm) return fail("Insufficient Lua memory");
     Status result;
-    if (luaL_loadbufferx(vm, source, size, "=source", "t")) {
+#if defined(ALPHA_LUA51)
+    const auto invalid = luaL_loadbuffer(vm, source, size, "=source");
+#else
+    const auto invalid = luaL_loadbufferx(vm, source, size, "=source", "t");
+#endif
+    if (invalid) {
         const char* error = lua_tostring(vm, -1);
         result = fail(error ? error : "Lua syntax error");
     }
@@ -666,6 +702,33 @@ Status PortableLua::failure() {
     error_[sizeof(error_) - 1] = 0;
     lua_pop(vm_, 1);
     return fail(error_);
+}
+
+#if !defined(ALPHA_PS1)
+Status PortableLua::openTrusted(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target) {
+    if (vm_) return fail("Lua state already open");
+#if defined(ALPHA_GAME_JIT) && defined(ALPHA_LUA_DEBUG_HOOK)
+    trusted_ = !LuaDebug::DebugHook::active();
+#elif defined(ALPHA_GAME_JIT)
+    trusted_ = true;
+#endif
+    auto result = open(memory, capacity, source, size, target);
+    if (!result) trusted_ = false;
+    return result;
+}
+#endif
+
+inline void PortableLua::resetBudget() {
+#if defined(ALPHA_GAME_JIT)
+    if (trusted_) return;
+#endif
+#if defined(ALPHA_LUA_DEBUG_HOOK)
+    // The debug session is chosen once on the first VM initialization.
+    static const int mask = LUA_MASKCOUNT | (LuaDebug::DebugHook::active() ? LUA_MASKLINE : 0);
+#else
+    constexpr int mask = LUA_MASKCOUNT;
+#endif
+    lua_sethook(vm_, timeout, mask, budget);
 }
 
 Status PortableLua::open(void* memory, unsigned capacity, const char* source, unsigned size, Transform& target,
@@ -709,24 +772,27 @@ Status PortableLua::open(void* memory, unsigned capacity, const char* source, un
         release();
         return fail("Insufficient Lua memory");
     }
-#if !defined(ALPHA_PS1)
-    luaJIT_setmode(vm_, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+#if defined(LUAJIT_VERSION)
+    if (!trusted_) luaJIT_setmode(vm_, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+#endif
+#if defined(ALPHA_GAME_JIT)
+    if (trusted_ && lua_cpcall(vm_, initializeJit, nullptr)) {
+        auto result = failure();
+        release();
+        return result;
+    }
 #endif
     const auto original = target;
     Source input{source, size};
     Instance instance{target, deferred, widgets, links};
     const char* name = "game";
-#if !defined(ALPHA_PS1)
-    std::string chunk;
-    if (LuaDebug::DebugHook::active()) {
-        const auto id = path.file && *path.file
-            ? LuaDebug::portableKey(path.file, path.directory ? path.directory : "")
-            : LuaDebug::key({source, size});
-        chunk = "@alpha:" + std::to_string(id);
-        name = chunk.c_str();
-    }
+#if defined(ALPHA_LUA_DEBUG_HOOK)
+    const auto chunk = LuaDebug::DebugHook::portableChunk(path.file, path.directory, source, size);
+    if (!chunk.empty()) name = chunk.c_str();
+#elif !defined(ALPHA_PS1)
+    if (path.file && *path.file) name = path.file;
 #endif
-    installHook(vm_);
+    resetBudget();
     const bool failed = lua_cpcall(vm_, prepare, &instance) || (widgets && lua_cpcall(vm_,loadWidgets,nullptr));
 #if !defined(ALPHA_PS1)
     // The first mount and its bindings must already see the previous values.
@@ -761,7 +827,7 @@ Status PortableLua::event(Event event, float dt) {
     const int id = static_cast<int>(event) + 1;
     lua_rawgeti(vm_, LUA_REGISTRYINDEX, id);
     if (lua_isnil(vm_, -1)) { lua_pop(vm_, 1); return {}; }
-    installHook(vm_);
+    resetBudget();
     const int nargs = LuaLifecycle::arguments(vm_, event, dt);
     if (lua_pcall(vm_, nargs, 0, 0)) return failure();
     return {};
@@ -791,30 +857,38 @@ Status PortableLua::update(float dt) {
     return event(Event::Update, dt);
 }
 
+int GraphCall::run(lua_State* vm) {
+    auto& c = *static_cast<GraphCall*>(lua_touserdata(vm, 1));
+    lua_getglobal(vm, c.name);
+    if (!lua_isfunction(vm, -1)) {
+        lua_pushliteral(vm, "Missing Lua graph function");
+        return lua_error(vm);
+    }
+    for (unsigned i = 0; i < c.count; ++i) lua_pushnumber(vm, c.args[i]);
+    lua_call(vm, int(c.count), 1);
+    if (lua_type(vm, -1) != LUA_TNUMBER) {
+        lua_pushliteral(vm, "Lua graph function must return a number");
+        return lua_error(vm);
+    }
+    c.result = float(lua_tonumber(vm, -1));
+    return 0;
+}
+
 Result<float> PortableLua::invoke(const char* name, const float* args, unsigned count) {
     if (!vm_ || !enabled_) return fail("Lua state is inactive");
     if (!name || !*name || count > 3 || (count && !args)) return fail("Invalid graph call");
     for (unsigned i = 0; i < count; ++i)
         if (!__builtin_isfinite(args[i])) return fail("Invalid Lua argument");
-    struct Call { const char* name; const float* args; unsigned count; float result; } call{name,args,count,0};
+    GraphCall call{name, args, count, 0};
     // Protect both the global lookup (which may intern a key) and the call.
-    installHook(vm_);
-    if (lua_cpcall(vm_, [](lua_State* vm) {
-        auto& c = *static_cast<Call*>(lua_touserdata(vm, 1));
-        lua_getglobal(vm, c.name);
-        if (!lua_isfunction(vm, -1)) {
-            lua_pushliteral(vm, "Missing Lua graph function");
-            return lua_error(vm);
-        }
-        for (unsigned i = 0; i < c.count; ++i) lua_pushnumber(vm, c.args[i]);
-        lua_call(vm, int(c.count), 1);
-        if (lua_type(vm, -1) != LUA_TNUMBER) {
-            lua_pushliteral(vm, "Lua graph function must return a number");
-            return lua_error(vm);
-        }
-        c.result = float(lua_tonumber(vm, -1));
-        return 0;
-    }, &call)) return fail(failure().error());
+    resetBudget();
+#if defined(LUAJIT_VERSION)
+    lua_rawgeti(vm_, LUA_REGISTRYINDEX, graphSlot);
+    lua_pushlightuserdata(vm_, &call);
+    if (lua_pcall(vm_, 1, 0, 0)) return fail(failure().error());
+#else
+    if (lua_cpcall(vm_, GraphCall::run, &call)) return fail(failure().error());
+#endif
     if (!__builtin_isfinite(call.result)) return fail("Invalid Lua graph result");
     return call.result;
 }
@@ -836,6 +910,9 @@ void PortableLua::release() {
     first_ = nullptr;
     used_ = 0;
     awake_ = enabled_ = started_ = false;
+#if defined(ALPHA_GAME_JIT)
+    trusted_ = false;
+#endif
 }
 
 PortableLua::~PortableLua() { release(); }

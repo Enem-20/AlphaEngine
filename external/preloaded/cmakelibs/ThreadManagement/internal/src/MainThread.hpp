@@ -10,7 +10,7 @@ class ALPHA_THREAD_API MainThread final {
 public:
     explicit MainThread(std::size_t id) : id_(id) {}
     std::size_t getId() const noexcept { return id_; }
-    void push(std::move_only_function<void()> task) { loop_.push(std::move(task)); }
+    void push(Threading::Task task) { loop_.push(std::move(task)); }
     void processEvents() { loop_.execute(); }
 };
 

@@ -60,9 +60,10 @@ public:
     std::span<const ShadowProjection> maps() const { return {maps_.data(),count_}; }
 
     [[nodiscard]] Status add(const Transform& pose,const Light3D& lamp,const RenderQuality& quality,
-                              Vec3 eye,float radius,bool casters) {
+                              Vec3 eye,float radius,bool casters,bool staticDirect=true) {
         using namespace light3d;
         if (!lamp.valid() || !finite(pose.position) || !finite(pose.rotation)) return fail("Invalid Light3D");
+        if (lamp.baked && !staticDirect) return {};
         if (lightCount_==inlineLights) overflow_.assign(std::begin(data.lights),std::end(data.lights));
         auto& fields=lightCount_<inlineLights?data.lights[lightCount_]:overflow_.emplace_back();
         ++lightCount_;

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="@app_PACKAGE@" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="@min_api@" android:targetSdkVersion="@ALPHA_ANDROID_TARGET_API@"/>
+    <application android:hasCode="false" android:label="@app_TITLE@" @icon@
+        android:extractNativeLibs="false" android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <activity android:name="android.app.NativeActivity" android:exported="true"
+            android:screenOrientation="sensorLandscape">
+            <meta-data android:name="android.app.lib_name" android:value="@app_TARGET@"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

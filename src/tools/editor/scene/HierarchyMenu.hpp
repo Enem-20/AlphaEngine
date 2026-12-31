@@ -62,12 +62,17 @@ class HierarchyMenu {
         begin(x, y, edits.document_);
         placement_ = Point{x, y};
         const bool spatial = edits.document_.edit.scene().spatial();
-        items_ = {{"New object here", {}, Action::New},
+        items_ = {{spatial ? "Cube here" : "Rectangle here", {}, Action::New},
                   {"Empty 2D here", {}, Action::Empty2D},
                   {"Empty 3D here", {}, Action::Empty3D},
                   {spatial ? "Reset camera" : "Fit canvas", "Home", Action::ResetView}};
         if (!spatial) items_.push_back({grid ? "Hide grid" : "Show grid", {}, Action::ToggleGrid});
         items_.push_back({snap ? "Disable snap" : "Enable snap", "S", Action::ToggleSnap});
+        if (spatial) {
+            items_.push_back({"Pyramid here", {}, Action::Pyramid});
+            items_.push_back({"Point light here", {}, Action::PointLight});
+            items_.push_back({"Reflection probe here", {}, Action::ReflectionProbe});
+        }
     }
     void open(int x, int y, const SceneEdits& edits) {
         auto& edit = edits.document_.edit;

@@ -6,7 +6,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <deque>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -36,14 +36,14 @@ class Output {
   private:
     std::mutex mutex_;
     std::deque<Line> incoming_;
-    std::ofstream log_;
+    Alpha::IO::OutputFile log_;
     unsigned long long serial_{};
     static constexpr unsigned limit = 8192;
 
   public:
     std::deque<Line> lines;
     unsigned revision{};
-    void start() { log_.open(Editor::project.build / "editor-output.log", std::ios::binary | std::ios::trunc); }
+    void start() { log_.open(Editor::project.build / "editor-output.log", Alpha::IO::binary | Alpha::IO::trunc); }
     void table(Source source, std::string_view message) {
         std::size_t columns{};
         for (auto rest = message; !rest.empty();) {

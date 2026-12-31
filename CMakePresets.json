@@ -21,6 +21,27 @@
       "name" : "release"
     },
     {
+      "configurePreset" : "dos",
+      "name" : "dos",
+      "targets" : [ "install" ]
+    },
+    {
+      "configurePreset" : "win98",
+      "name" : "win98",
+      "targets" : [ "install" ]
+    },
+    {
+      "configurePreset" : "megadrive",
+      "name" : "megadrive",
+      "targets" : [ "install" ]
+    },
+    {
+      "configurePreset" : "performance",
+      "inherits" : "build",
+      "name" : "performance",
+      "targets" : [ "alpha_performance" ]
+    },
+    {
       "configurePreset" : "sdk",
       "inherits" : "build",
       "name" : "sdk",
@@ -137,6 +158,36 @@
       "configurePreset" : "sdk-windows-x86_64",
       "inherits" : "sdk-windows",
       "name" : "sdk-windows-x86_64"
+    },
+    {
+      "configurePreset" : "sdk-linux-aarch64-release",
+      "inherits" : "sdk",
+      "name" : "sdk-linux-aarch64-release"
+    },
+    {
+      "configurePreset" : "sdk-linux-armv7-release",
+      "inherits" : "sdk",
+      "name" : "sdk-linux-armv7-release"
+    },
+    {
+      "configurePreset" : "sdk-windows-aarch64-release",
+      "inherits" : "sdk",
+      "name" : "sdk-windows-aarch64-release"
+    },
+    {
+      "configurePreset" : "sdk-windows-armv7-release",
+      "inherits" : "sdk",
+      "name" : "sdk-windows-armv7-release"
+    },
+    {
+      "configurePreset" : "sdk-android-aarch64-release",
+      "inherits" : "sdk",
+      "name" : "sdk-android-aarch64-release"
+    },
+    {
+      "configurePreset" : "sdk-android-armv7-release",
+      "inherits" : "sdk",
+      "name" : "sdk-android-armv7-release"
     },
     {
       "configurePreset" : "consoles",
@@ -654,6 +705,43 @@
       "name" : "release"
     },
     {
+      "cacheVariables" :
+      {
+        "ALPHA_PLATFORM" : "DOS"
+      },
+      "displayName" : "DOS 8.3 / Pentium (VGA)",
+      "inherits" : "base",
+      "name" : "dos"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PLATFORM" : "WIN98"
+      },
+      "displayName" : "Windows 98 / Pentium (GDI)",
+      "inherits" : "base",
+      "name" : "win98"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_PLATFORM" : "MEGADRIVE"
+      },
+      "displayName" : "Mega Drive / Genesis cartridge SDK (m68k-elf)",
+      "inherits" : "base",
+      "name" : "megadrive"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_BUILD_BENCHMARKS" : true,
+        "ALPHA_BUILD_EXAMPLE" : false
+      },
+      "displayName" : "Release CPU benchmarks and regression report",
+      "inherits" : "release",
+      "name" : "performance"
+    },
+    {
       "binaryDir" : "${sourceDir}/build/${presetName}",
       "cacheVariables" :
       {
@@ -843,6 +931,78 @@
       "inherits" : "sdk-windows",
       "installDir" : "${sourceDir}/build/sdk-windows-x86_64/install",
       "name" : "sdk-windows-x86_64"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_ARM_TARGET" : "linux-aarch64",
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_PROFILE" : "Embedded",
+        "BUILD_TESTING" : false
+      },
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/sdk-linux-aarch64-release/install",
+      "name" : "sdk-linux-aarch64-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_ARM_TARGET" : "linux-armv7",
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_PROFILE" : "Embedded",
+        "BUILD_TESTING" : false
+      },
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/sdk-linux-armv7-release/install",
+      "name" : "sdk-linux-armv7-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_ARM_TARGET" : "windows-aarch64",
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_PROFILE" : "Embedded",
+        "BUILD_TESTING" : false
+      },
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/sdk-windows-aarch64-release/install",
+      "name" : "sdk-windows-aarch64-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_ARM_TARGET" : "windows-armv7",
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_PROFILE" : "Embedded",
+        "BUILD_TESTING" : false
+      },
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/sdk-windows-armv7-release/install",
+      "name" : "sdk-windows-armv7-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_ARM_TARGET" : "android-aarch64",
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_PROFILE" : "Embedded",
+        "BUILD_TESTING" : false
+      },
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/sdk-android-aarch64-release/install",
+      "name" : "sdk-android-aarch64-release"
+    },
+    {
+      "cacheVariables" :
+      {
+        "ALPHA_ARM_TARGET" : "android-armv7",
+        "ALPHA_BUILD_EXAMPLE" : false,
+        "ALPHA_PROFILE" : "Embedded",
+        "BUILD_TESTING" : false
+      },
+      "inherits" : "base",
+      "installDir" : "${sourceDir}/build/sdk-android-armv7-release/install",
+      "name" : "sdk-android-armv7-release"
     },
     {
       "binaryDir" : "${sourceDir}/build/groups/consoles",
@@ -1779,6 +1939,34 @@
   "testPresets" :
   [
     {
+      "configurePreset" : "dos",
+      "name" : "dos",
+      "output" :
+      {
+        "outputOnFailure" : true
+      }
+    },
+    {
+      "configurePreset" : "win98",
+      "name" : "win98",
+      "output" :
+      {
+        "outputOnFailure" : true
+      }
+    },
+    {
+      "configurePreset" : "megadrive",
+      "execution" :
+      {
+        "noTestsAction" : "error"
+      },
+      "name" : "megadrive",
+      "output" :
+      {
+        "outputOnFailure" : true
+      }
+    },
+    {
       "configurePreset" : "debug",
       "execution" :
       {
@@ -1831,6 +2019,74 @@
         },
         {
           "name" : "release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "dos",
+      "steps" :
+      [
+        {
+          "name" : "dos",
+          "type" : "configure"
+        },
+        {
+          "name" : "dos",
+          "type" : "build"
+        },
+        {
+          "name" : "dos",
+          "type" : "test"
+        }
+      ]
+    },
+    {
+      "name" : "win98",
+      "steps" :
+      [
+        {
+          "name" : "win98",
+          "type" : "configure"
+        },
+        {
+          "name" : "win98",
+          "type" : "build"
+        },
+        {
+          "name" : "win98",
+          "type" : "test"
+        }
+      ]
+    },
+    {
+      "name" : "megadrive",
+      "steps" :
+      [
+        {
+          "name" : "megadrive",
+          "type" : "configure"
+        },
+        {
+          "name" : "megadrive",
+          "type" : "build"
+        },
+        {
+          "name" : "megadrive",
+          "type" : "test"
+        }
+      ]
+    },
+    {
+      "name" : "performance",
+      "steps" :
+      [
+        {
+          "name" : "performance",
+          "type" : "configure"
+        },
+        {
+          "name" : "performance",
           "type" : "build"
         }
       ]
@@ -2152,6 +2408,90 @@
         },
         {
           "name" : "sdk-windows-x86_64",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-aarch64-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-aarch64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-aarch64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-linux-armv7-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-linux-armv7-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-linux-armv7-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-aarch64-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-aarch64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-aarch64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-windows-armv7-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-windows-armv7-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-windows-armv7-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-android-aarch64-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-android-aarch64-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-android-aarch64-release",
+          "type" : "build"
+        }
+      ]
+    },
+    {
+      "name" : "sdk-android-armv7-release",
+      "steps" :
+      [
+        {
+          "name" : "sdk-android-armv7-release",
+          "type" : "configure"
+        },
+        {
+          "name" : "sdk-android-armv7-release",
           "type" : "build"
         }
       ]

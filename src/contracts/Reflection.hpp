@@ -6,3 +6,7 @@
 #else
 #  define ALPHA_HAS_STATIC_REFLECTION 0
 #endif
+
+#if defined(ALPHA_REQUIRE_STATIC_REFLECTION) && ALPHA_REQUIRE_STATIC_REFLECTION && !ALPHA_HAS_STATIC_REFLECTION
+#  error "Static reflection requires C++26, -freflection and the matching <meta> header"
+#endif

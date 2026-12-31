@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Contracts/IO.hpp>
 #include "EditorProject.hpp"
 #include "PlatformProfiles.hpp"
 #include <Alpha/Contracts/Result.hpp>
@@ -52,11 +53,11 @@ class BuildCleanup {
         const auto cache = dir / "CMakeCache.txt";
         if (!fs::is_regular_file(fs::symlink_status(cache, ec)) || ec) return false;
         if (profilesOnly_ && (fs::hard_link_count(cache, ec) != 1 || ec)) return false;
-        std::ifstream input(cache);
+        Alpha::IO::InputFile input(cache);
         constexpr std::string_view prefix = "CMAKE_HOME_DIRECTORY:INTERNAL=";
         constexpr std::string_view location = "CMAKE_CACHEFILE_DIR:INTERNAL=";
         bool matched = false;
-        for (std::string line; std::getline(input, line);) {
+        for (std::string line; Alpha::IO::getline(input, line);) {
             if (line.ends_with('\r')) line.pop_back();
             if (line.starts_with(prefix)) {
                 if (matched || line.contains('\0') || !fs::equivalent(root_, Path(line.substr(prefix.size())), ec) || ec)

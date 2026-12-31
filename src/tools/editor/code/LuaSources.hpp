@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Alpha/Contracts/IO.hpp>
 #include "DebugTypes.hpp"
 #include <Alpha/Contracts/LuaDebug.hpp>
 #include <algorithm>
@@ -90,7 +91,7 @@ class LuaSources {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(file, ec))) return;
         const auto path = file.lexically_relative(root_).generic_u8string();
-        std::ifstream input(file, std::ios::binary);
+        Alpha::IO::InputFile input(file, Alpha::IO::binary);
         if (!input) return add(path);
         char block[32768];
         input.read(block, sizeof(block));

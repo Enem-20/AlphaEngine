@@ -3,7 +3,7 @@
 #include "EditAccess.hpp"
 #include "DraftSession.hpp"
 #include "../core/ToolProcess.hpp"
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <mutex>
 #include <set>
 #include <vector>
@@ -89,12 +89,12 @@ class OfflineEdits {
     static bool equal(const Path& path, std::string_view bytes) {
         std::error_code ec;
         if (!ordinary(path) || std::filesystem::file_size(path, ec) != bytes.size() || ec) return false;
-        std::ifstream stream(path, std::ios::binary);
+        Alpha::IO::InputFile stream(path, Alpha::IO::binary);
         if (!stream) return false;
         char block[64 * 1024];
         while (!bytes.empty()) {
             auto count = std::min(bytes.size(), sizeof block);
-            if (!stream.read(block, std::streamsize(count)) || std::string_view(block, count) != bytes.substr(0, count))
+            if (!stream.read(block, std::size_t(count)) || std::string_view(block, count) != bytes.substr(0, count))
                 return false;
             bytes.remove_prefix(count);
         }

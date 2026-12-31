@@ -43,7 +43,9 @@ consteval std::string_view profileName() {
     return name.substr(name.find_last_of(": ") + 1);
 }
 
-consteval std::string_view profilePhase(Phase phase) {
+template<class System>
+consteval std::string_view profilePhase() {
+    constexpr auto phase = phaseOf<System>();
     if (phase >= Phase::Rendering) return "Rendering";
     if (phase >= Phase::Camera) return "Camera";
     if (phase >= Phase::Animation) return "Animation";
@@ -75,6 +77,7 @@ public:
     SessionSlots() = default;
     SessionSlots(const SessionSlots&) = delete;
     ~SessionSlots() { discard(extra_); }
+    T& operator*() const { return *current_; }
     T* operator->() const { return current_; }
     explicit operator bool() const { return current_ != nullptr; }
     void reset() { discard(std::exchange(current_, nullptr)); }
@@ -155,6 +158,16 @@ concept SceneSystem = SceneSystemFor<System, Scenes, scene_detail::Commands<Inpu
 
 template<class... Systems>
 class SystemPipeline {
+    static_assert([] {
+        if constexpr ((scene_detail::HasDependencies<Systems> || ...)) {
+            constexpr auto order = scene_detail::SystemOrder<Systems...>::plan;
+            if (!order.valid) return false;
+            for (unsigned i = 0; i < sizeof...(Systems); ++i)
+                if (order.indices[i] != i) return false;
+        }
+        return true;
+    }(), "Invalid system dependencies. Use SystemRegistry<...>::Pipeline with matching phases and priorities.");
+
     struct Session {
         std::tuple<scene_detail::Resource<Systems>...> resources;
         std::tuple<Systems...> systems;
@@ -171,6 +184,58 @@ class SystemPipeline {
         if constexpr (requires { scenes.objectScope(runtime); }) return scenes.objectScope(runtime);
         else return nullptr;
     }
+
+    template<class S>
+    static Status updateResources(Session& session, float dt) {
+        return scene_detail::UpdateAccess<S>::call(session.resources, [&](auto&... data) {
+            return S::update(dt, data...);
+        });
+    }
+
+#if !ALPHA_PS1
+    using Types = std::tuple<Systems...>;
+    template<std::size_t First, std::size_t... I>
+    Status parallel(Runtime& runtime, float dt, std::index_sequence<I...>) {
+        using Task = Status (*)(Session&, float);
+        constexpr Task tasks[]{&updateResources<std::tuple_element_t<First + I, Types>>...};
+        constexpr auto phase = scene_detail::profilePhase<std::tuple_element_t<First, Types>>();
+        // Only the owner writes to FrameProfiler. Charge wall time once per batch.
+        auto zone = FrameProfiler::zone(runtime, phase, "Parallel systems");
+        auto& current = *session_;
+        Status results[sizeof...(I)]{};
+        auto run = [&](std::size_t i) {
+#if ALPHA_EDITOR || ALPHA_PLAY_MODULE
+            if (disabled_[First + i]) return;
+#endif
+            results[i] = tasks[i](current, dt);
+        };
+        auto& jobs = runtime.jobs();
+        if (jobs.workerCount() == 1) (run(I), ...);
+        else if (auto status = jobs.parallelFor(sizeof...(I), run, 1); !status) return status;
+        // Dispatch completion order cannot change which error is reported.
+        for (auto& result : results) if (!result) return std::move(result);
+        return {};
+    }
+
+    template<std::size_t First = 0>
+    Status batches(Runtime& runtime, auto& scenes, unsigned revision, float dt, auto& invoke) {
+        if constexpr (First < sizeof...(Systems)) {
+            if (revision != scenes.revision()) return {};
+            using S = std::tuple_element_t<First, Types>;
+            constexpr auto width = scene_detail::batchSize<Types, First>();
+            if constexpr (width > 1) {
+                auto status = parallel<First>(runtime, dt, std::make_index_sequence<width>{});
+                if (!status) return status;
+            } else if constexpr (scene_detail::Hooks<S>::updates) {
+#if ALPHA_EDITOR || ALPHA_PLAY_MODULE
+                if (disabled_[First]) return batches<First + width>(runtime, scenes, revision, dt, invoke);
+#endif
+                if (auto status = invoke(std::get<S>(session_->systems)); !status) return status;
+            }
+            return batches<First + width>(runtime, scenes, revision, dt, invoke);
+        } else return {};
+    }
+#endif
 
     template<bool Startup, bool... Enabled>
     Status run(auto& scenes, auto invoke) {
@@ -235,7 +300,7 @@ class SystemPipeline {
             unsigned index{};
             auto report = [&]<class S>() {
                 using Hooks = scene_detail::Hooks<S>;
-                constexpr auto phase = Hooks::updates ? scene_detail::profilePhase(scene_detail::phaseOf<S>())
+                constexpr auto phase = Hooks::updates ? scene_detail::profilePhase<S>()
                                                      : Hooks::draws ? "Draw" : "Startup";
                 visit(index, scene_detail::profileName<S>(), phase, debugEnabled(index), toggleable_[index]);
                 ++index;
@@ -301,13 +366,18 @@ class SystemPipeline {
     Status update(Runtime& runtime, Scenes& scenes, float dt, const Commands& commands) {
         [[maybe_unused]] auto owner = objectScope(runtime, scenes);
         auto status = session_.invoke([&] {
+#if ALPHA_PS1
+            // Keep the callback in place. A named closure copied into run()
+            // consumes additional code space on the MIPS compiler.
             return run<false, scene_detail::Hooks<Systems>::updates...>(scenes, [&]<class S>(S& system) -> Status {
-#if !ALPHA_PS1
-                auto zone = FrameProfiler::zone(runtime, scene_detail::profilePhase(scene_detail::phaseOf<S>()),
-                                                scene_detail::profileName<S>());
+#else
+            auto invoke = [&]<class S>(S& system) -> Status {
+                auto zone = FrameProfiler::zone(runtime, scene_detail::profilePhase<S>(), scene_detail::profileName<S>());
 #endif
                 using Update = scene_detail::Update<Scenes, scene_detail::SystemInput<S, Commands>>;
-                if constexpr (Update::template accepts<Systems...>(&S::update)) {
+                if constexpr (scene_detail::ResourceUpdate<S>) {
+                    return updateResources<S>(*session_, dt);
+                } else if constexpr (Update::template accepts<Systems...>(&S::update)) {
                     using Access = decltype(Update::match(&S::update));
                     return Access::call(session_->resources, [&](auto&... data) {
                         return system.update(runtime, scenes, dt, scene_detail::inputFor<S>(commands), data...);
@@ -318,7 +388,14 @@ class SystemPipeline {
                         return system.update(runtime, scenes, dt, data...);
                     });
                 }
+#if ALPHA_PS1
             });
+#else
+            };
+            if constexpr ((scene_detail::ResourceUpdate<Systems> || ...))
+                return batches(runtime, scenes, revision_, dt, invoke);
+            else return run<false, scene_detail::Hooks<Systems>::updates...>(scenes, invoke);
+#endif
         });
         if (!status) return status;
         return sync(runtime, scenes);
@@ -362,7 +439,7 @@ struct SystemRegistry {
     using Ordered = decltype(Order::template apply<Target>(std::index_sequence_for<Systems...>{}));
     using Pipeline = Ordered<SystemPipeline>;
     template<class Scenes, class Commands>
-    static constexpr bool accepts = ((scene_detail::once<Systems, Systems...> &&
+    static constexpr bool accepts = Order::plan.valid && ((scene_detail::once<Systems, Systems...> &&
                                       SceneSystemFor<Systems, Scenes, Commands, Systems...>) && ...);
     template<class Scenes, class Input>
     static constexpr bool valid = accepts<Scenes, scene_detail::Commands<Input, Scenes>>;
@@ -494,6 +571,9 @@ class SceneApplication {
         {
             if (auto result = update(runtime, dt, sampleInput(runtime)); !result) return result;
         }
+#if ALPHA_PLAY_MODULE
+        if (!runtime.gameViewVisible()) return runtime.tick(dt, tickScripts);
+#endif
 #if !ALPHA_PS1
         auto hud = FrameProfiler::zone(runtime, "Rendering", "HUD");
 #endif

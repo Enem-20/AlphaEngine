@@ -38,6 +38,7 @@ class MeshCache {
         return result;
     }
 
+public:
     Result<GLuint> resolveStream(const auto& gl, const VertexStream& stream, ShaderLimits limits, bool& uploaded) {
         if (!stream.version || stream.widths.size() + 9 > limits.vertexAttributes ||
             stream.data.size() > std::size_t(std::numeric_limits<GLsizeiptr>::max()) / sizeof(float))
@@ -61,7 +62,6 @@ class MeshCache {
         return vbo.id;
     }
 
-public:
     std::uint64_t bytes() const noexcept {
         std::uint64_t result{};
         for (const auto& [_, mesh] : geometry_) result += mesh.bytes;

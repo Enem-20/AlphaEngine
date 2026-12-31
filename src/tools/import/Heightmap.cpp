@@ -1,10 +1,10 @@
 #include <png.h>
-#include <iostream>
+#include "../../contracts/IO.hpp"
 #include <vector>
 
 int main(int argc, char** argv) {
     int w, h;
-    if (argc != 2 || !(std::cin >> w >> h) || w < 1 || h < 1 || w > 4096 || h > 4096)
+    if (argc != 2 || !(Alpha::IO::in() >> w >> h) || w < 1 || h < 1 || w > 4096 || h > 4096)
         return 1;
     int side = 1;
     while (side < w || side < h)
@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
     for (int i = 3; i < int(data.size()); i += 4)
         data[i] = 255;
     int x, y, height, type;
-    while (std::cin >> x >> y >> height >> type) {
+    while (Alpha::IO::in() >> x >> y >> height >> type) {
         if (x < 0 || x >= w || y < 0 || y >= h)
             return 2;
         int i = ((side - 1 - y) * side + x) * 4;
@@ -28,5 +28,5 @@ int main(int argc, char** argv) {
         image.format = PNG_FORMAT_RGBA;
         return png_image_write_to_file(&image, path, 0, pixels.data(), 0, nullptr);
     };
-    return !std::cin.eof() || !write(argv[1], side, side, data);
+    return !Alpha::IO::in().eof() || !write(argv[1], side, side, data);
 }

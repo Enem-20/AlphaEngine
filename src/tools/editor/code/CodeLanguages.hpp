@@ -1,6 +1,7 @@
 #pragma once
 #include "CodeHints.hpp"
 #include "CodeKind.hpp"
+#include <Alpha/Engine/TextStream.hpp>
 #include <Alpha/Engine/WidgetTree.hpp>
 #include <concepts>
 
@@ -25,9 +26,10 @@ struct LanguageData {
 #endif
         add(target, "fontSize widget id theme style scope screen attachTo readFrom writeTo", CodeKind::Property);
     }
-    static void add(CodeWords& target, const char* source, CodeKind kind = CodeKind::Unknown) {
-        std::istringstream stream(source);
-        for (std::string word; stream >> word;) target.try_emplace(std::move(word), kind);
+    template<std::size_t N>
+    static void add(CodeWords& target, const char (&source)[N], CodeKind kind = CodeKind::Unknown) {
+        Alpha::Engine::TextStream<N - 1> stream(std::string_view{source, N - 1});
+        for (std::string_view word; stream >> word;) target.try_emplace(std::string(word), kind);
     }
 };
 struct JsonLanguage {
@@ -55,7 +57,7 @@ struct JsonLanguage {
         else if (path.filename() == "limits.json")
             LanguageData::add(words_,
                               "objects componentBytes objectNameBytes scriptArgumentBytes widgets vertices "
-                              "triangles drawCommands luaBytes luaInstances resources resourceBytes streamBytes worldStateBytes desktop "
+                              "triangles drawCommands luaBytes luaInstances resources resourceBytes streamBytes worldStateBytes worldSlots worldReads desktop "
                               "ps1 dynamic");
         else if (path.filename() == "scenes.json" || path.parent_path().filename() == "scenes")
             LanguageData::add(
@@ -188,9 +190,9 @@ template<CodeLanguage... Services> struct LanguageRegistry {
         auto ext = path.extension();
         hints = {};
         keywords_.clear();
-        auto keys = lua_ ? "and break do else elseif end false for function if in local nil not or repeat "
-                           "return then true until while"
-                         : "auto bool break case class const constexpr continue default do else enum false "
+        static constexpr char luaKeys[] = "and break do else elseif end false for function if in local nil not or repeat "
+                           "return then true until while";
+        static constexpr char cppKeys[] = "auto bool break case class const constexpr continue default do else enum false "
                            "float for if int namespace public private return static struct template true "
                            "unsigned using void while include define endif pragma alignas alignof and asm bitand "
                            "catch char char8_t concept consteval constinit const_cast co_await co_return co_yield "
@@ -199,7 +201,9 @@ template<CodeLanguage... Services> struct LanguageRegistry {
                            "reinterpret_cast requires short signed sizeof static_assert static_cast switch this "
                            "throw try typedef typeid typename union virtual volatile wchar_t out in inout uniform "
                            "groupshared interface extension __target_switch";
-        LanguageData::add(keywords_, json_ ? "true false null" : keys, CodeKind::Keyword);
+        if (json_) LanguageData::add(keywords_, "true false null", CodeKind::Keyword);
+        else if (lua_) LanguageData::add(keywords_, luaKeys, CodeKind::Keyword);
+        else LanguageData::add(keywords_, cppKeys, CodeKind::Keyword);
         words_ = keywords_;
         (void)((Services::accepts(ext) && (Services::populate(data), true)) || ...);
         if (json_) return;

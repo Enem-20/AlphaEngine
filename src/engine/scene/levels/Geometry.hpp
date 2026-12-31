@@ -96,7 +96,7 @@ struct Level {
     unsigned count;
     int camera{-1};
     int canvasWidth{320}, canvasHeight{240};
-#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_SCENE_ADVANCED_PHYSICS
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_SCENE_ADVANCED_PHYSICS || ALPHA_SCENE_CAMERA_RIG
     const unsigned* sourceIds{};
 #endif
 };

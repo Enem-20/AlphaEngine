@@ -222,12 +222,12 @@ class TransformTool {
         if (!dragging_)
             axis_ = value;
     }
-    void controls(Surface& ui, int x, int y) {
+    void controls(Surface& ui, int x, int y, bool allowScale = true) {
         if (ui.button({x, y, 38, 22}, "Move", mode_ == Mode::Move))
             setMode(Mode::Move);
         if (ui.button({x + 40, y, 42, 22}, "Rotate", mode_ == Mode::Rotate))
             setMode(Mode::Rotate);
-        if (ui.button({x + 84, y, 38, 22}, "Scale", mode_ == Mode::Scale))
+        if (ui.button({x + 84, y, 38, 22}, "Scale", mode_ == Mode::Scale, allowScale))
             setMode(Mode::Scale);
         if (ui.button({x + 124, y, 48, 22}, "Gizmo", gizmoEnabled_))
             toggleGizmo();
@@ -254,8 +254,32 @@ class TransformTool {
         float scale = 2 * d * std::tan(camera.cameraFov() * rad * .5f) / std::max(1, view.h);
         return basis.shift(p, (x - view.x - view.w * .5f) * scale, (view.y + view.h * .5f - y) * scale, -d);
     }
+    static Vec3 projectToFloor(Transform eye, const Object& camera, Box frame, float x, float y, Vec3 pivot) {
+        auto p = TransformTool::point(eye, camera, frame, x, y, pivot);
+        const auto ray = Physics::query::sub(p, eye.position);
+        const float t = std::abs(ray.y) > .0001f ? (pivot.y - eye.position.y) / ray.y : 0;
+        // In a head-on view the floor projects to a single line. Use the
+        // screen plane at the pivot depth until the camera is tilted again.
+        if (t > .001f && t < 100) return Physics::query::add(eye.position, Physics::query::mul(ray, t));
+        return p;
+    }
+
+    static Vec3 dragPoint(const Transform& eye, const Object& camera, Box frame, Vec3 initial,
+                          float x, float y, float mx, float my, bool vertical, auto snap) {
+        auto next = initial;
+        if (vertical) {
+            const auto depth = project(eye, camera, frame, initial).depth;
+            const float units = 2 * depth * std::tan(camera.cameraFov() * Levels::Basis::rad * .5f) / frame.h;
+            next.y = snap(initial.y + (y - my) * units);
+        } else {
+            const auto a = projectToFloor(eye, camera, frame, x, y, initial);
+            const auto b = projectToFloor(eye, camera, frame, mx, my, initial);
+            next = {snap(initial.x + b.x - a.x), snap(initial.y + b.y - a.y), snap(initial.z + b.z - a.z)};
+        }
+        return next;
+    }
     void update(Document& doc, const PointerState& mouse, bool snap, Box view, Transform eye = {},
-                float canvasScale = 1.f) {
+                float canvasScale = 1.f, bool transient = false) {
         auto& edit = doc.edit;
         if (!dragging_) return;
         if ((!mouse.down && !mouse.released) || edit.page != page_ || edit.index != index_ ||
@@ -447,12 +471,12 @@ class TransformTool {
             Alpha::Engine::Levels::follow(child.changed, root.original, root.changed);
             if (!allowed(child.index, child.changed)) return;
         }
-        if (!moved_) {
+        if (!moved_ && !transient) {
             const char* action = mode_ == Mode::Move ? "Move " : mode_ == Mode::Rotate ? "Rotate " : "Scale ";
             doc.store(std::string(action) + edit.object()->name);
             revision_ = doc.revision();
-            moved_ = true;
         }
+        moved_ = true;
         auto pose = [spatial](Object& obj, const Transform& t) {
             float scale = spatial ? 100.f : 1.f;
             obj.x = std::lround(t.position.x * scale);

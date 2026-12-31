@@ -147,6 +147,12 @@ static_assert(Registered<Motion, Camera, Overlay>);
 static_assert(!Registered<Camera> && !Registered<Motion, Motion>);
 static_assert(!Registered<Motion, Camera, Duplicate> && !Registered<Motion, Copy>);
 static_assert(!Registered<Invalid> && !Registered<Empty>);
+struct LegacyAlias : Late { using After = int; };
+static_assert(Registered<LegacyAlias, Early>);
+static_assert(std::same_as<Game::SystemRegistry<LegacyAlias, Early>::Pipeline,
+                           Game::SystemPipeline<Early, LegacyAlias>>);
+static_assert(!Game::scene_detail::waitsFor<LegacyAlias, Early>());
+static_assert(sizeof(Game::SystemPipeline<LegacyAlias, Early>) > 0);
 struct InvalidPrepare {
     static Status prepare(const Gameplay::Scenes::Pending&, int&);
     Status start(Runtime&, Gameplay::Scenes&);
@@ -182,6 +188,8 @@ void defaults(Runtime& game) {
     CHECK(custom.scenes.calls == "spawn input systems move clock scene ");
 }
 }
+
+#include "system_batches.hpp"
 
 namespace starter_systems {
 using Gameplay::Scenes;
@@ -1120,11 +1128,13 @@ int main(int, char** argv) {
     auto config = MUST(Game::configuration(argv[0]));
     config.headless = true;
     config.silent = true;
+    config.workers = 2;
     auto runtime = MUST(Game::create(argv[0], config));
     gameFeatures();
     selectionContracts();
     scene_systems::defaults(runtime);
     scene_systems::lifecycle(runtime);
+    system_batches::check(runtime);
     play_adapter::check(runtime);
     componentProperties();
     sceneOwnership(runtime);

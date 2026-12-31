@@ -89,7 +89,7 @@ void ThreadScheduler::execute(std::size_t intervalMs, const std::function<bool()
     }
 }
 
-void ThreadScheduler::push(std::move_only_function<void()> task) {
+void ThreadScheduler::push(Threading::Task task) {
     if (!task) return;
     if (!workerCount() || workerIndex() < workerCount()) task();
     else _manager.loop().push(std::move(task));

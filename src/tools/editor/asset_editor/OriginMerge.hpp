@@ -12,13 +12,13 @@ class OriginMerge {
     std::unordered_map<int, int> oldIndex_, newIndex_;
     OriginOrder order_;
 
+  public:
     static void follow(Object& child, const Object& parent, const Object& host) {
         if (child.spatial() == parent.spatial() && child.spatial() == host.spatial())
             Scene::followChild(child, child.pose(), parent.placement().transform(), host.placement().transform());
         child.parent = host.id;
     }
 
-  public:
     OriginMerge(const Scene& previous, const Scene& source) : previous_(previous), source_(source) {}
     Status prepare() {
         if (auto s = before_.resolve(previous_.objects); !s) return s;

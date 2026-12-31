@@ -1,5 +1,6 @@
 #pragma once
 #include "BehaviorRules.hpp"
+#include <bitset>
 #include <set>
 
 namespace Editor::Behavior {
@@ -17,11 +18,11 @@ struct Program {
     std::map<std::string, Kind> variables;
     std::map<std::string, unsigned> scripts;
     bool library{}, needsScene{};
-    std::array<std::uint64_t, Graph::limit> closure{};
-    std::uint64_t locals{};
+    using Nodes = std::bitset<Graph::limit>;
+    std::array<Nodes, Graph::limit> closure{};
+    Nodes locals{};
     bool peers{};
 
-    static constexpr auto bit(int i) { return std::uint64_t(1) << i; }
     static Result<std::string> signature(const Graph& g, const std::string& name) {
         auto encoded = g.encode();
         if (!encoded) return fail(encoded.error());
@@ -115,11 +116,11 @@ struct Program {
             }
             for (int link : n.inputs)
                 if (link >= 0 && g.nodes[link].op != Function) p.closure[i] |= p.closure[link];
-            bool local = (p.closure[i] & p.locals) != 0 || n.op == Argument;
+            bool local = (p.closure[i] & p.locals).any() || n.op == Argument;
             if (auto* error = scopeError(n.op, local)) return fail(error);
             if (n.op == Function) continue; // Do not propagate local variables to callers.
-            if (local) p.locals |= bit(i);
-            p.closure[i] |= bit(i);
+            if (local) p.locals.set(i);
+            p.closure[i].set(i);
         }
         if (!p.library && p.actors.empty() && p.sdkActors.empty())
             for (auto& node : g.nodes)

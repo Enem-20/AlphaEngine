@@ -162,6 +162,9 @@ class FixedMeshRenderer {
         Backend backend;
         detail::GameBuffer<unsigned char, MaxVertices> outside;
         detail::MeshFaces<MaxTriangles> faces;
+#if ALPHA_SOFTWARE_PREVIEW_LIGHT && !ALPHA_PS1
+        detail::GameBuffer<Point, 0> projected;
+#endif
     };
     detail::MeshStorage<Workspace, Deferred> workspace_;
     unsigned accelerated_{};
@@ -476,12 +479,13 @@ public:
         auto applyTint = [&](unsigned before, unsigned i) {
             if constexpr (deferredTint) {
                 if (before == count) return;
-                const auto color = detail::modulate(shade.triangleTint(i / 3), tint_);
+                auto color = detail::modulate(shade.triangleTint(i / 3), tint_);
+                if constexpr (requires { shade.display(color); }) color = shade.display(color);
                 while (before < count) workspace_->faces[before++].command.color = color;
             }
         };
         if constexpr ((std::is_same_v<Shade, std::nullptr_t> || deferredTint) && requires { workspace_->backend.project({}, vertices, vertexCount); }) {
-#if ALPHA_PS1
+#if ALPHA_PS1 && !ALPHA_FIXED_SOFTWARE
             detail::MeshProjection lens{x, y, z, p, t.scale, unsigned(halfW_ * 2), unsigned(halfH_ * 2), near_, far_};
             const detail::FarProjection range(p.z);
             range.apply(lens);
@@ -498,7 +502,7 @@ public:
                     if (!status) return status;
                     applyTint(before, i);
                 }
-#if ALPHA_PS1
+#if ALPHA_PS1 && !ALPHA_FIXED_SOFTWARE
                 if (range.exponent) {
                     for (unsigned i=count_; i<count; ++i) {
                         auto& depth = workspace_->faces[i].depth;
@@ -514,8 +518,19 @@ public:
 #if !ALPHA_PS1
         // Small indexed primitives share most corners. Keep projected
         // pixels on the stack only for vertices inside all six planes.
-        Point pixels[16];
-        const bool cachePixels = vertexCount <= std::size(pixels) && vertexCount < indexCount;
+        Point localPixels[16];
+        auto* pixels = localPixels;
+        bool cachePixels = vertexCount <= std::size(localPixels) && vertexCount < indexCount;
+#if ALPHA_SOFTWARE_PREVIEW_LIGHT
+        // A dense indexed model shares vertices across many faces. Project
+        // each visible point once and retain the storage between frames.
+        if constexpr (deferredTint && !MaxVertices) {
+            if (!cachePixels && vertexCount <= indexCount / 2 && workspace_->projected.ensure(vertexCount)) {
+                pixels = workspace_->projected.data();
+                cachePixels = true;
+            }
+        }
+#endif
 #endif
         auto* v = workspace_->backend.positions(vertexCount);
         if (!v || !workspace_->outside.ensure(vertexCount)) return fail("Mesh vertex allocation failed");

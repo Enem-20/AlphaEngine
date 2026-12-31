@@ -8,6 +8,14 @@
 #define ALPHA_HAS_ADAPTIVE_UPDATE 0
 #endif
 
+// Movement tuning is opt-in even on desktop. The stock motor retains its
+// original storage layout, hot path and network representation.
+#if ALPHA_SCENE_CHARACTER_LOCOMOTION || ALPHA_EDITOR
+#define ALPHA_HAS_CHARACTER_LOCOMOTION 1
+#else
+#define ALPHA_HAS_CHARACTER_LOCOMOTION 0
+#endif
+
 #if ALPHA_SCENE_CHARACTER_LOD || ALPHA_EDITOR || (!ALPHA_PS1 && !ALPHA_PACKED_GAME)
 #define ALPHA_HAS_CHARACTER_LOD 1
 #else

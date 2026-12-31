@@ -166,30 +166,37 @@ public:
         return view;
     }
 
+    struct Projection {
+        Document* scene{};
+        bool manipulable{};
+    };
     Status drawWorld(Runtime& runtime, Alpha::Engine::Levels::View view, PreviewTiles& tiles,
-                     auto select, auto group, auto material, bool& styled, auto sprite) {
-        auto& edit = document_.edit;
+                     auto select, auto group, auto material, bool& styled, auto sprite, Projection live = {}) {
+        auto& doc = live.scene ? *live.scene : document_;
+        const bool locked = live.scene ? !live.manipulable : readOnly;
+        auto& edit = doc.edit;
         const auto& scene = edit.scene();
         const bool spatial = spatialNavigation();
-        if (readOnly && transform.dragging()) transform.cancel();
+        if (locked && transform.dragging()) transform.cancel();
         if (spatial && transform.dragging())
-            transform.update(document_, ui_.mouse, snap, area, world.camera().eye(scene.objects[scene.camera()]));
+            transform.update(doc, ui_.mouse, snap, area, world.camera().eye(scene.objects[scene.camera()]), 1.f, live.scene != nullptr);
         const Navigation idle{.context = navigation.context};
         auto backdrop = [&](bool blocked, auto collect) {
-            return world.draw(runtime, ui_, view, document_, transform, spatial ? navigation : idle, tiles,
-                              select, group, material, blocked, collect, readOnly, snap);
+            return world.draw(runtime, ui_, view, doc, transform, spatial ? navigation : idle, tiles,
+                              select, group, material, blocked, collect, locked, snap, live.scene != nullptr);
         };
         auto status = !scene.mixed() ? backdrop(false, [](float, float, float, float, auto) {}) :
             canvasView.draw(runtime.draw(), spatial ? idle : navigation,
-                               {area, area, scale, snap, !spatial && overlayGrid_, false, readOnly, &world.marquee()},
+                               {area, area, scale, snap, !spatial && overlayGrid_, false, locked, &world.marquee(), live.scene},
                                styled, select, group, sprite, material, backdrop);
         if (!bakeMessage_.empty()) ui_.text({area.x+8,area.y+30,area.w-16,22},bakeMessage_,Palette::error);
         return status;
     }
 
     Status drawCanvas(GameFrame& frame, Box region, bool dialogue, bool& styled,
-                      auto select, auto group, auto sprite, auto material) {
-        return canvasView.draw(frame, navigation, {area, region, scale, snap, grid, dialogue, readOnly},
+                      auto select, auto group, auto sprite, auto material, Projection live = {}) {
+        const bool locked = live.scene ? !live.manipulable : readOnly;
+        return canvasView.draw(frame, navigation, {area, region, scale, snap, grid, dialogue, locked, nullptr, live.scene},
                            styled, select, group, sprite, material);
     }
 };

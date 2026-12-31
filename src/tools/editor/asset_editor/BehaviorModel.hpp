@@ -161,7 +161,7 @@ struct Graph {
     }
     Result<std::vector<int>> order() const {
         if (nodes.empty() || nodes.size() > limit || phase < 0 || phase >= int(std::size(phases)))
-            return fail("Choose a phase and add up to 64 nodes");
+            return fail("Choose a phase and add up to " + std::to_string(limit) + " nodes");
         std::array<int, limit> marks{};
         std::vector<int> sorted;
         auto visit = [&](auto& self, int i) -> Status {

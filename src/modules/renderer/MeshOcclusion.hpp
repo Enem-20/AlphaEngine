@@ -51,6 +51,27 @@ class MeshOcclusion {
         double left=width, right=0, top=height, bottom=0;
         double nearest=1, farthest=0;
         unsigned count{};
+        // For centered targets, enclose the rotated box in camera space.
+        // Independent numerator and depth intervals can only enlarge its
+        // footprint. Never use this approximation for an occluder.
+        bool target(const MeshDraw& mesh,Vec3 half) {
+            auto radius = [&](const auto& row) {
+                return std::abs(double(row[0])) * half.x + std::abs(double(row[1])) * half.y +
+                       std::abs(double(row[2])) * half.z;
+            };
+            const double x=mesh.rowX[3], y=mesh.rowY[3], w=mesh.rowW[3];
+            const double rz=radius(mesh.rowW), lo=w-rz, hi=w+rz;
+            if (!(lo>nearPlane+.0001 && hi<1.e9 && hi<lo*128)) return false;
+            const double rx=radius(mesh.rowX), ry=radius(mesh.rowY);
+            if (!(std::abs(x)+rx<lo*128 && std::abs(y)+ry<lo*128)) return false;
+            const double big=16/lo, small=16/hi;
+            left=32+(x-rx)*(x<rx ? big : small);
+            right=32+(x+rx)*(x>-rx ? big : small);
+            top=16+(y-ry)*(y<ry ? big : small);
+            bottom=16+(y+ry)*(y>-ry ? big : small);
+            nearest=nearPlane/lo;
+            return true;
+        }
         bool project(const MeshDraw& mesh,Vec3 center,Vec3 half,bool planar) {
             // Every vertex must be safely in front of the near plane. With
             // positive W, projecting all corners also bounds the box interior.
@@ -144,8 +165,8 @@ class MeshOcclusion {
 public:
     void begin() { used_=0; }
 
-    // The caller verifies unit primitive identity and the pass visibility mask.
-    void occluder(const Quad& quad,bool planar=false) {
+    // The caller verifies the actual solid shell and the pass visibility mask.
+    void occluder(const Quad& quad,bool planar=false,Vec3 center={},Vec3 half={.5f,.5f,.5f}) {
         if (!eligible(quad)) return;
         const auto& mesh=*quad.mesh;
         if (!planar) {
@@ -158,7 +179,8 @@ public:
             if (!(std::abs(det)>1.e-12)) return;
         }
         Projection box;
-        if (!box.project(mesh,{},{.5f,.5f,planar?0.f:.5f},planar) ||
+        if (planar) half.z=0;
+        if (!box.project(mesh,center,half,planar) ||
             box.right-box.left<1 || box.bottom-box.top<1) return;
         const Hull hull(box);
         if (hull.count<3 || hull.count>8) return;
@@ -170,8 +192,10 @@ public:
         const auto index=find(quad);
         if (index==used_) return false;
         Projection box;
-        if (!box.project(*quad.mesh,bounds.center(),bounds.half(),false) ||
-            box.left<=inset || box.top<=inset || box.right>=width-inset || box.bottom>=height-inset)
+        if (bounds.centered()) {
+            if (!box.target(*quad.mesh,bounds.half())) return false;
+        } else if (!box.project(*quad.mesh,bounds.center(),bounds.half(),false)) return false;
+        if (box.left<=inset || box.top<=inset || box.right>=width-inset || box.bottom>=height-inset)
             return false;
         const auto& grid=grids_[index];
         for (int y=int(box.top-inset);y<=int(box.bottom+inset);++y)

@@ -2,11 +2,10 @@
 #include "AssetFingerprint.hpp"
 #include "Repository.hpp"
 #include "PerforceConfig.hpp"
+#include <Alpha/Contracts/IO.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
 #include <algorithm>
 #include <cstdlib>
-#include <iomanip>
-#include <sstream>
 
 namespace Editor::Vcs {
 // Read-only with respect to the workspace. Only a successful server read
@@ -175,38 +174,40 @@ class LocalArchive {
         return {};
     }
     Status store(const Snapshot& info) const {
-        std::ostringstream out;
-        out << std::quoted(info.branch) << '\n';
+        Alpha::IO::Writer out;
+        out << Alpha::IO::quoted(info.branch) << '\n';
         for (const auto& c : info.changes)
-            out << std::quoted(c.path) << ' ' << std::quoted(c.status) << ' ' << std::quoted(c.from) << ' '
-                << std::quoted(c.changelist) << '\n';
-        return publish("pending", out.str());
+            out << Alpha::IO::quoted(c.path) << ' ' << Alpha::IO::quoted(c.status) << ' '
+                << Alpha::IO::quoted(c.from) << ' ' << Alpha::IO::quoted(c.changelist) << '\n';
+        return publish("pending", out.view());
     }
     Result<Snapshot> snapshot() const {
         auto data = read("pending");
         if (!data) return Alpha::Engine::fail(data.error());
-        std::istringstream in(*data);
+        Alpha::IO::Reader in(*data);
         Snapshot result{Provider::Perforce};
-        in >> std::quoted(result.branch);
+        in >> Alpha::IO::quoted(result.branch);
         Change c;
-        while (in >> std::quoted(c.path) >> std::quoted(c.status) >> std::quoted(c.from) >> std::quoted(c.changelist))
+        while (in >> Alpha::IO::quoted(c.path) >> Alpha::IO::quoted(c.status) >>
+               Alpha::IO::quoted(c.from) >> Alpha::IO::quoted(c.changelist))
             result.changes.push_back(c);
         return result;
     }
     Status store(const std::string& path, const std::vector<Revision>& history) const {
-        std::ostringstream out;
+        Alpha::IO::Writer out;
         for (auto& r : history)
-            out << std::quoted(r.id) << ' ' << std::quoted(r.author) << ' ' << std::quoted(r.date) << ' '
-                << std::quoted(r.message) << '\n';
-        return publish("history/" + path, out.str());
+            out << Alpha::IO::quoted(r.id) << ' ' << Alpha::IO::quoted(r.author) << ' '
+                << Alpha::IO::quoted(r.date) << ' ' << Alpha::IO::quoted(r.message) << '\n';
+        return publish("history/" + path, out.view());
     }
     std::vector<Revision> history(const std::string& path) const {
         std::vector<Revision> result;
         auto data = read("history/" + path);
         if (!data) return result;
-        std::istringstream in(*data);
+        Alpha::IO::Reader in(*data);
         Revision r;
-        while (in >> std::quoted(r.id) >> std::quoted(r.author) >> std::quoted(r.date) >> std::quoted(r.message))
+        while (in >> Alpha::IO::quoted(r.id) >> Alpha::IO::quoted(r.author) >>
+               Alpha::IO::quoted(r.date) >> Alpha::IO::quoted(r.message))
             result.push_back(r);
         return result;
     }

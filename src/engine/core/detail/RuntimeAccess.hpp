@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Contracts/Result.hpp>
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 #include <atomic>
 #include <thread>
 #endif
@@ -12,7 +12,7 @@ namespace Alpha::Engine::detail {
 // Check the immutable thread ID before reading any owner-only state.
 class RuntimeAccess {
     static constexpr auto wrongThread = "Operation requires the owning thread";
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
     const std::thread::id owner_ = std::this_thread::get_id();
     std::atomic_bool stopped_{};
 #else
@@ -23,7 +23,7 @@ class RuntimeAccess {
 
 public:
     [[nodiscard]] bool onOwner() const noexcept {
-#if ALPHA_PS1
+#if ALPHA_PS1 || ALPHA_MEGADRIVE
         return true;
 #else
         return owner_ == std::this_thread::get_id();

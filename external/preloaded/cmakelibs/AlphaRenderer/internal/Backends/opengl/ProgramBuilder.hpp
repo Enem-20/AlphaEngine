@@ -5,6 +5,14 @@
 
 namespace Alpha::Engine::Render::GL {
 
+inline std::string skinSource(std::size_t rows) {
+    static constexpr unsigned char code[] = {
+#embed "../MeshSkin.glsl"
+        , 0
+    };
+    return "#define ALPHA_SKIN_ROWS "+std::to_string(rows)+"\n"+reinterpret_cast<const char*>(code);
+}
+
 constexpr unsigned char meshLightingSource[] = {
 #embed "../MeshIrradiance.glsl"
     , 0
@@ -69,15 +77,21 @@ constexpr auto vertexSource = R"(
     void main() {
         alphaTint = alphaColor;
         if (alphaProjection.x == 0.0) {
+            #ifdef ALPHA_SKIN_ROWS
+                vec3 n = alphaVertexNormal;
+                vec4 p = vec4(skinVertex(alphaVertex.xyz,n),1.0);
+                alphaNormal = n;
+            #else
             vec4 p = vec4(alphaVertex.xyz, 1.0);
+                alphaNormal = alphaVertexNormal;
+            #endif
             float w = dot(alphaRowW, p);
             gl_Position = vec4(dot(alphaRowX, p), -dot(alphaRowY, p), w - 0.1, w);
             alphaUV = alphaRect.xy + vec2(alphaTexCoord.x, 1.0 - alphaTexCoord.y) * alphaRect.zw;
-            alphaNormal = alphaVertexNormal;
             #ifdef ALPHA_MESH_LIGHTING
                 alphaTint.rgb = meshIrradiance(alphaVertexNormal, alphaLightXY, alphaLightZ, alphaColor.rgb);
             #endif
-            alphaPosition = alphaVertex.xyz;
+            alphaPosition = p.xyz;
         } else {
             vec2 pos = alphaVertex.xy;
             alphaUV = alphaTexCoord.xy;
@@ -226,7 +240,12 @@ inline Result<GLuint> createProgram(const Profile& profile, const ShaderProgram*
     StageSource vertex{vertexSource, profile.glsl};
     StageSource fragment{shader ? shader->glsl.c_str() : defaultShader, profile.glsl};
     std::span<const ShaderAttribute> attributes;
-    if (shader && !shader->vertex.spirv.empty()) {
+    std::string skin;
+    if (shader && shader->lighting && !shader->attributes.empty()) {
+        if (profile.backend!=OpenGL33) return fail("Skinned PBR needs OpenGL 3.3");
+        skin = skinSource(shader->fields.back().count) + vertexSource;
+        vertex = {skin.c_str(), profile.glsl};
+    } else if (shader && !shader->vertex.spirv.empty()) {
         vertex = {shader->vertex.profiles[index].c_str()};
         attributes = shader->attributes;
     }

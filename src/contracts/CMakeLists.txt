@@ -17,6 +17,25 @@ if(ALPHA_PLATFORM STREQUAL "PS1")
         target_compile_features(AlphaContracts INTERFACE cxx_std_20)
     endif()
 else()
+    if(NOT ALPHA_PROFILE STREQUAL "Embedded")
+        add_library(AlphaIO STATIC IO.cpp)
+        add_library(Alpha::IO ALIAS AlphaIO)
+        set_target_properties(AlphaIO PROPERTIES EXPORT_NAME IO POSITION_INDEPENDENT_CODE ON
+            CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+        target_compile_features(AlphaIO PUBLIC cxx_std_23)
+        target_include_directories(AlphaIO INTERFACE
+            "$<BUILD_INTERFACE:${root}>" "$<INSTALL_INTERFACE:include>")
+        target_compile_definitions(AlphaIO PUBLIC
+            "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:ALPHA_IO_HEADER_ONLY>>>:ALPHA_IO_COMPILED=1>")
+        # Keep only the stream operations used by each SDK module. Do not
+        # export linker flags to projects consuming the installed library.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR MINGW))
+            target_compile_options(AlphaIO PRIVATE -ffunction-sections -fdata-sections)
+            target_link_options(AlphaIO INTERFACE "$<BUILD_INTERFACE:LINKER:--gc-sections>")
+        endif()
+        target_link_libraries(AlphaContracts INTERFACE AlphaIO)
+        install(TARGETS AlphaIO EXPORT AlphaEngineTargets ARCHIVE DESTINATION lib)
+    endif()
     target_compile_features(AlphaContracts INTERFACE cxx_std_23)
     if(ALPHA_DOCUMENT_FORMATS)
         target_compile_features(AlphaContracts INTERFACE cxx_std_26)

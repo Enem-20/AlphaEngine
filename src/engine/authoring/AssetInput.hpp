@@ -1,7 +1,7 @@
 #pragma once
 #include <Alpha/Contracts/Result.hpp>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #include <string_view>
 
 namespace Alpha::Engine::Authoring {
@@ -50,9 +50,9 @@ inline Result<std::string> assetBytes(const std::filesystem::path& path,std::siz
         return fail("Expected a local regular asset file");
     const auto n = std::filesystem::file_size(path,ec);
     if (ec || !n || n > limit) return fail("Empty or oversized asset");
-    std::ifstream input(path,std::ios::binary);
+    Alpha::IO::InputFile input(path,Alpha::IO::binary);
     std::string bytes(n,'\0');
-    if (!input.read(bytes.data(),std::streamsize(n))) return fail("Cannot read asset");
+    if (!input.read(bytes.data(),std::size_t(n))) return fail("Cannot read asset");
     return bytes;
 }
 }

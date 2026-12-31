@@ -9,7 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
+#include <Alpha/Contracts/IO.hpp>
 #endif
 #endif
 
@@ -104,7 +104,7 @@ class SceneBehaviours {
     Clock::time_point nextPoll_{};
 
     static Result<std::string> readSource(const std::filesystem::path& path) {
-        std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        Alpha::IO::InputFile stream(path, Alpha::IO::binary | Alpha::IO::ate);
         auto size = stream.tellg();
         if (size <= 0 || size > 16 * 1024 * 1024) return fail("Invalid Lua source size");
         std::string source(static_cast<std::size_t>(size), '\0');

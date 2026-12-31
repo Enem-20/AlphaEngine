@@ -34,6 +34,8 @@
 #define ALPHA_SCENE_UI 1
 #endif
 
+#include "ScenePresentation.hpp"
+
 namespace Gameplay {
 
 class Scenes {
@@ -589,46 +591,15 @@ public:
             if (auto* item = object(runtime, index)) active_.previous[index] = item->transform();
         }
     }
-    static Layout::View drawable(const auto& window) {
-        auto width = window->width().value_or(0), height = window->height().value_or(0);
-#if !ALPHA_PS1
-        if (auto mouse = window->pointer(); mouse && mouse->drawableWidth > 0 && mouse->drawableHeight > 0) {
-            width = mouse->drawableWidth;
-            height = mouse->drawableHeight;
-        }
-#endif
-        return {0, 0, width, height};
-    }
+    static Layout::View drawable(const auto& window) { return ScenePresentation::drawable(window); }
     Status fitCanvas(Runtime& runtime) {
         if (!count_) return Alpha::Engine::fail("No scenes loaded");
-        auto window = runtime.windows().main();
-        if (!window) return {};
-        const auto size = drawable(window);
-        const auto width = size.width, height = size.height;
-        if (!width || !height) return {};
-        view = {0, 0, width, height};
-        const auto& level = levels_[index()];
-        Alpha::Engine::Camera2D camera{};
-        const bool noLens = this->camera(runtime) < 0;
 #if !ALPHA_PS1 || ALPHA_SCENE_MIXED
-        if (noLens || active_.hasCanvas) {
+        const bool canvas = active_.hasCanvas;
 #else
-        if (noLens) {
+        constexpr bool canvas = false;
 #endif
-            const float scale = view.fit(level.canvasWidth, level.canvasHeight);
-            camera = {-view.x / scale, -view.y / scale, scale};
-#if ALPHA_PS1
-#if ALPHA_SCENE_MIXED
-            if (!noLens) {
-                camera.x = (level.canvasWidth - width / scale) * .5f;
-                camera.y = (level.canvasHeight - height / scale) * .5f;
-            }
-#endif
-            view = {0, 0, unsigned(level.canvasWidth), unsigned(level.canvasHeight)};
-#endif
-        }
-        if (auto current = window->camera(); current && *current == camera) return {};
-        return window->setCamera(camera.x, camera.y, camera.zoom);
+        return ScenePresentation::fitCanvas(runtime, view, currentLevel(), camera(runtime) < 0, canvas);
     }
     int camera(Runtime& runtime) const {
         if (!runtime.mayHaveComponent<Alpha::Engine::Camera3D>()) return -1;
@@ -658,139 +629,10 @@ public:
         return result();
     }
     Status draw(Runtime& runtime) const {
-        using namespace Alpha::Engine;
-        const int selected = camera(runtime);
-#if !ALPHA_PS1 || ALPHA_SCENE_MIXED
-        const bool mixed = selected >= 0 && active_.hasCanvas;
-#if !ALPHA_PS1
-        if (mixed) {
-            auto& frame = runtime.draw();
-            const auto first = frame.commandCount();
-            const auto& level = levels_[index()];
-            Layout::View canvas{0, 0, unsigned(level.canvasWidth), unsigned(level.canvasHeight)};
-            if (auto status = drawWorld(runtime, selected, canvas); !status) return status;
-            frame.setLayer(first, DrawCommand::Layer::Projected);
-            if (auto window = runtime.windows().main()) {
-                const auto size = drawable(window);
-                frame.meshViewport(RenderFrame::MeshViewport::fit(view.x, view.y, view.width, view.height,
-                                                                 size.width, size.height));
-            }
-        }
-#else
-        if (mixed) {
-            if (auto status = drawWorld(runtime, selected, view); !status) return status;
-            runtime.draw().beginCanvas();
-        }
-#endif
-#endif
-#if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
-        if (active_.sprites) {
-            const auto& scene = levels_[index()];
-#if !ALPHA_PS1 || ALPHA_SCENE_MIXED
-#if ALPHA_PS1
-            const auto first = runtime.draw().commandCount();
-#endif
-            const auto area = mixed ? Layout::View{0, 0, unsigned(scene.canvasWidth), unsigned(scene.canvasHeight)} : view;
-#else
-            const auto& area = view;
-#endif
-            for (unsigned i = 0; i < scene.count; ++i) {
-                const auto* clip = scene.objects[i].clip;
-                if (!clip) continue;
-                auto* item = object(runtime, i);
-                if (!item || !item->active()) continue;
-                auto* shape = item->getComponent<Rectangle>();
-                if (!shape) continue;
-#if !ALPHA_PS1
-                const auto start = runtime.draw().commandCount();
-#elif ALPHA_SCENE_VIEW_COMPONENTS
-                const auto* channels = selected >= 0 ? object(runtime, selected)->getComponent<CameraView>() : nullptr;
-                const auto* bits = item->getComponent<RenderMask>();
-                const auto* layer = item->getComponent<RenderLayer>();
-                if ((layer && !layer->visible) || !((channels ? channels->mask : ~0u) & (bits ? bits->bits : 1u))) continue;
-#endif
-                if (auto status = clip->paint(runtime, active_.seconds, runtime.draw().pose(*item), *shape,
-                                              area.x, area.y, float(area.width) / scene.canvasWidth); !status) return status;
-#if !ALPHA_PS1
-                if (mixed || item->getComponent<RenderMask>() || item->getComponent<RenderLayer>())
-                    runtime.draw().canvasFrom(start, item->components());
-#endif
-            }
-#if ALPHA_PS1 && ALPHA_SCENE_MIXED
-            if (mixed) runtime.draw().setLayer(first, DrawCommand::Layer::Canvas);
-#endif
-        }
-#endif
-#if !ALPHA_PS1 || ALPHA_SCENE_MIXED
-        if (mixed) return {};
-#endif
-        if (selected < 0) return {};
-        return drawWorld(runtime, selected, view);
+        return ScenePresentation::draw(runtime, *this, active_, camera(runtime), view);
     }
     Status drawWorld(Runtime& runtime, int selected, Layout::View viewport) const {
-        using namespace Alpha::Engine;
-#if !ALPHA_PS1
-        const auto device = runtime.capabilities();
-        if (!device) return fail(device.error());
-        if (device->nativeGeometry) return {};
-#endif
-        auto* eye = object(runtime, selected);
-#if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
-        const auto* cameraView = eye->getComponent<CameraView>();
-#endif
-        Layout::Target target{runtime.draw(), viewport};
-#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
-        Lighting3D lights;
-        if (runtime.mayHaveComponent<Light3D>() || runtime.mayHaveComponent<ReflectionProbe3D>()) {
-            auto status = collectLighting(lights, [&](auto visit) {
-                for (unsigned i = 0; i < objectCount(); ++i) {
-                    auto* item = object(runtime, i);
-                    if (!item || !item->active()) continue;
-#if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
-                    const auto* layers = item->getComponent<RenderMask>();
-                    if (!((cameraView ? cameraView->mask : ~0u) & (layers ? layers->bits : 1u))) continue;
-#endif
-                    visit(i + 1, *item);
-                }
-            }, runtime.draw().interpolation());
-            if (!status) return status;
-        }
-        auto surface = [&](unsigned i) {
-            const auto* material = object(runtime, i)->getComponent<Surface3D>();
-            return material ? *material : Surface3D{};
-        };
-#endif
-        return Layout::render(
-            runtime, viewport, runtime.draw().pose(*eye), *eye->getComponent<Camera3D>(), objectCount(),
-            [&](unsigned i) -> Layout::Mesh {
-                auto* item = object(runtime, i);
-                if (!item || !item->active())
-                    return {Layout::Role::Camera, {}, 0};
-                const auto* primitive = item->getComponent<Layout::Primitive3D>();
-                if (!primitive) return {Layout::Role::Camera, {}, 0};
-#if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
-                const auto* layers = item->getComponent<RenderMask>();
-                const auto* layer = item->getComponent<RenderLayer>();
-                if ((layer && !layer->visible) || !((cameraView ? cameraView->mask : ~0u) & (layers ? layers->bits : 1u)))
-                    return {Layout::Role::Camera, {}, 0};
-#endif
-                auto transform = runtime.draw().pose(*item);
-                const Material* paint = item->getComponent<Material>();
-#if !ALPHA_PS1 || ALPHA_SCENE_MULTI_RENDERER
-                if (const auto* separate = item->getComponent<Layout::PrimitiveMaterial>()) {
-                    transform.scale.x *= separate->scale.x;
-                    transform.scale.y *= separate->scale.y;
-                    transform.scale.z *= separate->scale.z;
-                    paint = separate->value.source.empty() ? nullptr : &separate->value;
-                }
-#endif
-                return {primitive->role(), transform, primitive->color, paint};
-            },
-            target
-#if !ALPHA_PS1 || ALPHA_SCENE_LIGHTING_3D
-            , -1, false, nullptr, nullptr, nullptr, &lights, surface
-#endif
-        );
+        return ScenePresentation::drawWorld(runtime, *this, selected, viewport);
     }
     Status start(Runtime& runtime) { return load(runtime, first_); }
     const char* name() const { return levels_[active_.index].name; }

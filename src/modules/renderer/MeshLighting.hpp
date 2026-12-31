@@ -47,9 +47,10 @@ class MeshLighting {
     std::vector<Pass> passes_;
     std::vector<unsigned> slots_;
     unsigned used_{};
-    bool enabled_{}, advanced_{};
+    bool enabled_{}, advanced_{}, hasCutouts_{};
     std::vector<pbr::Pass> advancedPasses_;
     pbr::Programs programs_;
+    pbr::BakedView baked_;
 
     const Surface3D& surface(unsigned worker,std::uint64_t id) const {
         static constexpr Surface3D fallback{};
@@ -67,7 +68,11 @@ public:
         }
         used_=0;
         enabled_=false;
-        if (!advanced_) advancedPasses_.clear();
+        hasCutouts_=false;
+        if (!advanced_) {
+            advancedPasses_.clear();
+            if (baked_) baked_={};
+        }
         else for (auto& pass:advancedPasses_) pass.clear();
         advanced_=false;
     }
@@ -104,7 +109,10 @@ public:
         });
         if (!enabled_) return {};
         for (auto& bin:inputs_) {
-            for (auto& f:bin.surfaces) if (!f.material.valid()) return fail("Invalid Surface3D");
+            for (auto& f:bin.surfaces) {
+                if (!f.material.valid()) return fail("Invalid Surface3D");
+                hasCutouts_|=perPixel && f.material.alphaCutoff;
+            }
             std::ranges::sort(bin.surfaces,{},&Finish::id);
         }
         slots_.resize(std::max(count,1u));
@@ -140,8 +148,9 @@ public:
 
     // The caller supplies the post-material quads and stable model data. Existing
     // custom shader receivers keep their own program and can still cast shadows.
-    [[nodiscard]] Status finish(Snapshot& scene,const Host& host,const RenderQuality& quality,auto forEachMesh) {
-        if (!quality.advanced() || (!enabled_ && quality.environment.empty())) return {};
+    [[nodiscard]] Status finish(Snapshot& scene,const Host& host,const RenderQuality& quality,auto forEachMesh,
+                                const BakedLighting3D* bake=nullptr) {
+        if (!quality.advanced() || (!enabled_ && quality.environment.empty() && !bake)) return {};
         if (!quality.valid()) return fail("Invalid RenderQuality for 3D lighting");
         advanced_=true;
         unsigned count{};
@@ -157,18 +166,28 @@ public:
         if (!count) return {};
         pbr::Environment environment;
         if (auto status=environment.load(host.resources(),quality); !status) return status;
+        const auto nextVersion = [&host] {
+            return host.nextResourceVersion ? host.nextResourceVersion(host.context) : 0;
+        };
+        if (auto status=baked_.prepare(nextVersion,bake); !status) return status;
         sources_.gather(inputs_);
+        auto retain = [&scene](std::shared_ptr<ShaderPacket> packet) {
+            scene.shaders.push_back(std::move(packet));
+        };
         for (unsigned i=0;i<count;++i) {
             auto& pass=advancedPasses_[i];
             if (pass.empty()) continue;
             const auto mask=enabled_?passes_[slots_[i]].mask:~0u;
-            if (auto status=pass.publish(host,quality,environment,sources_,mask,programs_,scene); !status)
+            if (auto status=pass.publish(nextVersion,quality,environment,sources_,mask,programs_,baked_,retain); !status)
                 return status;
         }
         return {};
     }
 
     bool enabled() const { return enabled_; }
+    bool solid(unsigned worker,std::uint64_t id) const {
+        return !hasCutouts_ || !surface(worker,id).alphaCutoff;
+    }
     void apply(unsigned worker,Quad& quad,const Transform& pose,Vec3 eye,
                const MeshBounds& bounds,std::array<float,8>& samples) const {
         const auto& lights=passes_[slots_[quad.pass]].lights;

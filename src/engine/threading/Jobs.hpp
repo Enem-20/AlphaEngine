@@ -5,6 +5,7 @@
 #include <Alpha/Contracts/Parallel.hpp>
 
 #include <Alpha/ThreadManagement/IndexTask.hpp>
+#include <Alpha/ThreadManagement/Task.hpp>
 #include <tuple>
 #include <array>
 #include <cstddef>
@@ -142,7 +143,7 @@ private:
 
     std::unique_ptr<State> state_;
 
-    [[nodiscard]] bool enqueue(std::move_only_function<void()> fn);
+    [[nodiscard]] bool enqueue(Threading::Task fn);
     [[nodiscard]] Status close();
 };
 

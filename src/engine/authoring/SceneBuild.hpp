@@ -1,12 +1,14 @@
 #pragma once
 
-#include "SceneProject.hpp"
+#include "SceneAdditions.hpp"
 #include "SpriteData.hpp"
 
 namespace Alpha::Engine::Authoring {
 template<class Layout>
 class SceneBuild {
     using Links = SceneLinks<Layout>;
+    using Check = Status (*)(const typename Layout::Component&);
+    SceneAdditions<Layout> additions_;
     SpriteLibrary<typename Layout::SpriteClip> sprites_;
     std::vector<std::vector<typename Layout::Placement>> objects_;
     std::vector<std::vector<unsigned>> ids_;
@@ -17,19 +19,23 @@ class SceneBuild {
     SceneBuild(const SceneBuild&) = delete;
     SceneBuild& operator=(const SceneBuild&) = delete;
     const auto& levels() const { return levels_; }
-    Status prepare(const SceneProject<Layout>& project, const std::filesystem::path& assets) {
+    Status validateAdditions(Check check) const { return additions_.validate(check); }
+    Status prepare(const SceneProject<Layout>& project, const std::filesystem::path& assets,
+                   const std::filesystem::path& generated = {}, Check check = nullptr) {
         sprites_.clear();
         levels_.clear();
         objects_.clear();
         ids_.clear();
+        if (auto result = additions_.load(project, generated, check); !result) return result;
         for (const auto& scene : project.scenes) {
             auto& entries = objects_.emplace_back();
             Links links;
             if (auto result = links.resolve(scene.objects); !result)
                 return result;
-            entries.reserve(scene.objects.size());
+            const auto extra = additions_.forScene(scene.name);
+            entries.reserve(scene.objects.size() + extra.size());
             auto& ids = ids_.emplace_back();
-            ids.reserve(scene.objects.size());
+            ids.reserve(scene.objects.size() + extra.size());
             for (const auto& object : scene.objects) {
                 const auto i = entries.size();
                 entries.push_back(object.placement());
@@ -40,6 +46,11 @@ class SceneBuild {
                     if (!clip) return fail(clip.error());
                     entries.back().clip = *clip;
                 }
+            }
+            // Append after authored entries so inspector indices never shift.
+            for (const auto& object : extra) {
+                entries.push_back(object.placement());
+                ids.push_back(unsigned(object.id));
             }
             levels_.push_back({scene.name.c_str(), entries.data(), unsigned(entries.size()), scene.camera(),
                                scene.canvasWidth, scene.canvasHeight});

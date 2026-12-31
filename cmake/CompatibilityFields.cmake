@@ -11,7 +11,9 @@ function(alpha_compat_components)
         set(scope "")
         set(type "")
         foreach(line IN LISTS declarations)
-            if(line MATCHES "^namespace +([A-Za-z0-9_:]+)")
+            # Builtins use fully qualified Alpha namespaces. Local helper
+            # namespaces (e.g. mesh_lod) don't own later component records.
+            if(line MATCHES "^namespace +(Alpha::[A-Za-z0-9_:]+)")
                 set(scope "${CMAKE_MATCH_1}::")
             elseif(line MATCHES "^(class|struct) +([A-Za-z0-9_]+)")
                 set(type "${scope}${CMAKE_MATCH_2}")

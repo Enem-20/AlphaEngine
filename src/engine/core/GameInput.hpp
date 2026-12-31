@@ -1,6 +1,6 @@
 #pragma once
 
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 #include <Alpha/Contracts/Window.hpp>
 #endif
 
@@ -41,7 +41,7 @@ inline constexpr GamepadBinding gamepadKeys[]{
     {GameButton::Select,   {43,  0}}
 };
 
-#if !ALPHA_PS1
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 [[nodiscard]] inline GameInput desktopInput(Windows windows, unsigned port) noexcept {
     if (port > 1) return {};
     auto window = windows.main();
