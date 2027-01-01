@@ -7,6 +7,24 @@
 #include <Alpha/Engine/detail/ScriptReflection.hpp>
 
 namespace Alpha::Engine {
+namespace MegaDrive {
+// VDP tile 0 is a valid blank graphic. Handle 0 means no texture.
+class TileMaterial {
+    Word attributes_{};
+    explicit constexpr TileMaterial(Word attributes) : attributes_(attributes) {}
+public:
+    static constexpr TileMaterial fromIndex(unsigned tile, unsigned palette) {
+        return TileMaterial(tile < 2048 && palette < 4 ? Word(tile | (palette << 13)) : Word{});
+    }
+    static constexpr TileMaterial textured(TextureHandle image, unsigned palette) {
+        return image && image.value() <= 2048 ? fromIndex(unsigned(image.value()) - 1, palette) : TileMaterial(0);
+    }
+    constexpr TextureHandle texture() const { return TextureHandle{(attributes_ & 0x7ffu) + 1}; }
+    constexpr Word attributes() const { return attributes_; }
+};
+static_assert(sizeof(TileMaterial) == sizeof(Word));
+}
+
 struct GamePreferences {
     bool silent{};
     bool swapAB{};
@@ -57,6 +75,12 @@ class RenderFrame {
     unsigned sprites{}, cells{};
     bool overflow{};
 public:
+    bool sprite(int x, int y, MegaDrive::TileMaterial material) {
+        return sprite(x, y, material.attributes());
+    }
+    bool cell(unsigned x, unsigned y, MegaDrive::TileMaterial material) {
+        return cell(x, y, material.attributes());
+    }
     bool sprite(int x, int y, MegaDrive::Word attributes) {
         if (sprites == 80 || x < -128 || x > 383 || y < -128 || y > 895) {
             overflow = true;

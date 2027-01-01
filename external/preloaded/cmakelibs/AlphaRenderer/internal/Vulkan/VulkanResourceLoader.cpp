@@ -79,13 +79,18 @@ namespace Alpha {
         auto layers = builder.collectInstanceLayers(debug);
         if (!layers) return std::unexpected(layers.error());
 
+        // Do not import vkEnumerateInstanceVersion on machines with a 1.0 loader.
+        uint32_t version = VK_API_VERSION_1_0;
+        const auto queryVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+            vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+        if (queryVersion && queryVersion(&version) != VK_SUCCESS) version = VK_API_VERSION_1_0;
         const VkApplicationInfo app{
             .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
             .pApplicationName = "AlphaRenderer",
             .applicationVersion = VK_MAKE_VERSION(ALPHA_RENDERER_VERSION_MAJOR, ALPHA_RENDERER_VERSION_MINOR, ALPHA_RENDERER_VERSION_PATCH),
             .pEngineName = "AlphaEngine",
             .engineVersion = VK_MAKE_VERSION(ENGINE_VERSION_MAJOR, ENGINE_VERSION_MINOR, ENGINE_VERSION_PATCH),
-            .apiVersion = VK_API_VERSION_1_0
+            .apiVersion = version >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_0
         };
         const bool portable = std::ranges::contains(*extensions, std::string_view(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME));
         const VkInstanceCreateInfo info{

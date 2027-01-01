@@ -2,6 +2,7 @@
 #include "SpriteBatch.hpp"
 #include "vulkan/Attachment.hpp"
 #include "vulkan/GpuTimer.hpp"
+#include "vulkan/IndexedCapacity.hpp"
 #include "vulkan/PostProcess.hpp"
 #include "vulkan/Record.hpp"
 #include "vulkan/WindowCommands.hpp"
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <bit>
 #include <fstream>
+#include <string_view>
 
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::Render;
@@ -673,9 +675,15 @@ void reuse(const VulkanDevice& gpu) {
     CHECK(render(13, 4, true)->descriptors()[0] == image);
 }
 
+#include "VulkanIndexed.hpp"
+
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool grouped = argc == 2 && std::string_view(argv[1]) == "--bindless-grouped";
+    const bool benchmark = grouped || (argc == 2 && std::string_view(argv[1]) == "--bindless-bench");
+    indexed::exercise(benchmark, grouped);
+    if (benchmark) return 0;
     spriteGrouping();
     drawBoundaries();
     windowDraws();

@@ -40,7 +40,7 @@ void MaterialCatalog::refresh(const ResourceAccess& host) {
         return;
     }
     for (auto& [path, rule] : rules_) {
-        auto current = host.assets.load<Material>(path);
+        auto current = rule.selection.sourceRef().load(host.assets);
         if (!current) {
             checked_ = 0;
             if (rule.diagnostic != current.error()) {
@@ -51,7 +51,7 @@ void MaterialCatalog::refresh(const ResourceAccess& host) {
             continue;
         }
         rule.diagnostic.clear();
-        if (rule.file.version() == current->version()) continue;
+        if (rule.file.handle() == current->handle()) continue;
         rule.file = std::move(*current);
         request.changed = true;
     }

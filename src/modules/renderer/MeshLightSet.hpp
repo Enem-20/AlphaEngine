@@ -11,7 +11,7 @@ struct Environment {
 
     [[nodiscard]] Status load(AssetReader assets,const RenderQuality& quality) {
         if (quality.environment.empty()) return {};
-        auto loaded=assets.load<Texture>(quality.environment);
+        auto loaded=AssetRefView<Texture>{quality.environment}.load(assets);
         if (!loaded) return fail(loaded.error());
         const auto& image=**loaded;
         if (!image.width || !image.height || image.pixels.size()%4 ||

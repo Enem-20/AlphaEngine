@@ -39,8 +39,9 @@ inline Status createWall(Runtime& runtime, bool fromLua) {
     }
     return {};
 #else
-    auto material = wall.addComponent(Material{.blend = "opaque", .shader = "shaders/receiver.slang"});
+    auto material = wall.addComponent(Material::shaded(ShaderRef{"shaders/receiver.slang"}));
     if (!material) return fail(material.error());
+    (*material)->blend = "opaque";
     if (auto s = (*material)->setVec3("lightPosition", 2.6f, 3.4f, 5); !s) return s;
     if (auto s = (*material)->setVec3("wallColor", .23f, .46f, .69f); !s) return s;
     return (*material)->setFloat("softness", .002f);
@@ -57,9 +58,9 @@ inline Result<std::uint64_t> createModelScene(Runtime& runtime, bool shadows, bo
     if (!object) return fail(object.error());
     auto& gem = **object;
     gem.transform().rotation = {12.f, 18.f, -13.f};
-    auto geometry = gem.addComponent(MeshRenderer{.model = {"models/crystal.obj"}});
+    auto geometry = gem.addComponent(MeshRenderer{MeshRef{"models/crystal.obj"}});
     if (!geometry) return fail(geometry.error());
-    auto material = gem.addComponent(Material{.source = "materials/gem.mat"});
+    auto material = gem.addComponent(Material::from(MaterialRef{"materials/gem.mat"}));
     if (!material) return fail(material.error());
     if (shadows) {
         if (auto layer = gem.addComponent(RenderLayer{.name = "crystal"}); !layer) return fail(layer.error());

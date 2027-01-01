@@ -20,8 +20,13 @@ layout(push_constant) uniform Quad {
 
 layout(location = 0) flat out vec4 color;
 layout(location = 1) out vec2 texCoord;
+#ifdef ALPHA_INDEXED_TEXTURES
+layout(location = 4) in uint descriptorIndex;
+layout(location = 4) flat out uint textureIndex;
+#else
 layout(location = 2) out vec3 alphaNormal;
 layout(location = 3) out vec3 alphaPosition;
+#endif
 
 void main() {
     const int indices[9] = int[](0, 1, 2, 2, 3, 0, 0, 1, 2);
@@ -36,6 +41,10 @@ void main() {
         texCoord = uvRect.xy + uv[corner] * uvRect.zw;
     }
     color = rgba;
+#ifdef ALPHA_INDEXED_TEXTURES
+    textureIndex = descriptorIndex;
+#else
     alphaNormal = vec3(0, 0, 1);
     alphaPosition = vec3(texCoord, 0);
+#endif
 }

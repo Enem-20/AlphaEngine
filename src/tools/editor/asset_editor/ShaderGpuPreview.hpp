@@ -29,12 +29,15 @@ struct PreviewProgram {
         const auto has = [&](Op op) {
             return std::ranges::any_of(*order, [&](int id) { return g.get(id)->op == op; });
         };
-        Material mat;
+        using TextureView = Alpha::Engine::AssetRefView<Alpha::Engine::Texture>;
         const auto available = std::ranges::find_if(g.maps, [](const auto& path) { return !path.empty(); });
         const bool maps = available != g.maps.end() && has(Op::PBR);
-        mat.shader = maps ? "editor/shaders/EditorGraphMaps.slang" : "editor/shaders/EditorGraph.slang";
+        auto mat = Material::shaded(Alpha::Engine::ShaderRef{
+            maps ? "editor/shaders/EditorGraphMaps.slang" : "editor/shaders/EditorGraph.slang"});
         mat.blend = "opaque";
-        if (has(Op::Texture)) mat.texture = g.texture;
+        if (has(Op::Texture) && !g.texture.empty()) {
+            if (auto s = mat.bindTexture("albedo", TextureView{g.texture}); !s) return fail(s.error());
+        }
         auto bind = [&](Text name, Vector value) {
             return mat.setVec4(name,value[0],value[1],value[2],value[3]);
         };
@@ -42,7 +45,8 @@ struct PreviewProgram {
             Vector flags{};
             for (unsigned i = 0; i < Graph::MapCount; ++i) {
                 flags[i] = g.maps[i].empty() ? 0.f : 1.f;
-                if (auto s = mat.setTexture(Graph::samplers[i], flags[i] ? g.maps[i] : *available); !s) return fail(s.error());
+                if (auto s = mat.bindTexture(Graph::samplers[i], TextureView{flags[i] ? g.maps[i] : *available}); !s)
+                    return fail(s.error());
             }
             if (auto s = bind("previewMaps", flags); !s) return fail(s.error());
         }
@@ -97,7 +101,7 @@ public:
             maps_ = graph.maps;
             if (auto s = runtime.validateSpriteShader(candidate); !s) failure_ = s.error();
             else if (!candidate.texture.empty()) {
-                auto texture = runtime.resources().template load<Alpha::Engine::Texture>(candidate.texture);
+                auto texture = candidate.textureRef().load(runtime.resources());
                 if (!texture) failure_ = texture.error();
             }
             assets_ = runtime.assetRevision();

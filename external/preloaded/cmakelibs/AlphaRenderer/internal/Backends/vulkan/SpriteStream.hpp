@@ -26,7 +26,7 @@ class DrawList {
                 while (end < limit && compatibleSprites(quad, quads[end], images[first], images[end])) ++end;
             const bool mesh = instanceMesh(quad);
             if (mesh)
-                while (end < limit && compatibleMeshes(quad, quads[end], images[first], images[end])) ++end;
+                while (end < limit && images[first] == images[end] && compatibleMeshInstances(quad, quads[end])) ++end;
             runs_.push_back({first, mesh ? meshes_ : sprites_, end - first});
             if (mesh) meshes_ += end - first;
             if (!quad.mesh) sprites_ += end - first;
@@ -74,7 +74,9 @@ class SpriteStream {
 public:
     static constexpr std::uint32_t binding = 2;
     static constexpr std::uint32_t meshBinding = 3;
+    static constexpr std::uint32_t indexBinding = 4;
     VkDeviceSize meshOffset() const { return VkDeviceSize(draws_.sprites()) * sizeof(SpriteInstance); }
+    VkDeviceSize indexOffset() const { return meshOffset() + VkDeviceSize(draws_.meshes()) * sizeof(MeshInstance); }
     static constexpr std::uint32_t scaleOffset = 64;
 
     explicit SpriteStream(VkDevice device) : buffer_(device) {}
@@ -82,9 +84,11 @@ public:
     std::uint64_t allocation() const { return allocation_; }
     const DrawList& draws() const { return draws_; }
     Status prepare(VkPhysicalDevice gpu, std::span<const Quad> quads, std::span<const VkDescriptorSet> images,
-                   OverlayRange ui, SpritePacking& packing) {
+                   OverlayRange ui, SpritePacking& packing, std::span<const std::uint32_t> indices = {}) {
+        if (!indices.empty() && indices.size() != quads.size()) return fail("Mismatched Vulkan texture indices");
         if (auto status = draws_.build(quads, images, ui); !status) return status;
-        const auto bytes = meshOffset() + VkDeviceSize(draws_.meshes()) * sizeof(MeshInstance);
+        const auto bytes = indexOffset() + (indices.empty() ? 0 :
+            VkDeviceSize(draws_.sprites() + draws_.meshes()) * sizeof(std::uint32_t));
         if (!bytes) return {};
         if (bytes > SIZE_MAX) return fail("Vulkan sprite buffer overflow");
         if (bytes > buffer_.capacity()) {
@@ -97,6 +101,22 @@ public:
         }
         auto* out = buffer_.data();
         auto* meshData = out + meshOffset();
+        // Match the two independent firstInstance counters. An overlay can
+        // skip an arbitrary range belonging to another window.
+        if (!indices.empty()) {
+            auto* sprite = out + indexOffset();
+            auto* mesh = sprite + VkDeviceSize(draws_.sprites()) * sizeof(std::uint32_t);
+            const auto write = [&](std::size_t first, std::size_t end) {
+                for (auto i = first; i < end; ++i) {
+                    if (quads[i].mesh && !instanceMesh(quads[i])) continue;
+                    auto& dest = quads[i].mesh ? mesh : sprite;
+                    std::memcpy(dest, &indices[i], sizeof(indices[i]));
+                    dest += sizeof(indices[i]);
+                }
+            };
+            write(0, ui.sceneEnd);
+            write(ui.first, ui.end);
+        }
         const auto pack = [&](std::span<const Quad> visible) {
             for (const auto& quad : visible) {
                 if (quad.mesh) {

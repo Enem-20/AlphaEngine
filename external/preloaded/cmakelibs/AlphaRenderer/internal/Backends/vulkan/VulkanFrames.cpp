@@ -400,7 +400,8 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     frame.depthRanges.clear();
 
     const auto ui = OverlayRange::select(quads, window, [](const Quad& quad) { return quad.overlayWindow; });
-    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors(), ui, overlayPacking_); !status)
+    if (auto status = frame.sprites.prepare(gpu_.physical, quads, textures->descriptors(), ui, overlayPacking_,
+                                            textures->textureIndices()); !status)
         return status;
     const auto& draws = frame.sprites.draws();
     const auto runs = draws.runs();
@@ -419,7 +420,8 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     };
     Pipeline* colorPipeline = pipeline_.get();
     bool clearDepth = true;
-    const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer(), frame.sprites.meshOffset()};
+    const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer(),
+                            frame.sprites.meshOffset(), frame.sprites.indexOffset()};
     const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
     const auto workload = adaptive ? std::bit_width(runs.size()) : 0;
     if (workload != workload_) {
@@ -479,7 +481,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     }
     const auto prepare = [&](Pipeline& pipeline, Pipeline::Batch& batch, const auto& ranges) -> Status {
         if (!textures->needsVariants() || ranges.empty()) return pipeline.prepare({}, *textures, batch);
-        return pipeline.prepare(quads, *textures, batch, ranges);
+        return pipeline.prepare(quads, *textures, batch, ranges, runs);
     };
     if (auto status = prepare(*colorPipeline, frame.programs, frame.colorRanges); !status) return status;
     if (!frame.depthRanges.empty()) {

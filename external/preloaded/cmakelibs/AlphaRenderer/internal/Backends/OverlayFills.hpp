@@ -11,7 +11,7 @@ namespace Alpha::Engine::Render {
 // and labels without reordering transparent elements.
 class OverlayFills {
     using UV = std::array<float, 4>;
-    std::uint64_t version_{};
+    TextureHandle atlas_{};
     std::optional<UV> white_;
 
     static std::optional<UV> whiteTexel(const Texture& image) {
@@ -49,10 +49,10 @@ public:
             if (left.filter != right.filter || !compatibleSprites(left, right, left.texture, right.texture)) continue;
             if (!atlas) {
                 atlas = right.texture;
-                if (!*atlas || !atlas->version()) return;
-                if (version_ != atlas->version()) {
+                if (!*atlas || !atlas->handle()) return;
+                if (atlas_ != atlas->handle()) {
                     white_ = whiteTexel(**atlas);
-                    version_ = atlas->version();
+                    atlas_ = atlas->handle();
                 }
                 if (!white_) return;
             }

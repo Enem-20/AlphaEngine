@@ -18,14 +18,18 @@ inline bool instanceMesh(const Quad& item) noexcept {
     return item.world() && !item.shader;
 }
 
-template<class Image>
-bool compatibleMeshes(const Quad& a, const Quad& b, Image first, Image second) noexcept {
-    return instanceMesh(a) && instanceMesh(b) && first == second &&
+inline bool compatibleMeshInstances(const Quad& a, const Quad& b) noexcept {
+    return instanceMesh(a) && instanceMesh(b) &&
            bool(a.mesh->irradiance) == bool(b.mesh->irradiance) &&
            a.mesh->model && a.mesh->model == b.mesh->model &&
            !a.mesh->stream && !b.mesh->stream && a.pass == b.pass &&
            a.renderTexture == b.renderTexture && a.overlayWindow == b.overlayWindow &&
-           a.blend == b.blend && a.filter == b.filter && a.state == b.state;
+           a.blend == b.blend && a.state == b.state;
+}
+
+template<class Image>
+bool compatibleMeshes(const Quad& a, const Quad& b, Image first, Image second) noexcept {
+    return first == second && a.filter == b.filter && compatibleMeshInstances(a, b);
 }
 
 }

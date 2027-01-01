@@ -17,6 +17,7 @@ namespace Alpha::Engine::Render {
 
 bool isSrgb(VkFormat format) noexcept;
 class TextureBatch;
+namespace vulkan { struct DrawRun; }
 
 class Pipeline {
     struct Key {
@@ -54,21 +55,26 @@ public:
                 VkSampleCountFlagBits samples, bool offscreen, bool sprites = true);
     Status ensureSprites();
     Status makeEffect(VkFormat, VkRenderPass, VkPipelineLayout, std::span<const std::uint32_t>, VkPipeline&) const;
-    Status prepare(std::span<const Quad>, const TextureBatch&, Batch&, std::span<const DrawRange> = {});
+    Status prepare(std::span<const Quad>, const TextureBatch&, Batch&, std::span<const DrawRange> = {},
+                   std::span<const vulkan::DrawRun> = {});
     ~Pipeline();
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
 
     VkRenderPass renderPass{};
     VkPipelineLayout layout{};
-    VkPipeline sprite(std::size_t blend) const noexcept { return sprites_[blend]; }
+    VkPipelineLayout indexedLayout{};
+    VkPipeline sprite(std::size_t blend, bool indexed = false) const noexcept {
+        return (indexed ? indexedSprites_ : sprites_)[blend];
+    }
 
 private:
+    Status ensureIndexedSprites();
     VkDevice device_;
     VkFormat format_{};
     VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
     bool stencil_{};
-    std::array<VkPipeline, spriteVariants> sprites_{};
+    std::array<VkPipeline, spriteVariants> sprites_{}, indexedSprites_{};
     std::uint64_t generation_{};
     std::map<Key, std::shared_ptr<Program>> programs_;
 };

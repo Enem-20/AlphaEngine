@@ -20,13 +20,20 @@ struct MaterialServices {
 
 class Materials {
     struct Key {
-        std::string source, texture, shader;
+        MaterialRef source;
+        TextureRef texture;
+        ShaderRef shader;
         std::vector<std::string> components;
         std::vector<MaterialVariant> variants;
     };
     struct Less {
         using is_transparent = void;
-        static auto view(const auto& m) { return std::tie(m.source, m.texture, m.shader, m.components, m.variants); }
+        static auto view(const Key& m) {
+            return std::tie(m.source.path, m.texture.path, m.shader.path, m.components, m.variants);
+        }
+        static auto view(const Material& m) {
+            return std::tie(m.sourceRef().path, m.textureRef().path, m.shaderRef().path, m.components, m.variants);
+        }
         bool operator()(const auto& a, const auto& b) const { return view(a) < view(b); }
     };
     struct Use {
@@ -70,8 +77,8 @@ public:
     std::string_view textureName(std::size_t slot) const {
         if (slot >= active_.size()) return {};
         const auto& [key, binding] = *active_[slot];
-        if (!key.texture.empty()) return key.texture;
-        if (binding.base) return binding.base->texture;
+        if (!key.texture.path.empty()) return key.texture.path;
+        if (binding.base) return binding.base->textureRef().path;
         return {};
     }
     Status apply(std::size_t worker, std::size_t index, Quad&, const Material&, ComponentReader = {}, const VertexAttributes* = nullptr);

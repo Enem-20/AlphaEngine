@@ -57,9 +57,10 @@ inline Result<std::uint64_t> createWaveScene(Runtime& runtime) {
     if (!profile) return fail(profile.error());
     if (auto grid = createOceanGrid(**ocean); !grid) return fail(grid.error());
 
-    auto material = (*ocean)->addComponent(Material{.blend = "opaque", .shader = "shaders/waves.slang"});
+    auto material = (*ocean)->addComponent(Material::shaded(ShaderRef{"shaders/waves.slang"}));
     if (!material) return fail(material.error());
     auto& water = **material;
+    water.blend = "opaque";
     for (std::size_t i = 0; i < OceanMenu::weights.size(); ++i) {
         const auto c = OceanMenu::schemes[0].colors[i];
         if (auto s = water.setRow("palette", i + 1, c.x, c.y, c.z); !s) return fail(s.error());

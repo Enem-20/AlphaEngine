@@ -166,18 +166,18 @@ class CollisionIndex {
     enum class Kind : unsigned char { Empty, Linear, Grid, Tree };
     Kind kind_{};
     std::uintptr_t identity_{};
-    unsigned long long version_{};
+    MeshHandle model_{};
     SpatialBounds box_{};
     narrow::FaceTree tree_;
 
     void prepare(const Asset<Model>& asset) {
         const auto key = reinterpret_cast<std::uintptr_t>(asset.get());
-        if (version_ && version_ == asset.version() && identity_ == key) return;
+        if (model_ && model_ == asset.handle() && identity_ == key) return;
         rebuild(asset, key);
     }
 
     [[gnu::cold]] void rebuild(const Asset<Model>& asset, std::uintptr_t key) {
-        version_ = 0;
+        model_ = {};
         kind_ = Kind::Empty;
         const auto& m = *asset;
         if (m.vertices.size() < 3 || m.indices.size() < 3 || m.indices.size() % 3 || m.indices.size() > ~0u) return;
@@ -196,7 +196,7 @@ class CollisionIndex {
             else if (tree_.build(m)) kind_ = Kind::Tree;
         }
         identity_ = key;
-        version_ = asset.version();
+        model_ = asset.handle();
     }
 
     void query(const Model& m, narrow::SweepAxis x, narrow::SweepAxis y, narrow::SweepAxis z, auto visit) const {
@@ -209,7 +209,7 @@ class CollisionIndex {
     }
 
   public:
-    void clear() { version_ = 0; kind_ = Kind::Empty; }
+    void clear() { model_ = {}; kind_ = Kind::Empty; }
     bool heightField() const { return kind_ == Kind::Grid; }
     bool hierarchy() const { return kind_ == Kind::Tree; }
 };

@@ -1,4 +1,5 @@
 #include "VulkanBackend.hpp"
+#include "../TextureIndexing.hpp"
 #include "DriverSelection.hpp"
 #include "VulkanCalls.hpp"
 #include "VulkanFrames.hpp"
@@ -182,7 +183,12 @@ struct VulkanBackend::Impl {
         }
         if (!first) return {};
         fills.batch(sorted);
-        auto batch = textures.prepare(sorted);
+        // A scene pass may replace every draw's albedo with one graph
+        // attachment. Its single-sampler layout wins over the asset table.
+        const bool replaceAlbedo = textures.bindlessTextures() && std::ranges::any_of(views, [](const Output* output) {
+            return TextureIndexing::overridesAlbedo(output->view.style.get());
+        });
+        auto batch = textures.prepare(sorted, !replaceAlbedo);
         if (!batch) return std::unexpected(std::move(batch).error());
         const bool single = views.size() == 1;
         if (single) first->view.projectInPlace(sorted);

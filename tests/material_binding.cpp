@@ -44,7 +44,7 @@ static void textureReuse() {
     const Texture image{16, 16}, large{1024, 1024};
     auto draw = [&](unsigned version, MaterialFilter filter, bool shared = false, bool upload = true) {
         bool changed{};
-        auto id = MUST(cache.resolve(gl, {version, filter}, &image, shared, changed, now));
+        auto id = MUST(cache.resolve(gl, {TextureHandle{version}, filter}, &image, shared, changed, now));
         CHECK(changed == upload);
         return id;
     };
@@ -64,7 +64,7 @@ static void textureReuse() {
     cache.clear(gl);
     CHECK(gl.live.empty() && !cache.activeBytes() && !cache.cachedBytes());
     bool uploaded{};
-    for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {i, nearest}, &large, false, uploaded, now));
+    for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {TextureHandle{i}, nearest}, &large, false, uploaded, now));
     retire();
     CHECK(gl.live.size() == 4);
     for (int i = 0; i < 119; ++i) cache.collect(gl, now);
@@ -87,7 +87,7 @@ static void textureReuse() {
     retire();
     gl.reject = true;
     uploaded = false;
-    auto failed = cache.resolve(gl, {13, nearest}, &image, false, uploaded, now);
+    auto failed = cache.resolve(gl, {TextureHandle{13}, nearest}, &image, false, uploaded, now);
     CHECK(!failed && failed.error() == "Texture upload failed" && !uploaded && gl.live.empty());
     gl.reject = false;
     const auto recovered = draw(13, nearest);
@@ -107,7 +107,7 @@ static void textureReuse() {
     };
     MUST(idle());
     CHECK(!calls);
-    for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {i, nearest}, &large, false, uploaded, now));
+    for (unsigned i = 1; i <= 6; ++i) MUST(cache.resolve(gl, {TextureHandle{i}, nearest}, &large, false, uploaded, now));
     cache.collect(gl, now);
     CHECK_ERROR(cache.idle([](auto) -> Status { return fail("No GL context"); }, now));
     CHECK(gl.live.size() == 6);

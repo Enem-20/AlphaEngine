@@ -19,6 +19,9 @@ public:
         std::string name;
         std::uint64_t version{};
         std::uint32_t width{}, height{};
+        // Local to the captured frame. Classic bindings have no table slot.
+        std::uint32_t slot{UINT32_MAX};
+        MaterialFilter filter{};
     };
     struct Draw {
         Kind kind{};
@@ -28,6 +31,10 @@ public:
         MaterialBlend blend{};
         MaterialFilter filter{};
         RasterState state{};
+
+        bool indexedTextures() const noexcept {
+            return !textures.empty() && textures.front().slot != UINT32_MAX;
+        }
     };
     struct Snapshot {
         GraphicsBackend backend{};

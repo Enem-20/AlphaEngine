@@ -8,6 +8,7 @@
 #include <Alpha/Engine/Lighting3D.hpp>
 #include <Alpha/Engine/LightBaker3D.hpp>
 #include <Alpha/Engine/Frame.hpp>
+#include <Alpha/Engine/FrameCapture.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
 #include <Alpha/Engine/Material.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
@@ -803,7 +804,8 @@ int main(int argc, char** argv) {
     if (mode == "sync2" || mode == "gl32") config.msaaSamples = 64;
     using enum GraphicsBackend;
     if (mode == "vk10" || mode == "timeline" || mode == "sync2" || mode == "vulkan") {
-        config.graphics = {Vulkan, mode == "vulkan" || mode == "timeline", mode == "vulkan" || mode == "sync2"};
+        config.graphics = {Vulkan, mode == "vulkan" || mode == "timeline", mode == "vulkan" || mode == "sync2",
+                           mode != "vk10"};
     } else if (mode == "gl33") config.graphics.backend = OpenGL33;
     else if (mode == "gl32") config.graphics.backend = OpenGL32;
     else if (mode == "gl30") config.graphics.backend = OpenGL30;
@@ -978,6 +980,22 @@ int main(int argc, char** argv) {
         else CHECK(timings.gpuUnavailable() || timings.gpuHistory().count > 0);
         if (timings.gpuHistory().count) CHECK(timings.gpuHistory().count < 16 && timings.gpuHistory().p95() >= 0);
         checkGpuPasses(timings, info.backend);
+        if (!generation && !config.headless) {
+            FrameCapture capture;
+            capture.request();
+            auto scope = capture.attach(runtime.draw());
+            MUST(runtime.tick(.01f));
+            const auto* shot = capture.snapshot();
+            CHECK(shot && shot->backend == info.backend && !shot->draws.empty());
+            for (const auto& draw : shot->draws) {
+                if (!draw.indexedTextures()) continue;
+                CHECK(info.backend == Vulkan && config.graphics.bindlessTextures);
+                CHECK(!draw.textures.empty() && draw.textures.size() <= draw.instances);
+                for (const auto& image : draw.textures) CHECK(image.slot != UINT32_MAX);
+            }
+            capture.show(shot->draws.size() / 2);
+            MUST(runtime.tick(.01f));
+        }
         if (!generation && mode.starts_with("gl")) {
             profile->postProcessing = false;
             checkSpriteBatches(runtime);

@@ -324,6 +324,19 @@ inline void spriteLightingFeatures() {
     SceneLights2D<2> field;
     SpriteLighting2D lighting;
     SpriteBatch2D batch;
+    {
+        using Binding = SpriteBatch2D::MaterialBinding;
+        static_assert(sizeof(Binding) == sizeof(const Material*));
+        SpriteBatch2D::Loader loader;
+        SpriteBatch2D::Image image{};
+        const auto missing = SpriteBatch2D::material(nullptr);
+        CHECK(!loader.load(batch, missing, image) && !image);
+        const auto source = Material::from(MaterialRef{"sprites/wall.mat"});
+        const auto replacement = Material::textured(TextureRef{"sprites/wall.png"});
+        CHECK(loader.load(batch, Binding{&source}, image) && image.source == &source);
+        CHECK(batch.refresh(image, Binding{&replacement}) && image.source == &replacement);
+        CHECK(batch.refresh(image, missing) && !image);
+    }
     GameFrame frame;
     const CameraProjection2D camera{{}, 4, 4};
     const UI::WidgetArea area{0, 0, 32, 32};

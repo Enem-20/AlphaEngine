@@ -30,26 +30,27 @@ struct Caster {
     const Quad* masked{};
     float cutoff{};
     const ShaderDraw* skin{};
-    auto order() const { return std::pair{model?model->version():0,object}; }
+    MeshHandle handle() const { return model ? model->handle() : MeshHandle{}; }
+    auto order() const { return std::pair{handle(),object}; }
 
     struct Key {
-        std::uint64_t version;
+        MeshHandle mesh;
         std::array<float,9> pose;
         unsigned mask{};
         unsigned skin{};
     };
     Key key(unsigned mask=0,unsigned palette=0) const {
-        return {model ? model->version() : 0,{pose.position.x,pose.position.y,pose.position.z,pose.rotation.x,pose.rotation.y,
+        return {handle(),{pose.position.x,pose.position.y,pose.position.z,pose.rotation.x,pose.rotation.y,
                          pose.rotation.z,pose.scale.x,pose.scale.y,pose.scale.z},mask,palette};
     }
     bool matchesMask(const ShadowMask& mask) const {
-        return masked && masked->texture && mask.texture.version()==masked->texture->version() &&
+        return masked && masked->texture && mask.texture.handle()==masked->texture->handle() &&
                mask.filter==masked->filter && mask.uv==masked->uv &&
                mask.alpha[0]==masked->color[3] && mask.alpha[1]==cutoff;
     }
     bool matches(const Key& prior,const ShadowPlan& plan) const {
         const auto current=key();
-        if (prior.version!=current.version || prior.pose!=current.pose) return false;
+        if (prior.mesh!=current.mesh || prior.pose!=current.pose) return false;
         if (bool(skin)!=bool(prior.skin)) return false;
         if (skin) {
             const auto& saved=plan.skins[prior.skin-1];
@@ -157,7 +158,7 @@ public:
         casters_.reserve(casters.size());
         for (auto map:maps) views_.emplace_back(map);
         for (const auto& caster:casters) {
-            if (!caster.model || !*caster.model || !caster.model->version())
+            if (!caster.model || !*caster.model || !caster.model->handle())
                 return fail("Missing 3D shadow caster resource");
             const auto& asset=*caster.model;
             unsigned mask=UINT32_MAX;
@@ -178,16 +179,16 @@ public:
                 if (mask==UINT32_MAX) {
                     mask=0;
                     if (const auto* q=caster.masked) {
-                        if (!q->texture || !*q->texture || !q->texture->version())
+                        if (!q->texture || !*q->texture || !q->texture->handle())
                             return fail("Missing shadow alpha mask texture");
                         if (plan->masks.empty() || !caster.matchesMask(plan->masks.back()))
                             plan->masks.push_back({*q->texture,q->filter,q->uv,{q->color[3],caster.cutoff}});
                         mask=unsigned(plan->masks.size());
                     }
                 }
-                if (plan->models.empty() || plan->models.back().version()!=asset.version()) {
-                    while (previous<known.size() && known[previous].version()<asset.version()) ++previous;
-                    if ((previous==known.size() || known[previous].version()!=asset.version()) &&
+                if (plan->models.empty() || plan->models.back().handle()!=asset.handle()) {
+                    while (previous<known.size() && known[previous].handle()<asset.handle()) ++previous;
+                    if ((previous==known.size() || known[previous].handle()!=asset.handle()) &&
                         (asset->indices.size()%3 || std::ranges::any_of(asset->indices,[&](auto j){return j>=asset->vertices.size();})))
                         return fail("Invalid triangle in 3D shadow caster");
                     plan->models.push_back(asset);
@@ -202,7 +203,7 @@ public:
         for (std::size_t i=0;i<maps.size();++i) {
             auto& tile=plan->tiles[i];
             auto equivalent=[&](const ShadowDraw& a,const ShadowDraw& b) {
-                return plan->models[a.modelIndex].version()==cached_->models[b.modelIndex].version() &&
+                return plan->models[a.modelIndex].handle()==cached_->models[b.modelIndex].handle() &&
                        (a.skin && b.skin ? plan->skins[a.skin-1]==cached_->skins[b.skin-1] : a.skin==b.skin) &&
                        a.rowX==b.rowX && a.rowY==b.rowY && a.rowW==b.rowW && a.rowDepth==b.rowDepth &&
                        (a.mask && b.mask ? plan->masks[a.mask-1]==cached_->masks[b.mask-1] : a.mask==b.mask);

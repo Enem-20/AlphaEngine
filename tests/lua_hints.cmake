@@ -73,7 +73,8 @@ if(DEFINED BIN)
             expect(services "Key = Engine.Key" "Space = 44" "function Engine.Input.isKeyPressed(key)"
                    "Engine.CullMode" "Engine.StencilOp" "Engine.Compare" "LessEqual = 4"
                    "function Engine.Renderer.backend()" "function Engine.Renderer.maxMaterialBytes()"
-                   "function Engine.Renderer.maxMaterialTextures()" "function Engine.Renderer.activeMsaaSamples()")
+                   "function Engine.Renderer.maxMaterialTextures()" "function Engine.Renderer.activeMsaaSamples()"
+                   "function Engine.Renderer.maxIndexedTextures()")
         endif()
         if(PLAYBACK)
             expect(services "function Engine.Audio.play(path)")

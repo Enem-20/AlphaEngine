@@ -11,18 +11,18 @@ struct MaterialImages {
     Asset<Texture> texture;
 };
 
-inline Result<MaterialImages> resolveMaterialImages(const auto& resources, const std::string& source,
-                                                     const std::string& texture) {
+inline Result<MaterialImages> resolveMaterialImages(const auto& resources, AssetRefView<Material> source,
+                                                     AssetRefView<Texture> texture) {
     MaterialImages images;
-    if (!source.empty()) {
-        auto asset = resources.template load<Material>(source);
-        if (!asset) return fail("Material " + source + ": " + asset.error());
+    if (!source.path.empty()) {
+        auto asset = source.load(resources);
+        if (!asset) return fail("Material " + source.path + ": " + asset.error());
         images.base = std::move(*asset);
     }
-    const auto& path = texture.empty() && images.base ? images.base->texture : texture;
-    if (!path.empty()) {
-        auto asset = resources.template load<Texture>(path);
-        if (!asset) return fail("Material " + path + ": " + asset.error());
+    const auto image = texture.path.empty() && images.base ? images.base->textureRef() : texture;
+    if (!image.path.empty()) {
+        auto asset = image.load(resources);
+        if (!asset) return fail("Material " + image.path + ": " + asset.error());
         images.texture = std::move(*asset);
     }
     return images;

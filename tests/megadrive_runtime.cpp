@@ -12,6 +12,10 @@ Byte sram[GameSlot::storageSize];
 static_assert(std::same_as<Alpha::Engine::detail::RuntimeName, const char*>);
 static_assert(Alpha::Engine::detail::SceneNameTag<Alpha::Engine::detail::CartridgeTag>);
 static_assert(!Alpha::Engine::detail::SceneNameTag<Sprite>);
+static_assert(sizeof(RomHandle) == sizeof(unsigned));
+static_assert(TileMaterial::fromIndex(42, 3).attributes() == 0x602a);
+static_assert(TileMaterial::fromIndex(0, 1).texture() == TextureHandle{1});
+static_assert(TileMaterial::textured(TextureHandle{43}, 2).attributes() == 0x402a);
 struct Words { unsigned id; Vec3 point; };
 #if ALPHA_HAS_STATIC_REFLECTION
 struct ReflectedScript {
@@ -128,6 +132,11 @@ int test() {
     auto initial = game.assetRevision();
     CHECK(game.invalidateResource("atlas") && game.assetRevision() != initial);
     CHECK(game.loadResource("atlas") && !game.loadResource("missing"));
+    const auto rom = game.resources().resolveResource("atlas");
+    CHECK(rom && *rom == RomHandle{1});
+    const auto view = game.resources().loadResource(*rom);
+    CHECK(view && view->size() == sizeof atlas && !std::memcmp(view->data(), &atlas, sizeof atlas));
+    CHECK(!game.resources().loadResource(RomHandle{}) && !game.resources().loadResource(RomHandle{2}));
     auto found = game.useAtlas<unsigned>("atlas");
     CHECK(found && **found == atlas && !game.useAtlas<char>("atlas"));
     CHECK(game.registerComponents<Script, Sprite, Body2D>() && !game.mayHaveComponent<Script>());

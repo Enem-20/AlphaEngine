@@ -14,6 +14,8 @@ int main(int argc, char** argv) {
         function Update()
             local samples = Engine.Renderer.activeMsaaSamples()
             assert(samples == 1 or samples == 2 or samples == 4)
+            local indexed = Engine.Renderer.maxIndexedTextures()
+            assert(indexed == 0 or (indexed > 0 and Engine.Renderer.backend() == "Vulkan"))
             self.setScale(samples, 1, 1)
             if pressed(Key.Space) then
                 local x = self.position()

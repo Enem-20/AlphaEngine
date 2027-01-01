@@ -44,6 +44,29 @@ class SpriteBatch2D {
         }
     };
     struct Crop { int x{}, y{}, w{}, h{}, cellWidth{}, cellHeight{}; };
+    // Resolve an asset once per binding. The packed target needs just the
+    // catalog index, while live scenes borrow the component until a rebind.
+    class MaterialBinding {
+#if ALPHA_PS1
+        static constexpr unsigned missing = ~0u;
+        unsigned index_;
+      public:
+        explicit MaterialBinding(const Material* source)
+            : index_(source ? GameMaterials::index(source->sourceRef().path.c_str()) : missing) {}
+        bool present() const { return index_ != missing; }
+        unsigned index() const { return index_; }
+#else
+        const Material* source_;
+      public:
+        explicit MaterialBinding(const Material* source) : source_(source) {}
+        bool present() const { return source_ != nullptr; }
+        const Material* source() const { return source_; }
+#endif
+    };
+
+    static MaterialBinding material(const GameObject* object) {
+        return MaterialBinding{object ? object->getComponent<Material>() : nullptr};
+    }
     struct Image {
 #if ALPHA_PS1
         Atlas::Region region{};
@@ -87,47 +110,45 @@ class SpriteBatch2D {
             return {};
 #endif
         }
-        Result<Image> load(SpriteBatch2D& batch, const Material* source) {
-            if (!source) return fail("Sprite material missing");
 #if ALPHA_PS1
-            auto name = source->source.c_str();
-            auto index = GameMaterials::index(name);
+        // The CD/atlas setup path is only needed when a sprite first appears.
+        [[gnu::cold]]
+#endif
+        Status load(SpriteBatch2D& batch, MaterialBinding binding, Image& image) {
+            if (!binding.present()) return fail("Sprite material missing");
+#if ALPHA_PS1
+            const auto index = binding.index();
             if (!index) return fail("Sprite material not packed");
             auto& region = batch.regions_[index];
             if (!region.area.w) {
                 auto* path = GameMaterials::texturePath(index);
                 if (!path) return fail("Unknown material texture");
-                auto loaded = loadMaterial(batch.atlas_, region, index, path);
-                if (!loaded) return fail(loaded.error());
+                if (auto s = loadMaterial(batch.atlas_, region, index, path); !s) return s;
             }
-            return Image{region};
+            image.region = region;
 #else
-            return Image{source};
+            image.source = binding.source();
 #endif
+            return {};
         }
     };
 #if ALPHA_PS1
   private:
-    [[gnu::noinline]] Result<Image> loadRegion(const Material* source) {
+    [[gnu::noinline]] Status loadRegion(MaterialBinding binding, Image& image) {
         Loader loader;
-        return loader.load(*this, source);
+        return loader.load(*this, binding, image);
     }
   public:
 #endif
-    Status refresh(Image& image, const Material* source) {
+    Status refresh(Image& image, MaterialBinding binding) {
 #if ALPHA_PS1
         image = {};
-        if (!source) return {};
-        const auto index = GameMaterials::index(source->source.c_str());
-        if (!index) return fail("Sprite material not packed");
-        if (regions_[index].area.w) image.region = regions_[index];
-        else {
-            auto loaded = loadRegion(source);
-            if (!loaded) return fail(loaded.error());
-            image = *loaded;
-        }
+        if (!binding.present()) return {};
+        const auto index = binding.index();
+        if (index && regions_[index].area.w) image.region = regions_[index];
+        else return loadRegion(binding, image);
 #else
-        image.source = source;
+        image.source = binding.source();
 #endif
         return {};
     }

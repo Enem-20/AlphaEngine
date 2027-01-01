@@ -118,7 +118,7 @@ class SpriteShadow2D {
     }
 
     static Result<SpriteShadow2D> load(const auto& resources, const Material& material, unsigned frame) {
-        auto images = detail::resolveMaterialImages(resources, material.source, material.texture);
+        auto images = detail::resolveMaterialImages(resources, material.sourceRef(), material.textureRef());
         if (!images) return fail(std::move(images).error());
         if (!images->texture) return fail("Missing sprite shadow texture");
         std::array uv{float(frame), 0.f, 1.f, 1.f};

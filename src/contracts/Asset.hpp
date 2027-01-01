@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Contracts/Reflection.hpp>
+#include <Alpha/Contracts/ResourceHandle.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -24,8 +25,6 @@ class ResourceMemory;
 namespace Alpha::Engine {
 
 namespace detail { class PackedResources; }
-template<class T>
-concept AssetType = requires { static_cast<const char*>(T::assetType); };
 
 namespace detail {
 #if __has_include(<span>)
@@ -209,9 +208,14 @@ public:
     const T* get() const noexcept { return static_cast<const T*>(view_.data); }
     const T* operator->() const noexcept { return get(); }
     const T& operator*() const noexcept { return *get(); }
+    [[nodiscard]] ResourceHandle<T> handle() const noexcept { return ResourceHandle<T>{view_.version}; }
     auto version() const noexcept { return view_.version; }
 
     [[nodiscard]] static Result<Asset> take(AssetView view) {
+        if (!view.version) {
+            if (view.release) view.release(view.token);
+            return fail("Missing asset revision");
+        }
         if (view.get<T>()) return Asset(view);
 #if ALPHA_PS1
         if (view.release) view.release(view.token);

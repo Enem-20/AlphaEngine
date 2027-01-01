@@ -5,7 +5,9 @@
 #include "GraphicsPlan.hpp"
 #include "Materials.hpp"
 #include "SpriteBatch.hpp"
+#include "TextureIndexing.hpp"
 #include <Alpha/Engine/FrameCapture.hpp>
+#include <map>
 #include <unordered_map>
 
 namespace Alpha::Engine::Render {
@@ -28,6 +30,8 @@ class FrameSubmission {
         std::span<const ScenePass> passes;
         std::vector<Range>& ranges;
         std::unordered_map<const Asset<Texture>*, std::string> names;
+        std::vector<std::uint32_t> slots;
+        std::vector<std::size_t> listed;
 
         void images(const Materials& materials) {
             for (std::size_t i = 0; i < scene.textures.size(); ++i)
@@ -42,24 +46,46 @@ class FrameSubmission {
             if (!asset || !*asset) return {"White"};
             auto it = names.find(asset);
             return {it == names.end() || it->second.empty() ? "Texture" : it->second,
-                    asset->version(), (*asset)->width, (*asset)->height};
+                    asset->handle().value(), (*asset)->width, (*asset)->height};
         }
         static std::string input(const RenderGraph& graph, const GraphNode& node, std::size_t i) {
             auto link = node.link(i);
             const auto& source = graph.nodes[link.node];
             return link.output ? source.extra[link.output - 1].target : source.target;
         }
-        static auto version(const Asset<Texture>* asset) { return asset ? asset->version() : 0; }
-        bool same(const Quad& a, const Quad& b) const {
+        static TextureHandle handle(const Asset<Texture>* asset) { return asset ? asset->handle() : TextureHandle{}; }
+        // Reconstruct the device-local slots only for an explicit capture.
+        // Overflow and custom shaders keep their ordinary batch boundaries.
+        void indexImages(const FrameStyle* style, unsigned capacity) {
+            if (!capacity || TextureIndexing::overridesAlbedo(style) || !TextureIndexing::mixed(scene.sorted)) return;
+            std::map<std::pair<TextureHandle, MaterialFilter>, std::uint32_t> images;
+            slots.resize(scene.sorted.size(), UINT32_MAX);
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                const auto& q = scene.sorted[i];
+                if (!TextureIndexing::eligible(q)) continue;
+                const auto key = std::pair{handle(q.texture), q.filter};
+                if (images.size() < capacity)
+                    slots[i] = images.try_emplace(key, static_cast<std::uint32_t>(images.size())).first->second;
+                else if (auto it = images.find(key); it != images.end()) slots[i] = it->second;
+            }
+            listed.resize(images.size());
+        }
+        bool indexed(std::size_t i) const { return !slots.empty() && slots[i] != UINT32_MAX; }
+        bool same(std::size_t first, std::size_t next) const {
+            const auto& a = scene.sorted[first];
+            const auto& b = scene.sorted[next];
+            if (indexed(first) != indexed(next)) return false;
+            if (indexed(first))
+                return a.mesh ? compatibleMeshInstances(a, b) : compatibleSprites(a, b, true, true);
             if (a.mesh)
                 return (frame.backend == GraphicsBackend::Vulkan || frame.backend == GraphicsBackend::OpenGL33) &&
-                       compatibleMeshes(a, b, version(a.texture), version(b.texture));
+                       compatibleMeshes(a, b, handle(a.texture), handle(b.texture));
             auto shader = [&](const ShaderDraw& first, const ShaderDraw& second) {
                 return frame.backend != GraphicsBackend::Vulkan && first.program->version == second.program->version &&
                        std::ranges::equal(first.words, second.words) &&
-                       std::ranges::equal(first.textures, second.textures, {}, version, version);
+                       std::ranges::equal(first.textures, second.textures, {}, handle, handle);
             };
-            return a.filter == b.filter && compatibleSprites(a, b, version(a.texture), version(b.texture), shader);
+            return a.filter == b.filter && compatibleSprites(a, b, handle(a.texture), handle(b.texture), shader);
         }
         void geometry(std::size_t first, std::size_t last, std::size_t stage, const RenderGraph* graph = nullptr) {
             const auto* node = graph ? &graph->nodes[stage] : nullptr;
@@ -69,7 +95,7 @@ class FrameSubmission {
                 if (first >= endBatch && !q.mesh)
                     endBatch = frame.backend == GraphicsBackend::Vulkan ? last : first + spriteBatchSize;
                 auto end = first + 1;
-                while (end < last && (q.mesh || end < endBatch) && same(q, scene.sorted[end])) ++end;
+                while (end < last && (q.mesh || end < endBatch) && same(first, end)) ++end;
                 auto& draw = frame.draws.emplace_back();
                 draw.kind = q.mesh ? Kind::Mesh : q.triangle ? Kind::Triangles : Kind::Sprites;
                 draw.pass = node ? node->name : q.overlayWindow ? "Overlay" : "Scene";
@@ -87,7 +113,16 @@ class FrameSubmission {
                 draw.shader = q.shader ? q.shader->program->path : q.mesh ? "Built-in mesh" : "Built-in sprite";
                 const auto slot = node && node->selectiveTextures ? q.renderTexture : 0;
                 if (node && slot < node->inputs.size()) draw.textures.push_back({input(*graph, *node, slot)});
-                else draw.textures.push_back(image(q.texture));
+                else if (indexed(first)) {
+                    for (auto i = first; i < end; ++i) {
+                        auto& stamp = listed[slots[i]];
+                        if (stamp == frame.draws.size()) continue;
+                        stamp = frame.draws.size();
+                        auto& binding = draw.textures.emplace_back(image(scene.sorted[i].texture));
+                        binding.slot = slots[i];
+                        binding.filter = scene.sorted[i].filter;
+                    }
+                } else draw.textures.push_back(image(q.texture));
                 if (q.shader) {
                     auto textures=q.shader->textures;
                     if (const auto* atlas=q.shader->shadows) {
@@ -182,7 +217,8 @@ class FrameSubmission {
 
 public:
     void submit(FrameCapture& capture, Snapshot& scene, Style& style, std::size_t overlays,
-                std::span<const ScenePass> passes, GraphicsBackend backend, const Materials& materials) {
+                std::span<const ScenePass> passes, GraphicsBackend backend, const Materials& materials,
+                unsigned indexedCapacity) {
         if (capture.pending()) {
             frozen_ = std::make_shared<Snapshot>(scene.shards.size());
             std::swap(scene, *frozen_);
@@ -193,6 +229,7 @@ public:
             style_ = style;
             Recorder recorder{{backend}, *frozen_, passes, ranges_};
             recorder.images(materials);
+            recorder.indexImages(style.get(), indexedCapacity);
             recorder.record(style.get());
             session_ = capture.publish(std::move(recorder.frame));
         } else if (auto session = session_.lock(); session && session.get() == capture.snapshot()) {

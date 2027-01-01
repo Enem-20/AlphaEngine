@@ -66,7 +66,7 @@ class Meshes {
         std::unique_ptr<Levels> levels;
         Asset<Model> last;
         MeshBounds bounds;
-        std::uint64_t boundsVersion{};
+        MeshHandle boundsModel{};
         std::uint64_t checked{};
         std::string diagnostic;
         std::size_t index{};

@@ -415,7 +415,7 @@ Status GraphicsPlan::load(const ResourceAccess& host, bool vulkan, ShaderLimits 
     if (changed) {
         for (const auto& pass : requested_->passes) {
             if (pass.material.source.empty()) continue;
-            auto material = host.assets.load<Material>(pass.material.source);
+            auto material = pass.material.sourceRef().load(host.assets);
             if (!material) return fail(pass.material.source + ": " + material.error());
         }
     }

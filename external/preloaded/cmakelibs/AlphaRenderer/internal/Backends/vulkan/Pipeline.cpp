@@ -29,6 +29,18 @@ constexpr std::uint32_t instanceCode[] =
 constexpr std::uint32_t instanceFragment[] =
 #include "instances.frag.inc"
 ;
+constexpr std::uint32_t indexedSpriteVertex[] =
+#include "indexed_sprite.vert.inc"
+;
+constexpr std::uint32_t indexedSpriteFragment[] =
+#include "indexed_sprite.frag.inc"
+;
+constexpr std::uint32_t indexedInstanceVertex[] =
+#include "indexed_instances.vert.inc"
+;
+constexpr std::uint32_t indexedInstanceFragment[] =
+#include "indexed_instances.frag.inc"
+;
 constexpr std::uint32_t meshCode[] =
 #include "mesh.vert.inc"
 ;
@@ -60,9 +72,10 @@ struct Shader {
 
     explicit Shader(VkDevice dev) : device(dev) {}
 
-    Status init(std::span<const std::uint32_t> code) {
-        if (code.size() < 5 || code[0] != 0x07230203 || code[1] != 0x00010000 || !code[3] || code[4])
-            return fail("Expected a SPIR-V 1.0 shader module");
+    Status init(std::span<const std::uint32_t> code, bool indexed) {
+        const auto version = indexed ? 0x00010500u : 0x00010000u;
+        if (code.size() < 5 || code[0] != 0x07230203 || code[1] != version || !code[3] || code[4])
+            return fail(indexed ? "Expected a SPIR-V 1.5 indexed shader module" : "Expected a SPIR-V 1.0 shader module");
         VkShaderModuleCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         info.codeSize = code.size_bytes();
@@ -120,7 +133,7 @@ Status createPass(VkDevice device, VkFormat format, VkFormat depth, VkSampleCoun
     return createHandle(pass, "vkCreateRenderPass", vkCreateRenderPass, device, &info);
 }
 
-enum class Geometry { Sprite, Effect, ScreenMesh, WorldMesh, Shadow, ShadowCutout };
+enum class Geometry { Sprite, IndexedSprite, Effect, ScreenMesh, WorldMesh, IndexedWorldMesh, Shadow, ShadowCutout };
 
 VkCompareOp comparison(Compare value) {
     switch (value) {
@@ -190,8 +203,10 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
                        const ShaderProgram* shader = nullptr, const RasterState& state = {}, bool skin=false) {
     const bool cutout = geometry == Geometry::ShadowCutout;
     const bool shadow = geometry == Geometry::Shadow || cutout;
-    const bool mesh = geometry == Geometry::ScreenMesh || geometry == Geometry::WorldMesh || shadow;
-    const bool world = geometry == Geometry::WorldMesh;
+    const bool world = geometry == Geometry::WorldMesh || geometry == Geometry::IndexedWorldMesh;
+    const bool mesh = geometry == Geometry::ScreenMesh || world || shadow;
+    const bool sprite = geometry == Geometry::Sprite || geometry == Geometry::IndexedSprite;
+    const bool indexed = geometry == Geometry::IndexedSprite || geometry == Geometry::IndexedWorldMesh;
     const bool tessellate = shader && !shader->hull.spirv.empty();
     if (shader && tessellate != !shader->domain.spirv.empty())
         return fail("Tessellation requires both the hull and domain stages");
@@ -203,7 +218,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     std::uint32_t stageCount{};
     auto addStage = [&](Shader& module, VkShaderStageFlagBits stage, std::span<const std::uint32_t> input,
                         const VkSpecializationInfo* specialization = nullptr) -> Status {
-        if (auto status = module.init(input); !status) return status;
+        if (auto status = module.init(input, indexed); !status) return status;
         stages[stageCount++] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
                                 stage, module.module, "main", specialization};
         return {};
@@ -211,7 +226,13 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
     std::span<const std::uint32_t> vs = mesh ? std::span<const std::uint32_t>(meshCode)
                                             : std::span<const std::uint32_t>(vertexCode);
     const bool instanced = world && !shader;
-    if (instanced) {
+    if (geometry == Geometry::IndexedWorldMesh) {
+        vs = indexedInstanceVertex;
+        code = indexedInstanceFragment;
+    } else if (geometry == Geometry::IndexedSprite) {
+        vs = indexedSpriteVertex;
+        code = indexedSpriteFragment;
+    } else if (instanced) {
         vs = instanceCode;
         code = instanceFragment;
     }
@@ -241,8 +262,8 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
 
     VkPipelineVertexInputStateCreateInfo vertices{};
     vertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    VkVertexInputBindingDescription bindings[]{{0, sizeof(ModelVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                               {1, 0, VK_VERTEX_INPUT_RATE_VERTEX}};
+    VkVertexInputBindingDescription bindings[3]{{0, sizeof(ModelVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                {1, 0, VK_VERTEX_INPUT_RATE_VERTEX}};
     constexpr VkVertexInputAttributeDescription base[]{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ModelVertex, x)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ModelVertex, nx)},
@@ -256,9 +277,10 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         {1, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, xy) + 4 * sizeof(float)},
         {2, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, color)},
         {3, binding, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteInstance, uv)}};
-    if (geometry == Geometry::Sprite) {
+    if (sprite) {
+        bindings[0] = spriteBinding;
         vertices.vertexBindingDescriptionCount = 1;
-        vertices.pVertexBindingDescriptions = &spriteBinding;
+        vertices.pVertexBindingDescriptions = bindings;
         vertices.vertexAttributeDescriptionCount = std::size(spriteAttributes);
         vertices.pVertexAttributeDescriptions = spriteAttributes;
     } else if (mesh) {
@@ -299,6 +321,14 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
             vertices.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());
             vertices.pVertexAttributeDescriptions = attributes.data();
         }
+    }
+    if (indexed) {
+        constexpr auto indexBinding = vulkan::SpriteStream::indexBinding;
+        bindings[vertices.vertexBindingDescriptionCount++] = {indexBinding, sizeof(std::uint32_t), VK_VERTEX_INPUT_RATE_INSTANCE};
+        if (sprite) attributes.assign(std::begin(spriteAttributes), std::end(spriteAttributes));
+        attributes.push_back({sprite ? 4u : 10u, indexBinding, VK_FORMAT_R32_UINT, 0});
+        vertices.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());
+        vertices.pVertexAttributeDescriptions = attributes.data();
     }
     VkPipelineInputAssemblyStateCreateInfo assembly{};
     assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -368,9 +398,13 @@ struct Pipeline::Program {
     explicit Program(VkDevice dev) : device(dev) {}
     Program(const Program&) = delete;
     Program& operator=(const Program&) = delete;
-    ~Program() { vkDestroyPipeline(device, pipeline, nullptr); }
+    ~Program() {
+        for (auto pipeline : pipelines) vkDestroyPipeline(device, pipeline, nullptr);
+    }
     VkDevice device;
-    VkPipeline pipeline{};
+    // A scene can alternate between compact and indexed batches every
+    // frame. Retain both variants only while this state is still in use.
+    std::array<VkPipeline, 2> pipelines{};
     std::shared_ptr<const MaterialLayout> material;
     std::uint64_t generation{};
 };
@@ -419,6 +453,12 @@ Status Pipeline::ensureSprites() {
     return createPipelines(device_, format_, samples_, renderPass, layout, fragmentCode, Geometry::Sprite, sprites_);
 }
 
+Status Pipeline::ensureIndexedSprites() {
+    if (indexedSprites_.front()) return {};
+    return createPipelines(device_, format_, samples_, renderPass, indexedLayout, indexedSpriteFragment,
+                           Geometry::IndexedSprite, indexedSprites_);
+}
+
 Status Pipeline::makeEffect(VkFormat format, VkRenderPass pass, VkPipelineLayout effectLayout,
                             std::span<const std::uint32_t> code, VkPipeline& result) const {
     if (code.empty()) code = fragmentCode;
@@ -427,11 +467,20 @@ Status Pipeline::makeEffect(VkFormat format, VkRenderPass pass, VkPipelineLayout
 }
 
 Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textures, Batch& batch,
-                         std::span<const DrawRange> ranges) {
+                         std::span<const DrawRange> ranges, std::span<const vulkan::DrawRun> runs) {
     batch.retained.clear();
     ++generation_;
+    if (const auto table = textures.indexedLayout()) {
+        if (!indexedLayout) {
+            if (auto status = makeLayout(device_, {&table, 1}, indexedLayout); !status) return status;
+        }
+        // Direct sprite batches bypass the per-draw variant lookup.
+        if (!textures.needsVariants()) {
+            if (auto status = ensureIndexedSprites(); !status) return status;
+        }
+    }
     const Key* previous{};
-    VkPipeline selected{};
+    const Program* selected{};
     const DrawRange all{0, quads.size()};
     if (ranges.empty()) ranges = {&all, 1};
     DrawRange bounds{quads.size(), 0};
@@ -443,45 +492,71 @@ Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textur
     }
     batch.first = bounds.end ? bounds.first : 0;
     batch.draws.resize(bounds.end - batch.first);
-    for (auto [first, end] : ranges) for (auto i = first; i < end; ++i) {
-        const auto& quad = quads[i];
-        const auto* shader = quad.shader ? quad.shader->program : nullptr;
-        if (quad.shader && !shader) return fail("Missing Vulkan material shader");
-        const auto blend = std::to_underlying(quad.blend);
-        if (builtInSprite(quad) && sprites_[blend]) {
-            batch[i] = sprites_[blend];
-            continue;
-        }
-        if (!stencil_ && quad.state.stencil != Compare::Off) return fail("Stencil attachment unavailable");
-        Key key{shader ? shader->version : 0, quad.mesh != nullptr, quad.world(), quad.blend, quad.state};
-        key.state.reference = key.state.readMask = key.state.writeMask = 0;
-        if (!previous || *previous != key) {
-            auto it = programs_.find(key);
-            if (it == programs_.end()) {
-                auto candidate = std::make_shared<Program>(device_);
-                if (shader && shader->hasMaterialSet()) {
-                    candidate->material = textures.materialLayout(shader->version);
-                    if (!candidate->material) return fail("Missing Vulkan material layout");
+    // DrawList groups only pipeline-compatible instances. The recorder
+    // addresses a pipeline by the first quad of each run, including in
+    // secondary command buffers and non-contiguous graph passes.
+    if (runs.size() == quads.size()) runs = {};
+    for (auto [first, end] : ranges) {
+        auto run = !runs.empty() && first ? std::ranges::lower_bound(runs, first, {}, &vulkan::DrawRun::first)
+                                          : runs.begin();
+        while (first < end) {
+            const auto i = first;
+            if (runs.empty()) ++first;
+            else {
+                if (run == runs.end() || run->first != first || !run->count || run->count > end - first)
+                    return fail("Vulkan pipeline range splits a draw run");
+                first += run->count;
+                ++run;
+            }
+            const auto& quad = quads[i];
+            const auto* shader = quad.shader ? quad.shader->program : nullptr;
+            if (quad.shader && !shader) return fail("Missing Vulkan material shader");
+            const auto blend = std::to_underlying(quad.blend);
+            const bool indexed = textures.indexed(i);
+            if (builtInSprite(quad) && (indexed || sprites_[blend])) {
+                if (indexed && !indexedSprites_[blend]) {
+                    if (auto status = ensureIndexedSprites(); !status) return status;
                 }
-                const auto geometry = !key.mesh ? Geometry::Sprite :
-                                      key.world ? Geometry::WorldMesh : Geometry::ScreenMesh;
-                const auto pipelineLayout = candidate->material ? candidate->material->pipeline : layout;
-                std::span<const std::uint32_t> code = fragmentCode;
-                if (shader) code = shader->spirv;
-                auto status = createPipelines(device_, format_, samples_, renderPass, pipelineLayout, code, geometry,
-                                              {&candidate->pipeline, 1}, blend, shader, key.state);
-                if (!status) return status;
-                it = programs_.emplace(key, std::move(candidate)).first;
+                batch[i] = sprite(blend, indexed);
+                continue;
             }
-            auto& program = *it->second;
-            if (program.generation != generation_) {
-                batch.retained.push_back(it->second);
-                program.generation = generation_;
+            if (!stencil_ && quad.state.stencil != Compare::Off) return fail("Stencil attachment unavailable");
+            Key key{shader ? shader->version : 0, quad.mesh != nullptr, quad.world(), quad.blend, quad.state};
+            key.state.reference = key.state.readMask = key.state.writeMask = 0;
+            if (!previous || *previous != key || !selected->pipelines[indexed]) {
+                auto it = programs_.find(key);
+                if (it == programs_.end()) {
+                    auto candidate = std::make_shared<Program>(device_);
+                    if (shader && shader->hasMaterialSet()) {
+                        candidate->material = textures.materialLayout(shader->version);
+                        if (!candidate->material) return fail("Missing Vulkan material layout");
+                    }
+                    it = programs_.emplace(key, std::move(candidate)).first;
+                }
+                auto& program = *it->second;
+                auto& pipeline = program.pipelines[indexed];
+                if (!pipeline) {
+                    const auto geometry = indexed ? (key.mesh ? Geometry::IndexedWorldMesh : Geometry::IndexedSprite) :
+                                          !key.mesh ? Geometry::Sprite : key.world ? Geometry::WorldMesh : Geometry::ScreenMesh;
+                    const auto pipelineLayout = indexed ? indexedLayout : program.material ? program.material->pipeline : layout;
+                    std::span<const std::uint32_t> code = fragmentCode;
+                    if (shader) code = shader->spirv;
+                    auto status = createPipelines(device_, format_, samples_, renderPass, pipelineLayout, code, geometry,
+                                                  {&pipeline, 1}, blend, shader, key.state);
+                    if (!status) {
+                        programs_.erase(it);
+                        return status;
+                    }
+                }
+                if (program.generation != generation_) {
+                    batch.retained.push_back(it->second);
+                    program.generation = generation_;
+                }
+                previous = &it->first;
+                selected = &program;
             }
-            previous = &it->first;
-            selected = program.pipeline;
+            batch[i] = selected->pipelines[indexed];
         }
-        batch[i] = selected;
     }
     std::erase_if(programs_, [&](const auto& entry) { return entry.second->generation != generation_; });
     return {};
@@ -489,6 +564,8 @@ Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textur
 
 Pipeline::~Pipeline() {
     programs_.clear();
+    for (auto sprite : indexedSprites_) vkDestroyPipeline(device_, sprite, nullptr);
+    vkDestroyPipelineLayout(device_, indexedLayout, nullptr);
     for (auto sprite : sprites_) vkDestroyPipeline(device_, sprite, nullptr);
     vkDestroyPipelineLayout(device_, layout, nullptr);
     vkDestroyRenderPass(device_, renderPass, nullptr);

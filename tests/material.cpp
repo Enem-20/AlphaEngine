@@ -6,6 +6,18 @@
 
 using namespace Alpha::Engine;
 
+static_assert(sizeof(TextureHandle) == sizeof(std::uint64_t));
+static_assert(sizeof(Asset<Material>) == sizeof(AssetView));
+static_assert(std::is_trivially_copyable_v<MeshHandle>);
+static_assert(!std::is_convertible_v<MaterialHandle, TextureHandle>);
+static_assert(!std::is_convertible_v<std::uint64_t, TextureHandle>);
+static_assert(!std::is_convertible_v<MeshRef, TextureRef>);
+static_assert(!TextureHandle{} && TextureHandle{1} < TextureHandle{2});
+static_assert(TextureHandle{0x100000001ull}.value() == 0x100000001ull);
+static_assert(std::same_as<decltype(Asset<Material>{}.handle()), MaterialHandle>);
+static_assert(std::same_as<decltype(Asset<Texture>{}.handle()), TextureHandle>);
+static_assert(std::same_as<decltype(Asset<Model>{}.handle()), MeshHandle>);
+
 struct Water {
     static constexpr auto shader = "shaders/waves";
     static constexpr auto blend = "alpha";
@@ -84,6 +96,24 @@ static void scene(std::string_view format) {
 
 int main(int argc, char** argv) {
     CHECK(argc == 3 || argc == 4);
+    auto typedSurface = Material::textured(TextureRef{"wall.png"});
+    CHECK(typedSurface.textureRef().path == "wall.png");
+    CHECK(&typedSurface.textureRef().path == &typedSurface.texture);
+    MUST(typedSurface.bindTexture("albedo", TextureRef{"override.png"}));
+    MUST(typedSurface.bindTexture("normal", TextureRef{"normal.png"}));
+    CHECK(typedSurface.textureRef().path == "override.png" && typedSurface.parameters.front().path == "normal.png");
+    const std::string direct = "direct.png";
+    MUST(typedSurface.bindTexture("albedo", AssetRefView<Texture>{direct}));
+    CHECK(typedSurface.textureRef().path == direct);
+    CHECK_ERROR(typedSurface.bindTexture("albedo", TextureRef{}));
+    auto effect = Material::shaded(ShaderRef{"shaders/effect"});
+    CHECK(effect.shaderRef().path == "shaders/effect");
+    CHECK(!Asset<Texture>{}.handle());
+    Texture unversioned{};
+    unsigned released = 0;
+    CHECK_ERROR(Asset<Texture>::take({Texture::assetType, sizeof(Texture), alignof(Texture), &unversioned, 0,
+                                      &released, nullptr, [](void* p) noexcept { ++*static_cast<unsigned*>(p); }}));
+    CHECK(released == 1);
     scene({});
 #if ALPHA_DOCUMENT_FORMATS
     scene("json");
@@ -344,18 +374,21 @@ int main(int argc, char** argv) {
     MUST(writeDocumentFile(root / file, R"({"blend":"invalid"})"));
     MUST(runtime.invalidateResource(file));
     MUST(runtime.tick(0));
-    CHECK(watch.current().get() == material.get() && !watch.error().empty());
+    CHECK(watch.current().get() == material.get() && watch.current().handle() == material.handle() &&
+          !watch.error().empty());
     MUST(writeDocumentFile(root / file, "{}"));
     MUST(runtime.invalidateResource(file));
     MUST(runtime.tick(0));
     auto defaults = watch.current();
     if (reader) CHECK(reader->transform().position.x == 3);
-    CHECK(watch.error().empty() && defaults.version() != material.version());
+    CHECK(watch.error().empty() && defaults.handle() != material.handle());
+    const auto selected = Material::from(MaterialRef{file});
+    CHECK(MUST(selected.sourceRef().load(resources)).handle() == defaults.handle());
     CHECK(defaults->texture.empty() && defaults->filter == "linear" && defaults->blend == "alpha");
     CHECK(defaults->r == 1 && defaults->g == 1 && defaults->b == 1 && defaults->a == 1);
     CHECK(defaults->offsetU == 0 && defaults->offsetV == 0 && defaults->scaleU == 1 && defaults->scaleV == 1);
     MUST(runtime.loadModule(argv[2]));
-    CHECK(MUST(resources.load<Material>(file)).version() != defaults.version());
+    CHECK(MUST(MaterialRef{file}.load(resources)).handle() != defaults.handle());
     MUST(runtime.unloadModule("AlphaMaterial"));
     CHECK_ERROR(resources.load<Material>(file));
     CHECK(material->texture == "sprites/star.png" && defaults->blend == "alpha");

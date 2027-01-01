@@ -17,6 +17,9 @@ class WindowCommands {
     };
     std::vector<Draw> draws_;
     std::vector<std::weak_ptr<SampledImage>> images_;
+    // Updating a descriptor set invalidates recorded commands. Pin this
+    // page until the commands are dropped, even after the frame fence.
+    std::shared_ptr<const IndexedImages> table_;
     std::vector<VkCommandBuffer> commands_;
     std::array<float, 4> background_{};
     std::uint64_t allocation_{};
@@ -30,12 +33,14 @@ class WindowCommands {
             return Draw{textures.descriptors()[run.first], run.instance, run.count, q.blend, q.triangle};
         };
         if (targets == commands_.size() && background == background_ && allocation_ == stream.allocation() &&
+            table_ == textures.indexedTable() &&
             std::ranges::equal(draws_, runs, {}, {}, draw) &&
             std::ranges::none_of(images_, [](const auto& image) { return image.expired(); })) return true;
 
         clear();
         commands_.resize(targets);
         background_ = background;
+        table_ = textures.indexedTable();
         allocation_ = stream.allocation();
         draws_.reserve(runs.size());
         for (const auto& run : runs) draws_.push_back(draw(run));
@@ -55,6 +60,7 @@ public:
         commands_.clear();
         draws_.clear();
         images_.clear();
+        table_.reset();
     }
 
     static bool simplePass(const TextureBatch& textures) {
@@ -64,7 +70,8 @@ public:
     Plan select(bool singlePass, std::span<const Quad> quads, const SpriteStream& stream,
                 const TextureBatch& textures, const std::array<float, 4>& background,
                 std::size_t targets, std::size_t image) {
-        if (!singlePass || stream.draws().overlays().empty() || !simplePass(textures) || image >= targets) {
+        if (!singlePass || stream.draws().overlays().empty() ||
+            !simplePass(textures) || image >= targets) {
             clear();
             return {};
         }

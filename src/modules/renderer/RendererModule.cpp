@@ -174,7 +174,8 @@ struct State {
         style = film.compose(host,scene,style,q,meshes.projections().camera(0).focal);
         if (capture) {
             if (!submission || capture->pending()) submission = std::make_unique<FrameSubmission>();
-            submission->submit(*capture, scene, style, overlays, plan.passes(), renderer.backend(), materials);
+            submission->submit(*capture, scene, style, overlays, plan.passes(), renderer.backend(), materials,
+                               renderer.limits().indexedTextures);
         } else if (submission) submission.reset();
         auto updated = choice ? plan.refresh(host, vk, renderer.limits(), choice->profile.source)
                               : plan.refresh(host, vk, renderer.limits());
@@ -310,6 +311,11 @@ std::uint64_t Renderer::maxMaterialBytes(const NativeContext& context) noexcept 
 std::uint64_t Renderer::maxMaterialTextures(const NativeContext& context) noexcept {
     const auto& state = *static_cast<const State*>(context.state);
     return state.renderer.backend() == GraphicsBackend::None ? 0 : state.renderer.limits().samplers + 1;
+}
+
+std::uint32_t Renderer::maxIndexedTextures(const NativeContext& context) noexcept {
+    const auto& state = *static_cast<const State*>(context.state);
+    return state.renderer.backend() == GraphicsBackend::Vulkan ? state.renderer.limits().indexedTextures : 0;
 }
 
 ALPHA_MODULE const Alpha::Engine::Module* alphaModule() noexcept {

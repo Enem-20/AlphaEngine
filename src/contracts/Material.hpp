@@ -2,6 +2,7 @@
 
 #include <Alpha/Contracts/Result.hpp>
 #include <Alpha/Contracts/Reflection.hpp>
+#include <Alpha/Contracts/ResourceRef.hpp>
 #include <cfloat>
 #include <cstdint>
 #include <initializer_list>
@@ -199,6 +200,22 @@ struct Material {
     material_storage::Optional<RasterState> state;
     material_storage::List<MaterialVariant, 2, true> variants;
 
+    [[nodiscard]] static Material from(MaterialRef ref) {
+        return Material{.source = static_cast<material_storage::Path&&>(ref.path)};
+    }
+    [[nodiscard]] static Material textured(TextureRef ref) {
+        return Material{.texture = static_cast<material_storage::Path&&>(ref.path)};
+    }
+    [[nodiscard]] static Material shaded(ShaderRef ref) {
+        return Material{.shader = static_cast<material_storage::Path&&>(ref.path)};
+    }
+    [[nodiscard]] AssetRefView<Material> sourceRef() const & noexcept { return {source}; }
+    [[nodiscard]] AssetRefView<Texture> textureRef() const & noexcept { return {texture}; }
+    [[nodiscard]] AssetRefView<ShaderSource> shaderRef() const & noexcept { return {shader}; }
+    AssetRefView<Material> sourceRef() const && = delete;
+    AssetRefView<Texture> textureRef() const && = delete;
+    AssetRefView<ShaderSource> shaderRef() const && = delete;
+
     [[nodiscard]] bool valid() const noexcept {
         using material_storage::names;
         if (!material_storage::valid(source) || !material_storage::valid(texture) ||
@@ -279,6 +296,12 @@ struct Material {
     }
     [[nodiscard]] Status setVec4(material_storage::View name, float x, float y, float z, float w) {
         return set(name, MaterialParameter::Kind::Vec4, {x,y,z,w});
+    }
+    [[nodiscard]] Status bindTexture(material_storage::View name, const TextureRef& ref) {
+        return bindTexture(name, ref.view());
+    }
+    [[nodiscard]] Status bindTexture(material_storage::View name, AssetRefView<Texture> ref) {
+        return setTexture(name, ref.path);
     }
     [[nodiscard]] Status setTexture(material_storage::View name, material_storage::View path) {
         if (!material_storage::fits(path, texture)) return fail("Invalid texture path");

@@ -155,7 +155,7 @@ Status Materials::apply(std::size_t worker, std::size_t index, Quad& quad, const
     auto& bin = bins_[worker];
     auto it = bin.lower_bound(m);
     if (it == bin.end() || Less{}(m, it->first))
-        it = bin.try_emplace(it, Key{m.source, m.texture, m.shader, m.components, m.variants});
+        it = bin.try_emplace(it, Key{{m.source}, {m.texture}, {m.shader}, m.components, m.variants});
     it->second.push_back({index, m.blend.empty(), m.filter.empty(), !m.state, reader, attributes, m.parameters});
     return {};
 }
@@ -177,12 +177,12 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
                                    std::span<const Bin> bins, Snapshot& snapshot,
                                     std::shared_ptr<ShaderPacket>& packet) {
     auto capture = [&](const Asset<Material>& material, bool fallback) -> Status {
-        const bool inherit = key.shader.empty() && key.variants.empty() && material;
+        const bool inherit = key.shader.path.empty() && key.variants.empty() && material;
         const auto& variants = inherit ? material->variants : key.variants;
         auto selected = selectVariant(variants, vulkan, limits);
         if (!selected) return std::unexpected(selected.error());
         const auto* variant = *selected;
-        const auto& shader = variant ? variant->shader : inherit ? material->shader : key.shader;
+        const auto& shader = variant ? variant->shader : inherit ? material->shaderRef().path : key.shader.path;
         const auto& names = variant && !variant->components.empty() ? variant->components :
                             inherit ? material->components : key.components;
         selectedState = variant ? variant->state : std::nullopt;
@@ -251,10 +251,10 @@ Status Materials::Binding::refresh(const ResourceAccess& host, const Key& key, b
         commit(packet);
         return {};
     }
-    auto images = detail::resolveMaterialImages(host.assets, key.source, key.texture);
+    auto images = detail::resolveMaterialImages(host.assets, key.source.view(), key.texture.view());
     if (!images) return reject(std::move(images).error());
     if (auto status = capture(images->base, false); !status)
-        return reject("Material " + (key.source.empty() ? key.shader : key.source) + ": " + status.error());
+        return reject("Material " + (key.source.path.empty() ? key.shader.path : key.source.path) + ": " + status.error());
     capabilities = limits;
     checked = epoch;
     base = std::move(images->base);
@@ -294,8 +294,8 @@ Status Materials::appendOverlay(Snapshot& snapshot, std::span<const OverlayQuad>
                 return fail("Non-finite material UV");
             if (item.texture != path) {
                 path = item.texture;
-                if (atlas.texture != path) {
-                    atlas.texture = path;
+                if (atlas.texture.path != path) {
+                    atlas.texture.path = path;
                     slot = activate(atlas);
                 }
             }

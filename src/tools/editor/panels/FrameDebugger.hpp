@@ -57,14 +57,17 @@ class FrameDebugger {
         line(draw.pass + "  >  " + draw.target, Palette::heading);
         if (geometry)
             line(std::to_string(draw.instances) + " instances   " + std::to_string(draw.triangles) + " tris", Palette::secondary);
-        line("Shader   " + draw.shader);
+        line("Shader   " + draw.shader + (draw.indexedTextures() ? " (bindless)" : ""));
         for (const auto& image : draw.textures) {
-            auto text = "Tex   " + image.name;
+            auto text = image.slot == UINT32_MAX ? "Tex   " + image.name :
+                "[" + std::to_string(image.slot) + "] " +
+                (image.filter == MaterialFilter::Linear ? "Linear   " : "Nearest   ") + image.name;
             if (image.width) text += "   " + std::to_string(image.width) + "x" + std::to_string(image.height);
             line(text);
         }
         if (geometry) {
-            line(std::string(blend(draw.blend)) + (draw.filter == MaterialFilter::Linear ? "   Linear" : "   Nearest"),
+            line(std::string(blend(draw.blend)) + (draw.indexedTextures() ? "   Per-texture filtering" :
+                 draw.filter == MaterialFilter::Linear ? "   Linear" : "   Nearest"),
                  Palette::secondary);
             line(draw.state.wireframe ? "Wireframe" : "Solid", Palette::secondary);
         } else line(label(draw.kind), Palette::secondary);

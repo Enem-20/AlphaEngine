@@ -167,7 +167,7 @@ inline Status drawGeometry(GameMeshRenderer& renderer, const auto& object, auto&
 #endif
         return drawLitMesh(renderer, t, vertices, count, indices, size, tint, screen, nullptr);
     };
-    auto drawModel = [&](const Transform& t, const AssetRef<Model>& ref, bool screen, unsigned tint = 0xffffff) -> Status {
+    auto drawModel = [&](const Transform& t, const MeshRef& ref, bool screen, unsigned tint = 0xffffff) -> Status {
         auto asset = ref.load(resources);
         if (!asset) return fail(asset.error());
         const auto& model = **asset;

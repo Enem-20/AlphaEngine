@@ -7,7 +7,7 @@ namespace Alpha::Engine {
 
 struct MeshRenderer {
     static constexpr auto type = "Alpha.MeshRenderer.v1";
-    AssetRef<Model> model;
+    MeshRef model;
 };
 
 }

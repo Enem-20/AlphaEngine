@@ -79,7 +79,10 @@ void checkWorldModel(Runtime& runtime, const std::filesystem::path& root) {
         std::this_thread::yield();
     }
     CHECK(stream.usage().resident && assets.usage().ram == bytes && assets.usage().loads == 1);
-    auto snapshot = MUST(runtime.resources().load<Model>("quad.obj"));
+    const MeshRef quad{"quad.obj"};
+    auto snapshot = MUST(quad.load(runtime.resources()));
+    const MeshHandle retained = snapshot.handle();
+    CHECK(retained);
     MUST(stream.update(runtime, {10, 0, 0}));
     CHECK(!stream.usage().resident && !assets.usage().ram && assets.usage().releases == 1 && !assets.usage().failures);
     checkTriangles(*snapshot, 4);
@@ -93,7 +96,8 @@ void checkWorldModel(Runtime& runtime, const std::filesystem::path& root) {
         std::this_thread::yield();
     }
     CHECK(detailStream.status("quad.obj") == AssetState::Ready && detailStream.usage().loads == 1);
-    auto fresh = MUST(runtime.resources().load<Model>("quad.obj"));
+    auto fresh = MUST(quad.load(runtime.resources()));
+    CHECK(fresh.handle() && snapshot.handle() == retained);
     detailStream.close();
     checkTriangles(*fresh, 4);
     checkTriangles(*snapshot, 4);

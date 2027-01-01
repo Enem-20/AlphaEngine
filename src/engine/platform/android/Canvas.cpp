@@ -342,21 +342,24 @@ struct Canvas::Cache {
     Status bind(Paint& paint, const Material& m) {
         if (materials.empty()) materials.resize(GameMaterials::count + 1);
         const Material* base = nullptr;
-        if (!m.source.empty()) {
-            auto& slot = materials[GameMaterials::index(m.source.c_str())];
+        const auto source = m.sourceRef();
+        if (!source.path.empty()) {
+            const MaterialHandle id{GameMaterials::index(source.path.c_str())};
+            if (!id) return fail("Unknown canvas material " + source.path);
+            auto& slot = materials[id.value()];
             if (!slot.base) {
-                auto description = GameMaterials::describe<Material>(m.source.c_str());
+                auto description = GameMaterials::describe<Material>(source.path.c_str());
                 if (!description) return fail(description.error());
                 slot.base = std::make_unique<Material>(std::move(*description));
             }
             base = slot.base.get();
         }
         if (auto status = paint.compose(m, base); !status) return status;
-        const auto& texture = m.texture.empty() && base ? base->texture : m.texture;
+        const auto& texture = (m.texture.empty() && base ? base : &m)->textureRef().path;
         if (texture.empty()) return {};
-        const auto id = GameMaterials::index(texture.c_str());
+        const TextureHandle id{GameMaterials::index(texture.c_str())};
         if (!id) return fail("Unknown canvas texture " + texture);
-        auto& slot = materials[id];
+        auto& slot = materials[id.value()];
         if (!slot.owner) {
             if (!assets.isOpen()) {
                 if (auto status = assets.open(); !status) return status;

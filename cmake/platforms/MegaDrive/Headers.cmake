@@ -2,7 +2,7 @@
 # Only hardware-dependent services and bounded cartridge storage live in the backend.
 function(alpha_md_headers root)
     set(sdk "${root}/Alpha/Engine")
-    foreach(contract Event Result Transform Reflection)
+    foreach(contract Event Result Transform Reflection ResourceHandle)
         configure_file("src/contracts/${contract}.hpp" "${root}/Alpha/Contracts/${contract}.hpp" COPYONLY)
     endforeach()
     foreach(header IN ITEMS

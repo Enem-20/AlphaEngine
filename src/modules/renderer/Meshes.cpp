@@ -228,7 +228,7 @@ Status Meshes::Levels::prepare(const MeshServices& services, const Model& model,
         if (kind == Kind::File) {
             // Legacy files, absent levels and broken optional assets retain
             // the nearest finer level. They must never break the source.
-            auto loaded = services.assets.load<Model>(StaticMeshLod::path(prefix,level));
+            auto loaded = MeshRef{StaticMeshLod::path(prefix,level)}.load(services.assets);
             if (loaded && (*loaded)->indices.size() < count && !(*loaded)->indices.empty() &&
                 (*loaded)->indices.size()%3 == 0 && !(*loaded)->vertices.empty() &&
                 (*loaded)->vertices.size() <= model.vertices.size())
@@ -266,6 +266,7 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame
         auto& [key, slot] = *active_[batch.model].slot;
         const bool simplify = q.autoLod && slot.levels;
         if (!q.occlusion && !simplify) continue;
+        std::array<const Asset<Model>*, StaticMeshLod::importedLevels> resolved{};
         for (const auto& instance : batch.instances) {
             auto& quad = scene.shards[batch.worker].quads[instance.index];
             auto& mesh = *quad.mesh;
@@ -288,13 +289,16 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame
             }
             while (level && !slot.levels->assets[level-1]) --level;
             if (!level) continue;
-            auto& asset = slot.levels->assets[level-1];
-            // prepare reserved the source and all levels before projection stored any pointers.
-            const auto index = level * active_.size() + batch.model;
-            if (index >= scene.models.size()) scene.models.resize(index+1);
-            auto& model = scene.models[index];
-            if (!model) model = asset;
-            mesh.model = &model;
+            auto& retained = resolved[level - 1];
+            if (!retained) {
+                // prepare reserves every LOD before publishing any model pointer.
+                const auto index = level * active_.size() + batch.model;
+                if (index >= scene.models.size()) scene.models.resize(index+1);
+                auto& model = scene.models[index];
+                if (!model) model = slot.levels->assets[level-1];
+                retained = &model;
+            }
+            mesh.model = retained;
             if (trace) trace->report({quad.id, 0, 0, int(level)});
         }
     }
@@ -421,7 +425,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
             scene.models[i] = slot.last;
             return {};
         }
-        auto model = services.assets.load<Model>(path);
+        auto model = AssetRefView<Model>{path}.load(services.assets);
         if (!model) {
             if (!slot.last) return fail("MeshRenderer " + path + ": " + model.error());
             if (slot.diagnostic != model.error()) {
@@ -441,12 +445,12 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
         if (auto result = loadModel(i); !result) return result;
         auto& [key, slot] = *active_[i].slot;
         if (!active_[i].automatic) slot.levels.reset();
-        if (!slot.boundsVersion || slot.boundsVersion != slot.last.version()) {
+        if (!slot.boundsModel || slot.boundsModel != slot.last.handle()) {
             slot.levels.reset();
             slot.bounds.update(*slot.last);
             slot.shell = key.kind == Kind::Custom || !slot.bounds.valid() ? MeshShell::None :
                 meshShell(*slot.last, slot.bounds.center(), slot.bounds.half());
-            slot.boundsVersion = slot.last.version();
+            slot.boundsModel = slot.last.handle();
         }
         if (active_[i].automatic && slot.bounds.valid() && slot.last->indices.size() >= StaticMeshLod::minimumIndices &&
             (!slot.levels || slot.levels->checked != slot.checked)) {
@@ -464,7 +468,7 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     const auto cached = [](const Active& item) {
         const auto& [key, slot] = *item.slot;
         return key.kind != Kind::File && !item.changed && !item.automatic &&
-               slot.boundsVersion && slot.boundsVersion == slot.last.version();
+               slot.boundsModel && slot.boundsModel == slot.last.handle();
     };
     if (active_.size() == 1 || std::ranges::all_of(active_, cached)) {
         for (std::size_t i = 0; i < active_.size(); ++i)

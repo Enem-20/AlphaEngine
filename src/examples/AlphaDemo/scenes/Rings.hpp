@@ -62,7 +62,7 @@ inline Result<std::uint64_t> createScene(Runtime& runtime, const Config& config,
     if (auto glow = center.addComponent<Glow>(); !glow) return fail(glow.error());
     if (auto shimmer = center.addComponent<Shimmer>(); !shimmer) return fail(shimmer.error());
 #else
-    auto material = center.addComponent(Material{.source = "materials/crystal.mat"});
+    auto material = center.addComponent(Material::from(MaterialRef{"materials/crystal.mat"}));
     if (!material) return fail(material.error());
 #endif
     auto move = luaMove ? center.addBehaviour("Lua", "move.lua") : center.addBehaviour("Move");

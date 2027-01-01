@@ -1,5 +1,6 @@
 #include "Presentation.hpp"
 #include "EmbeddedFrame.hpp"
+#include "IndexedCapacity.hpp"
 #include "VulkanCheck.hpp"
 
 #include <algorithm>
@@ -52,7 +53,7 @@ struct Adapter {
     std::uint32_t graphics = VK_QUEUE_FAMILY_IGNORED;
     std::uint32_t present = VK_QUEUE_FAMILY_IGNORED;
     std::uint32_t timestampBits{};
-    bool portability{}, timeline{}, sync2{}, compute{}, memoryBudget{};
+    bool portability{}, timeline{}, sync2{}, compute{}, memoryBudget{}, bindless{};
 
     int score() const { return (compute ? 6 : 0) + (graphics == present ? 3 : 0) + timeline + sync2; }
 };
@@ -60,7 +61,9 @@ struct Adapter {
 constexpr auto portabilitySubset = "VK_KHR_portability_subset";
 
 Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const GraphicsOptions& options) {
-    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2KHR>(
+    const auto coreQuery = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
+    const auto query = coreQuery ? coreQuery : reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2KHR>(
         vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
     Adapter best;
     auto devices = enumerate<VkPhysicalDevice>("Enumerate GPUs", vkEnumeratePhysicalDevices, instance);
@@ -122,7 +125,22 @@ Result<Adapter> chooseAdapter(VkInstance instance, VkSurfaceKHR surface, const G
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, features.pNext, VK_FALSE};
             if (options.synchronization2 && supports(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME))
                 features.pNext = &sync;
+            VkPhysicalDeviceDescriptorIndexingFeatures indexing{};
+            if (options.bindlessTextures && coreQuery) {
+                VkPhysicalDeviceProperties properties{};
+                vkGetPhysicalDeviceProperties(gpu, &properties);
+                const auto& l = properties.limits;
+                if (properties.apiVersion >= VK_API_VERSION_1_2 &&
+                    std::min({l.maxDescriptorSetSamplers, l.maxDescriptorSetSampledImages,
+                              l.maxPerStageDescriptorSamplers, l.maxPerStageDescriptorSampledImages,
+                              l.maxPerStageResources}) >= vulkan::indexedCapacity) {
+                    indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+                    indexing.pNext = features.pNext;
+                    features.pNext = &indexing;
+                }
+            }
             if (features.pNext) query(gpu, &features);
+            candidate.bindless = indexing.shaderSampledImageArrayNonUniformIndexing;
             candidate.timeline = timeline.timelineSemaphore;
             candidate.sync2 = sync.synchronization2;
         }
@@ -182,7 +200,18 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
         info.pNext = &sync;
     }
 
+    VkPhysicalDeviceDescriptorIndexingFeatures indexing{};
+    if (adapter->bindless) {
+        indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+        indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        indexing.pNext = adapter->sync2 ? static_cast<void*>(&sync) : adapter->timeline ? &timeline : nullptr;
+        info.pNext = &indexing;
+    }
     auto result = createHandle(device, "Create Vulkan device", vkCreateDevice, physical, &info);
+    if (!result && info.pNext == &indexing) {
+        info.pNext = indexing.pNext;
+        result = createHandle(device, "Create Vulkan device", vkCreateDevice, physical, &info);
+    }
     if (!result && info.pNext) {
         info.enabledExtensionCount = required;
         info.pNext = nullptr;
@@ -193,6 +222,7 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
         result = createHandle(device, "Create Vulkan device", vkCreateDevice, physical, &info);
     }
     if (!result) return result;
+    bindlessTextures = info.pNext == &indexing;
     compute = adapter->compute;
     wireframe = enabled.fillModeNonSolid;
     geometry = enabled.geometryShader;

@@ -148,7 +148,7 @@ void runtimeSettings(const fs::path& file) {
     Config config{.headless = true, .settingsFile = file, .watchSettings = false};
     MUST(config.applySettings(MUST(loadSettings(file))));
     CHECK(config.graphics.backend == GraphicsBackend::Vulkan);
-    CHECK(!config.graphics.timelineSemaphore && !config.graphics.synchronization2);
+    CHECK(!config.graphics.timelineSemaphore && !config.graphics.synchronization2 && !config.graphics.bindlessTextures);
     CHECK(config.width == 960 && config.height == 540 && config.fullscreen);
     CHECK(config.presentMode == PresentMode::Mailbox && config.maxFps == 90);
     CHECK(config.msaaSamples == 4);

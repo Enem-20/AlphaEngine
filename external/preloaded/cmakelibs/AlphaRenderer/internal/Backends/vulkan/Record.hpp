@@ -14,12 +14,13 @@ struct DrawSource {
     const TextureBatch& textures;
     VkBuffer instances;
     VkDeviceSize meshOffset{};
+    VkDeviceSize indexOffset{};
 };
 
 inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
                         const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs,
                         vulkan::GpuTimer::DrawStamps timestamps = {}) {
-    const auto& [window, quads, textures, instances, meshOffset] = source;
+    const auto& [window, quads, textures, instances, meshOffset, indexOffset] = source;
     const auto extent = target.extent;
     const VkViewport viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
     const VkRect2D rect{{0, 0}, extent};
@@ -36,10 +37,13 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
     const float width = static_cast<float>(window.width), height = static_cast<float>(window.height);
     const float scale[]{2.f / width, 2.f / height};
     bool bound = false, meshBound = false;
+    VkDeviceSize boundIndices = VK_WHOLE_SIZE;
     for (const auto& [i, instance, count] : runs) {
         timestamps.before(cmd, i);
         const auto& quad = quads[i];
-        const auto variant = programs.draws.empty() ? pipeline.sprite(std::to_underlying(quad.blend))
+        const bool indexed = textures.indexed(i);
+        const auto layout = indexed ? pipeline.indexedLayout : pipeline.layout;
+        const auto variant = programs.draws.empty() ? pipeline.sprite(std::to_underlying(quad.blend), indexed)
                                                     : programs[i];
         if (previousPipeline != variant) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, variant);
@@ -60,8 +64,16 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
             : target.albedo ? target.albedo : descriptors[i];
         if (previousSet != albedo) {
             previousSet = albedo;
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout,
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                                     0, 1, &previousSet, 0, nullptr);
+            if (indexed) previousSamplers = {};
+        }
+        if (indexed) {
+            const auto offset = indexOffset + (quad.mesh ? meshOffset / sizeof(SpriteInstance) * sizeof(std::uint32_t) : 0);
+            if (boundIndices != offset) {
+                vkCmdBindVertexBuffers(cmd, vulkan::SpriteStream::indexBinding, 1, &instances, &offset);
+                boundIndices = offset;
+            }
         }
         if (const auto* shader = quad.shader) {
             if (shader->program->hasMaterialSet()) {
@@ -103,7 +115,7 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
                     meshBound = true;
                 }
                 const float aspect = viewport.height / viewport.width;
-                vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(aspect), &aspect);
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(aspect), &aspect);
                 vkCmdDrawIndexed(cmd, model.indexCount, count, 0, 0, instance);
                 needsScale = true;
                 continue;
@@ -121,7 +133,7 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
                 bound = true;
             }
             if (needsScale) {
-                vkCmdPushConstants(cmd, pipeline.layout, VK_SHADER_STAGE_VERTEX_BIT,
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT,
                                    vulkan::SpriteStream::scaleOffset, sizeof(scale), scale);
                 needsScale = false;
             }

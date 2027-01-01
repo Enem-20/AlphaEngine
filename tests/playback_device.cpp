@@ -21,7 +21,7 @@ int main() {
     host.loadAsset = [](void*, const char*, const char*, AssetView* view, char*, std::size_t) noexcept {
         static const float samples[128]{};
         static const AudioClip clip{48000, 1, samples};
-        *view = {AudioClip::assetType, sizeof(AudioClip), alignof(AudioClip), &clip};
+        *view = {AudioClip::assetType, sizeof(AudioClip), alignof(AudioClip), &clip, 1};
         return true;
     };
     host.headless = true;
@@ -32,6 +32,7 @@ int main() {
     detail::AudioPlayback playback(host, openDevice);
     playback.setVolume(.5f);
     CHECK_ERROR(playback.play("sound.wav"));
+    CHECK(attempts == 1);
     {
         std::jthread concurrent[4];
         for (auto& worker : concurrent)

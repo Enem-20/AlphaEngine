@@ -72,8 +72,8 @@ private:
 // Empty levels fall back to the next finer model. Distances are in world units.
 struct MeshLod {
     static constexpr auto type = "Alpha.MeshLod.v1";
-    using Levels = MeshLevels<AssetRef<Model>>;
-    AssetRef<Model> medium{}, distant{};
+    using Levels = MeshLevels<MeshRef>;
+    MeshRef medium{}, distant{};
     float mediumDistance{Levels{}.mediumDistance}, distantDistance{Levels{}.distantDistance};
     // A local-space sphere enclosing all variants, centred at the mesh pivot.
     // Zero preserves distance-only selection for existing and unbounded assets.
@@ -85,10 +85,10 @@ struct MeshLod {
     }
     bool valid() const noexcept { return levels().valid(); }
 
-    const AssetRef<Model>& select(const AssetRef<Model>& base, const auto& position, const auto& eye) const noexcept {
+    const MeshRef& select(const MeshRef& base, const auto& position, const auto& eye) const noexcept {
         return levels().select(base, position, eye);
     }
-    const AssetRef<Model>& select(const AssetRef<Model>& base, const Transform& t, Vec3 eye, float focal,
+    const MeshRef& select(const MeshRef& base, const Transform& t, Vec3 eye, float focal,
                                   float halfHeight=1) const noexcept {
         return levels().select(base,t,eye,focal,halfHeight);
     }

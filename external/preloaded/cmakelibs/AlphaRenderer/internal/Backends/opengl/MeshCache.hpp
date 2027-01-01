@@ -9,7 +9,7 @@ namespace Alpha::Engine::Render::GL {
 
 class MeshCache {
     struct Stream { GLuint id; bool used; std::uint64_t bytes; };
-    std::map<std::uint64_t, Geometry> geometry_;
+    std::map<MeshHandle, Geometry> geometry_;
     std::map<std::uint64_t, Stream> streams_;
 
     static Result<Geometry> upload(const auto& gl, const Model& data) {
@@ -75,12 +75,12 @@ public:
     };
 
     Result<const Geometry*> resolve(const auto& gl, const Asset<Model>& model, bool& uploaded) {
-        if (!model || !model.version()) return fail("Invalid OpenGL mesh draw");
-        auto found = geometry_.find(model.version());
+        if (!model || !model.handle()) return fail("Invalid OpenGL mesh draw");
+        auto found = geometry_.find(model.handle());
         if (found == geometry_.end()) {
             auto value = upload(gl, *model);
             if (!value) return std::unexpected(std::move(value).error());
-            found = geometry_.emplace(model.version(), *value).first;
+            found = geometry_.emplace(model.handle(), *value).first;
             uploaded = true;
         }
         found->second.used = true;

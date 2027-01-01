@@ -3,6 +3,8 @@
 #include "MappedBuffer.hpp"
 #include "Attachment.hpp"
 #include "Pipeline.hpp"
+#include "IndexedCapacity.hpp"
+#include "../TextureIndexing.hpp"
 #include "VulkanCheck.hpp"
 
 #include <chrono>
@@ -114,6 +116,7 @@ struct SampledImage {
     VkExtent3D extent{};
     VkDeviceSize bytes{};
     bool used{};
+    std::uint32_t indices[2]{};
 
     explicit SampledImage(VkDevice dev) : device(dev) {}
     SampledImage(const SampledImage&) = delete;
@@ -126,6 +129,72 @@ struct SampledImage {
     }
 };
 
+// Immutable while referenced by any submitted frame. Each TextureBatch owns
+// its sampled images until completion, including for secondary windows.
+struct IndexedImages {
+    VkDevice device;
+    VkDescriptorPool pool{};
+    VkDescriptorSet set{};
+    std::vector<VkDescriptorImageInfo> entries;
+    explicit IndexedImages(VkDevice d) : device(d) {}
+    IndexedImages(const IndexedImages&) = delete;
+    IndexedImages& operator=(const IndexedImages&) = delete;
+    ~IndexedImages() { vkDestroyDescriptorPool(device, pool, nullptr); }
+
+    Status init(VkDescriptorSetLayout layout) {
+        const VkDescriptorPoolSize capacity{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vulkan::indexedCapacity};
+        const VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            nullptr, 0, 1, 1, &capacity};
+        auto status = createHandle(pool, "Create indexed texture pool", vkCreateDescriptorPool, device, &info);
+        if (!status) return status;
+        const VkDescriptorSetAllocateInfo allocation{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool, 1, &layout};
+        return check(vkAllocateDescriptorSets(device, &allocation, &set), "Allocate indexed texture table");
+    }
+
+    bool matches(std::span<const VkDescriptorImageInfo> bindings) const {
+        return std::ranges::equal(entries, bindings, [](const auto& a, const auto& b) {
+            return a.imageView == b.imageView && a.sampler == b.sampler;
+        });
+    }
+
+    void update(std::span<const VkDescriptorImageInfo> bindings) {
+        entries.assign(bindings.begin(), bindings.end());
+        // The fixed shader array must be completely valid even without
+        // descriptorBindingPartiallyBound or update-after-bind support.
+        entries.resize(vulkan::indexedCapacity, bindings.front());
+        const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0,
+            vulkan::indexedCapacity, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, entries.data(), nullptr, nullptr};
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        entries.resize(bindings.size());
+    }
+};
+
+Status Textures::finalizeTable(TextureBatch& batch) {
+    // Even a driver-recycled VkImageView with the same bits needs a new
+    // descriptor after an upload. Only reuse the most recent valid mapping.
+    if (bindings_.empty()) {
+        if (!batch.copies_.empty()) tables_.clear();
+        return {};
+    }
+    if (tables_.empty() || !batch.copies_.empty() || !tables_.front()->matches(bindings_)) {
+        auto free = std::ranges::find_if(tables_, [](const auto& p) { return p.use_count() == 1; });
+        if (free == tables_.end()) {
+            auto page = std::make_shared<IndexedImages>(gpu_.device);
+            if (auto status = page->init(indexedLayout_); !status) return status;
+            tables_.push_back(std::move(page));
+            free = tables_.end() - 1;
+        }
+        std::iter_swap(tables_.begin(), free);
+        tables_.front()->update(bindings_);
+    }
+    batch.table_ = tables_.front();
+    batch.indexedLayout_ = indexedLayout_;
+    for (auto& descriptor : batch.descriptors_)
+        if (!descriptor) descriptor = batch.table_->set;
+    return {};
+}
+
 GpuMemory Textures::memory() const noexcept {
     GpuMemory result;
     vulkan::readMemoryBudget(result, gpu_, memory_);
@@ -134,6 +203,7 @@ GpuMemory Textures::memory() const noexcept {
     for (const auto& [_, image] : images_) result.textures += image->bytes;
     for (const auto& [_, mesh] : models_)
         result.meshes += mesh->indexOffset + sizeof(std::uint32_t) * mesh->indexCount;
+    for (const auto& [_, stream] : attributes_) result.meshes += stream->indexOffset;
     return result;
 }
 
@@ -164,6 +234,8 @@ void TextureBatch::upload(VkCommandBuffer command) const {
 }
 
 Textures::~Textures() {
+    tables_.clear();
+    vkDestroyDescriptorSetLayout(gpu_.device, indexedLayout_, nullptr);
     arenas_.clear();
     recycled_.clear();
     uploads_.clear();
@@ -226,6 +298,18 @@ Status Textures::init() {
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &binding};
     auto status = createHandle(layout_, "Create texture layout", vkCreateDescriptorSetLayout, gpu_.device, &info);
     if (!status) return status;
+    if (gpu_.bindlessTextures) {
+        const VkDescriptorSetLayoutBinding array{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            vulkan::indexedCapacity, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        const VkDescriptorSetLayoutCreateInfo indexed{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &array};
+        // Optional fast path. Layout creation can still fail on constrained drivers.
+        VkDescriptorSetLayout layout{};
+        if (vkCreateDescriptorSetLayout(gpu_.device, &indexed, nullptr, &layout) == VK_SUCCESS) {
+            indexedLayout_ = layout;
+            limits_.indexedTextures = vulkan::indexedCapacity;
+        }
+    }
     for (unsigned i = 0; i < 2; ++i) {
         VkSamplerCreateInfo sampler{};
         sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -297,7 +381,8 @@ struct Textures::ImagePlan {
     std::uint32_t maxSize_;
     decltype(Textures::images_)& images_;
     decltype(Textures::recycled_)& recycled_;
-    std::uint64_t previous{};
+    std::vector<VkDescriptorImageInfo>* table;
+    TextureHandle previous{};
     SampledImage* texture{};
 
     Status create(SampledImage& image, VkExtent3D size) const {
@@ -317,13 +402,14 @@ struct Textures::ImagePlan {
         if (!status) return status;
         const VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, image.image,
             VK_IMAGE_VIEW_TYPE_2D, info.format, {}, colorRange};
-        status = createHandle(image.view, "Create texture view", vkCreateImageView, device, &view);
-        if (!status) return status;
+        return createHandle(image.view, "Create texture view", vkCreateImageView, device, &view);
+    }
 
+    Status createSets(SampledImage& image) const {
         const VkDescriptorPoolSize capacity{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
         const VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr,
                                                0, 2, 1, &capacity};
-        status = createHandle(image.pool, "Create texture descriptors", vkCreateDescriptorPool, device, &pool);
+        auto status = createHandle(image.pool, "Create texture descriptors", vkCreateDescriptorPool, device, &pool);
         if (!status) return status;
         const VkDescriptorSetLayout layouts[]{layout_, layout_};
         const VkDescriptorSetAllocateInfo sets{
@@ -341,13 +427,13 @@ struct Textures::ImagePlan {
         return {};
     }
 
-    Result<const SampledImage*> operator()(const Asset<Texture>* asset) {
-        const auto version = asset ? asset->version() : 0;
+    Result<SampledImage*> sample(const Asset<Texture>* asset) {
+        const auto version = asset ? asset->handle() : TextureHandle{};
         if (texture && version == previous) return texture;
         return resolve(asset, version);
     }
 
-    Result<const SampledImage*> resolve(const Asset<Texture>* asset, std::uint64_t version) {
+    Result<SampledImage*> resolve(const Asset<Texture>* asset, TextureHandle version) {
         auto& slot = images_[version];
         if (!slot) {
             const auto* source = asset ? asset->get() : nullptr;
@@ -371,6 +457,7 @@ struct Textures::ImagePlan {
         }
         if (!slot->used) {
             batch.images_.push_back(slot);
+            slot->indices[0] = slot->indices[1] = UINT32_MAX;
             slot->used = true;
         }
         texture = slot.get();
@@ -378,10 +465,35 @@ struct Textures::ImagePlan {
         return texture;
     }
 
+    Result<const SampledImage*> operator()(const Asset<Texture>* asset) {
+        auto sampled = sample(asset);
+        if (!sampled) return std::unexpected(std::move(sampled).error());
+        if (!(*sampled)->pool)
+            if (auto status = createSets(**sampled); !status) return std::unexpected(std::move(status).error());
+        return *sampled;
+    }
+
     Status bind(const Quad& quad) {
-        auto albedo = (*this)(quad.texture);
+        auto albedo = sample(quad.texture);
         if (!albedo) return std::unexpected(std::move(albedo).error());
-        batch.descriptors_.push_back((*albedo)->sets[quad.filter == MaterialFilter::Nearest]);
+        auto& image = **albedo;
+        const auto filter = quad.filter == MaterialFilter::Nearest;
+        if (table && TextureIndexing::eligible(quad)) {
+            auto& slot = image.indices[filter];
+            if (slot == UINT32_MAX && table->size() < vulkan::indexedCapacity) {
+                slot = static_cast<std::uint32_t>(table->size());
+                table->push_back({samplers_[filter], image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            }
+            if (slot != UINT32_MAX) {
+                batch.textureIndices_[batch.descriptors_.size()] = slot;
+                batch.descriptors_.push_back(VK_NULL_HANDLE);
+                return {};
+            }
+        }
+        // Custom materials, graph inputs and overflow use the classic layout.
+        if (!image.pool)
+            if (auto status = createSets(image); !status) return status;
+        batch.descriptors_.push_back(image.sets[filter]);
         return {};
     }
 
@@ -402,9 +514,14 @@ struct Textures::GeometryPlan {
     const ShaderLimits& limits_;
     std::uint32_t maxIndex_;
     decltype(Textures::models_)& models_;
+    decltype(Textures::attributes_)& attributes_;
+    const Asset<Model>* previous{};
+    MeshBuffer* cached{};
 
-    Result<MeshBuffer*> geometryBuffer(std::uint64_t version, UploadPlan::GeometryUpload data) {
-        auto& slot = models_[version];
+    template<class T>
+    Result<MeshBuffer*> geometryBuffer(ResourceHandle<T> version, UploadPlan::GeometryUpload data,
+                                       GeometryCache<T>& cache, GeometryCache<T>& retained) {
+        auto& slot = cache[version];
         if (!slot) {
             if (std::ranges::any_of(data.indices, [&](auto id) {
                     return id >= data.vertices.size() / sizeof(ModelVertex) || id > maxIndex_;
@@ -426,17 +543,29 @@ struct Textures::GeometryPlan {
             upload.geometry.push_back(data);
             upload.bytes += length;
         }
-        batch.models_.try_emplace(version, slot);
+        retained.try_emplace(version, slot);
         return slot.get();
     }
 
+    Result<MeshBuffer*> streamBuffer(const VertexStream& stream) {
+        if (!stream.version) return fail("Missing Vulkan vertex stream revision");
+        return geometryBuffer(ResourceHandle<VertexStream>{stream.version}, {std::as_bytes(std::span(stream.data)), {}},
+                              attributes_, batch.attributes_);
+    }
+
     Result<MeshBuffer*> modelBuffer(const Asset<Model>& asset) {
+        if (previous == &asset) return cached;
         if (!asset) return fail("Missing Vulkan model");
         const auto& model = *asset;
         if (model.vertices.empty() || model.indices.empty() || model.indices.size() % 3 ||
             model.indices.size() > UINT32_MAX || model.vertices.size() > UINT32_MAX)
             return fail("Invalid Vulkan model geometry");
-        return geometryBuffer(asset.version(), {std::as_bytes(model.vertices), model.indices});
+        auto result = geometryBuffer(asset.handle(), {std::as_bytes(model.vertices), model.indices}, models_, batch.models_);
+        if (result) {
+            previous = &asset;
+            cached = *result;
+        }
+        return result;
     }
 
     Status bind(const Quad& quad, std::size_t i, std::size_t count) {
@@ -457,7 +586,7 @@ struct Textures::GeometryPlan {
                 draw.program->attributes.size() + 3 > limits_.vertexAttributes ||
                 !std::ranges::equal(draw.program->attributes, stream->widths, {}, &ShaderAttribute::components))
                 return fail("Custom vertex stream does not match the Vulkan material shader");
-            auto extra = geometryBuffer(stream->version, {std::as_bytes(std::span(stream->data)), {}});
+            auto extra = streamBuffer(*stream);
             if (!extra) return fail(std::move(extra).error());
             if (batch.streams_.empty()) batch.streams_.resize(count);
             batch.streams_[i] = (*extra)->buffer;
@@ -467,6 +596,7 @@ struct Textures::GeometryPlan {
 
     void finish() {
         std::erase_if(models_, [&](const auto& entry) { return !batch.models_.contains(entry.first); });
+        std::erase_if(attributes_, [&](const auto& entry) { return !batch.attributes_.contains(entry.first); });
     }
 };
 
@@ -482,7 +612,7 @@ struct Textures::MaterialPlan {
     vulkan::ShadowCache& shadows;
     GeometryPlan& geometry;
 
-    using Key = std::tuple<std::uint64_t, VkDeviceSize, MaterialFilter, const ShadowPlan*, std::vector<std::uint64_t>>;
+    using Key = std::tuple<std::uint64_t, VkDeviceSize, MaterialFilter, const ShadowPlan*, std::vector<TextureHandle>>;
     struct Group {
         std::shared_ptr<const MaterialLayout> layout;
         VkDeviceSize page, range;
@@ -507,7 +637,7 @@ struct Textures::MaterialPlan {
         if (!layout || !skin.stream || skin.rows.empty() || skin.rows.size()>limits.words ||
             skin.rows.size()!=12*skin.stream->skinJoints)
             return fail("Invalid Vulkan shadow palette");
-        auto extra=geometry.geometryBuffer(skin.stream->version,{std::as_bytes(std::span(skin.stream->data)),{}});
+        auto extra = geometry.streamBuffer(*skin.stream);
         if (!extra) return std::unexpected(std::move(extra).error());
         const auto offset=bytes;
         const auto page=offset & ~VkDeviceSize{UINT32_MAX};
@@ -538,7 +668,7 @@ struct Textures::MaterialPlan {
         filter = quad.filter;
         plan = draw.shadows;
         sources.clear();
-        for (const auto* texture : draw.textures) sources.push_back(texture->version());
+        for (const auto* texture : draw.textures) sources.push_back(texture->handle());
         const auto [it, unique] = lookup.try_emplace(key, groups.size());
         draws.push_back({index, it->second, offset});
         if (!unique) return {};
@@ -645,7 +775,7 @@ struct Textures::MaterialPlan {
     }
 };
 
-Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Quad> quads) {
+Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Quad> quads, bool allowIndexing) {
     const auto now = std::chrono::steady_clock::now();
     recycled_.advance(now);
     uploads_.advance(now);
@@ -653,18 +783,26 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
     batch->descriptors_.reserve(quads.size());
     batch->images_.reserve(images_.size());
     UploadPlan upload;
-    ImagePlan images{*batch, upload, gpu_.device, memory_, samplers_, layout_, maxSize_, images_, recycled_};
-    GeometryPlan geometry{*batch, upload, gpu_.device, memory_, limits_, maxIndex_, models_};
+    bindings_.clear();
+    const bool indexed = indexedLayout_ && allowIndexing && TextureIndexing::mixed(quads);
+    if (indexed) batch->textureIndices_.resize(quads.size(), UINT32_MAX);
+    ImagePlan images{*batch, upload, gpu_.device, memory_, samplers_, layout_, maxSize_, images_, recycled_,
+                     indexed ? &bindings_ : nullptr};
+    GeometryPlan geometry{*batch, upload, gpu_.device, memory_, limits_, maxIndex_, models_, attributes_};
     MaterialPlan materials{gpu_.device, memory_, layout_, alignment_, samplers_, layouts_, arenas_, limits_, shadows_, geometry};
     auto reject = [&](Status status) {
+        tables_.clear();
         images_.clear();
         models_.clear();
+        attributes_.clear();
         shadows_.finish({});
         return std::unexpected(std::move(status).error());
     };
     for (std::size_t i = 0; i < quads.size(); ++i) {
         const auto& quad = quads[i];
-        if (auto status = images.bind(quad); !status) return reject(std::move(status));
+        if (!indexed && i && quad.texture == quads[i - 1].texture && quad.filter == quads[i - 1].filter)
+            batch->descriptors_.push_back(batch->descriptors_.back());
+        else if (auto status = images.bind(quad); !status) return reject(std::move(status));
         if (Pipeline::builtInSprite(quad)) continue;
         batch->needsVariants_ = true;
         if (auto status = materials.validate(quad); !status) return reject(std::move(status));
@@ -672,6 +810,7 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
         if (auto status = materials.bind(*batch, quad, i, quads.size(), images); !status) return reject(std::move(status));
     }
     if (auto status = materials.finish(*batch, quads); !status) return reject(std::move(status));
+    if (auto status = finalizeTable(*batch); !status) return reject(std::move(status));
     geometry.finish();
     images.finish();
     if (auto status = upload.stage(*batch, gpu_.device, memory_, uploads_); !status)

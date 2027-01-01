@@ -5,6 +5,10 @@ using namespace Alpha::Engine;
 using namespace Alpha::Engine::MegaDrive;
 
 namespace {
+constexpr auto emptyCell = TileMaterial::fromIndex(0, 0);
+constexpr auto scoreCell = TileMaterial::fromIndex(2, 0);
+constexpr auto shipSkin = TileMaterial::fromIndex(8, 0);
+constexpr auto gemSkin = TileMaterial::fromIndex(12, 0);
 constexpr Tile stars[] = {
     {{0,0,0x2000,0,0,0,0,0}},
     {{0,0x4000,0x42400,0x4000,0,0,0,0}},
@@ -67,7 +71,7 @@ struct Round {
         auto* body = object->addComponent<Body2D>();
         auto* visual = object->addComponent<Sprite>();
         if (!body || !visual) return fail("Missing Orbit components");
-        visual->attributes = sensor ? 12 : 8;
+        visual->attributes = (sensor ? gemSkin : shipSkin).attributes();
         body->user = id;
         body->half[0] = body->half[1] = Fixed(7);
         body->sensor = sensor;
@@ -77,7 +81,7 @@ struct Round {
     }
     void reset(Host& game) {
         game.audio().stopAll();
-        while (score) game.ui().cell(score--, 1, 0);
+        while (score) game.ui().cell(score--, 1, emptyCell);
         auto* shipBody = game.findObject(player)->getComponent<Body2D>();
         auto* gemBody = game.findObject(pickup)->getComponent<Body2D>();
         shipBody->position[0] = Fixed(64);
@@ -109,7 +113,7 @@ struct Round {
         if (!s) return s;
         constrain(*body, 0, 304, 24, 184);
         if (collected) {
-            game.ui().cell(++score, 1, 2);
+            game.ui().cell(++score, 1, scoreCell);
             auto& target = *game.findObject(pickup)->getComponent<Body2D>();
             target.position[0] = Fixed(24 + int((score * 103) & 255));
             target.position[1] = Fixed(32 + int((score * 67) & 127));
@@ -135,7 +139,8 @@ struct Round {
                 if (score >= 38 || !valid(player) || !valid(pickup) || !game.findObject(player)->getComponent<Pilot>())
                     return fail("Invalid Orbit save");
                 game.audio().stopAll();
-                for (unsigned i = 1; i <= old || i <= score; ++i) game.ui().cell(i, 1, i <= score ? 2 : 0);
+                for (unsigned i = 1; i <= old || i <= score; ++i)
+                    game.ui().cell(i, 1, i <= score ? scoreCell.attributes() : emptyCell.attributes());
                 game.audio().play(Sound::tone(720, 400, 8), 9);
             }
         }

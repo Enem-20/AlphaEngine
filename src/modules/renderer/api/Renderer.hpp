@@ -22,4 +22,5 @@ std::uint64_t presentedFrames(const Alpha::Engine::NativeContext& context) noexc
 std::uint32_t activeMsaaSamples(const Alpha::Engine::NativeContext& context) noexcept;
 std::uint64_t maxMaterialBytes(const Alpha::Engine::NativeContext& context) noexcept;
 std::uint64_t maxMaterialTextures(const Alpha::Engine::NativeContext& context) noexcept;
+std::uint32_t maxIndexedTextures(const Alpha::Engine::NativeContext& context) noexcept;
 }

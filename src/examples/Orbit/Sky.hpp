@@ -1,5 +1,5 @@
 #pragma once
-#include <Alpha/Engine/MegaDrive.hpp>
+#include <Alpha/Engine/GameDevice.hpp>
 
 namespace Orbit {
 using namespace Alpha::Engine::MegaDrive;
@@ -34,8 +34,9 @@ constexpr unsigned pixel(int x, int y) {
     if (y >= 148 + ridge(x + 34, 37) / 2 + ridge(x, 12)) ink = 1;
     return ink;
 }
+inline constexpr unsigned tileRows = 22;
 struct Landscape {
-    Tile patterns[columns * 22]{};
+    Tile patterns[columns * tileRows]{};
     constexpr Landscape() {
         for (int y = 0; y < 176; ++y) {
             for (int x = 0; x < 320; x += 8) {
@@ -53,11 +54,15 @@ inline void drawSky() {
     constexpr Word colors[] = {0,0x202,0x422,0x642,0x846,0x868,0x88c,0x8ae,
                                0xace,0xcee,0xa64,0xea8,0xeca,0xeec};
     for (unsigned n = 0; n < sizeof colors / sizeof(*colors); ++n) color(16+n, colors[n]);
-    unsigned id = 32;
-    for (unsigned y = 3; y < 25; ++y)
+    // Validate the whole contiguous range once, before streaming it to VRAM.
+    constexpr auto palette = TileMaterial::fromIndex(0, 1);
+    constexpr unsigned first = 32;
+    static_assert(first + columns * sky::tileRows <= 2048);
+    unsigned id = first;
+    for (unsigned y = 3; y < 3 + sky::tileRows; ++y)
         for (unsigned x = 0; x < columns; ++x, ++id) {
-            tile(id, sky::landscape.patterns[id-32]);
-            cell(x, y, Word(0x2000 | id));
+            tile(id, sky::landscape.patterns[id-first]);
+            cell(x, y, Word(palette.attributes() | id));
         }
 }
 }

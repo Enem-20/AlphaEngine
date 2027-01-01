@@ -82,7 +82,7 @@ class CollisionCache {
 // scope. Collision never retains a pointer into an unloadable mesh.
 inline Status geometry(const auto& owner, const auto& resources, auto visit, CollisionCache* cache = nullptr) {
     auto pose = owner.transform();
-    auto file = [&](const AssetRef<Model>& ref) -> Status {
+    auto file = [&](const MeshRef& ref) -> Status {
         auto loaded = ref.load(resources);
         if (!loaded) return fail(loaded.error());
         if (!*loaded) return fail("Empty collider model");

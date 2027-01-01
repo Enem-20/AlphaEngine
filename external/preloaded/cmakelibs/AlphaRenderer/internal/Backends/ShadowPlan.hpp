@@ -25,7 +25,7 @@ struct ShadowMask {
     std::array<float, 2> alpha; // tint, threshold
 
     bool operator==(const ShadowMask& other) const {
-        return texture.version() == other.texture.version() && filter == other.filter &&
+        return texture.handle() == other.texture.handle() && filter == other.filter &&
                uv == other.uv && alpha == other.alpha;
     }
 };

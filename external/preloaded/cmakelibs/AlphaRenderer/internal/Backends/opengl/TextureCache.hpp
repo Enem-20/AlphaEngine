@@ -10,7 +10,7 @@ namespace Alpha::Engine::Render::GL {
 
 class TextureCache {
 public:
-    using Key = std::pair<std::uint64_t, MaterialFilter>;
+    using Key = std::pair<TextureHandle, MaterialFilter>;
 
 private:
     using Clock = std::chrono::steady_clock;

@@ -78,9 +78,13 @@ int main(int argc, char** argv) {
     CHECK(stream.status("color.png") == AssetState::Ready);
     CHECK(stream.usage().peakRam == 8 && stream.usage().peakVram == 8 && stream.usage().loads == 1);
     const auto color = MUST(load("color.png"));
+    const TextureRef ref{"color.png"};
+    const TextureHandle retained = color.handle();
+    CHECK(retained && MUST(ref.load(runtime.resources())).handle() == retained);
     stream.update(); // drop demand, the previous frame keeps its snapshot
     CHECK(!stream.usage().ram && !stream.usage().vram && stream.usage().releases == 1);
     stream.close();
+    CHECK(color.handle() == retained);
     CHECK(MUST(load("other.PnG"))->width == 2);
     constexpr std::uint8_t rgba[]{255, 0, 0, 128, 0, 255, 0, 255};
     CHECK(color->width == 2 && color->height == 1 && std::ranges::equal(color->pixels, rgba));

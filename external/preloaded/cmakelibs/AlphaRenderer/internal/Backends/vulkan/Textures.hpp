@@ -14,6 +14,7 @@ namespace Alpha::Engine::Render {
 
 struct SampledImage;
 struct MaterialArena;
+struct IndexedImages;
 namespace vulkan { class MappedBuffer; }
 
 struct MaterialLayout {
@@ -39,6 +40,9 @@ struct MeshBuffer {
     std::uint32_t indexCount{};
 };
 
+template<class T>
+using GeometryCache = std::unordered_map<ResourceHandle<T>, std::shared_ptr<MeshBuffer>, ResourceHandleHash>;
+
 class TextureBatch {
 public:
     using Samplers = std::array<VkDescriptorSet, 3>;
@@ -53,6 +57,12 @@ public:
     void upload(VkCommandBuffer command) const;
     const vulkan::ShadowCache::Batch& shadows() const noexcept { return shadows_; }
     std::span<const VkDescriptorSet> descriptors() const { return descriptors_; }
+    VkDescriptorSetLayout indexedLayout() const { return indexedLayout_; }
+    const std::shared_ptr<const IndexedImages>& indexedTable() const noexcept { return table_; }
+    std::span<const std::uint32_t> textureIndices() const { return textureIndices_; }
+    bool indexed(std::size_t i) const noexcept {
+        return !textureIndices_.empty() && textureIndices_[i] != UINT32_MAX;
+    }
     std::span<const std::shared_ptr<SampledImage>> images() const { return images_; }
     bool hasTransfers() const { return !copies_.empty() || !geometryCopies_.empty(); }
     bool needsVariants() const { return needsVariants_; }
@@ -76,11 +86,15 @@ private:
     std::vector<Copy> copies_;
     std::vector<std::shared_ptr<SampledImage>> images_;
     std::vector<VkDescriptorSet> descriptors_;
+    VkDescriptorSetLayout indexedLayout_{};
+    std::shared_ptr<const IndexedImages> table_;
+    std::vector<std::uint32_t> textureIndices_;
     std::vector<Samplers> samplers_;
     std::shared_ptr<MaterialArena> arena_;
     std::vector<MaterialSet> materials_;
     std::unordered_map<std::uint64_t, std::shared_ptr<MaterialLayout>> layouts_;
-    std::unordered_map<std::uint64_t, std::shared_ptr<MeshBuffer>> models_;
+    GeometryCache<Model> models_;
+    GeometryCache<VertexStream> attributes_;
     std::vector<const MeshBuffer*> meshes_;
     std::vector<VkBuffer> streams_;
     std::vector<std::pair<VkBuffer, VkBufferCopy>> geometryCopies_;
@@ -97,7 +111,8 @@ public:
     VkDescriptorSetLayout layout() const { return layout_; }
     GpuMemory memory() const noexcept;
     ShaderLimits limits() const noexcept { return limits_; }
-    Result<std::shared_ptr<const TextureBatch>> prepare(std::span<const Quad> quads);
+    Result<std::shared_ptr<const TextureBatch>> prepare(std::span<const Quad> quads, bool allowIndexing = true);
+    bool bindlessTextures() const noexcept { return indexedLayout_ != VK_NULL_HANDLE; }
 
 private:
     const VulkanDevice& gpu_;
@@ -108,10 +123,14 @@ private:
     ShaderLimits limits_{0, 0};
     VkDeviceSize alignment_{};
     VkDescriptorSetLayout layout_{};
+    VkDescriptorSetLayout indexedLayout_{};
+    std::vector<VkDescriptorImageInfo> bindings_;
+    std::vector<std::shared_ptr<IndexedImages>> tables_;
     VkSampler samplers_[2]{};
-    std::unordered_map<std::uint64_t, std::shared_ptr<SampledImage>> images_;
+    std::unordered_map<TextureHandle, std::shared_ptr<SampledImage>, ResourceHandleHash> images_;
     std::unordered_map<std::uint64_t, std::shared_ptr<MaterialLayout>> layouts_;
-    std::unordered_map<std::uint64_t, std::shared_ptr<MeshBuffer>> models_;
+    GeometryCache<Model> models_;
+    GeometryCache<VertexStream> attributes_;
     std::vector<std::shared_ptr<MaterialArena>> arenas_;
     vulkan::ReusePool<SampledImage> recycled_{16ull << 20, 64};
     vulkan::ReusePool<vulkan::MappedBuffer> uploads_{16ull << 20, 8};
@@ -120,6 +139,7 @@ private:
     struct ImagePlan;
     struct GeometryPlan;
     struct MaterialPlan;
+    Status finalizeTable(TextureBatch&);
 };
 
 }

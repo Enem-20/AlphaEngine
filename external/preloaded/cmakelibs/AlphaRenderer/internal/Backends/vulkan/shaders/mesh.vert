@@ -32,8 +32,13 @@ layout(location = 0) out vec4 color;
 layout(location = 0) flat out vec4 color;
 #endif
 layout(location = 1) out vec2 texCoord;
+#ifdef ALPHA_INDEXED_TEXTURES
+layout(location = 10) in uint descriptorIndex;
+layout(location = 4) flat out uint textureIndex;
+#else
 layout(location = 2) out vec3 alphaNormal;
 layout(location = 3) out vec3 alphaPosition;
+#endif
 
 void main() {
 #ifdef ALPHA_VULKAN_SKIN
@@ -53,10 +58,14 @@ void main() {
     texCoord = mesh.uvRect.xy + vec2(uv.x, 1.0 - uv.y) * mesh.uvRect.zw;
     color = mesh.color;
 #endif
-#ifdef ALPHA_VULKAN_SKIN
-    alphaNormal = n;
+#ifdef ALPHA_INDEXED_TEXTURES
+    textureIndex = descriptorIndex;
 #else
-    alphaNormal = normal;
-#endif
+    #ifdef ALPHA_VULKAN_SKIN
+        alphaNormal = n;
+    #else
+        alphaNormal = normal;
+    #endif
     alphaPosition = p.xyz;
+#endif
 }

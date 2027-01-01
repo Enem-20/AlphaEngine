@@ -21,7 +21,7 @@ class MaterialResources {
                 list.addCaster(*geometry);
             }
             for (const auto& mask : plan->masks) {
-                auto image = images_.resolve(TextureUpload{gl}, {mask.texture.version(), mask.filter},
+                auto image = images_.resolve(TextureUpload{gl}, {mask.texture.handle(), mask.filter},
                                              mask.texture.get(), shared, uploaded);
                 if (!image) return std::unexpected(std::move(image).error());
                 list.addMask(*image);
@@ -39,9 +39,10 @@ class MaterialResources {
 
     Status bind(const auto& device, const Quad& quad, ShaderLimits limits, bool shared, bool& uploaded) {
         auto resolve = [&](std::size_t unit, const Asset<Texture>* asset) -> Status {
-            if ((unit && !asset) || (asset && (!*asset || !asset->version())))
+            if ((unit && !asset) || (asset && (!*asset || !asset->handle())))
                 return fail("Invalid OpenGL material texture");
-            const TextureCache::Key key{asset ? asset->version() : 0, asset ? quad.filter : MaterialFilter::Nearest};
+            const TextureCache::Key key{asset ? asset->handle() : TextureHandle{},
+                                        asset ? quad.filter : MaterialFilter::Nearest};
             if (!selected_[unit] || key != last_[unit]) {
                 auto image = images_.resolve(device, key, asset ? asset->get() : nullptr, shared, uploaded);
                 if (!image) return std::unexpected(std::move(image).error());

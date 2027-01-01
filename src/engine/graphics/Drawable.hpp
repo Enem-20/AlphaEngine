@@ -47,7 +47,7 @@ struct Drawable {
     static constexpr auto type = "Alpha.Drawable.v1";
     material_storage::Text<8> space = "world";
     material_storage::Text<12> shape;
-    AssetRef<Model> model;
+    MeshRef model;
     std::uint32_t segments = 32;
     float width = 1, height = 1, depth = 1;
     material_storage::List<ModelVertex, GameLimits::vertices, true> vertices;

@@ -46,7 +46,7 @@ enum class GraphicsBackend : std::uint32_t { Auto, Vulkan, OpenGL, OpenGL33, Ope
 constexpr const char* backendName(GraphicsBackend backend) noexcept {
     switch (backend) {
     case GraphicsBackend::Auto: return "auto";
-    case GraphicsBackend::Vulkan: return "Vulkan 1.0";
+    case GraphicsBackend::Vulkan: return "Vulkan";
     case GraphicsBackend::OpenGL: return "OpenGL";
     case GraphicsBackend::OpenGL33: return "OpenGL 3.3 Core";
     case GraphicsBackend::OpenGL32: return "OpenGL 3.2 Core";
@@ -62,6 +62,7 @@ struct GraphicsOptions {
     GraphicsBackend backend = GraphicsBackend::Auto;
     bool timelineSemaphore = true;
     bool synchronization2 = true;
+    bool bindlessTextures = true;
 };
 
 #if __has_include(<string_view>)
@@ -69,10 +70,10 @@ struct GraphicsOptions {
     using enum GraphicsBackend;
     if (name == "auto") return GraphicsOptions{};
 #if ALPHA_PS1
-    if (name == "ps1") return GraphicsOptions{PlayStation, false, false};
+    if (name == "ps1") return GraphicsOptions{PlayStation, false, false, false};
 #endif
     if (name == "vulkan") return GraphicsOptions{Vulkan};
-    if (name == "vk10") return GraphicsOptions{Vulkan, false, false};
+    if (name == "vk10") return GraphicsOptions{Vulkan, false, false, false};
     if (name == "opengl") return GraphicsOptions{OpenGL};
     if (name == "gl33") return GraphicsOptions{OpenGL33};
     if (name == "gl32") return GraphicsOptions{OpenGL32};

@@ -69,7 +69,9 @@ inline Result<unsigned> spawn(Runtime& runtime) {
     auto& ship = **player;
     Drawable quad{.space = "screen", .shape = "quad", .width = 32, .height = 32};
     if (auto r = ship.addComponent(quad); !r) return fail(r.error());
-    if (auto r = ship.addComponent(Material{.source = material, .scaleU = .5f}); !r) return fail(r.error());
+    auto surface = ship.addComponent(Material::from(MaterialRef{material}));
+    if (!surface) return fail(surface.error());
+    (*surface)->scaleU = .5f;
     if (auto r = ship.addBehaviour("Pilot", "smooth"); !r) return fail(r.error());
     ship.transform().position = {70, 108};
     const auto caps = runtime.capabilities();
