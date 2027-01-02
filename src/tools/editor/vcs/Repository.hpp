@@ -62,11 +62,17 @@ struct Snapshot {
 };
 struct SyncFile {
     std::string path, action, revision, depot, conflict, have;
+    // A confirmed match advances #have without ever replacing the local file.
+    // Only a reviewed open in this specific changelist may be cleared.
+    std::string openedChange{};
+    bool matched{}, restoreReadOnly{};
+    bool metadataOnly() const { return matched; }
     bool operator==(const SyncFile&) const = default;
 };
 struct SyncPlan {
     std::string client, change, identity, stream;
     std::vector<SyncFile> files;
+    bool noAllWrite{};
     bool blocked() const {
         for (const auto& file : files)
             if (!file.conflict.empty()) return true;

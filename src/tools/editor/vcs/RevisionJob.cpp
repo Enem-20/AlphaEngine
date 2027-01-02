@@ -295,10 +295,12 @@ struct Session {
         for (size_t i = 0; i < plan.files.size(); ++i) {
             const auto& file = plan.files[i];
             auto path = root / revisionPath(file.path);
-            if (!result && stamp(path) == before[i]) continue;
+            // A metadata-only operation never replaces a document, even if
+            // Perforce lost the reply after closing the original checkout.
+            if (!file.metadataOnly() && !result && stamp(path) == before[i]) continue;
             remember(archive.forgetAliases(file.path));
             if (!session.stop_requested()) OfflineEdits::invalidate(path);
-            output.reload.push_back(std::move(path));
+            if (!file.metadataOnly()) output.reload.push_back(std::move(path));
         }
         if (!result) return result;
         output.synced = plan.change;

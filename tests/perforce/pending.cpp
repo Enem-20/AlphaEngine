@@ -1,6 +1,7 @@
 #include "RepositoryChecks.hpp"
 #include "OfflineEdits.hpp"
 #include "DraftSync.hpp"
+#include <Alpha/Contracts/IO.hpp>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -155,6 +156,154 @@ void checkIncrementalSync(const fs::path& home) {
     CHECK(read(root / "assets/level @#1") == "new\n");
     CHECK(read(root / "assets/asset 1") == "local work\n");
 }
+void checkReviewSync(const fs::path& home) {
+    const auto root = home / "reader", other = home / "writer";
+    Repository reader(root, Provider::Perforce), writer(other, Provider::Perforce);
+    const std::string edit = "assets/asset 2", added = "assets/review addition";
+    const std::string external = "assets/asset 3", ordinary = "assets/asset 4";
+    const auto stamp = fs::last_write_time(root / edit) - std::chrono::hours(24);
+
+    // A review is submitted in a different workspace. Both original opens
+    // and the shelf remain in the author's numbered changelist.
+    GET(reader.checkout(Files{{edit}}, Checkout::Edit));
+    Alpha::IO::OutputFile(root / edit) << "review\n";
+    Alpha::IO::OutputFile(root / added) << "addition\n";
+    GET(reader.apply(Action::Add, added));
+    fs::permissions(root / external, fs::perms::owner_write, fs::perm_options::add);
+    Alpha::IO::OutputFile(root / external) << "external\n";
+    fs::permissions(root / external, fs::perms::owner_write, fs::perm_options::remove);
+    for (const auto& path : {edit, added, external}) fs::last_write_time(root / path, stamp);
+    const auto pending = GET(reader.create("Review", std::vector<std::string>{edit, added}));
+    const auto review = GET(reader.publish(Publish::Shelve, pending));
+    CHECK(review.shelved && review.shelf.size() == 2 && review.paths.size() == 2);
+
+    GET(writer.checkout(Files{{edit}, {external}, {ordinary}}, Checkout::Edit));
+    for (const auto& path : {edit, added, external}) Alpha::IO::OutputFile(other / path) << read(root / path);
+    Alpha::IO::OutputFile(other / ordinary) << "incoming\n";
+    GET(writer.apply(Action::Reconcile, added, "add"));
+    const std::vector<std::string> paths{edit, added, external, ordinary};
+    const auto submit = GET(writer.create("Submit reviewed changes", paths));
+    CHECK(GET(writer.publish(Publish::Submit, submit)).submitted);
+    // The preview notice for a local add still names #1 after a second
+    // submission. Only the actual incoming #2 is authoritative.
+    GET(writer.checkout(Files{{added}}, Checkout::Edit));
+    Alpha::IO::OutputFile(other / added) << "second version\n";
+    Alpha::IO::OutputFile(root / added) << "second version\n";
+    fs::last_write_time(root / added, stamp);
+    const auto second = GET(writer.create("Second version", std::vector<std::string>{added}));
+    const auto submitted = GET(writer.publish(Publish::Submit, second));
+    GET(writer.checkout(Files{{edit}}, Checkout::Edit));
+    Alpha::IO::OutputFile(other / edit) << "next change\n";
+
+    const auto before = GET(reader.inspect(review.id));
+    const auto plan = GET(reader.previewSync());
+    CHECK(plan.change == submitted.id && plan.files.size() == 4 && !plan.blocked());
+    CHECK(incoming(plan, added).revision == "2" && incoming(plan, added).have.empty());
+    for (const auto& path : {edit, added}) {
+        const auto& file = incoming(plan, path);
+        CHECK(file.metadataOnly() && file.openedChange == review.id);
+    }
+    CHECK(incoming(plan, external).metadataOnly() && incoming(plan, external).openedChange.empty());
+    CHECK(!incoming(plan, ordinary).metadataOnly() && incoming(plan, ordinary).openedChange.empty());
+    auto checkCopies = [&] {
+        CHECK(read(root / edit) == "review\n" && read(root / added) == "second version\n");
+        CHECK(read(root / external) == "external\n");
+        for (const auto& path : {edit, added, external}) CHECK(fs::last_write_time(root / path) == stamp);
+    };
+    checkCopies();
+    CHECK(GET(reader.previewSync()) == plan && GET(reader.inspect(review.id)) == before);
+    CHECK(read(root / ordinary) == "4\n" && GET(reader.read(external, "have")) == "3\n");
+
+    // Same size and timestamp, different bytes. No part of the mixed plan
+    // may be applied, including the ordinary incoming file.
+    Alpha::IO::OutputFile(root / edit) << "edited\n";
+    fs::last_write_time(root / edit, stamp);
+    CHECK(!reader.sync(plan));
+    const auto conflict = GET(reader.previewSync());
+    CHECK(conflict.blocked() && !incoming(conflict, edit).conflict.empty() && conflict.files.size() == 4);
+    CHECK(read(root / edit) == "edited\n" && read(root / ordinary) == "4\n");
+    Alpha::IO::OutputFile(root / edit) << "review\n";
+    fs::last_write_time(root / edit, stamp);
+    CHECK(GET(reader.inspect(review.id)) == before && GET(reader.previewSync()) == plan);
+    checkCopies();
+
+    GET(reader.sync(plan));
+    CHECK(GET(reader.previewSync()).files.empty());
+    const auto retained = GET(reader.inspect(review.id));
+    CHECK(retained.shelved && retained.paths.empty() && retained.shelf == review.shelf);
+    for (const auto& path : {edit, added})
+        CHECK((fs::status(root / path).permissions() & fs::perms::owner_write) == fs::perms::none);
+    checkCopies();
+    CHECK(read(root / ordinary) == "incoming\n");
+    for (const auto& path : paths) CHECK(GET(reader.read(path, "have")) == read(root / path));
+    auto checkOpen = [](Repository& repo, const std::string& path) {
+        const auto status = GET(repo.status());
+        auto row = std::ranges::find(status.changes, path, &Change::path);
+        CHECK(row != status.changes.end() && row->staged && row->status == "edit" && row->changelist == "default");
+    };
+    checkOpen(reader, "assets/asset 1");
+    checkOpen(writer, edit);
+    CHECK(read(root / "assets/asset 1") == "local work\n" && read(other / edit) == "next change\n");
+}
+void checkAddedMatches(const fs::path& home) {
+    const auto root = home / "reader", other = home / "writer";
+    Repository reader(root, Provider::Perforce), writer(other, Provider::Perforce);
+    const std::string empty = "assets/empty", asset = "assets/data.bin";
+    std::string data(8 * 1024 * 1024, '\0');
+    data += "\xff\xfe";
+    const std::vector<std::string> paths{empty, asset};
+    for (const auto& dir : {root, other}) {
+        Alpha::IO::OutputFile(dir / empty).close();
+        Alpha::IO::OutputFile(dir / asset, Alpha::IO::binary) << data;
+        cli::Commands client{dir, {}};
+        GET(client.p4({"add", "-t", "binary", empty, asset}));
+    }
+    const auto first = GET(reader.create("Empty", std::vector<std::string>{empty}));
+    const auto second = GET(reader.create("Binary", std::vector<std::string>{asset}));
+    const auto one = GET(reader.publish(Publish::Shelve, first));
+    const auto two = GET(reader.publish(Publish::Shelve, second));
+    const auto submit = GET(writer.create("Reviewed assets", paths));
+    CHECK(GET(writer.publish(Publish::Submit, submit)).submitted);
+    const auto plan = GET(reader.previewSync());
+    CHECK(!plan.blocked() && plan.files.size() == 2);
+    CHECK(incoming(plan, empty).openedChange == one.id && incoming(plan, asset).openedChange == two.id);
+    fs::resize_file(root / asset, data.size() - 1);
+    CHECK(!reader.sync(plan) && GET(reader.previewSync()).blocked());
+    CHECK(fs::file_size(root / asset) == data.size() - 1 && GET(reader.inspect(one.id)).paths == one.paths);
+    Alpha::IO::OutputFile(root / asset, Alpha::IO::binary) << data;
+    GET(reader.sync(plan));
+    CHECK(GET(reader.previewSync()).files.empty());
+    CHECK(GET(reader.inspect(one.id)).shelf == one.shelf && GET(reader.inspect(two.id)).shelf == two.shelf);
+    CHECK(fs::file_size(root / empty) == 0 && read(root / asset) == data);
+}
+void checkUnrelatedOpens(const fs::path& home) {
+    const auto root = home / "reader", other = home / "writer";
+    Repository reader(root, Provider::Perforce), writer(other, Provider::Perforce);
+    const std::vector<std::string> paths{"assets/asset 5", "assets/asset 6", "assets/asset 7", "assets/asset 8"};
+    for (const auto& path : paths) {
+        GET(reader.checkout(Files{{path}}, Checkout::Edit));
+        GET(writer.checkout(Files{{path}}, Checkout::Edit));
+        for (const auto& dir : {root, other}) Alpha::IO::OutputFile(dir / path) << "same\n";
+    }
+    const auto unshelved = GET(reader.create("In progress", std::vector<std::string>{paths[1]}));
+    const auto review = GET(reader.create("Locked", std::vector<std::string>{paths[2]}));
+    const auto shelf = GET(reader.publish(Publish::Shelve, review));
+    const auto submit = GET(writer.create("Coincident update", paths));
+    CHECK(GET(writer.publish(Publish::Submit, submit)).submitted);
+    const auto newer = GET(reader.create("Later work", std::vector<std::string>{paths[3]}));
+    const auto later = GET(reader.publish(Publish::Shelve, newer));
+    cli::Commands client{root, {}};
+    GET(client.p4({"lock", "-c", shelf.id, paths[2]}));
+    const auto blocked = GET(reader.previewSync());
+    CHECK(blocked.blocked() && !reader.sync(blocked));
+    for (const auto& path : paths) CHECK(!incoming(blocked, path).conflict.empty() && read(root / path) == "same\n");
+    CHECK(GET(reader.inspect(unshelved.id)).paths == unshelved.paths);
+    CHECK(GET(reader.inspect(shelf.id)).shelf == shelf.shelf);
+    CHECK(GET(reader.inspect(later.id)) == later);
+    const auto after = GET(reader.status());
+    auto locked = std::ranges::find(after.changes, paths[2], &Change::path);
+    CHECK(locked != after.changes.end() && locked->locked);
+}
 bool waitFor(auto condition) {
     using namespace std::chrono_literals;
     const auto end = std::chrono::steady_clock::now() + 8s;
@@ -300,6 +449,9 @@ int main() {
     CHECK(checkRepository());
     checkInitialSync(home);
     checkIncrementalSync(home);
+    checkReviewSync(home);
+    checkAddedMatches(home);
+    checkUnrelatedOpens(home);
     std::cout << "Perforce stream Get Latest and conflict checks passed\n";
     Repository repo(root, Provider::Perforce);
     auto files = [&](std::initializer_list<std::string> paths) {

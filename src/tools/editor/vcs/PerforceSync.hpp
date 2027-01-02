@@ -1,5 +1,5 @@
 #pragma once
-#include "ProjectHistory.hpp"
+#include "PerforceMatches.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -29,6 +29,7 @@ class GetLatest {
             return fail("Cannot identify the Perforce view");
         const auto& client = spec->front();
         plan.stream = field(client, "Stream");
+        plan.noAllWrite = field(client, "Options").starts_with("noallwrite ");
         // An identical depot revision can mean a different destination after a
         // view change. Access timestamps change on reads, so omit those.
         plan.identity = cli::utf8(commands_.root) + "\n" + field(info, "serverID") + "\n" +
@@ -65,7 +66,9 @@ class GetLatest {
         const auto target = scope + "@" + change;
         auto preview = commands_.p4({"sync", "-n", target}, true);
         if (!preview || preview->empty()) return preview;
-        cli::Args args{"fstat", "-T", "clientFile,depotFile,headAction,headType,headRev,haveRev,action"};
+        cli::Args args{"fstat", "-Or", "-T",
+                       "clientFile,depotFile,headAction,headType,headRev,headChange,haveRev,action,actionOwner,change,"
+                       "workRev,type,ourLock,lockGlobal,lockOnCommit,movedFile,resolved,unresolved,reresolvable"};
         std::string files;
         for (const auto& row : *preview) {
             if (row.find("level")) {
@@ -80,25 +83,64 @@ class GetLatest {
         if (rows && rows->size() != preview->size()) return fail("Incoming file list changed. Preview again");
         return rows;
     }
-    std::string conflict(const SyncFile& file, const Row& row) const {
+    std::string conflict(const SyncFile& file, const Row& row, bool& existing) const {
         const auto name = pathFromUtf8(file.path);
         for (const auto& part : name)
             if (cli::localSettings(part)) return "Local Perforce settings are protected";
         if (field(row, "headType").starts_with("symlink") || !cli::safe(commands_.root, file.path))
             return "Unsafe path or symbolic link";
-        if (!field(row, "action").empty()) return "Checked out here. Submit or revert first";
         std::error_code ec;
         const auto status = std::filesystem::symlink_status(commands_.root / name, ec);
+        existing = !ec && std::filesystem::is_regular_file(status);
+        if (!field(row, "action").empty()) return "Checked out here. Submit or revert first";
         if (status.type() == std::filesystem::file_type::not_found)
             return file.have.empty() ? "" : "Missing locally. Restore or reconcile first";
         if (ec || !std::filesystem::is_regular_file(status)) return "Not a regular file";
         if (file.have.empty()) return "Local file exists. Move or back it up first";
         return {};
     }
-    Status inspect(SyncPlan& plan, const cli::Records& records) const {
-        std::map<std::string, std::size_t> check;
-        std::set<std::string> paths;
+    using Batch = std::map<std::string, std::size_t>;
+    enum class Against { Have, Submitted, Synced };
+    // With @change, diff compares to that snapshot, but reports the current
+    // #have in 'rev'. Require an explicit result for every requested file.
+    Status compare(SyncPlan& plan, Batch pending, Against target) const {
+        if (pending.empty()) return {};
         std::string files;
+        const auto change = target == Against::Submitted ? plan.change : std::string{};
+        for (const auto& [_, i] : pending) files += argument(plan.files[i].path, change);
+        auto states = commands_.p4Files({"diff", "-sl"}, files);
+        if (!states) return fail(states.error());
+        for (const auto& row : *states) {
+            auto entry = pending.extract(field(row, "depotFile"));
+            if (entry.empty()) return fail("Unexpected Perforce diff result");
+            auto& file = plan.files[entry.mapped()];
+            const auto& revision = target == Against::Synced ? file.revision : file.have;
+            if (relative(row) != file.path || field(row, "rev") != revision)
+                return fail("Workspace changed while checking files. Preview again");
+            const auto status = field(row, "status");
+            if (status != "same" && status != "diff") return fail("Cannot verify local file " + file.path);
+            if (target == Against::Submitted) mark(file, status == "same");
+            else if (status != "same") {
+                if (target == Against::Synced) return fail("Contents changed during sync. Check " + file.path);
+                file.conflict = "Modified locally. Reconcile or back up first";
+            }
+        }
+        if (!pending.empty()) return fail("Cannot verify all local files. Preview again");
+        return {};
+    }
+    static void mark(SyncFile& file, bool same) {
+        if (same) {
+            file.matched = true;
+            file.conflict.clear();
+        } else {
+            file.openedChange.clear();
+            file.restoreReadOnly = false;
+        }
+    }
+    Status inspect(SyncPlan& plan, const cli::Records& records) const {
+        std::set<std::string> paths, depots;
+        std::vector<std::pair<std::size_t, const Row*>> candidates;
+        Batch check;
         for (const auto& row : records) {
             if (commands_.stop.stop_requested()) return fail("Version control cancelled");
             auto revision = field(row, "headRev"), have = field(row, "haveRev");
@@ -109,30 +151,89 @@ class GetLatest {
                 return fail("Invalid incoming Perforce revision");
             if (have == revision || (deleted && have.empty())) continue;
             auto path = relative(row), depot = field(row, "depotFile");
-            if (!cli::safeRelative(path) || !safeName(path) || !depot.starts_with("//") || !paths.insert(path).second)
+            if (!cli::safeRelative(path) || !safeName(path) || !depot.starts_with("//") ||
+                !paths.insert(path).second || !depots.insert(depot).second)
                 return fail("Unsafe or ambiguous Perforce sync mapping");
-            SyncFile file{path, deleted ? "delete" : have.empty() ? "add" : "update", revision, depot, {}, have};
-            file.conflict = conflict(file, row);
-            if (file.conflict.empty() && !have.empty()) {
-                files += argument(path);
-                if (!check.emplace(depot, plan.files.size()).second) return fail("Ambiguous Perforce sync mapping");
-            }
-            plan.files.push_back(std::move(file));
+            const auto index = plan.files.size();
+            plan.files.push_back({path, deleted ? "delete" : have.empty() ? "add" : "update", revision, depot, {}, have});
+            auto& file = plan.files.back();
+            bool existing = false;
+            file.conflict = conflict(file, row, existing);
+            if (file.conflict.empty() && !have.empty()) check.emplace(depot, index);
+            if (existing && !deleted) candidates.emplace_back(index, &row);
         }
-        // diff -sl compares against #have, including read-only files that were
-        // changed externally. Never run it for unrelated project files.
-        if (check.empty()) return {};
-        auto states = commands_.p4Files({"diff", "-sl"}, files);
-        if (!states) return fail(states.error());
-        for (const auto& row : *states) {
-            auto entry = check.extract(field(row, "depotFile"));
-            if (entry.empty()) return fail("Unexpected Perforce diff result");
-            auto& file = plan.files[entry.mapped()];
-            if (relative(row) != file.path || field(row, "rev") != file.have)
-                return fail("Workspace changed while checking files. Preview again");
-            if (field(row, "status") != "same") file.conflict = "Modified locally. Reconcile or back up first";
+        // The usual path only compares unopened files to #have. Spend the
+        // extra round trips exclusively on otherwise blocked incoming files.
+        if (auto s = compare(plan, std::move(check), Against::Have); !s) return s;
+        SubmittedMatches matches(commands_, plan);
+        Batch submitted;
+        for (auto [i, row] : candidates) {
+            if (commands_.stop.stop_requested()) return fail("Version control cancelled");
+            auto& file = plan.files[i];
+            if (file.conflict.empty() || !matches.candidate(file, *row)) continue;
+            if (file.have.empty()) {
+                mark(file, matches.sameAddition(file));
+                if (commands_.stop.stop_requested()) return fail("Version control cancelled");
+            } else submitted.emplace(file.depot, i);
         }
-        if (!check.empty()) return fail("Cannot verify all local files. Preview again");
+        return compare(plan, std::move(submitted), Against::Submitted);
+    }
+    Status closeOpens(const SyncPlan& plan, const std::string& change, Batch pending) const {
+        std::string files;
+        for (const auto& [_, i] : pending) files += argument(plan.files[i].path);
+        // -k never writes or removes local files. -c prevents a changelist
+        // reassignment from turning this into a revert of unrelated work.
+        auto rows = commands_.p4Files({"revert", "-k", "-c", change}, files);
+        if (!rows) return fail(rows.error() + ". Check open files and preview again");
+        for (const auto& row : *rows) {
+            auto entry = pending.extract(field(row, "depotFile"));
+            if (entry.empty()) return fail("Unexpected checkout response. Preview again");
+            const auto& file = plan.files[entry.mapped()];
+            const bool add = file.have.empty();
+            if (relative(row) != file.path || field(row, "oldAction") != (add ? "add" : "edit") ||
+                field(row, "action") != (add ? "abandoned" : "cleared") ||
+                field(row, "haveRev") != (add ? "none" : file.have))
+                return fail("Unexpected checkout result for " + file.path + ". Preview again");
+        }
+        if (!pending.empty()) return fail("Some checkouts could not be confirmed. Preview again");
+        return {};
+    }
+    Status transfer(SyncPlan& plan, Batch pending, bool metadataOnly) const {
+        if (pending.empty()) return {};
+        std::string files;
+        for (const auto& [_, i] : pending) files += argument(plan.files[i].path, plan.change);
+        // Never pass matches to the command that can replace local contents.
+        auto rows = commands_.p4Files({"sync", metadataOnly ? "-k" : "-s"}, files);
+        if (!rows) return fail(rows.error() + ". Sync may be partial. Preview again");
+        Batch confirmed;
+        for (const auto& row : *rows) {
+            auto entry = pending.extract(field(row, "depotFile"));
+            if (entry.empty()) return fail("Unexpected sync response. Check local files and preview again");
+            const auto& file = plan.files[entry.mapped()];
+            const auto action = field(row, "action");
+            // Perforce reports the removed have revision for a deletion.
+            const auto& revision = file.action == "delete" ? file.have : file.revision;
+            const auto verb = file.action == "add" ? "added" : file.action == "delete" ? "deleted" : "updated";
+            if (relative(row) != file.path || field(row, "rev") != revision || action != verb)
+                return fail("Unexpected sync result for " + file.path + ". Preview again");
+            if (metadataOnly) confirmed.insert(std::move(entry));
+        }
+        if (!pending.empty()) return fail("Sync incomplete. Preview again");
+        if (!metadataOnly) return {};
+        if (auto s = compare(plan, std::move(confirmed), Against::Synced); !s) return s;
+        // revert -k leaves the original write bit in place. Restore the
+        // workspace convention only for confirmed, previously open files.
+        namespace fs = std::filesystem;
+        for (const auto& file : plan.files) {
+            if (!file.restoreReadOnly) continue;
+            std::error_code ec;
+            const auto path = commands_.root / pathFromUtf8(file.path);
+            if (!cli::safe(commands_.root, file.path) || !fs::is_regular_file(path, ec) ||
+                fs::hard_link_count(path, ec) != 1 || ec)
+                return fail("Check local permissions for " + file.path);
+            fs::permissions(path, fs::perms::owner_write, fs::perm_options::remove, ec);
+            if (ec) return fail("Synced but could not restore read-only mode for " + file.path);
+        }
         return {};
     }
 
@@ -161,28 +262,17 @@ class GetLatest {
         if (!current) return fail(current.error());
         if (*current != expected) return fail("Workspace or incoming revisions changed. Preview again");
         if (expected.files.empty()) return {};
-        std::map<std::string, const SyncFile*> pending;
-        std::string files;
-        for (const auto& file : expected.files) {
-            if (!pending.emplace(file.depot, &file).second) return fail("Ambiguous Perforce sync mapping");
-            files += argument(file.path, expected.change);
+        Batch matches, transfers;
+        std::map<std::string, Batch> opens;
+        for (std::size_t i = 0; i < current->files.size(); ++i) {
+            const auto& file = current->files[i];
+            (file.metadataOnly() ? matches : transfers).emplace(file.depot, i);
+            if (!file.openedChange.empty()) opens[file.openedChange].emplace(file.depot, i);
         }
-        // Scope every write to the approved paths and submitted snapshot.
-        // Safe sync checks local contents again just before overwriting.
-        auto rows = commands_.p4Files({"sync", "-s"}, files);
-        if (!rows) return fail(rows.error() + ". Sync may be partial. Preview again");
-        for (const auto& row : *rows) {
-            auto entry = pending.extract(field(row, "depotFile"));
-            if (entry.empty()) return fail("Unexpected sync response. Check local files and preview again");
-            const auto& file = *entry.mapped();
-            const auto action = field(row, "action");
-            // Perforce reports the removed have revision for a deletion.
-            const auto& revision = file.action == "delete" ? file.have : file.revision;
-            const auto verb = file.action == "add" ? "added" : file.action == "delete" ? "deleted" : "updated";
-            if (relative(row) != file.path || field(row, "rev") != revision || action != verb)
-                return fail("Unexpected sync result for " + file.path + ". Preview again");
-        }
-        if (!pending.empty()) return fail("Sync incomplete. Preview again");
+        for (auto& [change, batch] : opens)
+            if (auto s = closeOpens(*current, change, std::move(batch)); !s) return s;
+        if (auto s = transfer(*current, std::move(matches), true); !s) return s;
+        if (auto s = transfer(*current, std::move(transfers), false); !s) return s;
         // The CLI can report incoming files before they reach disk. Confirm
         // that the reviewed snapshot no longer has outstanding transfers.
         auto remaining = commands_.p4({"sync", "-n", cli::escape(commands_.root) + "/...@" + expected.change}, true);

@@ -49,14 +49,14 @@ inline Status checkProjectReview() {
         SyncPlan plan{.client = "client", .change = "31", .stream = "//game/Main",
                       .files = {{"src/Move.cpp", "update", "2", "//game/Main/src/Move.cpp", {}, "1"}}};
         StudioFiles files;
-        auto clickSync = [&](SyncReview::Choice expected, bool escape = false) -> Status {
+        auto clickSync = [&](SyncReview::Choice expected, bool escape = false, std::string_view error = {}) -> Status {
             ui.begin(nullptr);
             ui.width = 880;
             ui.height = 430;
             ui.mouse.inside = ui.mouse.pressed = true;
             ui.mouse.x = 790;
             ui.mouse.y = 384;
-            const auto result = incoming.draw(ui, plan, {}, escape);
+            const auto result = incoming.draw(ui, plan, error, escape);
             if (auto s = ui.finish(); !s) return s;
             if (result != expected) return fail("Incorrect Get Latest confirmation state");
             return {};
@@ -65,9 +65,42 @@ inline Status checkProjectReview() {
         if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
         if (auto s = clickSync(SyncReview::Choice::Apply); !s) return s;
         if (auto s = clickSync(SyncReview::Choice::Cancel, true); !s) return s;
-        files.modified = [](const auto&) { return true; };
+        // A submitted addition may already be present locally. Neither
+        // match should be counted as a write to the working file.
+        plan.files.push_back({"src/Match.cpp", "add", "1", "//game/Main/src/Match.cpp", {}, {}, "27", true});
+        plan.files.push_back({"src/Copy.cpp", "update", "3", "//game/Main/src/Copy.cpp", {}, "1", {}, true});
+        const auto reviewed = plan;
         incoming.prepare(plan, {}, files);
-        if (!plan.blocked()) return fail("Get Latest did not show an unsaved edit");
+        if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
+        auto labels = [&](std::string_view part) {
+            unsigned count{};
+            runtime->each<UI::Text, UI::RectTransform>([&](const UI::Text& text, const UI::RectTransform& box) {
+                if (box.visible && text.text.contains(part)) ++count;
+            });
+            return count;
+        };
+        if (!labels("0 new") || !labels("1 updated") || !labels("2 matched") ||
+            !labels("Keep local") || !labels("Clear the open action in CL 27") ||
+            !labels("Update Have only") || !labels("contents and all shelves stay unchanged"))
+            return fail("Get Latest did not distinguish matching files from ordinary updates");
+        if (auto s = clickSync(SyncReview::Choice::Wait, false, "Workspace changed"); !s) return s;
+        if (auto s = clickSync(SyncReview::Choice::Cancel, true); !s) return s;
+        if (plan != reviewed || plan.blocked()) return fail("Preview or cancellation altered the reviewed plan");
+        incoming.prepare(plan, {}, files);
+        if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
+        if (auto s = clickSync(SyncReview::Choice::Apply); !s) return s;
+        plan.files[1].openedChange = "28";
+        if (plan == reviewed) return fail("Get Latest accepted a different open changelist");
+        plan.files[1].openedChange = "27";
+        plan.files[2].matched = false;
+        if (plan == reviewed) return fail("Get Latest silently changed a metadata update to a file write");
+        plan = reviewed;
+        files.modified = [](const auto& path) { return path.filename() == "Match.cpp"; };
+        files.inUse = [](const auto& path) { return path.filename() == "Copy.cpp"; };
+        incoming.prepare(plan, {}, files);
+        if (!plan.blocked() || !plan.files[0].conflict.empty() || !plan.files[1].conflict.contains("unsaved") ||
+            !plan.files[2].conflict.contains("Close the tool"))
+            return fail("Get Latest skipped the editor checks for matching files");
         if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
         if (auto s = clickSync(SyncReview::Choice::Wait); !s) return s;
     }
@@ -241,6 +274,22 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
         if (FileReview::check(send, root, files) || FileReview::check(undo, root, files) ||
             FileReview::check(sync, root, files))
             return fail("A draft edited after review escaped the confirmation check");
+        sync.sync->files.front().matched = true;
+        sync.sync->files.front().openedChange = "27";
+        if (FileReview::check(sync, root, files)) return fail("A matching file bypassed the unsaved edit check");
+        draft = false;
+        const auto storage = root.parent_path() / "sync-drafts";
+        if (auto s = OfflineEdits::set(root, true, storage); !s) return s;
+        DraftSession::Update update{root / "test.txt", "first\n", "local draft\n"};
+        auto saved = OfflineEdits::saveDrafts({&update, 1});
+        auto pending = *sync.sync;
+        SyncReview{}.prepare(pending, root, files);
+        const bool protectedDraft = pending.blocked() && !FileReview::check(sync, root, files) &&
+                                    OfflineEdits::read(root / "test.txt") == "local draft\n" &&
+                                    readDocumentFile(root / "test.txt") == "first\n";
+        if (auto s = OfflineEdits::set(root, false, storage); !s) return s;
+        if (!saved || !protectedDraft) return fail("A local draft was not protected during metadata-only sync");
+        draft = true;
         undo.operation = FileAction::Checkout;
         if (!FileReview::check(undo, root, files)) return fail("Cannot check out a read-only draft");
     }

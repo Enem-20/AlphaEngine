@@ -9,7 +9,7 @@ namespace Editor::Vcs {
 // The file list stays in the request, including the pinned depot revisions.
 class SyncReview {
     int first_{};
-    size_t conflicts_{};
+    size_t conflicts_{}, matches_{};
     bool presented_{};
     std::string summary_, target_, notice_;
 
@@ -17,13 +17,14 @@ class SyncReview {
     enum class Choice { Wait, Cancel, Apply };
     void prepare(SyncPlan& plan, const std::filesystem::path& root, const StudioFiles& files) {
         first_ = 0;
-        conflicts_ = 0;
+        conflicts_ = matches_ = 0;
         presented_ = false;
         size_t adds{}, deletes{};
         for (size_t i = 0; i < plan.files.size(); ++i) {
             auto& file = plan.files[i];
-            adds += file.action == "add";
-            deletes += file.action == "delete";
+            if (file.metadataOnly()) ++matches_;
+            else if (file.action == "add") ++adds;
+            else if (file.action == "delete") ++deletes;
             if (file.conflict.empty()) {
                 const auto path = root / Editor::pathFromUtf8(file.path);
                 if (OfflineEdits::drafted(path)) file.conflict = "Review the local draft in Drafts first.";
@@ -35,11 +36,16 @@ class SyncReview {
             }
         }
         summary_ = "Get Latest   /   CL " + plan.change + "     " + std::to_string(adds) + " new    " +
-                   std::to_string(plan.files.size() - adds - deletes) + " updated    " + std::to_string(deletes) +
+                   std::to_string(plan.files.size() - adds - deletes - matches_) + " updated    " + std::to_string(deletes) +
                    " deleted";
+        if (matches_) summary_ += "    " + std::to_string(matches_) + " matched";
         target_ = (plan.stream.empty() ? "" : plan.stream + "    /    ") + plan.client;
-        notice_ = conflicts_ ? std::to_string(conflicts_) + " blocked. Resolve these files and run Get Latest again."
-                             : "Only these project files will be synced. Local drafts and shelves stay separate.";
+        if (conflicts_)
+            notice_ = std::to_string(conflicts_) + " blocked. Resolve these files and run Get Latest again.";
+        else if (matches_)
+            notice_ = "Files marked Keep local already match the submitted revision. Their contents and all shelves stay unchanged.";
+        else
+            notice_ = "Only these project files will be synced. Local drafts and shelves stay separate.";
     }
     Choice draw(Surface& ui, const SyncPlan& plan, std::string_view error, bool escape) {
         using namespace revision_ui;
@@ -51,17 +57,23 @@ class SyncReview {
         ui.text({x + 16, y + 36, w - 32, 24}, target_, Palette::muted);
         Box area{x + 12, y + 68, w - 24, h - 154};
         ui.fill(area, Palette::inset);
-        const int step = conflicts_ ? 46 : 26;
+        const int step = conflicts_ || matches_ ? 46 : 26;
         const auto end = scroll(ui, area, first_, int(plan.files.size()), step);
         for (int i = first_; i < end; ++i) {
             const auto& f = plan.files[i];
             const int line = area.y + (i - first_) * step;
             const auto revisions = (f.have.empty() ? "" : "#" + f.have + " -> ") + "#" + f.revision;
-            ui.text({area.x + 8, line, 78, 24}, f.action, statusColor(f.action));
+            const Box action{area.x + 8, line, 78, 24};
+            if (f.metadataOnly()) ui.text(action, "Keep local", Palette::success);
+            else ui.text(action, f.action, statusColor(f.action));
             ui.text({area.x + 90, line, 141, 24}, revisions, Palette::muted);
             ui.text({area.x + 234, line, area.w - 252, 24}, tail(f.path, area.w - 252), Palette::text);
-            if (!f.conflict.empty())
-                ui.text({area.x + 90, line + 22, area.w - 106, 22}, f.conflict, Palette::warning);
+            const Box detail{area.x + 90, line + 22, area.w - 106, 22};
+            if (!f.conflict.empty()) ui.text(detail, f.conflict, Palette::warning);
+            else if (f.metadataOnly()) {
+                if (f.openedChange.empty()) ui.text(detail, "Update Have only. This file is not open.", Palette::muted);
+                else ui.text(detail, "Clear the open action in CL " + f.openedChange + " and update Have.", Palette::heading);
+            }
         }
         ui.text({x + 16, y + h - 80, w - 32, 30}, error.empty() ? std::string_view(notice_) : error,
                 !error.empty() ? Palette::error
