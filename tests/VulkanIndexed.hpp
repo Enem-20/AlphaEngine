@@ -87,13 +87,15 @@ class Renderer {
     Attachment color_;
     vulkan::WindowPass pass_;
     vulkan::SpriteStream stream_;
+    vulkan::Visibility visibility_;
     SpritePacking packing_;
     Pipeline::Batch programs_;
     VkFramebuffer target_{};
 
 public:
     explicit Renderer(const VulkanDevice& gpu) : gpu_(gpu), textures_(gpu),
-            pass_(gpu, size, color, depthFormat(gpu), 1), stream_(gpu.device) {
+            pass_(gpu, size, color, depthFormat(gpu), 1),
+            stream_(gpu.device, gpu.gpuVisibility != GpuVisibility::Off), visibility_(gpu) {
         MUST(textures_.init());
         MUST(color_.create(gpu, size, color, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT));
@@ -108,10 +110,12 @@ public:
 
     bool supported() const { return textures_.bindlessTextures(); }
     ShaderLimits limits() const { return textures_.limits(); }
+    const vulkan::Visibility& visibility() const { return visibility_; }
 
     void bind(const Scene& scene, const std::shared_ptr<const TextureBatch>& batch) {
         MUST(stream_.prepare(gpu_.physical, scene.quads, batch->descriptors(), scene.visible, packing_,
                              batch->textureIndices()));
+        MUST(visibility_.prepare(stream_, scene.quads, *batch, size));
         // Exercise both the fast sprite path and full variant selection.
         const std::span<const Quad> draws = scene.quads;
         MUST(pass_.pipeline.prepare(batch->needsVariants() ? draws : draws.first(0), *batch, programs_,
@@ -126,13 +130,14 @@ public:
 
     void record(VkCommandBuffer cmd, const Scene& scene, const TextureBatch& batch) {
         batch.upload(cmd);
+        visibility_.record(cmd);
         VkClearValue clear[2]{};
         clear[1].depthStencil = {1, 0};
         const VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr,
             pass_.pipeline.renderPass, target_, {{0,0},size}, 2, clear};
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
         recordDraws(cmd, pass_.pipeline, {size, target_, {}}, programs_,
-            {size, scene.quads, batch, stream_.buffer(), stream_.meshOffset(), stream_.indexOffset()},
+            {size, scene.quads, batch, stream_.buffer(), stream_.meshOffset(), stream_.indexOffset(), &visibility_},
             stream_.draws().runs());
         vkCmdEndRenderPass(cmd);
     }
@@ -315,11 +320,9 @@ void overlay(Renderer& renderer) {
     CHECK(changed != rgba && changed == renderer.pixels(scene, *renderer.prepare(scene, false)));
 }
 
-void benchmark(const VulkanDevice& gpu, const VkPhysicalDeviceProperties& properties,
-               Renderer& renderer, Geometry kind, bool enabled, unsigned unique, bool grouped) {
+void measureFrames(const VulkanDevice& gpu, const VkPhysicalDeviceProperties& properties, Renderer& renderer,
+                   const Scene& scene, bool enabled, auto order, auto describe) {
     constexpr unsigned warmup = 8, frames = 60;
-    constexpr unsigned objects = 4096;
-    Scene scene(kind, objects, unique, grouped);
     const auto device = gpu.device;
     Commands commands(gpu);
     const auto cmd = commands.cmd;
@@ -334,6 +337,7 @@ void benchmark(const VulkanDevice& gpu, const VkPhysicalDeviceProperties& proper
     using Micros = std::chrono::duration<double, std::micro>;
     for (unsigned frame = 0; frame < warmup + frames; ++frame) {
         const auto start = Clock::now();
+        order();
         const auto batch = renderer.prepare(scene, enabled);
         CHECK(vkResetCommandPool(device, commands.pool, 0) == VK_SUCCESS);
         const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
@@ -351,15 +355,7 @@ void benchmark(const VulkanDevice& gpu, const VkPhysicalDeviceProperties& proper
         const auto finished = Clock::now();
         if (frame < warmup) continue;
         const auto i = frame - warmup;
-        if (!i) {
-            const bool indexed = bool(batch->indexedLayout());
-            CHECK(indexed == (enabled && !grouped));
-            const auto [draws, binds] = renderer.counts(*batch);
-            CHECK(draws == (indexed ? 1 : grouped ? unique : objects) && binds == draws);
-            std::printf("%s indexed=%d instances=%u textures=%u draws=%zu binds=%u frames=%u grouped=%d enabled=%d",
-                kind == Geometry::Sprites ? "sprites" : "meshes", indexed, objects, unique, draws, binds,
-                frames, grouped, enabled);
-        }
+        if (!i) describe(*batch, frames);
         cpu[i] = Micros(recorded - start).count();
         total[i] = Micros(finished - start).count();
         if (timestamps) {
@@ -382,7 +378,25 @@ void benchmark(const VulkanDevice& gpu, const VkPhysicalDeviceProperties& proper
     if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
 }
 
-void exercise(bool measure, bool grouped) {
+void benchmark(const VulkanDevice& gpu, const VkPhysicalDeviceProperties& properties,
+               Renderer& renderer, Geometry kind, bool enabled, unsigned unique, bool grouped) {
+    constexpr unsigned objects = 4096;
+    Scene scene(kind, objects, unique, grouped);
+    measureFrames(gpu, properties, renderer, scene, enabled, [] {}, [&](const TextureBatch& batch, unsigned frames) {
+        const bool indexed = bool(batch.indexedLayout());
+        CHECK(indexed == (enabled && !grouped));
+        const auto [draws, binds] = renderer.counts(batch);
+        CHECK(draws == (indexed ? 1 : grouped ? unique : objects) && binds == draws);
+        std::printf("%s indexed=%d instances=%u textures=%u draws=%zu binds=%u frames=%u grouped=%d enabled=%d",
+            kind == Geometry::Sprites ? "sprites" : "meshes", indexed, objects, unique, draws, binds,
+            frames, grouped, enabled);
+    });
+}
+
+#include "VulkanVisibility.hpp"
+#include "benchmarks/VulkanCompute.hpp"
+
+void exercise(bool measure, bool grouped, bool visibilityBench, bool computeBench) {
     std::uint32_t available = VK_API_VERSION_1_0;
     const auto version = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
         vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
@@ -399,13 +413,18 @@ void exercise(bool measure, bool grouped) {
         VulkanDevice gpu;
         GraphicsOptions options{};
         options.bindlessTextures = app.apiVersion >= VK_API_VERSION_1_2;
+        options.gpuVisibility = visibilityBench || !measure ? GpuVisibility::On : GpuVisibility::Off;
         MUST(gpu.init(instance, VK_NULL_HANDLE, options));
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(gpu.physical, &properties);
         Renderer renderer(gpu);
         std::printf("device=%s indexed_supported=%d capacity=%u\n",
                     properties.deviceName, renderer.supported(), vulkan::indexedCapacity);
-        if (measure) {
+        if (computeBench) {
+            benchmarkCompute(gpu, properties);
+        } else if (visibilityBench) {
+            benchmarkVisibility(gpu, properties, renderer);
+        } else if (measure) {
             for (auto kind : {Geometry::Sprites, Geometry::Meshes}) {
                 const auto run = [&](unsigned unique) {
                     benchmark(gpu, properties, renderer, kind, false, unique, grouped);
@@ -415,6 +434,9 @@ void exercise(bool measure, bool grouped) {
                 else run(256);
             }
         } else {
+            if (gpu.compute) checkForwardPlus(gpu);
+            if (gpu.compute) checkGpuParticles(gpu);
+            checkVisibility(gpu, renderer);
             renderer.passRanges();
             renderer.alternatingLayouts();
             renderer.cachedOverlay();

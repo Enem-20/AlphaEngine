@@ -1,0 +1,19 @@
+{
+  "name": "Peer",
+  "objects": [
+    {"name": "Session", "id": 7, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkSession", "fields": []}
+    ]},
+    {"name": "Replica", "id": 91, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "Health", "fields": []},
+      {"type": "Animator", "fields": []},
+      {"type": "NetworkAnimator", "fields": [{"name": "speed", "value": false}]},
+      {"type": "NetworkTransform", "fields": [{"name": "rotation", "value": false}]},
+      {"type": "NetworkIdentity", "fields": [
+        {"name": "networkId", "value": 42}, {"name": "fields", "value": "Health.hp"}
+      ]}
+    ]}
+  ]
+}

@@ -1,16 +1,22 @@
 #include "Check.hpp"
+#include "ForwardPlusTests.hpp"
 #include "SpriteBatch.hpp"
 #include "vulkan/Attachment.hpp"
 #include "vulkan/GpuTimer.hpp"
+#include "vulkan/GpuParticles.hpp"
+#include "vulkan/TemporalResolve.hpp"
+#include <Alpha/Engine/Particles.hpp>
 #include "vulkan/IndexedCapacity.hpp"
 #include "vulkan/PostProcess.hpp"
 #include "vulkan/Record.hpp"
+#include "vulkan/Visibility.hpp"
 #include "vulkan/WindowCommands.hpp"
 #include "vulkan/WindowPass.hpp"
 
 #include <chrono>
 #include <bit>
 #include <fstream>
+#include <random>
 #include <string_view>
 
 using namespace Alpha::Engine;
@@ -48,6 +54,8 @@ void open(VkInstance instance, VulkanDevice& gpu) {
     enabled.geometryShader = gpu.geometry = supported.geometryShader;
     enabled.tessellationShader = gpu.tessellation = supported.tessellationShader;
     enabled.fillModeNonSolid = gpu.wireframe = supported.fillModeNonSolid;
+    enabled.textureCompressionBC = gpu.textureBC = supported.textureCompressionBC;
+    enabled.textureCompressionETC2 = gpu.textureETC2 = supported.textureCompressionETC2;
     const float priority = 1;
     const VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0,
                                         gpu.family, 1, &priority};
@@ -74,10 +82,10 @@ ProgramPtr program(const char* file, ShaderLimits limits) {
 
 void readback(VkCommandBuffer command, VkImage image, VkBuffer destination) {
     const VkImageMemoryBarrier ready{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
-        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+        VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &ready);
     const VkBufferImageCopy region{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {size.width, size.height, 1}};
     vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, 1, &region);
@@ -675,16 +683,26 @@ void reuse(const VulkanDevice& gpu) {
     CHECK(render(13, 4, true)->descriptors()[0] == image);
 }
 
+#include "TemporalResolveTests.hpp"
+#include "GpuParticlesTests.hpp"
 #include "VulkanIndexed.hpp"
+#include "VulkanResources.hpp"
+#include "VulkanTextureStreaming.hpp"
 
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--texture-bench") return streamed::benchmark();
     const bool grouped = argc == 2 && std::string_view(argv[1]) == "--bindless-grouped";
-    const bool benchmark = grouped || (argc == 2 && std::string_view(argv[1]) == "--bindless-bench");
-    indexed::exercise(benchmark, grouped);
+    const bool visibility = argc == 2 && std::string_view(argv[1]) == "--visibility-bench";
+    const bool compute = argc == 2 && std::string_view(argv[1]) == "--compute-bench";
+    const bool benchmark = grouped || visibility || compute || (argc == 2 && std::string_view(argv[1]) == "--bindless-bench");
+    indexed::exercise(benchmark, grouped, visibility, compute);
     if (benchmark) return 0;
     spriteGrouping();
+    resources::ranges();
+    resources::instances<sizeof(SpriteInstance)>();
+    resources::instances<sizeof(MeshInstance)>();
     drawBoundaries();
     windowDraws();
     poolLimits();
@@ -695,7 +713,9 @@ int main(int argc, char** argv) {
     {
         VulkanDevice gpu;
         open(instance, gpu);
-        shadowTiles(gpu);
+        streamed::exercise(gpu);
+        resources::pool(gpu);
+        resources::cache(gpu);
         windowCommands(gpu);
         fullscreenOverlay(gpu, false);
         fullscreenOverlay(gpu, true);

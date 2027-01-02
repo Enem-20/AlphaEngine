@@ -20,12 +20,11 @@ Status createHandle(T& handle, const char* operation, Function create, Args... a
     return {};
 }
 
-inline Status allocateMemory(VkDevice device, const VkPhysicalDeviceMemoryProperties& memory,
-                             const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
-                             VkDeviceMemory& result, VkMemoryPropertyFlags preferred = 0) {
+inline std::uint32_t memoryType(const VkPhysicalDeviceMemoryProperties& memory, std::uint32_t bits,
+                                VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred = 0) {
     auto selected = memory.memoryTypeCount;
     for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
-        if (!(requirements.memoryTypeBits & (1u << i))) continue;
+        if (!(bits & (1u << i))) continue;
         if ((memory.memoryTypes[i].propertyFlags & required) != required) continue;
         if (selected == memory.memoryTypeCount) selected = i;
         if ((memory.memoryTypes[i].propertyFlags & preferred) == preferred) {
@@ -33,6 +32,13 @@ inline Status allocateMemory(VkDevice device, const VkPhysicalDeviceMemoryProper
             break;
         }
     }
+    return selected;
+}
+
+inline Status allocateMemory(VkDevice device, const VkPhysicalDeviceMemoryProperties& memory,
+                             const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
+                             VkDeviceMemory& result, VkMemoryPropertyFlags preferred = 0) {
+    const auto selected = memoryType(memory, requirements.memoryTypeBits, required, preferred);
     if (selected == memory.memoryTypeCount) return fail("No compatible Vulkan memory type");
     const VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, requirements.size, selected};
     return createHandle(result, "Allocate Vulkan memory", vkAllocateMemory, device, &info);

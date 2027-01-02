@@ -18,7 +18,8 @@ public:
     };
     NetworkLaunch();
     ~NetworkLaunch();
-    void start(const std::filesystem::path& executable, unsigned count, bool bots, Alpha::Engine::Net::Simulation link);
+    void start(const std::filesystem::path& executable, unsigned count, bool bots, Alpha::Engine::Net::Simulation link,
+               bool supplyKeys = false);
     void stop();
     void poll(State& result) const;
     bool started() const { return bool(session_); }

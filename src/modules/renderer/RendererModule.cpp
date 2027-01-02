@@ -128,7 +128,8 @@ struct State {
                 baked = &options.baked;
             else options.baked.field.reset();
         }
-        auto geometry = meshes.begin(host, scene, plan.passes(), q);
+        auto geometry = meshes.begin(host, scene, plan.passes(), q,
+                                     style && style->graph ? GpuVisibility::Off : caps.gpuVisibility);
         auto* capture = host.frame ? host.frame->capture : nullptr;
         // Profiling must not freeze or replay the frame debugger's draw list.
         const auto* costs = capture ? capture->world() : nullptr;

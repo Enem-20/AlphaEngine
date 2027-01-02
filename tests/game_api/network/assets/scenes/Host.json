@@ -1,0 +1,20 @@
+{
+  "name": "Host",
+  "objects": [
+    {"name": "Actor", "id": 42, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkIdentity", "fields": [{"name": "fields", "value": "Health.hp"}]},
+      {"type": "NetworkTransform", "fields": [{"name": "rotation", "value": false}]},
+      {"type": "NetworkAnimator", "fields": [{"name": "speed", "value": false}]},
+      {"type": "Animator", "fields": []},
+      {"type": "Health", "fields": [{"name": "hp", "value": 55}]}
+    ]},
+    {"name": "Session", "id": 7, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkSession", "fields": [
+        {"name": "role", "value": 1}, {"name": "port", "value": 0},
+        {"name": "tickRate", "value": 120}, {"name": "address", "value": "127.0.0.1"}
+      ]}
+    ]}
+  ]
+}

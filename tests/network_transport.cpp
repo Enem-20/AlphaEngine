@@ -1,5 +1,6 @@
 #include "NetworkPort.hpp"
 #include <Alpha/Engine/NetworkSession.hpp>
+#include <Alpha/Engine/SecureDatagram.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <algorithm>
 
@@ -7,6 +8,30 @@ using namespace Alpha::Engine;
 using namespace Alpha::Engine::Net;
 
 namespace {
+// Existing library adapters can return a read-only view they own.
+struct ViewTransport {
+    std::array<unsigned char, 2> decoded{7, 9};
+    Datagram socket;
+    Datagram& datagrams() { return socket; }
+    Result<transport::Bytes> protect(Endpoint, transport::Bytes bytes) { return bytes; }
+    bool unprotect(Endpoint, transport::Bytes& bytes) {
+        if (bytes.empty() || bytes[0] != 1) return false;
+        bytes = decoded;
+        return true;
+    }
+};
+static_assert(transport::ProtectedSocket<ViewTransport> && !transport::OpensInPlace<ViewTransport>);
+static_assert(transport::ProtectedSocket<SecureDatagram> && transport::OpensInPlace<SecureDatagram>);
+
+void adapter() {
+    ViewTransport reader;
+    std::array<unsigned char, 1> wire{1};
+    CHECK(transport::authenticate(reader, {}, wire).data() == reader.decoded.data());
+    wire.front() = 0;
+    CHECK(transport::authenticate(reader, {}, wire).empty());
+    CHECK(transport::authenticate(reader.socket, {}, wire).data() == wire.data());
+}
+
 struct Inventory {
     static constexpr auto type = "Inventory.v1";
     unsigned gold{}, slots[64]{};
@@ -192,10 +217,39 @@ void session(Runtime& runtime) {
     for (unsigned i = 0; i < 5; ++i) step();
     CHECK(game.events == 342 && authority.calls == 1234);
 }
+void protectedMessages(Runtime& runtime) {
+    SceneCredentials keys;
+    std::array<unsigned char, 32> key;
+    MUST(SceneCredentials::generate(key));
+    MUST(keys.set(2, key));
+    scene_security::clear(key);
+    SecureDatagram host, guest;
+    MUST(host.openServer(Endpoint::loopback(0), &keys));
+    const auto address = MUST(host.local());
+    MUST(guest.openClient(address, 2, &keys));
+    Rules authority, game;
+    Server<Rules, 1, 4> server;
+    Client<Rules, 1, 4> client(address, 55);
+    unsigned time{};
+    auto advance = [&] {
+        MUST(client.tick(runtime, guest, game, 1, ++time * 16));
+        MUST(server.tick(runtime, host, authority, [&] { return host.ticket(); }));
+    };
+    for (unsigned i = 0; i < 16 && !client.latest(); ++i) advance();
+    CHECK(client.latest());
+    auto owner = client.latest()->owner;
+    MUST(client.call(Buy{3}));
+    MUST(server.event(owner, Award{2}));
+    for (unsigned i = 0; i < 16; ++i) advance();
+    CHECK(owner == authority.buyer && !client.pendingCalls() && authority.calls == 3 && game.events == 2);
+    CHECK(server.metrics().reliableReceived == 1 && client.metrics().reliableReceived == 1);
+}
 } // namespace
 
 int main(int, char** argv) {
+    adapter();
     priority();
     auto runtime = MUST(Runtime::create({.workers=1, .headless=true}, argv[0]));
     session(runtime);
+    if (SceneCredentials::available()) protectedMessages(runtime);
 }

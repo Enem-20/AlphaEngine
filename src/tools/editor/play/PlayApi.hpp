@@ -30,6 +30,18 @@ struct ComponentSource {
     unsigned line{};
     std::vector<ComponentChoice> choices;
     std::vector<ComponentNumber> numbers;
+    std::vector<std::string> replicable; // Qualified paths, built once per module load.
+    std::string editorGroup; // Owned by the catalogue across module reloads.
+
+    static constexpr bool networkSettings(std::string_view type) {
+        return type == "NetworkIdentity" || type == "NetworkTransform" ||
+               type == "NetworkAnimator" || type == "NetworkSession" ||
+               type == "NetworkPrefab" || type == "NetworkPrediction";
+    }
+    // The network plan is compiled once when the scene starts.
+    static constexpr bool liveEditable(std::string_view type) {
+        return type != "Primitive3D" && !type.starts_with("Lua/") && !type.starts_with("UI/") && !networkSettings(type);
+    }
 };
 struct Surface;
 struct Box;
@@ -63,7 +75,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 28;
+    static constexpr unsigned revision = 30;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);

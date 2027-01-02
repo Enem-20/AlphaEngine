@@ -27,7 +27,7 @@ struct Material;
 
 // Keep this literal in sync with binary layout changes. SDKManifest.cmake
 // reads it when packaging the SDK. The ABI tag must remain the first field.
-inline constexpr std::uint32_t ModuleABI = 38;
+inline constexpr std::uint32_t ModuleABI = 42;
 #ifdef ALPHA_SDK_MODULE_ABI
 static_assert(ModuleABI == ALPHA_SDK_MODULE_ABI, "Mixed AlphaEngine SDK headers. Reconfigure with one SDK.");
 #endif

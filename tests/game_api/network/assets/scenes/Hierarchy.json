@@ -1,0 +1,32 @@
+{
+  "name":"Hierarchy",
+  "objects":[
+    {"name":"Tip","id":53,"parent":52,"components":[
+      {"type":"Transform2D","fields":[{"name":"x","value":9}]},
+      {"type":"Rectangle","material":"materials/sprites/tile.mat","fields":[{"name":"width","value":4},{"name":"height","value":3}]}
+    ]},
+    {"name":"Branch","id":52,"parent":51,"components":[
+      {"type":"Transform2D","fields":[{"name":"x","value":7}]},
+      {"type":"NetworkIdentity","fields":[{"name":"networkId","value":62},{"name":"fields","value":"Health.hp"}]},
+      {"type":"Health","fields":[]},
+      {"type":"NetworkTransform","fields":[]}
+    ]},
+    {"name":"Root","id":51,"components":[
+      {"type":"Transform2D","fields":[{"name":"x","value":5}]},
+      {"type":"NetworkIdentity","fields":[{"name":"networkId","value":61}]},
+      {"type":"NetworkTransform","fields":[]},
+      {"type":"NetworkPrediction","fields":[{"name":"speed","value":120}]},
+      {"type":"NetworkPrefab","fields":[{"name":"capacity","value":2}]}
+    ]},
+    {"name":"Avatar","id":54,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"NetworkIdentity","fields":[]},
+      {"type":"NetworkTransform","fields":[]},
+      {"type":"NetworkPrediction","fields":[{"name":"speed","value":120}]}
+    ]},
+    {"name":"Session","id":55,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"NetworkSession","fields":[]}
+    ]}
+  ]
+}

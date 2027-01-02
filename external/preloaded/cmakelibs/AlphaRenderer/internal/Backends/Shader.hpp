@@ -20,6 +20,7 @@ struct ShaderLimits {
     std::size_t words = std::numeric_limits<std::size_t>::max();
     std::size_t samplers = std::numeric_limits<std::size_t>::max();
     bool compute{}, geometry{}, tessellation{}, wireframe{}, stencil{};
+    GpuVisibility gpuVisibility{GpuVisibility::Off};
     std::uint16_t indexedTextures{};
     std::uint32_t storageImages{}, vertexAttributes{16}, vertexStride{2048}, storageBuffers{};
     std::array<std::uint32_t, 2> computeGroup{UINT32_MAX, UINT32_MAX};

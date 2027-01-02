@@ -1,5 +1,7 @@
 #include "Check.hpp"
+#include "../src/tools/import/TextureBake.hpp"
 #include <Alpha/Engine/Asset.hpp>
+#include <Alpha/Engine/detail/FieldVisitor.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/AssetStream.hpp>
 #include <thread>
@@ -10,6 +12,15 @@
 using namespace Alpha::Engine;
 
 namespace {
+static_assert([] {
+    unsigned count{};
+    detail::visitFields<Texture>([&]<auto>(std::string_view name) {
+        if (name == "mips") count += 4;
+        ++count;
+    });
+    return count == 3;
+}());
+
 constexpr std::uint8_t png[]{
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
@@ -88,6 +99,45 @@ int main(int argc, char** argv) {
     CHECK(MUST(load("other.PnG"))->width == 2);
     constexpr std::uint8_t rgba[]{255, 0, 0, 128, 0, 255, 0, 255};
     CHECK(color->width == 2 && color->height == 1 && std::ranges::equal(color->pixels, rgba));
+    CHECK(!color->mips);
+    {
+        using namespace texture_levels;
+        static_assert(levels(7, 1) == 3 && extent(7, 1) == 3 && extent(1, 2) == 1);
+        static_assert(offset(TextureEncoding::Bc1, 7, 1, 3) == 32);
+        constexpr std::uint8_t odd[]{255,0,0,255, 0,255,0,0, 0,0,255,255};
+        constexpr std::uint8_t averaged[]{128,0,128,170};
+        auto encoded = bake::texture(odd, 3, 1, TextureEncoding::Rgba8);
+        auto save = [&](const char* name, const std::string& data) {
+            write(name, {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()});
+        };
+        save("odd.atex", encoded);
+        const auto raw = MUST(load("odd.atex"));
+        CHECK(raw->mips && raw->mips->levels == 2 && raw->mips->bytes.size() == 16);
+        CHECK(raw->pixels.data() == raw->mips->bytes.data() && std::ranges::equal(raw->pixels, odd));
+        CHECK(std::ranges::equal(raw->mips->bytes.last(4), averaged));
+        CHECK(bake::texture(odd, 3, 1, TextureEncoding::Etc2) == encoded);
+        save("alpha.atex", bake::texture(rgba, 2, 1, TextureEncoding::Bc1));
+        const auto alpha = MUST(load("alpha.atex"));
+        CHECK(alpha->mips->encoding == TextureEncoding::Bc3 && std::ranges::equal(alpha->pixels, rgba));
+        for (auto mode : {TextureEncoding::Bc1, TextureEncoding::Etc2}) {
+            const auto* name = mode == TextureEncoding::Bc1 ? "bc.atex" : "etc.atex";
+            const std::vector<std::uint8_t> opaque(7 * 11 * 4, 255);
+            auto packed = bake::texture(opaque, 7, 11, mode);
+            CHECK(packed == bake::texture(opaque, 7, 11, mode) && packed.size() < opaque.size());
+            save(name, packed);
+            const auto image = MUST(load(name));
+            CHECK(image->mips->encoding == mode && image->mips->levels == 4);
+            CHECK(std::ranges::equal(image->pixels, opaque));
+        }
+        CHECK(bake::texture(odd, 2, 1, TextureEncoding::Bc1).empty());
+        save("short.atex", encoded.substr(0,encoded.size()-1));
+        encoded.back() ^= 1;
+        save("checksum.atex", encoded);
+        encoded.back() ^= 1;
+        encoded[9] = 1;
+        save("levels.atex", encoded);
+        for (auto path : {"short.atex", "checksum.atex", "levels.atex"}) CHECK_ERROR(load(path));
+    }
     MUST(runtime.jobs().parallelFor(32, [&](std::size_t i) {
         auto gray = MUST(load(i % 2 ? "gray.jpg" : "gray.jpeg"));
         constexpr std::uint8_t pixel[]{128, 128, 128, 255};

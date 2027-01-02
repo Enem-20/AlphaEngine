@@ -63,7 +63,8 @@ inline std::string lower(std::string text) {
     return text;
 }
 inline bool imageFile(View path) {
-    return path.ends_with(".png") || path.ends_with(".jpg") || path.ends_with(".jpeg") || path.ends_with(".bmp");
+    return path.ends_with(".png") || path.ends_with(".jpg") || path.ends_with(".jpeg") ||
+           path.ends_with(".bmp") || path.ends_with(".atex");
 }
 inline void u16(Bytes& out, U32 n) {
     out += char(n);

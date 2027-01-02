@@ -12,6 +12,9 @@
 #endif
 #include <Alpha/Contracts/ModelVertex.hpp>
 #if !ALPHA_PS1
+#if !ALPHA_MEGADRIVE
+#include <Alpha/Contracts/TextureLevels.hpp>
+#endif
 #include <algorithm>
 #include <array>
 #include <concepts>
@@ -47,10 +50,23 @@ struct AssetSpan {
 #endif
 }
 
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+// Immutable, tightly packed levels in descending order. The owning asset
+// also exposes RGBA pixels at level zero for the CPU and legacy renderers.
+struct TextureMipData {
+    TextureEncoding encoding{};
+    detail::AssetSpan<std::uint8_t> bytes{};
+    std::uint32_t levels{};
+};
+#endif
+
 struct Texture {
     static constexpr auto assetType = "Texture";
     std::uint32_t width{}, height{};
     detail::AssetSpan<std::uint8_t> pixels;
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+    const TextureMipData* mips{};
+#endif
 };
 
 struct Model {

@@ -26,6 +26,14 @@ function(alpha_android_full_game target game prepared)
         "${root}/../project/levels/cmake/SceneConstruction.cpp"
         "${platform}/Canvas.cpp" "${platform}/Archive.cpp")
     target_link_libraries(${target} PUBLIC ${target}Host Alpha::Json)
+    file(GLOB network_flag CONFIGURE_DEPENDS "${prepared}/scenes/Network.enabled")
+    if(network_flag)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${network_flag}")
+        file(READ "${network_flag}" scene_network)
+        if(scene_network)
+            target_compile_definitions(${target} PUBLIC ALPHA_SCENE_NETWORK=1)
+        endif()
+    endif()
     alpha_android_lua(${target})
     target_compile_definitions(${target} PUBLIC ALPHA_PACKED_GAME=1 ALPHA_REQUIRE_STATIC_REFLECTION=1
         ALPHA_CUSTOM_GAME_CONFIG=1 ALPHA_GAME_SCENES=1 ALPHA_GAME_WATCH_MODULES=0

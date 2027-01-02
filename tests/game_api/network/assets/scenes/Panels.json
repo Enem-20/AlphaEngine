@@ -1,0 +1,30 @@
+{
+  "name":"Panels",
+  "objects":[
+    {"name":"Actor","id":41,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"NetworkIdentity","fields":[]},
+      {"type":"NetworkTransform","fields":[]},
+      {"type":"NetworkPrefab","fields":[]}
+    ]},
+    {"name":"Overlay","id":42,"parent":41,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"Lua/probe.lua","fields":[]},
+      {"type":"UI/Panel.json","fields":[]}
+    ]},
+    {"name":"Broken","id":43,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"NetworkIdentity","fields":[]},
+      {"type":"NetworkPrefab","fields":[]},
+      {"type":"UI/Panel.json","fields":[]}
+    ]},
+    {"name":"Bad overlay","id":44,"parent":43,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"UI/Invalid.json","fields":[]}
+    ]},
+    {"name":"Session","id":45,"components":[
+      {"type":"Transform2D","fields":[]},
+      {"type":"NetworkSession","fields":[]}
+    ]}
+  ]
+}

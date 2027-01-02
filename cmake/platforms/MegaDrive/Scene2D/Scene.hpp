@@ -1,5 +1,6 @@
 #pragma once
 #include <Alpha/Json/Json.hpp>
+#include <Alpha/Engine/Authoring/NetworkTemplates.hpp>
 #include "Graphics.hpp"
 #include <algorithm>
 #include <charconv>
@@ -146,11 +147,14 @@ struct Scene {
         offsetX = (320 - width) / 2;
         offsetY = (224 - height) / 2;
         std::set<unsigned> ids;
-        for (const auto& item : list(data, "objects")) {
+        const auto& placements = list(data, "objects");
+        const auto templates = Alpha::Engine::Authoring::networkTemplates(placements);
+        for (std::size_t i = 0; i < placements.size(); ++i) {
+            const auto& item = placements[i];
             auto id = get(item, "id");
             require(id >= 1 && id <= 0xffffffffu && id == std::floor(id) && ids.insert(unsigned(id)).second,
                     "Missing, invalid or duplicate scene object id");
-            if (!get(item, "active", 1)) continue;
+            if (templates[i] || !get(item, "active", 1)) continue;
             objects.push_back({item, unsigned(id), get(item, "x"), get(item, "y"),
                                get(item, "width", 1) * get(item, "scaleX", 1),
                                get(item, "height", 1) * get(item, "scaleY", 1)});

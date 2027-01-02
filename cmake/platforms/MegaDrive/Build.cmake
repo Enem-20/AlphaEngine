@@ -20,7 +20,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE OR CMAKE_TOOLCHAIN_FILE STREQUAL "${CMAKE_CURRENT_LI
     endif()
     set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/Toolchain.cmake" CACHE FILEPATH "Mega Drive toolchain")
 endif()
-project(AlphaEngine VERSION 0.38.0 LANGUAGES C CXX ASM)
+project(AlphaEngine VERSION 0.42.0 LANGUAGES C CXX ASM)
 if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "m68000" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     message(FATAL_ERROR "Use a fresh directory and the m68k-elf Toolchain.cmake for Mega Drive.")
 endif()
@@ -57,6 +57,8 @@ write_basic_package_version_file("${PROJECT_BINARY_DIR}/AlphaEngineConfigVersion
     VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 set(package lib/cmake/AlphaEngine)
 set(scene_host "${PROJECT_BINARY_DIR}/scene-host")
+configure_file(src/engine/authoring/NetworkTemplates.hpp
+    "${scene_host}/Alpha/Engine/Authoring/NetworkTemplates.hpp" COPYONLY)
 foreach(file IN ITEMS Json.hpp Decimal.hpp Utf8.hpp Parser.cpp)
     configure_file("src/modules/json/${file}" "${scene_host}/Alpha/Json/${file}" COPYONLY)
 endforeach()

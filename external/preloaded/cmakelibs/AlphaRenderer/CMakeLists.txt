@@ -51,6 +51,12 @@ function(alpha_vulkan_shader shader output)
     if(shader STREQUAL "film.frag")
         list(APPEND inputs "${backends}/Film.glsl")
     endif()
+    if(shader STREQUAL "visibility.comp")
+        list(APPEND inputs "${backends}/VisibilityGrid.hpp" "${backends}/vulkan/shaders/VisibilityDepth.glsl")
+    endif()
+    if(shader STREQUAL "forward_plus.comp")
+        list(APPEND inputs "${backends}/vulkan/ForwardPlusTiles.hpp")
+    endif()
     if(shader STREQUAL "mesh.vert")
         list(APPEND inputs "${backends}/MeshIrradiance.glsl")
     elseif(shader STREQUAL "pbr.frag")
@@ -86,6 +92,21 @@ alpha_vulkan_shader(quad.vert indexed_sprite.vert -DALPHA_SPRITE_INSTANCES=1 -DA
 alpha_vulkan_shader(quad.frag indexed_sprite.frag -DALPHA_INDEXED_TEXTURES=1)
 alpha_vulkan_shader(mesh.vert indexed_instances.vert -DALPHA_MESH_INSTANCES=1 -DALPHA_INDEXED_TEXTURES=1)
 alpha_vulkan_shader(quad.frag indexed_instances.frag -DALPHA_MESH_INSTANCES=1 -DALPHA_INDEXED_TEXTURES=1)
+alpha_vulkan_shader(visibility.comp visibility.comp)
+alpha_vulkan_shader(forward_plus.comp forward_plus.comp)
+alpha_vulkan_shader(particles.comp particles.comp)
+alpha_vulkan_shader(temporal.comp temporal.comp)
+# Standalone Vulkan effects are opt-in and use the consumer's Vulkan loader.
+# The precompiled kernels keep glslc out of the installed SDK requirements.
+install(FILES
+    internal/Backends/vulkan/Compute.hpp internal/Backends/vulkan/Compute.inl
+    internal/Backends/vulkan/VulkanCheck.hpp internal/Backends/vulkan/MappedBuffer.hpp
+    internal/Backends/vulkan/ForwardPlus.hpp internal/Backends/vulkan/ForwardPlusTiles.hpp
+    internal/Backends/vulkan/GpuParticles.hpp internal/Backends/vulkan/TemporalResolve.hpp
+    "${shader_dir}/forward_plus.comp.inc" "${shader_dir}/particles.comp.inc"
+    "${shader_dir}/temporal.comp.inc"
+    DESTINATION include/Alpha/Renderer/Vulkan)
+install(DIRECTORY examples/VulkanCompute DESTINATION examples)
 alpha_vulkan_shader(shadow.vert shadow.vert)
 alpha_vulkan_shader(shadow.frag shadow.frag)
 alpha_vulkan_shader(shadow.vert shadow_cutout.vert -DALPHA_CUTOUT=1)
@@ -100,6 +121,7 @@ target_sources(AlphaRendererCore PRIVATE
     "${src}/Vulkan/VulkanResourceLoader.cpp"
     internal/Backends/vulkan/VulkanBackend.cpp
     internal/Backends/vulkan/VulkanFrames.cpp
+    internal/Backends/vulkan/Visibility.cpp
     internal/Backends/vulkan/Textures.cpp
     internal/Backends/vulkan/ShadowCache.cpp
     internal/Backends/vulkan/Pipeline.cpp

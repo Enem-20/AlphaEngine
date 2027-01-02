@@ -111,7 +111,7 @@ public:
             module_ = api;
             if (api && api->describe && api->assign) api->describe(types_);
         }
-        if (type == "Primitive3D" || type.starts_with("Lua/") || type.starts_with("UI/")) return nullptr;
+        if (!ComponentSource::liveEditable(type)) return nullptr;
         for (const auto& source : types_) if (source.value.type == type) return &source;
         return nullptr;
     }

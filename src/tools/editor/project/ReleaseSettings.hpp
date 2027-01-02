@@ -49,7 +49,7 @@ private:
             return fail("Cannot read game.releases.cmake. " + (log.empty() ? s.error() : log));
         static constexpr std::pair<std::string_view,std::string_view> platforms[]{
             {"linux","Linux"}, {"windows","Windows"}, {"android","Android"},
-            {"ps1","PlayStation (PS1)"}, {"megadrive","Mega Drive / Genesis"}
+            {"ps1","PlayStation (PS1)"}, {"megadrive","Sega Mega Drive / Genesis"}
         };
         for (auto [id,title] : platforms) {
             const auto key = "ALPHA_RELEASE_TARGET=" + std::string(id) + ",";
@@ -120,6 +120,16 @@ private:
     }
 
 public:
+    // Only expose packages that have no ordinary build profile. The Android
+    // package combines multiple profiles and has its own signing settings.
+    std::vector<Target> packages(const PlatformProfiles& profiles) const {
+        std::vector<Target> result;
+        for (const auto& t : targets)
+            if (t.id == "android" || (manifest && !profiles.targets.contains(t.id)))
+                result.push_back(t);
+        return result;
+    }
+
     Status open(const Path& root, const PlatformProfiles& profiles, const EditorProject& project = Editor::project) {
         *this = {};
         file_ = root / "game.releases.json";

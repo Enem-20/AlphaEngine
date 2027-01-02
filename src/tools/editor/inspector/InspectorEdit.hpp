@@ -161,6 +161,12 @@ class InspectorEdit {
     }
     Result<bool> finish(Document& doc) {
         if (targets_.empty()) return false;
+        if (const auto* key = field_.componentAddress(); key && key->type == "NetworkIdentity") {
+            if (auto valid = NetworkAuthoring::validate(doc.edit.scene()); !valid) {
+                if (auto restored = cancel(doc); !restored) return fail(restored.error());
+                return fail(valid.error());
+            }
+        }
         if (auto valid = doc.edit.data.validate(validator(doc.catalog)); !valid) {
             if (auto restored = cancel(doc); !restored) return fail(restored.error());
             return fail(valid.error());

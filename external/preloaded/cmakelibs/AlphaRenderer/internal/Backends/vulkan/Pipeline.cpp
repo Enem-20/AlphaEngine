@@ -197,7 +197,7 @@ VkPipelineColorBlendAttachmentState colorState(MaterialBlend mode, VkColorCompon
     return color;
 }
 
-Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits count,
+Status createPipelines(VkDevice device, VkPipelineCache cache, VkFormat format, VkSampleCountFlagBits count,
                        VkRenderPass pass, VkPipelineLayout layout, std::span<const std::uint32_t> code,
                        Geometry geometry, std::span<VkPipeline> pipelines, std::size_t firstBlend = 0,
                        const ShaderProgram* shader = nullptr, const RasterState& state = {}, bool skin=false) {
@@ -383,7 +383,7 @@ Status createPipelines(VkDevice device, VkFormat format, VkSampleCountFlagBits c
         variants[i].pDepthStencilState = &depths[i];
     }
     const auto size = static_cast<std::uint32_t>(pipelines.size());
-    auto status = check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, size, variants.data(), nullptr,
+    auto status = check(vkCreateGraphicsPipelines(device, cache, size, variants.data(), nullptr,
                                                   pipelines.data()), "vkCreateGraphicsPipelines");
     if (!status) {
         for (auto handle : pipelines) vkDestroyPipeline(device, handle, nullptr);
@@ -413,15 +413,15 @@ Status Pipeline::colorPass(VkDevice device, VkFormat format, VkRenderPass& pass)
     return createPass(device, format, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, true, pass);
 }
 
-Status Pipeline::makeShadow(VkDevice device, VkRenderPass pass, VkPipelineLayout layout, VkPipeline& result,
+Status Pipeline::makeShadow(VkDevice device, VkPipelineCache cache, VkRenderPass pass, VkPipelineLayout layout, VkPipeline& result,
                             bool cutout, bool skin) {
     RasterState state;
     state.depth = Compare::Less;
     state.depthWrite = 1;
     if (cutout)
-        return createPipelines(device, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowCutoutFragment,
+        return createPipelines(device, cache, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowCutoutFragment,
                                Geometry::ShadowCutout, {&result, 1}, std::to_underlying(MaterialBlend::Opaque), nullptr, state, skin);
-    return createPipelines(device, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowFragment,
+    return createPipelines(device, cache, VK_FORMAT_UNDEFINED, VK_SAMPLE_COUNT_1_BIT, pass, layout, shadowFragment,
                            Geometry::Shadow, {&result, 1}, std::to_underlying(MaterialBlend::Opaque), nullptr, state, skin);
 }
 
@@ -450,19 +450,19 @@ Status Pipeline::init(VkFormat format, VkDescriptorSetLayout textures, VkFormat 
 
 Status Pipeline::ensureSprites() {
     if (sprites_.front()) return {};
-    return createPipelines(device_, format_, samples_, renderPass, layout, fragmentCode, Geometry::Sprite, sprites_);
+    return createPipelines(device_, cache_, format_, samples_, renderPass, layout, fragmentCode, Geometry::Sprite, sprites_);
 }
 
 Status Pipeline::ensureIndexedSprites() {
     if (indexedSprites_.front()) return {};
-    return createPipelines(device_, format_, samples_, renderPass, indexedLayout, indexedSpriteFragment,
+    return createPipelines(device_, cache_, format_, samples_, renderPass, indexedLayout, indexedSpriteFragment,
                            Geometry::IndexedSprite, indexedSprites_);
 }
 
 Status Pipeline::makeEffect(VkFormat format, VkRenderPass pass, VkPipelineLayout effectLayout,
                             std::span<const std::uint32_t> code, VkPipeline& result) const {
     if (code.empty()) code = fragmentCode;
-    return createPipelines(device_, format, VK_SAMPLE_COUNT_1_BIT, pass, effectLayout, code, Geometry::Effect,
+    return createPipelines(device_, cache_, format, VK_SAMPLE_COUNT_1_BIT, pass, effectLayout, code, Geometry::Effect,
                            {&result, 1}, std::to_underlying(MaterialBlend::Opaque));
 }
 
@@ -541,7 +541,7 @@ Status Pipeline::prepare(std::span<const Quad> quads, const TextureBatch& textur
                     const auto pipelineLayout = indexed ? indexedLayout : program.material ? program.material->pipeline : layout;
                     std::span<const std::uint32_t> code = fragmentCode;
                     if (shader) code = shader->spirv;
-                    auto status = createPipelines(device_, format_, samples_, renderPass, pipelineLayout, code, geometry,
+                    auto status = createPipelines(device_, cache_, format_, samples_, renderPass, pipelineLayout, code, geometry,
                                                   {&pipeline, 1}, blend, shader, key.state);
                     if (!status) {
                         programs_.erase(it);

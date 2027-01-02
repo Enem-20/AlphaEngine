@@ -41,6 +41,8 @@
 #include "FilterChecks.hpp"
 #include "SceneToolbarChecks.hpp"
 #include "InspectorUnitsChecks.hpp"
+#include "NetworkInspectorChecks.hpp"
+#include "ComponentGroupChecks.hpp"
 #include "PlatformModeChecks.hpp"
 #include "ExtensionChecks.hpp"
 #include "ProfilerChecks.hpp"
@@ -2265,6 +2267,8 @@ struct WorkspaceChecks {
         if (auto status = checkConsoleFilters(w.ui_); !status) return status;
         if (auto status = checkSceneToolbar(w.ui_); !status) return status;
         if (auto status = checkInspectorUnits(w.ui_); !status) return status;
+        if (auto status = checkNetworkInspector(w.ui_, file.parent_path() / "hierarchy/network"); !status) return status;
+        if (auto status = checkComponentGroups(w.ui_, file.parent_path() / "hierarchy/groups"); !status) return status;
         if (auto status = checkEditorExtensions(w.ui_); !status) return status;
         if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
         if (auto status = checkDropdown(w.ui_); !status) return status;

@@ -1,6 +1,11 @@
 #include "Arena.hpp"
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/NetworkMonitor.hpp>
+#include <Alpha/Engine/SecureDatagram.hpp>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 #if ALPHA_MULTIPLAYER_RENDERER
 #include "View.hpp"
 #endif
@@ -8,11 +13,10 @@
 #include <chrono>
 #include <cstdio>
 #include <memory>
-#include <random>
 #include <thread>
 
 using namespace Alpha::Engine;
-using Net::Datagram;
+using Net::SecureDatagram;
 using Net::Endpoint;
 
 namespace {
@@ -35,11 +39,10 @@ Status publish(std::string_view line) {
     return {};
 }
 
-Status serve(Runtime& runtime, Datagram& socket, Arena::Game game, unsigned ticks, bool monitor) {
+Status serve(Runtime& runtime, SecureDatagram& socket, Arena::Game game, unsigned ticks, bool monitor) {
     Arena::Server server;
     Arena::Match match{game};
-    std::random_device random;
-    auto ticket = [&] { return (std::uint64_t(random()) << 32) | random(); };
+    auto ticket = [&] { return socket.ticket(); };
     std::unique_ptr<FrameProfiler> profiler;
     if (monitor) {
         profiler = std::make_unique<FrameProfiler>();
@@ -68,9 +71,9 @@ Status serve(Runtime& runtime, Datagram& socket, Arena::Game game, unsigned tick
     return {};
 }
 
-Status play(Runtime& runtime, Datagram& socket, Endpoint server, Arena::Game game, unsigned ticks, bool manual) {
-    std::random_device random;
-    Arena::Client client(server, random() | 1u);
+Status play(Runtime& runtime, SecureDatagram& socket, Endpoint server, Arena::Game game, unsigned ticks, bool manual) {
+    auto session = [&] { return unsigned(socket.ticket()) | 1u; };
+    Arena::Client client(server, session());
     auto next = Clock::now();
     for (unsigned i = 0; (!ticks || i < ticks) && !runtime.shouldQuit(); ++i) {
         Arena::Game::Input input;
@@ -79,7 +82,7 @@ Status play(Runtime& runtime, Datagram& socket, Endpoint server, Arena::Game gam
             auto window = runtime.windows().main();
             if (window && window->isKeyPressed(Key::Escape)) break;
             if (window && window->isKeyPressed(Key::R))
-                if (auto s = client.reconnect(runtime, random() | 1u); !s) return s;
+                if (auto s = client.reconnect(runtime, session()); !s) return s;
             input = Arena::controls(runtime, client.viewTick());
         } else
 #endif
@@ -112,9 +115,33 @@ bool number(std::string_view text, unsigned& value) {
     return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
+// Local editor sessions use a private stdin pipe, one slot byte and 32
+// binary bytes per player. No key in an argument, scene or profile record.
+Status readKeys(Net::SceneCredentials& keys, bool client, unsigned& player) {
+#if defined(_WIN32)
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) return fail("Cannot open key pipe");
+#endif
+    unsigned slots{};
+    for (int index; (index = std::fgetc(stdin)) != EOF;) {
+        if (index < 1 || index > 8 || (slots & (1u << index)) || (client && slots))
+            return fail("Invalid key slot in editor session");
+        Net::scene_security::Key key;
+        const auto bytes = std::fread(key.data(), 1, key.size(), stdin);
+        auto result = bytes == key.size() ? keys.set(unsigned(index), key) : Status(fail("Incomplete editor key"));
+        Net::scene_security::clear(key);
+        if (!result) return result;
+        slots |= 1u << index;
+        if (client) player = unsigned(index);
+    }
+    if (!slots || std::ferror(stdin)) return fail("Missing editor keys");
+    return {};
+}
+
 Status run(int argc, char** argv) {
     const bool monitor = argc > 1 && std::string_view(argv[argc - 1]) == "--profile";
     if (monitor) --argc;
+    const bool fromPipe = argc > 1 && std::string_view(argv[argc - 1]) == "--keys-stdin";
+    if (fromPipe) --argc;
     const std::string_view mode = argc > 1 ? argv[1] : "server";
     const bool manual = mode == "play";
     if ((!manual && mode != "client" && mode != "server") || (monitor && mode != "server") || argc > 7)
@@ -141,6 +168,20 @@ Status run(int argc, char** argv) {
         (argc > 5 && (!number(argv[5], link.jitterMs) || link.jitterMs > 1000)) ||
         (argc > 6 && (!number(argv[6], link.lossPercent) || link.lossPercent > 100)))
         return fail("Expected lag and jitter up to 1000 ms, loss up to 100 percent");
+    SecureDatagram socket;
+    {
+        unsigned player = 1;
+        Net::SceneCredentials keys;
+        if (fromPipe) {
+            if (auto s = readKeys(keys, client, player); !s) return s;
+        } else if (client) {
+            const auto* slot = std::getenv("ALPHA_NETWORK_PLAYER");
+            if (slot && (!number(slot, player) || !player || player > 8)) return fail("Invalid ALPHA_NETWORK_PLAYER");
+        }
+        const auto* credentials = fromPipe ? &keys : nullptr;
+        auto opened = client ? socket.openClient(server, player, credentials) : socket.openServer(server, credentials);
+        if (!opened) return opened;
+    }
     auto runtime = Runtime::create({.workers = 1, .windowTitle = "Tag", .width = 960, .height = 540,
                                     .headless = !manual}, argv[0]);
     if (!runtime) return fail(runtime.error());
@@ -152,9 +193,6 @@ Status run(int argc, char** argv) {
         return fail("The play mode needs dynamic renderer modules");
 #endif
     }
-    Datagram socket;
-    const Endpoint local = (server.address >> 24) == 127 ? Endpoint::loopback(0) : Endpoint{};
-    if (auto s = socket.open(client ? local : server); !s) return s;
     const Physics::Queries3D world(Arena::level);
     Arena::Game game{{world, Arena::runner::rig}};
     return client ? play(*runtime, socket, server, game, ticks, manual) : serve(*runtime, socket, game, ticks, monitor);

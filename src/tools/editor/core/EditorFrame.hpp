@@ -241,6 +241,8 @@ class EditorFrame {
         if (!add) {
             if (it == list.end())
                 return false;
+            if (!NetworkAuthoring::dependent(obj, type).empty()) return false;
+            NetworkAuthoring::detach(obj, type);
             list.erase(it);
             return true;
         }
@@ -670,6 +672,8 @@ class EditorFrame {
             }
             if (auto result = copy_->data.validate(validator(document_.catalog)); !result)
                 return result;
+            for (const auto& scene : copy_->data.scenes)
+                if (auto result = NetworkAuthoring::validate(scene); !result) return result;
             document_.store(std::move(label));
         }
         bool changed = copy_->page != document_.edit.page || copy_->index != document_.edit.index;

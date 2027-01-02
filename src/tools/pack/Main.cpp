@@ -1,5 +1,6 @@
 #include <Alpha/Contracts/IO.hpp>
 #include <Alpha/Engine/Authoring/AssetPaths.hpp>
+#include <Alpha/Engine/Authoring/NetworkTemplates.hpp>
 #include "Pack.hpp"
 #include "DiscLayout.hpp"
 #include "TerrainVersions.hpp"
@@ -12,7 +13,50 @@ namespace {
 constexpr auto limit = 0x7fffffff / 2048 * 2044;
 std::uintmax_t align4(std::uintmax_t n) { return (n + 3) & ~std::uintmax_t(3); }
 
-std::vector<Entry> collect(const fs::path& root, bool ps1, const fs::path& project) {
+// The generated level tables already omit network components on offline
+// consoles. Drop the same metadata from the archived scene source, including
+// projects that keep uncompressed textures and original material files.
+std::optional<Bytes> localScene(const fs::path& file) {
+    auto data = read(file);
+    if (!data.contains("Network") && !data.contains("\\u")) return {};
+    auto scene = Codec{}.parse(data);
+    if (!scene) error(scene.error());
+    auto array = [](Value& parent, View key) -> Array* {
+        auto* record = parent.getIf<Object>();
+        if (!record) return nullptr;
+        auto item = record->find(key);
+        return item == record->end() ? nullptr : item->second.getIf<Array>();
+    };
+    auto* objects = array(*scene, "objects");
+    if (!objects) return {};
+    const auto templates = Alpha::Engine::Authoring::networkTemplates(*objects);
+    bool changed{};
+    std::size_t kept{};
+    for (std::size_t index = 0; index < objects->size(); ++index) {
+        if (templates[index]) { changed = true; continue; }
+        auto& object = (*objects)[index];
+        auto* components = array(object, "components");
+        if (components) changed |= std::erase_if(*components, [&](const Value& component) {
+            const auto* type = component.find("type");
+            const auto* name = type ? type->getIf<std::string>() : nullptr;
+            return name && (*name == "NetworkSession" || *name == "NetworkIdentity" ||
+                            *name == "NetworkTransform" || *name == "NetworkAnimator" ||
+                            *name == "NetworkPrediction");
+        }) != 0;
+        if (kept != index) {
+            if (auto* item = object.getIf<Object>()) item->try_emplace("id", std::uint64_t(index + 1));
+            (*objects)[kept] = std::move(object);
+        }
+        ++kept;
+    }
+    if (!changed) return {};
+    objects->resize(kept);
+    auto result = Codec{}.serialize(*scene);
+    if (!result) error(result.error());
+    return std::move(*result);
+}
+
+std::vector<Entry> collect(const fs::path& root, bool ps1, const fs::path& project, bool localScenes) {
     context = utf8(root);
     std::vector<Entry> entries;
     if (fs::is_symlink(root)) error("Symlinked asset directory");
@@ -34,7 +78,7 @@ std::vector<Entry> collect(const fs::path& root, bool ps1, const fs::path& proje
             continue;
         }
         if (filename == "graphics.json" || ext == ".shade" || ext == ".slang" || ext == ".slangh" ||
-            ext == ".ashader" || ext == ".spv")
+            ext == ".avariant" || ext == ".ashader" || ext == ".spv")
             continue;
         if (dir->is_symlink(ec) || ec) error("Symlinked asset");
         if (dir->is_directory(ec)) continue;
@@ -60,7 +104,9 @@ std::vector<Entry> collect(const fs::path& root, bool ps1, const fs::path& proje
             auto size = data ? data->size() : length;
             entries.push_back({key, file, std::move(data), size, hash(key)});
         };
-        if (name.ends_with(".material.json"))
+        if (localScenes && name.starts_with("scenes/") && ext == ".json")
+            add(name, localScene(file));
+        else if (name.ends_with(".material.json"))
             add(name.substr(0, name.size() - 14) + ".amaterial", texture(file, false, ps1));
         else {
             if (ext != ".amesh") add(name);
@@ -230,7 +276,7 @@ int run(int argc, auto** argv) {
         publish(temp, output, {}, {});
         return 0;
     }
-    bool ps1 = false, omit = false;
+    bool ps1 = false, omit = false, localScenes = false;
     fs::path project;
     std::vector<fs::path> args;
     for (int i = 1; i < argc; ++i) {
@@ -240,12 +286,14 @@ int run(int argc, auto** argv) {
             project = argv[i];
         } else if (arg == "--ps1")
             ps1 = true;
+        else if (arg == "--local-scenes")
+            localScenes = true;
         else if (arg == "--omit-sources")
             omit = true;
         else
             args.push_back(arg);
     }
-    if (args.size() != 2 && args.size() != 3) error("Usage: AlphaPack ROOT OUTPUT [HEADER] [--ps1] [--omit-sources] [--terrain-project ROOT]");
+    if (args.size() != 2 && args.size() != 3) error("Usage: AlphaPack ROOT OUTPUT [HEADER] [--ps1] [--local-scenes] [--omit-sources] [--terrain-project ROOT]");
     auto output = destination(args[1]);
     if (args.size() == 3) {
         auto header = destination(args[2]);
@@ -256,7 +304,7 @@ int run(int argc, auto** argv) {
 #endif
         ) error("Archive and header must have different paths");
     }
-    auto entries = collect(args[0], ps1, project);
+    auto entries = collect(args[0], ps1, project, ps1 || localScenes);
     auto header = args.size() == 3 ? bindings(entries) : "";
     if (omit)
         std::erase_if(entries, [](const Entry& e) {

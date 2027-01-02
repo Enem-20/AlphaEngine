@@ -166,7 +166,7 @@ Status GraphTargets::init(std::shared_ptr<const RenderGraph> graph, VkDescriptor
             const auto& shader = source.program;
             if (!shader || shader->computeInputs.size() != source.inputs.size() ||
                 shader->computeOutputs.size() != 1 + source.extra.size()) return fail(source.name + ": invalid compute bindings");
-            node.kernel = std::make_unique<ComputePass>(device);
+            node.kernel = std::make_unique<ComputePass>(device, gpu_.pipelineCache.get());
             if (auto status = node.kernel->init(*shader, limits, node.extent); !status)
                 return fail(source.name + ": " + status.error());
             const auto in = std::ranges::count(shader->inputBuffers, true);
@@ -193,7 +193,7 @@ Status GraphTargets::init(std::shared_ptr<const RenderGraph> graph, VkDescriptor
                 encodedDepth_ = format;
                 break;
             }
-            depthPipeline_ = std::make_unique<Pipeline>(device);
+            depthPipeline_ = std::make_unique<Pipeline>(device, gpu_.pipelineCache.get());
             auto status = depthPipeline_->init(encodedDepth_, layout_, depth_, VK_SAMPLE_COUNT_1_BIT, true, false);
             if (!status) return status;
         }

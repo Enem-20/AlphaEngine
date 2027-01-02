@@ -81,7 +81,15 @@ class ToolProcess {
         Handle writer, reader;
         // MSVC tmpfile can require write access to a drive root. Create an
         // exclusive delete-on-close input in the user's temp directory instead.
-        if (!form.empty()) {
+        if (!form.empty() && form.size() <= 512) {
+            // Short inputs (including ephemeral session keys) fit in a
+            // private pipe before spawn and never need a temporary file.
+            Handle producer;
+            DWORD written{};
+            if (!CreatePipe(&reader.value, &producer.value, &security, 4096) ||
+                !WriteFile(producer.value, form.data(), DWORD(form.size()), &written, nullptr) ||
+                written != form.size()) return false;
+        } else if (!form.empty()) {
             std::error_code ec;
             auto dir = std::filesystem::temp_directory_path(ec);
             if (ec || form.size() > MAXDWORD) return false;
@@ -170,11 +178,28 @@ class ToolProcess {
             ~Form() {
                 if (file) std::fclose(file);
             }
-        } form{input.empty() ? nullptr : std::tmpfile()};
-        if (!input.empty() && (!form.file || fcntl(fileno(form.file), F_SETFD, FD_CLOEXEC) ||
-                               std::fwrite(input.data(), 1, input.size(), form.file) != input.size() ||
-                               std::fseek(form.file, 0, SEEK_SET)))
-            return false;
+        } form{nullptr};
+        if (!input.empty() && input.size() <= 512) {
+            int ends[2];
+#if defined(__linux__)
+            if (::pipe2(ends, O_CLOEXEC)) return false;
+#else
+            if (::pipe(ends)) return false;
+#endif
+            Descriptor reader{ends[0]}, producer{ends[1]};
+#if !defined(__linux__)
+            if (fcntl(reader.fd, F_SETFD, FD_CLOEXEC) || fcntl(producer.fd, F_SETFD, FD_CLOEXEC)) return false;
+#endif
+            if (::write(producer.fd, input.data(), input.size()) != ssize_t(input.size())) return false;
+            form.file = fdopen(reader.fd, "rb");
+            if (!form.file) return false;
+            reader.fd = -1;
+        } else if (!input.empty()) {
+            form.file = std::tmpfile();
+            if (!form.file || fcntl(fileno(form.file), F_SETFD, FD_CLOEXEC) ||
+                std::fwrite(input.data(), 1, input.size(), form.file) != input.size() ||
+                std::fseek(form.file, 0, SEEK_SET)) return false;
+        }
         std::vector<char*> argv;
         for (auto& arg : args)
             argv.push_back(arg.data());

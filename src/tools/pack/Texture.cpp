@@ -5,6 +5,7 @@
 #include <map>
 #include <numbers>
 #include <Alpha/Contracts/PaletteRow.hpp>
+#include <Alpha/Contracts/TextureBlocks.hpp>
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
@@ -110,6 +111,22 @@ void resize(Image& image, unsigned width, bool horizontal) {
 Image decode(const Bytes& data) {
     int w{}, h{}, channels{};
     auto* input = reinterpret_cast<const unsigned char*>(data.data());
+    if (data.starts_with("ATX1")) {
+        namespace levels = Alpha::Engine::texture_levels;
+        const std::span file{input, data.size()};
+        const auto layout = levels::validate(file);
+        if (!layout) error("Invalid ATX1 texture");
+        unsigned index{};
+        while (levels::extent(std::max(layout.width, layout.height), index) > 256) ++index;
+        Image image;
+        image.width = levels::extent(layout.width,index);
+        image.height = levels::extent(layout.height,index);
+        image.pixels.resize(image.width * image.height);
+        if (!levels::decodeLevel(layout, file, index,
+                {reinterpret_cast<unsigned char*>(image.pixels.data()), image.pixels.size()*4}))
+            error("Invalid ATX1 texture level");
+        return image;
+    }
     if (!stbi_info_from_memory(input, data.size(), &w, &h, &channels) || w <= 0 || h <= 0 ||
         std::uint64_t(w) * h > 178956970)
         error("Invalid image dimensions");

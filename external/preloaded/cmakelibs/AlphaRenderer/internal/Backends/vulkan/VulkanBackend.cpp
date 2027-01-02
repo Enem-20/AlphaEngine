@@ -175,11 +175,16 @@ struct VulkanBackend::Impl {
 
     Status recordFrame(Textures& textures, std::span<Quad> sorted) {
         Output* first = nullptr;
+        vulkan::TextureView textureView{0, 0};
         for (auto* output : views) {
             auto status = output->frames->acquire(output->size, output->view.presentMode, output->view.style.get());
             if (!status)
                 return status;
-            if (!first && output->frames->ready()) first = output;
+            if (output->frames->ready()) {
+                if (!first) first = output;
+                textureView.height = std::max(textureView.height, output->size.height);
+                textureView.zoom = std::max(textureView.zoom, std::abs(output->view.camera.zoom));
+            }
         }
         if (!first) return {};
         fills.batch(sorted);
@@ -188,7 +193,7 @@ struct VulkanBackend::Impl {
         const bool replaceAlbedo = textures.bindlessTextures() && std::ranges::any_of(views, [](const Output* output) {
             return TextureIndexing::overridesAlbedo(output->view.style.get());
         });
-        auto batch = textures.prepare(sorted, !replaceAlbedo);
+        auto batch = textures.prepare(sorted, !replaceAlbedo, textureView);
         if (!batch) return std::unexpected(std::move(batch).error());
         const bool single = views.size() == 1;
         if (single) first->view.projectInPlace(sorted);

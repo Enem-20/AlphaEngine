@@ -104,7 +104,36 @@ if(INPUT MATCHES "[.]shade$")
     endif()
     run("${TOOL}" shaders shade pack "${INPUT}")
 else()
-    set(includes -I "${folder}" -I "${folder}/modules" -I "${dir}" "-DALPHA_SOURCE=\"${INPUT}\"")
+    set(definitions "")
+    if(INPUT MATCHES "[.]avariant$")
+        # Specialize the source before reflection, for every shader stage.
+        # Keep definitions out of the runtime and restrict them to integers.
+        file(READ "${INPUT}" spec)
+        string(JSON source GET "${spec}" source)
+        string(JSON count LENGTH "${spec}" defines)
+        string(JSON kind TYPE "${spec}" defines)
+        string(JSON fields LENGTH "${spec}")
+        if(NOT fields EQUAL 2 OR NOT kind STREQUAL "OBJECT" OR count LESS 1 OR count GREATER 32 OR
+           NOT source MATCHES "^(modules/)?[A-Za-z0-9_][-A-Za-z0-9_.]*[.]slang$" OR
+           IS_SYMLINK "${folder}/${source}" OR (source MATCHES "^modules/" AND IS_SYMLINK "${folder}/modules") OR
+           NOT EXISTS "${folder}/${source}")
+            failure("Expected a local Slang source and 1 to 32 definitions")
+        endif()
+        math(EXPR last "${count} - 1")
+        foreach(i RANGE ${last})
+            string(JSON key MEMBER "${spec}" defines ${i})
+            string(JSON type TYPE "${spec}" defines "${key}")
+            string(JSON value GET "${spec}" defines "${key}")
+            if(NOT key MATCHES "^[A-Za-z_][A-Za-z0-9_]*$" OR key MATCHES "^(ALPHA_|__)" OR
+               NOT type STREQUAL "NUMBER" OR NOT value MATCHES "^-?[0-9]+$" OR
+               value LESS -2147483648 OR value GREATER 2147483647)
+                failure("Invalid Slang variant definition: ${key}")
+            endif()
+            list(APPEND definitions "-D${key}=${value}")
+        endforeach()
+        set(INPUT "${folder}/${source}")
+    endif()
+    set(includes -I "${folder}" -I "${folder}/modules" -I "${dir}" "-DALPHA_SOURCE=\"${INPUT}\"" ${definitions})
     if(INPUT MATCHES "[.]compute[.]slang$")
         stage(comp compute "${INPUT}" main)
         run("${TOOL}" shaders slang pack comp)

@@ -1,6 +1,6 @@
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME AlphaEngine.txt)
 install(FILES src/examples/Library/CMakeLists.txt src/examples/Library/main.cpp
-    src/examples/Library/snowfall.cpp src/examples/Library/README.md
+    src/examples/Library/snowfall.cpp src/examples/Library/replication.cpp src/examples/Library/README.md
     DESTINATION examples/Library)
 set_target_properties(AlphaSDK PROPERTIES EXPORT_NAME SDK)
 install(TARGETS AlphaSDK EXPORT AlphaEngineTargets

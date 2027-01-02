@@ -1,4 +1,5 @@
 #pragma once
+#include "PipelineCache.hpp"
 
 #include <Alpha/Contracts/Graphics.hpp>
 #include <Alpha/Contracts/Result.hpp>
@@ -27,6 +28,10 @@ public:
     std::uint32_t family{}, presentFamily{};
     std::uint32_t timestampBits{};
     bool compute{}, geometry{}, tessellation{}, wireframe{}, bindlessTextures{};
+    GpuVisibility gpuVisibility{GpuVisibility::Off};
+    bool multiDrawIndirect{}, textureBC{}, textureETC2{};
+    vulkan::PipelineCache pipelineCache;
+    std::uint32_t textureBudgetMiB{};
     PFN_vkGetPhysicalDeviceMemoryProperties2KHR memoryProperties{};
     PFN_vkWaitSemaphoresKHR waitSemaphores{};
     PFN_vkQueueSubmit2KHR submit2{};

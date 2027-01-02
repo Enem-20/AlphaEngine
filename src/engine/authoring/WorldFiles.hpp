@@ -4,6 +4,7 @@
 #include <Alpha/Engine/Authoring/WorldBuilder.hpp>
 #include <Alpha/Json/Json.hpp>
 #include <Alpha/Contracts/IO.hpp>
+#include <Alpha/Contracts/TextureBlocks.hpp>
 #include <map>
 #include <set>
 
@@ -41,6 +42,13 @@ class WorldFiles {
         Alpha::IO::InputFile stream(path, Alpha::IO::binary);
         unsigned char h[32]{};
         stream.read(reinterpret_cast<char*>(h), sizeof h);
+        if (image && stream.gcount() >= texture_levels::headerSize) {
+            if (const auto layout = texture_levels::inspect(h)) {
+                std::error_code ec;
+                const auto length = std::filesystem::file_size(path, ec);
+                return !ec && length == texture_levels::headerSize + layout.size ? layout.storage() : 0;
+            }
+        }
         if (stream.gcount() < 26) return 0;
         auto word = [&](unsigned at, bool big = false) {
             unsigned result{};

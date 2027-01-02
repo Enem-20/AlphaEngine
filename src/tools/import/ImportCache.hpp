@@ -59,6 +59,7 @@ inline Status write(const Path& file,Text data) {
 }
 
 struct Settings {
+    std::string textureCompression{"rgba8"};
     double scale{1};
     bool flipV{}, textures{true}, materials{true}, includeModels{true}, generateLods{true};
     unsigned fps{}, maxVertices{262144}, maxBones{256}, influences{4};
@@ -80,6 +81,12 @@ struct Settings {
                 auto real=value.getIf<double>();
                 auto flag=value.getIf<bool>();
                 if (name=="flipV" && flag) flipV=*flag;
+                else if (name=="textureCompression") {
+                    const auto* mode = value.getIf<std::string>();
+                    if (!mode || (*mode!="rgba8" && *mode!="bc" && *mode!="etc2"))
+                        return fail("Expected textureCompression rgba8, bc or etc2");
+                    textureCompression = *mode;
+                }
                 else if (name=="textures" && flag) textures=*flag;
                 else if (name=="materials" && flag) materials=*flag;
                 else if (name=="includeModels" && flag) includeModels=*flag;

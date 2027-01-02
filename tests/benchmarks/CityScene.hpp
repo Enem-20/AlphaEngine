@@ -56,11 +56,12 @@ struct District {
 
     // Repeatable order independent of standard-library random distributions.
     static float x(unsigned i) { return (int(i % 256) - 128) / 80.f; }
-    std::span<const Quad> submit(bool occlusion) {
+    std::span<const Quad> submit(bool occlusion, bool gpuVisibility = false, unsigned buildings = count,
+                                 float cameraX = 0.f) {
         frame.discard();
         const RenderQuality quality{.occlusion=occlusion,.autoLod=true,.batchInstances=true,.lodDistance=10};
         auto& items = frame.shards.front().quads;
-        meshes.camera(0, 1, Camera3D{90}, {});
+        meshes.camera(0, 1, Camera3D{90}, {.position={cameraX,0,0}});
         const MeshRenderer wall{{names[0]}}, building{{names[1]}};
         auto add = [&](const MeshRenderer& source, Transform pose) {
             meshes.add(0, items.size(), source, pose);
@@ -68,13 +69,13 @@ struct District {
         };
         for (int side : {-1,1}) add(wall, {.position={side*5.5f,0,-5},.scale={8,14,.4f}});
         unsigned seed = 923u;
-        for (unsigned i = 0; i < count; ++i) {
+        for (unsigned i = 0; i < buildings; ++i) {
             seed = seed * 1664525u + 1013904223u;
             const float depth = 24 + (seed >> 24);
             const float y = (int(i / 256) - 64) / 80.f;
             add(building, {.position={x(i)*depth, y*depth, -depth}});
         }
-        MUST(meshes.begin(host, frame, {}, quality));
+        MUST(meshes.begin(host, frame, {}, quality, gpuVisibility ? GpuVisibility::On : GpuVisibility::Off));
         MUST(meshes.finish(host, frame, quality, true));
         meshes.filter(frame);
         cullMeshes(frame, 16.f/9);

@@ -111,7 +111,7 @@ if(ALPHA_DEMO_SDK)
     return()
 endif()
 
-project(AlphaEngine VERSION 0.38.0 LANGUAGES C CXX)
+project(AlphaEngine VERSION 0.42.0 LANGUAGES C CXX)
 if(ANDROID AND ALPHA_ANDROID_GCC_ROOT)
     include(cmake/android/Gcc.cmake)
     alpha_android_gcc("${ALPHA_ANDROID_GCC_ROOT}" C)

@@ -204,8 +204,24 @@ using BaseGameSystems = Alpha::Engine::Game::SystemRegistry<${types}>;
 }
 #endif
 #if ALPHA_GAME_SCENES || ALPHA_EDITOR || ALPHA_SCENE_CHARACTER_RIGS
-#define ALPHA_SCENE_SYSTEMS (ALPHA_SCENE_BASE_SYSTEMS + ALPHA_CHARACTER_SYSTEM_COUNT + ALPHA_CAMERA_SYSTEM_COUNT)
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+#include <Scenes.hpp>
+#define ALPHA_NETWORK_SYSTEM_COUNT 1
+namespace Gameplay {
+struct SceneReplicationSystem {
+    static constexpr auto phase = Alpha::Engine::Game::between<Alpha::Engine::Game::Phase::Animation,
+                                                               Alpha::Engine::Game::Phase::Camera>();
+    Alpha::Engine::Status update(Alpha::Engine::Runtime& runtime, Scenes& scenes, float) {
+        return scenes.updateNetwork(runtime);
+    }
+};
+using GameSystems = WithCameras<BaseGameSystems>::Prepend<SceneReplicationSystem>;
+}
+#else
+#define ALPHA_NETWORK_SYSTEM_COUNT 0
 namespace Gameplay { using GameSystems = WithCameras<BaseGameSystems>; }
+#endif
+#define ALPHA_SCENE_SYSTEMS (ALPHA_SCENE_BASE_SYSTEMS + ALPHA_CHARACTER_SYSTEM_COUNT + ALPHA_CAMERA_SYSTEM_COUNT + ALPHA_NETWORK_SYSTEM_COUNT)
 #else
 #define ALPHA_SCENE_SYSTEMS ALPHA_SCENE_BASE_SYSTEMS
 namespace Gameplay { using GameSystems = BaseGameSystems; }

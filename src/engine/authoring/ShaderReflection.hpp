@@ -26,6 +26,7 @@ struct ShaderReflection {
     std::vector<Field> fields;
     static std::string packet(std::string path) {
         if (path.ends_with(".shade") || path.ends_with(".slang")) path.resize(path.size() - 6);
+        else if (path.ends_with(".avariant")) path.resize(path.size() - 9);
         if (!path.ends_with(".ashader")) path += ".ashader";
         return path;
     }

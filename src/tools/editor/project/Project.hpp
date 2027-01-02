@@ -2,6 +2,7 @@
 #include "EditorProject.hpp"
 
 #include "PlayModules.hpp"
+#include "NetworkAuthoring.hpp"
 #include "ProjectChanges.hpp"
 #include "SceneHistory.hpp"
 #include <Alpha/Engine/Authoring/SceneFiles.hpp>
@@ -322,6 +323,8 @@ class Document {
     Status save(ProjectChanges::Progress progress = nullptr, void* context = nullptr) {
         if (auto result = edit.data.validate(validator(catalog)); !result)
             return result;
+        for (const auto& scene : edit.data.scenes)
+            if (auto result = NetworkAuthoring::validate(scene, catalog); !result) return result;
         if (auto result = verifySources(); !result) return result;
         auto commit = [&](auto writes) { return commitFiles(writes, progress, context); };
         if (auto result = files_.save(path_, edit.data, commit, Editor::project.files().read); !result)

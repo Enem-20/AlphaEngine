@@ -1,0 +1,7 @@
+{
+  "texture":"materials/tile.amaterial",
+  "width":2,"height":1,"pivotX":500,"pivotY":500,
+  "left":0,"right":0,"top":0,"bottom":0,
+  "fps":2,"loop":1,
+  "frames":[{"x":0,"y":0,"w":1,"h":1},{"x":1,"y":0,"w":1,"h":1}]
+}

@@ -24,6 +24,7 @@ function(alpha_md_scene_2d name)
         list(APPEND scene_DEPENDS "${adapter}")
     endif()
     alpha_md_host_tool(${tool} "${main}" "${dir}/Main.cpp" "${dir}/Scene.hpp"
+        "${support}/Alpha/Engine/Authoring/NetworkTemplates.hpp"
         "${dir}/Graphics.hpp" "${dir}/Bake.hpp" "${support}/stb_image.h"
         "${json}/Json.hpp" "${json}/Decimal.hpp" "${json}/Utf8.hpp" ${scene_DEPENDS}
         CXX23 INCLUDES "${support}" "${dir}" SOURCES "${json}/Parser.cpp")

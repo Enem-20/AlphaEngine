@@ -131,7 +131,7 @@ private:
 public:
     bool liveEditable() const {
         if (const auto* address = componentAddress())
-            return address->type != "Primitive3D" && !address->type.starts_with("Lua/") && !address->type.starts_with("UI/");
+            return ComponentSource::liveEditable(address->type);
         Transform transform;
         return transformAxis(transform) != nullptr;
     }

@@ -32,7 +32,7 @@ endforeach()
 set(ENV{ALPHA_HOST_TOOLS_DIR} "${root}/missing")
 run("${CMAKE_COMMAND}" -S "${sdk}/examples/Library" -B "${root}/build" -G "${GENERATOR}"
     "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DCMAKE_CXX_COMPILER=${CXX}" "-DAlphaEngine_DIR=${package}"
-    -DBUILD_TESTING=ON -DALPHA_LIBRARY_SNOWFALL=ON)
+    -DBUILD_TESTING=ON -DALPHA_LIBRARY_SNOWFALL=ON -DALPHA_LIBRARY_REPLICATION=ON)
 run("${CMAKE_COMMAND}" --build "${root}/build" ${build_config})
 run("${CMAKE_CTEST_COMMAND}" --test-dir "${root}/build" ${test_config} --output-on-failure --no-tests=error)
 file(REMOVE_RECURSE "${root}")

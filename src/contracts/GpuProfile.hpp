@@ -21,6 +21,11 @@ struct GpuMemory {
     std::uint64_t usage{}, budget{}, capacity{};
     // Logical resource sizes, independent of driver accounting and swapchain implementation.
     std::uint64_t textures{}, cachedTextures{}, meshes{}, targets{};
+    // These are overlapping views of tracked resources, not additional usage.
+    std::uint64_t poolReserved{}, poolFree{}, poolFragmented{};
+    std::uint32_t poolBlocks{};
+    std::uint64_t streamingBudget{}, streamedTextures{}, streamedUploads{};
+    std::uint32_t reducedTextures{};
     std::uint64_t tracked() const noexcept { return textures + cachedTextures + meshes + targets; }
 };
 

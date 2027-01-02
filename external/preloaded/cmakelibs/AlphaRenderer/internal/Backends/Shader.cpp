@@ -233,6 +233,7 @@ Result<ProgramPtr> loadShader(const ResourceAccess& host, const std::string& nam
                               const ProgramPtr& current, bool vulkan, ShaderLimits limits, bool compute) {
     auto path = name;
     if (path.ends_with(".shade") || path.ends_with(".slang")) path.resize(path.size() - 6);
+    else if (path.ends_with(".avariant")) path.resize(path.size() - 9);
     if (!path.ends_with(".ashader")) path += ".ashader";
     struct Request {
         const std::string& path;

@@ -1,0 +1,6 @@
+{
+  "name": "Local",
+  "objects": [
+    {"name": "Player", "components": [{"type": "Transform2D", "fields": []}]}
+  ]
+}

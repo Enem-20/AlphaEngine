@@ -51,6 +51,26 @@ public:
 };
 
 namespace transport {
+// A protected session seals before delay/loss simulation and authenticates
+// before any parser sees a byte. Plain socket users keep the original path.
+using ReceiveBuffer = std::span<unsigned char>;
+
+template<class Socket>
+concept OpensInPlace = requires(Socket& socket, Endpoint endpoint, ReceiveBuffer& packet) {
+    socket.unprotect(endpoint, packet);
+};
+
+template<class Socket>
+concept ProtectedSocket = requires(Socket& socket, Endpoint endpoint, Bytes& bytes) {
+    socket.datagrams();
+    socket.protect(endpoint, bytes);
+    requires OpensInPlace<Socket> || requires { socket.unprotect(endpoint, bytes); };
+};
+auto& wire(auto& socket) {
+    if constexpr (ProtectedSocket<decltype(socket)>) return socket.datagrams();
+    else return socket;
+}
+
 struct Challenge {
     static constexpr auto type = "Alpha.Net.Challenge.v1";
     unsigned session{};
@@ -66,7 +86,12 @@ inline Traffic* traffic(auto& runtime) {
 }
 
 Status dispatch(Link& link, auto& socket, Endpoint to, Metrics& metrics, Bytes bytes) {
-    if (auto s = link.send(socket, to, bytes, metrics); !s) return s;
+    if constexpr (ProtectedSocket<decltype(socket)>) {
+        auto encoded = socket.protect(to, bytes);
+        if (!encoded) return fail(encoded.error());
+        bytes = *encoded;
+    }
+    if (auto s = link.send(wire(socket), to, bytes, metrics); !s) return s;
     ++metrics.sentPackets;
     metrics.sentBytes += bytes.size();
     return {};
@@ -84,21 +109,40 @@ Status send(Link& link, auto& socket, Endpoint to, const Message& message, Metri
     return send(link, socket, to, metrics, [&](auto bytes) { return Packet<Message>::encode(message, bytes); });
 }
 
+// Only the authentication stage can mutate the receive buffer. Filters and
+// decoders see read-only spans, including reassembled multi-packet messages.
+inline Bytes authenticate(auto& socket, Endpoint from, ReceiveBuffer buffer) {
+    if constexpr (!ProtectedSocket<decltype(socket)>) return buffer;
+    else if constexpr (OpensInPlace<decltype(socket)>) {
+        if (socket.unprotect(from, buffer)) return buffer;
+    } else {
+        // Library transports may provide a separate authenticated view.
+        Bytes payload = buffer;
+        if (socket.unprotect(from, payload)) return payload;
+    }
+    return {};
+}
+
 template<class Message, class Decode = decltype(&Packet<Message>::decode),
-         class Filter = decltype([](Endpoint, Bytes&) { return Status{}; })>
+         class Filter = decltype([](Endpoint, Bytes&) { return Status{}; }),
+         class Open = decltype([](ReceiveBuffer&) { return true; })>
 Status drain(auto& socket, Metrics& metrics, auto accept, Endpoint expected = {}, Decode decode = Packet<Message>::decode,
-             Filter filter = {}) {
-    unsigned char bytes[std::remove_reference_t<decltype(socket)>::mtu];
+             Filter filter = {}, Open open = {}) {
+    auto& source = wire(socket);
+    unsigned char bytes[std::remove_reference_t<decltype(source)>::mtu];
     // Bound the work even when the receive queue never empties.
     for (unsigned i = 0; i < 64; ++i) {
         Endpoint from;
-        auto length = socket.receive(from, bytes);
+        auto length = source.receive(from, bytes);
         if (!length) { ++metrics.rejected; continue; }
         if (!*length) break;
         ++metrics.receivedPackets;
         metrics.receivedBytes += *length;
         if ((expected.port && expected != from) || *length > sizeof(bytes)) { ++metrics.rejected; continue; }
-        Bytes payload{bytes, *length};
+        ReceiveBuffer received{bytes, *length};
+        if (!open(received)) { ++metrics.rejected; continue; }
+        Bytes payload = authenticate(socket, from, received);
+        if (payload.empty()) { ++metrics.rejected; continue; }
         if (auto s = filter(from, payload); !s) return s;
         if (payload.empty()) continue;
         if constexpr (requires { accept(from, Challenge{}); }) {
@@ -155,12 +199,19 @@ public:
 #if !ALPHA_PS1
         auto zone = FrameProfiler::zone(runtime, "Network", "Server");
 #endif
-        if (auto s = link_.advance(socket, runtime, transport::Link::milliseconds()); !s) return s;
+        if constexpr (transport::ProtectedSocket<decltype(socket)>)
+            if (auto s = socket.begin({}, 0); !s) return s;
+        if (auto s = link_.advance(transport::wire(socket), runtime, transport::Link::milliseconds()); !s) return s;
         auto incoming = [&](Endpoint from, const Request& packet) -> Status {
             const auto& request = [&]() -> const typename Host::Request& {
                 if constexpr (Policy::depth) return packet.commands;
                 else return packet;
             }();
+            if constexpr (transport::ProtectedSocket<decltype(socket)>)
+                if (!socket.admits(from, request.session, request.previousSession)) {
+                    ++metrics_.rejected;
+                    return {};
+                }
             // Prove return reachability before allocating a player or
             // publishing a large snapshot. This is not authentication.
             Offer* offer{};
@@ -202,6 +253,7 @@ public:
             if (!host_.accept(runtime, from, request, [&](auto input) { return game.valid(input); }, spawn))
                 ++metrics_.rejected;
             else {
+                if constexpr (transport::ProtectedSocket<decltype(socket)>) socket.accepted(from, request.session);
                 if (offer) *offer = {};
                 if constexpr (messaging) {
                     const auto slot = host_.slot(from);
@@ -214,6 +266,8 @@ public:
         };
         auto filter = [&](Endpoint from, transport::Bytes& bytes) -> Status {
             if constexpr (messaging) {
+                if constexpr (transport::ProtectedSocket<decltype(socket)>)
+                    if (!socket.established(from)) return {};
                 const auto slot = host_.slot(from);
                 if (slot == Players) return {};
                 auto& peer = messages_.peers[slot];
@@ -268,6 +322,8 @@ public:
         // Gravity, cooldowns and animation keep advancing when input stops.
         auto idle = [&](auto& object) { return step(object, typename Game::Input{}); };
         auto result = host_.tick(runtime, timeout, step, capture, publish, record, idle);
+        if constexpr (transport::ProtectedSocket<decltype(socket)>)
+            socket.expire([&](Endpoint ep) { return host_.connected(ep); });
         metrics_.peers = host_.peers();
         metrics_.reconnects = host_.reconnects();
 #if !ALPHA_PS1
@@ -382,7 +438,9 @@ public:
         if (!session_ || !server_.address || !server_.port || !game.valid(input))
             return fail("Invalid network client or input");
         auto step = [&](State& state, const Input& command) { return game.step(state, command); };
-        if (auto s = link_.advance(socket, runtime, nowMs); !s) return s;
+        if constexpr (transport::ProtectedSocket<decltype(socket)>)
+            if (auto s = socket.begin(server_, session_); !s) return s;
+        if (auto s = link_.advance(transport::wire(socket), runtime, nowMs); !s) return s;
         auto receive = [&](const Incoming& message) -> Status {
             const auto& frame = [&]() -> const Update& {
                 if constexpr (Policy::depth) return message.players;
@@ -477,6 +535,8 @@ public:
         if (latest() && timeout && ++silent_ > timeout) {
             const unsigned next = session_ + 1;
             if (auto s = reconnect(runtime, next ? next : 1); !s) return s;
+            if constexpr (transport::ProtectedSocket<decltype(socket)>)
+                if (auto s = socket.begin(server_, session_); !s) return s;
         }
         if (prediction_.pending() < Capacity && !prediction_.push(input, step))
             return fail("Network prediction failed");

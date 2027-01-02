@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="@app_PACKAGE@" android:versionCode="1" android:versionName="1.0">
     <uses-sdk android:minSdkVersion="@min_api@" android:targetSdkVersion="@ALPHA_ANDROID_TARGET_API@"/>
+@network_permission@
     <application android:hasCode="false" android:label="@app_TITLE@" @icon@
         android:extractNativeLibs="false" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">

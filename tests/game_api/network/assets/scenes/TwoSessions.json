@@ -1,0 +1,13 @@
+{
+  "name": "TwoSessions",
+  "objects": [
+    {"name": "First", "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkSession", "fields": []}
+    ]},
+    {"name": "Second", "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkSession", "fields": []}
+    ]}
+  ]
+}

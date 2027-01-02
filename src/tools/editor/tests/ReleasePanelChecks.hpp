@@ -31,7 +31,8 @@ inline Status checkReleasePanel(Surface& ui, const std::filesystem::path& root) 
     auto start = [&] { return click(1150, 784); };
     auto apply = [&] { return click(1110, 24); };
 
-    if (!click(660, 24) || !click(320, 694) || !start() || panel.releasesSaved() || panel.releaseRequested())
+    if (!click(140, 100) || !click(140, 130) || !click(320, 694) || !start() ||
+        panel.releasesSaved() || panel.releaseRequested() || panel.buildRequested())
         return fail("An empty release selection started a build");
     // Android only. Removing either ABI must also disable the universal APK.
     if (!click(112, 133) || !click(448, 98) || !click(654, 98) || !click(448, 128) || !apply() ||
@@ -79,6 +80,14 @@ inline Status checkReleasePanel(Surface& ui, const std::filesystem::path& root) 
             return t.id != "android" && t.profileId() == "android" && !t.enabled;
         }))
         return fail("Desktop profile shadows Android APK selection");
+    auto packages = saved.packages(profiles);
+    if (packages.size() != 1 || packages.front().id != "android")
+        return fail("Configure lists ordinary desktop profiles as packages");
+    saved.manifest = true;
+    saved.targets = {{"linux","Linux",true},{"megadrive","Sega Mega Drive / Genesis",false}};
+    packages = saved.packages(profiles);
+    if (packages.size() != 1 || packages.front().id != "megadrive" || packages.front().enabled)
+        return fail("Configure lost an optional console release or selected it without permission");
     ui.begin(nullptr);
     return {};
 }

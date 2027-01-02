@@ -1,4 +1,5 @@
 #include <Alpha/Engine/Asset.hpp>
+#include <Alpha/Contracts/TextureBlocks.hpp>
 #include <Alpha/Engine/Module.hpp>
 #include <ResourceMemory.hpp>
 #include "ImageSource.hpp"
@@ -14,6 +15,36 @@ struct OwnedTexture {
     ResourceBlock storage;
     Texture asset;
 };
+
+struct StreamedTexture {
+    ResourceBlock storage;
+    TextureMipData mips;
+    Texture asset;
+};
+
+Result<std::unique_ptr<StreamedTexture>> decodeLevels(std::span<const std::byte> raw, AssetDecodeContext& context) {
+    using namespace texture_levels;
+    const std::span data{reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size()};
+    const auto layout = validate(data);
+    if (!layout) return fail("Invalid ATX1 header or texture payload");
+    const auto [w,h,count,rgba,size,encoding] = layout;
+    auto image = std::unique_ptr<StreamedTexture>(new (std::nothrow) StreamedTexture{});
+    if (!image) return context.transient("Cannot allocate ATX1 texture");
+    // CPU renderers and scripts retain access to the base pixels even after
+    // the graphics backend has trimmed its own resident chain.
+    const auto decoded = layout.storage() - size;
+    ResourceMemory fallback;
+    auto storage = (context.memory ? *context.memory : fallback).allocate(layout.storage(), alignof(std::uint8_t));
+    if (!storage) return context.transient(std::move(storage).error());
+    image->storage = std::move(*storage);
+    auto* pixels = reinterpret_cast<std::uint8_t*>(image->storage.data());
+    std::memcpy(pixels+decoded, data.data()+headerSize, size);
+    if (decoded && !decodeLevel(layout,data,0,{pixels,rgba}))
+        return fail("Unsupported ATX1 color block");
+    image->mips = {encoding, {pixels+decoded,size}, count};
+    image->asset = {w,h,{pixels,rgba},&image->mips};
+    return image;
+}
 
 template<Format format>
 Result<std::unique_ptr<OwnedTexture>> decode(std::span<const std::byte> bytes, AssetDecodeContext& context) {
@@ -40,6 +71,7 @@ Result<std::unique_ptr<OwnedTexture>> decode(std::span<const std::byte> bytes, A
 }
 
 constexpr AssetModule assets{assetDecoders(
+    assetDecoder<decodeLevels>(".atex"),
     assetDecoder<decode<Format::Png>>(".png"),
     assetDecoder<decode<Format::Jpeg>>(".jpg", ".jpeg"),
     assetDecoder<decode<Format::Bmp>>(".bmp"))};

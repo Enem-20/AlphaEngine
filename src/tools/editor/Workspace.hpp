@@ -1795,6 +1795,8 @@ class Workspace {
                              return !play_.playing() && ExtensionPanel::inspect(doc, ui_, box, type, key,
                                  [&](auto& call) { applyExtension(call); });
                          });
+        // Use the full panel for browsing even if Add was clicked below the transform.
+        if (components_.browsing()) componentView_ = true;
         if (!components_.keepRequested.empty()) {
             auto type = std::exchange(components_.keepRequested, {});
             if (object && play_.playing() && commit())

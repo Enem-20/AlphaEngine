@@ -33,6 +33,8 @@ class Meshes {
     MeshLighting lighting_;
     MeshOcclusion occlusion_;
     bool culled_{};
+    bool gpuVisibility_{};
+    bool autoVisibility_{};
     SceneProjections projections_;
     enum class Kind { File, Primitive, Custom };
     template<class Name> struct Source {
@@ -98,6 +100,7 @@ class Meshes {
         Cache::value_type* slot;
         MeshData* changed;
         bool automatic{};
+        std::uint32_t visibility{UINT32_MAX};
 
         Model geometry() const {
             return changed ? Model{changed->vertices, changed->indices} : *slot->second.last;
@@ -116,6 +119,8 @@ class Meshes {
     struct Batch {
         std::size_t worker, offset, model;
         std::span<Instance> instances;
+        bool gpuPlan{};
+        bool mixedSkyline(std::span<const MeshDraw> meshes, float distance) const noexcept;
     };
     std::vector<Bin> bins_;
     Cache cache_;
@@ -144,7 +149,11 @@ public:
     [[nodiscard]] Status add(std::size_t worker, std::size_t index, std::uint64_t objectId,
                              const Drawable&, const Transform&);
     // Retain the batch-to-object mapping until material programs have been assigned.
-    Status begin(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes, const RenderQuality& q) {
+    Status begin(const MeshServices& services, Snapshot& scene, std::span<const ScenePass> passes, const RenderQuality& q,
+                 GpuVisibility gpuVisibility = GpuVisibility::Off) {
+        autoVisibility_ = gpuVisibility == GpuVisibility::Auto;
+        gpuVisibility_ = gpuVisibility != GpuVisibility::Off && !q.advanced() && !(services.frame && services.frame->capture)
+                      && (!autoVisibility_ || (q.autoLod && q.batchInstances && !q.occlusion));
         return prepare(services, scene, passes, q);
     }
     Status finish(const Host&, Snapshot&, const RenderQuality&, bool accepted,const BakedLighting3D* bake=nullptr);

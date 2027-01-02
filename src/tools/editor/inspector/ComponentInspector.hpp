@@ -2,9 +2,11 @@
 #include "EditorProject.hpp"
 
 #include "ComponentAttachment.hpp"
+#include "ComponentGroups.hpp"
 #include "MaterialPicker.hpp"
 #include "Dropdown.hpp"
 #include "InspectorField.hpp"
+#include "ReplicationInspector.hpp"
 #include "Surface.hpp"
 #include <cctype>
 #include <span>
@@ -13,8 +15,20 @@ namespace Editor {
 class ComponentInspector {
     using Component = Alpha::Engine::Levels::Component;
     using Property = Alpha::Engine::Levels::Property;
-    enum class Tab { Attached, Add };
+    using Group = ComponentGroups::Group;
+    using Check = ComponentAttachment::Check;
+    enum class Tab { Attached, Filter, Add };
     Tab tab_{Tab::Attached};
+    Group group_{Group::All};
+    ProjectGroups projectGroups_;
+    unsigned section_{};
+    bool choosingSection_{};
+    struct Candidate {
+        Group group;
+        unsigned section;
+        Check check{Check::Forbidden};
+    };
+    std::vector<Candidate> candidates_;
     std::vector<Component> choices_;
     std::string filter_;
     int first_{};
@@ -27,6 +41,12 @@ class ComponentInspector {
     bool anchored_{};
 
     std::vector<ComponentSource> sources_;
+    static bool hasMaterial(const Component& c) {
+        return c.type.starts_with("UI/") || Authoring::SceneSchema::renderer(c.type);
+    }
+    int replicationRows(const Object& object, const Component& c) const {
+        return ReplicationInspector::extraRows(object, c, [&](auto type) { return find(type); });
+    }
     static std::filesystem::path folder(std::string_view type) {
         return type.starts_with("UI/") ? "src/ui" : "src/scripts/lua";
     }
@@ -58,16 +78,38 @@ class ComponentInspector {
                     choices_.emplace_back(prefix + i->path().lexically_relative(root).generic_string());
             }
         }
-        std::ranges::sort(choices_, {}, &Component::type);
+        std::ranges::sort(choices_, [](const Component& a, const Component& b) {
+            if (a.type == "MeshRenderer" && b.type == a.type)
+                return a.fields.front().text < b.fields.front().text;
+            return a.type < b.type;
+        });
+        candidates_.clear();
+        candidates_.reserve(choices_.size());
+        for (const auto& entry : choices_) {
+            const auto group = ComponentGroups::of(entry.type);
+            candidates_.push_back({group, group == Group::Project ? projectGroups_.section(entry.type) : 0});
+        }
+    }
+
+    void selectGroup(Group group, unsigned section = ProjectGroups::all) {
+        group_ = group;
+        section_ = section;
+        choosingSection_ = false;
+        first_ = 0;
+    }
+    std::string_view groupName() const {
+        if (section_) return projectGroups_.labels[section_];
+        return ComponentGroups::labels[group_];
     }
 
   public:
     bool adding() const { return tab_ == Tab::Add; }
+    bool browsing() const { return tab_ != Tab::Attached; }
     void open() {
         closeChoices();
         scan();
         tab_ = Tab::Add;
-        first_ = 0;
+        selectGroup(Group::All);
         filter_.clear();
     }
 
@@ -78,8 +120,8 @@ class ComponentInspector {
                                                 return std::tolower(a) == std::tolower(b);
                                             }) != text.end();
     }
-    void page(Surface& ui, int x, int top, int width, int count, int rows) {
-        first_ += ui.scroll({x - 12, top, width + 24, std::max(0, ui.height - top - 75)});
+    void page(Surface& ui, int x, int top, int width, int count, int rows, int footer = 75) {
+        first_ += ui.scroll({x - 12, top, width + 24, std::max(0, ui.height - top - footer)});
         first_ = std::clamp(first_, 0, std::max(0, count - rows));
         if (count <= rows)
             return;
@@ -90,6 +132,94 @@ class ComponentInspector {
             first_ = std::min(count - rows, first_ + rows);
         ui.text({x + 50, y, width - 100, 23}, std::to_string(first_ + 1) + " / " + std::to_string(count),
                 Palette::muted, true);
+    }
+    void grid(Surface& ui, const auto& groups, int x, int y, int w, int rows,
+              bool showAll, unsigned selected, auto choose) {
+        const bool attached = tab_ == Tab::Filter;
+        const int columns = w >= (choosingSection_ ? 310 : 260) ? 2 : 1;
+        const int count = groups.distinct + int(showAll);
+        const int width = (w + 4) / columns - 4;
+        page(ui, x, y, w, (count + columns - 1) / columns, rows, attached ? 75 : 114);
+        int index = 0;
+        for (unsigned i = showAll ? 0 : 1; i < groups.counts.size(); ++i) {
+            if (!groups.counts[i]) continue;
+            const int row = index / columns - first_, col = index++ % columns;
+            if (row < 0 || row >= rows) continue;
+            const Box box{x + col * (width + 4), y + row * 30, width, 27};
+            const bool active = attached && selected == i;
+            const bool clicked = ui.button(box, {}, active);
+            ui.text({box.x + 7, box.y, width - 40, box.h}, groups.labels[i]);
+            ui.text({box.x + width - 32, box.y, 30, box.h}, std::to_string(groups.counts[i]),
+                    active ? Palette::text : Palette::secondary, true);
+            if (clicked) {
+                choose(i);
+                first_ = 0;
+                return;
+            }
+        }
+    }
+    void groups(Surface& ui, const ComponentGroups& root, int x, int y, int w, int rows) {
+        if (choosingSection_) {
+            grid(ui, projectGroups_, x, y, w, rows, true, section_, [&](unsigned index) {
+                selectGroup(Group::Project, index);
+                if (tab_ == Tab::Filter) tab_ = Tab::Attached;
+            });
+            return;
+        }
+        grid(ui, root, x, y, w, rows, tab_ == Tab::Filter, group_, [&](unsigned index) {
+            if (index == Group::Project && projectGroups_.enabled()) {
+                choosingSection_ = true;
+                return;
+            }
+            selectGroup(Group(index));
+            if (tab_ == Tab::Filter) tab_ = Tab::Attached;
+        });
+    }
+    ComponentGroups prepare(const Document& doc, const Object& object) {
+        ComponentGroups result;
+        projectGroups_.clearCounts();
+        for (std::size_t i = 0; i < choices_.size(); ++i) {
+            const auto& entry = choices_[i];
+            auto& item = candidates_[i];
+            item.check = Check::Forbidden;
+            if (filter_.empty()) {
+                if (choosingSection_) {
+                    if (item.group != Group::Project) continue;
+                } else if ((group_ != Group::All && group_ != item.group) ||
+                           (section_ && section_ != item.section)) continue;
+            } else if (!matches(entry.type, filter_) &&
+                       !(item.section && projectGroups_.enabled() &&
+                         matches(projectGroups_.labels[item.section], filter_)) &&
+                       !(entry.type == "MeshRenderer" && matches(*entry.fields.front().text, filter_))) continue;
+            item.check = ComponentAttachment::check(doc, object, entry);
+            if (item.check == Check::Forbidden) continue;
+            result.add(item.group);
+            if (choosingSection_ && item.section) projectGroups_.add(item.section);
+        }
+        return result;
+    }
+    void projectShortcuts(Surface& ui, int x, int y, int w) {
+        static constexpr auto ranges = std::to_array<std::string_view>({"A-F", "G-L", "M-R", "S-Z"});
+        std::array<int, ranges.size()> offsets;
+        offsets.fill(-1);
+        // Indices refer to the visible list, including disabled entries.
+        int index = 0;
+        for (std::size_t i = 0; i < choices_.size(); ++i) {
+            if (candidates_[i].check == Check::Forbidden) continue;
+            const auto& type = choices_[i].type;
+            const auto initial = type.empty() ? 0 : std::toupper(static_cast<unsigned char>(type.front()));
+            for (unsigned j = 0; j < ranges.size(); ++j) {
+                if (initial < ranges[j].front() || initial > ranges[j].back()) continue;
+                if (offsets[j] < 0) offsets[j] = index;
+                break;
+            }
+            ++index;
+        }
+        const int width = (w + 4) / int(ranges.size());
+        for (unsigned i = 0; i < ranges.size(); ++i) {
+            if (ui.button({x + int(i) * width, y, width - 4, 24}, ranges[i], false, offsets[i] >= 0))
+                first_ = offsets[i];
+        }
     }
     static std::string number(double value) {
         char buffer[48];
@@ -169,6 +299,9 @@ class ComponentInspector {
                     value.fields = std::move(fields);
                 }
         sources_ = std::move(next);
+        // Section indices belong to one module generation.
+        if (choosingSection_ || section_) selectGroup(Group::All);
+        projectGroups_.bind(sources_);
         for (auto& src : sources_) {
             std::filesystem::path path(src.path);
             path = path.lexically_normal();
@@ -182,13 +315,14 @@ class ComponentInspector {
         materials.close();
         closeChoices();
         tab_ = Tab::Attached;
-        first_ = 0;
+        selectGroup(Group::All);
     }
     void reveal(const Object& object, std::string_view type) {
         reset();
         for (const auto& c : object.components) {
             if (c.type == type) break;
-            first_ += 2 + int(c.fields.size()) + int(c.type.starts_with("UI/"));
+            first_ += 2 + int(c.fields.size()) + int(hasMaterial(c));
+            if (c.type == "NetworkIdentity") first_ += replicationRows(object, c);
         }
     }
     std::string previewRequested, keepRequested, attachmentError;
@@ -200,16 +334,18 @@ class ComponentInspector {
     }
     bool draw(Surface& ui, Document& doc, int x, int w, int top, GameObject* live, std::string& focus,
               std::string& draft, auto&& input, auto&& numeric, auto&& custom) {
-        auto& entries = doc.edit.object()->components;
+        auto& object = *doc.edit.object();
+        auto& entries = object.components;
         const bool edit = !live;
         ui.separator({x - 7, top - 3, w + 14, 3});
-        ui.text({x, top, w - 140, 26}, live ? "Live components" : "Components", Palette::heading);
-        if (ui.button({x + w - 134, top + 1, 134, 24}, tab_ == Tab::Add ? "Cancel" : "+ Add Component",
-                      tab_ == Tab::Add, edit)) {
+        if (!edit) {
+            if (adding()) reset();
+            ui.text({x + w - 134, top + 1, 134, 24}, "Live components", Palette::heading, true);
+        } else if (ui.button({x + w - (adding() ? 72 : 134), top + 1, adding() ? 72 : 134, 24},
+                             adding() ? "Cancel" : "+ Add Component", adding())) {
             if (tab_ == Tab::Add) {
-                tab_ = Tab::Attached;
+                reset();
                 focus.clear();
-                first_ = 0;
             } else {
                 open();
                 focus = "Search";
@@ -217,65 +353,135 @@ class ComponentInspector {
             }
         }
         const int listTop = top + 34;
-        auto hasMaterial = [](const auto& c) {
-            return c.type.starts_with("UI/") || Authoring::SceneSchema::renderer(c.type);
-        };
+        const Box title{x, top + 1, w - (adding() ? 78 : 140), 24};
         if (tab_ == Tab::Add) {
             if (focus == "Search")
                 search(draft);
+            if (group_ == Group::All && !choosingSection_ && filter_.empty()) {
+                ui.text(title, "Groups", Palette::heading);
+            } else {
+                const auto name = !filter_.empty() ? std::string_view("Results") :
+                                  choosingSection_ ? ComponentGroups::labels[Group::Project] : groupName();
+                if (ui.button({x, title.y, 24, 24}, "<")) {
+                    if (filter_.empty()) {
+                        const bool backToProject = group_ == Group::Project && !choosingSection_ && projectGroups_.enabled();
+                        selectGroup(Group::All);
+                        choosingSection_ = backToProject;
+                    }
+                    first_ = 0;
+                    filter_.clear();
+                    draft.clear();
+                    focus = "Search";
+                }
+                ui.text({x + 30, title.y, title.w - 30, 24}, name, Palette::heading);
+            }
             input(listTop, "Search", filter_, "Search");
             if (ui.button({x + w - 58, ui.height - 84, 58, 24}, "+ New", false, edit))
                 createRequested = true;
             if (Editor::project.lua && ui.button({x + w - 124, ui.height - 84, 62, 24}, "+ UI", false, edit))
                 createUIRequested = true;
-            auto available = [&](const auto& entry) {
-                if (ComponentAttachment::check(doc, *doc.edit.object(), entry) == ComponentAttachment::Check::Forbidden) return false;
-                return matches(entry.type, filter_) ||
-                       (entry.type == "MeshRenderer" && matches(*entry.fields.front().text, filter_));
-            };
-            const int count = int(std::ranges::count_if(choices_, available));
+            const auto available = prepare(doc, object);
+            const int count = available.counts[Group::All];
             int rows = std::max(1, (ui.height - listTop - 150) / 30);
-            page(ui, x, listTop + 34, w, count, rows);
+            int itemsTop = listTop + 34;
+            if (count && (group_ == Group::All || choosingSection_) && filter_.empty()) {
+                groups(ui, available, x, itemsTop, w, rows);
+                return true;
+            }
+            if (group_ == Group::Project && filter_.empty() && count > rows && rows > 1) {
+                projectShortcuts(ui, x, itemsTop, w);
+                itemsTop += 30;
+                --rows;
+            }
+            page(ui, x, itemsTop, w, count, rows, 114);
             if (!count)
-                ui.text({x, listTop + 34, w, 24}, "No matching components", Palette::muted);
+                ui.text({x, itemsTop, w, 24}, "No matching components", Palette::muted);
             int index = 0;
-            for (const auto& entry : choices_) {
-                if (!available(entry))
-                    continue;
+            for (std::size_t i = 0; i < choices_.size(); ++i) {
+                const auto check = candidates_[i].check;
+                if (check == Check::Forbidden) continue;
                 int row = index++ - first_;
-                if (row < 0 || row >= rows)
-                    continue;
-                const bool added = ComponentAttachment::check(doc, *doc.edit.object(), entry) == ComponentAttachment::Check::Duplicate;
+                if (row < 0) continue;
+                if (row >= rows) break;
+                const auto& entry = choices_[i];
                 auto label = entry.type;
                 if (entry.type == "MeshRenderer") label += " / " + entry.fields.front().text->substr(7);
-                Box item{x, listTop + 34 + row * 30, w, 27};
-                if (ui.button(item, label + (added ? "  (added)" : ""), false, edit && !added)) {
+                if (check == Check::Duplicate) label += "  (added)";
+                if (check == Check::MissingDependency)
+                    label += "  (needs " + std::string(NetworkAuthoring::required(object, entry.type)) + ")";
+                if (check == Check::SessionExists) label += "  (in scene)";
+                Box item{x, itemsTop + row * 30, w, 27};
+                if (ui.button(item, label, false, edit && check == Check::Available)) {
                     if (auto status = ComponentAttachment::apply(doc, *doc.edit.object(), entry); !status) {
                         attachmentError = status.error();
                         return true;
                     }
-                    tab_ = Tab::Attached;
                     focus.clear();
-                    first_ = int(entries.size()) * 2;
-                    for (const auto& c : entries)
-                        first_ += int(c.fields.size()) + int(hasMaterial(c));
+                    reveal(object, entry.type);
                     break;
                 }
             }
             return true;
         }
+        ComponentGroups attached;
+        projectGroups_.clearCounts();
+        for (const auto& c : entries) {
+            const auto group = ComponentGroups::of(c.type);
+            attached.add(group);
+            if (group == Group::Project && projectGroups_.enabled())
+                projectGroups_.add(projectGroups_.section(c.type));
+        }
+        const bool canFilter = attached.distinct > 1 || projectGroups_.distinct > 1;
+        if (!canFilter || !attached.counts[group_] || (section_ && !projectGroups_.counts[section_]) ||
+            (choosingSection_ && !projectGroups_.distinct)) {
+            if (group_ != Group::All || choosingSection_) selectGroup(Group::All);
+            tab_ = Tab::Attached;
+        }
+        const int rows = std::max(1, (ui.height - listTop - 75) / 30);
+        if (canFilter) {
+            const bool choosing = tab_ == Tab::Filter;
+            if (ui.button(title, {}, choosing)) {
+                if (choosingSection_ && attached.distinct > 1) choosingSection_ = false;
+                else {
+                    tab_ = choosing ? Tab::Attached : Tab::Filter;
+                    choosingSection_ = !choosing && attached.distinct == 1;
+                }
+                first_ = 0;
+            }
+            ui.text({x + 6, title.y, title.w - 23, 24}, choosingSection_ ? "< Project" : groupName());
+            for (int i = 0; i < 4; ++i)
+                ui.fill({x + title.w - 15 + i, title.y + 10 + i, 8 - 2 * i, 1}, Palette::text);
+            if (tab_ == Tab::Filter) {
+                groups(ui, attached, x, listTop, w, rows);
+                return true;
+            }
+        } else if (edit) ui.text(title, "Components", Palette::heading);
         if (entries.empty())
             ui.text({x, listTop, w, 24}, "No added components", Palette::muted);
-        int count = int(entries.size()) * 2;
-        for (const auto& c : entries)
+        auto visible = [&](const Component& c) {
+            return group_ == Group::All || (group_ == ComponentGroups::of(c.type) &&
+                   (!section_ || section_ == projectGroups_.section(c.type)));
+        };
+        const Component* identity{};
+        int extra{}, count = (section_ ? projectGroups_.counts[section_] : attached.counts[group_]) * 2;
+        for (const auto& c : entries) {
+            if (!visible(c)) continue;
             count += int(c.fields.size()) + int(hasMaterial(c));
-        int rows = std::max(1, (ui.height - listTop - 75) / 30);
+            if (c.type == "NetworkIdentity") {
+                identity = &c;
+                extra = replicationRows(object, c);
+                count += extra;
+            }
+        }
         page(ui, x, listTop, w, count, rows);
         int row = -first_;
         for (auto it = entries.begin(); it != entries.end(); ++it) {
             if (row >= rows)
                 break;
-            const int end = std::min(rows, row + 2 + int(it->fields.size()) + int(hasMaterial(*it)));
+            if (!visible(*it)) continue;
+            const bool network = identity == &*it;
+            const bool material = hasMaterial(*it);
+            const int end = std::min(rows, row + 2 + int(it->fields.size()) + int(material) + (network ? extra : 0));
             if (end > 0) {
                 const int start = std::max(0, row);
                 const bool link = edit && it->type.starts_with("UI/");
@@ -295,19 +501,25 @@ class ComponentInspector {
                     if (ui.button({x + w - 69, y + 1, 68, 24}, "Keep", false, canKeep)) keepRequested = it->type;
                 } else if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, !lastLens)) {
                     closeChoices();
+                    if (const auto dep = NetworkAuthoring::dependent(object, it->type); !dep.empty()) {
+                        attachmentError = "Remove " + std::string(dep) + " first";
+                        return true;
+                    }
                     doc.store("Remove " + it->type);
+                    NetworkAuthoring::detach(object, it->type);
                     entries.erase(it);
                     return true;
                 }
             }
             ++row;
-            if (hasMaterial(*it)) {
+            if (material) {
                 if (row >= 0 && row < rows)
                     materials.field(ui, x, listTop + row * 30, w, it->material, edit, it->type);
                 ++row;
             }
             const auto* source = find(it->type);
             for (auto& field : it->fields) {
+                if (network && field.name == "fields") continue;
                 const int fieldRow = row++;
                 if (fieldRow < 0 || fieldRow >= rows)
                     continue;
@@ -373,6 +585,12 @@ class ComponentInspector {
                     anchored_ = true;
                     dropdown_.open(ui.absolute(box), std::max(0, chosen_));
                 }
+            }
+            if (network &&
+                ReplicationInspector::draw(ui, doc, *it, [&](auto type) { return find(type); },
+                                           x, listTop, w, row, rows, edit, attachmentError)) {
+                focus.clear();
+                return true;
             }
             if (row >= 0 && row < rows) {
                 auto* src = find(it->type);

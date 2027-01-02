@@ -67,6 +67,7 @@ struct VulkanFrames::Frame {
     std::vector<Job> jobs;
     std::vector<Pipeline::DrawRange> colorRanges, depthRanges;
     vulkan::SpriteStream sprites;
+    vulkan::Visibility visibility;
     vulkan::GpuTimer timer;
     Commands primary;
     vulkan::WindowCommands cached;
@@ -78,7 +79,9 @@ struct VulkanFrames::Frame {
     VkFence fence{};
     std::uint64_t completion{};
 
-    Frame(VkDevice device, std::size_t count) : sprites(device), primary(device), pools(count), recordingWorkers(count) {}
+    Frame(const VulkanDevice& gpu, std::size_t count)
+        : sprites(gpu.device, gpu.gpuVisibility != GpuVisibility::Off), visibility(gpu), primary(gpu.device),
+          pools(count), recordingWorkers(count) {}
 
     Status init(const VulkanDevice& gpu, bool timeline, bool acquire) {
         if (auto status = primary.init(gpu.family); !status) return status;
@@ -178,7 +181,7 @@ Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
     info_.timelineSemaphore = timeline_ != VK_NULL_HANDLE;
     info_.synchronization2 = gpu_.submit2 != nullptr;
     for (auto& frame : activeFrames()) {
-        frame = std::make_unique<Frame>(gpu_.device, jobs_.workerCount);
+        frame = std::make_unique<Frame>(gpu_, jobs_.workerCount);
         if (auto status = frame->init(gpu_, info_.timelineSemaphore, !display_.embedded); !status) return status;
     }
     return resize(size, mode, nullptr);
@@ -186,6 +189,7 @@ Status VulkanFrames::init(VkExtent2D size, PresentMode mode) {
 
 VkDeviceSize VulkanFrames::targetBytes() const noexcept {
     VkDeviceSize result{};
+    for (const auto& frame : frames_) if (frame) result += frame->visibility.bytes();
     if (graph_) result += graph_->targetBytes();
     if (post_) result += post_->targetBytes();
     for (const auto& target : targets_) result += target.depth.bytes + target.color.bytes;
@@ -353,7 +357,7 @@ Status VulkanFrames::resize(VkExtent2D size, PresentMode mode, const FrameStyle*
         return {};
     }
     if (!pipeline_ || reroute || oldFormat != colorFormat_ || oldDepth != depthFormat_ || oldSamples != samples_) {
-        pipeline_ = std::make_unique<Pipeline>(gpu_.device);
+        pipeline_ = std::make_unique<Pipeline>(gpu_.device, gpu_.pipelineCache.get());
         auto status = pipeline_->init(colorFormat_, textureLayout_, depthFormat_, samples_, offscreen || display_.embedded);
         if (!status) return status;
     }
@@ -420,8 +424,11 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
     };
     Pipeline* colorPipeline = pipeline_.get();
     bool clearDepth = true;
+    if (auto status = frame.visibility.prepare(frame.sprites, quads, *textures, display_.extent); !status)
+        return status;
     const DrawSource source{display_.extent, quads, *textures, frame.sprites.buffer(),
-                            frame.sprites.meshOffset(), frame.sprites.indexOffset()};
+                            frame.sprites.meshOffset(), frame.sprites.indexOffset(),
+                            frame.visibility.size() ? &frame.visibility : nullptr};
     const bool adaptive = jobs_.workerCount > 1 && jobs_.adaptive();
     const auto workload = adaptive ? std::bit_width(runs.size()) : 0;
     if (workload != workload_) {
@@ -544,6 +551,7 @@ Status VulkanFrames::record(WindowId window, std::span<const Quad> quads, const 
             textures->shadows().record(frame.command);
         }
     }
+    frame.visibility.record(frame.command);
     const auto color = clearColor(colorFormat_, background);
     const auto execute = [&](const Frame::Scene& scene) {
         if (profile) frame.timer.scene(frame.command, scene.first, scene.count);

@@ -10,10 +10,18 @@ set(packet "${root}/bin/lit.ashader")
 file(MAKE_DIRECTORY "${root}/assets/modules")
 file(WRITE "${module}" "public float light(float t) { return t * 0.7; }")
 file(WRITE "${root}/assets/constants.slangh" "static const float density = 0.5;")
+set(variant "${root}/assets/detailed.avariant")
+set(specialized "${root}/bin/detailed.ashader")
+file(WRITE "${variant}" [=[{"source":"lit.slang","defines":{"DETAIL":2}}]=])
 file(WRITE "${source}" [=[
 import lighting;
 #include "constants.slangh"
+#if DETAIL == 2
+uniform float detailGain;
+#define intensity detailGain
+#else
 uniform float intensity;
+#endif
 float4 shade(float2 uv, float4 tint) {
     return albedo.Sample(uv) * tint * light(density * intensity) * (1.0 + fwidth(uv.x) + 0.001 * alphaFragCoord.w);
 }
@@ -50,7 +58,7 @@ endfunction()
 build()
 file(GLOB_RECURSE deployed RELATIVE "${root}/bin" "${root}/bin/*")
 file(READ "${packet}" header LIMIT 8 HEX)
-if(NOT header STREQUAL "4153484103000000" OR NOT deployed STREQUAL "lit.ashader")
+if(NOT header STREQUAL "4153484103000000" OR NOT deployed STREQUAL "detailed.ashader;lit.ashader")
     message(FATAL_ERROR "Expected only a v3 packet: ${deployed}, ${header}")
 endif()
 file(STRINGS "${packet}" tint REGEX "^#version |vec4 alphaTint;")
@@ -62,10 +70,30 @@ endforeach()
 if(NOT interfaces STREQUAL expected)
     message(FATAL_ERROR "Unexpected alphaTint interpolation in ${packet}:\n${interfaces}")
 endif()
+file(STRINGS "${specialized}" detail REGEX "detailGain")
+if(NOT detail)
+    message(FATAL_ERROR "Missing reflected variant parameter")
+endif()
 file(SHA256 "${packet}" before)
+file(SHA256 "${specialized}" variant_before)
+file(WRITE "${variant}" [=[{"source":"lit.slang","defines":{"ALPHA_GL":1}}]=])
+build("Invalid Slang variant definition")
+file(WRITE "${variant}" [=[{"source":"../lit.slang","defines":{"DETAIL":1}}]=])
+build("Expected a local Slang source")
+file(WRITE "${variant}" [=[{"source":"lit.slang","defines":{"DETAIL":0}}]=])
+build()
+file(SHA256 "${specialized}" variant_after)
+if(variant_before STREQUAL variant_after)
+    message(FATAL_ERROR "A changed variant did not recompile")
+endif()
 file(WRITE "${module}" "public float light(float t) { return t * 0.3; }")
 build()
 file(SHA256 "${packet}" after)
+file(SHA256 "${specialized}" variant_new)
+if(variant_after STREQUAL variant_new)
+    message(FATAL_ERROR "A changed Slang import did not update the variant")
+endif()
+file(REMOVE "${variant}")
 if(before STREQUAL after)
     message(FATAL_ERROR "A changed Slang import failed to trigger recompilation")
 endif()

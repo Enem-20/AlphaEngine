@@ -1,6 +1,8 @@
 #include <Alpha/Contracts/IO.hpp>
 #include "import/ImportCache.hpp"
 #include "import/SplineImport.hpp"
+#include "import/TextureBake.hpp"
+#include <Alpha/Engine/Authoring/ImageDecode.hpp>
 #include <Alpha/Engine/Authoring/AnimationHeader.hpp>
 #include <Alpha/Engine/Authoring/AnimationImport.hpp>
 #include <Alpha/Engine/Authoring/CharacterImpostor.hpp>
@@ -14,6 +16,21 @@ struct Converter {
     Path root;
     Settings options;
     bool compact{};
+
+    Status texture(Batch& batch,const Path& file) const {
+        auto source = assetBytes(root/file,64u<<20);
+        if (!source) return fail(source.error());
+        auto image = decodeImage(*source);
+        if (!image) return fail(image.error());
+        auto mode = options.textureCompression == "bc" ? TextureEncoding::Bc1 :
+                    options.textureCompression == "etc2" ? TextureEncoding::Etc2 : TextureEncoding::Rgba8;
+        const auto n = std::size_t(image->width) * image->height * 4;
+        auto encoded = texture_levels::bake::texture({image->pixels.get(), n}, image->width, image->height, mode);
+        if (encoded.empty()) return fail("Cannot prepare texture levels");
+        auto destination = file.lexically_relative("imports").replace_extension(".atex");
+        batch.files["assets/"+utf8(destination)] = std::move(encoded);
+        return {};
+    }
 
     bool bakeLods() const { return !compact && options.generateLods; }
     void levels(Batch& batch,const ModelImport::Buffer& mesh) const {
@@ -209,6 +226,7 @@ struct Converter {
     Status convert(Batch& batch,const std::string& key) const {
         auto file=path(key), input=root/file;
         if (!local(root,file)) return fail("Expected a local import");
+        if (key.starts_with("imports/textures/") && ModelImport::image(file)) return texture(batch,file);
         if (key.ends_with(".anim.json")) {
             auto bytes=assetBytes(input,16u<<20);
             if (!bytes) return fail(bytes.error());
@@ -272,7 +290,8 @@ Status run(const Path& root,const Path& output,Text platform,const Path& executa
     if (auto s=converter.options.read(root,platform); !s) return s;
     const auto& o=converter.options;
     auto profile=Json::Codec{}.serialize(Json::Array{platform,o.scale,o.flipV,o.textures,o.materials,o.includeModels,
-                                                    o.fps,o.maxVertices,o.maxBones,o.influences,o.generateLods});
+                                                    o.fps,o.maxVertices,o.maxBones,o.influences,o.generateLods,
+                                                    o.textureCompression});
     if (!profile) return fail(profile.error());
     Cache cache(root,output,"v1:"+digest(executable)+":"+*profile);
     if (auto status=SplineImport::run(root,cache); !status) return status;
@@ -288,7 +307,10 @@ Status run(const Path& root,const Path& output,Text platform,const Path& executa
             const auto& full=it->path();
             auto key=utf8(full.lexically_relative(root));
             if (key.find_first_of("\r\n;\\")!=key.npos) return fail("Unsupported import file name");
-            if (key.ends_with(".anim.json")) clips.push_back(key);
+            if (key.starts_with("imports/textures/") && ModelImport::image(full)) {
+                if (o.textures && !converter.compact && platform!="megadrive" && platform!="dos" && platform!="win98")
+                    others.push_back(std::move(key));
+            } else if (key.ends_with(".anim.json")) clips.push_back(key);
             else if (folder!="assets/animations") {
                 auto ext=AnimationImport::extension(full);
                 if (folder=="assets/models") {

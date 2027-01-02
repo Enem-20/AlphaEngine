@@ -12,6 +12,59 @@ using namespace Alpha::Engine;
 using namespace Alpha::Engine::Render;
 
 namespace {
+void gpuVisibilityPlans() {
+    constexpr auto threshold = MeshVisibility::minimumInstances;
+    city::District city;
+    auto frame = city.submit(true, true, threshold);
+    CHECK(city.frame.visibility.size() == 1);
+    const auto& plan = city.frame.visibility.front();
+    CHECK(plan.grid && plan.grid == city.frame.visibilityGrid.get());
+    CHECK(plan.lodDistance == 10 && plan.half.x > 0);
+    for (unsigned i = 0; i < plan.levels.size(); ++i) {
+        CHECK(plan.levels[i]);
+        CHECK((*plan.levels[i])->indices.size() == city.geometry[i+2].indices.size());
+    }
+    unsigned deferred{};
+    for (const auto& item : frame) {
+        if (item.id <= 2) CHECK(!item.gpuVisibility);
+        else {
+            CHECK(item.gpuVisibility == &plan && plan.grid->matches(item.pass, item.visibility));
+            ++deferred;
+        }
+    }
+    CHECK(deferred == threshold);
+    const auto before = plan.grid->depth;
+    city.submit(true, true, threshold, 2.f);
+    CHECK(city.frame.visibility.size() == 1 && city.frame.visibility.front().grid);
+    CHECK(before != city.frame.visibility.front().grid->depth);
+    city.submit(false, true, threshold);
+    CHECK(city.frame.visibility.size() == 1 && !city.frame.visibility.front().grid);
+    // Small batches and non-compute devices stay on the CPU.
+    city.submit(true, true, threshold - 1);
+    CHECK(city.frame.visibility.empty());
+    const auto fallback = city.submit(true, false, threshold);
+    CHECK(city.frame.visibility.empty() && fallback.size() < threshold);
+    for (const auto& item : fallback) CHECK(!item.gpuVisibility);
+
+    constexpr auto count = MeshVisibility::automaticInstances;
+    for (bool mixed : {false, true}) {
+        city.frame.discard();
+        auto& items = city.frame.shards[0].quads;
+        city.meshes.camera(0, 1, Camera3D{90}, {});
+        const MeshRenderer source{{city.names[1]}};
+        for (unsigned i = 0; i < count; ++i) {
+            const auto length = mixed && i%2 == 0 ? 100.f : 1.f;
+            city.meshes.add(0, i, source, {.position={0,0,-200.f-i*.01f}, .scale={1,1,length}});
+            items.push_back(Quad{.id=i+1, .blend=MaterialBlend::Opaque});
+        }
+        const RenderQuality quality{.autoLod=true, .batchInstances=true, .lodDistance=10};
+        MUST(city.meshes.begin(city.host, city.frame, {}, quality, GpuVisibility::Auto));
+        MUST(city.meshes.finish(city.host, city.frame, quality, true));
+        CHECK(city.frame.visibility.size() == (mixed ? 1u : 0u));
+        for (const auto& item : items) CHECK(bool(item.gpuVisibility) == mixed);
+    }
+}
+
 Drawable triangle() {
     Drawable mesh{.space = "screen"};
     const auto a = MUST(mesh.addVertex(-1, 0, 0, 0, 0));
@@ -576,6 +629,7 @@ void invalidDrawables(Host host) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--city") { city::report(); return 0; }
+    gpuVisibilityPlans();
     saveScene({});
 #if ALPHA_DOCUMENT_FORMATS
     saveScene("json");

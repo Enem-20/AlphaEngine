@@ -82,8 +82,17 @@ struct ScenePresentation {
 #else
             const auto& area = view;
 #endif
-            for (unsigned i = 0; i < scene.count; ++i) {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+            const auto clipSlots = objects.objectCount();
+#else
+            const auto clipSlots = scene.count;
+#endif
+            for (unsigned i = 0; i < clipSlots; ++i) {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+                const auto* clip = i < scene.count ? scene.objects[i].clip : objects.spriteClip(i);
+#else
                 const auto* clip = scene.objects[i].clip;
+#endif
                 if (!clip) continue;
                 auto* item = objects.object(runtime, i);
                 if (!item || !item->active()) continue;

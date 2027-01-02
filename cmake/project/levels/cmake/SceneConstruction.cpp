@@ -4,6 +4,43 @@
 #endif
 
 namespace Gameplay {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+Alpha::Engine::Status Scenes::Instance::ReplicaHooks::attach(Object& object, Object* parent, bool restoring) {
+    using namespace Alpha::Engine;
+    const auto* metadata = object.getComponent<Net::NetworkReplica>();
+    const unsigned slot = metadata ? scene.replicas.index(metadata->sourceId) : ~0u;
+    if (slot >= level.count || !scene.ids[slot]) return fail("Unknown local network template");
+    const auto& placement = level.objects[slot];
+    if ((placement.parent >= 0) != bool(parent)) return fail("Invalid replica parent");
+    auto* prototype = runtime.findObject(scene.ids[slot]);
+    if (!prototype) return fail("Missing network template");
+    const bool follows = parent && Layout::canvasSpace(placement.role) ==
+                                  Layout::canvasSpace(level.objects[placement.parent].role);
+    scene.replicas.add(slot, object.id(), parent, prototype->getComponent<NetworkTransform>(), follows);
+    ++revision;
+    for (unsigned i = 0; i < placement.componentCount; ++i) {
+        const auto& part = placement.components[i];
+        const std::string_view type = part.name();
+        // Saved behaviours already belong to the restored ECS object.
+        if (!restoring && type.starts_with("Lua/"))
+            if (auto s = Layout::configure(part, &object); !s) return s;
+#if ALPHA_SCENE_UI
+        if (type.starts_with("UI/"))
+            if (auto s = scene.ui.mount(runtime, object.id(), part); !s) return s;
+#endif
+    }
+    return {};
+}
+
+void Scenes::Instance::ReplicaHooks::removing(Object& object) {
+    scene.replicas.remove(object.id());
+#if ALPHA_SCENE_UI
+    std::erase_if(scene.ui.screens, [&](const auto& screen) { return screen.owner == object.id(); });
+#endif
+    ++revision;
+}
+#endif
+
 Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Placement& placement,
                                              unsigned slot, bool defaults) {
     auto object = runtime.createPersistentObject(placement.name);
@@ -83,6 +120,15 @@ Alpha::Engine::Status Scenes::Instance::spawn(Runtime& runtime, const Layout::Pl
         const auto& component = placement.components[i];
 #if ALPHA_EDITOR
         if (component.type == "Primitive3D" && placement.secondary) continue;
+#endif
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        if (replicas.prototype(slot == ~0u ? size - 1 : slot)) {
+            const std::string_view type = component.name();
+            if (type.starts_with("Lua/") || type.starts_with("UI/")) {
+                if (auto status = Layout::configure(component, nullptr); !status) return status;
+                continue;
+            }
+        }
 #endif
         if (auto status = Layout::configure(component, *object); !status)
             return status;

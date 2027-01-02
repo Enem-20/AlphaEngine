@@ -20,7 +20,7 @@ public:
     Pipeline pipeline;
 
     WindowPass(const VulkanDevice& gpu, VkExtent2D extent, VkFormat color, VkFormat depth, std::size_t count)
-        : gpu_(gpu), extent_(extent), color_(color), depth_(depth), targets_(count), pipeline(gpu.device) {}
+        : gpu_(gpu), extent_(extent), color_(color), depth_(depth), targets_(count), pipeline(gpu.device, gpu.pipelineCache.get()) {}
     WindowPass(const WindowPass&) = delete;
     WindowPass& operator=(const WindowPass&) = delete;
     ~WindowPass() { clearTargets(); }

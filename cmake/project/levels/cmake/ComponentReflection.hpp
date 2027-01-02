@@ -1,6 +1,12 @@
 #pragma once
 
 #include "PropertySchema.hpp"
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+#include <Alpha/Engine/Levels/Geometry.hpp>
+#include <Alpha/Engine/MeshRenderer.hpp>
+#include <Alpha/Engine/MeshTint.hpp>
+#include <Alpha/Engine/SceneReplication.hpp>
+#endif
 #include <Alpha/Engine/AudioScene.hpp>
 #include <Alpha/Engine/PhysicsComponents.hpp>
 #if ALPHA_EDITOR || ALPHA_SCENE_NPCS
@@ -48,6 +54,14 @@
 
 namespace Gameplay::Layout {
 inline void componentTypes(auto&& visit) {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+    visit.template operator()<NetworkIdentity>("NetworkIdentity");
+    visit.template operator()<NetworkTransform>("NetworkTransform");
+    visit.template operator()<NetworkAnimator>("NetworkAnimator");
+    visit.template operator()<NetworkPrefab>("NetworkPrefab");
+    visit.template operator()<NetworkPrediction>("NetworkPrediction");
+    visit.template operator()<NetworkSession>("NetworkSession");
+#endif
     visit.template operator()<Camera3D>("Camera3D");
 #if ALPHA_SCENE_CAMERA_RIG || ALPHA_EDITOR
     visit.template operator()<Alpha::Engine::CameraRig3D>("CameraRig3D");
@@ -171,6 +185,73 @@ inline void componentTypes(auto&& visit) {
     visit.template operator()<Components::Spin>("Spin");
 #endif
 }
+
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+template<class T> consteval bool networkComponent() {
+    if constexpr (std::same_as<T, Physics::RigidBody2D> || std::same_as<T, Physics::RigidBody3D>) return true;
+#if ALPHA_HAS_STATIC_REFLECTION
+    return std::meta::parent_of(std::meta::dealias(^^T)) == ^^Gameplay::Components;
+#else
+    return std::same_as<T, Components::Health> || std::same_as<T, Components::PlayerInput> ||
+           std::same_as<T, Components::SceneExit> || std::same_as<T, Components::Velocity> ||
+           std::same_as<T, Components::Spin>;
+#endif
+}
+
+template<class T> constexpr void networkMembers(auto visit) {
+#if ALPHA_HAS_STATIC_REFLECTION
+    Net::visitNetworkFields<T>(visit);
+#else
+    if constexpr (requires { T::networkFields(visit); }) T::networkFields(visit);
+    else if constexpr (std::same_as<T, Components::Health>) visit.template operator()<&T::hp>("hp");
+    else if constexpr (std::same_as<T, Components::PlayerInput>) visit.template operator()<&T::player>("player");
+    else if constexpr (std::same_as<T, Components::SceneExit>) visit.template operator()<&T::enabled>("enabled");
+    else if constexpr (std::same_as<T, Components::Velocity> || std::same_as<T, Components::Spin>) {
+        visit.template operator()<&T::x>("x");
+        visit.template operator()<&T::y>("y");
+        visit.template operator()<&T::z>("z");
+    } else if constexpr (std::same_as<T, Physics::RigidBody2D> || std::same_as<T, Physics::RigidBody3D>) {
+        visit.template operator()<&T::fixed>("fixed");
+        if constexpr (std::same_as<T, Physics::RigidBody2D>) visit.template operator()<&T::circle>("circle");
+        else visit.template operator()<&T::sphere>("sphere");
+        visit.template operator()<&T::capsule>("capsule");
+        visit.template operator()<&T::lockRotation>("lockRotation");
+        visit.template operator()<&T::gravity>("gravity");
+        visit.template operator()<&T::density>("density");
+        visit.template operator()<&T::friction>("friction");
+        visit.template operator()<&T::restitution>("restitution");
+        visit.template operator()<&T::damping>("damping");
+        visit.template operator()<&T::vx>("vx");
+        visit.template operator()<&T::vy>("vy");
+        if constexpr (std::same_as<T, Physics::RigidBody3D>) visit.template operator()<&T::vz>("vz");
+    }
+#endif
+}
+
+template<class T> constexpr void replicatedFields(auto visit) {
+    if constexpr (networkComponent<T>())
+        networkMembers<T>([&]<auto...>(std::string_view name) { visit(name); });
+}
+
+inline Status bindReplication(Net::SceneReplication& plan, GameObject& object, unsigned sourceId, unsigned parentId = 0) {
+    return plan.add(object, sourceId, [](auto& fields) {
+        // Scene construction creates visual components from placements. They
+        // are local prefab defaults and never come from a network payload.
+        fields.template local<Rectangle>();
+        fields.template local<MeshRenderer>();
+        fields.template local<MeshTint>();
+        fields.template local<Levels::Primitive3D>();
+        fields.template local<Levels::PrimitiveMaterial>();
+        fields.template local<Material>();
+        componentTypes([&]<class T>(const char* name) {
+            if constexpr (networkComponent<T>())
+                fields.template component<T>(name, [](auto visit) { networkMembers<T>(visit); });
+            else
+                fields.template local<T>();
+        });
+    }, parentId);
+}
+#endif
 
 #if ALPHA_HAS_STATIC_REFLECTION
 template <std::meta::info... Members> consteval const char* propertyName() {

@@ -195,6 +195,7 @@ Status Meshes::resolve(const MeshServices& services, Snapshot& scene, std::span<
 }
 
 void Meshes::reset() {
+    gpuVisibility_ = false;
     lighting_.clear();
     for (auto& bin : bins_) {
         bin.last = nullptr;
@@ -248,6 +249,24 @@ Status Meshes::Levels::prepare(const MeshServices& services, const Model& model,
     return {};
 }
 
+// A homogeneous LOD costs one direct draw. Mixed distant L2/L3 geometry
+// needs a second opaque sort after depth ordering. Probe adjacent objects
+// throughout a large group using the bounds already computed by project().
+bool Meshes::Batch::mixedSkyline(std::span<const MeshDraw> meshes, float distance) const noexcept {
+    constexpr unsigned pairs = 32;
+    static_assert(MeshVisibility::automaticInstances >= 2 * pairs);
+    unsigned changes{};
+    for (unsigned i = 0; i < pairs; ++i) {
+        const auto index = i * (instances.size() / pairs);
+        if (instances[index].small == instances[index+1].small) continue;
+        const auto& a = meshes[offset + index];
+        const auto& b = meshes[offset + index + 1];
+        if (a.rowW[3] >= distance * 9 && b.rowW[3] >= distance * 9 && a.rowW[3] != b.rowW[3] &&
+            std::isfinite(a.minimumAspect) && std::isfinite(b.minimumAspect)) ++changes;
+    }
+    return changes >= pairs / 4;
+}
+
 void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame* frame) {
     const auto* trace = FrameCapture::world(frame);
     if (q.occlusion) {
@@ -262,9 +281,59 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame
             }
         }
     }
+    const VisibilityGrid* grid{};
     for (const auto& batch : batches_) {
         auto& [key, slot] = *active_[batch.model].slot;
         const bool simplify = q.autoLod && slot.levels;
+        if (batch.gpuPlan) {
+            auto& items = scene.shards[batch.worker].quads;
+            const auto& first = items[batch.instances.front().index];
+            // Materials have now resolved. A changed shader or a custom stream
+            // can move vertices, so only defer complete built-in opaque groups.
+            if (std::ranges::all_of(batch.instances, [&](const Instance& entry) {
+                const auto& item = items[entry.index];
+                return !entry.screen && !entry.manualLod && !item.shader && !item.mesh->stream &&
+                    !item.overlayWindow && item.renderTexture == UINT32_MAX && item.blend == MaterialBlend::Opaque &&
+                    item.state == RasterState{} && item.pass == first.pass && item.visibility == first.visibility &&
+                    (!autoVisibility_ || (item.texture == first.texture && item.filter == first.filter));
+            })) {
+                if (scene.visibility.empty()) {
+                    scene.visibility.reserve(scene.meshes.size() / MeshVisibility::minimumInstances);
+                    if (q.occlusion) grid = occlusion_.exportGrid(scene.visibilityGrid);
+                }
+                const auto* depth = grid && grid->matches(first.pass, first.visibility) ? grid : nullptr;
+                // Shards of one model become interleaved after the depth sort.
+                // Share their plan so worker boundaries never split the draw.
+                auto& saved = active_[batch.model].visibility;
+                if (saved != UINT32_MAX && scene.visibility[saved].grid == depth) {
+                    for (const auto& entry : batch.instances) items[entry.index].gpuVisibility = &scene.visibility[saved];
+                    continue;
+                }
+                saved = static_cast<std::uint32_t>(scene.visibility.size());
+                auto& plan = scene.visibility.emplace_back();
+                plan.center = slot.bounds.center();
+                plan.half = slot.bounds.half();
+                plan.grid = depth;
+                if (simplify) {
+                    static_assert(StaticMeshLod::importedLevels == std::tuple_size_v<decltype(plan.levels)>);
+                    for (unsigned i = 0; i < plan.levels.size(); ++i) {
+                        auto& asset = slot.levels->assets[i];
+                        if (!asset) continue;
+                        const auto index = (i + 1) * active_.size() + batch.model;
+                        if (index >= scene.models.size()) scene.models.resize(index + 1);
+                        if (!scene.models[index]) scene.models[index] = asset;
+                        plan.levels[i] = &scene.models[index];
+                        plan.lodDistance = q.lodDistance;
+                    }
+                }
+                for (const auto& entry : batch.instances) items[entry.index].gpuVisibility = &plan;
+                continue;
+            }
+            if (!autoVisibility_) for (auto& entry : batch.instances) {
+                auto& mesh = *items[entry.index].mesh;
+                mesh.minimumAspect = slot.bounds.minimumAspect(mesh, &entry.small);
+            }
+        }
         if (!q.occlusion && !simplify) continue;
         std::array<const Asset<Model>*, StaticMeshLod::importedLevels> resolved{};
         for (const auto& instance : batch.instances) {
@@ -307,7 +376,7 @@ void Meshes::optimize(Snapshot& scene, const RenderQuality& q, const RenderFrame
 Status Meshes::finish(const Host& host, Snapshot& scene, const RenderQuality& q, bool accepted,
                       const BakedLighting3D* bake) {
     Status status{};
-    if (accepted && (q.autoLod || q.occlusion)) optimize(scene, q, host.frame);
+    if (accepted && (q.autoLod || q.occlusion || gpuVisibility_)) optimize(scene, q, host.frame);
     if (accepted && q.advanced()) {
         status = lighting_.finish(scene, host, q, [&](auto visit) {
             for (const auto& batch : batches_) {
@@ -399,6 +468,9 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     if (q.autoLod) scene.models.reserve(active_.size() * (1 + StaticMeshLod::importedLevels));
     scene.models.resize(active_.size());
     scene.meshes.resize(total);
+    scene.visibility.clear();
+    const auto minimum = autoVisibility_ ? MeshVisibility::automaticInstances : MeshVisibility::minimumInstances;
+    gpuVisibility_ = gpuVisibility_ && total >= minimum;
     scene.irradiance.clear();
     if (!total) return {};
     auto loadModel = [&](std::size_t i) noexcept -> Status {
@@ -488,11 +560,18 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
     const bool sampleFaces = lighting_.enabled() && !q.advanced();
     if (sampleFaces) scene.irradiance.resize(total);
     auto project = [&](std::size_t i) noexcept -> Status {
-        const auto& batch = batches_[i];
+        auto& batch = batches_[i];
         auto& items = scene.shards[batch.worker].quads;
         auto out = batch.offset;
         const auto& slot = active_[batch.model].slot->second;
         const bool skyline = slot.levels && slot.levels->assets[2];
+        batch.gpuPlan = gpuVisibility_ && slot.bounds.valid() && batch.instances.size() >= minimum &&
+                        (!autoVisibility_ || (skyline && slot.levels->assets[1]));
+        const bool deferBounds = batch.gpuPlan && !autoVisibility_;
+        const bool sharedBasis = !deferBounds && slot.bounds.valid() && slot.bounds.centered() &&
+                                 viewport == RenderFrame::MeshViewport{} && projections_.cameras.empty();
+        MeshBounds::Radii radii{};
+        const MeshDraw* basis{};
         for (auto& [index, transform, screen, manualLod, small] : batch.instances) {
             auto euler = transform.rotation;
             const auto scale = transform.scale;
@@ -513,7 +592,16 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
             const auto& [camera, eye, focal] = projections_.camera(items[index].pass);
             if (focal == 0) return fail("Camera3D verticalFov must be between 0 and 180 degrees");
             const Vec3 delta{p.x - eye.x, p.y - eye.y, p.z - eye.z};
-            if (!euler.x && !euler.y && !euler.z) {
+            const bool identity = !euler.x && !euler.y && !euler.z;
+            const bool reuse = sharedBasis && identity && scale.x == 1 && scale.y == 1 && scale.z == 1;
+            if (reuse && basis) {
+                mesh = {basis->model, basis->rowX, basis->rowY, basis->rowW};
+                mesh.rowX[3] = dot(camera[0], delta) * focal;
+                mesh.rowY[3] = dot(camera[1], delta) * -focal;
+                mesh.rowW[3] = -dot(camera[2], delta);
+                if (!std::isfinite(mesh.rowX[3]) || !std::isfinite(mesh.rowY[3]) || !std::isfinite(mesh.rowW[3]))
+                    return fail("Non-finite 3D transform or camera projection");
+            } else if (identity) {
                 auto row = [&](Vec3 axis, float factor) {
                     return std::array{axis.x * scale.x * factor, axis.y * scale.y * factor,
                                       axis.z * scale.z * factor, dot(axis, delta) * factor};
@@ -533,15 +621,24 @@ Status Meshes::prepare(const MeshServices& services, Snapshot& scene, std::span<
                     mesh.rowY[i] = mesh.rowY[i] * viewport.scale + mesh.rowW[i] * viewport.y;
                 }
             }
-            if (!finite(mesh.rowX) || !finite(mesh.rowY) || !finite(mesh.rowW))
-                return fail("Non-finite 3D transform or camera projection");
+            if (!reuse || !basis) {
+                if (!finite(mesh.rowX) || !finite(mesh.rowY) || !finite(mesh.rowW))
+                    return fail("Non-finite 3D transform or camera projection");
+                if (reuse) {
+                    basis = &mesh;
+                    radii = slot.bounds.radii(mesh);
+                }
+            }
             items[index].mesh = &mesh;
-            mesh.minimumAspect = slot.bounds.minimumAspect(mesh, skyline ? &small : nullptr);
+            if (reuse)
+                mesh.minimumAspect = radii.aspect({mesh.rowX[3],mesh.rowY[3],mesh.rowW[3]}, skyline ? &small : nullptr);
+            else if (!deferBounds) mesh.minimumAspect = slot.bounds.minimumAspect(mesh, skyline ? &small : nullptr);
             items[index].z = mesh.rowW[3];
             if (sampleFaces && std::isfinite(mesh.minimumAspect))
                 lighting_.apply(batch.worker,items[index],transform,eye,
                                 active_[batch.model].slot->second.bounds,scene.irradiance[out-1]);
         }
+        if (batch.gpuPlan && autoVisibility_) batch.gpuPlan = batch.mixedSkyline(scene.meshes, q.lodDistance);
         return {};
     };
     if (batches_.size() == 1 || (!sampleFaces && total <= 128)) {

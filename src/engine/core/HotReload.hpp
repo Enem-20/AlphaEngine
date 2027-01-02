@@ -104,10 +104,11 @@ private:
             ext = std::string_view(buffer, suffix.size());
         }
         if (ext == ".lua") return lua;
-        if (ext == ".ashader" || ext == ".slang" || ext == ".slangh" || ext == ".shade") return shaders;
+        if (ext == ".ashader" || ext == ".slang" || ext == ".slangh" || ext == ".shade" || ext == ".avariant")
+            return shaders;
         if (ext == ".fnt" || (ext == ".png" && (path.substr(0, dot) == "ui/FiraSans" ||
                 path.starts_with("fonts/") || path.starts_with("ui/fonts/")))) return fonts;
-        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp") return textures;
+        if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".atex") return textures;
         if (ext == ".mat" || ext == ".materials") return materials;
         if (ext == ".obj" || ext == ".fbx") return models;
         if (ext == ".wav") return audio;

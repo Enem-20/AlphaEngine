@@ -58,11 +58,17 @@ constexpr const char* backendName(GraphicsBackend backend) noexcept {
     return "unknown";
 }
 
+enum class GpuVisibility : std::uint8_t { Auto, Off, On };
+
 struct GraphicsOptions {
     GraphicsBackend backend = GraphicsBackend::Auto;
     bool timelineSemaphore = true;
     bool synchronization2 = true;
     bool bindlessTextures = true;
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+    GpuVisibility gpuVisibility{GpuVisibility::Auto};
+    std::uint32_t textureBudgetMiB{};
+#endif
 };
 
 #if __has_include(<string_view>)
@@ -73,7 +79,13 @@ struct GraphicsOptions {
     if (name == "ps1") return GraphicsOptions{PlayStation, false, false, false};
 #endif
     if (name == "vulkan") return GraphicsOptions{Vulkan};
-    if (name == "vk10") return GraphicsOptions{Vulkan, false, false, false};
+    if (name == "vk10") {
+        GraphicsOptions options{Vulkan, false, false, false};
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+        options.gpuVisibility = GpuVisibility::Off;
+#endif
+        return options;
+    }
     if (name == "opengl") return GraphicsOptions{OpenGL};
     if (name == "gl33") return GraphicsOptions{OpenGL33};
     if (name == "gl32") return GraphicsOptions{OpenGL32};

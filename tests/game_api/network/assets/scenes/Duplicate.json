@@ -1,0 +1,15 @@
+{
+  "name": "Duplicate",
+  "objects": [
+    {"name": "First", "id": 42, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkIdentity", "fields": []},
+      {"type": "NetworkTransform", "fields": []}
+    ]},
+    {"name": "Second", "id": 35, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkIdentity", "fields": [{"name": "networkId", "value": 42}]},
+      {"type": "NetworkTransform", "fields": []}
+    ]}
+  ]
+}

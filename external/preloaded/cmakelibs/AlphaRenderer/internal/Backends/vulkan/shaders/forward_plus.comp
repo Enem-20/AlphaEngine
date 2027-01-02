@@ -1,0 +1,44 @@
+#version 450
+#include "../ForwardPlusTiles.hpp"
+
+layout(local_size_x = ALPHA_LIGHT_GROUP, local_size_y = ALPHA_LIGHT_GROUP) in;
+layout(set=0, binding=0, std430) readonly buffer Lights { vec4 spheres[]; };
+layout(set=0, binding=1, std430) readonly buffer Depths { vec2 intervals[]; };
+layout(set=0, binding=2, std430) writeonly buffer Masks { uint masks[]; };
+layout(push_constant) uniform View {
+    vec2 extent;
+    float count;
+    float signedFocal; // Positive when a tile depth interval is supplied.
+} view;
+
+void main() {
+    uvec2 tiles = alphaLightTiles(uvec2(view.extent));
+    uvec2 tile = gl_GlobalInvocationID.xy;
+    uint block = tile.y / tiles.y;
+    tile.y %= tiles.y;
+    if (tile.x >= tiles.x || alphaLightWord(tile, tiles, block) >= masks.length()) return;
+
+    vec2 p = vec2(tile * ALPHA_LIGHT_TILE);
+    vec2 q = min(p + ALPHA_LIGHT_TILE, view.extent);
+    vec4 slopes = (vec4(p, q) * 2.0 - view.extent.xyxy) / (abs(view.signedFocal) * view.extent.y);
+    vec4 lengths = sqrt(1.0 + slopes * slopes);
+    vec2 depth = vec2(0.0, 3.402823e38);
+    if (view.signedFocal > 0.0) {
+        vec2 interval = intervals[tile.y * tiles.x + tile.x];
+        if (interval.x >= 0.0 && interval.x <= interval.y) depth = interval;
+    }
+    uint mask = 0u;
+    uint first = block * 32u;
+    uint end = min(first + 32u, uint(view.count));
+    for (uint i = first; i < end; ++i) {
+        vec4 light = spheres[i];
+        // Test a conservative sphere against the four inward planes and
+        // optional linear depth interval. No division by light depth.
+        vec4 d = (light.xyxy - light.z * slopes) * vec4(1, 1, -1, -1);
+        float radius = light.w + 1e-5 * (1.0 + abs(light.z) + light.w);
+        bool outside = light.z + radius < depth.x || light.z - radius > depth.y ||
+                       any(lessThan(d, -radius * lengths));
+        if (light.w < 0.0 || !outside) mask |= 1u << (i - first);
+    }
+    masks[alphaLightWord(tile, tiles, block)] = mask;
+}

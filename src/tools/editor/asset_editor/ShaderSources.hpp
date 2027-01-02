@@ -15,7 +15,7 @@ class ShaderSources {
         for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
              !ec && it != end; it.increment(ec)) {
             auto ext = it->path().extension();
-            if (ext != ".slang" && ext != ".slangh" && ext != ".shade" && ext != ".mat") continue;
+            if (ext != ".slang" && ext != ".slangh" && ext != ".shade" && ext != ".avariant" && ext != ".mat") continue;
             if (it->is_symlink(ec) || !it->is_regular_file(ec)) continue;
             auto stamp = it->last_write_time(ec);
             if (!ec) files.emplace(it->path().lexically_relative(root).generic_string(), stamp);
@@ -43,7 +43,8 @@ class ShaderSources {
         };
         materials_.clear();
         for (const auto& [key, stamp] : files) {
-            if ((key.ends_with(".slang") && !key.ends_with(".compute.slang")) || key.ends_with(".shade"))
+            if ((key.ends_with(".slang") && !key.ends_with(".compute.slang")) || key.ends_with(".shade") ||
+                key.ends_with(".avariant"))
                 materials_.push_back(key);
             if (!initialized_) continue;
             auto previous = known_.find(key);
@@ -55,7 +56,7 @@ class ShaderSources {
         known_ = std::move(files);
         if (header)
             for (const auto& [key, stamp] : known_)
-                if (key.ends_with(".slang")) changed(key);
+                if (key.ends_with(".slang") || key.ends_with(".avariant")) changed(key);
     }
 };
 }

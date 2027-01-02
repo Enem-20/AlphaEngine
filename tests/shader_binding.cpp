@@ -89,6 +89,7 @@ static void pushConstants() {
     auto host = fixture.services();
     fixture.bytes = MUST(readDocumentFile("push_only.ashader"));
     auto direct = MUST(loadShader(host, "fields.slang", {}, true, {.words = 0}));
+    CHECK(MUST(loadShader(host, "fields.avariant", direct, true, {.words = 0})) == direct);
     CHECK(!direct->hasMaterialSet() && direct->uniformWords == 0 && direct->wordCount == 4);
     CHECK_ERROR(loadShader(host, "fields.slang", {}, false, {.words = 3}));
 

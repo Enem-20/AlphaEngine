@@ -1,0 +1,23 @@
+{
+  "name": "Dynamic",
+  "objects": [
+    {"name": "Beacon", "id": 50, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "Rectangle", "fields": [{"name":"width","value":14},{"name":"height","value":21}]},
+      {"type": "Health", "fields": [{"name":"hp","value":30}]},
+      {"type": "NetworkPrefab", "fields": [{"name":"capacity","value":1}]},
+      {"type": "NetworkIdentity", "fields": [{"name":"fields","value":"Health.hp"}]},
+      {"type": "NetworkTransform", "fields": []}
+    ]},
+    {"name": "Player", "id": 51, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkIdentity", "fields": []},
+      {"type": "NetworkTransform", "fields": []},
+      {"type": "NetworkPrediction", "fields": [{"name":"player","value":1},{"name":"speed","value":120}]}
+    ]},
+    {"name": "Session", "id": 52, "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkSession", "fields": []}
+    ]}
+  ]
+}

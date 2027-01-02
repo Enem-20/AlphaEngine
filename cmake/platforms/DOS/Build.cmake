@@ -1,5 +1,5 @@
 set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/Toolchain.cmake" CACHE FILEPATH "Pentium DOS toolchain")
-project(AlphaEngine VERSION 0.38.0 LANGUAGES CXX)
+project(AlphaEngine VERSION 0.42.0 LANGUAGES CXX)
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic" OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "i586"
         OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Use the DOS Toolchain.cmake with multilib GCC in a fresh build directory.")

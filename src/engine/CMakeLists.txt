@@ -19,11 +19,13 @@ foreach(header IN ITEMS
         authoring/CharacterLodBake.hpp
         authoring/CharacterImpostor.hpp
         authoring/CharacterLodFields.hpp
+        authoring/ComponentGroup.hpp
         authoring/WorldFiles.hpp
         authoring/WorldBuilder.hpp
         authoring/WorldScene.hpp
         authoring/SceneLighting.hpp
         authoring/AssetPaths.hpp
+        authoring/NetworkTemplates.hpp
         authoring/AssetPlacement.hpp
         authoring/CanvasPreview.hpp
         authoring/DebugDraw.hpp
@@ -255,6 +257,8 @@ target_link_libraries(AlphaEngine
     PRIVATE Alpha::ThreadManagement)
 if(WIN32)
     target_link_libraries(AlphaEngine INTERFACE ws2_32)
+elseif(CMAKE_DL_LIBS)
+    target_link_libraries(AlphaEngine INTERFACE ${CMAKE_DL_LIBS})
 endif()
 if(ALPHA_DYNAMIC_MODULES)
     target_link_libraries(AlphaEngine PRIVATE ${CMAKE_DL_LIBS})

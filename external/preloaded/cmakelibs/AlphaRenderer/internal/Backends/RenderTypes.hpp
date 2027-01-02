@@ -4,11 +4,13 @@
 #include <Alpha/Contracts/Material.hpp>
 #include <Alpha/Contracts/Result.hpp>
 #include "Shader.hpp"
+#include "VisibilityGrid.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -21,6 +23,17 @@ struct FrameOutput {
     static constexpr unsigned maxWidth = 1920, maxHeight = 1080;
     void* context{};
     Publish publish{};
+};
+
+// Snapshot-local metadata shared by an opaque group. References point into
+// Snapshot::models, whose storage is reserved before any projection starts.
+struct MeshVisibility {
+    static constexpr unsigned minimumInstances = 512;
+    static constexpr unsigned automaticInstances = 4096;
+    Vec3 center{}, half{};
+    float lodDistance{};
+    std::array<const Asset<Model>*, 3> levels{};
+    const VisibilityGrid* grid{};
 };
 
 struct MeshDraw {
@@ -51,6 +64,7 @@ struct alignas(64) Quad {
     std::array<std::uint8_t, 6> coordinates{};
     unsigned visibility = 1;
     std::uint32_t renderTexture = UINT32_MAX;
+    const MeshVisibility* gpuVisibility{};
 
     std::array<float, 2> texCoord(unsigned i) const noexcept {
         return {uv[0] + uv[2] * (coordinates[2*i] / 255.f),
@@ -228,6 +242,8 @@ struct Snapshot {
     std::vector<std::shared_ptr<const Asset<Texture>>> frameAtlases;
     std::vector<Asset<Model>> models;
     std::vector<MeshDraw> meshes;
+    std::vector<MeshVisibility> visibility;
+    std::unique_ptr<VisibilityGrid> visibilityGrid;
     std::vector<std::array<float,8>> irradiance;
     std::vector<std::shared_ptr<ShaderPacket>> shaders;
     std::vector<Quad> sorted;
@@ -243,6 +259,7 @@ struct Snapshot {
         frameAtlases.clear();
         models.clear();
         meshes.clear();
+        visibility.clear();
         irradiance.clear();
         shaders.clear();
         recording.reset();

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "MeshBounds.hpp"
+#include "VisibilityGrid.hpp"
+#include <memory>
 
 namespace Alpha::Engine::Render {
 
@@ -8,15 +10,11 @@ namespace Alpha::Engine::Render {
 // and Y/W before the target's height/width correction. Very wide viewports
 // may show more than [-2,2] horizontally. Never reject a box crossing this grid.
 class MeshOcclusion {
-    static constexpr int width=64, height=32;
+    using Grid = VisibilityGrid;
+    static constexpr int width=Grid::width, height=Grid::height;
     static constexpr unsigned maxViews=16;
-    static constexpr double nearPlane=.05, inset=.03125;
+    static constexpr double nearPlane=Grid::nearPlane, inset=Grid::inset;
     static constexpr double depthMargin=4./65535; // also safe for a 16-bit depth attachment
-    struct Grid {
-        std::uint32_t pass;
-        unsigned mask;
-        std::array<float,width*height> depth;
-    };
     std::vector<Grid> grids_;
     unsigned used_{};
 
@@ -29,7 +27,7 @@ class MeshOcclusion {
 
     unsigned find(const Quad& quad) const {
         for (unsigned i=0;i<used_;++i)
-            if (grids_[i].pass==quad.pass && grids_[i].mask==quad.visibility) return i;
+            if (grids_[i].matches(quad.pass,quad.visibility)) return i;
         return used_;
     }
     Grid* acquire(const Quad& quad) {
@@ -69,7 +67,7 @@ class MeshOcclusion {
             right=32+(x+rx)*(x>-rx ? big : small);
             top=16+(y-ry)*(y<ry ? big : small);
             bottom=16+(y+ry)*(y>-ry ? big : small);
-            nearest=nearPlane/lo;
+            nearest=big*(nearPlane/16);
             return true;
         }
         bool project(const MeshDraw& mesh,Vec3 center,Vec3 half,bool planar) {
@@ -165,6 +163,15 @@ class MeshOcclusion {
 public:
     void begin() { used_=0; }
 
+    // The renderer may still consume this snapshot after the next begin().
+    // Multiple pass/mask combinations stay on the CPU to isolate their depths.
+    const VisibilityGrid* exportGrid(std::unique_ptr<VisibilityGrid>& snapshot) const {
+        if (used_ != 1) return nullptr;
+        if (!snapshot) snapshot = std::make_unique<VisibilityGrid>(grids_.front());
+        else *snapshot = grids_.front();
+        return snapshot.get();
+    }
+
     // The caller verifies the actual solid shell and the pass visibility mask.
     void occluder(const Quad& quad,bool planar=false,Vec3 center={},Vec3 half={.5f,.5f,.5f}) {
         if (!eligible(quad)) return;
@@ -198,9 +205,13 @@ public:
         if (box.left<=inset || box.top<=inset || box.right>=width-inset || box.bottom>=height-inset)
             return false;
         const auto& grid=grids_[index];
-        for (int y=int(box.top-inset);y<=int(box.bottom+inset);++y)
-            for (int x=int(box.left-inset);x<=int(box.right+inset);++x)
-                if (!(grid.depth[y*width+x]>box.nearest+depthMargin)) return false;
+        const int left=int(box.left-inset), right=int(box.right+inset);
+        const int top=int(box.top-inset), bottom=int(box.bottom+inset);
+        const double nearest=box.nearest+depthMargin;
+        if (left==right && top==bottom) return grid.depth[top*width+left]>nearest;
+        for (int y=top;y<=bottom;++y)
+            for (int x=left;x<=right;++x)
+                if (!(grid.depth[y*width+x]>nearest)) return false;
         return true;
     }
 };

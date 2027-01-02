@@ -1,0 +1,10 @@
+{
+  "name": "MissingField",
+  "objects": [
+    {"name": "Player", "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "Health", "fields": []},
+      {"type": "NetworkIdentity", "fields": [{"name": "fields", "value": "Health.absent"}]}
+    ]}
+  ]
+}

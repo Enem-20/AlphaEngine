@@ -2,6 +2,9 @@
 
 #include <Alpha/Engine/Game.hpp>
 #include "Geometry.hpp"
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+#include "SceneNetwork.hpp"
+#endif
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/SceneSelection.hpp>
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
@@ -120,6 +123,31 @@ class Scenes {
     struct Instance {
         Runtime::CreationScope::Storage created;
         Alpha::Engine::UI::GameCanvas::Journal widgets;
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        Layout::SceneNetwork network;
+        Layout::ReplicaLayout replicas;
+        struct ReplicaHooks {
+            using Object = Alpha::Engine::GameObject;
+            Instance& scene;
+            Runtime& runtime;
+            const Layout::Level& level;
+            unsigned& revision;
+            Status attach(Object&, Object* parent, bool restoring);
+            Status created(Object& object, Object* parent) { return attach(object, parent, false); }
+            Status restored(Object& object, Object* parent) { return attach(object, parent, true); }
+            void removing(Object&);
+            void sync(bool received) { scene.replicas.sync(runtime, received); }
+            // Keep the indices of other live objects stable. Retire only
+            // empty trailing entries after a rollback or removal.
+            void trim() {
+                auto& journal = scene.created;
+                while (journal.count && !runtime.findObject(journal.ids[journal.count - 1])) --journal.count;
+            }
+        };
+#if ALPHA_WORLD_OBJECTS
+        bool rebindNetwork{};
+#endif
+#endif
         bool contains(Id id) const {
             for (unsigned i = 0; i < size; ++i)
                 if (ids[i] == id) return true;
@@ -209,6 +237,24 @@ class Scenes {
             return {};
         }
     } active_;
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+    std::optional<Alpha::Engine::NetworkSession> networkOverride_;
+    const Alpha::Engine::Net::SceneCredentials* credentials_{};
+    Layout::PredictionSettings predictionSettings_{};
+    Instance::ReplicaHooks replicaHooks(Runtime& runtime) {
+        return {active_, runtime, levels_[active_.index], hierarchyRevision_};
+    }
+#if ALPHA_WORLD_OBJECTS
+    void resetReplicaBindings() {
+#if ALPHA_SCENE_UI
+        std::erase_if(active_.ui.screens, [&](const auto& screen) {
+            return active_.replicas.slot(screen.owner) != ~0u;
+        });
+#endif
+        active_.replicas.clearInstances();
+    }
+#endif
+#endif
     unsigned revision_{};
     bool loaded_{};
     unsigned hierarchyRevision_{};
@@ -357,6 +403,73 @@ private:
 #endif
     Layout::View view;
     const Layout::Level& currentLevel() const { return levels_[active_.index]; }
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+    // Applies to the next load and only to scenes that declare NetworkSession.
+    void networkOverride(std::optional<Alpha::Engine::NetworkSession> settings) { networkOverride_ = settings; }
+    // Borrowed for future activations, including save restoration. Clear the
+    // pointer before destroying the credentials. Keys never enter scene data.
+    void networkCredentials(const Alpha::Engine::Net::SceneCredentials* value) { credentials_ = value; }
+    // The schema tag identifies deterministic gameplay behaviour at both
+    // ends. A zero tag and null step restore the default movement model.
+    [[nodiscard]] Status networkSimulation(unsigned schemaTag, Alpha::Engine::Net::PredictionStep step) {
+        if (bool(schemaTag) != bool(step)) return Alpha::Engine::fail("Prediction requires a step and schema tag");
+        predictionSettings_ = {schemaTag, step};
+        return {};
+    }
+    const auto& network() const { return active_.network.session(); }
+    [[nodiscard]] Status networkInput(Alpha::Engine::Vec3 axes) { return active_.network.input(axes); }
+    [[nodiscard]] Status networkInput(unsigned networkId, Alpha::Engine::Vec3 axes) {
+        return active_.network.input(networkId, axes);
+    }
+    [[nodiscard]] Alpha::Engine::Result<Alpha::Engine::GameObject*> spawnReplica(Runtime& runtime, unsigned prefabId) {
+        if (!loaded_) return Alpha::Engine::fail("Cannot spawn a replica without a loaded scene");
+        auto owner = objectScope(runtime);
+        auto hooks = replicaHooks(runtime);
+        auto result = active_.network.spawn(runtime, prefabId, hooks);
+        if (!result) hooks.trim();
+        return result;
+    }
+    [[nodiscard]] Status despawnReplica(Runtime& runtime, unsigned networkId) {
+        if (!loaded_) return Alpha::Engine::fail("Cannot despawn a replica without a loaded scene");
+        auto hooks = replicaHooks(runtime);
+        auto result = active_.network.despawn(runtime, networkId, hooks);
+        hooks.trim();
+        return result;
+    }
+    Alpha::Engine::GameObject* replica(Runtime& runtime, unsigned networkId) {
+        return active_.network.find(runtime, networkId);
+    }
+    Alpha::Engine::GameObject* replica(Runtime& runtime, unsigned memberId, unsigned templateId) {
+        return active_.network.find(runtime, memberId, templateId);
+    }
+    Status updateNetwork(Runtime& runtime) {
+#if ALPHA_WORLD_OBJECTS
+        if (active_.rebindNetwork) {
+            Layout::SceneNetwork replacement;
+            if (auto s = replacement.prepare(runtime, currentLevel(), {std::data(active_.ids), active_.size},
+                                             active_.network, networkOverride_, credentials_,
+                                             active_.replicas, predictionSettings_); !s)
+                return s;
+            if (auto s = replacement.restore(runtime, {active_.created.ids.data(), active_.created.count},
+                                             replicaHooks(runtime)); !s) {
+                resetReplicaBindings();
+                return s;
+            }
+            active_.network = std::move(replacement);
+            active_.rebindNetwork = false;
+        }
+#endif
+        if (!active_.network.session().active()) return {};
+        // A first snapshot or a late join may instantiate replicas. Register
+        // them with the scene's normal ECS, draw, rollback and unload paths.
+        auto owner = objectScope(runtime);
+        const auto previous = hierarchyRevision_;
+        auto hooks = replicaHooks(runtime);
+        auto result = active_.network.update(runtime, hooks);
+        if (previous != hierarchyRevision_) hooks.trim();
+        return result;
+    }
+#endif
 #if ALPHA_WORLD_OBJECTS
     // Session state outlives the per-level system pipeline, including its
     // transactional replacement during activation.
@@ -380,6 +493,9 @@ public:
 #endif
         if (!next.connect(level) || !next.created.ids.ensure(unsigned(ids.size()) - next.size))
             return Alpha::Engine::fail("Cannot prepare the saved hierarchy");
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        if (auto s = next.replicas.describe(level); !s) return s;
+#endif
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
         for (unsigned i = 0; i < next.size; ++i) next.sprites |= level.objects[i].clip != nullptr;
 #endif
@@ -390,6 +506,9 @@ public:
         return runtime.ui().withRollback(mounts, [&]() -> Status {
             for (unsigned i = 0; i < next.size; ++i) {
                 if (!ids[i]) continue;
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+                if (next.replicas.prototype(i)) continue;
+#endif
                 const auto& placement = level.objects[i];
                 for (unsigned j = 0; j < placement.componentCount; ++j) {
                     const auto& part = placement.components[j];
@@ -426,6 +545,11 @@ public:
         return active_.created.ids.ensure(count - active_.size);
     }
     void bindWorldHandles(Runtime& runtime, std::span<const Id> ids) {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        // A restore replaces runtime handles even when the level stays the same.
+        resetReplicaBindings();
+        active_.rebindNetwork = true;
+#endif
         for (unsigned i = 0; i < active_.size; ++i) {
             active_.ids[i] = ids[i];
             restoredWorld(runtime, i);
@@ -465,6 +589,10 @@ public:
 #endif
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
     const Layout::SpriteClip* spriteClip(unsigned i) const {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        if (i >= active_.size && i < objectCount())
+            i = active_.replicas.slot(active_.created.ids[i - active_.size]);
+#endif
         return i<active_.size ? levels_[index()].objects[i].clip : nullptr;
     }
 #endif
@@ -527,7 +655,14 @@ public:
         index -= active_.size;
         return index < active_.created.count ? runtime.findObject(active_.created.ids[index]) : nullptr;
     }
-    int parent(unsigned child) const { return child < active_.size ? active_.parents[child] : -1; }
+    int parent(unsigned child) const {
+        if (child < active_.size) return active_.parents[child];
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        return active_.replicas.parent(child - active_.size, active_.created, active_.size);
+#else
+        return -1;
+#endif
+    }
     bool setParent(Runtime& runtime, unsigned child, int parentIndex) {
         if (child >= active_.size || parentIndex < -1 || parentIndex >= int(active_.size))
             return false;
@@ -543,6 +678,9 @@ public:
         return active_.sort();
     }
     void sync(Runtime& runtime) {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        active_.replicas.sync(runtime);
+#endif
         if (!active_.linked)
             return;
         bool changed = false;
@@ -639,6 +777,9 @@ public:
 
 private:
     Status stage(Runtime& runtime, const Layout::Level& level, Instance& next, BodyBudget& budget) const {
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        if (auto s = next.replicas.describe(level); !s) return s;
+#endif
 #if ALPHA_WORLD_OBJECTS
         Alpha::Engine::WorldMembership membership(Worlds::members(level.name));
         if (!membership.empty() && !level.sourceIds) return Alpha::Engine::fail("Missing world source IDs");
@@ -660,6 +801,12 @@ private:
         if (!next.connect(level)) {
             return Alpha::Engine::fail("Invalid scene hierarchy");
         }
+#if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
+        if (auto s = next.network.prepare(runtime, level, {std::data(next.ids), next.size},
+                                          active_.network, networkOverride_, credentials_,
+                                          next.replicas, predictionSettings_); !s)
+            return s;
+#endif
         if (prepare_) return prepare_(Pending(runtime, next), budget);
         return {};
     }

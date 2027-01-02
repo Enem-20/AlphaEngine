@@ -37,6 +37,10 @@ public:
 
     std::uint64_t bytes() const noexcept { return total_; }
 
+    void trim(std::uint64_t bytes) {
+        while (total_ > bytes) remove(0);
+    }
+
     void advance(Clock::time_point now) {
         ++frame_;
         now_ = now;

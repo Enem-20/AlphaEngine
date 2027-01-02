@@ -1,0 +1,11 @@
+{
+  "name": "InvalidPrediction",
+  "objects": [
+    {"name": "Player", "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkIdentity", "fields": []},
+      {"type": "NetworkTransform", "fields": [{"name":"position","value":false}]},
+      {"type": "NetworkPrediction", "fields": []}
+    ]}
+  ]
+}

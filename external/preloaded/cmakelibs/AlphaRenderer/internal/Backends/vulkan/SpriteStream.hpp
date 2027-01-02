@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MappedBuffer.hpp"
+#include "InstanceUpload.hpp"
 #include "../MeshBatch.hpp"
 #include "../SpritePacking.hpp"
 #include <cstring>
@@ -16,6 +17,7 @@ class DrawList {
     std::vector<DrawRun> runs_;
     std::uint32_t sprites_{}, meshes_{}, sceneEnd_{}, size_{};
     std::size_t sceneRuns_{};
+    bool visibility_{};
 
     void append(std::span<const Quad> quads, std::span<const VkDescriptorSet> images,
                 std::uint32_t first, std::uint32_t limit) {
@@ -25,8 +27,11 @@ class DrawList {
             if (!quad.mesh && !quad.shader)
                 while (end < limit && compatibleSprites(quad, quads[end], images[first], images[end])) ++end;
             const bool mesh = instanceMesh(quad);
-            if (mesh)
-                while (end < limit && images[first] == images[end] && compatibleMeshInstances(quad, quads[end])) ++end;
+            if (mesh) {
+                visibility_ |= quad.gpuVisibility != nullptr;
+                while (end < limit && images[first] == images[end] &&
+                       quad.gpuVisibility == quads[end].gpuVisibility && compatibleMeshInstances(quad, quads[end])) ++end;
+            }
             runs_.push_back({first, mesh ? meshes_ : sprites_, end - first});
             if (mesh) meshes_ += end - first;
             if (!quad.mesh) sprites_ += end - first;
@@ -37,6 +42,7 @@ class DrawList {
 public:
     Status build(std::span<const Quad> quads, std::span<const VkDescriptorSet> images, OverlayRange ui) {
         runs_.clear();
+        visibility_ = false;
         sceneRuns_ = meshes_ = sprites_ = sceneEnd_ = size_ = 0;
         if (quads.size() > UINT32_MAX || images.size() != quads.size() ||
             ui.sceneEnd > ui.first || ui.first > ui.end || ui.end > quads.size())
@@ -53,6 +59,7 @@ public:
     }
     std::span<const DrawRun> overlays() const { return runs().subspan(sceneRuns_); }
     std::uint32_t meshes() const { return meshes_; }
+    bool visibility() const noexcept { return visibility_; }
     std::uint32_t sprites() const { return sprites_; }
     std::span<const DrawRun> runs() const { return runs_; }
     std::optional<std::size_t> offset(std::size_t first) const {
@@ -67,8 +74,10 @@ public:
 
 class SpriteStream {
     MappedBuffer buffer_;
+    bool storage_;
     DrawList draws_;
     SpriteUpload upload_;
+    InstanceUpload persistent_;
     std::uint64_t allocation_{};
 
 public:
@@ -79,7 +88,8 @@ public:
     VkDeviceSize indexOffset() const { return meshOffset() + VkDeviceSize(draws_.meshes()) * sizeof(MeshInstance); }
     static constexpr std::uint32_t scaleOffset = 64;
 
-    explicit SpriteStream(VkDevice device) : buffer_(device) {}
+    explicit SpriteStream(VkDevice device, bool storage = false) : buffer_(device), storage_(storage) {}
+    bool storage() const noexcept { return storage_; }
     VkBuffer buffer() const { return buffer_.buffer(); }
     std::uint64_t allocation() const { return allocation_; }
     const DrawList& draws() const { return draws_; }
@@ -94,12 +104,32 @@ public:
         if (bytes > buffer_.capacity()) {
             ++allocation_;
             upload_.invalidate();
+            persistent_.invalidate();
             VkPhysicalDeviceMemoryProperties memory{};
             vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
             const auto size = std::min<VkDeviceSize>(SIZE_MAX, std::max(bytes, buffer_.capacity() + buffer_.capacity() / 2));
-            if (auto status = buffer_.reserve(memory, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); !status) return status;
+            const auto usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | (storage_ ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0u);
+            if (auto status = buffer_.reserve(memory, size, usage); !status) return status;
         }
         auto* out = buffer_.data();
+        if (ui.sceneEnd == quads.size()) {
+            if (draws_.sprites() == quads.size()) {
+                upload_.invalidate();
+                persistent_.update<SpriteInstance>(out, quads.size(), indices,
+                    [&](std::size_t i) { return SpriteInstance(quads[i]); });
+                return {};
+            }
+            if (draws_.meshes() == quads.size()) {
+                upload_.invalidate();
+                persistent_.update<MeshInstance>(out, quads.size(), indices, [&](std::size_t i) {
+                    const auto& item = quads[i];
+                    const auto& mesh = *item.mesh;
+                    return meshInstance(item, {mesh.rowX, mesh.rowY, mesh.rowW, item.color, item.uv});
+                });
+                return {};
+            }
+        }
+        persistent_.invalidate();
         auto* meshData = out + meshOffset();
         // Match the two independent firstInstance counters. An overlay can
         // skip an arbitrary range belonging to another window.

@@ -115,6 +115,22 @@ Connections: {
     run("${PACK}" assets assets.pak "${header}")
     run("${PACK}" assets compact.pak Compact.hpp --ps1 --omit-sources)
     run("${PACK}" assets no-header.pak --ps1 --omit-sources)
+    file(WRITE "${root}/multiplayer/scenes/Start.json" [=[{"objects":[
+        {"components":[{"type":"NetworkPrefab"}],"name":"Template"},
+        {"components":[{"type":"Health"},{"type":"NetworkIdentity"},{"type":"NetworkAnimator"},{"type":"NetworkSession"},{"type":"NetworkTransform"},{"type":"NetworkPrediction"}],"name":"NetworkDoor"},
+        {"parent":17,"name":"TemplateGrandChild"},
+        {"parent":1,"id":17,"name":"TemplateChild","components":[{"type":"Lua/child.lua"}]},
+        {"parent":2,"name":"DoorHandle"}
+    ]}]=])
+    run("${PACK}" multiplayer online.pak)
+    run("${PACK}" multiplayer local.pak --local-scenes)
+    file(STRINGS "${root}/online.pak" original_scene REGEX "NetworkIdentity")
+    file(STRINGS "${root}/local.pak" local_scene REGEX "NetworkDoor")
+    if(NOT original_scene OR NOT local_scene MATCHES "Health" OR NOT local_scene MATCHES "\"id\":2" OR
+       NOT local_scene MATCHES "DoorHandle" OR NOT local_scene MATCHES "\"id\":5" OR
+       local_scene MATCHES "Template|Network(Identity|Animator|Session|Transform|Prefab|Prediction)")
+        message(FATAL_ERROR "Console scene metadata filter failed")
+    endif()
     run("${CMAKE_COMMAND}" -E compare_files compact.pak no-header.pak)
     run("${READER}" materials)
     run("${READER}" rows "${root}/compact.pak")

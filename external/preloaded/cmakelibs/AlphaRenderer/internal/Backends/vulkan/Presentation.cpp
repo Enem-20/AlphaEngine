@@ -176,6 +176,12 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
     enabled.fillModeNonSolid = supported.fillModeNonSolid;
     enabled.geometryShader = supported.geometryShader;
     enabled.tessellationShader = supported.tessellationShader;
+    enabled.textureCompressionBC = supported.textureCompressionBC;
+    enabled.textureCompressionETC2 = supported.textureCompressionETC2;
+    if (options.gpuVisibility != GpuVisibility::Off && adapter->compute) {
+        enabled.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
+        enabled.multiDrawIndirect = supported.multiDrawIndirect;
+    }
     VkDeviceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     info.pEnabledFeatures = &enabled;
@@ -217,13 +223,28 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
         info.pNext = nullptr;
         result = createHandle(device, "Create Vulkan device", vkCreateDevice, physical, &info);
     }
-    if (!result && (enabled.geometryShader || enabled.tessellationShader || enabled.fillModeNonSolid)) {
-        enabled.geometryShader = enabled.tessellationShader = enabled.fillModeNonSolid = VK_FALSE;
+    if (!result) {
+        enabled = {};
+        enabled.fullDrawIndexUint32 = supported.fullDrawIndexUint32;
         result = createHandle(device, "Create Vulkan device", vkCreateDevice, physical, &info);
     }
     if (!result) return result;
     bindlessTextures = info.pNext == &indexing;
     compute = adapter->compute;
+    textureBC = enabled.textureCompressionBC;
+    textureETC2 = enabled.textureCompressionETC2;
+    textureBudgetMiB = options.textureBudgetMiB;
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physical, &properties);
+    pipelineCache.open(device, properties);
+    if (enabled.drawIndirectFirstInstance) {
+        const auto& l = properties.limits;
+        multiDrawIndirect = enabled.multiDrawIndirect && l.maxDrawIndirectCount >= 64;
+        if ((options.gpuVisibility == GpuVisibility::On || properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) &&
+            l.maxPerStageDescriptorStorageBuffers >= 4 && l.maxDescriptorSetStorageBuffers >= 4 &&
+            l.maxComputeWorkGroupSize[0] >= 64 && l.maxComputeWorkGroupInvocations >= 64)
+            gpuVisibility = options.gpuVisibility;
+    }
     wireframe = enabled.fillModeNonSolid;
     geometry = enabled.geometryShader;
     tessellation = enabled.tessellationShader;
@@ -237,6 +258,7 @@ Status VulkanDevice::init(VkInstance instance, VkSurfaceKHR surface, const Graph
 }
 
 VulkanDevice::~VulkanDevice() {
+    pipelineCache.close();
     if (device) vkDestroyDevice(device, nullptr);
 }
 

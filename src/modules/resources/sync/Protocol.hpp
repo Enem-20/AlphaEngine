@@ -40,7 +40,7 @@ inline bool allowed(std::string_view path) {
         if (slash == path.npos) break;
         path.remove_prefix(slash + 1);
     }
-    for (auto suffix : {".ashader", ".mat", ".png", ".jpg", ".jpeg", ".bmp", ".obj", ".fbx", ".wav"})
+    for (auto suffix : {".ashader", ".mat", ".png", ".jpg", ".jpeg", ".bmp", ".atex", ".obj", ".fbx", ".wav"})
         if (path.ends_with(suffix)) return true;
     return profile;
 }

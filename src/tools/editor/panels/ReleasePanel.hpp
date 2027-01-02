@@ -16,6 +16,7 @@ class ReleasePanel {
     CodeDocument keystore_, alias_;
     int pathLeft_{}, aliasLeft_{}, first_{}, offset_{};
     ScrollBar targetsBar_, optionsBar_;
+    std::string highlighted_;
     static constexpr int line = 30;
 
     static bool toggle(Surface& ui, Box row, std::string_view title, bool& on, bool enabled) {
@@ -46,6 +47,7 @@ class ReleasePanel {
         for (int i = first_; i < std::min(count, first_ + rows); ++i) {
             auto& item = settings_.targets[i];
             Box row{list.x, list.y + (i - first_) * line, list.w - ScrollBar::thickness, 27};
+            if (item.id == highlighted_) ui.fill(row, Palette::selection);
             if (toggle(ui, row, item.title, item.enabled, writable)) changed();
         }
         const auto selected = std::ranges::count_if(settings_.targets, [](const auto& t) { return t.enabled; });
@@ -132,8 +134,11 @@ class ReleasePanel {
     }
 
   public:
-    Status open(const std::filesystem::path& root, const PlatformProfiles& profiles) {
+    Status open(const std::filesystem::path& root, const PlatformProfiles& profiles, std::string_view target = {}) {
         if (auto status = settings_.open(root, profiles); !status) return status;
+        highlighted_ = target;
+        const auto hit = std::ranges::find(settings_.targets, target, &ReleaseSettings::Target::id);
+        if (hit != settings_.targets.end()) first_ = int(hit - settings_.targets.begin());
         keystore_.text = settings_.android.keystore;
         alias_.text = settings_.android.keyAlias;
         return {};

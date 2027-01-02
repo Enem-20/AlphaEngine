@@ -1,0 +1,12 @@
+{
+  "name": "InvalidPrefab",
+  "objects": [
+    {"name": "Entity", "components": [
+      {"type": "Transform2D", "fields": []},
+      {"type": "NetworkIdentity", "fields": []},
+      {"type": "NetworkTransform", "fields": []},
+      {"type": "NetworkPrefab", "fields": []},
+      {"type": "NetworkSession", "fields": []}
+    ]}
+  ]
+}

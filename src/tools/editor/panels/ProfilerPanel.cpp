@@ -142,6 +142,12 @@ void ProfilerPanel::memory(Surface& ui, Box box) {
             if (bottom - y >= 38) {
                 line(Palette::secondary, "Textures %.2f MiB    Cached %.2f MiB", mib(gpu.textures), mib(gpu.cachedTextures));
                 line(Palette::secondary, "Meshes %.2f MiB    Targets %.2f MiB", mib(gpu.meshes), mib(gpu.targets));
+                if (gpu.poolBlocks && bottom - y >= 19)
+                    line(Palette::secondary, "Pools %u   %.2f MiB   Free %.2f   Split %.2f", gpu.poolBlocks,
+                         mib(gpu.poolReserved), mib(gpu.poolFree), mib(gpu.poolFragmented));
+                if (gpu.streamingBudget && bottom - y >= 19)
+                    line(Palette::secondary, "Mips %.2f / %.2f MiB   Upload %.2f   Reduced %u",
+                         mib(gpu.streamedTextures), mib(gpu.streamingBudget), mib(gpu.streamedUploads), gpu.reducedTextures);
             }
         }
         if (series.count && bottom - y >= 14) chart(ui, {left, y + 2, width, bottom - y - 2}, series);
@@ -221,7 +227,7 @@ void ProfilerPanel::network(Surface& ui, Box box) {
     if (button(22,"+",idle && clients_<8)) ++clients_;
     if (button(62,bots_?"Bots":"Players",idle,bots_)) bots_=!bots_;
     if (button(56,idle?"Run":"Stop",true,!idle)) {
-        if (idle) launch_.start(multiplayerExecutable(projectServer_),clients_,bots_,link_);
+        if (idle) launch_.start(multiplayerExecutable(projectServer_),clients_,bots_,link_,!projectServer_);
         else launch_.stop();
         offset_=0;
         return;

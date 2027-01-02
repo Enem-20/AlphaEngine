@@ -220,6 +220,55 @@ void silhouette() {
     }
     CHECK(hidden>100);
 }
+
+void visibilityPyramid() {
+    VisibilityGrid grid;
+    constexpr auto w = grid.width, h = grid.height;
+    for (unsigned i = 0; i < grid.depth.size(); ++i)
+        grid.depth[i] = float(1 + (i * 313u) % (w * h)) / (w * h);
+    // A hole straddling tile boundaries must remain visible in every ancestor.
+    for (unsigned x : {w/2 - 1, w/2})
+        for (unsigned y : {h/2 - 1, h/2}) grid.depth[y*w+x] = 0;
+    const DepthPyramid pyramid(grid);
+    for (unsigned level = 0; level < pyramid.levels; ++level) {
+        const unsigned span = 1u << level;
+        for (unsigned y = 0; y < h; y += span) {
+            for (unsigned x = 0; x < w; x += span) {
+                float expected = 1;
+                for (unsigned dy = 0; dy < span; ++dy)
+                    for (unsigned dx = 0; dx < span; ++dx)
+                        expected = std::min(expected, grid.depth[(y + dy) * w + x + dx]);
+                CHECK(pyramid.cells[pyramid.offset(level) + (y/span)*(w/span) + x/span] == expected);
+            }
+        }
+    }
+}
+
+void visibilitySnapshots() {
+    MeshOcclusion view;
+    std::unique_ptr<VisibilityGrid> first, next;
+    CHECK(!view.exportGrid(first) && !first);
+    auto front = wall();
+    auto blocker = opaque(front);
+    blocker.pass = 1;
+    view.occluder(blocker);
+    const auto* grid = view.exportGrid(first);
+    CHECK(grid && grid->matches(1,1) && !grid->matches(0,1) && !grid->matches(1,3));
+    constexpr auto middle = (VisibilityGrid::height / 2) * VisibilityGrid::width + VisibilityGrid::width / 2;
+    CHECK(grid->depth[middle] > 0);
+    // A queued frame still uses the previous camera and its own coverage.
+    view.begin();
+    CHECK(!view.exportGrid(next) && !next);
+    front.rowX[3] = 3;
+    view.occluder(blocker);
+    CHECK(view.exportGrid(next) && next->depth[middle] == 0 && grid->depth[middle] > 0);
+    CHECK(view.exportGrid(first) == grid && first->depth[middle] == 0);
+    blocker.visibility = 3;
+    view.occluder(blocker);
+    CHECK(!view.exportGrid(next));
+    view.begin();
+    CHECK(!view.exportGrid(first));
+}
 }
 
 int main() {
@@ -228,4 +277,6 @@ int main() {
     exclusions();
     silhouette();
     perspectives();
+    visibilityPyramid();
+    visibilitySnapshots();
 }

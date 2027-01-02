@@ -46,7 +46,8 @@ struct ShadowCache::Pass {
     std::shared_ptr<MaterialLayout> skinLayout;
     VkPipeline skinned[2]{};
 
-    explicit Pass(VkDevice dev) : device(dev) {}
+    VkPipelineCache cache{};
+    explicit Pass(const VulkanDevice& gpu) : device(gpu.device), cache(gpu.pipelineCache.get()) {}
     Pass(const Pass&) = delete;
     Pass& operator=(const Pass&) = delete;
     ~Pass() {
@@ -77,7 +78,7 @@ struct ShadowCache::Pass {
         if (auto s = createPass(device, format, false, clear); !s) return s;
         if (auto s = createPass(device, format, true, load); !s) return s;
         if (auto s = Pipeline::makeLayout(device, {&textures, 1}, layout); !s) return s;
-        return Pipeline::makeShadow(device, clear, layout, pipeline);
+        return Pipeline::makeShadow(device, cache, clear, layout, pipeline);
     }
 
     Status skin(VkDescriptorSetLayout textures,bool masked) {
@@ -89,7 +90,7 @@ struct ShadowCache::Pass {
             skinLayout=std::move(candidate);
         }
         if (skinned[masked]) return {};
-        return Pipeline::makeShadow(device,clear,skinLayout->pipeline,skinned[masked],masked,true);
+        return Pipeline::makeShadow(device, cache, clear,skinLayout->pipeline,skinned[masked],masked,true);
     }
 };
 
@@ -261,12 +262,12 @@ Result<VkImageView> ShadowCache::bind(Batch& batch, const ShadowPlan& plan, VkDe
     for (const auto& atlas : batch.atlases)
         if (atlas->id == plan.id) return atlas->depth.view;
     if (!pass_) {
-        auto pass = std::make_shared<Pass>(gpu_.device);
+        auto pass = std::make_shared<Pass>(gpu_);
         if (auto status = pass->init(gpu_.physical, textures); !status) return std::unexpected(std::move(status).error());
         pass_ = std::move(pass);
     }
     if (!plan.masks.empty() && !pass_->cutout) {
-        auto status = Pipeline::makeShadow(pass_->device, pass_->clear, pass_->layout, pass_->cutout, true);
+        auto status = Pipeline::makeShadow(pass_->device, pass_->cache, pass_->clear, pass_->layout, pass_->cutout, true);
         if (!status) return std::unexpected(std::move(status).error());
     }
     if (!plan.skins.empty()) {

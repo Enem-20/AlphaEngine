@@ -1,5 +1,5 @@
 include("${CMAKE_CURRENT_LIST_DIR}/../../PlayStation.cmake")
-project(AlphaEngine VERSION 0.38.0 LANGUAGES C CXX ASM)
+project(AlphaEngine VERSION 0.42.0 LANGUAGES C CXX ASM)
 include("${CMAKE_CURRENT_LIST_DIR}/../../GNUStandard.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../Optimization.cmake")

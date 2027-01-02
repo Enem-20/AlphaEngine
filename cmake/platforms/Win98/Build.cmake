@@ -1,5 +1,5 @@
 set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/Toolchain.cmake" CACHE FILEPATH "Pentium Win32 toolchain")
-project(AlphaEngine VERSION 0.38.0 LANGUAGES CXX)
+project(AlphaEngine VERSION 0.42.0 LANGUAGES CXX)
 if(NOT MINGW OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4 OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "i586")
     message(FATAL_ERROR "Use the Win98 Toolchain.cmake in a fresh build directory with 32-bit MinGW.")
 endif()

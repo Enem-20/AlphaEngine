@@ -1,4 +1,5 @@
 alpha_add_game(test_game_api DEVICE_ENTRY)
+add_subdirectory(network)
 if(ALPHA_FLAG_REFLECTION OR ALPHA_NATIVE_REFLECTION)
     set(demo "${PROJECT_SOURCE_DIR}/src/examples/AlphaDemo")
     alpha_add_game(test_portable_demo OWN_MAIN MAIN "${demo}/main.cpp" ASSETS "${demo}/assets" LIMITS "${demo}/limits.json")

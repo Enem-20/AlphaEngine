@@ -17,6 +17,21 @@ namespace {
 
 constexpr VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
+void copyLevels(VkCommandBuffer cmd, VkBuffer buffer, VkImage image, VkBufferImageCopy region,
+                unsigned count, TextureEncoding encoding) {
+    using namespace texture_levels;
+    std::array<VkBufferImageCopy, levels(maxSide, maxSide)> regions;
+    for (unsigned i = 0; i < count; ++i) {
+        region.imageSubresource.mipLevel = i;
+        regions[i] = region;
+        auto& size = region.imageExtent;
+        region.bufferOffset += bytes(encoding, size.width, size.height);
+        size.width = extent(size.width, 1);
+        size.height = extent(size.height, 1);
+    }
+    vkCmdCopyBufferToImage(cmd, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions.data());
+}
+
 }
 
 MaterialLayout::~MaterialLayout() {
@@ -26,7 +41,6 @@ MaterialLayout::~MaterialLayout() {
 
 MeshBuffer::~MeshBuffer() {
     vkDestroyBuffer(device, buffer, nullptr);
-    vkFreeMemory(device, memory, nullptr);
 }
 
 struct MaterialArena {
@@ -109,12 +123,15 @@ struct MaterialArena {
 struct SampledImage {
     VkDevice device;
     VkImage image{};
-    VkDeviceMemory memory{};
+    vulkan::DeviceAllocation memory;
     VkImageView view{};
     VkDescriptorPool pool{};
     VkDescriptorSet sets[2]{};
     VkExtent3D extent{};
     VkDeviceSize bytes{};
+    unsigned firstMip{};
+    TextureEncoding encoding{};
+    bool streamed{};
     bool used{};
     std::uint32_t indices[2]{};
 
@@ -125,7 +142,6 @@ struct SampledImage {
         vkDestroyDescriptorPool(device, pool, nullptr);
         vkDestroyImageView(device, view, nullptr);
         vkDestroyImage(device, image, nullptr);
-        vkFreeMemory(device, memory, nullptr);
     }
 };
 
@@ -198,8 +214,18 @@ Status Textures::finalizeTable(TextureBatch& batch) {
 GpuMemory Textures::memory() const noexcept {
     GpuMemory result;
     vulkan::readMemoryBudget(result, gpu_, memory_);
+    for (const auto& stats : {imagePool_.stats(), geometryPool_.stats()}) {
+        result.poolReserved += stats.reserved;
+        result.poolFree += stats.free;
+        result.poolFragmented += stats.fragmented;
+        result.poolBlocks += stats.blocks;
+    }
     result.targets = shadows_.bytes();
-    result.cachedTextures = recycled_.bytes();
+    result.cachedTextures = recycled_.bytes() + streamed_.bytes();
+    result.streamingBudget = residency_.budget;
+    result.streamedTextures = residency_.resident;
+    result.streamedUploads = residency_.uploaded;
+    result.reducedTextures = residency_.reduced;
     for (const auto& [_, image] : images_) result.textures += image->bytes;
     for (const auto& [_, mesh] : models_)
         result.meshes += mesh->indexOffset + sizeof(std::uint32_t) * mesh->indexCount;
@@ -220,10 +246,14 @@ void TextureBatch::upload(VkCommandBuffer command) const {
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
             0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, copy.image, colorRange};
+        barrier.subresourceRange.levelCount = copy.levels;
         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &barrier);
-        vkCmdCopyBufferToImage(command, staging_->buffer(), copy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               1, &copy.region);
+        if (copy.levels > 1)
+            copyLevels(command, staging_->buffer(), copy.image, copy.region, copy.levels, copy.encoding);
+        else
+            vkCmdCopyBufferToImage(command, staging_->buffer(), copy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   1, &copy.region);
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -238,6 +268,7 @@ Textures::~Textures() {
     vkDestroyDescriptorSetLayout(gpu_.device, indexedLayout_, nullptr);
     arenas_.clear();
     recycled_.clear();
+    streamed_.clear();
     uploads_.clear();
     layouts_.clear();
     images_.clear();
@@ -247,6 +278,7 @@ Textures::~Textures() {
 
 Status Textures::init() {
     vkGetPhysicalDeviceMemoryProperties(gpu_.physical, &memory_);
+    residency_.init(gpu_, memory_);
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(gpu_.physical, &properties);
     const auto& limits = properties.limits;
@@ -261,6 +293,7 @@ Status Textures::init() {
     if (limits.maxVertexInputAttributeOffset < limits_.vertexStride)
         limits_.vertexStride = limits.maxVertexInputAttributeOffset + 1;
     limits_.geometry = gpu_.geometry;
+    limits_.gpuVisibility = gpu_.gpuVisibility;
     limits_.tessellation = gpu_.tessellation;
     limits_.wireframe = gpu_.wireframe;
     for (auto format : depthStencilFormats) {
@@ -314,6 +347,8 @@ Status Textures::init() {
         VkSamplerCreateInfo sampler{};
         sampler.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         sampler.magFilter = sampler.minFilter = i ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        sampler.mipmapMode = i ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sampler.maxLod = VK_LOD_CLAMP_NONE;
         sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         status = createHandle(samplers_[i], "Create texture sampler", vkCreateSampler, gpu_.device, &sampler);
         if (!status) return status;
@@ -341,7 +376,7 @@ struct Textures::UploadPlan {
         std::span<const std::byte> vertices;
         std::span<const std::uint32_t> indices;
     };
-    std::vector<const Texture*> sources;
+    std::vector<vulkan::TextureUpload> sources;
     std::vector<GeometryUpload> geometry;
     VkDeviceSize bytes{};
 
@@ -357,9 +392,11 @@ struct Textures::UploadPlan {
         pool.retain(batch.staging_, batch.staging_->capacity());
         auto* mapped = batch.staging_->data();
         for (std::size_t i = 0; i < sources.size(); ++i) {
-            auto* out = mapped + batch.copies_[i].region.bufferOffset;
-            if (const auto* src = sources[i]) std::memcpy(out, src->pixels.data(), src->pixels.size());
-            else std::memset(out, 255, 4);
+            const auto& copy = batch.copies_[i];
+            auto* out = reinterpret_cast<std::uint8_t*>(mapped + copy.region.bufferOffset);
+            auto size = copy.region.imageExtent;
+            if (!sources[i].write(out, size.width, size.height, copy.levels))
+                return fail("Invalid compressed texture block");
         }
         for (std::size_t i = 0; i < geometry.size(); ++i) {
             auto* out = mapped + batch.geometryCopies_[i].second.srcOffset;
@@ -374,6 +411,7 @@ struct Textures::UploadPlan {
 struct Textures::ImagePlan {
     TextureBatch& batch;
     UploadPlan& upload;
+    vulkan::DevicePool& pool_;
     VkDevice device;
     const VkPhysicalDeviceMemoryProperties& memory_;
     const VkSampler* samplers_;
@@ -381,13 +419,17 @@ struct Textures::ImagePlan {
     std::uint32_t maxSize_;
     decltype(Textures::images_)& images_;
     decltype(Textures::recycled_)& recycled_;
+    decltype(Textures::streamed_)& streamed_;
     std::vector<VkDescriptorImageInfo>* table;
+    vulkan::TextureResidency& residency;
+    std::span<const Quad> quads;
+    vulkan::TextureView view;
     TextureHandle previous{};
     SampledImage* texture{};
 
-    Status create(SampledImage& image, VkExtent3D size) const {
+    Status create(SampledImage& image, VkExtent3D size, unsigned count, TextureEncoding encoding) const {
         const VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, nullptr, 0,
-            VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, size, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+            VK_IMAGE_TYPE_2D, vulkan::textureFormat(encoding), size, count, 1, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_SHARING_MODE_EXCLUSIVE, 0, nullptr, VK_IMAGE_LAYOUT_UNDEFINED};
         auto status = createHandle(image.image, "Create texture image", vkCreateImage, device, &info);
@@ -396,12 +438,12 @@ struct Textures::ImagePlan {
         vkGetImageMemoryRequirements(device, image.image, &requirements);
         image.extent = size;
         image.bytes = requirements.size;
-        status = allocateMemory(device, memory_, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, image.memory);
+        status = pool_.allocate(device, memory_, requirements, image.memory);
         if (!status) return status;
-        status = check(vkBindImageMemory(device, image.image, image.memory, 0), "Bind texture image");
+        status = check(vkBindImageMemory(device, image.image, image.memory.memory(), image.memory.offset()), "Bind texture image");
         if (!status) return status;
         const VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, image.image,
-            VK_IMAGE_VIEW_TYPE_2D, info.format, {}, colorRange};
+            VK_IMAGE_VIEW_TYPE_2D, info.format, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, count, 0, 1}};
         return createHandle(image.view, "Create texture view", vkCreateImageView, device, &view);
     }
 
@@ -435,24 +477,56 @@ struct Textures::ImagePlan {
 
     Result<SampledImage*> resolve(const Asset<Texture>* asset, TextureHandle version) {
         auto& slot = images_[version];
+        const auto* source = asset ? asset->get() : nullptr;
+        const vulkan::TextureResidency::Demand* request{};
+        if ((!slot || !slot->used) && source && source->mips) {
+            request = residency.select(version, quads, view, maxSize_, images_);
+            if (!request) return fail("Invalid Vulkan texture mip chain");
+            // Never overwrite images still referenced by a submitted frame.
+            if (slot && slot->firstMip != request->first) {
+                streamed_.retain(slot, slot->bytes);
+                slot.reset();
+            }
+        }
         if (!slot) {
-            const auto* source = asset ? asset->get() : nullptr;
-            const VkExtent3D size{source ? source->width : 1, source ? source->height : 1, 1};
-            const auto length = VkDeviceSize(size.width) * size.height * 4;
+            VkExtent3D size{source ? source->width : 1, source ? source->height : 1, 1};
+            auto length = VkDeviceSize(size.width) * size.height * 4;
+            vulkan::TextureUpload data{};
+            unsigned count = 1;
+            if (request) {
+                using namespace texture_levels;
+                const auto& chain = *source->mips;
+                const auto start = offset(chain.encoding, size.width, size.height, request->first);
+                data = {chain.bytes.subspan(start), chain.encoding, request->encoding};
+                const VkDeviceSize mask = blockSize(data.target)-1;
+                if (upload.bytes > SIZE_MAX-mask) return fail("Texture staging size overflow");
+                upload.bytes = (upload.bytes+mask) & ~mask;
+                size.width = extent(size.width, request->first);
+                size.height = extent(size.height, request->first);
+                count = request->count - request->first;
+                length = request->length;
+            } else if (source) data.data = source->pixels;
             if (!size.width || !size.height || size.width > maxSize_ || size.height > maxSize_ ||
-                (source && length != source->pixels.size()) || length > SIZE_MAX - upload.bytes)
-                return fail("Invalid or oversized Vulkan RGBA8 texture");
-            slot = recycled_.take([&](const SampledImage& candidate) {
-                return candidate.extent.width == size.width && candidate.extent.height == size.height;
+                (!request && source && length != source->pixels.size()) || length > SIZE_MAX - upload.bytes)
+                return fail("Invalid or oversized Vulkan texture");
+            // All cooked images have a complete chain for this extent. Keep
+            // them separate from legacy images with a single level.
+            auto& pool = request ? streamed_ : recycled_;
+            slot = pool.take([&](const SampledImage& candidate) {
+                return candidate.extent.width == size.width && candidate.extent.height == size.height &&
+                       candidate.encoding == data.target;
             });
             if (!slot) {
                 slot = std::make_shared<SampledImage>(device);
-                if (auto status = create(*slot, size); !status)
+                slot->streamed = request != nullptr;
+                slot->encoding = data.target;
+                if (auto status = create(*slot, size, count, data.target); !status)
                     return std::unexpected(std::move(status).error());
             }
-            upload.sources.push_back(source);
+            slot->firstMip = request ? request->first : 0;
+            upload.sources.push_back(data);
             batch.copies_.push_back({slot->image,
-                {upload.bytes, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, size}});
+                {upload.bytes, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, size}, count, data.target});
             upload.bytes += length;
         }
         if (!slot->used) {
@@ -500,15 +574,20 @@ struct Textures::ImagePlan {
     void finish() {
         std::erase_if(images_, [&](const auto& pair) {
             if (std::exchange(pair.second->used, false)) return false;
-            recycled_.retain(pair.second, pair.second->bytes);
+            if (!pair.second->streamed) recycled_.retain(pair.second, pair.second->bytes);
+            else if (residency.resident) streamed_.retain(pair.second, pair.second->bytes);
             return true;
         });
+        if (streamed_.bytes())
+            streamed_.trim(residency.resident && residency.resident < residency.budget
+                           ? residency.budget - residency.resident : 0);
     }
 };
 
 struct Textures::GeometryPlan {
     TextureBatch& batch;
     UploadPlan& upload;
+    vulkan::DevicePool& pool_;
     VkDevice device;
     const VkPhysicalDeviceMemoryProperties& memory_;
     const ShaderLimits& limits_;
@@ -517,6 +596,17 @@ struct Textures::GeometryPlan {
     decltype(Textures::attributes_)& attributes_;
     const Asset<Model>* previous{};
     MeshBuffer* cached{};
+    const MeshVisibility* retainedLevels{};
+
+    // The first instance retained the model and the optional LOD chain.
+    // Material validation is still required for wireframe and custom draws.
+    bool reuse(const Quad& quad, std::size_t i) const noexcept {
+        if (quad.shader || !quad.mesh || !previous || previous != quad.mesh->model || batch.meshes_.empty() ||
+            (quad.gpuVisibility && quad.gpuVisibility != retainedLevels) || quad.state.wireframe)
+            return false;
+        batch.meshes_[i] = cached;
+        return true;
+    }
 
     template<class T>
     Result<MeshBuffer*> geometryBuffer(ResourceHandle<T> version, UploadPlan::GeometryUpload data,
@@ -536,8 +626,16 @@ struct Textures::GeometryPlan {
             slot->indexCount = static_cast<std::uint32_t>(data.indices.size());
             constexpr auto usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-            auto status = createBuffer(device, memory_, length, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                                       slot->buffer, slot->memory);
+            const VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, length,
+                                          usage, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
+            auto status = createHandle(slot->buffer, "Create model buffer", vkCreateBuffer, device, &info);
+            if (!status) return std::unexpected(std::move(status).error());
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, slot->buffer, &requirements);
+            status = pool_.allocate(device, memory_, requirements, slot->memory);
+            if (!status) return std::unexpected(std::move(status).error());
+            status = check(vkBindBufferMemory(device, slot->buffer, slot->memory.memory(), slot->memory.offset()),
+                           "Bind model buffer");
             if (!status) return std::unexpected(std::move(status).error());
             batch.geometryCopies_.emplace_back(slot->buffer, VkBufferCopy{upload.bytes, 0, length});
             upload.geometry.push_back(data);
@@ -573,6 +671,14 @@ struct Textures::GeometryPlan {
             if (batch.meshes_.empty()) batch.meshes_.resize(count);
             const auto* asset = quad.mesh->model;
             if (!asset) return fail("Missing Vulkan model");
+            if (const auto* plan = quad.gpuVisibility; plan && plan != retainedLevels) {
+                for (const auto* level : plan->levels) {
+                    if (!level) continue;
+                    auto lod = modelBuffer(*level);
+                    if (!lod) return std::unexpected(std::move(lod).error());
+                }
+                retainedLevels = plan;
+            }
             auto buffer = modelBuffer(*asset);
             if (!buffer) return std::unexpected(std::move(buffer).error());
             batch.meshes_[i] = *buffer;
@@ -775,9 +881,12 @@ struct Textures::MaterialPlan {
     }
 };
 
-Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Quad> quads, bool allowIndexing) {
+Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Quad> quads, bool allowIndexing,
+                                                             vulkan::TextureView view) {
+    residency_.begin();
     const auto now = std::chrono::steady_clock::now();
     recycled_.advance(now);
+    if (streamed_.bytes()) streamed_.advance(now);
     uploads_.advance(now);
     auto batch = std::make_shared<TextureBatch>();
     batch->descriptors_.reserve(quads.size());
@@ -786,9 +895,9 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
     bindings_.clear();
     const bool indexed = indexedLayout_ && allowIndexing && TextureIndexing::mixed(quads);
     if (indexed) batch->textureIndices_.resize(quads.size(), UINT32_MAX);
-    ImagePlan images{*batch, upload, gpu_.device, memory_, samplers_, layout_, maxSize_, images_, recycled_,
-                     indexed ? &bindings_ : nullptr};
-    GeometryPlan geometry{*batch, upload, gpu_.device, memory_, limits_, maxIndex_, models_, attributes_};
+    ImagePlan images{*batch, upload, imagePool_, gpu_.device, memory_, samplers_, layout_, maxSize_, images_, recycled_, streamed_,
+                     indexed ? &bindings_ : nullptr, residency_, quads, view};
+    GeometryPlan geometry{*batch, upload, geometryPool_, gpu_.device, memory_, limits_, maxIndex_, models_, attributes_};
     MaterialPlan materials{gpu_.device, memory_, layout_, alignment_, samplers_, layouts_, arenas_, limits_, shadows_, geometry};
     auto reject = [&](Status status) {
         tables_.clear();
@@ -803,8 +912,23 @@ Result<std::shared_ptr<const TextureBatch>> Textures::prepare(std::span<const Qu
         if (!indexed && i && quad.texture == quads[i - 1].texture && quad.filter == quads[i - 1].filter)
             batch->descriptors_.push_back(batch->descriptors_.back());
         else if (auto status = images.bind(quad); !status) return reject(std::move(status));
-        if (Pipeline::builtInSprite(quad)) continue;
+        if (Pipeline::builtInSprite(quad)) {
+            if (!indexed) {
+                // The descriptor is independent of sprite color, transform and pass.
+                auto end = i + 1;
+                while (end < quads.size() && quads[end].texture == quad.texture &&
+                       quads[end].filter == quad.filter && Pipeline::builtInSprite(quads[end]))
+                    ++end;
+                if (end != i + 1) {
+                    const auto set = batch->descriptors_.back();
+                    batch->descriptors_.resize(end, set);
+                    i = end - 1;
+                }
+            }
+            continue;
+        }
         batch->needsVariants_ = true;
+        if (geometry.reuse(quad, i)) continue;
         if (auto status = materials.validate(quad); !status) return reject(std::move(status));
         if (auto status = geometry.bind(quad, i, quads.size()); !status) return reject(std::move(status));
         if (auto status = materials.bind(*batch, quad, i, quads.size(), images); !status) return reject(std::move(status));

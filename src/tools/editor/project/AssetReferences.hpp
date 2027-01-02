@@ -55,9 +55,10 @@ class AssetReferences {
         if (value.ends_with(".lua") && matches(utf8("src/scripts/lua" / key))) return true;
         if (value.starts_with("shaders/")) {
             auto shader = "assets" / key;
-            if (shader.extension() == ".slang" || shader.extension() == ".shade" || shader.extension() == ".ashader")
+            if (shader.extension() == ".slang" || shader.extension() == ".shade" ||
+                shader.extension() == ".avariant" || shader.extension() == ".ashader")
                 shader.replace_extension();
-            for (auto suffix : {".slang", ".shade", ".ashader"})
+            for (auto suffix : {".slang", ".shade", ".avariant", ".ashader"})
                 if (matches(utf8(shader) + suffix)) return true;
         }
         return false;
@@ -145,7 +146,7 @@ public:
             const auto ext = utf8(entry.path.extension());
             if (ext != ".json" && ext != ".mat" && ext != ".lua" && ext != ".fnt" && ext != ".obj" &&
                 ext != ".mtl" && ext != ".cpp" && ext != ".hpp" && ext != ".h" && ext != ".cmake" &&
-                ext != ".slang" && ext != ".slangh" && ext != ".shade" &&
+                ext != ".slang" && ext != ".slangh" && ext != ".shade" && ext != ".avariant" &&
                 entry.path.filename() != "CMakeLists.txt") return true;
             auto text = readDocumentFile(entry.path);
             if (!text) result = fail("Cannot check references in " + entry.label);

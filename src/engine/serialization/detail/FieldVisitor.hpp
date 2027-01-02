@@ -9,6 +9,8 @@
 #include <optional>
 #include <string_view>
 
+namespace Alpha::Engine { struct Texture; }
+
 namespace Alpha::Engine::detail {
 
 template<class T> constexpr void visitFields(auto&& visit) {
@@ -17,7 +19,9 @@ template<class T> constexpr void visitFields(auto&& visit) {
     static constexpr auto fields = std::define_static_array(
         nonstatic_data_members_of(^^T, access_context::unprivileged()));
     template for (constexpr auto field : fields) {
-        if constexpr (is_public(field) && has_identifier(field) && !is_bit_field(field))
+        // The immutable GPU mip chain is runtime storage, outside the asset schema.
+        if constexpr (is_public(field) && has_identifier(field) && !is_bit_field(field) &&
+                      !(std::same_as<T, Texture> && identifier_of(field) == "mips"))
             visit.template operator()<&[:field:]>(std::define_static_string(identifier_of(field)));
     }
 #else

@@ -5,7 +5,7 @@
 namespace Editor {
 struct ComponentAttachment {
     using Component = Alpha::Engine::Levels::Component;
-    enum class Check { Available, Duplicate, Forbidden };
+    enum class Check { Available, Duplicate, Forbidden, MissingDependency, SessionExists };
 
     static void removeRenderer(Document& doc, Object& object) {
         if (!object.renderable()) return;
@@ -43,6 +43,11 @@ struct ComponentAttachment {
         }
         if (std::ranges::find(object.components, entry.type, &Component::type) != object.components.end())
             return Check::Duplicate;
+        if (!NetworkAuthoring::required(object, entry.type).empty()) return Check::MissingDependency;
+        if (NetworkAuthoring::conflicts(object, entry.type)) return Check::Forbidden;
+        if (entry.type == "NetworkSession")
+            for (const auto& other : doc.edit.data.scenes[doc.edit.page].objects)
+                if (NetworkAuthoring::find(other, entry.type)) return Check::SessionExists;
         if (!Authoring::SceneSchema::supports(object, entry.type)) return Check::Forbidden;
         if (entry.type.empty() || (entry.type == "Camera3D" && !object.spatial()) ||
             (entry.type == "RigidBody2D" && object.spatial()) ||
@@ -58,6 +63,9 @@ struct ComponentAttachment {
     static Status attach(Document& doc, Object& object, const Component& entry, auto before) {
         switch (check(doc, object, entry)) {
         case Check::Duplicate: return fail("Already attached: " + entry.type);
+        case Check::MissingDependency:
+            return fail(entry.type + " requires " + std::string(NetworkAuthoring::required(object, entry.type)));
+        case Check::SessionExists: return fail("Only one NetworkSession is allowed per scene");
         case Check::Forbidden: return fail("Cannot attach " + entry.type + " to " + object.name);
         case Check::Available: break;
         }
@@ -86,6 +94,11 @@ struct ComponentAttachment {
         }
         if (auto validate = validator(doc.catalog))
             if (auto status = validate(entry); !status) return status;
+        if (entry.type == "NetworkIdentity")
+            for (const auto& other : doc.edit.scene().objects)
+                if (const auto* identity = NetworkAuthoring::find(other, entry.type);
+                    identity && NetworkAuthoring::id(other, *identity) == NetworkAuthoring::id(object, entry))
+                    return fail("Duplicate network ID. Zero uses the scene object ID");
         before();
         object.components.push_back(entry);
         if (entry.type == "Camera3D" && object.parts.legacyCamera)

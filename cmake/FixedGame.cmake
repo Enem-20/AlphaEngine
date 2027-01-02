@@ -43,6 +43,8 @@ function(alpha_fixed_headers sdk)
             core/TextStream.hpp
             core/SimulationFeatures.hpp core/AdaptiveUpdate.hpp core/Datagram.hpp core/Authority.hpp core/Replication.hpp
             core/NetworkSession.hpp core/NetworkCharacter.hpp core/NetworkMetrics.hpp core/NetworkProfile.hpp
+            core/NetworkComponents.hpp core/NetworkFields.hpp core/SceneReplication.hpp core/SceneSession.hpp
+            core/ScenePrediction.hpp core/SceneSecurity.hpp core/SceneReplicas.hpp core/SecureDatagram.hpp
             core/NetworkDelta.hpp core/NetworkSimulation.hpp
             core/NetworkTraffic.hpp core/NetworkReliable.hpp core/NetworkPackets.hpp core/NetworkMonitor.hpp
             graphics/Animator.hpp graphics/SkinnedMeshRenderer.hpp graphics/AnimationActor.hpp graphics/Lighting3D.hpp graphics/RenderQuality.hpp graphics/LightingFields.hpp
@@ -103,6 +105,7 @@ function(alpha_pack_assets target output generated)
     set(manifest "${CMAKE_CURRENT_BINARY_DIR}/packed/${target}.list")
     set(pack_options)
     if(COMMAND psn00bsdk_add_cd_image)
+        list(APPEND pack_options --local-scenes)
         if(ALPHA_PS1_COMPACT)
             list(APPEND pack_options --ps1)
         endif()

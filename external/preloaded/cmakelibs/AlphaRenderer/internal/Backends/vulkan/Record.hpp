@@ -4,6 +4,7 @@
 #include "GpuTimer.hpp"
 #include "Textures.hpp"
 #include "SpriteStream.hpp"
+#include "Visibility.hpp"
 #include "VulkanCheck.hpp"
 
 namespace Alpha::Engine::Render {
@@ -15,12 +16,13 @@ struct DrawSource {
     VkBuffer instances;
     VkDeviceSize meshOffset{};
     VkDeviceSize indexOffset{};
+    const vulkan::Visibility* visibility{};
 };
 
 inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTargets::View target,
                         const Pipeline::Batch& programs, const DrawSource& source, std::span<const vulkan::DrawRun> runs,
                         vulkan::GpuTimer::DrawStamps timestamps = {}) {
-    const auto& [window, quads, textures, instances, meshOffset, indexOffset] = source;
+    const auto& [window, quads, textures, instances, meshOffset, indexOffset, visibility] = source;
     const auto extent = target.extent;
     const VkViewport viewport{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
     const VkRect2D rect{{0, 0}, extent};
@@ -67,6 +69,17 @@ inline void recordDraws(VkCommandBuffer cmd, const Pipeline& pipeline, GraphTarg
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                                     0, 1, &previousSet, 0, nullptr);
             if (indexed) previousSamplers = {};
+        }
+        if (quad.gpuVisibility && visibility) {
+            const float aspect = viewport.height / viewport.width;
+            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(aspect), &aspect);
+            if (visibility->draw(cmd, i)) {
+                previousModel = {};
+                meshBound = false;
+                boundIndices = VK_WHOLE_SIZE;
+                needsScale = true;
+                continue;
+            }
         }
         if (indexed) {
             const auto offset = indexOffset + (quad.mesh ? meshOffset / sizeof(SpriteInstance) * sizeof(std::uint32_t) : 0);

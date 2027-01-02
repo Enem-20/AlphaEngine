@@ -1,0 +1,15 @@
+{
+  "scenes": [
+    "scenes/Host.json",
+    "scenes/Peer.json",
+    "scenes/Duplicate.json",
+    "scenes/TwoSessions.json",
+    "scenes/MissingField.json",
+    "scenes/Dynamic.json",
+    "scenes/Hierarchy.json",
+    "scenes/Panels.json",
+    "scenes/InvalidPrediction.json",
+    "scenes/InvalidPrefab.json",
+    "scenes/Local.json"
+  ]
+}

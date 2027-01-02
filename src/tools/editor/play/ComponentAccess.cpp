@@ -1,5 +1,6 @@
 #include "ComponentAccess.hpp"
 #include <ComponentReflection.hpp>
+#include <Alpha/Engine/Authoring/ComponentGroup.hpp>
 #include <Alpha/Engine/Authoring/PropertyAccess.hpp>
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@ void describeComponents(std::vector<ComponentSource>& types) {
     Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
         auto& entry = types.emplace_back();
         entry.value.type = name;
+        entry.editorGroup = Alpha::Engine::Authoring::componentGroup<T>();
         auto choice = [&](const char* field, double value, const char* label) {
             auto found = std::ranges::find_if(entry.choices, [&](const auto& item) {
                 return item.field == field && item.value == value;
@@ -39,11 +41,25 @@ void describeComponents(std::vector<ComponentSource>& types) {
                 }
                 if (std::is_same_v<T, Alpha::Engine::Camera3D> && std::string_view(key) == "verticalFov")
                     entry.numbers.push_back({key, 1, 179, false});
+                else if (std::is_same_v<T, Alpha::Engine::NetworkSession> && std::string_view(key) == "tickRate")
+                    entry.numbers.push_back({key, 1, 120, true});
+                else if (std::is_same_v<T, Alpha::Engine::NetworkSession> && std::string_view(key) == "port")
+                    entry.numbers.push_back({key, 0, 65535, true});
+                else if ((std::is_same_v<T, Alpha::Engine::NetworkSession> ||
+                          std::is_same_v<T, Alpha::Engine::NetworkPrediction>) && std::string_view(key) == "player")
+                    entry.numbers.push_back({key, 1, 8, true});
+                else if (std::is_same_v<T, Alpha::Engine::NetworkPrediction> && std::string_view(key) == "speed")
+                    entry.numbers.push_back({key, 0, 100000, false});
+                else if (std::is_same_v<T, Alpha::Engine::NetworkPrefab>)
+                    entry.numbers.push_back({key, 1, Alpha::Engine::NetworkPrefab::maxCapacity, true});
                 else
                     entry.numbers.push_back({key, double(Limits::lowest()), double((Limits::max)()), std::is_integral_v<Value>});
             }
         });
         if constexpr (requires { T::editorChoices(choice); }) T::editorChoices(choice);
+        Gameplay::Layout::replicatedFields<T>([&](std::string_view field) {
+            entry.replicable.push_back(entry.value.type + "." + std::string(field));
+        });
 #if ALPHA_HAS_STATIC_REFLECTION
         constexpr auto location = std::meta::source_location_of(^^T);
         entry.path = std::filesystem::path(location.file_name()).lexically_proximate(ALPHA_PROJECT_ROOT).generic_string();

@@ -1,9 +1,11 @@
 #pragma once
 
 #include "Presentation.hpp"
+#include "DevicePool.hpp"
 #include <Alpha/Contracts/GpuProfile.hpp>
 #include "ReusePool.hpp"
 #include "ShadowCache.hpp"
+#include "TextureResidency.hpp"
 #include "../RenderTypes.hpp"
 
 #include <array>
@@ -35,7 +37,7 @@ struct MeshBuffer {
     ~MeshBuffer();
     VkDevice device;
     VkBuffer buffer{};
-    VkDeviceMemory memory{};
+    vulkan::DeviceAllocation memory;
     VkDeviceSize indexOffset{};
     std::uint32_t indexCount{};
 };
@@ -69,6 +71,10 @@ public:
     const Samplers& samplers(std::size_t index) const { return samplers_[index]; }
     const MaterialSet& material(std::size_t index) const { return materials_[index]; }
     const MeshBuffer& mesh(std::size_t index) const { return *meshes_[index]; }
+    const MeshBuffer* level(MeshHandle handle) const {
+        auto it = models_.find(handle);
+        return it == models_.end() ? nullptr : it->second.get();
+    }
     VkBuffer stream(std::size_t index) const { return streams_.empty() ? VK_NULL_HANDLE : streams_[index]; }
     std::shared_ptr<const MaterialLayout> materialLayout(std::uint64_t version) const {
         auto it = layouts_.find(version);
@@ -80,6 +86,8 @@ private:
     struct Copy {
         VkImage image;
         VkBufferImageCopy region;
+        unsigned levels{1};
+        TextureEncoding encoding{};
     };
     std::shared_ptr<vulkan::MappedBuffer> staging_;
     vulkan::ShadowCache::Batch shadows_;
@@ -111,12 +119,15 @@ public:
     VkDescriptorSetLayout layout() const { return layout_; }
     GpuMemory memory() const noexcept;
     ShaderLimits limits() const noexcept { return limits_; }
-    Result<std::shared_ptr<const TextureBatch>> prepare(std::span<const Quad> quads, bool allowIndexing = true);
+    Result<std::shared_ptr<const TextureBatch>> prepare(std::span<const Quad> quads, bool allowIndexing = true,
+                                                       vulkan::TextureView view = {});
     bool bindlessTextures() const noexcept { return indexedLayout_ != VK_NULL_HANDLE; }
 
 private:
     const VulkanDevice& gpu_;
     vulkan::ShadowCache shadows_{gpu_};
+    vulkan::DevicePool imagePool_, geometryPool_;
+    vulkan::TextureResidency residency_;
     VkPhysicalDeviceMemoryProperties memory_{};
     std::uint32_t maxSize_{};
     std::uint32_t maxIndex_{};
@@ -133,6 +144,7 @@ private:
     GeometryCache<VertexStream> attributes_;
     std::vector<std::shared_ptr<MaterialArena>> arenas_;
     vulkan::ReusePool<SampledImage> recycled_{16ull << 20, 64};
+    vulkan::ReusePool<SampledImage> streamed_{16ull << 20, 64};
     vulkan::ReusePool<vulkan::MappedBuffer> uploads_{16ull << 20, 8};
 
     struct UploadPlan;

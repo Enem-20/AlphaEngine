@@ -19,6 +19,8 @@ class PlatformPanel {
     std::optional<GameBuildPlan> plan_;
     std::optional<CleanBuildPanel> cleaner_;
     std::optional<ReleasePanel> releases_;
+    std::vector<ReleaseSettings::Target> packages_;
+    bool hasPackages_{}, showPackages_{};
     BuildReport results_;
     bool showingResults_{}, build_{}, releaseBuild_{}, releasesSaved_{};
     std::filesystem::path root_;
@@ -38,8 +40,8 @@ class PlatformPanel {
         error_ = false;
         message_.clear();
     }
-    Status openReleases() {
-        if (auto s = releases_.emplace().open(root_, model_); !s) {
+    Status openReleases(std::string_view target = {}) {
+        if (auto s = releases_.emplace().open(root_, model_, target); !s) {
             releases_.reset();
             return s;
         }
@@ -83,11 +85,40 @@ class PlatformPanel {
         }
     }
     void targets(Surface& ui, Box box, bool writable) {
-        int size = 0;
+        int size = int(hasPackages_) + (showPackages_ ? int(packages_.size()) : 0);
         tree_.visit([&](const auto&) { ++size; });
         int capacity = std::max(1, box.h / 29);
         first_ = std::clamp(first_ + ui.scroll(box), 0, std::max(0, size - capacity));
         int index = -first_;
+        if (hasPackages_) {
+            // Running a project's release catalog evaluates its CMake script.
+            // Do that only when the user requests the list.
+            if (index >= 0 && ui.button({box.x + 6, box.y, box.w - 12, 25},
+                    showPackages_ ? "v Release packages" : "> Release packages")) {
+                if (showPackages_) showPackages_ = false;
+                else {
+                    ReleaseSettings settings;
+                    if (auto s = settings.open(root_, model_); !s) notify(s, {});
+                    else {
+                        packages_ = settings.packages(model_);
+                        showPackages_ = !packages_.empty();
+                        if (!showPackages_) message_ = "All release platforms have build profiles.";
+                    }
+                }
+                return;
+            }
+            ++index;
+            if (showPackages_) for (const auto& item : packages_) {
+                const int i = index++;
+                if (i < 0 || i >= capacity) continue;
+                Box row{box.x + 18, box.y + i * 29, box.w - 24, 25};
+                if (ui.button(row, item.title + " >")) {
+                    if (dirty_) notify(fail("Apply changes first or close to discard."), {});
+                    else notify(openReleases(item.id), {});
+                    return;
+                }
+            }
+        }
         tree_.visit([&](const PlatformTree::Row& row) {
             int i = index++;
             if (i < 0 || i >= capacity) return;
@@ -143,7 +174,7 @@ class PlatformPanel {
                 changed();
                 tree_.expand();
                 tree_.rebuild(model_, *plan_);
-                int i = 0;
+                int i = int(hasPackages_) + (showPackages_ ? int(packages_.size()) : 0);
                 tree_.visit([&](const auto& row) {
                     if (row.id == selected_) first_ = std::max(0, i - (box.h - 184) / 29 + 1);
                     ++i;
@@ -254,6 +285,9 @@ class PlatformPanel {
     Status open(const std::filesystem::path &root, const std::filesystem::path &build,
                 const BuildReport& results = {}, bool releases = false) {
         root_ = root;
+        hasPackages_ = GameBuildPlan::file(root / "game.releases.cmake") ||
+                       GameBuildPlan::file(root / "android/Build.cmake");
+        showPackages_ = false;
         if (auto status = model_.open(root, build); !status)
             return status;
         auto project = Editor::project;

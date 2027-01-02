@@ -25,6 +25,20 @@ ctest --test-dir build/library --output-on-failure
 
 Файл `LocalSDK.cmake` задаёт пути к пакету и компилятору на машине сборки. При использовании переносимого SDK укажите `-DCMAKE_PREFIX_PATH="$sdk"` и выберите совместимый компилятор через `-DCMAKE_CXX_COMPILER`. При запуске вне CTest в Windows добавьте каталог `bin` установленного SDK в `PATH` текущего процесса.
 
+## Репликация компонентов
+
+Пример [replication.cpp](replication.cpp) встраивает `Net::SceneReplication` в приложение со своим `main`. Два плана имитируют сервер и клиент внутри одного Runtime. К корню 42 добавлен дочерний объект `Shield` с ID 43 через `plan.add(**shield, 0, components, 42)`. Сервер создаёт группу через `spawn`, передаёт позицию и `Health.hp` и удаляет группу через `despawn`. Клиент получает щит через `plan.find(runtime, id, 43)`. Поле `Health.local` остаётся локальным. Для автоматического выбора полей используется статическая рефлексия C++26. В C++23 задайте список через `networkFields`.
+
+При использовании UDP передайте схему и размер в `Net::SceneSession::open`, а в `tick` передайте функции захвата и приёма снимка. Для [защищённой сессии](../Multiplayer/README.md#защищённая-сессия) нужны libsodium и отдельный ключ на игрока. Для собственного сервера с `Net::Server` и `Net::Client` подключайте `Net::SecureDatagram`, как в [AlphaServer](../Multiplayer/Server.cpp).
+
+Для предсказания зарегистрируйте объекты через `prediction.add(object, sourceId, parentTemplateId)` у `Net::ScenePrediction`. Для корня передайте 0 последним аргументом. Свою симуляцию задайте через `prediction.simulator(version, step)` до открытия сессии. Передайте `prediction.schema(plan.schema(), settings.tickRate)` при открытии и вызывайте `session.tick(runtime, capture, receive, prediction)` на обеих сторонах. При изменении состава реплик вызывайте `prediction.sync(plan)`. В обработчике снимка сделайте это сразу после успешного `plan.receive`, до повторения неподтверждённых команд. Проверяйте результат каждой операции.
+
+```sh
+cmake -S src/examples/Library -B build/library -DALPHA_LIBRARY_REPLICATION=ON
+cmake --build build/library --target ReplicateFields --config Release
+ctest --test-dir build/library -C Release -R replicated_fields --output-on-failure
+```
+
 ## Snowfall
 
 Дополнительный пример использует только `Alpha::Engine`. На старте программа создаёт 4096 снежинок и запускает 96 шагов симуляции. Падающие снежинки имеют координаты и скорость. Планировщик Jobs обновляет координаты пакетами. После завершения задач снежинки на крышах переходят в архетип с одними координатами. Программа сверяет положение каждой снежинки с расчётным, выводит текстовый кадр и завершается. Точка обозначает летящую снежинку, звёздочка обозначает осевший снег.
