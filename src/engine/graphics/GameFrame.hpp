@@ -94,6 +94,17 @@ public:
     }
 #if !ALPHA_PS1
     void meshViewport(RenderFrame::MeshViewport view) noexcept { meshViewport_ = view; }
+    void splitScreen(const auto& views, const auto& cameras, unsigned canvasWidth, unsigned canvasHeight) {
+        auto settings = std::make_shared<RenderFrame::SplitViews>();
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto& v = views[i];
+            settings->views[i] = {v.x, v.y, v.width, v.height, cameras[i]};
+        }
+        settings->canvasWidth = canvasWidth;
+        settings->canvasHeight = canvasHeight;
+        objects_.push_back(settings->descriptor());
+        retain(std::move(settings));
+    }
     [[nodiscard]] Status submitObject(const auto& object) {
         auto material = object.material();
         if (!material) return fail(material.error());

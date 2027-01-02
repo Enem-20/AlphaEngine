@@ -51,7 +51,11 @@ Status ReplicaLayout::describe(const Level& level) {
         const auto parent = level.objects[i].parent;
         if (parent >= 0 && prototype(unsigned(parent))) data_->templates[i] = 1;
         if (!prototype(i)) continue;
-        if (!level.sourceIds[i] || !data_->sources.emplace(level.sourceIds[i], unsigned(i)).second)
+        const auto id = level.sourceIds[i];
+        // Share the level's immutable table when available. Unindexed levels
+        // only need the subset of IDs belonging to prefab members.
+        if (!id || (level.sourceIndex ? level.sourceSlot(id) != unsigned(i)
+                                      : !data_->sources.emplace(id, unsigned(i)).second))
             return fail("Network prefab members require unique nonzero source IDs");
     }
     return {};
@@ -108,8 +112,12 @@ Status SceneNetwork::prepare(Runtime& runtime, const Level& level, std::span<con
     if (!settings->role) return {};
     if (!plan_.bytes()) return fail("NetworkSession requires at least one replicated field");
     client_ = settings->role == 2;
-    return session_.open(*settings, prediction_.schema(plan_.schema(), settings->tickRate),
-                         plan_.bytes(), &previous.session_, credentials);
+    if (auto s = session_.open(*settings, prediction_.schema(plan_.schema(), settings->tickRate),
+                               plan_.bytes(), &previous.session_, credentials); !s) return s;
+#if ALPHA_PLAY_MODULE
+    if (simulation.host) return session_.reserveHost();
+#endif
+    return {};
 }
 #endif
 

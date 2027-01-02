@@ -21,6 +21,9 @@ class SceneStore {
     std::atomic_bool scheduleDirty{true};
     bool hasScripts_{};
     std::atomic_uint64_t membershipRevision_{};
+    // Fixed cost per world. Separate banks avoid collisions between slices
+    // of the same hash. Like the per-object mask these bits are monotone.
+    std::atomic_uint64_t hints_[4]{};
     std::vector<std::size_t> groupOrder, groupOffsets;
     void rebuildSchedule(const ModuleRegistry&);
 public:
@@ -30,6 +33,20 @@ public:
     bool orderedObjectIds = true;
 
     explicit SceneStore(std::size_t groups) : groupCount_(groups) {}
+    bool containsHints(std::uint32_t key) const noexcept {
+        for (const auto& bank : hints_) {
+            if (!(bank.load(std::memory_order_relaxed) & (std::uint64_t{1} << (key & 63)))) return false;
+            key >>= 8;
+        }
+        return true;
+    }
+    void noteComponent(std::uint32_t key) noexcept {
+        for (auto& bank : hints_) {
+            const auto bit = std::uint64_t{1} << (key & 63);
+            if (!(bank.load(std::memory_order_relaxed) & bit)) bank.fetch_or(bit,std::memory_order_relaxed);
+            key >>= 8;
+        }
+    }
     Result<GameObject*> create(World&, std::string);
     GameObject* find(std::uint64_t) const noexcept;
     Status destroy(std::uint64_t);

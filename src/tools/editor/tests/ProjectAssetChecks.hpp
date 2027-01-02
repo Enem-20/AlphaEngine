@@ -2,6 +2,7 @@
 
 #include "Project.hpp"
 #include "AssetReferences.hpp"
+#include "AssetAuditChecks.hpp"
 #include "FileOperations.hpp"
 #include "PreviewRegistry.hpp"
 #include "ProjectAssets.hpp"
@@ -321,6 +322,6 @@ inline Status checkAssetReferences(const std::filesystem::path& root) {
     if (!reject(image, "scene Untitled")) return fail("Missed unsaved component asset reference");
     tree.components.back().fields.clear();
     if (auto status = check({&image, 1}); !status) return status;
-    return {};
+    return checkAssetAudit(root / "audit");
 }
 }

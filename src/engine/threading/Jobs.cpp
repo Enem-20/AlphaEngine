@@ -1,4 +1,7 @@
 #include <Alpha/Engine/Jobs.hpp>
+#if ALPHA_TRACE_JOBS
+#include <Alpha/Engine/FrameProfiler.hpp>
+#endif
 #include <Alpha/ThreadManagement/ThreadScheduler.hpp>
 #include <Alpha/Contracts/DispatchPolicy.hpp>
 
@@ -40,6 +43,13 @@ struct History {
 };
 
 thread_local History history;
+#if ALPHA_TRACE_JOBS
+thread_local JobTrace* activeTrace{};
+using Timer = std::chrono::steady_clock;
+std::uint64_t elapsedNs(Timer::time_point start, Timer::time_point end) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+}
+#endif
 }
 
 struct Jobs::State {
@@ -79,7 +89,26 @@ Jobs::~Jobs() {
 
 std::size_t Jobs::workerCount() const noexcept { return state_->scheduler.workerCount(); }
 std::size_t Jobs::workerIndex() const noexcept { return state_->scheduler.workerIndex(); }
-Status Jobs::waitIdle() { return state_->scheduler.waitIdle(); }
+JobTrace* Jobs::trace(JobTrace* sink) noexcept {
+#if ALPHA_TRACE_JOBS
+    return std::exchange(activeTrace, sink);
+#else
+    (void)sink;
+    return nullptr;
+#endif
+}
+Status Jobs::waitIdle() {
+#if ALPHA_TRACE_JOBS
+    if (auto* trace = activeTrace) [[unlikely]] {
+        const auto start = Timer::now();
+        auto result = state_->scheduler.waitIdle();
+        trace->idleWaitNs += elapsedNs(start, Timer::now());
+        ++trace->waits;
+        return result;
+    }
+#endif
+    return state_->scheduler.waitIdle();
+}
 bool Jobs::enqueue(Threading::Task fn) {
     State::Submission submission(*state_);
     if (!submission.allowed()) return false;
@@ -122,6 +151,33 @@ Jobs::Plan Jobs::choose(std::size_t count, std::size_t grain, std::uintptr_t key
 Status Jobs::execute(Plan plan, Threading::IndexTask fn) {
     State::Submission submission(*state_);
     if (!submission.allowed()) return fail("Job queue is closed");
+#if ALPHA_TRACE_JOBS
+    if (auto* trace = activeTrace; trace && workerIndex() >= workerCount()) [[unlikely]] {
+        // A diagnostic run adds two clock reads per block. Do not feed the
+        // instrumented timings back to the adaptive grain selection policy.
+        const auto start = Timer::now();
+        std::array<bool, 64> started{};
+        auto measured = [&](std::size_t block) -> Status {
+            const auto index = workerIndex();
+            if (index >= started.size()) return fn(block);
+            auto& lane = trace->lanes[index];
+            const auto begin = Timer::now();
+            if (!started[index]) {
+                started[index] = true;
+                lane.queueNs += elapsedNs(start, begin);
+            }
+            auto result = fn(block);
+            ++lane.blocks;
+            lane.workNs += elapsedNs(begin, Timer::now());
+            return result;
+        };
+        auto result = state_->scheduler.parallelFor(plan.blocks, measured, 1, plan.dispatch.participants);
+        trace->dispatchNs += elapsedNs(start, Timer::now());
+        trace->truncated |= workerCount() > trace->lanes.size();
+        ++trace->batches;
+        return result;
+    }
+#endif
     using Clock = std::chrono::steady_clock;
     const auto start = plan.profile ? Clock::now() : Clock::time_point{};
     auto result = state_->scheduler.parallelFor(plan.blocks, fn, 1, plan.dispatch.participants);

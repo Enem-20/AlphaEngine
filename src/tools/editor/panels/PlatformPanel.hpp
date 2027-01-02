@@ -4,6 +4,7 @@
 #include "PlatformExport.hpp"
 #include "PlatformTree.hpp"
 #include "BuildResults.hpp"
+#include "AssetAuditPanel.hpp"
 #include "CleanBuildPanel.hpp"
 #include "ReleasePanel.hpp"
 #include "DropdownButton.hpp"
@@ -22,6 +23,7 @@ class PlatformPanel {
     std::vector<ReleaseSettings::Target> packages_;
     bool hasPackages_{}, showPackages_{};
     BuildReport results_;
+    std::unique_ptr<AssetAuditPanel> audit_;
     bool showingResults_{}, build_{}, releaseBuild_{}, releasesSaved_{};
     std::filesystem::path root_;
     std::string selected_, message_;
@@ -46,6 +48,7 @@ class PlatformPanel {
             return s;
         }
         comparison_.reset();
+        audit_.reset();
         showingResults_ = typing_ = false;
         return {};
     }
@@ -295,6 +298,7 @@ class PlatformPanel {
         plan_.emplace(project, model_);
         tree_.rebuild(model_, *plan_);
         results_ = results;
+        audit_.reset();
         showingResults_ = false;
         selected_ = *model_.builds.begin();
         if (releases) return openReleases();
@@ -333,10 +337,12 @@ class PlatformPanel {
             if (action == CleanBuildPanel::Action::Back) cleaner_.reset();
             return action != CleanBuildPanel::Action::Clean;
         }
-        const int startX = x + (width < 716 ? 0 : width < 846 ? 106 : 156);
-        const int tab = std::clamp((x + width - startX - 204) / 4, 6, 122);
+        const int startX = x + (width < 816 ? 0 : width < 942 ? 106 : 156);
+        const int tab = std::clamp((x + width - startX - 204) / 5, 6, 122);
         if (startX > x) ui.text({x, 10, startX - x - 4, 30}, dirty_ ? "Platforms *" : "Platforms", Palette::text);
+        const bool edits = audit_ && audit_->dirty();
         auto leaveReleases = [&] {
+            if (edits) return false;
             if (!releases_) return true;
             if (dirty_) {
                 notify(fail("Apply changes first or close to discard."), {});
@@ -346,13 +352,15 @@ class PlatformPanel {
             message_.clear();
             return true;
         };
-        if (ui.button({startX, 12, tab - 6, 26}, "Configure", !comparison_ && !showingResults_ && !releases_) &&
+        if (ui.button({startX, 12, tab - 6, 26}, "Configure", !comparison_ && !showingResults_ && !releases_ && !audit_) &&
             leaveReleases()) {
             comparison_.reset();
+            audit_.reset();
             showingResults_ = false;
             offset_ = 0;
         }
         if (ui.button({startX + tab, 12, tab - 6, 26}, "Compare", bool(comparison_)) && leaveReleases()) {
+            audit_.reset();
             showingResults_ = false;
             comparison_.emplace(model_);
             typing_ = false;
@@ -360,14 +368,21 @@ class PlatformPanel {
         }
         if (ui.button({startX + 2 * tab, 12, tab - 6, 26}, "Results", showingResults_, !results_.empty()) &&
             leaveReleases()) {
+            audit_.reset();
             comparison_.reset();
             showingResults_ = true;
             typing_ = false;
             offset_ = 0;
         }
-        if (ui.button({startX + 3 * tab, 12, tab - 6, 26}, "Releases", bool(releases_)) && !releases_) {
+        if (ui.button({startX + 3 * tab, 12, tab - 6, 26}, "Releases", bool(releases_), !edits) && !releases_) {
             if (dirty_) notify(fail("Apply changes first or close to discard."), {});
             else notify(openReleases(), {});
+        }
+        if (ui.button({startX + 4 * tab, 12, tab - 6, 26}, "Audit", bool(audit_)) && !audit_ && leaveReleases()) {
+            comparison_.reset();
+            showingResults_ = typing_ = false;
+            message_.clear();
+            audit_ = std::make_unique<AssetAuditPanel>(root_);
         }
         const auto file = releases_ ? "game.releases.json" : "game.platforms.json";
         const auto access = Editor::project.files().access(root_ / file);
@@ -377,7 +392,7 @@ class PlatformPanel {
             if (auto s = releases_->input(events, window, writable, onChange); !s) notify(std::move(s), {});
         const auto valid = releases_ ? releases_->validate() : Status{};
         const bool selected = releases_ ? bool(valid) : !model_.builds.empty();
-        if (!releases_ && ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_)) {
+        if (!releases_ && ui.button({x + width - 282, ui.height - 38, 92, 27}, "Clean...", false, !dirty_ && !edits)) {
             auto project = Editor::project;
             project.root = root_;
             typing_ = false;
@@ -387,7 +402,7 @@ class PlatformPanel {
             }
             return true;
         }
-        const bool canBuild = selected && (writable || !dirty_);
+        const bool canBuild = selected && !edits && (writable || !dirty_);
         bool start = releases_
             ? ui.button({x + width - 212, ui.height - 38, 212, 27},
                         dirty_ ? "Apply & Build Releases" : "Build Releases", canBuild, canBuild)
@@ -411,7 +426,7 @@ class PlatformPanel {
         }
         if (ui.button({x + width - 104, 12, 104, 26}, confirm_ ? "Discard" : "Close"))
             close = true;
-        if (close) {
+        if (close && !edits) {
             if (!dirty_ || confirm_)
                 return false;
             confirm_ = true;
@@ -420,6 +435,8 @@ class PlatformPanel {
         Box box{x, 54, width, ui.height - 100};
         if (width < 620 || box.h < 240)
             ui.text(box, "Enlarge the editor window", Palette::muted, true);
+        else if (audit_)
+            audit_->draw(ui, box);
         else if (releases_)
             releases_->draw(ui, box, modeMenu_, writable, onChange);
         else if (showingResults_)
@@ -434,9 +451,11 @@ class PlatformPanel {
                     showingResults_ ? "Linked RAM includes code and static data. Runtime peaks are separate." :
                     !recipe.error.empty() ? recipe.error : !recipe.bootstrap.empty() ?
                     "First build will prepare " + recipe.bootstrap : "Check targets to build. Select a name to configure it.";
-        if (!writable && !comparison_ && !showingResults_)
+        if (audit_) hint = "Saved files only. Source bytes and linked memory are separate.";
+        else if (!writable && !comparison_ && !showingResults_)
             hint = std::string(file) + "   /   " + access.message;
-        ui.text({x, ui.height - 38, width - (releases_ ? 220 : 290), 30}, message_.empty() ? hint : message_,
+        if (edits) hint = "Save or discard edits in MD Tiles first.";
+        ui.text({x, ui.height - 38, width - (releases_ ? 220 : 290), 30}, edits || message_.empty() ? hint : message_,
                 error_ || !valid ? Palette::error : Palette::secondary);
         if (choosing || modeMenu_.active()) {
             ui.mouse = mouse;

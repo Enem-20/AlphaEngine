@@ -59,6 +59,8 @@ set(package lib/cmake/AlphaEngine)
 set(scene_host "${PROJECT_BINARY_DIR}/scene-host")
 configure_file(src/engine/authoring/NetworkTemplates.hpp
     "${scene_host}/Alpha/Engine/Authoring/NetworkTemplates.hpp" COPYONLY)
+configure_file(src/engine/authoring/TileEdits.hpp
+    "${scene_host}/Alpha/Engine/Authoring/TileEdits.hpp" COPYONLY)
 foreach(file IN ITEMS Json.hpp Decimal.hpp Utf8.hpp Parser.cpp)
     configure_file("src/modules/json/${file}" "${scene_host}/Alpha/Json/${file}" COPYONLY)
 endforeach()
@@ -74,6 +76,7 @@ install(FILES "${md}/AlphaEngineConfig.cmake" "${md}/Toolchain.cmake" "${md}/Car
 install(DIRECTORY ${backend}/include/ "${api}/" DESTINATION include)
 install(FILES LICENSE DESTINATION licenses RENAME AlphaEngine.txt)
 install(DIRECTORY src/examples/Orbit DESTINATION examples)
+install(DIRECTORY tests/benchmarks/megadrive-source-index DESTINATION benchmarks)
 install(FILES cmake/toolchains/Toolchains.v2.lock.json DESTINATION toolchains)
 option(ALPHA_MEGADRIVE_EXAMPLE "Build Orbit and check the cartridge image" ON)
 if(ALPHA_MEGADRIVE_EXAMPLE)

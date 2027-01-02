@@ -8,8 +8,11 @@
 #include "FileReview.hpp"
 #include "SyncReview.hpp"
 #include "SwarmReview.hpp"
+#include "SwarmCommentsPanel.hpp"
 #include "RevisionMenu.hpp"
 #include "DraftPanel.hpp"
+#include "ProjectCTest.hpp"
+#include <future>
 
 namespace Editor::Vcs {
 namespace {
@@ -37,6 +40,21 @@ struct VersionStudio::State {
     std::optional<Changelist> list;
     std::optional<Request> confirm;
     SyncReview incoming;
+    SwarmCommentsPanel comments;
+    std::future<Status> localTests;
+    std::stop_source cancelTests;
+    bool testsPassed{}, autoCheck{};
+    void startTests() {
+        testsPassed=false;
+        reviewError.clear();
+        cancelTests = {};
+        localTests = std::async(std::launch::async, [cmake=pathFromUtf8(Editor::project.cmake),
+                                build=Editor::project.build, token=cancelTests.get_token()] {
+            std::string output;
+            return runProjectCTest(cmake,build,token,output);
+        });
+    }
+    ~State() { cancelTests.request_stop(); }
     RevisionMenu menu;
     DraftPanel drafts;
     DraftRefresh applied{OfflineEdits::appliedRevision()};
@@ -168,6 +186,7 @@ struct VersionStudio::State {
         review = 0;
         swarmStatus.clear();
         auto id = SwarmReview::id(list->description);
+        comments.inspect(id);
         reviewTag = !id.empty() || SwarmReview::requested(list->description);
         if (!list->reviewChange.empty())
             swarmStatus = "Review copy CL " + list->reviewChange;
@@ -386,6 +405,10 @@ struct VersionStudio::State {
         filtering = false;
         reviewError.clear();
         review = 0;
+        testsPassed = false;
+        if (autoCheck && request.kind == Kind::Publish && request.publish == Publish::Review &&
+            !request.list.shelved && root == Editor::project.root && !Editor::project.build.empty())
+            startTests();
         confirm = std::move(request);
     }
     SaveCheckout draftAccess(const std::string& name) const {
@@ -554,6 +577,30 @@ struct VersionStudio::State {
                 : describing            ? "Reconcile these files and create a pending change. Review before publishing."
                                         : "Review the selection before confirming.",
                 reviewError.empty() ? Palette::warning : Palette::error);
+        if (swarm && !savedShelf && root == Editor::project.root && !Editor::project.build.empty()) {
+            // A stored shelf may differ from this workspace. Never present a local
+            // test result as verification of a server snapshot.
+            if (localTests.valid() && localTests.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                auto result = localTests.get();
+                testsPassed = bool(result);
+                reviewError = result ? "" : result.error() + ". See Build / Test Runner.";
+            }
+            if (ui.button({x+12,y+h-43,162,30}, localTests.valid() ? "Stop tests" :
+                          testsPassed ? "CTest passed" : "Run local CTest",testsPassed)) {
+                if (localTests.valid()) cancelTests.request_stop();
+                else startTests();
+            }
+            if (localTests.valid()) {
+                if (escape) cancelTests.request_stop();
+                ui.text({x+183,y+h-43,w-200,30},"Testing this build. Review the files again before sending.");
+                return;
+            }
+            if (w >= 570 && ui.button({x+180,y+h-43,112,30}, "Auto CTest",autoCheck)) {
+                autoCheck=!autoCheck;
+                if (autoCheck && !testsPassed) startTests();
+                return;
+            }
+        }
         if (escape || ui.button({x + w - 262, y + h - 43, 95, 30}, "Cancel")) {
             confirm.reset();
             draftReview.reset();
@@ -754,15 +801,20 @@ struct VersionStudio::State {
         }
     }
     void delivery(Surface& ui, Box area, Window* window) {
+        if (comments.open) return comments.draw(ui, area, window, root);
         auto [x, y, w, h] = area;
         auto& cl = *list;
         ui.fill(area, Palette::inset);
-        ui.text({x + 14, y + 12, w - 130, 28},
+        ui.text({x + 14, y + 12, w - (comments.available() ? 240 : 130), 28},
                 "CL " + cl.id + "   /   " + cl.owner + " @ " + cl.client +
                     (cl.submitted ? "   Submitted"
                      : cl.shelved ? "   Shelved"
                                   : "   Pending"),
                 Palette::heading);
+        if (comments.available() && ui.button({x+w-211,y+10,105,28},"Comments",false,!busy())) {
+            comments.show();
+            return;
+        }
         if (ui.button({x + w - 98, y + 10, 86, 28}, "Back", false, !busy())) {
             list.reset();
             select(path, true);
@@ -993,6 +1045,10 @@ struct VersionStudio::State {
             ui.fill({0, 0, ui.width, ui.height}, Palette::inset);
             dialog(ui, events, escape);
             return;
+        }
+        if (escape && list && comments.open) {
+            comments.open = false;
+            escape = false;
         }
         if (escape && project && project->typing()) {
             project->blur();

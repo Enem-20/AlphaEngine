@@ -193,7 +193,7 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
         return fail("Narrow tabs overlap or duplicate the profiler");
     ProfilerPanel panel;
     panel.builds({{"PS1", "test", {}, BuildMemory{2097152, 1048576, 262144}}});
-    for (std::string_view view : {"Timeline", "Memory", "Build", "World", "Network"}) {
+    for (std::string_view view : {"Timeline", "Memory", "Build", "World", "Live", "Network"}) {
         ui.begin(nullptr);
         panel.restore(view, false);
         if (panel.view() != view) return fail("Missing profiler view");
@@ -250,6 +250,16 @@ inline Status checkProfilerDock(Surface& ui, Runtime& runtime, const std::filesy
         auto capture = panel.frame(runtime);
         auto zone = FrameProfiler::zone(runtime, "Tests", "Inspect");
     }
+    panel.restore("Compare", false);
+    if (panel.view() != "Compare") return fail("Missing profile comparison");
+    for (int x : {10, 136, 265, 330, 389, 480, 525}) {
+        click(x, 33);
+        panel.draw(ui, {0, 0, 720, 240});
+        if (auto status = ui.finish(); !status) return status;
+    }
+    ui.begin(nullptr);
+    panel.draw(ui, {0, 0, 270, 240});
+    if (auto status = ui.finish(); !status) return status;
     ui.begin(nullptr);
     return {};
 }

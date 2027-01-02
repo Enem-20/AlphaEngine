@@ -412,8 +412,96 @@ inline void indexedVisibility() {
     compare(3);
 }
 
+inline void parallelLighting(Alpha::Engine::Runtime& runtime) {
+    using namespace Alpha::Engine;
+    const CameraProjection2D camera{{.25f, -.5f}, 6, 4};
+    const LightSource2D lamp{{-2, 1}, 1, .8f, .6f, 2, 1, 4};
+    const Occluder2D wall{{1, 0}, {.1f, 1}};
+    const LightShaft2D beam{{0, 2}, 0, 4, .5f, 1, 0xffffff, 1};
+    Visibility2D shadows;
+    shadows.cast(lamp.position, {&wall, 1}, 8);
+    ShadowMap2D cpu, parallel;
+    // Odd sizes force the last band to handle a partial range.
+    for (auto* map : {&cpu, &parallel})
+        map->bake(193, 137, camera, {.08f, .1f, .2f}, {&lamp, 1}, {&wall, 1}, .84f, {&beam, 1});
+    ViewLight2D view{{1, 0}, .5f, 8, 2};
+    GameFrame reference, result;
+    for (bool rotate : {false, true}) {
+        if (rotate) view.direction = {0, -1};
+        cpu.exposeDirectional({}, view, lamp, shadows, 1, rotate);
+        parallel.exposeDirectional({}, view, lamp, shadows, 1, rotate, {.95f, .18f}, &runtime.jobs());
+        reference.begin();
+        result.begin();
+        CHECK(cpu.draw(reference, 3, 5) && parallel.draw(result, 3, 5));
+        const auto& a = reference.frame();
+        const auto& b = result.frame();
+        CHECK(a.atlas.width == 193 && a.atlas.height == 137);
+        CHECK(a.atlas.width == b.atlas.width && a.atlas.height == b.atlas.height);
+        CHECK(std::equal(a.atlas.rgba, a.atlas.rgba + 193 * 137 * 4, b.atlas.rgba));
+        CHECK(a.count == 2 && a.count == b.count);
+        const auto& u = a.commands[1];
+        const auto& v = b.commands[1];
+        CHECK(u.u == v.u && u.v == v.v && u.w == v.w && u.h == v.h);
+        for (unsigned i = 0; i < 4; ++i)
+            CHECK(u.points[i].x == v.points[i].x && u.points[i].y == v.points[i].y);
+    }
+}
+
+inline void lightFootprints() {
+    using namespace Alpha::Engine;
+    // Compare clipped scanlines against the original all-lights-per-pixel evaluation.
+    const Point2D polygon[]{{-2, -1}, {2, -.5f}, {0, .25f}, {2, 1}, {-1, 1}};
+    const unsigned short tiles[]{0, 255, 0};
+    const HeightField2D terrain{0, 0, 3, 1, tiles};
+    const LightSource2D sources[]{
+        {{-1, 0}, .2f, .7f, .6f, .6f, .2f, 1.45f},
+        {{1, -.5f}, 1, .3f, .5f, .5f, 0, .1f, {}, -1, polygon},
+        {{0, .5f}, .5f, .6f, .4f, .9f, .3f, 5, {1, 0}, .35f},
+        {{12, 8}, 1, 1, 1, 2, 0, 1},
+    };
+    for (const auto& source : sources)
+        for (int y = -12; y <= 12; ++y)
+            for (int x = -12; x <= 12; ++x) {
+                const auto p = source.position + Point2D{x * .25f, y * .25f};
+                CHECK(source.sampleUnobstructed(p) == source.sample(p, {}));
+            }
+    LightField2D light;
+    // Check both neighbours of every rounding boundary, including the
+    // first one where a floating point half-step addition can round up.
+    for (unsigned level = 0; level < 8; ++level) {
+        const float tie = (2 * level + 1) / 16.f;
+        for (float value : {-1.f, std::nextafter(tie, 0.f), tie, std::nextafter(tie, 1.f), 2.f}) {
+            const auto image = light.render(1, 1, {{}, 1, 1}, {value, value, value}, {}, {}, 0);
+            const int expected = int(255 * std::clamp(std::round(value * 8) / 8, 0.f, 1.f));
+            CHECK(image.rgba[0] == expected && image.rgba[1] == expected &&
+                  image.rgba[2] == expected && image.rgba[3] == 255);
+        }
+    }
+    constexpr unsigned w = 83, h = 51;
+    constexpr Vec3 ambient{.16f, .05f, .09f};
+    for (float half : {4.f, -4.f, 0.f}) {
+        const CameraProjection2D camera{{.25f, -.25f}, half, 3};
+        const auto image = light.render(w, h, camera, ambient, sources, terrain, 0);
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+            const Point2D point{camera.centre.x + half * ((2 * x + 1.f) / w - 1),
+                                camera.centre.y + camera.halfHeight * (1 - (2 * y + 1.f) / h)};
+            auto c = ambient;
+            for (const auto& lamp : sources) {
+                const auto energy = lamp.sample(point, terrain);
+                c.x += lamp.r * energy;
+                c.y += lamp.g * energy;
+                c.z += lamp.b * energy;
+            }
+            auto channel = [](float v) { return int(255 * std::clamp(std::round(v * 8) / 8, 0.f, 1.f)); };
+            const auto* pixel = image.rgba + (y * w + x) * 4;
+            CHECK(pixel[0] == channel(c.x) && pixel[1] == channel(c.y) && pixel[2] == channel(c.z) && pixel[3] == 255);
+        }
+    }
+}
+
 inline void lightingFeatures() {
     using namespace Alpha::Engine;
+    lightFootprints();
     indexedVisibility();
     Visibility2D sight;
     Occluder2D wall[]{{{1, 0}, {.1f, 1}}};
@@ -481,6 +569,17 @@ inline void lightingFeatures() {
         unobstructed.shade<Shader>(lampSample, {3, 0}, 1, .1f, openLight.data());
         obstructed.shade<Shader>(lampSample, {3, 0}, 1, .1f, blockedLight.data());
         CHECK(directLight == openLight && directLight[0] > blockedLight[0]);
+        // Compare packed color conversion with the portable path, including
+        // dark pixels, saturated highlights and unaligned texture destinations.
+        std::array<std::uint8_t, 6> encoded{0xa5, 0, 0, 0, 0, 0x5a};
+        for (int i = 0; i <= 512; ++i) {
+            const float t = i / 256.f;
+            const Vec3 base{t * t, t - .5f, .7f * t};
+            directional.encodeScalar(Shader, base, t * .1f, .36f, .5f, .91f, t, directLight.data());
+            directional.encode(Shader, base, t * .1f, .36f, .5f, .91f, t, encoded.data() + 1);
+            CHECK(encoded.front() == 0xa5 && encoded.back() == 0x5a);
+            CHECK(std::equal(directLight.begin(), directLight.end(), encoded.begin() + 1));
+        }
     };
     checkExposure.operator()<false>();
     checkExposure.operator()<true>();

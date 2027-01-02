@@ -18,6 +18,7 @@
 #include "vcs/RevertBackup.hpp"
 #include "vcs/SyncReview.hpp"
 #include "vcs/SwarmReview.hpp"
+#include "vcs/SwarmCommentsChecks.hpp"
 
 namespace Editor::Vcs {
 inline Status checkProjectReview() {
@@ -157,6 +158,7 @@ inline Status checkProjectReview() {
 }
 
 inline Status checkVersionControl(const std::filesystem::path& root) {
+    if (auto s = checkSwarmComments(root / "comment-test"); !s) return s;
     if (auto s = checkRepository(); !s) return s;
     if (auto s = checkProjectReview(); !s) return s;
     if (auto s = checkRepositorySetup(); !s) return s;

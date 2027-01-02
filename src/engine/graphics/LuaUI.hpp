@@ -53,6 +53,10 @@ public:
                bool* boolean, const char** text, std::size_t* length) {
                 auto* target = static_cast<WidgetTree*>(p)->access(id);
                 if (!target) return false;
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+                if (write && boolean && !*boolean && key && std::string_view(key).starts_with("tween"))
+                    return target->tween(id, key, value);
+#endif
                 if (write && text && *text && length && key) {
                     if (!std::strcmp(key, "readFrom") || !std::strcmp(key, "writeTo"))
                         return target->bind(id, type, *key == 'w', {*text, *length});
@@ -89,7 +93,14 @@ public:
 #endif
 
     template<unsigned N> [[nodiscard]] Status open(const char (&source)[N]) { return open(source, N-1); }
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+    [[nodiscard]] Status update(float dt) {
+        if (auto s = script_.update(dt); !s) return s;
+        return tree_.animate(dt);
+    }
+#else
     [[nodiscard]] Status update(float dt) { return script_.update(dt); }
+#endif
     [[nodiscard]] Status close() {
         auto result = script_.close();
         tree_.clear();

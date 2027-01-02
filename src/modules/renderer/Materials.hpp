@@ -74,6 +74,17 @@ class Materials {
     Status appendOverlay(Snapshot&, std::span<const OverlayQuad>);
 public:
     explicit Materials(std::size_t workers) : bins_(workers) {}
+    void repeatView(std::size_t worker, std::size_t offset) {
+        for (auto& [_, uses] : bins_[worker]) {
+            const auto n = uses.size();
+            uses.reserve(n * 2);
+            for (std::size_t i = 0; i < n; ++i) {
+                auto next = uses[i];
+                next.index += offset;
+                uses.push_back(next);
+            }
+        }
+    }
     std::string_view textureName(std::size_t slot) const {
         if (slot >= active_.size()) return {};
         const auto& [key, binding] = *active_[slot];

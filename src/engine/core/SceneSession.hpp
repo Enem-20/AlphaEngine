@@ -249,6 +249,9 @@ struct Server {
     std::array<Peer, clients> peers{};
     SceneInputs commands;
     unsigned cursor{}, tick{};
+#if ALPHA_PLAY_MODULE
+    bool host{};
+#endif
 
     Status accept(Channel& c, Endpoint from, const Request& r, unsigned now,
                   const Protection::Incoming& incoming, ScenePrediction* prediction, const SceneInputs& commands) {
@@ -258,8 +261,14 @@ struct Server {
             r.size != c.size || !r.session || !r.sequence) return reject();
 
         const auto identity = incoming.identity;
+#if ALPHA_PLAY_MODULE
+        if (host && identity.player == 1) return reject();
+#endif
         Peer* vacant{};
         for (auto& p : peers) {
+#if ALPHA_PLAY_MODULE
+            if (host && &p == peers.data()) continue;
+#endif
             if (!p.from.port && !vacant) vacant = &p;
             if (p.from.port && identity.player && p.player == identity.player && p.from != from) return reject();
             if (p.from != from) continue;
@@ -379,6 +388,10 @@ struct Server {
         }
         if (!c.due(now)) return {};
         if constexpr (!std::is_void_v<Runtime>) {
+#if ALPHA_PLAY_MODULE
+            if (host && prediction)
+                if (auto s = prediction->stepHost(*runtime, c.rate); !s) return s;
+#endif
             if (prediction)
                 for (auto& p : peers) if (p.from.port)
                     if (auto s = prediction->step(*runtime, p.player, c.rate, p.ack); !s) return s;
@@ -533,6 +546,15 @@ public:
     static constexpr unsigned maxBytes = scene_wire::capacity, maxClients = scene_wire::clients;
     bool active() const { return bool(state_); }
     bool secure() const { return state_ && state_->channel.protection; }
+#if ALPHA_PLAY_MODULE
+    bool hosting() const { return state_ && state_->server && state_->server->host; }
+    [[nodiscard]] Status reserveHost() {
+        if (!state_ || !state_->server) return fail("Host input requires a server session");
+        if (state_->channel.metrics.peers) return fail("Reserve the host before accepting peers");
+        state_->server->host = true;
+        return {};
+    }
+#endif
     unsigned player() const { return state_ && state_->client ? state_->client->player : 0; }
     void close() { state_.reset(); }
     const Metrics& metrics() const {

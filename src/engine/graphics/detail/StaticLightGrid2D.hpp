@@ -178,7 +178,7 @@ class PointLights2D {
             for (auto y = y1; y < y2; ++y)
                 for (auto x = x1; x < x2; ++x) {
                     auto p = region.point(x, y);
-                    float power = lamp.sample(p, {});
+                    float power = lamp.sampleUnobstructed(p);
                     if (power <= 0) continue;
                     power *= std::lerp(1 - shadow.opacity, 1.f,
                                       shadows_[i].transmission(p - lamp.position, emitterRadius, texel));

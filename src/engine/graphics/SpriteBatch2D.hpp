@@ -25,7 +25,7 @@ class SpriteBatch2D {
     unsigned short pages_[3]{};
 #else
     std::optional<UI::WidgetCanvas> canvas_;
-    const Runtime* runtime_{};
+    Runtime* runtime_{};
 #endif
 
   public:
@@ -185,6 +185,7 @@ class SpriteBatch2D {
     }
 #if !ALPHA_PS1
     const Runtime* shaderRuntime() const { return runtime_; }
+    auto* jobs() const { return runtime_ ? &runtime_->jobs() : nullptr; }
 #endif
     bool draw(Image image, Area r, unsigned color, int frame = 0, unsigned columns = 1,
               bool flipX = false, bool flipY = false, float alpha = 1, Crop crop = {0,0,0,0,0,0}) {

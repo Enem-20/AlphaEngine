@@ -6,6 +6,9 @@
 #include <components/SceneExit.hpp>
 #endif
 #include <Alpha/Engine/SceneApplication.hpp>
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1 && !ALPHA_MEGADRIVE
+#include <Alpha/Engine/PlayerPorts.hpp>
+#endif
 #if ALPHA_SCENE_CHARACTER_MOTOR || (ALPHA_EDITOR && ALPHA_PHYSICS_3D)
 #include <Alpha/Engine/CharacterMotor.hpp>
 #if ALPHA_SCENE_CHARACTER_LOCOMOTION || ALPHA_EDITOR
@@ -262,12 +265,44 @@ class LevelDevices {
 public:
 #if ALPHA_GAMEPAD && !ALPHA_PS1
     Alpha::Engine::GameInput samplePrimaryPad() {
+#if ALPHA_PLAY_MODULE && !ALPHA_MEGADRIVE
+        if (auto* routing = Alpha::Engine::PlayerRouting::current(); routing && routing->binding(0).pad < 0) return {};
+#endif
         auto& pad = pads_[0];
         pad.sample(0);
         return pad.keys;
     }
 #endif
     Status sample(Runtime& runtime, auto consume) {
+#if ALPHA_PLAY_MODULE && !ALPHA_PS1 && !ALPHA_MEGADRIVE
+        if (auto* routing = Alpha::Engine::PlayerRouting::current()) {
+            auto result = consume([&](unsigned port) -> GameInput {
+                const auto route = routing->binding(port);
+                if (route.remote) return routing->read(port).keys;
+                GameInput keys{};
+                auto merge = [&](GameInput input) {
+                    keys.buttons |= input.buttons;
+                    keys.pressed |= input.pressed;
+                };
+                if (route.keyboard >= 0) {
+                    merge(runtime.input(unsigned(route.keyboard)));
+                    if (!route.split) merge(runtime.input(1));
+                }
+#if ALPHA_GAMEPAD
+                if (route.pad >= 0) {
+                    auto& pad = pads_[unsigned(route.pad)];
+                    if (!pad.sampled) pad.sample(unsigned(route.pad));
+                    merge(pad.keys);
+                }
+#endif
+                return keys;
+            });
+#if ALPHA_GAMEPAD
+            for (auto& [port, pad] : pads_) pad.sampled = false;
+#endif
+            return result;
+        }
+#endif
 #if ALPHA_GAMEPAD && !ALPHA_PS1
         auto result = consume([&](unsigned port) {
             auto keys = runtime.input(port);

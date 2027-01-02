@@ -25,13 +25,19 @@ function(alpha_md_scene_2d name)
     endif()
     alpha_md_host_tool(${tool} "${main}" "${dir}/Main.cpp" "${dir}/Scene.hpp"
         "${support}/Alpha/Engine/Authoring/NetworkTemplates.hpp"
+        "${support}/Alpha/Engine/Authoring/TileEdits.hpp"
         "${dir}/Graphics.hpp" "${dir}/Bake.hpp" "${support}/stb_image.h"
         "${json}/Json.hpp" "${json}/Decimal.hpp" "${json}/Utf8.hpp" ${scene_DEPENDS}
         CXX23 INCLUDES "${support}" "${dir}" SOURCES "${json}/Parser.cpp")
     set(output "${CMAKE_CURRENT_BINARY_DIR}/${name}.hpp")
-    add_custom_command(OUTPUT "${output}"
-        COMMAND "$<TARGET_FILE:${tool}>" "${assets}" "${input}" "${name}" "${output}"
-        DEPENDS "${input}" ${tool}Build "$<TARGET_FILE:${tool}>"
+    set(video "${CMAKE_CURRENT_BINARY_DIR}/${name}.mdvideo")
+    set(patterns "${CMAKE_CURRENT_BINARY_DIR}/${name}.mdtiles")
+    # Source art stays untouched. Adding or removing an override also
+    # changes the command, forcing an incremental rebuild.
+    file(GLOB patch CONFIGURE_DEPENDS LIST_DIRECTORIES FALSE "${PROJECT_SOURCE_DIR}/retro/${name}.mdedit")
+    add_custom_command(OUTPUT "${output}" "${video}" "${patterns}"
+        COMMAND "$<TARGET_FILE:${tool}>" "${assets}" "${input}" "${name}" "${output}" "${video}" "${patterns}" ${patch}
+        DEPENDS "${input}" ${tool}Build "$<TARGET_FILE:${tool}>" ${patch}
         DEPFILE "${output}.d" VERBATIM)
-    add_custom_target(${name}Scene DEPENDS "${output}")
+    add_custom_target(${name}Scene DEPENDS "${output}" "${video}" "${patterns}")
 endfunction()

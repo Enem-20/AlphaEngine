@@ -65,7 +65,14 @@ int main() {
 
     Capture runtime;
     auto& gpu = runtime.services_.state.gpu;
+    // Without a recording the profiler should retain at most one snapshot
+    // and the small counters, never the full set of per-zone histories.
+    static_assert(sizeof(FrameProfiler) < 2 * sizeof(FrameProfiler::Snapshot));
     FrameProfiler profiler;
+    profiler.clear();
+    CHECK(!profiler.recording() && !profiler.latest().count);
+    CHECK(!profiler.gpuHistory(GpuPass::UI).count && !profiler.systemHistory(0).count);
+    CHECK(!profiler.jobTrace());
     profiler.record(true);
     GpuProfile::Request request;
     {
@@ -84,4 +91,33 @@ int main() {
     request.publish(sample);
     { auto frame = profiler.frame(runtime); }
     CHECK(!profiler.gpuHistory().count && !profiler.gpuHistory(GpuPass::UI).count);
+
+    {
+        auto frame = profiler.frame(runtime);
+        auto zone = FrameProfiler::zone(runtime, "Test", "Pause");
+    }
+    const auto* latest = &profiler.latest();
+    const auto* history = &profiler.systemHistory(0);
+    profiler.record(false);
+    { auto frame = profiler.frame(runtime); }
+    profiler.record(true);
+    CHECK(latest == &profiler.latest() && latest->count == 1);
+    CHECK(history == &profiler.systemHistory(0) && history->count == 1);
+    {
+        auto frame = profiler.frame(runtime);
+        auto zone = FrameProfiler::zone(runtime, "Test", "Pause");
+    }
+    CHECK(history->count == 2);
+    auto captureZone = [&](std::string_view phase, std::string_view name) {
+        auto frame = profiler.frame(runtime);
+        auto zone = FrameProfiler::zone(runtime, phase, name);
+    };
+    captureZone("Test", "Pa");
+    CHECK(history->count == 1);
+    captureZone("Test", "Pa");
+    CHECK(history->count == 2);
+    captureZone("Testing", "Pa");
+    CHECK(history->count == 1);
+    profiler.clear();
+    CHECK(!history->count && !profiler.latest().count);
 }

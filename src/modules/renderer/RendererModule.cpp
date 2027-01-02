@@ -10,6 +10,7 @@
 #include "MaterialCatalog.hpp"
 #include "GraphicsPlan.hpp"
 #include "Meshes.hpp"
+#include "SplitPlan.hpp"
 #include <limits>
 #include <algorithm>
 #include <array>
@@ -58,6 +59,7 @@ struct State {
     Meshes meshes;
     MaterialCatalog catalog;
     GraphicsPlan plan;
+    std::unique_ptr<SplitPlan> split;
     std::unique_ptr<Authoring::DebugStream> stream;
     DesktopRenderer renderer;
 
@@ -102,6 +104,12 @@ struct State {
             options.quality.select(quality);
         }
         auto style = choice ? plan.style(choice->profile) : plan.style();
+        auto passes = plan.passes();
+        const auto* views = SplitPlan::select(host.frame, scene);
+        if (views) {
+            if (!split) split = std::make_unique<SplitPlan>();
+            passes = split->begin(*views, style, passes, scene, meshes, materials);
+        } else split.reset();
         const auto& caps = renderer.limits();
         RenderQuality q;
         const bool invalid = quality && !quality->profile.valid();
@@ -128,7 +136,7 @@ struct State {
                 baked = &options.baked;
             else options.baked.field.reset();
         }
-        auto geometry = meshes.begin(host, scene, plan.passes(), q,
+        auto geometry = meshes.begin(host, scene, passes, q,
                                      style && style->graph ? GpuVisibility::Off : caps.gpuVisibility);
         auto* capture = host.frame ? host.frame->capture : nullptr;
         // Profiling must not freeze or replay the frame debugger's draw list.
@@ -137,10 +145,11 @@ struct State {
         // FrameOverlay uses draw offsets as IDs. Never charge these to scene objects.
         const auto lastSceneCount = costs ? scene.shards.back().quads.size() : 0;
         if (host.frame && (host.frame->pageCount || host.frame->atlas.width)) renderer.reclaimAtlases();
-        auto frame = overlay.append(host, scene, materials, host.frame ? plan.framePass() : UINT32_MAX, plan.passes());
+        auto frame = overlay.append(host, scene, materials, host.frame && !views ? plan.framePass() : UINT32_MAX, passes);
+        if (views && geometry && frame) split->present(*views, scene, host);
         const auto beforeOverlay = capture ? scene.shards.back().quads.size() : 0;
         auto resolved = materials.resolve(host, scene, renderer.usesSpirv(), caps,
-                                          &meshes.projections(), plan.passes());
+                                          &meshes.projections(), passes);
         catalog.refresh(host);
         bool rejected = false;
         for (auto& shard : scene.shards) {
@@ -175,7 +184,7 @@ struct State {
         style = film.compose(host,scene,style,q,meshes.projections().camera(0).focal);
         if (capture) {
             if (!submission || capture->pending()) submission = std::make_unique<FrameSubmission>();
-            submission->submit(*capture, scene, style, overlays, plan.passes(), renderer.backend(), materials,
+            submission->submit(*capture, scene, style, overlays, passes, renderer.backend(), materials,
                                renderer.limits().indexedTextures);
         } else if (submission) submission.reset();
         auto updated = choice ? plan.refresh(host, vk, renderer.limits(), choice->profile.source)

@@ -50,6 +50,14 @@ struct Scene {
         return object ? unsigned(object->id()) : 0;
     }
     auto find(unsigned id) const -> decltype(scenes.object(runtime, 0)) {
+        if constexpr (requires { scenes.currentLevel().sourceSlot(id); }) {
+            const auto& level = scenes.currentLevel();
+            if (level.sourceIds) {
+                const auto slot = level.sourceSlot(id);
+                auto* object = slot < level.count ? scenes.object(runtime, slot) : nullptr;
+                return object && object->active() ? object : nullptr;
+            }
+        }
         if (id) for (unsigned i = 0; i < scenes.objectCount(); ++i) {
             if (sourceId(i) != id) continue;
             auto* object = scenes.object(runtime, i);

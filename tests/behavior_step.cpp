@@ -87,8 +87,20 @@ void checkWindow() {
 } // namespace
 
 int main() {
+    static_assert(sizeof(Trace::Recorder) < sizeof(Trace::Sample));
     auto& recorder = Trace::recorder();
+    CHECK(!recorder.recent(17, 0) && !recorder.begin(17, 3));
+    recorder.arm(17, -1, Break::Zero, Trace::nodeLimit, stopAtNode);
+    CHECK(!recorder.recording(17) && !recorder.live());
+    recorder.arm(11, -1);
+    auto* first = recorder.begin(11, 0);
+    CHECK(first);
+    for (unsigned i = 1; i <= 16; ++i) CHECK(recorder.begin(11, i));
+    recorder.stop();
+    CHECK(recorder.size(11) == 16 && recorder.recent(11, 0) == first);
+    CHECK(first->index == 16 && recorder.recent(11, 15)->index == 1 && !recorder.recent(11, 16));
     recorder.arm(17, 3, Break::Nonzero, 1, stopAtNode);
+    CHECK(!recorder.recent(11, 0) && !recorder.recent(17, 0));
     CHECK(!recorder.begin(17, 2) && !recorder.begin(16, 3));
     {
         Trace trace{17, 3};

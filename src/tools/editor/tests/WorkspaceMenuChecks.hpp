@@ -55,7 +55,7 @@ inline Status checkWorkspaceMenu(Surface& ui) {
     if (!click(152, 68, {.playing=true}).empty() || menu.active())
         return fail("Build Game available in Play");
     int y = 88;
-    for (auto key : {"BuildAllReleases", "ReleaseSettings", "Clean", "Rebuild", "ResetCMake", "Platforms"}) {
+    for (auto key : {"BuildAllReleases", "ReleaseSettings", "Clean", "Rebuild", "ResetCMake", "Platforms", "TestRunner"}) {
         click(140, 10);
         if (click(152, y) != key) return fail("Missing Build menu command");
         for (auto state : {WorkspaceMenu::State{.building=true}, WorkspaceMenu::State{.playing=true}}) {
@@ -64,6 +64,12 @@ inline Status checkWorkspaceMenu(Surface& ui) {
         }
         y += 22;
     }
+    click(15, 10);
+    if (WorkspaceCommands::edit(click(20, 68)) != EditorCommand::FindFile)
+        return fail("File menu cannot open file search");
+    click(65, 10);
+    if (WorkspaceCommands::edit(click(75, 88)) != EditorCommand::FindText)
+        return fail("Edit menu cannot open project text search");
     click(15, 10);
     if (click(20, 42, {.playing=true, .hasFile=true}) != "Save")
         return fail("Cannot save Play sources from File");
@@ -77,7 +83,7 @@ inline Status checkWorkspaceMenu(Surface& ui) {
     if (click(210, 152, {.playing=true}) != "SimulationDebugger")
         return fail("Cannot open Simulation Debugger during Play");
     y = 42;
-    for (auto key : {"ShaderStudio", "AnimationStudio", "EffectStudio", "BehaviorStudio", "WorldStudio", "TerrainStudio", "AudioStudio", "VersionStudio", "LiveReload"}) {
+    for (auto key : {"ShaderStudio", "AnimationStudio", "EffectStudio", "BehaviorStudio", "WorldStudio", "TerrainStudio", "AudioStudio", "InputActionsStudio", "DataStudio", "VersionStudio", "LiveReload"}) {
         click(212, 10);
         if (click(216, y) != key) return fail("Cannot navigate Tools menu to " + std::string(key));
         y += 22;

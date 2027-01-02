@@ -22,6 +22,17 @@ inline Alpha::Engine::Status checkAudioAssets(const std::filesystem::path& root)
     AudioMixer copy;
     if (auto s = reopened.open(base, base / Authoring::AudioMixerDocument::source, &files, copy); !s) return s;
     if (copy.buses[2].gain != mixer.buses[2].gain) return fail("Mixer settings not preserved");
+    AudioAssets alternate;
+    AudioMixer target;
+    const auto second = base / Authoring::AudioMixerDocument::alternate;
+    if (auto s = alternate.open(base, second, &files, target); !s) return s;
+    target.master.gain = .5f;
+    if (auto s = alternate.save(target); !s) return s;
+    AudioMixer verify;
+    if (auto s = alternate.open(base, second, &files, verify); !s) return s;
+    if (verify.master.gain != .5f || verify.buses[2].gain != 1 ||
+        !fs::is_regular_file(base / Authoring::AudioMixerDocument::alternateOutput))
+        return fail("Alternate mixer did not round-trip independently");
     const auto packed = base / Authoring::AudioMixerDocument::output;
     auto source = readDocumentFile(base / Authoring::AudioMixerDocument::source);
     copy.master.mute = true;

@@ -4,6 +4,8 @@
 #include <Alpha/Engine/GameApplication.hpp>
 #if ALPHA_PLAY_MODULE
 #include <Alpha/Engine/LivePanels.hpp>
+#include <Alpha/Engine/PlayerPorts.hpp>
+#include <memory>
 #endif
 #include <new>
 
@@ -22,6 +24,7 @@ class PlayAdapter {
 #if ALPHA_PLAY_MODULE
     using Panels = Alpha::Engine::UI::LivePanels;
     Panels panels_;
+    std::unique_ptr<Alpha::Engine::PlayerRouting> devices_;
 #endif
     Game game_{};
     const Level* levels_;
@@ -38,6 +41,7 @@ public:
 #if ALPHA_PLAY_MODULE
     using PanelScope = Panels::Scope;
     static Panels& panels(void* data) { return instance(data).panels_; }
+    static auto& devices(void* data) { return instance(data).devices_; }
     static Alpha::Engine::Result<unsigned> reloadPanels(void* data,
                                                         std::span<const std::pair<std::string, std::string>> texts) {
         return panels(data).reload(texts);
@@ -65,12 +69,14 @@ public:
     static Status start(void* data, Runtime& runtime) {
 #if ALPHA_PLAY_MODULE
         Panels::Scope scope(panels(data));
+        Alpha::Engine::PlayerRouting::Scope routes(devices(data).get());
 #endif
         return instance(data).game_.start(runtime);
     }
     static Status frame(void* data, Runtime& runtime, float dt) {
 #if ALPHA_PLAY_MODULE
         Panels::Scope scope(panels(data));
+        Alpha::Engine::PlayerRouting::Scope routes(devices(data).get());
 #endif
         return instance(data).game_.frame(runtime, dt);
     }

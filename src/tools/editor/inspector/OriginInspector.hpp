@@ -65,11 +65,19 @@ class OriginInspector {
             const int y = top + (i - first_) * line;
             const auto& change = changes_->entries()[i];
             const bool shared = OriginChanges::publishable(change);
+            const auto& entries = changes_->entries();
+            const bool group = !change.type.empty() && (i == first_ || entries[i - 1].type != change.type) &&
+                ((i + 1 < count && entries[i + 1].type == change.type) || (i && entries[i - 1].type == change.type));
+            const int reset = group ? (w >= 295 ? 134 : 98) : 0;
             ui.group({x - 7, y, w + 14, line - 4}, change.title(), shared ? 139 : 75);
             ui.text({x, y + 25, 54, 22}, "Local", Palette::secondary);
             ui.text({x, y + 47, 54, 22}, "Origin", Palette::secondary);
             ui.text({x + 55, y + 25, w - 56, 22}, change.local.empty() ? "(empty)" : change.local);
-            ui.text({x + 55, y + 47, w - 56, 22}, change.inherited.empty() ? "(empty)" : change.inherited);
+            ui.text({x + 55, y + 47, w - 56 - reset, 22}, change.inherited.empty() ? "(empty)" : change.inherited);
+            if (group && ui.button({x + w - reset, y + 47, reset - 1, 22}, w >= 295 ? "Revert component" : "Revert group")) {
+                if (auto result = changes_->revertComponent(doc, change); !result) error_ = result.error();
+                break;
+            }
             if (shared && ui.button({x + w - 133, y + 1, 62, 23}, "Apply")) {
                 if (auto result = changes_->apply(doc, change); !result) error_ = result.error();
                 break;

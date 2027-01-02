@@ -177,7 +177,11 @@ class OriginChanges {
         // displayed axis need not correspond to one axis in the definition.
         return !Schema::transform(change.type);
     }
-    Status update(Document& doc, const Entry& change, bool publish) const {
+  private:
+    enum class Operation { Revert, Apply, RevertComponent };
+    Status update(Document& doc, const Entry& change, Operation op) const {
+        const bool publish = op == Operation::Apply;
+        const bool component = op == Operation::RevertComponent;
         const auto* object = doc.edit.object();
         if (!object || doc.edit.page != page_ || object->id != id_ || doc.revision() != revision_)
             return fail("Selection changed. Refresh the list.");
@@ -185,6 +189,7 @@ class OriginChanges {
         auto latest = inspect(doc, publish ? &before : nullptr);
         if (!latest) return fail(latest.error());
         if (latest->owner_ != owner_ || !std::ranges::contains(latest->entries_, change) ||
+            (component && (change.type.empty() || latest->entries_ != entries_)) ||
             latest->original_.name != original_.name ||
             !std::ranges::equal(latest->original_.components, original_.components, [](const auto& a, const auto& b) {
                 return a.type == b.type && a.material == b.material && a.fields == b.fields;
@@ -194,7 +199,13 @@ class OriginChanges {
         // Restore just this override in the pending scene before merging.
         // Otherwise the merger pins a local override equal to the new default.
         auto next = doc.edit;
-        if (auto status = copyEntry(*next.object(), change, latest->original_); !status) return status;
+        if (component) {
+            // Several fields can form one constraint. Validate and propagate
+            // only the complete result, with a single history entry.
+            for (const auto& entry : entries_)
+                if (entry.type == change.type)
+                    if (auto s = copyEntry(*next.object(), entry, latest->original_); !s) return s;
+        } else if (auto status = copyEntry(*next.object(), change, latest->original_); !status) return status;
         if (auto status = next.scene().propagate(doc.edit.scene()); !status) return status;
         if (publish) {
             int node = before.indexOf(object->originNode);
@@ -205,11 +216,15 @@ class OriginChanges {
             return OriginLibrary(doc).publish(owner_, before, after, std::move(next), 0);
         }
         if (auto status = next.data.validate(validator(doc.catalog)); !status) return status;
-        doc.store("Revert " + change.title());
+        doc.store("Revert " + (component ? change.type : change.title()));
         doc.edit = std::move(next);
         return {};
     }
-    Status revert(Document& doc, const Entry& change) const { return update(doc, change, false); }
-    Status apply(Document& doc, const Entry& change) const { return update(doc, change, true); }
+  public:
+    Status revert(Document& doc, const Entry& change) const { return update(doc, change, Operation::Revert); }
+    Status apply(Document& doc, const Entry& change) const { return update(doc, change, Operation::Apply); }
+    Status revertComponent(Document& doc, const Entry& change) const {
+        return update(doc, change, Operation::RevertComponent);
+    }
 };
 }

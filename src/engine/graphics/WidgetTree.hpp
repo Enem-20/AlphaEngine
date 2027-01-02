@@ -11,10 +11,65 @@ namespace Alpha::Engine::UI {
 const WidgetStyle* projectWidgetStyle(std::string_view name);
 #endif
 
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+// Offsets are relative to the authored rectangle, in canvas units. The screen
+// owns its clock, so redraws, extra views and pauses cannot advance it twice.
+struct WidgetTween {
+    unsigned id{};
+    float x{}, y{}, baseX{}, baseY{}, elapsed{};
+    unsigned short duration{}, delay{};
+    unsigned char easing{}, repeat{};
+    bool started{};
+
+    constexpr bool set(std::string_view key, double v) {
+        if (key == "tweenX" || key == "tweenY") {
+            if (!(v >= -16384 && v <= 16384)) return false;
+            (key == "tweenX" ? x : y) = float(v);
+            return true;
+        }
+        if (!(v >= 0 && v <= 65535) || v != unsigned(v)) return false;
+        if (key == "tweenMs") duration = static_cast<unsigned short>(v);
+        else if (key == "tweenDelayMs") delay = static_cast<unsigned short>(v);
+        else if (key == "tweenEase" && v <= 3) easing = static_cast<unsigned char>(v);
+        else if (key == "tweenLoop" && v <= 2) repeat = static_cast<unsigned char>(v);
+        else return false;
+        return true;
+    }
+    constexpr bool advance(RectTransform& rect, float dt) {
+        if (!duration) return true;
+        if (!started) {
+            started = true;
+            baseX = rect.x;
+            baseY = rect.y;
+            elapsed = -float(delay);
+        }
+        elapsed += dt * 1000;
+        if (!repeat && elapsed >= duration) {
+            rect.x = baseX;
+            rect.y = baseY;
+            return true;
+        }
+        const unsigned cycle = unsigned(duration) * (repeat == 2 ? 2u : 1u);
+        if (elapsed >= cycle) elapsed -= float(unsigned(elapsed / cycle) * cycle);
+        float t = elapsed > 0 ? elapsed / duration : 0;
+        if (t > 1) t = 2 - t;
+        if (easing == 1) t = t * t * (3 - 2 * t);
+        else if (easing == 2) t *= t;
+        else if (easing == 3) t = t * (2 - t);
+        rect.x = baseX + x * (1 - t);
+        rect.y = baseY + y * (1 - t);
+        return false;
+    }
+};
+#endif
+
 class WidgetTree {
     friend struct WidgetLink;
     WidgetStorage storage_;
     WidgetLayoutPolicy layout_;
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+    std::unique_ptr<std::vector<WidgetTween>> tweens_;
+#endif
 #if ALPHA_EDITOR && !ALPHA_PS1
     friend class LiveWidgets;
     // A retired Lua screen may still run OnDisable / OnDestroy before clear().
@@ -115,6 +170,9 @@ public:
     [[nodiscard]] Status setMaterial(const char* source) { return storage_.setMaterial(source); }
     void clear() {
         if (!storage_.clear()) return;
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+        tweens_.reset();
+#endif
         layout_.saved = {};
 #if ALPHA_EDITOR && !ALPHA_PS1
         initial_.clear();
@@ -122,6 +180,34 @@ public:
 #endif
     }
     int ordinal(unsigned id) { return storage_.ordinal(id); }
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+    bool tween(unsigned id, std::string_view key, double value) {
+        if (!find(id)) return false;
+        if (!tweens_) tweens_ = std::make_unique<std::vector<WidgetTween>>();
+        auto& tracks = *tweens_;
+        auto it = std::find_if(tracks.begin(), tracks.end(), [id](const auto& t) { return t.id == id; });
+        if (it != tracks.end()) return it->set(key, value);
+        WidgetTween track{.id=id};
+        if (!track.set(key, value)) return false;
+        tracks.push_back(track);
+        return true;
+    }
+    [[nodiscard]] Status animate(float dt) {
+        if (!tweens_) return {};
+        if (!(dt >= 0 && dt < 86400)) return fail("Invalid UI animation time");
+        unsigned keep{};
+        for (auto& tween : *tweens_) {
+            auto* item = find(tween.id);
+            auto* rect = item ? item->getComponent<RectTransform>() : nullptr;
+            if (!rect || tween.advance(*rect, dt)) continue;
+            auto& destination = (*tweens_)[keep++];
+            if (&destination != &tween) destination = tween;
+        }
+        if (!keep) tweens_.reset();
+        else if (keep != tweens_->size()) tweens_->resize(keep);
+        return {};
+    }
+#endif
 #if !ALPHA_PS1
     const auto& layout() const { return layout_.saved; }
 #endif
@@ -239,6 +325,10 @@ public:
 
     template<class T> requires std::is_arithmetic_v<T>
     bool set(unsigned id, const char* type, const char* key, T input) {
+#if !ALPHA_PS1 || ALPHA_WIDGET_TWEENS
+        if (key && std::string_view(key).starts_with("tween"))
+            return !std::is_same_v<T, bool> && tween(id, key, input);
+#endif
         double value = input;
         bool boolean = std::is_same_v<T, bool>;
         return field(id, type, key, value, true, &boolean, nullptr, nullptr);

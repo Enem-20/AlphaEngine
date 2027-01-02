@@ -1,12 +1,16 @@
 #pragma once
 
 #include <Alpha/Engine/Game.hpp>
+#include <Alpha/Engine/ObjectRef.hpp>
 #include "Geometry.hpp"
 #if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
 #include "SceneNetwork.hpp"
 #endif
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/SceneSelection.hpp>
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+#include <Alpha/Engine/SplitScreen.hpp>
+#endif
 #if ALPHA_PHYSICS_2D || ALPHA_PHYSICS_3D
 #include <Alpha/Engine/PhysicsReplacement.hpp>
 #endif
@@ -316,6 +320,9 @@ private:
     void* systems_{};
     Status (*activate_)(void*, Runtime&, Scenes&){};
     const Instance* retiring_{};
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+    Selection<Alpha::Engine::ComponentMatch::All, Alpha::Engine::SplitScreen> splits_;
+#endif
 #if !ALPHA_PACKED_GAME || ALPHA_SCENE_ADAPTIVE_UPDATE
     mutable Selection<Alpha::Engine::ComponentMatch::All, Alpha::Engine::Camera3D> cameras_;
 #endif
@@ -402,6 +409,24 @@ private:
     using Storage = Alpha::Engine::Levels::SceneStorage;
 #endif
     Layout::View view;
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+    // Valid during a split draw only. No camera object or player is moved.
+    int viewPlayer{-1}, viewCamera{-1};
+    Alpha::Engine::Result<const Alpha::Engine::SplitScreen*> splitScreen(Runtime& runtime) {
+        using Alpha::Engine::SplitScreen;
+        if (!runtime.mayHaveComponent<SplitScreen>()) return nullptr;
+        const SplitScreen* result{};
+        auto select = [&](unsigned, Alpha::Engine::GameObject& object) -> Status {
+            const auto* settings = object.getComponent<SplitScreen>();
+            if (!settings->enabled) return {};
+            if (result) return Alpha::Engine::fail("Only one SplitScreen can be active in a scene");
+            result = settings;
+            return {};
+        };
+        if (auto s = splits_.each(*this, runtime, select); !s) return Alpha::Engine::fail(s.error());
+        return result;
+    }
+#endif
     const Layout::Level& currentLevel() const { return levels_[active_.index]; }
 #if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
     // Applies to the next load and only to scenes that declare NetworkSession.
@@ -409,11 +434,15 @@ private:
     // Borrowed for future activations, including save restoration. Clear the
     // pointer before destroying the credentials. Keys never enter scene data.
     void networkCredentials(const Alpha::Engine::Net::SceneCredentials* value) { credentials_ = value; }
+#if ALPHA_PLAY_MODULE
+    void networkHost(bool host) { predictionSettings_.host = host; }
+#endif
     // The schema tag identifies deterministic gameplay behaviour at both
     // ends. A zero tag and null step restore the default movement model.
     [[nodiscard]] Status networkSimulation(unsigned schemaTag, Alpha::Engine::Net::PredictionStep step) {
         if (bool(schemaTag) != bool(step)) return Alpha::Engine::fail("Prediction requires a step and schema tag");
-        predictionSettings_ = {schemaTag, step};
+        predictionSettings_.schema = schemaTag;
+        predictionSettings_.step = step;
         return {};
     }
     const auto& network() const { return active_.network.session(); }
@@ -560,16 +589,35 @@ public:
         ++hierarchyRevision_;
     }
 
+#endif
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_SCENE_ADVANCED_PHYSICS || ALPHA_SCENE_CAMERA_RIG || ALPHA_SCENE_OBJECT_REFS
     // Source IDs and slots survive eviction. Runtime handles never alias a new incarnation.
     unsigned sourceId(unsigned index) const {
-        auto ids = currentLevel().sourceIds;
-        return index < active_.size && ids ? ids[index] : 0;
+        if (index >= active_.size) return 0;
+        const auto* ids = currentLevel().sourceIds;
+        return ids ? ids[index] : 0;
     }
     Alpha::Engine::GameObject* bySourceId(Runtime& runtime, unsigned id) const {
-        if (id) for (unsigned i = 0; i < active_.size; ++i)
-            if (sourceId(i) == id) return object(runtime, i);
-        return nullptr;
+        if (!id || !active_.size) return nullptr;
+        const auto slot = currentLevel().sourceSlot(id);
+        return slot < active_.size ? object(runtime, slot) : nullptr;
     }
+    Alpha::Engine::GameObject* object(Runtime& runtime, Alpha::Engine::ObjectRef reference) const {
+        return bySourceId(runtime, reference.id);
+    }
+#endif
+    Alpha::Engine::GameObject* object(Runtime& runtime, Alpha::Engine::StaticObjectRef reference) const {
+#if ALPHA_EDITOR
+        if (!loaded_ || !reference || reference.scene != currentLevel().name) return nullptr;
+        return bySourceId(runtime, reference.id);
+#else
+        // Do not fall through to the dynamic object range. A destroyed slot
+        // must go through the same generation check as a runtime lookup.
+        if (!loaded_ || reference.scene != active_.index || reference.slot >= active_.size) return nullptr;
+        return runtime.findObject(active_.ids[reference.slot]);
+#endif
+    }
+#if ALPHA_WORLD_OBJECTS
     Status spawnWorld(Runtime& runtime, unsigned slot, bool defaults) {
         if (slot >= active_.size || active_.ids[slot]) return Alpha::Engine::fail("Invalid world spawn slot");
         auto result = active_.spawn(runtime, currentLevel().objects[slot], slot, defaults);
@@ -622,7 +670,8 @@ public:
 #if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
         std::span<const unsigned> ids;
         if (active_.size && currentLevel().sourceIds) ids = {currentLevel().sourceIds, active_.size};
-        return physics.simulate(dt, objectCount(), find, before, runtime, step, pixelsPerUnit, ids, space);
+        return physics.simulate(dt, objectCount(), find, before, runtime, step, pixelsPerUnit, ids, space,
+                                [&](unsigned id) { return currentLevel().sourceSlot(id); });
 #else
         physics.advance(dt, find, before, step);
         return {};
@@ -767,6 +816,13 @@ public:
         return result();
     }
     Status draw(Runtime& runtime) const {
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+        if (viewPlayer >= 0) {
+            const auto* eye = viewCamera < 0 ? nullptr : object(runtime, unsigned(viewCamera));
+            const int lens = eye && eye->getComponent<Alpha::Engine::Camera3D>() ? viewCamera : camera(runtime);
+            return ScenePresentation::draw(runtime, *this, active_, lens, view);
+        }
+#endif
         return ScenePresentation::draw(runtime, *this, active_, camera(runtime), view);
     }
     Status drawWorld(Runtime& runtime, int selected, Layout::View viewport) const {

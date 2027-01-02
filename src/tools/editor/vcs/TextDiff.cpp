@@ -1,5 +1,6 @@
 #include "TextDiff.hpp"
 #include "DiffViewStyle.hpp"
+#include <Alpha/Json/Utf8.hpp>
 #include <algorithm>
 #include <unordered_map>
 
@@ -17,7 +18,7 @@ std::string hex(unsigned value, unsigned size) {
 }
 } // namespace
 
-void TextDiff::split() {
+void TextDiff::split(bool measure) {
     for (int k = 0; k < 2; ++k) {
         auto text = data_[k];
         while (!text.empty()) {
@@ -25,6 +26,8 @@ void TextDiff::split() {
             auto len = n == text.npos ? text.size() : n + 1;
             auto item = text.substr(0, len);
             lines_[k].push_back(item);
+            text.remove_prefix(len);
+            if (!measure) continue;
             diff_fields::Line line(item);
             int col = 0;
             for (size_t i = 0, checkpoint = 512; i < line.text.size(); ++i) {
@@ -36,7 +39,6 @@ void TextDiff::split() {
                 col += width;
             }
             columns_ = std::max(columns_, col + int(line.suffix.size()));
-            text.remove_prefix(len);
         }
     }
 }
@@ -100,8 +102,9 @@ void TextDiff::align() {
             --lx;
             --ry;
         }
-        auto w = size_t(ry - y + 1), size = w * (lx - x + 1);
-        if (x < lx && y < ry && size <= std::min(65536u, budget)) {
+        const auto w = size_t(ry - y + 1), h = size_t(lx - x + 1);
+        if (x < lx && y < ry && h <= std::min(65536u, budget) / w) {
+            const auto size = w * h;
             budget -= unsigned(size);
             std::vector<unsigned short> lengths(size);
             auto u = x, v = y;
@@ -136,6 +139,49 @@ void TextDiff::align() {
     gap(m, n);
     while (x < int(a.size()))
         match();
+}
+
+bool TextDiff::mergeable(std::string_view bytes) {
+    if (bytes.size()>maxBytes) return false;
+    std::size_t lines{};
+    for (std::size_t i=0; i<bytes.size();) {
+        const unsigned char c=bytes[i];
+        if (c>=128) {
+            if (!Alpha::Json::consumeUtf8(bytes,i)) return false;
+        } else {
+            if (c=='\n' && ++lines >= maxLines) return false;
+            if ((c<32 && c!='\t' && c!='\r' && c!='\n') || c==127) return false;
+            ++i;
+        }
+    }
+    return true;
+}
+
+std::vector<TextDiff::Edit> TextDiff::edits(std::string_view ancestor, std::string_view revision) {
+    if (ancestor==revision) return {};
+    TextDiff diff;
+    diff.data_={ancestor,revision};
+    diff.split(false);
+    diff.align();
+    std::vector<Edit> result;
+    result.reserve(diff.hunks_.size());
+    std::size_t a{}, b{};
+    unsigned line=1;
+    auto advance=[&](const Pair& row) {
+        if (row.a) {
+            a+=diff.lines_[0][row.a-1].size();
+            ++line;
+        }
+        if (row.b) b+=diff.lines_[1][row.b-1].size();
+    };
+    for (std::size_t i=0; i<diff.rows_.size();) {
+        if (!diff.rows_[i].changed) { advance(diff.rows_[i++]); continue; }
+        const auto start=a, offset=b;
+        const auto first=line;
+        while (i<diff.rows_.size() && diff.rows_[i].changed) advance(diff.rows_[i++]);
+        result.push_back({start,a,first,revision.substr(offset,b-offset)});
+    }
+    return result;
 }
 
 void TextDiff::load(std::string_view a, std::string_view b) {

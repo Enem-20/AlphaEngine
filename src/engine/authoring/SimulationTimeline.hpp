@@ -32,23 +32,48 @@ public:
 // The session controls game lifetime. The timeline owns just the input tape
 // and pending transport commands, never a snapshot of game or editor objects.
 class SimulationTimeline {
-    enum class Request { None, Record, Replay, Seek };
+    enum class Request { None, Record, Replay, Seek, Load };
     SimulationApi::Tape tape_;
+    SimulationApi::Recording loaded_;
     Request pending_{};
     unsigned target_{};
+    unsigned seed_{1}, requestedSeed_{1};
     bool seeking_{};
 
 public:
     SimulationInfo info(const SimulationApi& api, void* game) const {
         if (!game || !api.inspect) return {};
         auto state = api.inspect(game);
+        state.seed = seed_;
         state.seeking = seeking_ || pending_ == Request::Seek;
         state.target = target_;
         return state;
     }
     bool active() const { return tape_ || pending_ != Request::None; }
-    Status record(const SimulationInfo& state) {
+    Status save(const SimulationApi& api, void* game, const std::filesystem::path& file,
+                std::string_view scene) const {
+        if (!api.save || !tape_ || pending_ != Request::None || seeking_)
+            return fail("Wait for a recording before saving");
+        auto ticks = info(api, game).total;
+        if (!ticks) return fail("Record at least one tick before saving");
+        return api.save(file, scene, tape_.get(), ticks, seed_);
+    }
+    Status load(const SimulationApi& api, void* game, const std::filesystem::path& file,
+                std::string_view scene) {
+        if (!api.load || !info(api, game).available) return fail("Replay files are unavailable");
+        if (pending_ != Request::None || seeking_) return fail("Wait for the current replay operation");
+        auto recording = api.load(file, scene);
+        if (!recording) return fail(recording.error());
+        if (!recording->tape || !recording->ticks || recording->ticks > info(api, game).capacity)
+            return fail("Invalid simulation recording");
+        // The live instance may still read its old tape until the frame boundary.
+        loaded_ = std::move(*recording);
+        pending_ = Request::Load;
+        return {};
+    }
+    Status record(const SimulationInfo& state, unsigned seed = 1) {
         if (!state.available) return fail("Start Play with a simulation-enabled game module");
+        requestedSeed_ = seed;
         pending_ = Request::Record;
         return {};
     }
@@ -66,9 +91,11 @@ public:
     void clear(const SimulationApi& api, void* game) {
         if (game && tape_ && api.end) api.end(game);
         tape_.reset();
+        loaded_ = {};
         pending_ = Request::None;
         seeking_ = false;
         target_ = 0;
+        seed_ = 1;
     }
     // Defer replacement to the frame boundary so no UI borrows the old game.
     // Seeking forward reuses a valid prefix. Backward seeks reconstruct the
@@ -76,15 +103,20 @@ public:
     Status prepare(const SimulationApi& api, auto& game, Runtime& runtime, bool& paused, bool& step, auto restart) {
         const auto request = std::exchange(pending_, Request::None);
         if (request != Request::None) {
+            auto loaded = std::exchange(loaded_, {});
             auto state = info(api, game.get());
             seeking_ = request == Request::Seek;
             if (!seeking_ || !state.replaying || state.mismatch || state.tick > target_) {
                 const bool record = request == Request::Record;
-                auto next = record ? api.allocate() : tape_;
+                const bool load = request == Request::Load;
+                auto next = record ? api.allocate() : load ? std::move(loaded.tape) : tape_;
                 if (!next) return fail("Cannot allocate simulation recording");
-                if (auto s = restart(); !s) return s;
+                const unsigned seed = record ? requestedSeed_ : load ? loaded.seed : seed_;
+                if (auto s = restart(seed); !s) return s;
+                seed_ = seed;
                 tape_ = std::move(next);
-                if (auto s = api.begin(game.get(), tape_.get(), record ? 0u : state.total); !s) return s;
+                const unsigned ticks = record ? 0u : load ? loaded.ticks : state.total;
+                if (auto s = api.begin(game.get(), tape_.get(), ticks); !s) return s;
             }
             paused = seeking_;
             step = false;

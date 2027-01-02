@@ -235,6 +235,13 @@ function(alpha_add_game target)
         add_library(${target} MODULE "${game_MAIN}")
         set_target_properties(${target} PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+        # Keep exported entry points and referenced project code. Let the
+        # ELF linker discard unused private SDK helpers in release modules.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+            target_compile_options(${target} PRIVATE
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release,MinSizeRel>>:-ffunction-sections;-fdata-sections>")
+            target_link_options(${target} PRIVATE "$<$<CONFIG:Release,MinSizeRel>:LINKER:--gc-sections>")
+        endif()
     else()
         add_executable(${target} "${game_MAIN}")
     endif()

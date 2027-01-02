@@ -1,5 +1,8 @@
 #include "ProfilerPanel.hpp"
 #include "ProfileExport.hpp"
+#include "ProfileComparison.hpp"
+#include "ProfileBuildPanel.hpp"
+#include "ProfileLive.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <numeric>
@@ -9,6 +12,14 @@
 #include "EditorProject.hpp"
 
 namespace Editor {
+ProfilerPanel::ProfilerPanel() = default;
+void ProfilerPanel::pollLive() { live_->poll(); }
+ProfilerPanel::~ProfilerPanel() {
+#if ALPHA_PROFILE_ALLOCATIONS
+    if (watching_) ProfileHeap::stop();
+#endif
+}
+
 void ProfilerPanel::chart(Surface& ui, Box box, const Profiler::History& history) const {
     ui.fill(box, Palette::field);
     const float target = view_ == View::CPU || view_ == View::GPU ? 1000.f / 60 : 0.f;
@@ -195,13 +206,10 @@ static Box simulateLink(Surface& ui, Box box, Alpha::Engine::Net::Simulation& li
     return {box.x,top,box.w,std::max(0,bottom-top)};
 }
 
-static std::filesystem::path multiplayerExecutable(bool useProject) {
-    std::filesystem::path file;
-    if (useProject) {
-        const auto name = std::filesystem::path(project.name);
-        if (!name.has_filename() || name.has_parent_path()) return {};
-        file = project.root / "build/editor-game-release/bin" / name;
-    } else if (auto base = Alpha::Engine::executableDirectory(nullptr)) file = *base / "AlphaServer";
+static std::filesystem::path multiplayerExecutable() {
+    auto base = Alpha::Engine::executableDirectory(nullptr);
+    if (!base) return {};
+    auto file = *base / "AlphaServer";
 #if defined(_WIN32)
     file += ".exe";
 #endif
@@ -209,7 +217,13 @@ static std::filesystem::path multiplayerExecutable(bool useProject) {
 }
 
 void ProfilerPanel::network(Surface& ui, Box box) {
-    box=simulateLink(ui,box,link_);
+    using Mode = NetworkLaunch::Mode;
+    using Devices = NetworkLaunch::Devices;
+    static constexpr std::string_view modes[]{"Project", "Peer", "Local", "Sample"};
+    static constexpr std::string_view devices[]{"Keyboard + pad", "Two pads", "Split keyboard"};
+    const bool local = mode_ == Mode::Local;
+    const bool pair = local || mode_ == Mode::Peer;
+    if (!local) box=simulateLink(ui,box,link_);
     if (box.h<22 || box.w<246) return;
     NetworkLaunch::State remote;
     if (launch_.started()) launch_.poll(remote);
@@ -220,15 +234,32 @@ void ProfilerPanel::network(Surface& ui, Box box) {
         x += width;
         return ui.button(area, title, active, enabled);
     };
-    if (button(66,projectServer_?"Project":"Sample",idle,projectServer_)) projectServer_=!projectServer_;
-    if (button(22,"-",idle && clients_>1)) --clients_;
-    ui.text({x,box.y,18,21},std::to_string(clients_),Palette::heading,true);
-    x+=18;
-    if (button(22,"+",idle && clients_<8)) ++clients_;
-    if (button(62,bots_?"Bots":"Players",idle,bots_)) bots_=!bots_;
+    if (button(66, modes[unsigned(mode_)], idle, true)) {
+        mode_ = Mode((unsigned(mode_) + 1) % std::size(modes));
+        launch_.stop();
+        offset_ = 0;
+        return;
+    }
+    if (local) {
+        if (button(124, devices[unsigned(devices_)], idle))
+            devices_ = Devices((unsigned(devices_) + 1) % std::size(devices));
+    } else {
+        if (pair) {
+            ui.text({x, box.y, 62, 21}, "2 total", Palette::heading, true);
+            x += 62;
+        } else {
+            if (button(22,"-",idle && clients_>1)) --clients_;
+            ui.text({x,box.y,18,21},std::to_string(clients_),Palette::heading,true);
+            x+=18;
+            if (button(22,"+",idle && clients_<8)) ++clients_;
+        }
+        if (button(62,bots_?"Bots":"Players",idle,bots_)) bots_=!bots_;
+    }
     if (button(56,idle?"Run":"Stop",true,!idle)) {
-        if (idle) launch_.start(multiplayerExecutable(projectServer_),clients_,bots_,link_,!projectServer_);
-        else launch_.stop();
+        if (!idle) launch_.stop();
+        else if (mode_ == Mode::Sample) launch_.start(multiplayerExecutable(), clients_, bots_, link_, true);
+        else launch_.startProject(multiplayerExecutable(), project.root, project.bin / project.library, scene_,
+                                  pair ? 2 : clients_, !local && bots_, link_, mode_, devices_);
         offset_=0;
         return;
     }
@@ -237,12 +268,24 @@ void ProfilerPanel::network(Surface& ui, Box box) {
         box.h-=24;
         x=box.x;
     }
+    const bool savedOnly = idle && unsaved_ && mode_ != Mode::Sample;
+    const auto hint = mode_ == Mode::Sample ? "Arena demo" : savedOnly ? "Run uses the last saved scene" :
+                      mode_ == Mode::Peer ? "Host + one client" :
+                      local ? "Two players in one window" : "Server + clients";
     if (box.h>=21) ui.text({x+2,box.y,box.x+box.w-x-2,21},
-        remote.message.empty() ? "Local clients   /   Start server + clients" : std::string_view(remote.message),
-        idle && !remote.message.empty() ? Palette::warning : Palette::muted);
+        remote.message.empty() ? hint : std::string_view(remote.message),
+        idle && (savedOnly || !remote.message.empty()) ? Palette::warning : Palette::muted);
     box.y+=24;
     box.h-=24;
     if (box.h<20) return;
+    if (local) {
+        ui.text({box.x + 2, box.y, box.w - 4, 19}, "Player 1 / Player 2", Palette::heading);
+        if (box.h >= 40)
+            ui.text({box.x + 2, box.y + 20, box.w - 4, 19},
+                    devices_ == Devices::KeyboardPad ? "Keyboard / Gamepad" :
+                    devices_ == Devices::Pads ? "Gamepad 1 / Gamepad 2" : "Shared keyboard", Palette::text);
+        return;
+    }
     const auto& profile = idle ? profiler_.network() : remote.profile;
     if (!profile.active()) {
         ui.text({box.x + 2, box.y, box.w - 4, 19}, !idle ? "Waiting for server data" :
@@ -364,7 +407,7 @@ void ProfilerPanel::exportTimeline() {
     using namespace std::chrono;
     const auto stamp = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
     const auto name = std::to_string(stamp) + ".json";
-    if (auto status = ProfileExport::save(directory / name, timeline_, profiler_); !status) {
+    if (auto status = ProfileExport::save(directory / name, timeline_, profiler_, "editor+play", scene_); !status) {
         notice_ = status.error();
         return;
     }
@@ -463,7 +506,7 @@ void ProfilerPanel::timeline(Surface& ui, Box box) {
     systems(ui, {box.x, y, box.w, end - y}, frame);
 }
 
-void ProfilerPanel::draw(Surface& ui, Box box) {
+void ProfilerPanel::draw(Surface& ui, Box box, Alpha::Engine::Window* window) {
     if (box.w < 155 || box.h < 25) return;
     observe();
     ui.fill(box, Palette::background);
@@ -510,7 +553,9 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
     tab(View::Builds, 50);
     tab(View::World, 56);
     tab(View::Network, 72);
-    tab(View::Timeline, 76);
+    tab(View::Timeline, 70);
+    tab(View::Compare, 72);
+    tab(View::Live, 36);
     char label[128];
     const auto& frame = profiler_.latest();
     const bool showPeak = frame.peakResidentBytes && left + 158 <= x + width;
@@ -528,6 +573,9 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         y += 21;
     };
     if (view_ == View::Builds) {
+        if (!buildTimings_) buildTimings_ = std::make_unique<ProfileBuildPanel>();
+        if (buildTimings_->draw(ui, {x, y, width, end - y}, project.build)) return;
+        y += 24;
         if (targets_.empty()) line("Build a memory-limited target to see its link report.", Palette::muted);
         else if (end - y < 146 || width < 240) {
             const auto& item = targets_.front();
@@ -545,12 +593,72 @@ void ProfilerPanel::draw(Surface& ui, Box box) {
         timeline(ui, {x, y, width, end - y});
         return;
     }
-    if (!profiler_.history().count) {
-        line(recording() ? "Recording..." : "Record frames. Run Play to inspect game systems.", Palette::muted);
+    if (view_ == View::Live) {
+        if (!live_) live_ = std::make_unique<ProfileLive>();
+        live_->draw(ui, {x, y, width, end - y}, project.build);
+        return;
+    }
+    if (view_ == View::Compare) {
+        if (!comparison_) comparison_ = std::make_unique<ProfileComparison>();
+        comparison_->draw(ui, {x, y, width, end - y}, project.build, timeline_, profiler_, scene_, window);
         return;
     }
     if (view_ == View::Memory) {
+#if ALPHA_PROFILE_ALLOCATIONS
+        if (end - y >= 21) {
+            if (ui.button({x, y, 92, 21}, watching_ ? "End watch" : "Watch new", watching_)) {
+                if (watching_) {
+                    ProfileHeap::stop();
+                    growth_.reset();
+                    watching_ = false;
+                } else {
+                    watching_ = ProfileHeap::start();
+                    watchFailed_ = !watching_;
+                }
+            }
+            const char* hint = watchFailed_ ? "Cannot allocate watch table" : "Track editor zones during Record";
+            auto tone = watchFailed_ ? Palette::warning : Palette::muted;
+            if (watching_) {
+                const auto held = ProfileHeap::totals();
+                std::snprintf(label, sizeof(label), "%.2f KiB held   %llu requests   %llu omitted",
+                    double(held.bytes) / 1024., static_cast<unsigned long long>(held.calls),
+                    static_cast<unsigned long long>(held.omitted));
+                hint = label;
+                tone = held.omitted ? Palette::warning : Palette::heading;
+            }
+            ui.text({x + 98, y, width - 98, 21}, hint, tone);
+            y += 23;
+        }
+        if (watching_ && end - y >= 22 && width >= 204) {
+            if (ui.button({x,y,108,21}, growth_ ? "Checkpoint" : "Baseline")) {
+                if (!growth_) growth_ = std::make_unique<ProfileGrowth>();
+                growth_->mark(ProfileHeap::snapshot());
+                offset_ = 0;
+            }
+            if (growth_ && ui.button({x+110,y,90,21}, "Close list")) growth_.reset();
+            y += 23;
+            if (growth_) {
+                if (growth_->samples() == 1) line("Repeat the action, then take a checkpoint.",Palette::muted);
+                else if (growth_->rows.empty()) line("No retained growth since baseline.",Palette::success);
+                else line("Consecutive increases    Delta    Owner",Palette::secondary);
+                const auto count = std::max(0,(end-y)/21);
+                const int total = int(growth_->rows.size());
+                offset_ = std::clamp(offset_ + ui.scroll(box),0,std::max(0,total-count));
+                for (int i = offset_; i < std::min(total,offset_+count); ++i) {
+                    const auto& row = growth_->rows[i];
+                    std::snprintf(label,sizeof(label),"%u x    +%.2f KiB    %s / %s",row.streak,
+                        row.growth/1024.,row.owner.zone.phase,row.owner.zone.name);
+                    line(label,row.streak >= 3 ? Palette::warning : Palette::text);
+                }
+                return;
+            }
+        }
+#endif
         memory(ui, {x, y, width, end - y});
+        return;
+    }
+    if (!profiler_.history().count) {
+        line(recording() ? "Recording..." : "Record frames. Run Play to inspect game systems.", Palette::muted);
         return;
     }
     if (view_ == View::GPU) {

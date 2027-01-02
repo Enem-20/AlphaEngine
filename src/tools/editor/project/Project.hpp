@@ -54,7 +54,8 @@ struct Selection {
         const auto& objects = data.scenes[page].objects;
         if (selectedIds.size() <= 4) {
             for (int id : selectedIds) {
-                const int found = data.scenes[page].indexOf(id);
+                const int found = unsigned(index) < objects.size() && id && objects[index].id == id
+                    ? index : data.scenes[page].indexOf(id);
                 if (found >= 0 && !std::ranges::contains(result, found)) result.push_back(found);
             }
         } else {
@@ -133,6 +134,15 @@ class Document {
     bool draft_{};
     SceneHistory<Selection, Object> history_;
     std::uint64_t revision_{};
+    // Only keep IDs requested by the inspector. Store indices, never pointers
+    // or labels, so renaming an object is visible immediately.
+    struct ObjectLookup {
+        static constexpr std::size_t capacity = 128; // Bound transient and missing IDs during Play.
+        std::unordered_map<int, int> indices;
+        std::uint64_t revision{};
+        std::size_t count{};
+        int page{-1};
+    } lookup_;
     SceneFiles files_;
     struct Version {
         std::string initial, saved;
@@ -272,6 +282,22 @@ class Document {
         if (indexChanged) (void)syncStamp();
     }
     std::uint64_t revision() const { return revision_; }
+    int objectIndex(int id) {
+        if (id <= 0) return -1;
+        const auto& scene = edit.scene();
+        auto& cache = lookup_;
+        if (cache.revision != revision_ || cache.page != edit.page || cache.count != scene.objects.size() ||
+            cache.indices.size() > ObjectLookup::capacity) {
+            cache.indices.clear();
+            cache.revision = revision_;
+            cache.page = edit.page;
+            cache.count = scene.objects.size();
+        }
+        auto [slot, inserted] = cache.indices.try_emplace(id, -1);
+        int& index = slot->second;
+        if (inserted || (index >= 0 && scene.objects[index].id != id)) index = scene.indexOf(id);
+        return index;
+    }
     void store(std::string label = "Edit scene") {
         ++revision_;
         if (draft_) history_.reset();

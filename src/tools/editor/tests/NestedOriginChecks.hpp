@@ -26,6 +26,14 @@ inline Status checkOverridePanel(Surface& ui, const std::filesystem::path& dir) 
     doc.undo();
     if (click(280, 222, false) || doc.edit.object()->color != "#123456")
         return fail("Play allowed overriding a scene value");
+    doc.edit.object()->width = 15;
+    panel.open(doc);
+    if (!click(225, 270) || doc.edit.object()->color != "#ffffff" || doc.edit.object()->width != 8)
+        return fail("Inspector component reset left a renderer override");
+    doc.undo();
+    if (doc.edit.object()->color != "#123456" || doc.edit.object()->width != 15)
+        return fail("Inspector component reset was split across multiple undo steps");
+    doc.edit.object()->width = 8;
     const auto name = doc.edit.object()->origin;
     if (auto ok = Origin::insert(doc, name); !ok) return ok;
     if (auto ok = Origin::insert(doc, name); !ok) return ok;
@@ -80,6 +88,20 @@ inline Status checkOriginOverrides(const std::filesystem::path& dir) {
     if (auto s = edit.scene().propagate(original); !s) return s;
     auto changes = OriginChanges::inspect(doc);
     if (!changes || changes->entries().size() != 5) return fail("Wrong root override or placement count");
+    auto group = std::ranges::find_if(changes->entries(), [](const auto& entry) { return entry.type == "Stats"; });
+    if (group == changes->entries().end()) return fail("Missing component override");
+    edit.object()->components.front().fields.back().value = 16;
+    if (changes->revertComponent(doc, *group) || edit.object()->components.front().fields.back().value != 16)
+        return fail("Component reset accepted stale sibling values");
+    edit.object()->components.front().fields.back().value = 8;
+    if (auto s = changes->revertComponent(doc, *group); !s) return s;
+    if (edit.object()->components.front().fields.front().value != 2 ||
+        edit.object()->originOverrides != std::vector<std::string>{"color"} || edit.object()->name != "Custom" ||
+        edit.object()->components.size() != 2 || edit.object()->x != 30)
+        return fail("Reset one component changed a sibling, placement or pinned field");
+    doc.undo();
+    if (edit.object()->components.front().fields.front().value != 7 || edit.object()->originOverrides.size() != 2)
+        return fail("Undo did not restore a pinned field from group reset");
     auto revert = [&](std::string_view title) -> Status {
         auto list = OriginChanges::inspect(doc);
         if (!list) return fail(list.error());
@@ -230,6 +252,21 @@ inline Status checkNestedOrigins(const std::filesystem::path& dir) {
     if (auto s = overrides->revert(doc, *color); !s) return s;
     if (current().color != "#112233" || current().material != "materials/local.mat")
         return fail("Nested field reset bypassed parent overrides");
+    doc.edit.object()->color = "#ccbbaa";
+    doc.edit.object()->name = "Custom Tip";
+    auto group = OriginChanges::inspect(doc);
+    if (!group) return fail(group.error());
+    auto renderer = std::ranges::find_if(group->entries(), [](const auto& entry) { return entry.type == "Rectangle"; });
+    if (renderer == group->entries().end()) return fail("Missing nested renderer group");
+    if (auto s = group->revertComponent(doc, *renderer); !s) return s;
+    if (current().color != "#112233" || current().material != "materials/shared.mat" ||
+        current().name != "Custom Tip" || current().originPath.size() != 2)
+        return fail("Nested component reset lost a parent override or unrelated value");
+    doc.undo();
+    if (current().color != "#ccbbaa" || current().material != "materials/local.mat")
+        return fail("Undo did not restore all nested component overrides");
+    doc.edit.object()->color = "#112233";
+    doc.edit.object()->name = "Tip";
     doc.edit.select({2}, 2);
     const auto tipId = current().id;
     auto& nested = doc.edit.scene();

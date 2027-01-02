@@ -7,6 +7,8 @@ struct AudioMixerDocument {
     static constexpr auto& names = AudioGroups::labels;
     static constexpr const char* source = "assets/audio/main.mixer.json";
     static constexpr const char* output = "assets/audio/main.mix";
+    static constexpr const char* alternate = "assets/audio/alternate.mixer.json";
+    static constexpr const char* alternateOutput = "assets/audio/alternate.mix";
     static Result<std::string> encode(const AudioMixer& m) {
         if (!m.valid()) return fail("Invalid mixer bus");
         Json::Object root{{"version", 1}};

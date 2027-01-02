@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DebugDrawPanel.hpp"
+#include "EditorProject.hpp"
 #include "ScrollBar.hpp"
 #include "TextInput.hpp"
 #include <Alpha/Engine/Authoring/SimulationInfo.hpp>
@@ -11,15 +12,17 @@ class SimulationDebugger {
     using Info = Alpha::Engine::Authoring::SimulationInfo;
     using Draw = Alpha::Engine::Authoring::DebugDraw;
     static constexpr int row = 24;
-    CodeDocument input_;
+    CodeDocument input_, slot_, seed_;
     ScrollBar scroll_;
-    int left_{}, first_{};
-    bool typing_{}, submit_{}, dragging_{};
+    int left_{}, slotLeft_{}, seedLeft_{}, first_{};
+    bool typing_{}, naming_{}, seeding_{}, submit_{}, dragging_{}, overwrite_{};
     unsigned preview_{};
-    std::string error_;
+    std::string error_, notice_;
 
     void result(Status status) {
         blur();
+        notice_.clear();
+        overwrite_ = false;
         if (!status) {
             error_ = status.error();
             return;
@@ -27,6 +30,69 @@ class SimulationDebugger {
         error_.clear();
         input_ = {};
         left_ = 0;
+    }
+    static bool validSlot(std::string_view name) {
+        return !name.empty() && name.size() <= 64 && std::ranges::all_of(name, [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '-' || c == '_';
+        });
+    }
+    std::string slot() const { return slot_.text.empty() ? "replay" : slot_.text; }
+    // Filesystem work is triggered only by explicit user actions.
+    void browse(bool next) {
+        result({});
+        std::vector<std::string> names;
+        std::error_code ec;
+        const auto dir = project.root / "build/replays";
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& path = it->path();
+            if (path.extension() != ".areplay" || !std::filesystem::is_regular_file(it->symlink_status(ec))) continue;
+            const auto stem = path.stem().u8string();
+            std::string name(stem.begin(), stem.end());
+            if (validSlot(name)) names.push_back(std::move(name));
+        }
+        if (ec && ec != std::errc::no_such_file_or_directory) return result(fail("Cannot list replays"));
+        if (names.empty()) return result(fail("No recordings in build/replays"));
+        std::ranges::sort(names);
+        const auto key = slot();
+        auto chosen = next ? std::upper_bound(names.begin(), names.end(), key)
+                           : std::lower_bound(names.begin(), names.end(), key);
+        if (!next) chosen = std::prev(chosen == names.begin() ? names.end() : chosen);
+        slot_ = {};
+        slotLeft_ = 0;
+        slot_.text = chosen == names.end() ? names.front() : *chosen;
+        notice_ = "Selected build/replays/" + slot_.text + ".areplay";
+    }
+    void archive(auto& play, bool write) {
+        auto name = slot();
+        if (!validSlot(name)) return result(fail("Use 1-64 letters A-Z, digits, _ or - for the replay name"));
+        const auto relative = "build/replays/" + name + ".areplay";
+        const auto path = project.root / relative;
+        if (write) {
+            std::error_code ec;
+            auto file = std::filesystem::symlink_status(path, ec);
+            if (ec && ec != std::errc::no_such_file_or_directory) return result(fail("Cannot check replay path"));
+            if (std::filesystem::exists(file)) {
+                if (!std::filesystem::is_regular_file(file)) return result(fail("Expected a regular replay file"));
+                if (!overwrite_) {
+                    result({});
+                    overwrite_ = true;
+                    notice_ = "Replace " + relative + "?";
+                    return;
+                }
+            }
+        }
+        result(write ? play.saveSimulation(path) : play.loadSimulation(path));
+        if (error_.empty()) notice_ = (write ? "Saved " : "Loaded ") + relative;
+    }
+    void record(Runtime& runtime, auto& play) {
+        unsigned seed{1};
+        if (!seed_.text.empty()) {
+            const auto begin = seed_.text.data(), end = begin + seed_.text.size();
+            const auto [p, ec] = std::from_chars(begin, end, seed);
+            if (ec != std::errc{} || p != end) return result(fail("Enter a seed from 0 to 4294967295"));
+        }
+        result(play.recordSimulation(runtime, seed));
     }
     void go(const Info& info, Runtime& runtime, auto& play) {
         unsigned target{};
@@ -101,10 +167,11 @@ class SimulationDebugger {
             return "Tick " + std::to_string(info.mismatch) + "  " + std::string(info.reason) +
                    "  Expected " + std::to_string(info.expected) + "  Actual " + std::to_string(info.actual);
         if (!info.reason.empty()) return std::string(info.reason);
+        if (!notice_.empty()) return notice_;
         if (info.recording && info.capacity && info.total >= info.capacity) return "Recording full. Replay or clear it.";
         if (info.recording) return "Recorded " + std::to_string(info.total) + " of " + std::to_string(info.capacity) + " ticks.";
         if (info.replaying && info.tick == info.total) return "Replay complete.";
-        if (!info.total) return "Record a run to rewind or replay it.";
+        if (!info.total) return "Record a run or load a file from build/replays.";
         return "Drag the slider or enter a tick and press Enter.";
     }
     void body(Surface& ui, Box area, int width, int controls, std::string_view note, bool warning, auto draw) {
@@ -133,20 +200,24 @@ class SimulationDebugger {
     }
 
   public:
-    bool typing() const { return typing_; }
-    void blur() { typing_ = submit_ = dragging_ = false; }
+    bool typing() const { return typing_ || naming_ || seeding_; }
+    void blur() { typing_ = naming_ = seeding_ = submit_ = dragging_ = false; }
     void events(const std::vector<TextInput::Input>& input, Window* window) {
         for (const auto& event : input) {
-            if (!typing_) return;
+            if (!typing()) return;
             const auto key = event.key.scancode;
             if (key == Key::Escape) return result({});
             if (key == Key::Enter || key == Key::NumpadEnter) {
+                if (naming_ || seeding_) return blur();
                 submit_ = true;
                 return;
             }
             error_.clear();
-            if (!event.text.empty()) TextInput::insert(input_, event.text, true);
-            else (void)TextInput::edit(input_, event.key, window, true);
+            notice_.clear();
+            overwrite_ = false;
+            auto& entry = naming_ ? slot_ : seeding_ ? seed_ : input_;
+            if (!event.text.empty()) TextInput::insert(entry, event.text, true);
+            else (void)TextInput::edit(entry, event.key, window, true);
         }
     }
     void draw(Surface& ui, Box bar, Box area, Runtime& runtime, auto& play, DebugDrawPanel& geometry) {
@@ -184,9 +255,15 @@ class SimulationDebugger {
         const auto field = next(99), goButton = next(37);
         if (!inlineLayers) layers();
         const auto selection = geometry.selectedOnly() ? next(118) : Box{};
+        newline();
+        const auto slotName = next(std::min(width, 156)), prev = next(28), following = next(28);
+        const auto save = next(86), load = next(68);
+        if (x+160 > width && width >= 160) newline();
+        const auto seedLabel = next(42), seedField = next(106);
+        const auto current = info.recording || info.replaying ? next(112) : Box{};
         const bool warning = !error_.empty() || info.mismatch || !info.reason.empty();
         body(ui,area,width,y+row,message(info),warning,[&] {
-            if (ui.button(record,"Restart & record",info.recording,!info.seeking)) result(play.recordSimulation(runtime));
+            if (ui.button(record,"Restart & record",info.recording,!info.seeking)) this->record(runtime, play);
             if (ui.button(replay,"Replay",info.replaying,seek)) result(play.replaySimulation(runtime));
             if (ui.button(live,"Live & clear",false,info.total || info.recording)) result(play.endSimulation());
             if (ui.button(pause,play.paused ? "Resume" : "Pause",play.paused,advance)) play.paused = !play.paused;
@@ -200,7 +277,7 @@ class SimulationDebugger {
                 }
                 typing_ = TextInput::field(ui,field,input_,left_,typing_,"Tick",true);
             } else {
-                blur();
+                typing_ = submit_ = dragging_ = false;
                 ui.fill(field,Palette::field);
                 TextInput::value(ui,field,"Tick",Palette::disabled);
             }
@@ -208,6 +285,20 @@ class SimulationDebugger {
             overlay(ui,colliders,geometry,Draw::Colliders,"Colliders");
             overlay(ui,paths,geometry,Draw::Paths,"NPC paths");
             if (selection.w) ui.text(selection,"Selected only",Palette::warning);
+            if (ui.mouse.pressed && !ui.hover(save)) overwrite_ = false;
+            if (ui.click(slotName)) {
+                play.paused = true;
+                play.step = false;
+                notice_.clear();
+            }
+            naming_ = TextInput::field(ui,slotName,slot_,slotLeft_,naming_,"replay",true);
+            if (ui.button(prev,"<",false,!info.seeking)) browse(false);
+            if (ui.button(following,">",false,!info.seeking)) browse(true);
+            if (ui.button(save,overwrite_ ? "Replace?" : "Save",false,seek)) archive(play,true);
+            if (ui.button(load,"Load",false,!info.seeking)) archive(play,false);
+            ui.text(seedLabel,"Seed",Palette::secondary);
+            seeding_ = TextInput::field(ui,seedField,seed_,seedLeft_,seeding_,"1",true);
+            if (current.w) ui.text(current, "Run " + std::to_string(info.seed), Palette::secondary);
         });
         status(ui,bar,info,play.paused);
     }

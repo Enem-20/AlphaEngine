@@ -48,7 +48,9 @@ void follow(Runtime& game) {
     Scene scene;
     auto& eye = scene.add(game, 600);
     auto& hero = scene.add(game, 401);
+    CHECK(!game.mayHaveComponent<CameraRig3D>());
     auto* rig = MUST(eye.addComponent(CameraRig3D{.target = 401}));
+    CHECK(game.mayHaveComponent<CameraRig3D>());
     CHECK_ERROR(CameraRigSystem::update(game, scene, 0));
     MUST(eye.addComponent(Camera3D{.priority = 11}));
     hero.transform().position = {1, 0, 2};

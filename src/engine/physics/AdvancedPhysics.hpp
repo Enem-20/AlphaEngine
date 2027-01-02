@@ -352,8 +352,12 @@ class AdvancedPhysics {
 
     // Authored IDs are stable across reordering and reloading. A standalone
     // ScenePhysics without a source table uses runtime handles instead.
-    unsigned targetSlot(unsigned id, auto&& find, std::span<const unsigned> sourceIds) const {
+    unsigned targetSlot(unsigned id, auto&& find, std::span<const unsigned> sourceIds, auto& lookup) const {
         if (!sourceIds.empty()) {
+            if constexpr (requires { lookup(id); }) {
+                const auto slot = lookup(id);
+                return slot < sourceIds.size() ? slot : count_;
+            }
             for (unsigned i = 0; i < sourceIds.size(); ++i)
                 if (sourceIds[i] == id) return i;
         } else {
@@ -363,7 +367,8 @@ class AdvancedPhysics {
         return count_;
     }
 
-    template<unsigned D> Status joints(auto&& find, float dt, float units, std::span<const unsigned> sourceIds) {
+    template<unsigned D> Status joints(auto&& find, float dt, float units, std::span<const unsigned> sourceIds,
+                                       auto& lookup) {
         for (unsigned i = 0; i < count_; ++i) {
             auto* object = find(i);
             if (!object || !object->active()) continue;
@@ -373,7 +378,7 @@ class AdvancedPhysics {
             if (!rb || !j->valid()) return fail("Invalid joint or missing matching rigid body");
             decltype(object) partner = nullptr;
             if (j->connected > 0) {
-                const auto slot = targetSlot(unsigned(j->connected), find, sourceIds);
+                const auto slot = targetSlot(unsigned(j->connected), find, sourceIds, lookup);
                 if (slot >= count_ || slot == i) return fail("Invalid joint target ID");
                 partner = find(slot);
                 // A valid slot may be temporarily absent during world streaming.
@@ -446,7 +451,9 @@ class AdvancedPhysics {
         return effects_.before(features_, count_, solid, sourceIds, geometry, dt);
     }
 #endif
-    Status resolve(auto&& selected, const auto& resources, float dt, float units, std::span<const unsigned> sourceIds) {
+    template<class Lookup = std::nullptr_t>
+    Status resolve(auto&& selected, const auto& resources, float dt, float units,
+                   std::span<const unsigned> sourceIds, [[maybe_unused]] Lookup lookup = {}) {
 #if ALPHA_PHYSICS_2D
         auto flat = [&](unsigned i) { return selected(2, i); };
         if (features_ & Continuous) {
@@ -455,7 +462,7 @@ class AdvancedPhysics {
                 steps_[i].fraction = 2;
         }
         if (features_ & Joints)
-            if (auto status = joints<2>(flat, dt, units, sourceIds); !status) return status;
+            if (auto status = joints<2>(flat, dt, units, sourceIds, lookup); !status) return status;
 #endif
 #if ALPHA_PHYSICS_3D
         auto solid = [&](unsigned i) { return selected(3, i); };
@@ -463,7 +470,7 @@ class AdvancedPhysics {
             if (auto status = sweep<3>(solid, resources, dt, 1); !status) return status;
         }
         if (features_ & Joints)
-            if (auto status = joints<3>(solid, dt, 1, sourceIds); !status) return status;
+            if (auto status = joints<3>(solid, dt, 1, sourceIds, lookup); !status) return status;
 #if ALPHA_SCENE_PHYSICS_EFFECTS
         return effects_.after(features_, count_, solid, sourceIds, dt);
 #endif

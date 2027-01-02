@@ -1,5 +1,9 @@
 #pragma once
 #include <cstdint>
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+#include <memory>
+#include <new>
+#endif
 #if ALPHA_PLAY_MODULE
 #include <chrono>
 #include <type_traits>
@@ -63,7 +67,14 @@ class BehaviorTrace {
     using Inspector = Decision (*)(std::uint64_t, const Sample*, Output) noexcept;
     class Recorder {
         static constexpr unsigned capacity = 16;
+#if ALPHA_PS1 || ALPHA_MEGADRIVE
         Sample samples_[capacity]{};
+#else
+        // The editor arms a recorder owned by a loadable Play module.
+        // Release the history with the same allocator that acquired it.
+        using History = std::unique_ptr<Sample[], void (*)(Sample*) noexcept>;
+        History samples_{nullptr, nullptr};
+#endif
         std::uint64_t key_{};
         unsigned serial_{}, next_{}, size_{};
         int filter_{-1};
@@ -73,14 +84,24 @@ class BehaviorTrace {
         Inspector inspect_{};
         bool stepping_{}, waited_{};
       public:
+        Recorder() = default;
+        Recorder(const Recorder&) = delete;
+        Recorder& operator=(const Recorder&) = delete;
         void arm(std::uint64_t graph, int index, Break condition = Break::Never, unsigned node = 0,
                  Inspector inspect = nullptr) noexcept {
             key_ = graph;
             filter_ = index;
             serial_ = next_ = size_ = 0;
             enabled_ = condition == Break::Never || node < nodeLimit;
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+            if (enabled_ && !samples_) {
+                samples_ = History{new (std::nothrow) Sample[capacity],
+                                   [](Sample* p) noexcept { delete[] p; }};
+                enabled_ = bool(samples_);
+            }
+#endif
             pending_ = stepping_ = waited_ = false;
-            inspect_ = condition == Break::Never ? nullptr : inspect;
+            inspect_ = enabled_ && condition != Break::Never ? inspect : nullptr;
             condition_ = condition;
             node_ = node;
         }
@@ -140,7 +161,7 @@ class BehaviorTrace {
         unsigned size(std::uint64_t graph) const noexcept { return key_ == graph ? size_ : 0; }
         const Sample* recent(std::uint64_t graph, unsigned offset) const noexcept {
             if (offset >= size(graph)) return nullptr;
-            return samples_ + (next_ + capacity - 1 - offset) % capacity;
+            return &samples_[(next_ + capacity - 1 - offset) % capacity];
         }
         Sample* begin(std::uint64_t graph, unsigned index) noexcept {
             if (!recording(graph) || (filter_ >= 0 && unsigned(filter_) != index)) return nullptr;

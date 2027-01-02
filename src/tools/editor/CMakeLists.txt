@@ -6,6 +6,14 @@ endif()
 set(editor_sources "${CMAKE_CURRENT_LIST_DIR}")
 alpha_add_game(AlphaEditor CUSTOM_ENTRY MAIN "${editor_sources}/Main.cpp"
     ASSETS "${editor_sources}/terminal/assets")
+if(NOT TARGET AlphaRetroProfile AND EXISTS "${editor_sources}/../retro/CMakeLists.txt")
+    add_subdirectory(../retro "${CMAKE_CURRENT_BINARY_DIR}/retro-profile")
+endif()
+if(TARGET AlphaRetroProfile)
+    add_dependencies(AlphaEditor AlphaRetroProfile)
+elseif(EXISTS "${AlphaEngine_RUNTIME_DIR}/AlphaRetroProfile${CMAKE_EXECUTABLE_SUFFIX}")
+    install(PROGRAMS "${AlphaEngine_RUNTIME_DIR}/AlphaRetroProfile${CMAKE_EXECUTABLE_SUFFIX}" DESTINATION bin)
+endif()
 if(TARGET AlphaServer)
     add_dependencies(AlphaEditor AlphaServer)
 elseif(EXISTS "${AlphaEngine_RUNTIME_DIR}/AlphaServer${CMAKE_EXECUTABLE_SUFFIX}")
@@ -64,6 +72,10 @@ target_sources(AlphaEditor PRIVATE
     "${editor_sources}/panels/ProfilerPanel.cpp"
     "${editor_sources}/panels/NetworkLaunch.cpp"
     "${editor_sources}/panels/WorldPanel.cpp"
+    "${editor_sources}/project/AssetAudit.cpp"
+    "${editor_sources}/panels/AssetAuditPanel.cpp"
+    "${editor_sources}/panels/ProjectTests.cpp"
+    "${editor_sources}/asset_editor/DataStudio.cpp"
     "${editor_sources}/panels/TerminalPanel.cpp"
     "${editor_sources}/terminal/TerminalProcess.cpp"
     "${editor_sources}/terminal/TerminalScreen.cpp"
@@ -113,3 +125,11 @@ else()
 endif()
 target_link_libraries(AlphaEditor PRIVATE Alpha::Authoring Alpha::PortableLua)
 target_compile_options(AlphaEditor PRIVATE "$<$<CXX_COMPILER_ID:GNU>:-O1>")
+# These two translation units instantiate the workspace and studio checks
+# for every tool. Keep their release code compact without changing the
+# compilation profile of the engine or its consumers.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND ALPHA_OPTIMIZATION STREQUAL "AUTO")
+    set_property(SOURCE "${editor_sources}/Main.cpp" "${editor_sources}/tests/StudioChecks.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+endif()

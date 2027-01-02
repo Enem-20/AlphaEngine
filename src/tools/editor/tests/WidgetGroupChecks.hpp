@@ -142,6 +142,25 @@ inline Status checkWidgetStyles() {
                           R"({"type":"Canvas","children":[{"type":"Button","x":10,"y":12,"width":90,"height":30}]})", lua, false);
         auto themed = source.patchTheme("Walnut");
         if (!themed) return fail(themed.error());
+        {
+            auto edited = source.patch(1, {{"tweenMs","500"}, {"tweenX","80"}, {"tweenEase","1"},
+                                            {"id","confirm"}, {"readFrom","model#label.Label.text"}});
+            if (!edited) return fail(edited.error());
+            WidgetSource updated;
+            updated.load(*edited, lua, false);
+            if (updated.value(1, "id") != "confirm" || updated.value(1, "readFrom") != "model#label.Label.text" ||
+                updated.patch(1, {{"readFrom", "invalid"}}) || updated.patch(1, {{"tweenLoop", "3"}}) ||
+                updated.patch(1, {{"tweenMs", "-1"}})) return fail("Invalid widget binding or tween");
+            auto unbound = updated.patch(1, {{"readFrom", ""}});
+            if (!unbound || unbound->contains("readFrom")) return fail("Widget binding not removed");
+            Authoring::CanvasPreview page;
+            if (auto s = lua ? page.open(*unbound, {}) : page.openJson(*unbound); !s) return s;
+            const Box view{0,0,320,240};
+            if (auto s = page.test(view, {}, .25f); !s) return s;
+            if (!page.hit(52, 15, 0, true) || page.hit(12, 15, 0, true)) return fail("Tween preview midpoint");
+            if (auto s = page.test(view, {}, .25f); !s) return s;
+            if (!page.hit(12, 15, 0, true)) return fail("Tween preview endpoint");
+        }
         source.load(*themed, lua, false);
         for (auto style : {"Pine", "Inherit", "Original"}) {
             auto local = source.patch(1, {{"style",style}});

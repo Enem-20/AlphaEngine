@@ -17,4 +17,14 @@ function(alpha_profile_allocations target)
         target_link_options(${target} PRIVATE "LINKER:--wrap=${name}" "LINKER:--wrap=${name}RKSt9nothrow_t"
             "LINKER:--wrap=${name}St11align_val_t" "LINKER:--wrap=${name}St11align_val_tRKSt9nothrow_t")
     endforeach()
+    # Live ownership tracking is local to the editor executable. Keep the
+    # Play module, engine library and game/benchmark link flags unchanged.
+    if(target STREQUAL "AlphaEditor")
+        set_property(SOURCE "${hooks}" APPEND PROPERTY COMPILE_DEFINITIONS ALPHA_WRAP_LIVE=1)
+        foreach(name IN ITEMS _ZdlPv _ZdaPv)
+            target_link_options(${target} PRIVATE "LINKER:--wrap=${name}" "LINKER:--wrap=${name}${size}"
+                "LINKER:--wrap=${name}St11align_val_t" "LINKER:--wrap=${name}${size}St11align_val_t"
+                "LINKER:--wrap=${name}RKSt9nothrow_t" "LINKER:--wrap=${name}St11align_val_tRKSt9nothrow_t")
+        endforeach()
+    endif()
 endfunction()

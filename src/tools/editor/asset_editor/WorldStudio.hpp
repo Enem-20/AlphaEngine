@@ -19,6 +19,20 @@ class WorldStudio {
     int route_{}, object_{-1}, point_{-1}, scroll_{}, panelHeight_{};
     bool dragging_{}, moved_{};
     bool memory_{};
+    std::optional<World::NavigationTool> navigation_;
+    void navigation(bool active) {
+        if (active == navigation_.has_value()) return;
+        dragging_ = false;
+        scroll_ = 0;
+        if (active) {
+            map_.objects = memory_ = false;
+            map_.mesh = true;
+            map_.highlightedRegion.reset();
+            navigation_.emplace();
+            if (bake_) navigation_->scan(bake_->grid);
+        } else navigation_.reset();
+        if (bake_) map_.cache(bake_->grid,navigation_ ? &*navigation_ : nullptr);
+    }
     Alpha::Engine::WorldLimits desktop_{}, ps1_{};
     Authoring::WorldBudget pcBudget_{}, discBudget_{};
     Authoring::WorldRoute& route() { return doc_.value.routes[route_]; }
@@ -70,13 +84,24 @@ class WorldStudio {
             pcBudget_ = bake_->forecast(std::min(maximum, desktop_.streamBytes), false, desktop_.worldSlots);
             discBudget_ = bake_->forecast(std::min(maximum, ps1_.streamBytes), true, ps1_.worldSlots);
             assets_ = files_.partition(*bake_);
-            map_.cache(bake_->grid);
+            if (navigation_) navigation_->scan(bake_->grid);
+            map_.cache(bake_->grid,navigation_ ? &*navigation_ : nullptr);
         }
         trace();
     }
     void interact(Surface& ui) {
         if (!bake_) return;
         map_.input(ui, bake_->grid);
+        if (navigation_) {
+            auto& tool = *navigation_;
+            tool.hover.reset();
+            if (ui.mouse.inside) {
+                tool.hover = map_.cell(bake_->grid,map_.cursor(ui));
+                if (ui.mouse.pressed && tool.click(bake_->grid,doc_)) rebuild();
+            }
+            if (bake_) map_.draw(ui,doc_.value,source_,*bake_,tool.path(),route_,-1,-1,&tool);
+            return;
+        }
         if (memory_) {
             if (ui.mouse.inside) map_.highlightedRegion = map_.regionAt(ui, *bake_);
             map_.draw(ui, doc_.value, source_, *bake_, path_, route_, object_, point_);
@@ -119,7 +144,7 @@ class WorldStudio {
         }
         map_.draw(ui, doc_.value, source_, *bake_, path_, route_, object_, point_);
     }
-    void routes(Surface& ui, Window* window, int& y) {
+    void layers(Surface& ui, int& y) {
         if (bake_ && bake_->grid.maxLayers > 1) {
             auto& grid = bake_->grid;
             auto layer = map_.layer;
@@ -130,10 +155,13 @@ class WorldStudio {
                 point_ = -1;
                 dragging_ = false;
                 map_.layer = layer;
-                map_.cache(grid);
+                map_.cache(grid,navigation_ ? &*navigation_ : nullptr);
             }
             y += 28;
         }
+    }
+    void routes(Surface& ui, Window* window, int& y) {
+        layers(ui,y);
         auto& routes = doc_.value.routes;
         auto change = [&](int i) {
             route_ = i;
@@ -229,13 +257,23 @@ class WorldStudio {
         }
         y += 28;
     }
-    void panel(Surface& ui, Window* window) {
+    void panel(Surface& ui, Window* window, bool compact) {
         auto& draft = doc_.value;
         auto& s = draft.settings;
         int y = 8;
-        ui.text({10, y, 296, 22}, draft.scene + (draft.flat ? "   /   XY" : "   /   XZ"), Palette::heading);
+        ui.text({10, y, compact ? 190 : 296, 22}, draft.scene + (draft.flat ? "   /   XY" : "   /   XZ"), Palette::heading);
+        if (compact && ui.button({206,y,100,22},"Navigation",bool(navigation_))) navigation(!navigation_);
         y += 30;
-        if (memory_) {
+        if (navigation_) {
+            layers(ui,y);
+            const auto edit = navigation_->panel(ui,y,doc_,bake_ ? &bake_->grid : nullptr);
+            if (edit == World::NavigationTool::Edit::Route) {
+                route_ = int(doc_.value.routes.size())-1;
+                point_ = -1;
+                navigation(false);
+                trace();
+            } else if (edit == World::NavigationTool::Edit::Rebuild) rebuild();
+        } else if (memory_) {
             ui.text({10, y, 296, 22}, "Region estimate  /  bytes", Palette::heading);
             y += 26;
             if (bake_ && map_.highlightedRegion && *map_.highlightedRegion < bake_->regions.size()) {
@@ -405,11 +443,13 @@ class WorldStudio {
         const int w = ui.width - 322;
         Box area{6, 84, w - 12, ui.height - 148}, side{w, 48, 318, ui.height - 83};
         if (ui.button({8, 51, 60, 26}, "Fit")) map_.fit();
-        if (ui.button({74, 51, 78, 26}, "Routes", !memory_ && !map_.objects)) {
+        if (ui.button({74, 51, 78, 26}, "Routes", !navigation_ && !memory_ && !map_.objects)) {
+            navigation(false);
             memory_ = map_.objects = false;
             scroll_ = 0;
         }
         if (ui.button({158, 51, 82, 26}, "Objects", !memory_ && map_.objects)) {
+            navigation(false);
             memory_ = false;
             scroll_ = 0;
             map_.objects = true;
@@ -418,16 +458,23 @@ class WorldStudio {
         if (ui.button({252, 51, 75, 26}, "Mesh", map_.mesh)) map_.mesh = !map_.mesh;
         if (ui.button({332, 51, 90, 26}, "Borders", map_.borders)) map_.borders = !map_.borders;
         if (ui.button({428, 51, 86, 26}, "Memory", memory_)) {
+            navigation(false);
             memory_ = !memory_;
             if (memory_) map_.borders = true;
             scroll_ = 0;
             dragging_ = false;
         }
+        if (w >= 622 && ui.button({520,51,96,26},"Navigation",bool(navigation_))) navigation(!navigation_);
         ui.fill(area, Palette::inset);
         ui.region(area, 0, 0, area.w, area.h, [&] { interact(ui); });
         ui.fill(side, Palette::panel);
         scroll_ = std::clamp(scroll_ + ui.scroll(side) * 42, 0, std::max(0, panelHeight_ - side.h));
-        ui.region(side, 0, scroll_, side.w, side.h, [&] { panel(ui, window); });
+        ui.region(side, 0, scroll_, side.w, side.h, [&] { panel(ui, window, w < 622); });
+        if (navigation_ && bake_) {
+            ui.text({8,ui.height-61,w-10,24}, navigation_->hint(),
+                    navigation_->warning() ? Palette::warning : Palette::secondary);
+            return;
+        }
         ui.text({8, ui.height - 61, w - 10, 24},
                 issue_.empty() ? (memory_ ? "Hover over a region to inspect memory    Wheel zoom    Middle pan"
                                           : map_.objects ? "Click object    Wheel zoom    Middle pan"

@@ -27,6 +27,14 @@ WidgetArea viewport(Runtime& runtime, const Scene& scene) {
     constexpr auto size = displaySize(0, 0);
     return {0, 0, int(size.width), int(size.height)};
 #else
+#if !ALPHA_MEGADRIVE && ALPHA_SCENE_SPLIT_SCREEN
+    if constexpr (requires { scene.viewPlayer; scene.view; }) {
+        if (scene.viewPlayer >= 0) {
+            const auto& v = scene.view;
+            return {v.x, v.y, int(v.width), int(v.height)};
+        }
+    }
+#endif
     if (auto w = runtime.windows().main()) {
         if (auto p = w->pointer(); p && p->drawableWidth > 0 && p->drawableHeight > 0)
             return {0, 0, p->drawableWidth, p->drawableHeight};

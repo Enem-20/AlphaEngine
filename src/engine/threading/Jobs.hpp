@@ -33,6 +33,8 @@ template<class F> std::uintptr_t taskKey(F& fn) noexcept {
 
 namespace Alpha::Engine {
 
+struct JobTrace;
+
 class ALPHA_API Jobs {
 public:
     [[nodiscard]] static Result<Jobs> create(std::size_t workers = 0);
@@ -50,6 +52,7 @@ public:
         std::size_t participants{}, grain{};
     };
     [[nodiscard]] Dispatch lastDispatch() const noexcept;
+    static JobTrace* trace(JobTrace* sink) noexcept;
 
     [[nodiscard]] std::size_t workerIndex() const noexcept;
 

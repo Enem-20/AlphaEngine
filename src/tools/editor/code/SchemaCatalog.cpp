@@ -43,6 +43,9 @@ const Records& widgets() {
             });
             for (auto name : {"id", "style", "attachTo", "readFrom", "writeTo"})
                 record.add(name, Kind::String);
+            if (type != "Canvas" && type != "Column")
+                for (auto name : {"tweenMs", "tweenDelayMs", "tweenX", "tweenY", "tweenEase", "tweenLoop"})
+                    record.add(name, Kind::Number);
             if (type == "Canvas" || type == "Column" || Arrangement::accepts(type)) {
                 record.add("screen", Kind::String);
                 record.add("theme", Kind::String);

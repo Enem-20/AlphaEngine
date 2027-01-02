@@ -24,6 +24,10 @@ struct ComponentNumber {
     bool integral{};
 };
 
+struct ComponentReference {
+    std::string field, type;
+};
+
 struct ComponentSource {
     Alpha::Engine::Levels::Component value;
     std::string path;
@@ -32,6 +36,8 @@ struct ComponentSource {
     std::vector<ComponentNumber> numbers;
     std::vector<std::string> replicable; // Qualified paths, built once per module load.
     std::string editorGroup; // Owned by the catalogue across module reloads.
+    std::vector<std::string> objectReferences;
+    std::vector<ComponentReference> componentReferences;
 
     static constexpr bool networkSettings(std::string_view type) {
         return type == "NetworkIdentity" || type == "NetworkTransform" ||
@@ -75,7 +81,7 @@ struct PreviewContext {
 struct PlayApi {
     using Runtime = Alpha::Engine::Runtime;
     using Status = Alpha::Engine::Status;
-    static constexpr unsigned revision = 30;
+    static constexpr unsigned revision = 36;
     unsigned version;
     using Component = Alpha::Engine::Levels::Component;
     void (*describe)(std::vector<ComponentSource>&);
@@ -109,6 +115,8 @@ struct PlayApi {
     Alpha::Engine::Authoring::SimulationApi simulation{};
     using Route = std::function<void(std::uint64_t, std::span<const Alpha::Engine::Vec3>)>;
     void (*routes)(void*, const Route&){};
+    // Cloning player branches only needs the paths containing scene IDs.
+    void (*describeReferences)(std::vector<ComponentSource>&){};
     Status canReplaceWith(const PlayApi& next) const {
         if (reloadKey.empty() || next.reloadKey.empty() || !next.rebind)
             return Alpha::Engine::fail("C++ hot reload is disabled for this module");

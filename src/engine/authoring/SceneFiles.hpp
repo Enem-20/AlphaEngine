@@ -118,6 +118,22 @@ class SceneFiles {
 
     template<class Project>
     Result<Project> load(const std::filesystem::path& path, auto check, Reader read = readDocumentFile) {
+        auto file = decodeProject<Project>(path, check, read, this);
+        if (!file) return file;
+        // Serialize the edit baseline after releasing the decoded JSON tree.
+        if (auto result = remember(*file); !result) return fail(result.error());
+        return file;
+    }
+
+    // Players need the validated scene data but never save edits back to disk.
+    template<class Project>
+    static Result<Project> loadSnapshot(const std::filesystem::path& path, auto check, Reader read = readDocumentFile) {
+        return decodeProject<Project>(path, check, read, nullptr);
+    }
+
+  private:
+    template<class Project>
+    static Result<Project> decodeProject(const std::filesystem::path& path, auto check, Reader read, SceneFiles* edits) {
         auto bytes = read(path);
         if (!bytes)
             return fail(bytes.error());
@@ -133,7 +149,7 @@ class SceneFiles {
         Alpha::Json::Array* scenes = array(*json, "scenes");
         if (!scenes)
             return fail("Expected scenes");
-        if (auto result = resolve(path.parent_path(), *scenes, read); !result)
+        if (auto result = resolveSources(path.parent_path(), *scenes, read, edits); !result)
             return fail(result.error());
         for (auto& scene : *scenes) {
             Alpha::Json::Array* objects = array(scene, "objects");
@@ -153,13 +169,11 @@ class SceneFiles {
             return fail(file.error());
         if (auto result = file->validate(check); !result)
             return fail(result.error());
-        if (auto result = remember(*file); !result)
-            return fail(result.error());
-        index_ = std::move(*bytes);
+        if (edits) edits->index_ = std::move(*bytes);
         return file;
     }
-    Alpha::Engine::Status resolve(const std::filesystem::path& root, Alpha::Json::Array& scenes,
-                                  Reader read = readDocumentFile) {
+    static Status resolveSources(const std::filesystem::path& root, Alpha::Json::Array& scenes,
+                                 Reader read, SceneFiles* edits) {
         using namespace Alpha::Engine;
         std::set<std::string> paths;
         for (auto& item : scenes) {
@@ -181,12 +195,19 @@ class SceneFiles {
             auto* name = scene->find("name");
             if (!name || !name->getIf<std::string>())
                 return fail("Missing scene name: " + *ref);
-            order_.push_back(*ref);
-            if (!saved_.emplace(*name->getIf<std::string>(), File{*ref, std::move(*bytes), {}}).second)
-                return fail("Duplicate scene name");
+            // SceneProject::validate also checks names for a read-only snapshot.
+            if (edits) {
+                edits->order_.push_back(*ref);
+                if (!edits->saved_.emplace(*name->getIf<std::string>(), File{*ref, std::move(*bytes), {}}).second)
+                    return fail("Duplicate scene name");
+            }
             item = std::move(*scene);
         }
         return {};
+    }
+  public:
+    Status resolve(const std::filesystem::path& root, Alpha::Json::Array& scenes, Reader read = readDocumentFile) {
+        return resolveSources(root, scenes, read, this);
     }
     Alpha::Engine::Status remember(const auto& project) {
         for (const auto& scene : project.scenes) {

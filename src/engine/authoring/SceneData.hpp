@@ -210,7 +210,7 @@ struct Scene {
         return layers;
     }
     int duplicate(int index) { return copyBranch(index, true); }
-    int copyBranch(int index, bool offset) {
+    int copyBranch(int index, bool offset, std::unordered_map<int, int>* copiedIds = nullptr) {
         Links links;
         if (!links.resolve(objects))
             return -1;
@@ -230,6 +230,7 @@ struct Scene {
             const int parent = i == index ? links.parents[i] : mapping[links.parents[i]];
             copy.exposeOrigin(layers[i]);
             copy.id = sequential ? fresh++ : nextId();
+            if (copiedIds) copiedIds->emplace(objects[i].id, copy.id);
             copy.parent = parent < 0 ? 0 : objects[parent].id;
             mapping[i] = int(objects.size());
             objects.push_back(std::move(copy));

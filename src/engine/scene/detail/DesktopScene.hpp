@@ -5,12 +5,31 @@
 
 namespace Alpha::Engine::detail {
 
+// A negative answer rules out a scan. Positive answers still require
+// ordinary type checks, including after removal or a hash collision.
+constexpr std::uint32_t componentHintKey(std::string_view name) noexcept {
+    std::uint32_t hash = 2166136261u;
+    for (unsigned char c : name) hash = (hash ^ c) * 16777619u;
+    return hash;
+}
+
 class ALPHA_API DesktopScene final {
     World* world_;
+    [[nodiscard]] bool containsHints(std::uint32_t key) const noexcept;
     [[nodiscard]] Status registerCodec(ComponentCodec);
     void eachObject(void* context, void (*visit)(void*, GameObject&));
 public:
     explicit DesktopScene(World& world) noexcept : world_(&world) {}
+    template<class T> [[nodiscard]] bool mayHaveComponent() const noexcept {
+        using Type = std::remove_cvref_t<T>;
+        // Transform lives on the object itself and never passes insertAt.
+        if constexpr (std::is_same_v<Type, Transform> || std::is_same_v<Type, GameObject>) return true;
+        else if constexpr (requires { typename std::integral_constant<std::uint32_t,
+                                       componentHintKey(componentName<Type>())>; }) {
+            constexpr auto key = componentHintKey(componentName<Type>());
+            return containsHints(key);
+        } else return true;
+    }
     [[nodiscard]] Status beginGameScope();
     [[nodiscard]] Status endGameScope();
     [[nodiscard]] Status withGameView(bool visible, void* context, bool (*owns)(void*, std::uint64_t), Status (*tick)(void*));

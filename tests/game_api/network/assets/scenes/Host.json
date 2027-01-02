@@ -7,10 +7,11 @@
       {"type": "NetworkTransform", "fields": [{"name": "rotation", "value": false}]},
       {"type": "NetworkAnimator", "fields": [{"name": "speed", "value": false}]},
       {"type": "Animator", "fields": []},
-      {"type": "Health", "fields": [{"name": "hp", "value": 55}]}
+      {"type": "Health", "fields": [{"name": "hp", "value": 55}, {"name": "target", "value": 7}, {"name": "ally", "value": 42}]}
     ]},
     {"name": "Session", "id": 7, "components": [
       {"type": "Transform2D", "fields": []},
+      {"type": "SplitScreen", "fields": [{"name": "enabled", "value": false}, {"name": "firstCamera", "value": 42}]},
       {"type": "NetworkSession", "fields": [
         {"name": "role", "value": 1}, {"name": "port", "value": 0},
         {"name": "tickRate", "value": 120}, {"name": "address", "value": "127.0.0.1"}

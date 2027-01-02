@@ -19,6 +19,7 @@
 #include "DialogueGraph.hpp"
 #include "Build.hpp"
 #include "WorkspaceBuilds.hpp"
+#include "ProjectTests.hpp"
 #include "CanvasConversion.hpp"
 #include "PanelLayout.hpp"
 #include "ComponentInspector.hpp"
@@ -213,6 +214,7 @@ class Workspace {
     ProjectFinder finder_;
     AssetStages stages_;
     WorkspaceBuilds builds_;
+    ProjectTests projectTests_;
     std::optional<BuildCleanup> cleanupOnExit_;
     StageField palette_;
     OriginStage* origin() {
@@ -826,7 +828,7 @@ class Workspace {
             placement->parts = anchor->parts;
             view.placeNewObject(*placement, int(ui_.mouse.x), int(ui_.mouse.y));
         }
-        auto index = objects().edits.duplicate(placement ? &*placement : nullptr);
+        auto index = objects().edits.duplicate(placement ? &*placement : nullptr, components_.sources());
         if (!index) report(fail(index.error()), {});
         else if (*index >= 0)
             selectionChanged(objectDoc().edit.selection(), *index);
@@ -1086,6 +1088,11 @@ class Workspace {
             beginCreate();
         else if (key == "Platforms") openPlatforms();
         else if (key == "ReleaseSettings") openPlatforms({}, true);
+        else if (key == "TestRunner" && !build_.running() && !play_.playing()) {
+            std::vector<std::string> names;
+            for (auto& scene : document_.edit.data.scenes) names.push_back(scene.name);
+            projectTests_.open(Editor::project, std::move(names), document_.edit.page, document_.dirty);
+        }
         else if (key == "Extensions") extensions_.open(objectDoc());
         else
             report(fail("Unavailable editor action - " + std::string(key)), {});
@@ -1232,7 +1239,9 @@ class Workspace {
             if constexpr (requires { editor.hierarchy(ui_, width, bottom); }) editor.hierarchy(ui_, width, bottom);
             else editor.hierarchy(ui_, width, bottom, shaders_.sources());
         })) return;
-        objects().tree.draw(
+        const auto* selected = objectDoc().edit.object();
+        const bool references = ui_.mouse.pressed && selected && components_.hasObjectReferences(*selected);
+        const int dragged = objects().tree.draw(
             ui_, width, bottom, objectDoc(), !play_.playing(),
             [&](int i, bool control, bool shift, const std::vector<int>& order) {
                 select(i, control, shift, order);
@@ -1241,7 +1250,8 @@ class Workspace {
             },
             [&](int x, int y) { hierarchyMenu_.open(x, y, objects().edits); },
             [&](const std::vector<int>& items, int parent) { reparent(items, parent); },
-            objects().edits.rootIndex, objects().edits.hiddenId, !editableScene());
+            objects().edits.rootIndex, objects().edits.hiddenId, play_.playing() ? playLocked() : !editableScene(), references);
+        components_.dragObject(dragged);
     }
     SpriteLibrary spriteLibrary_;
     const SpriteClip* spriteFor(const Object& object) {
@@ -1514,15 +1524,14 @@ class Workspace {
             files_.refresh();
         }
         if (files_.active) {
-            int half = (width - 10) / 2;
-            if (idle) {
-                if (ui_.button({4, bottom + 31, half, 22}, "Find File")) dispatch(Cmd::FindFile);
-                if (ui_.button({6 + half, bottom + 31, half, 22}, "Find Text")) dispatch(Cmd::FindText);
-            } else if (script_.active) {
-                if (ui_.button({4, bottom + 31, width - 8, 22}, "Back to game   Ctrl+W")) dispatch(Cmd::Close);
-            } else ui_.text({5, bottom + 31, width - 10, 22}, "Open C++, Lua or UI", dim);
-            int fileTop = bottom + 56;
-            if (idle && (componentFiles_.available(false) || componentFiles_.available(true))) {
+            int fileTop = bottom + 31;
+            if (!idle) {
+                if (script_.active) {
+                    if (ui_.button({4, fileTop, width - 8, 22}, "Back to game   Ctrl+W")) dispatch(Cmd::Close);
+                } else ui_.text({5, fileTop, width - 10, 22}, "Open C++, Lua or UI", dim);
+                fileTop += 25;
+            } else if (componentFiles_.available(false) || componentFiles_.available(true)) {
+                const int half = (width - 10) / 2;
                 for (bool redo : {false, true})
                     if (ui_.button({redo ? 6 + half : 4, fileTop, half, 22}, redo ? "Redo files" : "Undo files",
                                    false, !build_.running() && componentFiles_.available(redo)))
@@ -1728,7 +1737,7 @@ class Workspace {
             return;
         }
         const bool protectedSelection = objects().edits.protectedSelection();
-        if (e.selection().size() > 1) {
+        if (e.selectedIds.size() > 1 && e.selection().size() > 1) {
             const int bottom = o->spatial() ? 652 : ObjectTransformLayout::selectionBottom2D + (edit ? 0 : 30);
             inspector_.body(x, w, bottom, [&] {
                 auto status = inspector_.group(doc, x, w, edit, protectedSelection, [&] { duplicate(); }, [&] { eraseObject(); });
@@ -1761,7 +1770,7 @@ class Workspace {
             components_.reset();
         }
         if (componentView_) {
-            componentList(x, w, 154, object);
+            componentList({x, w, 154}, object);
             return;
         }
         ObjectInspector panel{ui_, inspector_, components_, x, w};
@@ -1772,13 +1781,13 @@ class Workspace {
                     if (!result) return fail(result.error());
                     return {};
                 });
-            }, [&](int top) { componentList(x, w, top, object); });
+            }, [&](ComponentSection section) { componentList(section, object); });
         if (command != HierarchyAction::None) hierarchyAction(command);
     }
 
-    void componentList(int x, int w, int componentTop, GameObject* object) {
+    void componentList(ComponentSection section, GameObject* object) {
         auto& doc = objectDoc();
-        components_.draw(ui_, doc, x, w, componentTop, object, inspector_.activeKey, inspector_.draft,
+        components_.draw(ui_, doc, section, object, inspector_.activeKey, inspector_.draft,
                          [&](int y, const auto& label, const auto& value, const auto& key) {
                              if constexpr (std::same_as<std::remove_cvref_t<decltype(key)>, InspectorField>)
                                  inspector_.textField(y, key, value);
@@ -2276,7 +2285,9 @@ class Workspace {
         if (!studio_.has("ShaderStudio") && !graphMaterial_.empty()) browse(std::exchange(graphMaterial_,{}));
     }
     Status drawFrame(Window* window, float dt = 1.f / 60) {
-        auto profileFrame = dock_.profile(runtime_);
+        const auto& edit = document_.edit;
+        auto profileFrame = dock_.profile(runtime_, unsigned(edit.page) < edit.data.scenes.size()
+            ? std::string_view(edit.data.scenes[edit.page].name) : std::string_view{}, document_.dirty);
         checkout_.poll([&](Status result, const auto& info) { report(std::move(result), info); });
         accessHint_.reset();
         if (auto notice = Editor::project.files().takeNotice(); !notice.empty())
@@ -2365,6 +2376,13 @@ class Workspace {
             if (auto result = ui_.finish(); !result) return result;
             return tickCovered();
         }
+        if (projectTests_.active()) {
+            input_.take(window);
+            projectTests_.draw(ui_, window);
+            if (auto status = input_.listen(false, window); !status) return status;
+            if (auto status = ui_.finish(); !status) return status;
+            return tickCovered();
+        }
         if (builds_.platforms()) {
             if (auto result = builds_.drawPlatforms(ui_, input_.take(window), window))
                 platformsClosed(std::move(*result));
@@ -2411,7 +2429,7 @@ class Workspace {
         const bool choosing = owner.choosing();
         const bool scrubbing = owner.scrubbing;
         if (auto* field = stageField(); field && field->active()) field->modifiers(window);
-        components_.beginChoices();
+        components_.beginChoices(objects().edits.hiddenId);
         inspector_.numberHover = false;
         const bool fileMenu = owner.files;
         if (auto* f = stageField(); f && f->active() && !choosing && !owner.theme && !owner.extensions &&
@@ -2459,6 +2477,7 @@ class Workspace {
                 shortcuts = nullptr;
             }
             objects().tree.cancel();
+            components_.cancelReferenceDrag();
             components_.materials.close();
             files_.cancel();
         }
@@ -2517,7 +2536,7 @@ class Workspace {
         if (files_.naming() && !modal) {
             typing = true;
             files_.input(events, window, [&](Status status) { report(std::move(status), "File operation complete"); });
-        } else {
+        } else if (!components_.referenceOpen()) {
             if (debug_.typing()) debug_.events(events,window);
             else dock_.events(events, window, terminalShortcut);
         }
@@ -2729,7 +2748,8 @@ class Workspace {
                     ui_.gestures.rows = 0;
                 }
                 components_.drawChoices(ui_, objectDoc(), choosing ? window : nullptr,
-                                        [&](InspectorField field, double value) { applyField(std::move(field), value); });
+                                        [&](InspectorField field, double value) { applyField(std::move(field), value); },
+                                        choosing ? std::span<const TextInput::Input>{events} : std::span<const TextInput::Input>{});
                 if (choosing) {
                     WorkspacePointer::block(ui_);
                 }
@@ -2755,7 +2775,7 @@ class Workspace {
         syncStages();
         diagnostic(dock_.finish());
         if (auto status = input_.listen(docks_.typing() || debug_.code.game.focused() || (window && ((stageField() && stageField()->active()) ||
-                                                   dock_.focused() || debug_.typing() ||
+                                                   components_.referenceOpen() || dock_.focused() || debug_.typing() ||
                                                    script_.active || finder_.active() || files_.naming())),
                                         mainWindow);
             !status)

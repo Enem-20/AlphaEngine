@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WorldProject.hpp"
+#include "WorldNavigationTool.hpp"
 #include <optional>
 
 namespace Editor::World {
@@ -9,6 +10,7 @@ namespace Editor::World {
 class Map {
     struct Run {
         int x, z, length;
+        unsigned island{};
     };
     std::vector<Run> rows_;
     float scale_{}, cx_{}, cz_{};
@@ -36,23 +38,24 @@ class Map {
         return tile;
     }
     void fit() { scale_ = 0; }
-    void cache(const WorldGrid& g) {
+    void cache(const WorldGrid& g, const NavigationTool* probe = nullptr) {
         rows_.clear();
         layer = std::min(layer, g.maxLayers - 1);
         auto visibleCell = [&](int x, int z) {
             WorldTile tile{x, z};
             if (layer) tile.level = std::min(layer, g.layers(tile) - 1);
-            return g.walkable(tile);
+            return probe ? probe->label(g,tile) : unsigned(g.walkable(tile));
         };
         for (int z = g.begin.z; z < g.end.z; ++z)
             for (int i = g.begin.x; i < g.end.x;) {
-                if (!visibleCell(i, z)) {
+                const unsigned island = visibleCell(i, z);
+                if (!island) {
                     ++i;
                     continue;
                 }
                 int first = i++;
-                while (i < g.end.x && visibleCell(i, z)) ++i;
-                rows_.push_back({first, z, i - first});
+                while (i < g.end.x && visibleCell(i, z) == island) ++i;
+                rows_.push_back({first, z, i - first, island});
             }
     }
     void input(Surface& ui, const WorldGrid& g) {
@@ -108,7 +111,8 @@ class Map {
         return hit;
     }
     void draw(Surface& ui, const Draft& draft, const WorldSource& source, const WorldBake& bake,
-              std::span<const Vec3> path, int route, int selected, int waypoint) const {
+              std::span<const Vec3> path, int route, int selected, int waypoint,
+              const NavigationTool* probe = nullptr) const {
         const auto& g = bake.grid;
         int count = 0;
         bool limited = false;
@@ -120,7 +124,7 @@ class Map {
                     limited = true;
                     break;
                 }
-                ui.fill(b, Palette::graphEntry);
+                ui.fill(b, probe ? probe->color(row.island) : unsigned(Palette::graphEntry));
             }
             if (scale_ * g.pitch > 18) {
                 int n = 0;
@@ -187,8 +191,22 @@ class Map {
             }
             ui.fill({line.x - 1, line.y - 1, line.w + 2, line.h + 2}, Palette::axisZ);
         }
+        if (probe) {
+            auto mark = [&](const WorldExclusion& cut, unsigned color) {
+                const auto area = rect(cut.x0, cut.z0, cut.x1, cut.z1);
+                if (visible(area)) ui.outline(area,color);
+            };
+            const auto& cuts = draft.settings.exclusions;
+            for (unsigned i = 0; i < cuts.size(); ++i)
+                mark(cuts[i],i == probe->selected ? Palette::warning : Palette::axisX);
+            if (const auto edit = probe->rectangle(g,draft.flat)) mark(*edit,Palette::focus);
+            if (const auto& hovered = probe->hover; hovered && g.contains(*hovered))
+                ui.outline(rect(hovered->x*g.pitch,hovered->z*g.pitch,
+                                (hovered->x+1)*g.pitch,(hovered->z+1)*g.pitch),Palette::heading);
+        }
         int i = 0;
-        for (auto p : draft.routes[route].points) {
+        const auto& points = probe ? probe->route().points : draft.routes[route].points;
+        for (auto p : points) {
             const auto tile = g.at(p);
             if (g.walkable(tile) && tile != cell(g, p)) {
                 ++i;
@@ -196,7 +214,8 @@ class Map {
             }
             auto color = g.walkable(tile) ? (waypoint == i ? Palette::warning : Palette::text) : Palette::error;
             ui.fill({x(p.x) - 5, y(p.z) - 5, 11, 11}, color);
-            ui.text({x(p.x) + 7, y(p.z) - 15, 35, 20}, std::to_string(++i), color);
+            ++i;
+            ui.text({x(p.x) + 7, y(p.z) - 15, 35, 20}, probe ? (i == 1 ? "A" : "B") : std::to_string(i), color);
         }
         if (limited)
             ui.text({8, height_ - 28, width_ - 16, 24}, "Dense map. Zoom in for all details", Palette::warning);

@@ -39,13 +39,15 @@ private:
 public:
     explicit SceneViews(std::size_t workers) : bins_(workers) {}
     void submit(std::size_t worker, Camera camera) {
-        auto& cameras = bins_[worker].cameras;
-        for (auto& old : cameras) {
-            if (old.view.channel != camera.view.channel) continue;
-            if (camera.preferred(old)) old = camera;
-            return;
-        }
-        cameras.push_back(camera);
+        // A split view can explicitly select a lower-priority camera on
+        // the same channel. Resolve channel winners after all jobs join.
+        bins_[worker].cameras.push_back(camera);
+    }
+    const Camera* find(std::uint64_t id) const noexcept {
+        for (const auto& bin : bins_)
+            for (const auto& camera : bin.cameras)
+                if (camera.id == id) return &camera;
+        return nullptr;
     }
     const Camera* primary() const noexcept {
         if (auto* main = best(0u)) return main;

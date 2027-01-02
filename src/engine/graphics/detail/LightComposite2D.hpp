@@ -2,8 +2,13 @@
 
 #include <Alpha/Engine/detail/GpuLight2D.hpp>
 #include <Alpha/Engine/detail/FramePixels.hpp>
+#include <Alpha/Engine/Runtime.hpp>
+#include <type_traits>
+#include <utility>
 
 namespace Alpha::Engine::detail {
+using LightJobs2D = std::remove_reference_t<decltype(std::declval<Runtime&>().jobs())>;
+
 class GlowOverlay2D {
     struct Change {
         unsigned index;
@@ -115,30 +120,32 @@ class LightComposite2D {
     }
 
     void expose(unsigned w, unsigned h, unsigned cols, unsigned rows, const CameraProjection2D& camera,
-                const StaticLightGrid2D& grid, const LightExposure2D& exposure, bool rotationOnly) {
+                const StaticLightGrid2D& grid, const LightExposure2D& exposure, bool rotationOnly, LightJobs2D* jobs = nullptr) {
         rotationOnly &= !gpu_.active() && cols_ == cols && rows_ == rows;
         width_ = w;
         height_ = h;
         cols_ = cols;
         rows_ = rows;
         if (gpu_.prepare(camera, exposure, cols, rows, grid, overlay_)) return;
-        if (programmable_) render<true>(camera, grid, exposure, rotationOnly);
-        else render<false>(camera, grid, exposure, rotationOnly);
+        // Both CPU encodings share the same row traversal and worker dispatch.
+        render(camera, grid, exposure, rotationOnly, jobs);
     }
 
   private:
-    template<bool Shader>
-    void render(const CameraProjection2D& camera, const StaticLightGrid2D& grid,
-                const LightExposure2D& exposure, bool rotationOnly) {
+    struct Extent {
+        unsigned left, top, right{}, bottom{};
+    };
+
+    Extent paintRows(const CameraProjection2D& camera, const StaticLightGrid2D& grid,
+                     const LightExposure2D& exposure, bool rotationOnly, std::uint8_t* pixels,
+                     unsigned first, unsigned end) const {
         const auto cols = cols_, rows = rows_;
-        auto* out = overlay_.begin(cols, rows, rotationOnly);
-        l_ = cols;
-        t_ = rows;
-        r_ = b_ = 0;
+        auto* out = pixels + first * cols * 4;
+        Extent bounds{cols, rows};
         const float dx = 2 * camera.halfWidth / cols, dy = 2 * camera.halfHeight / rows;
         const float texel = std::max(dx, dy);
         const float x0 = camera.centre.x - camera.halfWidth, y0 = camera.centre.y + camera.halfHeight;
-        for (unsigned y = 0; y < rows; ++y) {
+        for (unsigned y = first; y < end; ++y) {
             float v = (2 * y + 1.f) / rows - 1;
             float py = y0 - (y + .5f) * dy;
             for (unsigned x = 0; x < cols; ++x) {
@@ -148,17 +155,50 @@ class LightComposite2D {
                                          (exposure.eye.cutoff - .14f) * d.length()) {
                     float u = (2 * x + 1.f) / cols - 1;
                     float edge = 1 - .57f * std::clamp((u * u + v * v - .38f) / 1.44f, 0.f, 1.f);
-                    exposure.shade<Shader>(grid.sample(x, y), point, edge, texel, out);
+                    exposure.shade(programmable_, grid.sample(x, y), point, edge, texel, out);
                 }
-                if (out[3] || (Shader && out[0] >= LightFieldEncoding2D::encodedGlare)) {
-                    l_ = std::min(l_, x);
-                    r_ = std::max(r_, x + 1);
-                    t_ = std::min(t_, y);
-                    b_ = std::max(b_, y + 1);
+                if (out[3] || (programmable_ && out[0] >= LightFieldEncoding2D::encodedGlare)) {
+                    bounds.left = std::min(bounds.left, x);
+                    bounds.right = std::max(bounds.right, x + 1);
+                    bounds.top = std::min(bounds.top, y);
+                    bounds.bottom = y + 1;
                 }
                 out += 4;
             }
         }
+        return bounds;
+    }
+
+    void render(const CameraProjection2D& camera, const StaticLightGrid2D& grid,
+                const LightExposure2D& exposure, bool rotationOnly, LightJobs2D* jobs) {
+        auto* pixels = overlay_.begin(cols_, rows_, rotationOnly);
+        auto paint = [&](unsigned first, unsigned end) {
+            return paintRows(camera, grid, exposure, rotationOnly, pixels, first, end);
+        };
+        // Workers only write disjoint rows. Retain the previous direction until
+        // the last worker has finished reading the rotation mask.
+        Extent total{cols_, rows_};
+        bool complete = false;
+        if (jobs && cols_ * rows_ >= 8192 && jobs->workerCount() > 1) {
+            Extent parts[16];
+            const auto count = std::min<unsigned>(std::size(parts), rows_);
+            if (jobs->parallelFor(count, [&](std::size_t i) {
+                    parts[i] = paint(i * rows_ / count, (i + 1) * rows_ / count);
+                }, 1)) {
+                for (unsigned i = 0; i < count; ++i) {
+                    total.left = std::min(total.left, parts[i].left);
+                    total.top = std::min(total.top, parts[i].top);
+                    total.right = std::max(total.right, parts[i].right);
+                    total.bottom = std::max(total.bottom, parts[i].bottom);
+                }
+                complete = true;
+            }
+        }
+        if (!complete) total = paint(0, rows_);
+        l_ = total.left;
+        t_ = total.top;
+        r_ = total.right;
+        b_ = total.bottom;
         lastDirection_ = exposure.eye.direction;
     }
 

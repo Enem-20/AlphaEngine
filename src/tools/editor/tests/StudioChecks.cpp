@@ -2,6 +2,7 @@
 #include "DocumentSession.hpp"
 #include "AnimationChecks.hpp"
 #include "AudioChecks.hpp"
+#include "DataStudio.hpp"
 #include "BehaviorStudio.hpp"
 #include "BehaviorChecks.hpp"
 #include "EffectStudio.hpp"
@@ -18,6 +19,47 @@
 
 namespace Editor {
 namespace {
+Status checkDataStudio(const std::filesystem::path& root, Surface& ui) {
+    std::error_code ec;
+    std::filesystem::create_directories(root/"assets/data",ec);
+    std::filesystem::create_directories(root/"build",ec);
+    if (ec) return fail("Cannot create table test directory");
+    const auto path = root/"assets/data/Sample.table.json";
+    if (auto s=writeDocumentFile(path,R"([{"hp":10}])"); !s) return s;
+    StudioFiles files;
+    DataStudio tool;
+    if (auto s=tool.open(root,path,files); !s) return s;
+    auto click = [&](int x,int y,std::vector<TextInput::Input> events = {}) {
+        ui.begin(nullptr);
+        ui.mouse = {.x=float(x),.y=float(y),.pressed=x>0,.inside=true};
+        tool.draw(ui,events,nullptr,0.f);
+    };
+    click(60,ui.height-33);
+    click(0,0,{{{},"5"}});
+    if (!tool.dirty()) return fail("Table editing did not keep the pending value");
+    click(ui.width-145,ui.height-33);
+    click(ui.width-85,54);
+    auto result = readDocumentFile(path);
+    if (tool.dirty() || !result || !result->contains("105")) return fail("Table editor failed to persist a typed value");
+    click(18+(ui.width-120)/4,18);
+    click(25+(ui.width-24)/2,56);
+    click(ui.width-85,54);
+    click(ui.width-80,114);
+    auto rom = readDocumentFile(root/"build/Timeline.sequence.hpp");
+    if (tool.dirty() || !rom || !rom->contains("static_assert(sequence.valid())"))
+        return fail("Sequence preview or header export failed");
+    click(331,178);
+    click(502,147);
+    click(432,178);
+    click(ui.width-85,54);
+    auto sequence=readDocumentFile(root/"assets/sequences/Timeline.sequence.json");
+    DataSheet timeline;
+    if (tool.dirty() || !sequence || !timeline.read(*sequence,DataSheet::Kind::Sequence) ||
+        timeline.tracks.size()!=2 || timeline.tracks[1].channel!=Cue::CameraX || timeline.keys.size()!=4)
+        return fail("Failed to add a camera track and a key using the timeline");
+    ui.begin(nullptr);
+    return ui.finish();
+}
 Status checkProjectFiles(const std::filesystem::path& root) {
     using Path = std::filesystem::path;
     const auto path = root / "storage.lua";
@@ -487,6 +529,7 @@ Status checkStudios(const std::filesystem::path& root, Surface& ui, Runtime& run
     if (auto s = checkAnimation(root / "animation"); !s) return s;
     if (auto s = checkAnimationMenus(ui); !s) return s;
     if (auto s = checkAudioAssets(root / "audio"); !s) return s;
+    if (auto s = checkDataStudio(root / "data",ui); !s) return s;
     if (auto s = checkShaderGraph(root / "shaders"); !s) return s;
     if (auto s = checkRecentProjects(); !s) return s;
     if (auto s = checkProjectLaunch(root / "project-selection"); !s) return s;

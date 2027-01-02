@@ -224,6 +224,12 @@ void dynamicSession(Runtime& game, bool secure) {
 int main(int, char** argv) {
     auto game = MUST(Runtime::create({.workers=1, .silent=true, .headless=true}, argv[0]));
     Gameplay::Scenes host, peer;
+    constexpr auto actorRef = Gameplay::Layout::sceneObject("Host", 42);
+    constexpr auto localRef = Gameplay::Layout::sceneObject("Local", 1);
+    static_assert(actorRef && localRef && actorRef.slot == 0 && localRef.slot == 0);
+    static_assert(!Gameplay::Layout::sceneObject("Unknown", 42));
+    static_assert(!Gameplay::Layout::sceneObject("Host", 43));
+    CHECK(!actorRef.get(game, host));
     Gameplay::GameSystems::Pipeline server, client;
     server.bind(host);
     client.bind(peer);
@@ -254,6 +260,18 @@ int main(int, char** argv) {
     auto* replica = peer.object(game, 1);
     CHECK(actor && replica && actor->id() != replica->id());
     CHECK(actor->getComponent<Health>()->hp == 55);
+    CHECK(actorRef.get(game, host) == actor && !actorRef.get(game, peer));
+    const auto ally = actor->getComponent<Health>()->ally;
+    CHECK(ally.get(game, host) == actor->getComponent<Health>() && !ally.get(game, peer));
+    CHECK(!ComponentRef<Health>{7}.get(game, host));
+    const auto target = actor->getComponent<Health>()->target;
+    static_assert(sizeof(ObjectRef) == sizeof(unsigned));
+    CHECK(target.id == 7 && target.get(game, host) == host.object(game, 1));
+    const auto* split = target.get(game, host)->getComponent<SplitScreen>();
+    CHECK(split && !split->enabled && split->firstCamera.get(game, host) == actor);
+    CHECK(target.get(game, peer) == peer.object(game, 0));
+    CHECK(!ObjectRef{}.get(game, host) && !ObjectRef{91}.get(game, host));
+    CHECK(!replica->getComponent<Health>()->target);
     actor->transform().position.x = 19;
     actor->transform().rotation.z = 17;
     actor->getComponent<Health>()->local = 93;
@@ -280,9 +298,23 @@ int main(int, char** argv) {
 
     MUST(peer.load(game, "Local"));
     CHECK(!peer.network().active() && !peer.currentLevel().sourceIds);
+    CHECK(!target.get(game, peer));
+    CHECK(!actorRef.get(game, peer));
+    auto* local = localRef.get(game, peer);
+    CHECK(local && local == peer.object(game, 0));
+    MUST(game.destroyObject(local->id()));
+    auto* replacement = MUST(game.createObject("Replacement"));
+    CHECK(!localRef.get(game, peer));
+    MUST(game.destroyObject(replacement->id()));
     host.networkOverride(NetworkSession{});
     MUST(host.load(game, "Host"));
     CHECK(!host.network().active());
+    auto* restored = actorRef.get(game, host);
+    CHECK(restored && ally.get(game, host));
+    MUST(restored->removeComponent<Health>());
+    CHECK(!ally.get(game, host) && ally.owner().get(game, host) == restored);
+    auto* health = MUST(restored->addComponent<Health>());
+    CHECK(ally.get(game, host) == health);
     dynamicSession(game, false);
     if (Net::SceneCredentials::available()) dynamicSession(game, true);
     hierarchy(game);

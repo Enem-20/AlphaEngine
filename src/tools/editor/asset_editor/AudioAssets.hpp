@@ -38,8 +38,12 @@ class AudioAssets {
         namespace fs = std::filesystem;
         root_ = std::move(project);
         files_ = files;
-        if (!file.empty() && file != root_ / Document::source) return fail("Open assets/audio/main.mixer.json");
-        for (auto name : {Document::source, Document::output}) {
+        const bool alternate = file == root_ / Document::alternate;
+        if (!file.empty() && file != root_ / Document::source && !alternate)
+            return fail("Open main.mixer.json or alternate.mixer.json under assets/audio");
+        pair_.clear();
+        for (auto name : {alternate ? Document::alternate : Document::source,
+                          alternate ? Document::alternateOutput : Document::output}) {
             auto& change = pair_.emplace_back();
             change.path = root_ / name;
             std::error_code ec;

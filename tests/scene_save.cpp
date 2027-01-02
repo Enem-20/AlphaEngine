@@ -93,6 +93,8 @@ int main(int argc, char** argv) {
     auto conflict = game.loadGame(path);
     CHECK(!conflict && conflict.error().contains("Conflicting component type: Game.Health.v1"));
     MUST(game.registerComponents<Health>());
+    CHECK(game.mayHaveComponent<const Transform>() && game.mayHaveComponent<GameObject>());
+    CHECK(!game.mayHaveComponent<Health>());
     CHECK_ERROR(game.loadGame(path));
     MUST(game.loadModule(argv[1]));
     CHECK_ERROR(game.deserializeGame(memory.substr(0, memory.size() - 1)));
@@ -104,6 +106,7 @@ int main(int argc, char** argv) {
     CHECK(game.findObject(originalId) == &original);
 
     MUST(game.loadGame(path));
+    CHECK(game.mayHaveComponent<const Health>());
     auto* player = game.findObject(playerId);
     CHECK(player && player->name() == "Player");
     CHECK(player->getComponent<Health>()->value == 78);

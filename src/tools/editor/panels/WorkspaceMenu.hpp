@@ -101,14 +101,16 @@ class WorkspaceMenu {
                          {buildTitle(BuildOperation::Clean), {}, "Clean", edit && !state.building},
                          {buildTitle(BuildOperation::Rebuild), {}, "Rebuild", edit && !state.building},
                          {buildTitle(BuildOperation::Reconfigure), {}, "ResetCMake", edit && !state.building},
-                         {"Platforms", "F6", "Platforms", edit && !state.building}});
+                         {"Platforms", "F6", "Platforms", edit && !state.building},
+                         {"Test Runner", {}, "TestRunner", edit && !state.building}});
         case View:
             return list({{"Profiler", {}, "Profiler"}, {"ECS Debugger", {}, "ECSDebugger"},
                          {"Frame Debugger", {}, "FrameDebugger"}, {"Debug Draw", {}, "DebugDraw"},
                          {"Code Debugger", {}, "CodeDebugger"}, {"Simulation Debugger", {}, "SimulationDebugger"},
                          {"Editor UI", "F9", "EditorUI", edit},
                          {"Theme", "F4", "Theme", edit},
-                         {"Extensions", "F1", "Extensions", edit && state.extensions}});
+                         {"Extensions", "F1", "Extensions", edit && state.extensions},
+                         {"AI Debugger", {}, "AIDebugger"}});
         case Tools: {
             const bool available = edit && !state.building;
             return list({{"Shader & Render Graph", {}, "ShaderStudio", available},
@@ -118,6 +120,8 @@ class WorkspaceMenu {
                          {"World Editor", {}, "WorldStudio", available},
                          {"Terrain Editor", {}, "TerrainStudio", available},
                          {"Audio Mixer", {}, "AudioStudio", available},
+                         {"Input Actions", {}, "InputActionsStudio", available},
+                         {"Project Data", {}, "DataStudio", available},
                          {"Version Control", {}, "VersionStudio", available},
                          {"Live reload", state.live ? "On" : "Off", "LiveReload", true}});
         }

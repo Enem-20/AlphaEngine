@@ -18,7 +18,10 @@ public:
     void connect(const char* title, std::uint32_t width, std::uint32_t height,
                  PresentMode mode, bool fullscreen);
     void disconnect();
-    void muteInput(bool muted);
+    // The game view temporarily masks input without modifying any window.
+    // Readers still lock the registry when accessing published window data.
+    void muteInput(bool muted) noexcept { muted_.store(muted, std::memory_order_release); }
+    [[nodiscard]] bool inputMuted() const noexcept { return muted_.load(std::memory_order_acquire); }
     void snapshotPrimary(std::uint32_t& width, std::uint32_t& height, PresentMode& mode, bool& fullscreen) const;
     [[nodiscard]] Status applyPrimary(std::uint32_t width, std::uint32_t height, PresentMode mode, bool fullscreen);
     const WindowService service;
@@ -49,7 +52,8 @@ private:
     mutable std::shared_mutex mutex_;
     std::map<WindowId, Entry> entries_;
     WindowId next_ = 1, primary_{}, focus_{};
-    bool dirty_{}, muted_{};
+    bool dirty_{};
+    std::atomic_bool muted_{};
     std::size_t open_{};
     std::unique_ptr<DebugWindowInput> debugInput_;
 

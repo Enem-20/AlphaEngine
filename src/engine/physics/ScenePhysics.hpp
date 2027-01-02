@@ -232,11 +232,11 @@ class ScenePhysics {
         return true;
     }
 
-    template<class Space = AutomaticBodySpace>
+    template<class Space = AutomaticBodySpace, class Lookup = std::nullptr_t>
     [[nodiscard]] Status simulate(float dt, [[maybe_unused]] unsigned count, auto&& find, auto&& before,
                                   [[maybe_unused]] auto& runtime, float step = 1.f / 60,
                                   [[maybe_unused]] float units = 1, [[maybe_unused]] std::span<const unsigned> sourceIds = {},
-                                  [[maybe_unused]] Space space = {}) {
+                                  [[maybe_unused]] Space space = {}, [[maybe_unused]] Lookup lookup = {}) {
 #if !ALPHA_PS1 || ALPHA_SCENE_ADVANCED_PHYSICS
         if (extra_.active()) {
             // Mirror layer selection for mixed scenes. A dormant component on
@@ -258,7 +258,7 @@ class ScenePhysics {
                 auto resources = runtime.resources();
                 Status status;
                 advance(dt, find, before, step, [&](float time) {
-                    status = extra_.resolve(selected, resources, time, units, sourceIds);
+                    status = extra_.resolve(selected, resources, time, units, sourceIds, lookup);
                     return bool(status);
                 }, [&]([[maybe_unused]] float time) {
 #if ALPHA_SCENE_PHYSICS_EFFECTS

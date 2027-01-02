@@ -6,12 +6,47 @@
 #include "MaterialPicker.hpp"
 #include "Dropdown.hpp"
 #include "InspectorField.hpp"
+#include "ObjectReferencePicker.hpp"
 #include "ReplicationInspector.hpp"
 #include "Surface.hpp"
 #include <cctype>
 #include <span>
 
 namespace Editor {
+struct ComponentHeader {
+    Box title, action;
+    bool compact;
+
+    void caption(Surface& ui) const { ui.text(title, "Components", Palette::heading); }
+    bool add(Surface& ui, bool edit) const {
+        if (edit) return ui.button(action, compact ? "+ Add" : "+ Add Component");
+        ui.text(action, "Live", Palette::heading, true);
+        return false;
+    }
+};
+
+struct ComponentSection {
+    static constexpr int headerHeight = 34;
+    int x, w, top;
+    int toolbar = top;
+
+    constexpr Box group(int y, int height) const { return {x - 3, y, w + 6, height}; }
+    void frame(Surface& ui, int bottom) const {
+        ui.outline({x - 7, top, w + 14, bottom - top}, Palette::focus);
+    }
+    ComponentHeader header(Surface& ui, bool showAdd) const {
+        const bool compact = !showAdd || w < 260;
+        const int width = compact ? 72 : 134;
+        ui.fill({x - 7, toolbar, w + 14, headerHeight - 2}, Palette::section);
+        return {{x, toolbar + 4, w - width - 6, 24}, {x + w - width, toolbar + 4, width, 24}, compact};
+    }
+    void required(Surface& ui, int y) const {
+        const Box badge{x + w - 69, y + 3, 68, 19};
+        ui.fill(badge, Palette::section);
+        ui.text(badge, "Required", Palette::heading, true);
+    }
+};
+
 class ComponentInspector {
     using Component = Alpha::Engine::Levels::Component;
     using Property = Alpha::Engine::Levels::Property;
@@ -33,6 +68,8 @@ class ComponentInspector {
     std::string filter_;
     int first_{};
     Dropdown dropdown_;
+    ObjectReferencePicker references_;
+    int draggedObject_{}, hiddenObject_{-1};
     std::string openComponent_, openField_;
     std::vector<const ComponentChoice*> options_;
     std::vector<std::string_view> labels_;
@@ -120,11 +157,13 @@ class ComponentInspector {
                                                 return std::tolower(a) == std::tolower(b);
                                             }) != text.end();
     }
-    void page(Surface& ui, int x, int top, int width, int count, int rows, int footer = 75) {
+    static constexpr int createOffset = 84;
+    // End the frame after the last visible row or the buttons below the list.
+    int page(Surface& ui, int x, int top, int width, int count, int rows, int footer = 75) {
         first_ += ui.scroll({x - 12, top, width + 24, std::max(0, ui.height - top - footer)});
         first_ = std::clamp(first_, 0, std::max(0, count - rows));
         if (count <= rows)
-            return;
+            return adding() ? ui.height - createOffset + 24 + 4 : top + std::max(1, count) * 30 + 2;
         const int y = ui.height - 53;
         if (ui.button({x, y, 50, 23}, "Prev", false, first_ > 0))
             first_ = std::max(0, first_ - rows);
@@ -132,14 +171,15 @@ class ComponentInspector {
             first_ = std::min(count - rows, first_ + rows);
         ui.text({x + 50, y, width - 100, 23}, std::to_string(first_ + 1) + " / " + std::to_string(count),
                 Palette::muted, true);
+        return y + 23 + 4;
     }
-    void grid(Surface& ui, const auto& groups, int x, int y, int w, int rows,
-              bool showAll, unsigned selected, auto choose) {
+    int grid(Surface& ui, const auto& groups, int x, int y, int w, int rows,
+             bool showAll, unsigned selected, auto choose) {
         const bool attached = tab_ == Tab::Filter;
         const int columns = w >= (choosingSection_ ? 310 : 260) ? 2 : 1;
         const int count = groups.distinct + int(showAll);
         const int width = (w + 4) / columns - 4;
-        page(ui, x, y, w, (count + columns - 1) / columns, rows, attached ? 75 : 114);
+        const int bottom = page(ui, x, y, w, (count + columns - 1) / columns, rows, attached ? 75 : 114);
         int index = 0;
         for (unsigned i = showAll ? 0 : 1; i < groups.counts.size(); ++i) {
             if (!groups.counts[i]) continue;
@@ -154,19 +194,19 @@ class ComponentInspector {
             if (clicked) {
                 choose(i);
                 first_ = 0;
-                return;
+                break;
             }
         }
+        return bottom;
     }
-    void groups(Surface& ui, const ComponentGroups& root, int x, int y, int w, int rows) {
+    int groups(Surface& ui, const ComponentGroups& root, int x, int y, int w, int rows) {
         if (choosingSection_) {
-            grid(ui, projectGroups_, x, y, w, rows, true, section_, [&](unsigned index) {
+            return grid(ui, projectGroups_, x, y, w, rows, true, section_, [&](unsigned index) {
                 selectGroup(Group::Project, index);
                 if (tab_ == Tab::Filter) tab_ = Tab::Attached;
             });
-            return;
         }
-        grid(ui, root, x, y, w, rows, tab_ == Tab::Filter, group_, [&](unsigned index) {
+        return grid(ui, root, x, y, w, rows, tab_ == Tab::Filter, group_, [&](unsigned index) {
             if (index == Group::Project && projectGroups_.enabled()) {
                 choosingSection_ = true;
                 return;
@@ -228,19 +268,46 @@ class ComponentInspector {
     }
 
   public:
-    bool choicesOpen() const { return dropdown_.active(); }
+    bool referenceOpen() const { return references_.active(); }
+    bool choicesOpen() const { return dropdown_.active() || referenceOpen(); }
     void closeChoices() {
+        references_.close();
         dropdown_.close();
         options_.clear();
         labels_.clear();
     }
-    void beginChoices() { anchored_ = false; }
-    void drawChoices(Surface& ui, Document& doc, Window* window, auto&& apply) {
+    void beginChoices(int hidden = -1) {
+        anchored_ = false;
+        draggedObject_ = 0;
+        hiddenObject_ = hidden;
+    }
+    void dragObject(int id) {
+        if (id) references_.cancelDrag();
+        draggedObject_ = id;
+    }
+    void cancelReferenceDrag() { references_.cancelDrag(); }
+    bool hasObjectReferences(const Object& object) const {
+        return std::ranges::any_of(object.components, [&](const auto& component) {
+            const auto* source = find(component.type);
+            return source && !source->objectReferences.empty();
+        });
+    }
+    void referenceSource(Surface& ui, Document& doc, Box header, std::string_view type) {
+        if (!ui.hover(header) || !doc.edit.object() || !hasObjectReferences(*doc.edit.object())) return;
+        references_.source(ui, doc, header, doc.edit.object()->id, type);
+    }
+    void drawChoices(Surface& ui, Document& doc, Window* window, auto&& apply,
+                     std::span<const TextInput::Input> events = {}) {
         if (!choicesOpen()) return;
         auto* object = doc.edit.object();
         if (!anchored_ || !object || object->id != objectId_ || doc.edit.page != page_ ||
             doc.revision() != revision_) {
             closeChoices();
+            return;
+        }
+        if (referenceOpen()) {
+            const int id = references_.draw(ui, doc, window, events);
+            if (id >= 0) apply(InspectorField::component(openComponent_, openField_), double(id));
             return;
         }
         const int index = dropdown_.draw(ui, labels_, chosen_, window);
@@ -332,17 +399,16 @@ class ComponentInspector {
             first_ = 0;
         }
     }
-    bool draw(Surface& ui, Document& doc, int x, int w, int top, GameObject* live, std::string& focus,
+    bool draw(Surface& ui, Document& doc, ComponentSection section, GameObject* live, std::string& focus,
               std::string& draft, auto&& input, auto&& numeric, auto&& custom) {
+        const int x = section.x, w = section.w;
         auto& object = *doc.edit.object();
         auto& entries = object.components;
         const bool edit = !live;
-        ui.separator({x - 7, top - 3, w + 14, 3});
-        if (!edit) {
-            if (adding()) reset();
-            ui.text({x + w - 134, top + 1, 134, 24}, "Live components", Palette::heading, true);
-        } else if (ui.button({x + w - (adding() ? 72 : 134), top + 1, adding() ? 72 : 134, 24},
-                             adding() ? "Cancel" : "+ Add Component", adding())) {
+        if (!edit && adding()) reset();
+        if (!draggedObject_) draggedObject_ = references_.drag(ui, doc);
+        const auto header = section.header(ui, edit && !adding());
+        if (adding() ? ui.button(header.action, "Cancel", true) : header.add(ui, edit)) {
             if (tab_ == Tab::Add) {
                 reset();
                 focus.clear();
@@ -352,8 +418,8 @@ class ComponentInspector {
                 draft.clear();
             }
         }
-        const int listTop = top + 34;
-        const Box title{x, top + 1, w - (adding() ? 78 : 140), 24};
+        const int listTop = section.toolbar + ComponentSection::headerHeight;
+        const auto title = header.title;
         if (tab_ == Tab::Add) {
             if (focus == "Search")
                 search(draft);
@@ -376,16 +442,16 @@ class ComponentInspector {
                 ui.text({x + 30, title.y, title.w - 30, 24}, name, Palette::heading);
             }
             input(listTop, "Search", filter_, "Search");
-            if (ui.button({x + w - 58, ui.height - 84, 58, 24}, "+ New", false, edit))
+            if (ui.button({x + w - 58, ui.height - createOffset, 58, 24}, "+ New", false, edit))
                 createRequested = true;
-            if (Editor::project.lua && ui.button({x + w - 124, ui.height - 84, 62, 24}, "+ UI", false, edit))
+            if (Editor::project.lua && ui.button({x + w - 124, ui.height - createOffset, 62, 24}, "+ UI", false, edit))
                 createUIRequested = true;
             const auto available = prepare(doc, object);
             const int count = available.counts[Group::All];
             int rows = std::max(1, (ui.height - listTop - 150) / 30);
             int itemsTop = listTop + 34;
             if (count && (group_ == Group::All || choosingSection_) && filter_.empty()) {
-                groups(ui, available, x, itemsTop, w, rows);
+                section.frame(ui, groups(ui, available, x, itemsTop, w, rows));
                 return true;
             }
             if (group_ == Group::Project && filter_.empty() && count > rows && rows > 1) {
@@ -393,7 +459,7 @@ class ComponentInspector {
                 itemsTop += 30;
                 --rows;
             }
-            page(ui, x, itemsTop, w, count, rows, 114);
+            section.frame(ui, page(ui, x, itemsTop, w, count, rows, 114));
             if (!count)
                 ui.text({x, itemsTop, w, 24}, "No matching components", Palette::muted);
             int index = 0;
@@ -448,14 +514,15 @@ class ComponentInspector {
                 }
                 first_ = 0;
             }
-            ui.text({x + 6, title.y, title.w - 23, 24}, choosingSection_ ? "< Project" : groupName());
+            const auto label = choosingSection_ ? "< Project" : group_ == Group::All ? "Components" : groupName();
+            ui.text({x + 6, title.y, title.w - 23, 24}, label);
             for (int i = 0; i < 4; ++i)
                 ui.fill({x + title.w - 15 + i, title.y + 10 + i, 8 - 2 * i, 1}, Palette::text);
             if (tab_ == Tab::Filter) {
-                groups(ui, attached, x, listTop, w, rows);
+                section.frame(ui, groups(ui, attached, x, listTop, w, rows));
                 return true;
             }
-        } else if (edit) ui.text(title, "Components", Palette::heading);
+        } else header.caption(ui);
         if (entries.empty())
             ui.text({x, listTop, w, 24}, "No added components", Palette::muted);
         auto visible = [&](const Component& c) {
@@ -473,7 +540,7 @@ class ComponentInspector {
                 count += extra;
             }
         }
-        page(ui, x, listTop, w, count, rows);
+        section.frame(ui, page(ui, x, listTop, w, count, rows));
         int row = -first_;
         for (auto it = entries.begin(); it != entries.end(); ++it) {
             if (row >= rows)
@@ -485,26 +552,31 @@ class ComponentInspector {
             if (end > 0) {
                 const int start = std::max(0, row);
                 const bool link = edit && it->type.starts_with("UI/");
-                ui.group({x - 7, listTop + start * 30, w + 14, (end - start) * 30 - 2},
+                ui.group(section.group(listTop + start * 30, (end - start) * 30 - 2),
                          row < 0 || link ? std::string_view{} : std::string_view(it->type), 75);
             }
             if (row >= 0) {
                 int y = listTop + row * 30;
                 if (edit && it->type.starts_with("UI/")) {
                     if (ui.button({x, y, w - 72, 25}, "View " + it->type)) previewRequested = it->type;
-                }
-                const bool lastLens = it->type == "Camera3D" && doc.edit.object()->parts.legacyCamera == false &&
-                                      !doc.edit.scene().canDetachCamera(doc.edit.index);
+                } else if (!it->type.starts_with("Lua/") && !it->type.starts_with("UI/"))
+                    referenceSource(ui, doc, {x, y, w - 74, 24}, it->type);
+                const Box action{x + w - 69, y + 1, 68, 24};
                 if (live) {
                     const bool canKeep = !it->fields.empty() && find(it->type) &&
                         InspectorField::component(it->type, it->fields.front().name).liveEditable();
-                    if (ui.button({x + w - 69, y + 1, 68, 24}, "Keep", false, canKeep)) keepRequested = it->type;
-                } else if (ui.button({x + w - 69, y + 1, 68, 24}, "Remove", false, !lastLens)) {
-                    closeChoices();
-                    if (const auto dep = NetworkAuthoring::dependent(object, it->type); !dep.empty()) {
+                    if (ui.button(action, "Keep", false, canKeep)) keepRequested = it->type;
+                } else if (it->type == "Camera3D" && !object.parts.legacyCamera &&
+                           !doc.edit.scene().canDetachCamera(doc.edit.index)) {
+                    section.required(ui, y);
+                } else if (const auto dep = NetworkAuthoring::dependent(object, it->type); !dep.empty()) {
+                    if (ui.button(action, "In use")) {
+                        closeChoices();
                         attachmentError = "Remove " + std::string(dep) + " first";
                         return true;
                     }
+                } else if (ui.button(action, "Remove")) {
+                    closeChoices();
                     doc.store("Remove " + it->type);
                     NetworkAuthoring::detach(object, it->type);
                     entries.erase(it);
@@ -542,7 +614,8 @@ class ComponentInspector {
                 }
                 const auto options = source ? std::ranges::count(source->choices, field.name, &ComponentChoice::field) : 0;
                 const auto value = doc.catalog ? doc.catalog->current(live, *it, field) : field.value;
-                if (!options) {
+                const bool reference = source && std::ranges::contains(source->objectReferences, field.name);
+                if (!options && !reference) {
                     const ComponentNumber* number = nullptr;
                     if (source) {
                         const auto found = std::ranges::find(source->numbers, field.name, &ComponentNumber::field);
@@ -554,6 +627,29 @@ class ComponentInspector {
                 const bool expanded = choicesOpen() && openComponent_ == it->type && openField_ == field.name;
                 const bool canChoose = edit || (doc.catalog && doc.catalog->assign &&
                                                 InspectorField::component(it->type, field.name).liveEditable());
+                auto beginChoice = [&] {
+                    focus.clear();
+                    openComponent_ = it->type;
+                    openField_ = field.name;
+                    objectId_ = doc.edit.object()->id;
+                    page_ = doc.edit.page;
+                    revision_ = doc.revision();
+                    anchored_ = true;
+                };
+                if (reference) {
+                    std::string_view type;
+                    for (const auto& ref : source->componentReferences)
+                        if (ref.field == field.name) {
+                            type = ref.type;
+                            break;
+                        }
+                    if (references_.field(ui, doc, {x, y, w, 24}, field.name, value,
+                                          canChoose, expanded, draggedObject_, hiddenObject_, type)) {
+                        if (!expanded) beginChoice();
+                        else anchored_ = true;
+                    }
+                    continue;
+                }
                 const auto selected = std::ranges::find_if(source->choices, [&](const auto& choice) {
                     return choice.field == field.name && choice.value == value;
                 });
@@ -569,12 +665,7 @@ class ComponentInspector {
                     anchored_ = true;
                     dropdown_.place(ui.absolute(box));
                 } else if (canChoose && ui.click(box)) {
-                    focus.clear();
-                    openComponent_ = it->type;
-                    openField_ = field.name;
-                    objectId_ = doc.edit.object()->id;
-                    page_ = doc.edit.page;
-                    revision_ = doc.revision();
+                    beginChoice();
                     chosen_ = -1;
                     for (const auto& option : source->choices) {
                         if (option.field != field.name) continue;
@@ -582,7 +673,6 @@ class ComponentInspector {
                         options_.push_back(&option);
                         labels_.push_back(option.label);
                     }
-                    anchored_ = true;
                     dropdown_.open(ui.absolute(box), std::max(0, chosen_));
                 }
             }

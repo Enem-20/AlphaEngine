@@ -139,6 +139,28 @@ public:
     void camera(std::size_t worker, std::uint64_t id, const Camera3D& lens, const Transform& transform, CameraView view = {}) {
         views_.submit(worker, {id, lens, transform, view});
     }
+    const SceneViews::Camera* camera(std::uint64_t id) const noexcept { return views_.find(id); }
+    // A second camera needs independent projection, culling and LOD, but
+    // shares model storage and any pending changes to procedural geometry.
+    void repeatView(std::size_t worker, std::size_t offset) {
+        auto& bin = bins_[worker];
+        auto duplicate = [offset](auto& source, auto copy) {
+            const auto count = source.size();
+            source.reserve(count * 2);
+            for (std::size_t i = 0; i < count; ++i) source.push_back(copy(source[i], offset));
+        };
+        for (auto& [_, group] : bin.models)
+            duplicate(group, [](Instance item, std::size_t delta) { item.index += delta; return item; });
+        duplicate(bin.pending, [](PendingLod item, std::size_t delta) {
+            item.instance.index += delta;
+            return item;
+        });
+        duplicate(bin.custom, [](const Custom& item, std::size_t delta) {
+            auto instance = item.instance;
+            instance.index += delta;
+            return Custom{instance, item.id, item.cached, {}};
+        });
+    }
     void filter(Snapshot& scene) const;
     bool visible(const Quad& quad) const noexcept;
     void primitive(std::size_t worker, std::size_t index, std::string_view shape, const Transform& transform) {

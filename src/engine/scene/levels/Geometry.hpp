@@ -1,10 +1,16 @@
 #pragma once
 
 #include <Alpha/Engine/Runtime.hpp>
+#include <Alpha/Engine/SourceIndex.hpp>
 #include <Alpha/Engine/GameMesh.hpp>
 #include <Alpha/Engine/Primitive3D.hpp>
 #include <Alpha/Contracts/Rectangle.hpp>
 #include <array>
+#if ALPHA_EDITOR
+#include <atomic>
+#include <bit>
+#include <new>
+#endif
 #include "Components.hpp"
 #include "Hierarchy.hpp"
 #if ALPHA_EDITOR || ALPHA_SCENE_SPRITES
@@ -90,14 +96,107 @@ constexpr Placement withPrimitive(Placement placement, PrimitiveSpec primitive) 
 }
 #endif
 
+#if ALPHA_EDITOR
+// All views of a staged level borrow one cache, just as they borrow the ID
+// array. Packed games use the resolver emitted at compile time instead.
+struct SourceIndex {
+    SourceIndex() = default;
+    SourceIndex(const SourceIndex&) = delete;
+    SourceIndex& operator=(const SourceIndex&) = delete;
+    ~SourceIndex() { delete[] slots_.load(std::memory_order_relaxed); }
+
+    static constexpr unsigned capacity(unsigned count) {
+        return count < 16 || count > (1u << 30) ? 0 : std::bit_ceil(count + count / 2);
+    }
+    static constexpr unsigned bucket(unsigned id, unsigned mask) {
+        const auto mixed = (id ^ (id >> 16)) * 0x9e3779b9u;
+        return (mixed ^ (mixed >> 16)) & mask;
+    }
+    // Slot zero denotes an empty bucket.
+    static constexpr void build(const unsigned* ids, unsigned count, unsigned* slots) {
+        const auto size = capacity(count);
+        if (!size) return;
+        const auto mask = size - 1;
+        for (unsigned i = 0; i < count; ++i) {
+            auto at = bucket(ids[i], mask);
+            while (slots[at]) at = (at + 1) & mask;
+            slots[at] = i + 1;
+        }
+    }
+    template<std::size_t N> static consteval auto packed(const unsigned (&ids)[N]) {
+        std::array<unsigned, capacity(N)> slots{};
+        build(ids, N, slots.data());
+        return slots;
+    }
+
+    static constexpr unsigned find(const unsigned* ids, unsigned count, const unsigned* slots, unsigned id) {
+        const auto mask = capacity(count) - 1;
+        auto at = bucket(id, mask);
+        while (const auto slot = slots[at]) {
+            if (ids[slot - 1] == id) return slot - 1;
+            at = (at + 1) & mask;
+        }
+        return count;
+    }
+    bool ready() const { return slots_.load(std::memory_order_acquire) != nullptr; }
+    const unsigned* get(const unsigned* ids, unsigned count) const {
+        if (auto* table = slots_.load(std::memory_order_acquire)) return table;
+        return initialize(ids, count);
+    }
+
+private:
+    mutable std::atomic<unsigned*> slots_{};
+    mutable std::atomic_flag attempted_{};
+
+    // A concurrent first reader can scan the immutable IDs while another
+    // builds the table. A failed allocation falls back for the entire session.
+    const unsigned* initialize(const unsigned* ids, unsigned count) const {
+        if (attempted_.test(std::memory_order_relaxed) || attempted_.test_and_set(std::memory_order_relaxed))
+            return nullptr;
+        const unsigned size = capacity(count);
+        if (!size) return nullptr;
+        auto* slots = new (std::nothrow) unsigned[size]{};
+        if (!slots) return nullptr;
+        build(ids, count, slots);
+        slots_.store(slots, std::memory_order_release);
+        return slots;
+    }
+};
+#endif
+
 struct Level {
     const char* name;
     const Placement* objects;
     unsigned count;
     int camera{-1};
     int canvasWidth{320}, canvasHeight{240};
-#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_SCENE_ADVANCED_PHYSICS || ALPHA_SCENE_CAMERA_RIG
+#if !ALPHA_PS1 || ALPHA_SCENE_WORLD || ALPHA_SCENE_ADVANCED_PHYSICS || ALPHA_SCENE_CAMERA_RIG || ALPHA_SCENE_OBJECT_REFS
     const unsigned* sourceIds{};
+#if ALPHA_EDITOR
+    using Index = SourceIndex;
+    const Index* sourceIndex{};
+    std::size_t sourceIndexBytes() const {
+        return sourceIndex && sourceIndex->ready() ? Index::capacity(count) * sizeof(unsigned) : 0;
+    }
+    bool prepareSourceIndex() const {
+        return sourceIndex && sourceIds && sourceIndex->get(sourceIds, count);
+    }
+#else
+    SourceResolver sourceIndex{};
+#endif
+    constexpr unsigned sourceSlot(unsigned id) const {
+        if (!id || !sourceIds) return count;
+#if ALPHA_EDITOR
+        if (sourceIndex)
+            if (const auto* slots = sourceIndex->get(sourceIds, count))
+                return Index::find(sourceIds, count, slots, id);
+#else
+        if (sourceIndex) return sourceIndex(id);
+#endif
+        for (unsigned i = 0; i < count; ++i)
+            if (sourceIds[i] == id) return i;
+        return count;
+    }
 #endif
 };
 

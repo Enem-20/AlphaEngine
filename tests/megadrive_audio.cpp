@@ -1,8 +1,21 @@
 #include <Alpha/Engine/AudioMixer.hpp>
+#include <Alpha/Engine/AudioTransition.hpp>
 
 using namespace Alpha::Engine::MegaDrive;
 
 namespace {
+static_assert([] {
+    AudioMixer a, b;
+    a.listener.x = 42;
+    b.buses[0].gain = 128;
+    b.buses[0].solo = true;
+    Alpha::Engine::AudioTransition<AudioMixer> transition;
+    if (!transition.start(a, b, 10)) return false;
+    transition.advance(a, 5);
+    if (a.buses[0].gain != 192 || a.buses[1].gain != 128) return false;
+    transition.advance(a, 5);
+    return a.buses[0].solo && a.listener.x == 42 && !transition.active();
+}());
 [[noreturn]] void fail() {
     color(0, 0x00e);
     while (true) vblank();

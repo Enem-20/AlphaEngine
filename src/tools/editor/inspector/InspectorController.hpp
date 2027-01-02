@@ -169,13 +169,15 @@ private:
     }
 
 public:
-    void transform(Document& doc, int x, int w, const Object& objectData, GameObject* object, bool edit) {
+    void transform(Document& doc, int x, int w, ObjectTransformLayout layout, const Object& objectData,
+                   GameObject* object, bool edit) {
         auto& scene = doc.edit.scene();
         if (objectData.spatial()) {
-            ui_.text({x, 430, 69, 24}, "1 unit =", dim);
-            numberBox(doc, {x + 73, 430, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
-            units_.button(ui_, {x + w - 65, 430, 65, 24}, doc, edit);
-            const TransformGrid<3> grid{x, ObjectTransformLayout::axes3D, w};
+            const int units = layout.units();
+            ui_.text({x, units, 69, 24}, "1 unit =", dim);
+            numberBox(doc, {x + 73, units, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
+            units_.button(ui_, {x + w - 65, units, 65, 24}, doc, edit);
+            const TransformGrid<3> grid{x, layout.axes3D(), w};
             grid.axes(ui_);
             auto row = [&](int index, std::string_view title, InspectorField kx, InspectorField ky, InspectorField kz,
                            double vx, double vy, double vz, InspectorNumber number) {
@@ -203,7 +205,7 @@ public:
                     objectData.scaleX, objectData.scaleY, objectData.scaleZ, {.01, .0001, 10000});
             }
         } else {
-            transform2D({x, ObjectTransformLayout::axes2D, w}, scene, objectData, objectData.renderable(),
+            transform2D({x, layout.axes2D(), w}, scene, objectData, objectData.renderable(),
                 [&](Box box, int value, InspectorField field, InspectorNumber number) {
                     numberBox(doc, box, value, std::move(field), number);
                 });

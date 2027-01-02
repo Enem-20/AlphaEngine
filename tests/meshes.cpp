@@ -1,7 +1,10 @@
 #include "Check.hpp"
 #include "benchmarks/CityScene.hpp"
 #include "MeshBatch.hpp"
+#include "../src/modules/renderer/Materials.hpp"
 #include "../src/modules/renderer/Meshes.hpp"
+#include "../src/modules/renderer/SplitPlan.hpp"
+#include <Alpha/Engine/GameFrame.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/MeshTint.hpp>
 #include <Alpha/Engine/StaticMeshLod.hpp>
@@ -583,6 +586,65 @@ void importedWalls(Host host) {
     CHECK(render(unchanged) == 2 && file.loads == 3);
 }
 
+void splitViews(Host host) {
+    host.width = 800;
+    host.height = 450;
+    Meshes geometry(2);
+    Snapshot frame(2);
+    Materials materials(2);
+    SplitPlan plan;
+    std::shared_ptr<const FrameStyle> style;
+    const RenderFrame::SplitViews split{.views = {{0, 0, 399, 450, 10}, {401, 0, 399, 450, 11}},
+        .canvasWidth = 800, .canvasHeight = 450};
+    GameFrame draw;
+    draw.begin();
+    draw.splitScreen(split.views, std::array{10u,11u}, 800, 450);
+    CHECK(draw.fill(0, 0, 800, 450, 0xffffff));
+    auto overlay = draw.frame();
+    CHECK(!SplitPlan::select(&overlay, frame));
+    draw.setLayer(0, DrawCommand::Layer::Canvas);
+    CHECK(SplitPlan::select(&overlay, frame));
+    const ScenePass passes[1]{};
+    geometry.camera(0, 10, Camera3D{90, 2}, Transform{.position={1,0,5}}, {0, 1});
+    // Explicit selection must work with lower priority on the same channel and worker.
+    geometry.camera(0, 11, Camera3D{90, 1}, Transform{.position={-2,0,8}}, {0, 2});
+    geometry.primitive(0, 0, "cube", {});
+    frame.shards[0].quads.push_back(Quad{.id=7, .visibility=3});
+    frame.shards[0].quads.push_back(Quad{.id=8, .xy={400,225}, .visibility=1});
+    MUST(geometry.add(1, 0, 9, triangle(), {}));
+    frame.shards[1].quads.push_back(Quad{.id=9, .visibility=2});
+    const auto doubled = plan.begin(split, style, passes, frame, geometry, materials);
+    CHECK(doubled.size() == 2 && style && style->graph);
+    const auto& graph = *style->graph;
+    CHECK(graph.slots == 3 && graph.nodes.size() == 4);
+    CHECK(graph.nodes[0].extent.resolution[0] == 399 && graph.nodes[1].extent.resolution[1] == 450);
+    const auto& combine = graph.nodes[2];
+    CHECK(combine.selectiveTextures && combine.firstPass == 2 && combine.passCount == 1);
+    CHECK(graph.inputSlot(combine, 0) == 0 && graph.inputSlot(combine, 1) == 1);
+    CHECK(graph.nodes.back().kind == GraphKind::Fullscreen && graph.inputSlot(graph.nodes.back(), 0) == 2);
+    MUST(geometry.resolve(host, frame, doubled));
+    plan.present(split, frame, host);
+    CHECK(frame.models.size() == 2 && frame.meshes.size() == 4);
+    const auto& quads = frame.shards[0].quads;
+    CHECK(quads[0].mesh->model == quads[2].mesh->model && quads[0].z == 5 && quads[2].z == 8);
+    CHECK(std::abs(quads[1].xy[0] - 400) < .001f && std::abs(quads[1].xy[1] - 225) < .001f);
+    geometry.filter(frame);
+    const auto sorted = frame.collect();
+    CHECK(sorted.size() == 6);
+    for (const auto& q : sorted) {
+        if (q.id == 8) CHECK(q.pass == 0);
+        if (q.id == 9) CHECK(q.pass == 1);
+    }
+    CHECK(sorted[4].pass == 2 && sorted[4].renderTexture == 0 && sorted[4].xy[2] == 399);
+    CHECK(sorted[5].pass == 2 && sorted[5].renderTexture == 1 && sorted[5].xy[0] == 401);
+    frame.discard();
+    geometry.primitive(0, 0, "cube", {});
+    frame.shards[0].quads.push_back(Quad{.id=7});
+    MUST(geometry.resolve(host, frame, passes));
+    geometry.filter(frame);
+    CHECK(frame.meshes.size() == 1 && frame.collect().size() == 1);
+}
+
 void invalidDrawables(Host host) {
     Meshes geometry(1);
     Snapshot frame(1);
@@ -804,4 +866,5 @@ int main(int argc, char** argv) {
     importedLod(host);
     importedWalls(host);
     invalidDrawables(host);
+    splitViews(host);
 }

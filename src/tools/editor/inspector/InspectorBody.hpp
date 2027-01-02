@@ -46,11 +46,12 @@ struct TransformGrid {
 };
 
 struct ObjectTransformLayout {
-    static constexpr int top = 400;
-    static constexpr int axes2D = top + 27;
-    static constexpr int axes3D = axes2D + TransformGrid<3>::pitch;
-    static constexpr int bottom2D(bool sized) { return axes2D + TransformGrid<2>::height(sized ? 3 : 2) + 3; }
-    static constexpr int bottom3D = axes3D + TransformGrid<3>::height(4) + 3;
+    int top;
+    constexpr int units() const { return top + 30; }
+    constexpr int axes2D() const { return top + 27; }
+    constexpr int axes3D() const { return axes2D() + TransformGrid<3>::pitch; }
+    constexpr int bottom2D(bool sized) const { return axes2D() + TransformGrid<2>::height(sized ? 3 : 2) + 3; }
+    constexpr int bottom3D() const { return axes3D() + TransformGrid<3>::height(4) + 3; }
     static constexpr int selectionTop = 218;
     static constexpr int selectionBottom2D = selectionTop + TransformGrid<2>::height(3) + 30 + 12 + 31;
 };

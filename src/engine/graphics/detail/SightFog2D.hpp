@@ -9,6 +9,8 @@
 #include <Alpha/Engine/Visibility2D.hpp>
 #include <algorithm>
 #include <cmath>
+#include <bit>
+#include <cstring>
 #include <vector>
 
 namespace Alpha::Engine::detail {
@@ -24,6 +26,7 @@ class SightFog2D {
     struct Bounds {
         Point low, high;
         float opacity, falloffDistance;
+        unsigned first{}, last{};
     };
     std::vector<Blocker> blockers_;
     std::vector<Bounds> relative_;
@@ -61,11 +64,18 @@ class SightFog2D {
 
     // All rays in one row share their vertical slab intersection. Restrict
     // the horizontal tests to columns reaching the near side of each box.
-    void raster(std::uint8_t* pixels, Point corner, float dx, float dy) const {
+    void raster(std::uint8_t* pixels, Point corner, float dx, float dy) {
         float delta[resolution], inverse[resolution];
         for (unsigned x = 0; x < width_; ++x) {
             delta[x] = (corner.x + (x + .5f) * dx) - eye_.x;
             inverse[x] = delta[x] ? 1 / delta[x] : 0;
+        }
+        // The horizontal reach of each blocker is the same in every row.
+        for (auto& box : relative_) {
+            box.first = box.low.x > 0 ?
+                unsigned(std::lower_bound(delta, delta + width_, box.low.x) - delta) : 0;
+            box.last = box.high.x < 0 ?
+                unsigned(std::upper_bound(delta, delta + width_, box.high.x) - delta) : width_;
         }
         const float inverseSoftness = 1 / softness_;
         for (unsigned y = 0; y < height_; ++y) {
@@ -76,11 +86,7 @@ class SightFog2D {
                 if (std::max(0.f, v) < box.low.y || std::min(0.f, v) > box.high.y) continue;
                 float start = 0, end = 1;
                 if (!intersect(v, inverseY, box.low.y, box.high.y, start, end)) continue;
-                const unsigned first = box.low.x > 0 ?
-                    unsigned(std::lower_bound(delta, delta + width_, box.low.x) - delta) : 0;
-                const unsigned last = box.high.x < 0 ?
-                    unsigned(std::upper_bound(delta, delta + width_, box.high.x) - delta) : width_;
-                for (unsigned x = first; x < last; ++x) {
+                for (unsigned x = box.first; x < box.last; ++x) {
                     if (amount[x] >= box.opacity) continue;
                     float entry = start, exit = end;
                     if (!intersect(delta[x], inverse[x], box.low.x, box.high.x, entry, exit)) continue;
@@ -88,8 +94,13 @@ class SightFog2D {
                     amount[x] = std::max(amount[x], coverage(box, entry, exit, depth, inverseSoftness));
                 }
             }
-            for (unsigned x = 0; x < width_; ++x)
-                pixels[(y * width_ + x) * 4 + 3] = std::uint8_t(opacity_ * amount[x] * 255 + .5f);
+            // Pack full black RGBA texels so the row can use contiguous stores.
+            auto* row = pixels + y * width_ * 4;
+            for (unsigned x = 0; x < width_; ++x) {
+                const auto alpha = std::uint32_t(int(opacity_ * amount[x] * 255 + .5f));
+                const auto rgba = std::endian::native == std::endian::little ? alpha << 24 : alpha;
+                std::memcpy(row + x * 4, &rgba, sizeof rgba);
+            }
         }
     }
 

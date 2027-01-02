@@ -6,6 +6,38 @@ using namespace Alpha::Engine::UI;
 
 int main() {
     GameCanvas canvas;
+    for (const bool lua : {true, false}) {
+        LiveScreen tween{lua ? "src/tween.lua" : "ui/tween.json"};
+        MUST(tween.open(canvas, lua ?
+            R"(ui:mount(Canvas{screen="demo",Button{id="play",x=30,y=40,tweenX=80,tweenY=-20,tweenMs=1000,tweenDelayMs=250,tweenEase=1,tweenLoop=2}}))" :
+            R"({"type":"Canvas","screen":"demo","children":[{"id":"play","type":"Button","x":30,"y":40,"tweenX":80,"tweenY":-20,"tweenMs":1000,"tweenDelayMs":250,"tweenEase":1,"tweenLoop":2}]})"));
+        auto* object = canvas.widget("demo", "play");
+        CHECK(object);
+        auto* r = object->getComponent<RectTransform>();
+        CHECK(r && r->x == 30 && r->y == 40);
+        MUST(tween.update(.25f));
+        CHECK(r->x == 110 && r->y == 20);
+        MUST(tween.update(.5f));
+        CHECK(r->x == 70 && r->y == 30);
+        MUST(tween.update(.5f));
+        CHECK(r->x == 30 && r->y == 40);
+        MUST(tween.update(1.f));
+        CHECK(r->x == 110 && r->y == 20);
+    }
+    CHECK(canvas.size() == 0);
+    {
+        JsonScreen test(canvas);
+        CHECK_ERROR(test.open(R"({"type":"Canvas","children":[{"type":"Button","tweenMs":-1}]})"));
+        MUST(test.open(R"({"type":"Canvas","children":[{"type":"Button","id":"one","x":8,"tweenX":-8,"tweenMs":500}]})"));
+        auto* rect = test.find("one")->getComponent<RectTransform>();
+        MUST(test.update(.25f));
+        CHECK(rect->x == 4);
+        MUST(test.update(1.f));
+        CHECK(rect->x == 8);
+        rect->x = 7;
+        MUST(test.update(.5f));
+        CHECK(rect->x == 7);
+    }
     LiveScreen hud{"src/ui.lua"};
     LiveScreen* target[]{&hud};
     auto reload = [&](std::string_view source) { return LiveScreen::reload(canvas, target, source, .01f); };

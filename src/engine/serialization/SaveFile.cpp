@@ -1,4 +1,4 @@
-#include <Alpha/Engine/SaveFile.hpp>
+#include <Alpha/Engine/VersionedSave.hpp>
 
 #include <array>
 #include <atomic>
@@ -205,7 +205,7 @@ Status validatePath(const fs::path& path) {
 
 enum class Envelope { Asav, None };
 
-Status writeFile(const fs::path& path, std::string_view payload, Envelope envelope) {
+Status writeFile(const fs::path& path, std::string_view payload, Envelope envelope, bool exclusive = false) {
     if (auto status = validatePath(path); !status) return status;
     if (payload.size() > limit) return fail("Save payload exceeds 256 MiB");
     Header header{'A', 'S', 'A', 'V'};
@@ -215,6 +215,15 @@ Status writeFile(const fs::path& path, std::string_view payload, Envelope envelo
         put(header, 12, checksum(payload));
     }
 
+    if (exclusive) {
+        File file(path);
+        if (auto s = file.open(Mode::CreateExclusive); !s) return s;
+        if (!file.valid()) return fail("File already exists");
+        if (envelope == Envelope::Asav)
+            if (auto s = file.write({header.data(),header.size()}); !s) return s;
+        if (auto s = file.write(payload); !s) return s;
+        return file.finishCreation();
+    }
     const auto directory = path.has_parent_path() ? path.parent_path() : fs::path(".");
     std::error_code error;
     fs::create_directories(directory, error);
@@ -315,14 +324,12 @@ Result<std::string> readSaveFile(const fs::path& path) {
     return readFile(path, Envelope::Asav);
 }
 
+Status createSaveFile(const fs::path& path, std::string_view bytes) {
+    return writeFile(path,bytes,Envelope::Asav,true);
+}
+
 Status createDocumentFile(const fs::path& path, std::string_view bytes) {
-    if (auto status = validatePath(path); !status) return status;
-    if (bytes.size() > limit) return fail("Document exceeds 256 MiB");
-    File file(path);
-    if (auto status = file.open(Mode::CreateExclusive); !status) return status;
-    if (!file.valid()) return fail("File already exists");
-    if (auto status = file.write(bytes); !status) return status;
-    return file.finishCreation();
+    return writeFile(path,bytes,Envelope::None,true);
 }
 
 Status writeDocumentFile(const fs::path& path, std::string_view bytes) {

@@ -46,7 +46,7 @@ inline Status checkComponentGroups(Surface& ui, const std::filesystem::path& dir
         if (height) ui.height = height;
         ui.mouse = {.x = float(x), .y = float(y), .pressed = x > 0, .inside = true};
         fields = 0;
-        panel.draw(ui, doc, 20, width, 0, nullptr, focus, draft, [](auto&&...) {},
+        panel.draw(ui, doc, {20, width, 0}, nullptr, focus, draft, [](auto&&...) {},
                    [&](auto&&...) { ++fields; }, [](Box, auto, auto) { return false; });
     };
     const auto rev = doc.revision();
@@ -135,6 +135,14 @@ inline Status checkComponentGroups(Surface& ui, const std::filesystem::path& dir
     click(240, 80); // Other
     click(30, 80);
     if (panel.adding() || tagged.size() != 3 || tagged[2].type != "Legacy") return fail("Untagged project component");
+    const int lens = doc.edit.scene().append({"Lens", "Empty3D", 0, 0, 10, 10, "#ffffff"});
+    doc.edit.select({lens}, lens);
+    doc.edit.object()->components.emplace_back("Camera3D");
+    click(350, 46);
+    if (!doc.edit.object()->hasCamera()) return fail("Removed the only camera in the scene");
+    doc.edit.scene().append({"Other", "Camera", 0, 0, 10, 10, "#ffffff"});
+    click(350, 46);
+    if (doc.edit.object()->hasCamera()) return fail("Camera stayed required after adding a second camera");
     return {};
 }
 }

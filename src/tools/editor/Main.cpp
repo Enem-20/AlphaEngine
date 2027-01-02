@@ -2,6 +2,7 @@
 #include "ProjectLauncher.hpp"
 #include "RecentProjects.hpp"
 #include "vcs/DiffView.hpp"
+#include "panels/ProfileBudget.hpp"
 #include "vcs/WorkspaceBinding.hpp"
 #include "tests/WorkspaceChecks.hpp"
 #include <Alpha/Engine/GameLoop.hpp>
@@ -11,6 +12,7 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
     using namespace Alpha::Engine;
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc >= 2 && std::string_view(argv[1]) == "--diff") return Editor::Vcs::externalDiff(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "--check-profile") return Editor::checkProfile(argc, argv);
     Editor::Vcs::WorkspaceBinding versioning;
     if (argc == 3 && std::string_view(argv[1]) == "--sync-assets") {
         const auto root = Editor::ProjectLocation::root(argv[2]);
@@ -107,10 +109,15 @@ static int runEditor(int argc, char** argv, std::optional<Editor::BuildCleanup>&
         }
         auto path = project.root / "assets/scenes.json";
         if (check) {
-            path = project.bin / "editor-check" / "scene.json";
+            // A failed module load can leave its test directory behind. Never
+            // reuse it or clean the files of a concurrent editor check.
+            auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
             std::error_code ec;
-            if (!std::filesystem::create_directory(path.parent_path(), ec))
-                return fail("Cannot create editor test directory");
+            for (unsigned attempt = 0; ; ++attempt) {
+                path = project.bin / ("editor-check-" + std::to_string(stamp) + "-" + std::to_string(attempt)) / "scene.json";
+                if (std::filesystem::create_directory(path.parent_path(), ec)) break;
+                if (ec || attempt == 15) return fail("Cannot create editor test directory");
+            }
         }
         if (interactive) versioning.beginEdits(project.root);
         Editor::Workspace workspace(*game, path, modules);

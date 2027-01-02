@@ -9,13 +9,26 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace Alpha::Engine {
 struct ProcessMemory { std::uint64_t resident{}, peak{}; };
 [[nodiscard]] ALPHA_API ProcessMemory processMemory() noexcept;
+
+// The frame owner installs a trace on the dispatching thread. Parallel
+// workers write only to their own lane and return before the caller reads it.
+struct JobTrace {
+    struct Lane { std::uint64_t workNs{}, queueNs{}; unsigned blocks{}; };
+    std::array<Lane, 64> lanes{};
+    std::uint64_t dispatchNs{}, idleWaitNs{};
+    unsigned batches{}, waits{};
+    bool truncated{};
+};
 
 class FrameProfiler;
 struct RuntimeProfile {
@@ -92,22 +105,34 @@ public:
 
 private:
     class Zone;
+    // A paused capture retains its buffers. Until the first record(true)
+    // latest() can use the inline empty snapshot and frame() allocates nothing.
+    struct Recording {
+        Snapshot second;
+        std::array<History, limit> systems;
+        std::array<History, static_cast<unsigned>(GpuPass::Count)> passes;
+    };
+    static const History& emptyHistory() {
+        static constexpr History empty{};
+        return empty;
+    }
     static inline thread_local FrameProfiler* tracking_{};
     Zone* active_{};
-    Snapshot frames_[2];
+    Snapshot* pending_{};
+    Snapshot* current_{&first_};
+    std::unique_ptr<Recording> data_;
+    Snapshot first_;
     Memory memory_;
     Time nextMemory_{};
     History history_, gpuHistory_, allocationHistory_;
-    std::array<History, static_cast<unsigned>(GpuPass::Count)> gpuPasses_{};
-    std::array<History, limit> systemHistory_{};
-    unsigned current_{};
     std::uint32_t session_{};
     bool recording_{}, capturing_{}, cancelled_{}, unavailable_{};
+    std::unique_ptr<JobTrace> jobs_;
     Net::Profile network_;
     std::optional<Net::Metrics> pendingNetwork_;
     Net::Traffic pendingTraffic_;
     History latency_;
-    Snapshot& pending() { return frames_[1 - current_]; }
+    Snapshot& pending() { return *pending_; }
 
     template<std::size_t N>
     static void copy(char (&out)[N], std::string_view name) {
@@ -144,6 +169,7 @@ private:
             start_ = Clock::now();
         }
         Zone(const Zone&) = delete;
+        const Sample* sample() const noexcept { return sample_; }
         ~Zone() { finish(); }
         void finish() {
             if (!profiler_) return;
@@ -166,6 +192,9 @@ private:
         FrameProfiler* profiler_{};
         FrameProfiler* previous_{};
         RuntimeProfile* device_{};
+        void* jobs_{};
+        JobTrace* priorTrace_{};
+        void (*restore_)(void*, JobTrace*){};
         Time start_{};
         std::optional<ProcessMemory> process_;
 
@@ -184,6 +213,17 @@ private:
             next.allocations = {};
             next.sizes = {};
             next.largest = 0;
+            if constexpr (requires { runtime.jobs().trace(profiler.jobs_.get()); }) {
+                if (profiler.jobs_) {
+                    *profiler.jobs_ = {};
+                    auto* pool = &runtime.jobs();
+                    jobs_ = pool;
+                    priorTrace_ = pool->trace(profiler.jobs_.get());
+                    restore_ = [](void* jobs, JobTrace* previous) {
+                        static_cast<decltype(pool)>(jobs)->trace(previous);
+                    };
+                }
+            }
             if constexpr (requires { runtime.services_.device().profile(); })
                 device_ = runtime.services_.device().profile();
             if (device_) {
@@ -200,6 +240,7 @@ private:
         Capture(const Capture&) = delete;
         ~Capture() {
             if (!profiler_) return;
+            if (restore_) restore_(jobs_, priorTrace_);
             tracking_ = previous_;
             slot_ = nullptr;
             profiler_->capturing_ = false;
@@ -211,10 +252,11 @@ private:
                 if (gpu && profiler_->recording_ && !profiler_->cancelled_) {
                     profiler_->unavailable_ = gpu->total == GpuProfile::unavailable;
                     if (!profiler_->unavailable_) profiler_->gpuHistory_.push(gpu->total / 1000000.f);
+                    auto& passes = profiler_->data_->passes;
                     if (gpu->breakdown && !profiler_->unavailable_) {
                         for (unsigned i = 0; i < gpu->ns.size(); ++i)
-                            profiler_->gpuPasses_[i].push(gpu->ns[i] / 1000000.f);
-                    } else if (profiler_->gpuPasses_.front().count) profiler_->gpuPasses_ = {};
+                            passes[i].push(gpu->ns[i] / 1000000.f);
+                    } else if (passes.front().count) passes = {};
                 }
             }
             if (!profiler_->recording_ || profiler_->cancelled_) return;
@@ -241,12 +283,13 @@ private:
             const auto& prior = profiler_->latest();
             for (unsigned i = 0; i < next.count; ++i) {
                 const auto& item = next.entries[i];
-                auto& times = profiler_->systemHistory_[i];
-                if (i >= prior.count || std::string_view(item.phase) != prior.entries[i].phase ||
-                    std::string_view(item.name) != prior.entries[i].name) times = {};
+                auto& times = profiler_->data_->systems[i];
+                // copy() terminates both labels. Compare each pair in one pass.
+                if (i >= prior.count || std::strcmp(item.phase, prior.entries[i].phase) != 0 ||
+                    std::strcmp(item.name, prior.entries[i].name) != 0) times = {};
                 times.push(item.ms);
             }
-            profiler_->current_ = 1 - profiler_->current_;
+            std::swap(profiler_->current_, profiler_->pending_);
         }
     };
 
@@ -254,7 +297,18 @@ public:
     FrameProfiler() = default;
     FrameProfiler(const FrameProfiler&) = delete;
     bool recording() const { return recording_; }
+    bool tracingJobs() const { return bool(jobs_); }
+    const JobTrace* jobTrace() const { return jobs_.get(); }
+    void traceJobs(bool enabled) {
+        if (capturing_ || tracingJobs() == enabled) return;
+        if (enabled) jobs_ = std::make_unique<JobTrace>();
+        else jobs_.reset();
+    }
     void record(bool enabled) {
+        if (enabled && !data_) {
+            data_ = std::make_unique<Recording>();
+            pending_ = &data_->second;
+        }
         if (!enabled) { session_ = 0; nextMemory_ = {}; }
         recording_ = enabled;
     }
@@ -267,10 +321,13 @@ public:
         latency_ = {};
         nextMemory_ = {};
         gpuHistory_ = {};
-        gpuPasses_ = {};
+        if (data_) {
+            data_->passes = {};
+            for (auto& series : data_->systems) series.count = series.next = 0;
+        }
         allocationHistory_ = {};
         history_ = {};
-        frames_[current_] = {};
+        *current_ = {};
     }
     const Memory& memory() const { return memory_; }
     const Net::Profile& network() const { return network_; }
@@ -286,10 +343,18 @@ public:
     const History& history() const { return history_; }
     const History& gpuHistory() const { return gpuHistory_; }
     // Each complete GPU sample includes a zero for passes skipped that frame.
-    const History& gpuHistory(GpuPass pass) const { return gpuPasses_[static_cast<unsigned>(pass)]; }
+    const History& gpuHistory(GpuPass pass) const {
+        return data_ ? data_->passes[static_cast<unsigned>(pass)] : emptyHistory();
+    }
     const History& allocationHistory() const { return allocationHistory_; }
     bool gpuUnavailable() const { return unavailable_; }
-    const History& systemHistory(unsigned index) const { return systemHistory_[index]; }
+    const History& systemHistory(unsigned index) const { return data_ ? data_->systems[index] : emptyHistory(); }
+    // Allocation hooks must copy labels immediately. The zone belongs to
+    // the current thread's in-progress capture and can end on return.
+    static const Sample* allocationZone() noexcept {
+        if (!tracking_ || !tracking_->recording_ || tracking_->cancelled_ || !tracking_->active_) return nullptr;
+        return tracking_->active_->sample();
+    }
     static void allocation(std::size_t bytes) noexcept {
         if (!tracking_) return;
         auto& frame = tracking_->pending();
@@ -302,7 +367,7 @@ public:
         ++frame.sizes[bucket].calls;
         frame.sizes[bucket].bytes += bytes;
     }
-    const Snapshot& latest() const { return frames_[current_]; }
+    const Snapshot& latest() const { return *current_; }
     [[nodiscard]] auto frame(auto& runtime, std::uint64_t peakResidentBytes = 0) {
         return Capture(runtime, *this, peakResidentBytes);
     }

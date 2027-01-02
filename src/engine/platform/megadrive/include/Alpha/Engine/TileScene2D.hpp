@@ -1,5 +1,6 @@
 #pragma once
 #include <Alpha/Engine/MegaDrive.hpp>
+#include <Alpha/Engine/SourceIndex.hpp>
 
 namespace Alpha::Engine::MegaDrive {
 // Actor positions and anchors are in screen pixels. Frames consist of two
@@ -14,6 +15,32 @@ struct TileActor {
         const Word pattern = Word((attributes + frame * 8) | (left ? 0x800 : 0));
         return layer.sprite(atX - anchorX, atY - anchorY, pattern) &&
                layer.sprite(atX - anchorX, atY - anchorY + 16, Word(pattern + 4));
+    }
+};
+
+// The source array is already in ROM. Bind the lookup to it at compile
+// time, without extending TileScene2D or retaining an index per instance.
+template<const auto& Actors>
+struct TileActors {
+    static constexpr auto index = makeSourceIndex<Actors>();
+    static constexpr unsigned count = index.size;
+
+    static constexpr const TileActor* find(unsigned sourceId) noexcept {
+        if constexpr (index.kind == SourceLookup::Linear) {
+            // A small loop can return the pointer already in the 68000's
+            // address register, avoiding conversion back from a slot number.
+            for (const auto& actor : Actors)
+                if (actor.id && actor.id == sourceId) return &actor;
+            return nullptr;
+        } else {
+            const auto slot = index.find(sourceId);
+            return slot < count ? &Actors[slot] : nullptr;
+        }
+    }
+    template<unsigned SourceId> static consteval const TileActor* find() noexcept {
+        constexpr auto slot = staticSourceSlot<Actors>(SourceId);
+        if constexpr (slot < count) return &Actors[slot];
+        else return nullptr;
     }
 };
 

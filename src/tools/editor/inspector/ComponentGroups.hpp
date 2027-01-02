@@ -27,7 +27,7 @@ struct ComponentGroups {
         if (type == "MeshRenderer") return Models;
         if (ComponentSource::networkSettings(type)) return Network;
         if (type == "Camera3D" || type == "CameraRig3D" || type == "CameraShot3D" ||
-            type == "CameraZone3D" || type == "CameraView") return Cameras;
+            type == "CameraZone3D" || type == "CameraView" || type == "SplitScreen") return Cameras;
         if (type == "AudioSource" || type == "AudioListener" || type == "AudioWall") return Audio;
         if (type == "Animator" || type == "MotionLink" || type == "SkinnedMeshRenderer") return Animation;
         if (type == "CharacterController3D" || type == "CharacterMotor" || type == "CharacterLocomotion" ||

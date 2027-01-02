@@ -17,6 +17,7 @@ inline Status checkRouteOverlay() {
     (*actor)->transform().position = {0,0,-5};
     struct Replay {
         std::uint64_t id;
+        bool playing() const { return true; }
         void npcRoutes(const std::function<void(std::uint64_t, std::span<const Vec3>)>& visit) const {
             constexpr Vec3 route[]{{1,0,-5}, {1,1,-5}};
             visit(id, route);
@@ -35,7 +36,33 @@ inline Status checkRouteOverlay() {
     draw.begin(frame, 0, 0, 320, 240, Draw::Paths, (*lens)->id());
     paint();
     if (draw.size()) return fail("Route ignored the entity filter");
-    return {};
+    auto path = AiDebugger::routeFor(replay, replay.id);
+    if (path.count != 2 || path.next.x != 1 || path.next.z != -5 ||
+        AiDebugger::routeFor(replay, (*lens)->id()).count ||
+        AiDebugger::action(AI::Npc::Mode::Investigate) != "Investigate")
+        return fail("AI debugger returned the wrong action or cached path");
+    auto target = (*lens)->id();
+    AI::Npc agent;
+    agent.mode = AI::Npc::Mode::Pursuit;
+    agent.focus = {target, {0,0,-4}, 0, AI::Observation::Sight};
+    if (!(*actor)->addComponent<AI::Npc>(agent) || !(*actor)->addComponent<AI::Patrol>() ||
+        !(*lens)->addComponent<AI::NpcTarget>()) return fail("Cannot create AI debugger fixture");
+    Surface ui(*runtime);
+    AiDebugger ai;
+    EcsPanel ecs;
+    DebugDrawPanel geometry;
+    auto click = [&](int x) {
+        ui.begin(nullptr);
+        ui.mouse = {.x = float(x), .y = 9, .pressed = true, .inside = true};
+        return ai.draw(ui, {0,0,300,22}, {0,26,660,250}, *runtime, replay, ecs, geometry);
+    };
+    if (click(20) || ecs.selected() != replay.id || !geometry.enabled(Draw::Paths) || click(94) != target)
+        return fail("AI debugger did not select the NPC, overlay or target");
+    if (auto s = runtime->destroyObject(target); !s) return s;
+    if (click(94)) return fail("AI debugger selected an unloaded target");
+    if (auto s = runtime->destroyObject(replay.id); !s) return s;
+    if (click(94) || ecs.selected()) return fail("AI debugger retained a destroyed NPC");
+    return ui.finish();
 }
 
 inline Status checkDebugTools(Surface& ui, Runtime& runtime, auto& play) {
@@ -81,7 +108,7 @@ inline Status checkDebugTools(Surface& ui, Runtime& runtime, auto& play) {
         for (auto p : content.commands[i].points)
             if (p.x < 30 || p.x >= 190 || p.y < 70 || p.y >= 170) return fail("Geometry leaked outside the viewport");
     DebugTools tools;
-    for (auto key : {"CodeDebugger","DebugDraw","ECSDebugger","FrameDebugger","SimulationDebugger"})
+    for (auto key : {"CodeDebugger","DebugDraw","ECSDebugger","FrameDebugger","SimulationDebugger","AIDebugger"})
         if (!tools.show(key)) return fail("Debugger menu command not handled");
     auto& points = tools.code.session.markers;
     points.toggle("x.cpp",3);

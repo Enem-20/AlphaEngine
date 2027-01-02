@@ -110,6 +110,50 @@ inline Status checkWorldDependencies(const std::filesystem::path& root, Scene sc
     return {};
 }
 
+inline Status checkNavigationTool(Surface& ui) {
+    using namespace Authoring;
+    WorldSource source{.name="Walk",.flat=true,.width=10,.height=8};
+    StudioDocument<World::Draft> doc;
+    auto& draft = doc.value;
+    draft.flat = true;
+    draft.scene = source.name;
+    auto& settings = draft.settings;
+    settings.pitch = 1;
+    auto baked = WorldBuilder::bake(source,settings);
+    if (!baked) return fail(baked.error());
+    World::NavigationTool tool;
+    tool.scan(baked->grid);
+    tool.probe(baked->grid,{1,1},true);
+    tool.probe(baked->grid,{8,1},true);
+    if (!tool.canSave() || tool.path().size()!=2 || tool.islands()!=1 || tool.size(1)!=80)
+        return fail("Navigation preview did not follow the open grid");
+    ui.begin(nullptr);
+    ui.mouse = {.x=134,.y=10,.pressed=true,.inside=true};
+    int y{};
+    tool.panel(ui,y,doc,&baked->grid);
+    if (auto s = ui.finish(); !s) return s;
+    tool.hover = WorldTile{4,0};
+    if (tool.click(baked->grid,doc)) return fail("Exclusion committed before picking its second corner");
+    tool.hover = WorldTile{4,7};
+    if (!tool.click(baked->grid,doc) || settings.exclusions.size()!=1)
+        return fail("Navigation exclusion edit failed");
+    auto saved = draft.encode({});
+    World::Hashes hashes;
+    if (!saved || World::Draft::parse(*saved,hashes).value_or(World::Draft{}) != draft)
+        return fail("World navigation exclusions did not round-trip");
+    baked = WorldBuilder::bake(source,settings);
+    if (!baked) return fail(baked.error());
+    tool.scan(baked->grid);
+    tool.probe(baked->grid,{1,1},true);
+    tool.probe(baked->grid,{8,1},true);
+    if (tool.canSave() || !tool.warning() || tool.islands()!=2 || tool.size(1)!=32 ||
+        tool.size(2)!=40 || tool.label(baked->grid,{4,1}) || baked->walkable!=72)
+        return fail("Disconnected navigation islands were still reachable");
+    if (!doc.undo() || !settings.exclusions.empty() || !doc.undo(true) || settings.exclusions.size()!=1)
+        return fail("Navigation exclusion was not a single reversible edit");
+    return {};
+}
+
 inline Status checkWorldEditor(const std::filesystem::path& root) {
     Document doc(root / "assets/scenes.json");
     auto& scene = doc.edit.scene();
@@ -124,6 +168,7 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
     auto runtime = Runtime::create(Config{.workers = 1, .headless = true});
     if (!runtime) return fail(runtime.error());
     Surface ui(*runtime);
+    if (auto s = checkNavigationTool(ui); !s) return s;
     if (auto s = checkRouteTool(*runtime, ui, root); !s) return s;
     StudioFiles files;
     WorldStudio editor;
@@ -141,6 +186,10 @@ inline Status checkWorldEditor(const std::filesystem::path& root) {
     if (auto status = click(735, 410); !status) return status;
     if (auto status = click(258, 20); !status) return status;
     if (auto status = click(338, 20); !status) return status;
+    if (auto status = click(560, 60); !status) return status;
+    if (auto status = click(260, 410); !status) return status;
+    if (auto status = click(735, 410); !status) return status;
+    if (auto status = click(560, 60); !status) return status;
     if (auto status = click(460, 60); !status) return status;
     if (auto status = click(260, 410); !status) return status;
     if (auto status = click(460, 60); !status) return status;

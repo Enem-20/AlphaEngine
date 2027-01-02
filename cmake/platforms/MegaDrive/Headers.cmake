@@ -6,10 +6,11 @@ function(alpha_md_headers root)
         configure_file("src/contracts/${contract}.hpp" "${root}/Alpha/Contracts/${contract}.hpp" COPYONLY)
     endforeach()
     foreach(header IN ITEMS
-            core/Runtime core/Shared core/GameInput core/TextStream core/detail/RuntimeServices
+            core/Runtime core/Shared core/GameInput core/TextStream core/Sequence core/SimulationRandom core/AudioTransition core/Cinematic core/detail/RuntimeServices
             core/detail/RuntimeAccess core/detail/GameBuffer modules/detail/ModuleEntry
             physics/PortablePhysics physics/PortableContact physics/PhysicsScalar
-            resources/detail/GameArenas scene/FixedScene scene/SystemOrder scene/Archetype
+            resources/detail/GameArenas scene/FixedScene scene/SystemOrder scene/Archetype scene/SourceIndex
+            scene/ObjectRef scene/ComponentRef
             scene/detail/TypedScene scene/detail/ObjectCreations scripting/FixedScript
             scripting/detail/ScriptReflection serialization/FixedArchive serialization/FixedSceneSave
             serialization/SaveExtension serialization/detail/FixedBytes serialization/detail/FixedSchema

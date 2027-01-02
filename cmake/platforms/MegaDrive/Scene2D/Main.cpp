@@ -1,4 +1,5 @@
 #include "Bake.hpp"
+#include <Alpha/Engine/Authoring/TileEdits.hpp>
 
 #ifdef ALPHA_SCENE_ADAPTER
 #include ALPHA_SCENE_ADAPTER
@@ -36,7 +37,8 @@ std::string depPath(const fs::path& path) {
     return out;
 }
 
-std::string emit(const Scene& scene, const Bake& bake, std::string name) {
+std::string emit(const Scene& scene, const Bake& bake, std::string name, std::string& video,
+                 std::string& patterns, const fs::path& edits) {
     auto raster = convert(bake.canvas, bake.sprites, bake.palettes);
     require(raster.tiles.size() <= bake.tileLimit, "Tile patterns overlap reserved VRAM");
     auto mask = bake.collision(scene);
@@ -51,6 +53,21 @@ std::string emit(const Scene& scene, const Bake& bake, std::string name) {
         code += "};\n";
     };
     unsigned colors = 16 * (bake.palettes + !bake.actors.empty());
+    using Alpha::Authoring::TileEdits;
+    auto source = TileEdits::from(raster, colors);
+    patterns = source.encode();
+    if (!edits.empty()) {
+        TileEdits edited;
+        require(edited.decode(contents(edits)), "Invalid pattern file " + edits.string());
+        require(source.accepts(edited), "The converted tiles changed. Rebase or move " + edits.string());
+        std::copy(edited.colors.begin(), edited.colors.end(), raster.colors.begin());
+        raster.tiles = std::move(edited.tiles);
+    }
+    // Export the converted counts, adapter reservation and exact CRAM words
+    // for the editor. None of this report is included in the ROM.
+    video = "MDVIDEO1 " + num(raster.tiles.size()) + " " + num(bake.tileLimit) + " " + num(colors);
+    for (unsigned i = 0; i < colors; ++i) video += " " + num(raster.colors[i]);
+    video += '\n';
     code += "inline constexpr MD::Word colors[]{";
     values(raster.colors, colors);
     code += "inline constexpr MD::Tile tiles[]{\n";
@@ -73,7 +90,12 @@ std::string emit(const Scene& scene, const Bake& bake, std::string name) {
             code += "{" + num(a.id) + "u," + num(a.x) + "," + num(a.y) + "," + num(a.anchorX) + "," +
                     num(a.anchorY) + "," + num(attr) + "," + num(a.frames) + "},\n";
         }
-        code += "};\n";
+        code += "};\n"
+                "inline constexpr const MD::TileActor* actor(unsigned id) { return MD::TileActors<actors>::find(id); }\n"
+                "template<unsigned Id> consteval const MD::TileActor* actor() { return MD::TileActors<actors>::find<Id>(); }\n";
+    } else {
+        code += "inline constexpr const MD::TileActor* actor(unsigned) { return nullptr; }\n"
+                "template<unsigned> consteval const MD::TileActor* actor() { return nullptr; }\n";
     }
     code += "inline constexpr MD::TileScene2D scene{colors,tiles,cells,";
     code += mask.empty() ? "nullptr," : "collision,";
@@ -88,7 +110,8 @@ std::string emit(const Scene& scene, const Bake& bake, std::string name) {
 
 int main(int argc, char** argv) try {
     using namespace Scene2D;
-    require(argc == 5, "Usage: AlphaScene2D assets scene.json namespace output.hpp");
+    require(argc >= 5 && argc <= 8,
+            "Usage: AlphaScene2D assets scene.json namespace output.hpp [output.mdvideo [source.mdtiles [patch.mdedit]]]");
     std::string name = argv[3];
     require(!name.empty() && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
             == std::string::npos && !(name[0] >= '0' && name[0] <= '9'), "Invalid scene namespace");
@@ -98,10 +121,13 @@ int main(int argc, char** argv) try {
     prepare(scene, bake);
     bake.compose(scene, assets);
     finish(scene, bake);
-    auto code = emit(scene, bake, name);
+    std::string video, patterns;
+    auto code = emit(scene, bake, name, video, patterns, argc == 8 ? argv[7] : "");
     std::string deps = depPath(argv[4]) + ": " + depPath(argv[2]);
     for (const auto& path : assets.inputs) deps += " " + depPath(path);
     write(std::string(argv[4]) + ".d", deps + "\n");
+    if (argc >= 6) write(argv[5], video);
+    if (argc >= 7) write(argv[6], patterns);
     write(argv[4], code);
 } catch (const std::exception& error) {
     std::fprintf(stderr, "Scene2D: %s\n", error.what());

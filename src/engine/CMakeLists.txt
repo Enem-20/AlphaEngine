@@ -24,6 +24,7 @@ foreach(header IN ITEMS
         authoring/WorldBuilder.hpp
         authoring/WorldScene.hpp
         authoring/SceneLighting.hpp
+        authoring/SaveInspector.hpp
         authoring/AssetPaths.hpp
         authoring/NetworkTemplates.hpp
         authoring/AssetPlacement.hpp
@@ -52,6 +53,7 @@ foreach(header IN ITEMS
         authoring/Origin.hpp
         authoring/PlaySession.hpp
         authoring/SimulationInfo.hpp
+        authoring/SimulationArchive.hpp
         authoring/SimulationBinding.hpp
         authoring/SimulationTimeline.hpp
         authoring/PreviewModel.hpp
@@ -72,6 +74,7 @@ foreach(header IN ITEMS
         authoring/ShaderFallback.hpp
         authoring/ShaderReflection.hpp
         authoring/SpriteData.hpp
+        authoring/TileEdits.hpp
         authoring/SpriteFiles.hpp
         authoring/SpriteSlicer.hpp)
     cmake_path(GET header FILENAME name)
@@ -90,6 +93,8 @@ foreach(header IN ITEMS
         scene/detail/SceneArchive.hpp
         modules/detail/ModuleService.hpp
         core/HotReload.hpp
+        core/FrameRecorder.hpp
+        core/RemoteProfiler.hpp
         core/ModuleSettings.hpp
         core/detail/SettingsHints.hpp
         graphics/AnimationFile.hpp
@@ -135,6 +140,7 @@ foreach(header IN ITEMS
         serialization/Document.hpp
         serialization/Formats.hpp
         serialization/SaveFile.hpp
+        serialization/VersionedSave.hpp
         serialization/Serialization.hpp
         threading/Jobs.hpp)
     string(REGEX REPLACE "^[^/]+/(.*)$" "\\1" name "${header}")
@@ -181,11 +187,13 @@ if(ALPHA_STATIC_ENGINE)
             set(discard LINKER:--gc-sections)
         endif()
     endif()
-    target_compile_options(AlphaSDK INTERFACE "$<$<CONFIG:MinSizeRel>:${sections}>")
-    target_link_options(AlphaEngine INTERFACE "$<$<CONFIG:MinSizeRel>:${discard}>")
+    # Retain optional code only if the final static consumer actually uses
+    # it. Keep full symbols/section grouping for the debugging profiles.
+    target_compile_options(AlphaSDK INTERFACE "$<$<CONFIG:Release,MinSizeRel>:${sections}>")
+    target_link_options(AlphaEngine INTERFACE "$<$<CONFIG:Release,MinSizeRel>:${discard}>")
     foreach(archive IN ITEMS AlphaThreadManagement ResourceManagement AlphaJson AlphaResolver ufbx)
         if(TARGET ${archive})
-            target_compile_options(${archive} PRIVATE "$<$<CONFIG:MinSizeRel>:${sections}>")
+            target_compile_options(${archive} PRIVATE "$<$<CONFIG:Release,MinSizeRel>:${sections}>")
         endif()
     endforeach()
 else()
@@ -220,6 +228,8 @@ target_sources(AlphaEngine PRIVATE
     serialization/SaveFile.cpp
     threading/Jobs.cpp)
 add_library(Alpha::Engine ALIAS AlphaEngine)
+option(ALPHA_TRACE_JOBS "Enable opt-in profiler timings for synchronous job dispatches" ${ALPHA_BUILD_EDITOR})
+set_property(SOURCE threading/Jobs.cpp APPEND PROPERTY COMPILE_DEFINITIONS "ALPHA_TRACE_JOBS=$<BOOL:${ALPHA_TRACE_JOBS}>")
 target_include_directories(AlphaEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(AlphaEngine PRIVATE ALPHA_BUILTIN_UI=$<BOOL:${ALPHA_BUILD_UI}>)
 if(ALPHA_DOCUMENT_FORMATS)

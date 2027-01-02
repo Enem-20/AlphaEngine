@@ -2,6 +2,7 @@
 #include "AudioAssets.hpp"
 #include "EditorProject.hpp"
 #include "Surface.hpp"
+#include <Alpha/Engine/AudioTransition.hpp>
 #include <cstdio>
 
 namespace Editor {
@@ -52,8 +53,12 @@ class AudioMonitor {
 
 class AudioStudio {
     using File = Authoring::AudioMixerDocument;
-    AudioAssets assets_;
-    AudioMixer mixer_;
+    AudioAssets assets_, otherAssets_;
+    AudioMixer mixer_, otherMixer_, preview_;
+    AudioTransition<AudioMixer> transition_;
+    unsigned fadeMs_{1000};
+    float fractionalMs_{};
+    bool alternate_{};
     AudioMonitor monitor_;
     std::vector<std::filesystem::path> sources_;
     Authoring::AudioClipImport clip_;
@@ -82,7 +87,26 @@ class AudioStudio {
     void save() {
         auto status = assets_.save(mixer_);
         if (status) dirty_ = confirm_ = false;
-        report(std::move(status), "Saved assets/audio/main.mixer.json and main.mix");
+        report(std::move(status), alternate_ ? "Saved alternate.mixer.json and alternate.mix" :
+                                             "Saved main.mixer.json and main.mix");
+    }
+    void switchMix() {
+        if (dirty_) return report(fail("Save this mixer before switching states"));
+        if (!transition_.active()) preview_ = mixer_;
+        if (!transition_.start(preview_, otherMixer_, fadeMs_)) return report(fail("Invalid transition"));
+        fractionalMs_ = 0;
+        std::swap(assets_, otherAssets_);
+        std::swap(mixer_, otherMixer_);
+        alternate_ = !alternate_;
+        report({}, alternate_ ? "Editing alternate.mix" : "Editing main.mix");
+    }
+    void fadeControls(Surface& ui) {
+        if (ui.button({146,5,81,25}, "Main A", !alternate_) && alternate_) switchMix();
+        if (ui.button({231,5,81,25}, "Alt B", alternate_) && !alternate_) switchMix();
+        if (ui.button({321,5,25,25}, "-", false, fadeMs_ > 0)) fadeMs_ -= 250;
+        ui.text({350,5,115,25}, "Fade " + number(float(fadeMs_) * .001f) + " s",
+                transition_.active() ? Palette::success : Palette::secondary);
+        if (ui.button({465,5,25,25}, "+", false, fadeMs_ < 10000)) fadeMs_ += 250;
     }
     static std::string number(float v) {
         char text[24];
@@ -185,7 +209,14 @@ class AudioStudio {
         y += 30;
         acoustics::Path path({}, position_, AudioSource{});
         if (wall_) path.wall({AudioWall{.width = .2f, .height = 4, .depth = 6}, Transform{{1.5f, 0, 0}}});
-        auto mix = path.mix(mixer_.route(group), clip_.rate, 1);
+        if (transition_.active() && dt > 0) {
+            fractionalMs_ += std::min(dt, 10.f) * 1000;
+            const auto ticks = unsigned(fractionalMs_);
+            fractionalMs_ -= float(ticks);
+            transition_.advance(preview_, ticks);
+        }
+        const auto& audible = transition_.active() ? preview_ : mixer_;
+        auto mix = path.mix(audible.route(group), clip_.rate, 1);
         if (auto s = monitor_.tick(mix, dt, repeat_); !s) report(std::move(s));
         ui.text({x, y, w, 22},
                 std::string(File::names[group + 1]) + "     Direct + reflection    " +
@@ -208,7 +239,10 @@ class AudioStudio {
 
   public:
     Status open(std::filesystem::path root, const std::filesystem::path& path, StudioFiles* files) {
-        if (auto result = assets_.open(std::move(root), path, files, mixer_); !result) return result;
+        alternate_ = path == root / File::alternate;
+        if (auto result = assets_.open(root, path, files, mixer_); !result) return result;
+        const auto other = root / (alternate_ ? File::source : File::alternate);
+        if (auto result = otherAssets_.open(root, other, files, otherMixer_); !result) return result;
         sources_ = assets_.sources();
         select(0);
         open_ = true;
@@ -240,7 +274,7 @@ class AudioStudio {
             if (error_) ui.text({16, y + 44, w - 32, 24}, message_, Palette::error);
             return;
         }
-        ui.text({10, 5, w - 186, 25}, dirty_ ? "Audio Mixer    main *" : "Audio Mixer    main", Palette::heading);
+        ui.text({10, 5, w - 186, 25}, dirty_ ? "Audio Mixer *" : "Audio Mixer", Palette::heading);
         if (ui.button({w - 166, 5, 75, 25}, "Save", true)) save();
         if (ui.button({w - 86, 5, 75, 25}, "Close") || (window && window->isKeyPressed(Key::Escape))) {
             monitor_.stop();
@@ -254,6 +288,7 @@ class AudioStudio {
             ui.text({12, 50, w - 24, 25}, "Resize the window to edit the mixer (680 x 550).");
             return;
         }
+        fadeControls(ui);
         for (unsigned i = 0; i <= AudioMixer::groups; ++i) {
             int step = (w - 12) / 5;
             strip(ui, {8 + int(i) * step, 40, step - 5, 291}, i);

@@ -12,6 +12,9 @@ namespace Gameplay::Layout {
 struct PredictionSettings {
     unsigned schema{};
     Net::PredictionStep step{};
+#if ALPHA_PLAY_MODULE
+    bool host{};
+#endif
 };
 // Lives inside the scene instance so a failed activation drops both the
 // candidate bindings and its transport, leaving the previous instance intact.
@@ -49,6 +52,9 @@ public:
         return plan_.find(runtime, memberId, templateId);
     }
     Status input(Vec3 axes) {
+#if ALPHA_PLAY_MODULE
+        if (session_.hosting()) return prediction_.hostInput(axes);
+#endif
         if (!client_) return fail("Network input requires a client session");
         return prediction_.input(axes);
     }

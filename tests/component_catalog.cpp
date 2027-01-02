@@ -85,6 +85,12 @@ static void checkIteration() {
         MUST(scoped.emplace<int>("scope", 13));
         auto* temporary = MUST(game.createObject("temporary"));
         MUST(temporary->addComponent(Rectangle{1, 2}));
+        MUST(game.withGameView(false, false, nullptr, [&] {
+            CHECK(!game.gameViewVisible() && frame != &game.draw());
+            CHECK(game.findObject(temporary->id()) == temporary);
+            return game.tick(.016f, true);
+        }));
+        CHECK(game.gameViewVisible() && frame == &game.draw());
         CHECK_ERROR(game.endGameScope());
         MUST(game.deserializeGame(initial));
         MUST(game.endGameScope());

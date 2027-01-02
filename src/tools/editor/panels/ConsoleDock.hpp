@@ -80,7 +80,7 @@ class ConsoleDock {
     }
     void content(Box box, Window* window) {
         if (tab_ == "Debug") debugBox_ = box;
-        else if (tab_ == "Profiler") profiler_.draw(ui_, box);
+        else if (tab_ == "Profiler") profiler_.draw(ui_, box, window);
         else if (tab_ == "Terminal") {
             if (!windows_.placeholder(ui_, tab_, box)) terminal_.draw(ui_, box, directory_);
         }
@@ -161,7 +161,9 @@ public:
         return windows_.draw(runtime, ui_, dt, content, [&](auto name) { activate(name); });
     }
     Box debugBox() const { return debugBox_; }
-    [[nodiscard]] auto profile(Alpha::Engine::Runtime& runtime) { return profiler_.frame(runtime); }
+    [[nodiscard]] auto profile(Alpha::Engine::Runtime& runtime, std::string_view scene = {}, bool unsaved = false) {
+        return profiler_.frame(runtime, scene, unsaved);
+    }
     auto profilePlay(Alpha::Engine::Runtime& runtime, const auto& play, auto&& tick) {
         return profiler_.world().tick(ui_, runtime, play.playing(), !play.paused || play.step, tick);
     }
@@ -248,7 +250,7 @@ public:
             standalone(consoleBox, window, !terminalVisible && !frame.drawing.terminalDock, profilerBox.w <= 0);
         else drawConsole(consoleBox, false, window);
         drawConsole(frame.pane("Output"), true, window);
-        profiler_.draw(ui_, profilerBox);
+        profiler_.draw(ui_, profilerBox, window);
         if (terminalVisible && !windows_.placeholder(ui_, "Terminal", terminalBox)) {
             if (!dockedTerminal_ && !modal)
                 terminal_.activate();

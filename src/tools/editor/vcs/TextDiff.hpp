@@ -8,6 +8,7 @@
 namespace Editor::Vcs {
 // Owns offsets only. The immutable revision contents stay with the comparison.
 class TextDiff {
+    friend class TextMerge;
     struct Pair {
         int a{}, b{};
         unsigned offset{};
@@ -25,12 +26,21 @@ class TextDiff {
     std::vector<int> hunks_;
     int first_{}, column_{}, columns_{}, added_{}, removed_{}, active_{-1};
     bool bytes_{};
-    void split();
+    void split(bool measure = true);
     void align();
     void highlight();
     void changed(int a, int endA, int b, int endB);
     std::string line(int side, int index, int width) const;
 
+    // Byte offsets in the ancestor, including the exact line terminators.
+    // Replacement views borrow their storage from the supplied revision.
+    struct Edit {
+        std::size_t begin{}, end{};
+        unsigned line{};
+        std::string_view replacement;
+    };
+    static bool mergeable(std::string_view bytes);
+    static std::vector<Edit> edits(std::string_view ancestor, std::string_view revision);
   public:
     void load(std::string_view a, std::string_view b);
     void draw(Surface&, Box);

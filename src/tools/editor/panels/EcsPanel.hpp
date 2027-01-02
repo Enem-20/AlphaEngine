@@ -232,6 +232,13 @@ class EcsPanel {
     void blur() { typing_ = false; edit_.cancel(); }
     bool typing() const { return typing_ || edit_.editing(); }
     std::uint64_t selected() const { return selected_; }
+    void focusEntity(std::uint64_t id) {
+        if (id == selected_ && filter_.text.empty()) return;
+        blur();
+        filter_ = {};
+        first_ = left_ = 0;
+        select(id);
+    }
     void events(const std::vector<TextInput::Input>& events, Window* window) {
         if (edit_.editing()) return edit_.events(events, window);
         for (const auto& event : events) {

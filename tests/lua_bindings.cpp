@@ -29,6 +29,18 @@ static_assert(detail::native::function<^^ParallelMath::twice>("twice").concurren
               NativeConcurrency::Concurrent);
 static_assert(detail::native::function<^^Health::damage>("damage").concurrency ==
               NativeConcurrency::Automatic);
+
+struct NativeFields {
+    NativeFields() = delete;
+    int x, y;
+    int* ignored;
+};
+static_assert([] {
+    constexpr auto& fields = detail::native::functionTable<NativeFields>;
+    constexpr auto type = detail::native::describe<NativeFields>("NativeFields");
+    return fields.size() == 4 && type.functionCount == fields.size() && type.functions == fields.data() &&
+           fields[0].score == fields[2].score && fields[1].score == fields[3].score;
+}());
 #endif
 
 struct Profile {

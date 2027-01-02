@@ -101,16 +101,19 @@ class WorldBindings {
         focus = none;
 #if ALPHA_PS1
         if (level.count > GameLimits::objects || !indices_.resize(total)) return fail("World object budget exceeded");
-        for (unsigned i = 0; i < level.count; ++i) {
-            if (!level.sourceIds[i]) return fail("Invalid source ID");
-            for (unsigned j = 0; j < i; ++j)
-                if (level.sourceIds[i] == level.sourceIds[j]) return fail("Duplicate source ID");
-        }
         auto resolve = [&](unsigned id) {
+            if constexpr (requires { level.sourceSlot(id); }) {
+                const auto slot = level.sourceSlot(id);
+                return slot < level.count ? slot : none;
+            }
             for (unsigned i = 0; i < level.count; ++i)
                 if (level.sourceIds[i] == id) return i;
             return none;
         };
+        for (unsigned i = 0; i < level.count; ++i) {
+            if (!level.sourceIds[i]) return fail("Invalid source ID");
+            if (resolve(level.sourceIds[i]) != i) return fail("Duplicate source ID");
+        }
 #else
         indices_.resize(total);
         std::unordered_map<unsigned, unsigned> lookup;
@@ -411,8 +414,12 @@ class SceneWorld {
     Status track(unsigned key, auto& object) requires lifecycle {
         if (!world_ || switching_) return fail("No active world");
         const auto& level = scenes_->currentLevel();
-        for (unsigned i = 0; i < level.count; ++i)
-            if (level.sourceIds[i] == key) return fail("Traveller key is an authored ID");
+        if constexpr (requires { level.sourceSlot(key); }) {
+            if (level.sourceSlot(key) < level.count) return fail("Traveller key is an authored ID");
+        } else {
+            for (unsigned i = 0; i < level.count; ++i)
+                if (level.sourceIds[i] == key) return fail("Traveller key is an authored ID");
+        }
         for (unsigned i = level.count; i < scenes_->objectCount(); ++i)
             if (scenes_->object(*runtime_, i) == &object)
                 return objects_.track(key, ~0u, object, *world_);

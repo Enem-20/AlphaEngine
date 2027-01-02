@@ -2,10 +2,7 @@
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/NetworkMonitor.hpp>
 #include <Alpha/Engine/SecureDatagram.hpp>
-#if defined(_WIN32)
-#include <fcntl.h>
-#include <io.h>
-#endif
+#include "../../tools/server/ServerLaunch.hpp"
 #if ALPHA_MULTIPLAYER_RENDERER
 #include "View.hpp"
 #endif
@@ -33,11 +30,7 @@ void report(const Net::Metrics& m) {
                 m.worldObjects, m.delayed, m.simulatedDrops);
 }
 
-Status publish(std::string_view line) {
-    if (line.empty() || std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||
-        std::fputc('\n', stdout) == EOF || std::fflush(stdout)) return fail("Network monitor output unavailable");
-    return {};
-}
+using Alpha::Server::publish;
 
 Status serve(Runtime& runtime, SecureDatagram& socket, Arena::Game game, unsigned ticks, bool monitor) {
     Arena::Server server;
@@ -115,29 +108,15 @@ bool number(std::string_view text, unsigned& value) {
     return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
-// Local editor sessions use a private stdin pipe, one slot byte and 32
-// binary bytes per player. No key in an argument, scene or profile record.
-Status readKeys(Net::SceneCredentials& keys, bool client, unsigned& player) {
-#if defined(_WIN32)
-    if (_setmode(_fileno(stdin), _O_BINARY) == -1) return fail("Cannot open key pipe");
-#endif
-    unsigned slots{};
-    for (int index; (index = std::fgetc(stdin)) != EOF;) {
-        if (index < 1 || index > 8 || (slots & (1u << index)) || (client && slots))
-            return fail("Invalid key slot in editor session");
-        Net::scene_security::Key key;
-        const auto bytes = std::fread(key.data(), 1, key.size(), stdin);
-        auto result = bytes == key.size() ? keys.set(unsigned(index), key) : Status(fail("Incomplete editor key"));
-        Net::scene_security::clear(key);
-        if (!result) return result;
-        slots |= 1u << index;
-        if (client) player = unsigned(index);
-    }
-    if (!slots || std::ferror(stdin)) return fail("Missing editor keys");
-    return {};
-}
-
 Status run(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) != "--project") continue;
+#if ALPHA_PROJECT_HOST
+        return Alpha::Server::runProject(argc, argv);
+#else
+        return fail("Project hosting requires the desktop authoring SDK");
+#endif
+    }
     const bool monitor = argc > 1 && std::string_view(argv[argc - 1]) == "--profile";
     if (monitor) --argc;
     const bool fromPipe = argc > 1 && std::string_view(argv[argc - 1]) == "--keys-stdin";
@@ -173,7 +152,7 @@ Status run(int argc, char** argv) {
         unsigned player = 1;
         Net::SceneCredentials keys;
         if (fromPipe) {
-            if (auto s = readKeys(keys, client, player); !s) return s;
+            if (auto s = Alpha::Server::readKeys(keys, client, player); !s) return s;
         } else if (client) {
             const auto* slot = std::getenv("ALPHA_NETWORK_PLAYER");
             if (slot && (!number(slot, player) || !player || player > 8)) return fail("Invalid ALPHA_NETWORK_PLAYER");

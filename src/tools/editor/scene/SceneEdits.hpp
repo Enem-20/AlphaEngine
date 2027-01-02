@@ -1,4 +1,5 @@
 #pragma once
+#include "ObjectReferences.hpp"
 #include "Project.hpp"
 namespace Editor {
 struct SceneEdits {
@@ -124,7 +125,7 @@ struct SceneEdits {
         e.page = 0;
         return true;
     }
-    Result<int> duplicate(const Object* placement = nullptr) {
+    Result<int> duplicate(const Object* placement = nullptr, std::span<const ComponentSource> sources = {}) {
         if (protectedSelection()) return fail("Cannot duplicate the Origin root");
         auto& e = document_.edit;
         auto next = e.scene();
@@ -134,6 +135,8 @@ struct SceneEdits {
         if (auto status = links.resolve(next.objects); !status)
             return fail("Cannot duplicate invalid hierarchy: " + status.error());
         std::vector<int> copies;
+        std::unordered_map<int, int> copiedIds;
+        const bool references = std::ranges::any_of(sources, [](const auto& s) { return !s.objectReferences.empty(); });
         int pivot = -1;
         const auto* anchor = e.object();
         if (placement && (!anchor || placement->spatial() != anchor->spatial()))
@@ -141,7 +144,7 @@ struct SceneEdits {
         for (int root : links.roots(selected)) {
             if (placement && next.objects[root].spatial() != anchor->spatial())
                 return fail("Select objects in the same coordinate space");
-            const int index = next.copyBranch(root, !placement);
+            const int index = next.copyBranch(root, !placement, references ? &copiedIds : nullptr);
             if (index < 0)
                 return fail("Cannot duplicate invalid hierarchy");
             if (root == e.index) pivot = index;
@@ -149,6 +152,7 @@ struct SceneEdits {
         }
         if (copies.empty())
             return -1;
+        remapObjectReferences(next, e.scene().objects.size(), copiedIds, sources);
         if (placement) {
             // Apply the same translation to each copied branch. A 2D overlay
             // attached to a 3D parent (and vice versa) has its own space.

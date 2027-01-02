@@ -2,6 +2,7 @@
 #include "WidgetParser.hpp"
 #include "WidgetGeometry.hpp"
 #include "WidgetFields.hpp"
+#include <Alpha/Engine/WidgetTree.hpp>
 #include <Alpha/Engine/Authoring/JsonSource.hpp>
 #include <Alpha/Engine/Authoring/LuaTokens.hpp>
 #include <charconv>
@@ -177,6 +178,15 @@ class WidgetSource {
         }
         if (WidgetFields::text(key, named_)) {
             if (input.contains('\0')) return fail("Use text without null characters.");
+            if (!named_ && !input.empty()) {
+                if ((key == "id" || key == "screen") && input.contains('#'))
+                    return fail("Use a name without #.");
+                if (key == "readFrom" || key == "writeTo") {
+                    UI::WidgetLink link;
+                    if (!link.parse(1, kind(i).c_str(), key == "writeTo", input))
+                        return fail("Use screen#id.Component.field or localField=screen#id.Component.field.");
+                }
+            }
             if (named_ && key == "sprite" && !input.empty() &&
                 (!input.starts_with("ui/") || input.contains("..") || input.contains('\\')))
                 return fail("Use a path under ui/ without '..', for example ui/icon.png.");
@@ -190,6 +200,11 @@ class WidgetSource {
         }
         double n{};
         const bool number = numeric(input, n);
+        if (!named_ && key.starts_with("tween")) {
+            if (!number || !UI::WidgetTween{}.set(key, n))
+                return fail("Use an offset within +/-16384, a duration of 0-65535 ms or a listed option.");
+            return {};
+        }
         if (named_ && (key == "anchorMin" || key == "anchorMax" || key == "pivot")) {
             if (!number || n < 0 || n > 1) return fail("Use a number from 0 to 1.");
             if (key == "pivot" || axis < 0) return {};
@@ -238,6 +253,28 @@ class WidgetSource {
                         return fail("Bound property. Edit in source");
                 } else if (!numeric(s, number))
                     return fail("Bound property. Edit in source");
+            }
+            if (!named_ && v.empty() && (key == "id" || key == "screen" || key == "readFrom" || key == "writeTo")) {
+                if (field == n.fields.end()) continue;
+                if (changes.size() != 1) return fail("Clear one binding at a time");
+                // Remove only an ordinary literal assignment. Never erase script expressions or comments.
+                const auto separator = text_.find_last_not_of(" \t\n\r", field->second.begin - 1);
+                if (separator == text_.npos || text_[separator] != (lua_ ? '=' : ':'))
+                    return fail("Edit the binding in source");
+                const auto name = lua_ ? key : quote(key);
+                const auto last = text_.find_last_not_of(" \t\n\r", separator - 1);
+                if (last == text_.npos || last + 1 < name.size()) return fail("Edit the binding in source");
+                auto begin = last + 1 - name.size();
+                if (text_.compare(begin, name.size(), name)) return fail("Edit the binding in source");
+                auto end = text_.find_first_not_of(" \t\n\r", field->second.end);
+                const auto previous = text_.find_last_not_of(" \t\n\r", begin - 1);
+                if (end == text_.npos || previous == text_.npos) return fail("Edit the binding in source");
+                if (text_[end] == ',' || text_[end] == ';') ++end;
+                else if (text_[previous] == ',' || text_[previous] == ';') begin = previous;
+                else if (text_[previous] != '{') return fail("Edit the binding in source");
+                auto copy = text_;
+                copy.erase(begin, end - begin);
+                return copy;
             }
             auto encoded = string ? quote(named_ && WidgetFields::color(key, true) && v.size() == 7 ? v + "ff" : v) : v;
             if (named_ && ((key == "padding" && n.kind != "Group" && !UI::Arrangement::accepts(n.kind)) ||

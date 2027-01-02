@@ -56,6 +56,20 @@ struct Draft {
                                       {"rules", std::move(rules)},
                                       {"routes", std::move(paths)},
                                       {"outputs", std::move(outputs)}};
+        if (!settings.exclusions.empty()) {
+            Array areas;
+            for (const auto& cut : settings.exclusions) {
+                if (!cut.valid()) return fail("Invalid navigation exclusion");
+                Alpha::Json::Object area{{"x0",cut.x0},{"z0",cut.z0},{"x1",cut.x1},{"z1",cut.z1}};
+                if (cut.elevation != WorldPoint::automatic) {
+                    area["y"] = cut.elevation;
+                    area["tolerance"] = cut.tolerance;
+                }
+                areas.emplace_back(std::move(area));
+            }
+            document["version"] = 2;
+            document.emplace("exclusions",std::move(areas));
+        }
         if (!forecast.empty()) document.emplace("forecast", std::move(forecast));
         return Codec{}.serialize(document);
     }
@@ -76,13 +90,28 @@ struct Draft {
         };
         auto array = [](const Value* v) { return v ? v->getIf<Array>() : nullptr; };
         auto scene = doc->find("scene"), flat = doc->find("flat");
-        if (integer(doc->find("version")) != 1 || !scene || !scene->getIf<std::string>() || !flat ||
+        const int version = integer(doc->find("version"));
+        if ((version != 1 && version != 2) || !scene || !scene->getIf<std::string>() || !flat ||
             !flat->getIf<bool>())
             return fail("Invalid world document");
         Draft d;
         d.scene = *scene->getIf<std::string>();
         d.flat = *flat->getIf<bool>();
         auto& s = d.settings;
+        if (version == 2 || doc->find("exclusions")) {
+            auto areas = array(doc->find("exclusions"));
+            if (!areas || areas->size() > WorldExclusion::limit) return fail("Invalid exclusion list");
+            for (const auto& area : *areas) {
+                WorldExclusion cut{number(area.find("x0")),number(area.find("z0")),
+                                   number(area.find("x1")),number(area.find("z1"))};
+                if (auto* y = area.find("y")) {
+                    cut.elevation = number(y);
+                    cut.tolerance = number(area.find("tolerance"));
+                }
+                if (!cut.valid()) return fail("Invalid navigation exclusion");
+                s.exclusions.push_back(cut);
+            }
+        }
         s.pitch = number(doc->find("cell"));
         s.radius = number(doc->find("radius"));
         s.height = number(doc->find("height"));

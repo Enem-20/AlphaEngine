@@ -42,6 +42,62 @@ struct WorldRule {
     Residency residency{};
     bool operator==(const WorldRule&) const = default;
 };
+// An authoring mask removes cell centres inside a half-open world-space
+// rectangle. It need not create a scene object or a runtime obstacle.
+struct WorldExclusion {
+    float x0{}, z0{}, x1{}, z1{};
+    float elevation{WorldPoint::automatic}, tolerance{};
+    bool operator==(const WorldExclusion&) const = default;
+    bool valid() const {
+        return x0 >= -1.01e7f && x1 <= 1.01e7f && x0 < x1 &&
+               z0 >= -1.01e7f && z1 <= 1.01e7f && z0 < z1 &&
+               (elevation == WorldPoint::automatic ? tolerance == 0 : std::abs(elevation) <= 1.e7f) &&
+               tolerance >= 0 && tolerance <= 10000;
+    }
+    static constexpr unsigned limit = 256;
+
+    static Status apply(WorldGrid& grid, std::span<const WorldExclusion> areas) {
+        if (areas.empty()) return {};
+        if (areas.size() > limit) return fail("Too many navigation exclusions");
+        std::vector<unsigned char> blocked(grid.heights.size());
+        unsigned work{};
+        for (const auto& area : areas) {
+            if (!area.valid()) return fail("Invalid navigation exclusion");
+            const auto first = grid.at({std::clamp(area.x0,-1.e7f,1.e7f),std::clamp(area.z0,-1.e7f,1.e7f)});
+            const auto last = grid.at({std::clamp(area.x1,-1.e7f,1.e7f),std::clamp(area.z1,-1.e7f,1.e7f)});
+            for (int z = std::max(first.z,grid.begin.z); z <= std::min(last.z,grid.end.z-1); ++z) {
+                for (int x = std::max(first.x,grid.begin.x); x <= std::min(last.x,grid.end.x-1); ++x) {
+                    const auto point = grid.center({x,z});
+                    if (point.x < area.x0 || point.x >= area.x1 || point.z < area.z0 || point.z >= area.z1) continue;
+                    const int col = grid.column({x,z});
+                    for (int i = grid.first(col); i < grid.first(col+1); ++i) {
+                        if (++work > 8'000'000) return fail("Too many overlapping navigation exclusions");
+                        if (area.elevation == WorldPoint::automatic ||
+                            std::abs(grid.heights[i] - area.elevation) <= area.tolerance) blocked[i] = 1;
+                    }
+                }
+            }
+        }
+        // Keep each column sorted for nearest() and keep one sentinel in
+        // empty columns. A cut on a bridge must preserve the floor below.
+        const auto columns = grid.width() * (grid.end.z - grid.begin.z);
+        int write{};
+        grid.maxLayers = 1;
+        for (int column = 0; column < columns; ++column) {
+            const int first = grid.first(column), last = grid.first(column+1);
+            const int begin = write;
+            for (int i = first; i < last; ++i)
+                if (!blocked[i]) grid.heights[write++] = grid.heights[i];
+            if (write == begin) grid.heights[write++] = WorldGrid::absent;
+            if (!grid.offsets.empty()) grid.offsets[column] = begin;
+            grid.maxLayers = std::max(grid.maxLayers,unsigned(write-begin));
+        }
+        if (grid.maxLayers == 1) grid.offsets.clear();
+        else grid.offsets.back() = write;
+        grid.heights.resize(write);
+        return {};
+    }
+};
 struct WorldSettings {
     float pitch{.5f}, radius{.25f}, height{1.8f}, step{.35f}, slope{45}, margin{1};
     unsigned side{16}, budget{32768};
@@ -49,8 +105,11 @@ struct WorldSettings {
     unsigned ram{64u << 20}, vram{64u << 20}, psRam{128u << 10}, psVram{256u << 10};
     unsigned state{8u << 20}, psState{32u << 10};
     unsigned assetOperations{2}, assetMicros{};
+    std::vector<WorldExclusion> exclusions;
     bool operator==(const WorldSettings&) const = default;
     bool valid() const {
+        if (exclusions.size() > WorldExclusion::limit || !std::ranges::all_of(exclusions, &WorldExclusion::valid))
+            return false;
         if (!assetOperations || assetOperations > 64 || assetMicros > 1000000) return false;
         for (auto n : {ram, vram, psRam, psVram, state, psState})
             if (!n || n > 0x40000000u) return false;
@@ -277,6 +336,7 @@ class WorldBuilder {
             }
         if (!surfaces.resolve(grid, int(count), s.height, limit))
             return fail("Map exceeds 262144 navigation surfaces. Increase Cell");
+        if (auto status = WorldExclusion::apply(grid, s.exclusions); !status) return fail(status.error());
         return grid;
     }
 

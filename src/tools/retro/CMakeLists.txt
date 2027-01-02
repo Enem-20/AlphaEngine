@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.28)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(AlphaRetroProfile LANGUAGES CXX)
+endif()
+
+add_executable(AlphaRetroProfile Main.cpp)
+target_compile_features(AlphaRetroProfile PRIVATE cxx_std_20)
+target_link_libraries(AlphaRetroProfile PRIVATE ${CMAKE_DL_LIBS})
+set_target_properties(AlphaRetroProfile PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+install(TARGETS AlphaRetroProfile RUNTIME DESTINATION bin)

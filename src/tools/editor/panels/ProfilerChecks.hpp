@@ -1,14 +1,103 @@
 #pragma once
 
 #include "ProfileExport.hpp"
+#include "ProfileAnalysis.hpp"
+#include "ProfileBuild.hpp"
+#include "ProfileBudget.hpp"
+#include <Alpha/Engine/RemoteProfiler.hpp>
 #include <Alpha/Engine/FrameProfiler.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <new>
 #include <thread>
 
 namespace Editor {
+inline Alpha::Engine::Status checkProfileAnalysis() {
+    using namespace Alpha::Engine;
+    const auto build = ProfileBuild::parse(
+        "0\t900\t1\tCMakeFiles/demo.dir/a.cpp.o\ta\n"
+        "0\t50\t2\tCMakeFiles/demo.dir/a.cpp.o\tb\r\n"
+        "1\t101\t3\tsecond file.obj\tca\n"
+        "101\t300\t4\tbin/Game\t2\n"
+        "300\t380\t0\tlib/engine.so.2\t2\n"
+        "100\t110\t1\tlib/core.a\t2\n"
+        "20\t10\t1\tinvalid.o\t2\n"
+        "1\t3\t2\tCMakeFiles/GameAssets\t2\n"
+        "1\t201\t5\tincomplete.o");
+    if (build.objects != 2 || build.compileMs != 150 || build.links != 2 || build.linkMs != 279 ||
+        build.archives != 1 || build.archiveMs != 10 || build.skipped != 2 ||
+        build.slowest.size() != 5 || build.slowest[0].output != "bin/Game" || build.slowest[1].ms != 100)
+        return fail("Ninja profiler counted stale outputs or incomplete records");
+    auto commands = std::string("partial record\n");
+    for (unsigned i = 1; i <= 140; ++i)
+        commands += "0\t" + std::to_string(i) + "\t1\t" + std::to_string(i) + ".o\t1\n";
+    auto tail = ProfileBuild::parse(commands, true);
+    if (!tail.limited || tail.objects != 140 || tail.slowest.size() != ProfileBuild::displayLimit ||
+        tail.slowest.front().ms != 140 || tail.slowest.back().ms != 13 || tail.skipped)
+        return fail("Ninja profiling did not bound displayed records or sort longest first");
+    using P = ProfileAnalysis::Page;
+    using S = ProfileAnalysis::Stat;
+    auto read = [](std::string_view text) -> Result<ProfileAnalysis::Capture> {
+        auto doc = Alpha::Json::Codec{}.parse(text);
+        if (!doc) return fail(doc.error());
+        return ProfileReader::capture(*doc);
+    };
+    auto a = read(R"({"schema":1,"scope":"server","scene":"A","frames":[
+        {"ms":12,"allocationBytes":4096,"zones":[
+            {"phase":"Render","name":"Lights","selfMs":2,"selfBytes":512,"selfCalls":1},
+            {"phase":"Render","name":"Lights","selfMs":3,"selfBytes":1024,"selfCalls":2},
+            {"phase":"Setup","name":"Lights","selfMs":1}]},
+        {"ms":8,"zones":[{"phase":"Render","name":"Lights","selfMs":4}]},
+        {"ms":6,"zones":[]}],
+        "jobs":{"workers":2,"participants":2,"grain":32,"adaptive":false},
+        "memory":{"graphicsSource":"tracked","graphicsMiB":[1.5,2],"texturesBytes":524288},
+        "gpu":{"ms":[6],"passesMs":{"shadow":[0.25]}}})");
+    auto b = read(R"({"schema":1,"scope":"server","scene":"A","frames":[
+        {"ms":10,"omitted":1,"jobs":{"workers":2,"queued":3},
+            "zones":[{"phase":"Render","name":"Lights","selfMs":6},
+                     {"phase":"Render","name":"New","selfMs":1}]}],
+        "memory":{"graphicsSource":"driver","graphicsMiB":[3]}})");
+    if (!a || !b || a->frames != 3 || a->scope != "server" || a->scene != "A" || !b->incomplete)
+        return fail("Profiler lost process, scene or partial capture information");
+    if (!ProfileBudget::check(*a, *a) || ProfileBudget::check(*a, *b))
+        return fail("Incomplete profile passed regression checks");
+    auto threshold = Alpha::Json::Codec{}.parse(R"({"page":"cpu","stat":"peak","maximum":11,"minimumSamples":3})");
+    if (!threshold) return fail(threshold.error());
+    auto rule = ProfileBudget::parse(*threshold);
+    if (!rule || rule->evaluate(*a,*a)) return fail("CPU regression passed its absolute budget");
+    rule->maximum = 12;
+    if (!rule->evaluate(*a,*a)) return fail("Exact CPU budget was rejected");
+    auto wrong = Alpha::Json::Codec{}.parse(R"({"page":"cpu","maximun":12})");
+    if (!wrong || ProfileBudget::parse(*wrong)) return fail("Unknown performance rule ignored");
+    auto metric = [&](P page, const char* phase, const char* name) {
+        const auto found = a->metrics.find({page, phase, name});
+        return found == a->metrics.end() ? ProfileAnalysis::Summary{} : found->second;
+    };
+    const auto cpu = metric(P::CPU, "Render", "Lights");
+    if (cpu.samples != 2 || cpu[S::Median] != 4 || cpu[S::P95] != 5 || cpu[S::Peak] != 5 ||
+        metric(P::CPU, "", "Frame")[S::Median] != 8 || metric(P::CPU, "Setup", "Lights")[S::P99] != 1 ||
+        metric(P::Bytes, "Render", "Lights")[S::Peak] != 1.5 || metric(P::Calls, "Render", "Lights")[S::Peak] != 3 ||
+        metric(P::Memory, "Snapshot", "textures")[S::Median] != .5 || metric(P::GPU, "Pass", "shadow")[S::P95] != .25 ||
+        metric(P::Jobs, "Snapshot", "workers")[S::Peak] != 2 || !metric(P::Jobs, "Snapshot", "adaptive").samples)
+        return fail("Profile summary lost repeated calls, independent series or sample units");
+    auto changes = ProfileAnalysis::compare(*a, *b, P::CPU, S::P95, false, 5);
+    if (changes.size() != 4 || changes[0].key.name != "Lights" || changes[0].delta(S::P95) != 1 ||
+        changes[1].delta(S::P95) != -2 || changes[2].paired() || changes[3].paired() ||
+        ProfileAnalysis::compare(*a, *b, P::CPU, S::P95, true, 5).size() != 1 ||
+        !ProfileAnalysis::compare(*a, *b, P::CPU, S::P95, true, 20).empty() ||
+        !ProfileAnalysis::compare(*a, *b, P::Memory, S::P95, true, 0).empty())
+        return fail("Profiler compared incompatible samples or reported a missing measurement as zero");
+    for (auto text : {R"({"schema":2,"scope":"x","frames":[{"ms":1}]})",
+                      R"({"schema":1,"scope":"x","frames":[]})",
+                      R"({"schema":1,"scope":"x","frames":[{"ms":-1}]})",
+                      R"({"schema":1,"scope":"x","frames":[{"ms":1,"zones":[{}]}]})",
+                      R"({"schema":1,"scope":"x","frames":[{"ms":1}],"gpu":{"ms":[false]}})"})
+        if (read(text)) return fail("Accepted malformed profiler capture");
+    return {};
+}
+
 inline Alpha::Engine::Status checkProfileTimeline(const std::filesystem::path& output) {
     using namespace Alpha::Engine;
+    if (auto status = checkProfileAnalysis(); !status) return status;
     struct Source {
         FrameProfiler* profiler_{};
         struct Services {
@@ -17,8 +106,93 @@ inline Alpha::Engine::Status checkProfileTimeline(const std::filesystem::path& o
             RuntimeProfile* profile() { return &channel; }
         } services_;
     } source;
+    {
+        RemoteProfiler client;
+        if (client.connect({0x0a000001, 41736})) return fail("Plain profiling permitted an external address");
+        RemoteFrame invalid;
+        invalid.sequence = 1;
+        invalid.count = RemoteFrame::capacity + 1;
+        if (invalid.valid()) return fail("Remote profiler accepted oversized zone array");
+        FrameRecorder network;
+        {
+            auto frame = network.frame(source);
+            FrameProfiler::network(source, {.rttMs=23, .rttSamples=1, .simulatedDrops=4});
+            FrameProfiler::componentTraffic(source)->add(1,"Transform",2048,1024);
+        }
+        auto bytes = network.json("network");
+        if (!bytes) return fail(bytes.error());
+        auto profile = ProfileReader::parse(*bytes);
+        using P = ProfileAnalysis::Page;
+        if (!profile || !profile->metrics.contains({P::Network,"Latency","RTT ms"}) ||
+            profile->metrics[{P::Network,"Out KiB","Transform"}].values[0] != 2)
+            return fail("Profile export lost network traffic");
+    }
+    {
+        FrameRecorder recorder;
+        for (unsigned i = 0; i <= FrameProfiler::window; ++i) {
+            auto frame = recorder.frame(source);
+            auto zone = FrameProfiler::zone(source, "Game", "Standalone");
+        }
+        auto text = recorder.json("mobile", "Test");
+        if (!text || recorder.count() != FrameProfiler::window) return fail("Standalone recording failed");
+        auto imported = ProfileImport::inspect(*text, false);
+        if (!imported || imported->preview.scope != "mobile" || imported->preview.scene != "Test" ||
+            imported->preview.frames != FrameProfiler::window ||
+            !imported->preview.metrics.contains({ProfileAnalysis::Page::CPU, "Game", "Standalone"}) ||
+            imported->preview.metrics.contains({ProfileAnalysis::Page::Bytes, {}, "Frame"}))
+            return fail("Remote profile lost frame data or invented allocation measurements");
+        if (ProfileImport::inspect(*text, true) || ProfileImport::inspect("relative.json", true) ||
+            ProfileImport::inspect("//server/path/profile.json", true) || ProfileImport::inspect("{}", false))
+            return fail("Profile import accepted an invalid source");
+        auto saved = imported->save(output.parent_path());
+        if (!saved) return fail(saved.error());
+        const auto copy = output.parent_path() / "profiles" / *saved;
+        std::error_code ec;
+        const auto file = std::filesystem::absolute(copy, ec).u8string();
+        auto remote = ProfileImport::inspect({file.begin(), file.end()}, true);
+        std::filesystem::remove(copy, ec);
+        if (!remote || ec || remote->bytes != *text) return fail("Imported profile changed on disk");
+        recorder.reset();
+        if (recorder.count() || recorder.json()) return fail("Empty standalone capture exported stale frames");
+    }
     ProfileTimeline timeline;
     FrameProfiler profiler;
+#if ALPHA_PROFILE_ALLOCATIONS && ALPHA_EDITOR && !ALPHA_PLAY_MODULE
+    if (!ProfileHeap::start()) return fail("Cannot start editor heap watch");
+    profiler.record(true);
+    void* held{};
+    {
+        auto frame = profiler.frame(source);
+        auto zone = FrameProfiler::zone(source, "Heap", "Survivor");
+        held = ::operator new(1234);
+        ::operator delete[](::operator new[](100, std::align_val_t(64)), std::align_val_t(64));
+    }
+    profiler.record(false);
+    timeline.observe(profiler);
+    const auto heldBefore = ProfileHeap::totals();
+    ProfileGrowth growth;
+    growth.mark({});
+    auto checkpoint = ProfileHeap::snapshot();
+    growth.mark(checkpoint);
+    if (growth.rows.size() != 1 || growth.rows.front().growth != 1234 || growth.rows.front().streak != 1)
+        return fail("Heap checkpoint lost a growing zone");
+    growth.mark(checkpoint);
+    if (growth.rows.front().streak) return fail("A retained cache kept growing without new allocations");
+    auto document = ProfileExport::document(timeline, profiler);
+    std::thread release([held] { ::operator delete(held); });
+    release.join();
+    const auto heldAfter = ProfileHeap::totals();
+    growth.mark(ProfileHeap::snapshot());
+    ProfileHeap::stop();
+    if (!growth.rows.empty()) return fail("Released requests remain in leak diagnostics");
+    if (heldBefore.calls != 1 || heldBefore.bytes != 1234 || heldAfter.calls || heldAfter.bytes || !document)
+        return fail("Editor heap watcher lost a retained request or missed cross-thread delete");
+    auto snapshot = ProfileReader::capture(*document);
+    if (!snapshot || !snapshot->metrics.contains({ProfileAnalysis::Page::Heap, "Heap", "Survivor"}))
+        return fail("Editor heap snapshot lost owner labels");
+    timeline.clear();
+    profiler.clear();
+#endif
     if (timeline.observe(profiler) || timeline.count() || ProfileExport::save(output, timeline, profiler))
         return fail("Empty timeline created a capture");
     profiler.record(true);
@@ -58,9 +232,14 @@ inline Alpha::Engine::Status checkProfileTimeline(const std::filesystem::path& o
     if (auto status = ProfileExport::save(output, timeline, profiler); !status) return status;
     if (ProfileExport::save(output, timeline, profiler)) return fail("Profile export replaced an existing file");
     auto raw = readDocumentFile(output);
+    auto imported = ProfileReader::load(output);
     std::error_code ec;
     std::filesystem::remove(output, ec);
     if (!raw || ec) return fail("Cannot verify profile export");
+    if (!imported || imported->frames != FrameProfiler::window ||
+        !imported->metrics.contains({ProfileAnalysis::Page::GPU, "Pass", "geometry"}) ||
+        !imported->metrics.contains({ProfileAnalysis::Page::Memory, "Snapshot", "textures"}))
+        return fail("Cannot compare a saved timeline after reloading its file");
     auto data = Alpha::Json::Codec{}.parse(*raw);
     if (!data) return fail(data.error());
     auto length = [](const Alpha::Json::Value* value) {

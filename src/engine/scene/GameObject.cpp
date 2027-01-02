@@ -137,6 +137,7 @@ std::vector<Data>::iterator ObjectState::lowerBound(std::string_view type) noexc
 Data& ObjectState::insertAt(std::vector<Data>::iterator it, const Codecs::value_type& descriptor, Data::Storage value) {
     auto& entry = *components.insert(it, Data{&descriptor, std::move(value)});
     componentMask |= componentBit(descriptor.first);
+    world.scene.noteComponent(componentHintKey(descriptor.first));
     if (entry.script()) ++scripted;
     return entry;
 }
@@ -320,6 +321,10 @@ void SceneStore::restore(Objects& pending, std::uint64_t next) {
     nextId = next;
     invalidateMembership();
     invalidateSchedule();
+}
+
+bool DesktopScene::containsHints(std::uint32_t key) const noexcept {
+    return world_->scene.containsHints(key);
 }
 
 Result<std::uint64_t> DesktopScene::membershipRevision() const {

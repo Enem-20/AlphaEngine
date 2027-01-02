@@ -49,6 +49,7 @@ class LiveScreen {
         return mount(source, {});
     }
     Status update(float dt) {
+        if (json_) return json_->update(dt);
         if (!lua_ || std::exchange(checkedUpdate_, false)) return {};
         return lua_->update(dt);
     }

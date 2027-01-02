@@ -4,6 +4,7 @@
 #include "SplineChecks.hpp"
 #include "WorkspaceMenuChecks.hpp"
 #include "ReleasePanelChecks.hpp"
+#include "InputActionsChecks.hpp"
 #include "DropdownChecks.hpp"
 #include "ShaderCanvasChecks.hpp"
 #include "BuildConfirmationChecks.hpp"
@@ -42,6 +43,7 @@
 #include "SceneToolbarChecks.hpp"
 #include "InspectorUnitsChecks.hpp"
 #include "NetworkInspectorChecks.hpp"
+#include "ObjectReferenceChecks.hpp"
 #include "ComponentGroupChecks.hpp"
 #include "PlatformModeChecks.hpp"
 #include "ExtensionChecks.hpp"
@@ -388,22 +390,26 @@ struct WorkspaceChecks {
             w.ui_.mouse.y = y;
             w.inspector(nullptr);
         };
-        click(ObjectTransformLayout::bottom2D(true) + 80);
+        const auto layout = ObjectInspector::layout(*edit.object(), true, true);
+        click(layout.bottom2D(true) + 80);
         if (!w.components_.materials.active()) return fail("Missing Origin material picker");
         w.components_.materials.close();
-        for (int step : {60, 3, 0}) {
+        const auto scrollInspector = [&](int x, int y, int step) {
             w.ui_.begin(nullptr);
             w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
-            w.ui_.mouse.x = 910;
-            w.ui_.mouse.y = 460;
-            w.ui_.gestures = {.wheelX = 910, .wheelY = 460, .rows = step};
+            w.ui_.mouse.x = x;
+            w.ui_.mouse.y = y;
+            w.ui_.gestures = {.wheelX = float(x), .wheelY = float(y), .rows = step};
             const int right = w.panels_.right;
             w.ui_.region({800, 50, 320, 437}, right, 40, right + 320, 500, [&] { w.inspector(nullptr); });
+        };
+        for (int step : {60, 3, 0}) {
+            scrollInspector(910, 430, step);
             if (!w.components_.materials.active()) return fail("Compact Origin inspector scroll bounds");
             w.components_.materials.close();
         }
         const auto x = edit.object()->x;
-        click(ObjectTransformLayout::axes2D + 31, true);
+        click(layout.axes2D() + 31, true);
         auto& drag = w.inspector_.numberDrag;
         if (!drag.active()) return fail("Origin number drag");
         w.ui_.mouse.x += 20;
@@ -411,7 +417,10 @@ struct WorkspaceChecks {
             return fail("Origin drag preview");
         drag.cancel(doc);
         if (edit.object()->x != x) return fail("Origin drag cancel");
-        click(380);
+        scrollInspector(1060, 450, 60);
+        if (w.components_.adding() || w.components_.materials.active())
+            return fail("Component frame intercepted a click");
+        scrollInspector(1060, 460, 0);
         if (!w.components_.adding() || w.inspector_.activeKey != "Search")
             return fail("Missing Origin component search");
         key(Key::Escape);
@@ -627,7 +636,7 @@ struct WorkspaceChecks {
             w.ui_.begin(nullptr);
             w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
             w.ui_.mouse.x = w.panels_.right + 110;
-            w.ui_.mouse.y = ObjectTransformLayout::bottom2D(true) + 38;
+            w.ui_.mouse.y = ObjectInspector::layout(*w.objectDoc().edit.object(), true, true).bottom2D(true) + 38;
             w.ui_.gestures = {.wheelX = w.ui_.mouse.x, .wheelY = w.ui_.mouse.y, .rows = 3};
             w.inspector(nullptr);
             if (w.inspector_.activeKey != "Color") return fail("Origin color moved or not editable");
@@ -1393,21 +1402,43 @@ struct WorkspaceChecks {
         };
         doc.edit.select({0}, 0);
         InspectorController panel(w.ui_, w.play_, w.components_, w.panels_);
+        ObjectInspector inspector{w.ui_, panel, w.components_, 20, 210};
+        for (bool stage : {false, true}) {
+            w.ui_.begin(nullptr);
+            w.ui_.height = 720;
+            inspector.draw(doc, nullptr, true, stage, false, [](auto&&...) {}, [](ComponentSection) {});
+            if (auto status = w.ui_.finish(); !status) return status;
+            const int lastButton = stage ? ObjectInspector::actionsY + 25 : ObjectInspector::originY + 24;
+            const auto edge = w.ui_.pixels({13, lastButton + 4, 224, 1});
+            bool frame{}, required{};
+            w.runtime_.each<UI::RectTransform, UI::Image, UI::Text>(
+                [&](const auto& rect, const auto& image, const auto& text) {
+                    if (!rect.visible) return;
+                    if (rect.y == edge.y && rect.x == edge.x && rect.width == edge.w && rect.height == edge.h &&
+                        image.color == ((w.ui_.color(Palette::focus) << 8) | 255)) frame = true;
+                    if (text.text == "Required" && rect.y >= edge.y && rect.y < edge.y + 24) required = true;
+                });
+            if (!frame || !required) return fail("Missing component frame or required transform at the object boundary");
+        }
         const auto press = [&](int x, int y) {
             panel.cancel();
             w.ui_.begin(nullptr);
             w.ui_.mouse = {.x=float(x), .y=float(y), .pressed=true, .inside=true};
         };
+        const auto layout = ObjectInspector::layout(*doc.edit.object(), true, false);
+        const int position = layout.axes2D() + 31;
+        const int rotation = position + TransformGrid<2>::pitch;
+        const int size = rotation + TransformGrid<2>::pitch;
         for (int width : {210, 331}) {
             const auto check = [&](int x, int y, std::string_view key, std::string_view value) {
                 press(x, y);
-                panel.transform(doc, 20, width, *doc.edit.object(), nullptr, true);
+                panel.transform(doc, 20, width, layout, *doc.edit.object(), nullptr, true);
                 return panel.activeKey == key && panel.draft == value;
             };
             const int x = 110, y = 20 + width - 18;
-            if (!check(x, 458, "X", "15") || !check(y, 458, "Y", "31") ||
-                !check(x, 488, "Rot Z", "-13") || !check(y, 488, "Rot Z", "-13") ||
-                !check(x, 518, "Width", "64") || !check(y, 518, "Height", "20"))
+            if (!check(x, position, "X", "15") || !check(y, position, "Y", "31") ||
+                !check(x, rotation, "Rot Z", "-13") || !check(y, rotation, "Rot Z", "-13") ||
+                !check(x, size, "Width", "64") || !check(y, size, "Height", "20"))
                 return fail("Transform2D axes, angle or size hit targets");
         }
         doc.edit.select({0, 1}, 0);
@@ -1420,8 +1451,8 @@ struct WorkspaceChecks {
             return fail("Mixed and common Transform2D coordinates");
         doc.edit.select({0}, 0);
         doc.edit.object()->selectRenderer("");
-        press(110, 518);
-        panel.transform(doc, 20, 300, *doc.edit.object(), nullptr, true);
+        press(110, size);
+        panel.transform(doc, 20, 300, layout, *doc.edit.object(), nullptr, true);
         if (!panel.activeKey.empty()) return fail("Empty 2D object has a size field");
         w.ui_.begin(nullptr);
         return {};
@@ -2310,6 +2341,7 @@ struct WorkspaceChecks {
         if (auto status = checkSceneToolbar(w.ui_); !status) return status;
         if (auto status = checkInspectorUnits(w.ui_); !status) return status;
         if (auto status = checkNetworkInspector(w.ui_, file.parent_path() / "hierarchy/network"); !status) return status;
+        if (auto status = checkObjectReferences(w.ui_, file.parent_path() / "hierarchy/objects"); !status) return status;
         if (auto status = checkComponentGroups(w.ui_, file.parent_path() / "hierarchy/groups"); !status) return status;
         if (auto status = checkEditorExtensions(w.ui_); !status) return status;
         if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
@@ -2326,6 +2358,7 @@ struct WorkspaceChecks {
         if (w.history_.open) return fail("History ignored a new outside click");
         if (auto status = checkPlatforms(file.parent_path() / "hierarchy/platforms"); !status) return status;
         if (auto status = checkReleasePanel(w.ui_, file.parent_path() / "hierarchy/releases"); !status) return status;
+        if (auto status = checkInputActions(w.ui_, file.parent_path() / "hierarchy/input"); !status) return status;
         if (auto status = checkPlatformPanel(file.parent_path() / "hierarchy/panel"); !status) return status;
         if (auto status = checkPlatformModes(w.ui_, file.parent_path() / "hierarchy/platform-modes"); !status) return status;
         for (auto [key, operation] : {std::pair{"Clean", BuildOperation::Clean},

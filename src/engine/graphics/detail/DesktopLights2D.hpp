@@ -33,7 +33,7 @@ class DesktopLighting2D {
     bool geometryChanged_{true}, castersChanged_{};
 
     void update(const auto& scene, UI::WidgetArea area, const CameraProjection2D& camera, Vec3 ambient,
-                Point lantern, float strength, const LightSettings2D& settings, bool shaderChanged) {
+                Point lantern, float strength, const LightSettings2D& settings, bool shaderChanged, LightJobs2D* jobs) {
         const bool staticChanged = settings.staticShadows != lastSettings_.staticShadows;
         const bool bake = scene.dirty || castersChanged_ || staticChanged || map_.changed(area.w, area.h, camera);
         if (scene.dirty) {
@@ -58,7 +58,7 @@ class DesktopLighting2D {
             const auto [r, g, b] = settings.lanternColor;
             map_.exposeDirectional(viewpoint, view_,
                                    {lantern, r, g, b, strength, settings.lanternInner, settings.lanternRadius},
-                                   shadows_, 1, !changed, settings.lanternShadow);
+                                   shadows_, 1, !changed, settings.lanternShadow, jobs);
             lastLantern_ = lantern;
             lastViewpoint_ = viewpoint;
             lastStrength_ = strength;
@@ -102,7 +102,7 @@ class DesktopLighting2D {
             else return LightSettings2D{};
         }();
         bool shaderChanged = map_.selectShader(shader, batch.shaderRuntime());
-        update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), settings, shaderChanged);
+        update(scene, area, camera, style.ambient(), lantern, style.lanternStrength(), settings, shaderChanged, batch.jobs());
         LightPass2D context{batch, area, camera, scene, style, map_};
         auto prepare = [&](auto& effect) {
             if constexpr (requires { effect.prepare(context); }) effect.prepare(context);

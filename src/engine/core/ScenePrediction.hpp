@@ -401,6 +401,30 @@ public:
         return accept(player, batch.first, batch.count, batch.actors);
     }
 
+#if ALPHA_PLAY_MODULE
+    // Player one on a listen server has no peer, queue or acknowledgments.
+    // It uses the same quantization and authoritative simulation as a peer.
+    [[nodiscard]] Status hostInput(Vec3 direction) {
+        Axis value;
+        if (!encode(direction, value)) return fail("Network input axes must be in [-1, 1]");
+        if (state_) state_->input = value;
+        return {};
+    }
+    [[nodiscard]] Status stepHost(auto& runtime, unsigned rate) {
+        if (!validRate(rate)) return fail("Invalid prediction rate");
+        if (!state_) return {};
+        for (auto& actor : state_->groups.front().actors) {
+            auto* target = runtime.findObject(actor.id);
+            if (!target) return fail("Missing host prediction actor");
+            if (state_->simulate) {
+                if (auto s = custom(*target, actor, state_->input, rate); !s) return s;
+            } else if (!translate(target->transform().position, state_->input, actor.stride(rate)))
+                return fail("Invalid host prediction position");
+        }
+        return {};
+    }
+#endif
+
     [[nodiscard]] Status step(auto& runtime, unsigned player, unsigned rate, unsigned& ack) {
         if (!validPlayer(player) || !validRate(rate)) return fail("Invalid prediction player or rate");
         ack = 0;

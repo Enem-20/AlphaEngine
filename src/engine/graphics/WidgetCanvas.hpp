@@ -10,15 +10,19 @@
 #include <algorithm>
 #include <cmath>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace Alpha::Engine::UI {
 class WidgetCanvas {
+    friend class PanelCanvas;
     using Region = WidgetArea;
     using Material = Alpha::Engine::Material;
+    using GlyphMaterials = std::unordered_map<unsigned, Material>;
     Alpha::Engine::GameFrame& frame_;
     const BitmapFont& font_;
     Material ink_;
+    GlyphMaterials* glyphs_{};
 #if ALPHA_PLAY_MODULE
     struct Trace {
         GameFrame& frame;
@@ -26,7 +30,11 @@ class WidgetCanvas {
         ~Trace() { PanelTrace::paint(id, first, frame.frame().count); }
     };
 #endif
-    std::vector<std::string_view> lines_;
+    struct Line {
+        std::string_view text;
+        int width;
+    };
+    std::vector<Line> lines_;
 
     const BitmapFont::Glyph& next(std::string_view& str, unsigned& previous, float& pen, unsigned& c) const {
         if (!bmfont::decode(str, c))
@@ -51,7 +59,7 @@ class WidgetCanvas {
         unsigned previous = UINT32_MAX, c{};
         while (!str.empty()) {
             const auto& glyph = next(str, previous, pen, c);
-            visit(glyph, pen);
+            visit(glyph, pen, previous);
             pen += glyph.advance;
         }
         return pen * size / std::max(1, font_.em);
@@ -111,7 +119,7 @@ class WidgetCanvas {
     }
 
     int width(std::string_view str, int size) const {
-        return int(std::lround(measure(str, size, [](const auto&, float) {})));
+        return int(std::lround(measure(str, size, [](const auto&, float, unsigned) {})));
     }
 
     void wrap(std::string_view s, int size, int maxWidth) {
@@ -119,23 +127,30 @@ class WidgetCanvas {
         while (!s.empty()) {
             auto tail = s;
             size_t count = 0, space = 0;
-            float sum = 0;
+            float sum = 0, beforeSpace = 0;
             unsigned previous = UINT32_MAX, c{};
             while (!tail.empty()) {
+                // next() also applies kerning. A rejected character must
+                // not contribute either its advance or its kerning pair.
+                const float before = sum;
                 auto& glyph = next(tail, previous, sum, c);
-                if (c == '\n')
+                if (c == '\n') {
+                    sum = before;
                     break;
-                if (c == ' ')
+                }
+                if (c == ' ') {
                     space = count;
+                    beforeSpace = before;
+                }
                 sum += glyph.advance;
                 if (sum * size > float(maxWidth) * font_.em && count) {
-                    if (space)
-                        count = space;
+                    sum = space ? beforeSpace : before;
+                    if (space) count = space;
                     break;
                 }
                 count = s.size() - tail.size();
             }
-            lines_.push_back(s.substr(0, count));
+            lines_.push_back({s.substr(0, count), int(std::lround(sum * size / std::max(1, font_.em)))});
             s.remove_prefix(count);
             while (!s.empty() && s.front() == ' ')
                 s.remove_prefix(1);
@@ -149,18 +164,36 @@ class WidgetCanvas {
             ok = false;
             return;
         }
-        if (ink_.texture.empty()) {
-            ink_.texture = font_.texture;
-            ink_.filter = "linear";
-            ink_.blend = "alpha";
-        }
+        auto prepare = [&](Material& ink) {
+            ink.texture = font_.texture;
+            ink.filter = "linear";
+            ink.blend = "alpha";
+        };
+        const bool reuse = glyphs_ && opacity == 1;
         ink_.a = opacity;
         auto scale = [&](float n) { return int(std::lround(n * size / font_.em)); };
-        measure(str, size, [&](const auto& g, float pen) {
-            if (g.width && g.height)
-                box({x + scale(pen + g.offsetX), y + scale(g.offsetY), scale(g.width), scale(g.height)}, rgb,
-                    &ink_, float(g.x) / font_.width, float(g.y) / font_.height, float(g.width) / font_.width,
-                    float(g.height) / font_.height);
+        measure(str, size, [&](const auto& g, float pen, unsigned code) {
+            if (!g.width || !g.height) return;
+            const Region r{x + scale(pen + g.offsetX), y + scale(g.offsetY), scale(g.width), scale(g.height)};
+            if (!reuse || r.x < area.x || r.y < area.y ||
+                r.x + r.w > area.x + area.w || r.y + r.h > area.y + area.h) {
+                if (ink_.texture.empty()) prepare(ink_);
+                box(r, rgb, &ink_, float(g.x) / font_.width, float(g.y) / font_.height,
+                    float(g.width) / font_.width, float(g.height) / font_.height);
+                return;
+            }
+            // Geometry and tint belong to the command. Only clipped glyphs
+            // need a frame-local copy of the font's immutable UV transform.
+            auto [it, added] = glyphs_->try_emplace(code);
+            auto& ink = it->second;
+            if (added) {
+                prepare(ink);
+                ink.offsetU = float(g.x) / font_.width;
+                ink.offsetV = float(g.y) / font_.height;
+                ink.scaleU = float(g.width) / font_.width;
+                ink.scaleV = float(g.height) / font_.height;
+            }
+            sprite(r, rgb, &ink);
         });
     }
 
@@ -238,28 +271,35 @@ class WidgetCanvas {
         if (!spec.visible || !(color & 255) || b.w < 1 || b.h < 1)
             return;
         int size = std::max(1, int(std::round(std::clamp(fontSize, 1.f, 512.f) * scale)));
+        const auto limit = spec.wrapText ? b.w : 0x3fffffff;
+        bool wrapped = false;
         if (spec.minFontSize > 0) {
             int lo = std::max(1, int(std::round(spec.minFontSize * scale))), hi = size;
-            while (lo < hi) {
-                int mid = (lo + hi + 1) / 2;
-                wrap(value, mid, spec.wrapText ? b.w : 0x3fffffff);
-                bool fits = int(lines_.size()) * int(std::round(mid * 1.15f)) <= b.h &&
-                            std::ranges::all_of(lines_, [&](auto line) { return width(line, mid) <= b.w; });
-                if (fits)
-                    lo = mid;
-                else
-                    hi = mid - 1;
+            auto fits = [&](int candidate) {
+                wrap(value, candidate, limit);
+                return int(lines_.size()) * int(std::round(candidate * 1.15f)) <= b.h &&
+                       std::ranges::all_of(lines_, [&](const Line& line) { return line.width <= b.w; });
+            };
+            // Most captions fit without shrinking. Reuse that layout directly.
+            if (lo < hi && fits(hi)) wrapped = true;
+            else {
+                --hi;
+                while (lo < hi) {
+                    const int mid = (lo + hi + 1) / 2;
+                    if (fits(mid)) lo = mid;
+                    else hi = mid - 1;
+                }
+                size = lo;
             }
-            size = lo;
         }
-        wrap(value, size, spec.wrapText ? b.w : 0x3fffffff);
+        if (!wrapped) wrap(value, size, limit);
         int step = int(std::round(size * 1.15f));
         int extra = b.h - int(lines_.size()) * step;
         int y = b.y + (spec.vertical == 512 ? (extra + (extra > 0)) / 2 : spec.vertical == 1024 ? extra : 0);
-        for (auto line : lines_) {
-            int space = b.w - width(line, size);
+        for (const auto& line : lines_) {
+            int space = b.w - line.width;
             int x = b.x + (spec.align == 2 ? space / 2 : spec.align == 4 ? space : 0);
-            text(x, y, line, size, color >> 8, (color & 255) / 255.f);
+            text(x, y, line.text, size, color >> 8, (color & 255) / 255.f);
             y += step;
         }
     }

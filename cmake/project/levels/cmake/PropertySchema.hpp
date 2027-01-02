@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneComponents.hpp"
+#include <Alpha/Engine/ComponentRef.hpp>
 #include <Alpha/Contracts/Reflection.hpp>
 #if ALPHA_HAS_STATIC_REFLECTION
 #include <Alpha/Engine/detail/FieldVisitor.hpp>
@@ -72,7 +73,9 @@ template<class T> bool setProperty(T& field, const Property& input) {
         if constexpr (textProperty<T>) return assignText(field, text);
         else return false;
     }
-    if constexpr (wideInteger<T>) {
+    if constexpr (Alpha::Engine::SceneReference<T>) {
+        return input.value >= 0 && input.value <= 2147483647. && assign(field.id, input.value);
+    } else if constexpr (wideInteger<T>) {
         return input.value >= -9007199254740991. && input.value <= 9007199254740991. && assign(field, input.value);
     } else if constexpr (std::is_arithmetic_v<T>) return assign(field, input.value);
 #if ALPHA_HAS_STATIC_REFLECTION

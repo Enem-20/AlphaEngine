@@ -49,7 +49,13 @@ struct ScenePresentation {
                        int selected, Layout::View view) {
         using namespace Alpha::Engine;
 #if !ALPHA_PS1 || ALPHA_SCENE_MIXED
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+        // Split views are already in screen coordinates. A second fit to
+        // the full-window canvas would erase the selected viewport.
+        const bool mixed = selected >= 0 && active.hasCanvas && objects.viewPlayer < 0;
+#else
         const bool mixed = selected >= 0 && active.hasCanvas;
+#endif
 #if !ALPHA_PS1
         if (mixed) {
             auto& frame = runtime.draw();

@@ -118,8 +118,24 @@ void checkSurfaces() {
     unloaded = false;
     MUST(tick());
     CHECK(std::abs(ball->transform().position.x - 6) < .001f);
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+    unsigned lookups{};
+    auto indexed = [&] {
+        return physics.simulate(1.f/60, 2, find, [](float){}, runtime, 1.f/60, 1, ids, AutomaticBodySpace{},
+                                [&](unsigned id) {
+            ++lookups;
+            return id == ids[0] ? 0u : 2u;
+        });
+    };
+    surface->transform().position.x = 3;
+    MUST(indexed());
+    CHECK(lookups && std::abs(ball->transform().position.x - 7) < .001f);
+#endif
     ball->getComponent<Joint3D>()->connected = 2;
     CHECK_ERROR(tick());
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE
+    CHECK_ERROR(indexed());
+#endif
 }
 #endif
 

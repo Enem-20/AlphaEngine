@@ -6,6 +6,9 @@
 #include <Alpha/Engine/Simulation.hpp>
 #endif
 #include <Alpha/Engine/SceneResources.hpp>
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+#include <Alpha/Engine/SceneViews.hpp>
+#endif
 #include <limits>
 #include <optional>
 #include <new>
@@ -156,6 +159,11 @@ concept SceneSystemFor = std::default_initializable<System> &&
 template<class System, class Scenes, class Input, class... All>
 concept SceneSystem = SceneSystemFor<System, Scenes, scene_detail::Commands<Input, Scenes>, All...>;
 
+template<class T>
+concept SeededSystem = requires(T& value, unsigned seed) {
+    { value.simulationSeed(seed) } -> std::same_as<void>;
+};
+
 template<class... Systems>
 class SystemPipeline {
     static_assert([] {
@@ -173,6 +181,9 @@ class SystemPipeline {
         std::tuple<Systems...> systems;
     };
     scene_detail::SessionSlots<Session> session_;
+    static constexpr bool seeded = (SeededSystem<Systems> || ...);
+    struct NoSeed {};
+    [[no_unique_address]] std::conditional_t<seeded, std::optional<unsigned>, NoSeed> seed_;
     unsigned revision_{};
 #if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
     static constexpr std::array toggleable_{
@@ -264,6 +275,13 @@ class SystemPipeline {
     template<class Scenes>
     Status initialize(Runtime& runtime, Scenes& scenes) {
         revision_ = scenes.revision();
+        // Apply before any startup hook, including replacement scene sessions.
+        if constexpr (seeded) if (seed_) {
+            auto apply = [&]<class S>(S& system) {
+                if constexpr (SeededSystem<S>) system.simulationSeed(*seed_);
+            };
+            (apply(std::get<Systems>(session_->systems)), ...);
+        }
         auto status = run<true, scene_detail::Hooks<Systems>::starts...>(scenes, [&]<class S>(S& system) -> Status {
 #if !ALPHA_PS1
             auto zone = FrameProfiler::zone(runtime, "Startup", scene_detail::profileName<S>());
@@ -278,6 +296,17 @@ class SystemPipeline {
     }
 
   public:
+    void simulationSeed(unsigned value) {
+        if constexpr (seeded) seed_ = value;
+    }
+    void auditSimulation(auto& digest) const {
+        if (!session_) return;
+        auto audit = [&](const auto& value) {
+            if constexpr (requires { value.auditSimulation(digest); }) value.auditSimulation(digest);
+        };
+        std::apply([&](const auto&... values) { (audit(values), ...); }, session_->systems);
+        std::apply([&](const auto&... values) { (audit(values), ...); }, session_->resources);
+    }
 #if !ALPHA_PS1 && (ALPHA_EDITOR || ALPHA_PLAY_MODULE)
     template<class T> T* debugResource() noexcept {
         using Type = std::remove_cv_t<T>;
@@ -417,8 +446,8 @@ class SystemPipeline {
         });
     }
 
-    Status paint(Runtime& runtime, auto& scenes) {
-        if (auto status = sync(runtime, scenes); !status) return status;
+  private:
+    Status paintView(Runtime& runtime, auto& scenes) {
 #if !ALPHA_PS1
         auto zone = FrameProfiler::zone(runtime, "Draw", "Scene");
 #endif
@@ -427,6 +456,27 @@ class SystemPipeline {
         zone.finish();
 #endif
         return draw(runtime, scenes);
+    }
+
+  public:
+    Status paint(Runtime& runtime, auto& scenes) {
+        if (auto status = sync(runtime, scenes); !status) return status;
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+        if constexpr (requires { scenes.splitScreen(runtime); scenes.viewPlayer; scenes.viewCamera; }) {
+            auto selected = scenes.splitScreen(runtime);
+            if (!selected) return fail(selected.error());
+            if (*selected) {
+                auto paint = [&] { return paintView(runtime, scenes); };
+                if constexpr (sizeof...(Systems) != 0)
+                    return scene_detail::paintViews(runtime, scenes, **selected, session_->resources, paint);
+                else {
+                    std::tuple<> empty;
+                    return scene_detail::paintViews(runtime, scenes, **selected, empty, paint);
+                }
+            }
+        }
+#endif
+        return paintView(runtime, scenes);
     }
 };
 
@@ -490,6 +540,11 @@ class SceneApplication {
     }
 
   public:
+    void simulationSeed(unsigned seed) {
+        systems_.simulationSeed(seed);
+        if constexpr (SeededSystem<Scenes>) scenes.simulationSeed(seed);
+        if constexpr (SeededSystem<Input>) input_.simulationSeed(seed);
+    }
 #if ALPHA_SCENE_FIXED_HZ || ALPHA_PLAY_MODULE
     auto& simulation() noexcept { return simulation_; }
     Status advanceSimulation(Runtime& runtime, float dt) {
@@ -497,6 +552,7 @@ class SceneApplication {
            [&]() -> decltype(auto) { return sampleInput(runtime); },
            [&](float step, const Commands& commands) { return update(runtime, step, commands); },
            [&](StateDigest& digest) {
+               systems_.auditSimulation(digest);
                if constexpr (requires { Settings::audit(digest, runtime, scenes); })
                    Settings::audit(digest, runtime, scenes);
            });

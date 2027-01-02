@@ -1,6 +1,7 @@
 #include "ComponentAccess.hpp"
 #include "PlayAdapter.hpp"
 #include "PlayDebug.hpp"
+#include "ProjectDevices.hpp"
 #include <Alpha/Engine/Authoring/SimulationBinding.hpp>
 #include <Scenes.hpp>
 #include "Game.hpp"
@@ -23,6 +24,7 @@ static Alpha::Engine::Status debugFrame(void* data, Alpha::Engine::Runtime& runt
                                          Alpha::Engine::Authoring::DebugDraw& draw,
                                          const std::function<void()>& fallback) {
     Alpha::Engine::UI::LivePanels::Scope scope(Adapter::panels(data));
+    Alpha::Engine::PlayerRouting::Scope routes(Adapter::devices(data).get());
     auto& game = Adapter::debugGame(data);
     auto paint = [&] {
 #ifdef ALPHA_EDITOR_DEBUG_DRAW
@@ -51,6 +53,14 @@ static Alpha::Engine::Status debugFrame(void* data, Alpha::Engine::Runtime& runt
 #define ALPHA_PLAY_EXPORT __attribute__((visibility("default")))
 #endif
 
+#ifdef ALPHA_EDITOR_SAVES
+#include <Alpha/Engine/Authoring/SaveInspector.hpp>
+#include ALPHA_EDITOR_SAVES
+extern "C" ALPHA_PLAY_EXPORT Alpha::Engine::Authoring::ProjectSaveCodec alphaSaveInspector1() {
+    return &AlphaEditorSaves::edit;
+}
+#endif
+
 #ifdef ALPHA_EDITOR_LAYOUT
 #include ALPHA_EDITOR_LAYOUT
 extern "C" ALPHA_PLAY_EXPORT void alphaEditorLayout(Alpha::Json::Value& document) {
@@ -63,6 +73,17 @@ const char* alphaReloadKey() noexcept;
 #else
 static constexpr const char* alphaReloadKey() noexcept { return ""; }
 #endif
+
+extern "C" ALPHA_PLAY_EXPORT const Editor::ProjectNetwork* alphaProjectNetwork() {
+    static constexpr auto network = Editor::projectNetworkBinding<Editor::PlayAdapter<Gameplay::Game>>(
+        []([[maybe_unused]] const char* scene) -> std::span<const unsigned> {
+#if ALPHA_WORLD_OBJECTS
+            if (scene) return Gameplay::Worlds::members(scene);
+#endif
+            return {};
+        });
+    return &network;
+}
 
 extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
     using Game = Editor::PlayAdapter<Gameplay::Game>;
@@ -111,7 +132,8 @@ extern "C" ALPHA_PLAY_EXPORT const Editor::PlayApi* alphaPlay() {
         false,
 #endif
         Alpha::Engine::BehaviorTrace::recorder, Game::reloadUI, Game::reloadPanels,
-        Alpha::Engine::Authoring::simulationBinding<Game>(), Editor::PlayDebug<Game>::routes
+        Alpha::Engine::Authoring::simulationBinding<Game>(), Editor::PlayDebug<Game>::routes,
+        Editor::describeReferences
     };
     return &api;
 }

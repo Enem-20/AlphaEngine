@@ -1131,6 +1131,7 @@ int main(int, char** argv) {
     config.workers = 2;
     auto runtime = MUST(Game::create(argv[0], config));
     gameFeatures();
+    parallelLighting(runtime);
     selectionContracts();
     scene_systems::defaults(runtime);
     scene_systems::lifecycle(runtime);

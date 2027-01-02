@@ -52,6 +52,9 @@ class GameJobs {
 
 public:
     using Dispatch = InlineJobs::Dispatch;
+#if !ALPHA_PS1
+    static JobTrace* trace(JobTrace* sink) noexcept { return Jobs::trace(sink); }
+#endif
 
     GameJobs() noexcept = default;
     GameJobs(const GameJobs&) = delete;

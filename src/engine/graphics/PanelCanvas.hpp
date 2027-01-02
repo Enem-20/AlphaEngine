@@ -8,6 +8,7 @@
 #include <Alpha/Engine/FixedFont.hpp>
 #else
 #include <Alpha/Engine/WidgetCanvas.hpp>
+#include <memory>
 #include <optional>
 #endif
 
@@ -20,6 +21,7 @@ class PanelCanvas {
     bool ok_{};
 #else
     BitmapFont font_;
+    std::shared_ptr<WidgetCanvas::GlyphMaterials> glyphs_;
     std::optional<WidgetCanvas> canvas_;
 #endif
   public:
@@ -30,6 +32,8 @@ class PanelCanvas {
         auto font = BitmapFont::parse(path, metrics);
         if (!font) return false;
         font_ = std::move(*font);
+        glyphs_ = std::make_shared<WidgetCanvas::GlyphMaterials>();
+        if (canvas_) canvas_.reset();
         return true;
 #endif
     }
@@ -42,6 +46,10 @@ class PanelCanvas {
         ok_ = true;
 #else
         canvas_.emplace(frame, area, font_);
+        // A frame can outlive this panel or its font. Rehashing the map
+        // preserves the material addresses recorded by previous frames.
+        canvas_->glyphs_ = glyphs_.get();
+        frame.retain(glyphs_);
 #endif
         return true;
     }

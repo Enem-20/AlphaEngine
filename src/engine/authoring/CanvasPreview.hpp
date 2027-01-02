@@ -162,9 +162,10 @@ class CanvasPreview {
             return status;
         if (auto* object = target ? canvas.findObject(target) : nullptr)
             if (auto* button = object->getComponent<UI::Button>()) button->hovered = true;
-        for (auto& screen : screens)
-            if (screen.lua)
-                if (auto status = screen.lua->update(dt); !status) return status;
+        for (auto& screen : screens) {
+            auto status = screen.lua ? screen.lua->update(dt) : screen.json->update(dt);
+            if (!status) return status;
+        }
         width = height = 0;
         return layout(view, {.held = held_ != 0 && held_ == target});
     }

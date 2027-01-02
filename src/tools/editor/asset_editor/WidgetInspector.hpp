@@ -32,7 +32,7 @@ class WidgetInspector {
     InspectorBody body_;
     const WidgetSource* model_{};
     std::optional<int> selection_;
-    Section transform_, properties_;
+    Section transform_, properties_, bindings_, tween_;
     Options themes_, choices_, roles_, sheets_;
     std::string sheet_, theme_, style_, scope_, role_;
 
@@ -71,12 +71,40 @@ class WidgetInspector {
         selection_ = id;
         transform_.clear();
         properties_.clear();
+        bindings_.clear();
+        tween_.clear();
         if (!model.valid(id)) return;
         style_ = model.value(id, "style", "Inherit");
         scope_ = model.value(id, "scope", "Self");
         if (!roles_.empty()) role_ = model.value(id, "role");
         const bool named = model.named();
         const auto kind = model.kind(id);
+        if (!named) {
+            auto add = [&](Section& section, std::string key, std::string label, Type type,
+                           std::string fallback = {}, Options choices = {}) {
+                auto& p = section.fields.emplace_back();
+                p.key = key;
+                p.label = std::move(label);
+                p.type = type;
+                p.options = std::move(choices);
+                p.value = model.value(id, key, std::move(fallback));
+                ++section.rows;
+            };
+            if (model.parent(id) < 0) add(bindings_, "screen", "Screen", Type::Text);
+            add(bindings_, "id", "Widget ID", Type::Text);
+            add(bindings_, "readFrom", "Read from", Type::Text);
+            add(bindings_, "writeTo", "Write to", Type::Text);
+            if (model.parent(id) >= 0 && !model.managed(id)) {
+                add(tween_, "tweenMs", "Time ms", Type::Number, "0");
+                add(tween_, "tweenDelayMs", "Delay ms", Type::Number, "0");
+                add(tween_, "tweenX", "From X", Type::Number, "0");
+                add(tween_, "tweenY", "From Y", Type::Number, "0");
+                add(tween_, "tweenEase", "Easing", Type::Text, "0",
+                    {{"Linear","0"},{"Smooth","1"},{"Ease in","2"},{"Ease out","3"}});
+                add(tween_, "tweenLoop", "Loop", Type::Text, "0",
+                    {{"Once","0"},{"Repeat","1"},{"Ping-pong","2"}});
+            }
+        }
         const bool offsets = named && kind != "Group" && !UI::Arrangement::accepts(kind);
         WidgetFields::each(model, id, [&](std::string key, std::string fallback = {}) {
             auto& section = geometry(key) ? transform_ : properties_;
@@ -155,7 +183,8 @@ class WidgetInspector {
         constexpr int pitch = 28;
         auto height = [](int rows) { return rows ? 42 + rows * pitch : 0; };
         int top = 150;
-        const int bottom = top + height(appearance) + height(transform_.rows) + height(properties_.rows);
+        const int bottom = top + height(appearance) + height(transform_.rows) + height(properties_.rows)
+                           + height(bindings_.rows) + height(tween_.rows);
         body_.draw(ui, x, w, bottom, [&] {
             int y{};
             auto group = [&](std::string_view label, int count) {
@@ -234,6 +263,8 @@ class WidgetInspector {
             };
             section(transform_, "Rect Transform");
             section(properties_, title.empty() ? "Widget" : title);
+            section(bindings_, "Data bindings");
+            section(tween_, "Tween  /  Test UI");
         }, footer);
     }
 };

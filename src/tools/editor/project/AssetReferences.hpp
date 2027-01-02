@@ -5,24 +5,36 @@
 #include <span>
 
 namespace Editor {
-class AssetReferences {
+// The destructive-operation guard and the read-only audit must interpret
+// paths, palette aliases and implicit sidecar references identically.
+class AssetReferenceTokens {
     using Path = std::filesystem::path;
-    using Status = Alpha::Engine::Status;
-    using Drafts = std::map<Path, std::string>;
-    std::vector<std::string> targets_;
     std::map<std::string, std::string, std::less<>> palettes_;
-    std::string owner_, error_;
     Path folder_;
 
+    static bool json(const Alpha::Json::Value& value, auto& reference) {
+        if (auto* key = value.getIf<std::string>()) return reference(*key);
+        if (auto* fields = value.getIf<Alpha::Json::Object>())
+            for (const auto& [name, item] : *fields)
+                if (json(item, reference)) return true;
+        if (auto* list = value.getIf<Alpha::Json::Array>())
+            for (const auto& item : *list)
+                if (json(item, reference)) return true;
+        return false;
+    }
+
+public:
     static std::string utf8(const Path& path) {
         const auto bytes = path.generic_u8string();
         return {bytes.begin(), bytes.end()};
     }
 
-    bool selected(std::string_view path) const {
-        return std::ranges::any_of(targets_, [&](const auto& key) {
-            return path.starts_with(key) && (path.size() == key.size() || path[key.size()] == '/');
-        });
+    static bool source(const Path& path) {
+        const auto ext = utf8(path.extension());
+        return ext == ".json" || ext == ".mat" || ext == ".lua" || ext == ".fnt" || ext == ".obj" ||
+               ext == ".mtl" || ext == ".cpp" || ext == ".hpp" || ext == ".h" || ext == ".cmake" ||
+               ext == ".slang" || ext == ".slangh" || ext == ".shade" || ext == ".avariant" ||
+               path.filename() == "CMakeLists.txt";
     }
 
     void indexPalettes(const std::string& path, const std::string& text) {
@@ -35,13 +47,7 @@ class AssetReferences {
             palettes_.emplace(*name->getIf<std::string>() + "_" + id, path);
     }
 
-    bool matches(std::string_view path) {
-        if (path == owner_ || !selected(path)) return false;
-        error_ = owner_ + " references " + std::string(path);
-        return true;
-    }
-
-    bool reference(std::string_view value) {
+    bool candidates(std::string_view value, auto&& matches) const {
         if (auto it = palettes_.find(value); it != palettes_.end()) return matches(it->second);
         if (value.empty() || value.find_first_of("./") == value.npos || value.contains('\0')) return false;
         if (value.starts_with("UI/")) return matches("src/ui/" + std::string(value.substr(3)));
@@ -64,19 +70,7 @@ class AssetReferences {
         return false;
     }
 
-    bool json(const Alpha::Json::Value& value) {
-        if (auto* key = value.getIf<std::string>()) return reference(*key);
-        if (auto* fields = value.getIf<Alpha::Json::Object>())
-            for (const auto& [name, item] : *fields)
-                if (json(item)) return true;
-        if (auto* list = value.getIf<Alpha::Json::Array>())
-            for (const auto& item : *list)
-                if (json(item)) return true;
-        return false;
-    }
-
-    bool scan(const std::string& source, const std::string& text) {
-        owner_ = source;
+    bool scan(const std::string& source, const std::string& text, auto&& reference, auto&& matches) {
         folder_ = Path(std::u8string(source.begin(), source.end())).parent_path();
         if (source.starts_with("assets/materials/sprites/")) {
             if (source.ends_with(".mat") && matches(source.substr(0, source.size() - 4) + ".sprite.json")) return true;
@@ -84,7 +78,7 @@ class AssetReferences {
         }
         if (source.ends_with(".json") || source.ends_with(".mat")) {
             auto document = Alpha::Engine::decodeDocument(text, "json");
-            if (document) return json(*document);
+            if (document) return json(*document, reference);
         }
         std::string_view rest = text;
         while (!rest.empty()) {
@@ -104,15 +98,42 @@ class AssetReferences {
         }
         return false;
     }
+};
+
+class AssetReferences {
+    using Path = std::filesystem::path;
+    using Status = Alpha::Engine::Status;
+    using Drafts = std::map<Path, std::string>;
+    std::vector<std::string> targets_;
+    std::string owner_, error_;
+    AssetReferenceTokens tokens_;
+
+    bool selected(std::string_view path) const {
+        return std::ranges::any_of(targets_, [&](const auto& key) {
+            return path.starts_with(key) && (path.size() == key.size() || path[key.size()] == '/');
+        });
+    }
+    bool matches(std::string_view path) {
+        if (path == owner_ || !selected(path)) return false;
+        error_ = owner_ + " references " + std::string(path);
+        return true;
+    }
+    bool reference(std::string_view value) {
+        return tokens_.candidates(value, [&](std::string_view path) { return matches(path); });
+    }
+    bool scan(const std::string& source, const std::string& text) {
+        owner_ = source;
+        return tokens_.scan(source, text, [&](std::string_view value) { return reference(value); },
+                             [&](std::string_view path) { return matches(path); });
+    }
 
 public:
     Status check(const Path& root, std::span<const Path> paths, const auto& edit, const Drafts& drafts) {
         using namespace Alpha::Engine;
         targets_.clear();
-        palettes_.clear();
-        folder_.clear();
+        tokens_ = {};
         for (const auto& path : paths) {
-            auto key = utf8(path.lexically_relative(root));
+            auto key = AssetReferenceTokens::utf8(path.lexically_relative(root));
             if (key == "assets" || key.starts_with("assets/") || key == "src" || key == "src/ui" ||
                 key.starts_with("src/ui/") || key == "src/ui.lua" || key == "src/scripts" || key.starts_with("src/scripts/"))
                 targets_.push_back(std::move(key));
@@ -123,7 +144,7 @@ public:
         if (auto status = index.update(root, {}); !status) return status;
         index.each([&](const ProjectFileIndex::Entry& entry) {
             if (entry.label.starts_with("assets/ui/styles/") && entry.label.ends_with(".style.json") && selected(entry.label))
-                if (auto text = readDocumentFile(entry.path)) indexPalettes(entry.label, *text);
+                if (auto text = readDocumentFile(entry.path)) tokens_.indexPalettes(entry.label, *text);
             return true;
         });
         for (const auto& scene : edit.data.scenes) {
@@ -140,14 +161,10 @@ public:
         for (const auto& [name, text] : edit.origins)
             if (scan("assets/origins/" + name, text)) return fail(error_);
         for (const auto& [path, text] : drafts)
-            if (scan(utf8(path.lexically_relative(root)), text)) return fail(error_);
+            if (scan(AssetReferenceTokens::utf8(path.lexically_relative(root)), text)) return fail(error_);
         Status result;
         index.each([&](const ProjectFileIndex::Entry& entry) {
-            const auto ext = utf8(entry.path.extension());
-            if (ext != ".json" && ext != ".mat" && ext != ".lua" && ext != ".fnt" && ext != ".obj" &&
-                ext != ".mtl" && ext != ".cpp" && ext != ".hpp" && ext != ".h" && ext != ".cmake" &&
-                ext != ".slang" && ext != ".slangh" && ext != ".shade" && ext != ".avariant" &&
-                entry.path.filename() != "CMakeLists.txt") return true;
+            if (!AssetReferenceTokens::source(entry.path)) return true;
             auto text = readDocumentFile(entry.path);
             if (!text) result = fail("Cannot check references in " + entry.label);
             else if (scan(entry.label, *text)) result = fail(error_);

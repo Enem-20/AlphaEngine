@@ -7,6 +7,39 @@
 #include <limits>
 
 namespace Editor {
+namespace {
+template<class Target> const char* referenceType() {
+    using namespace Alpha::Engine;
+    using Type = std::remove_cv_t<Target>;
+    if constexpr (std::is_same_v<Type, Transform>) return "Transform";
+    if constexpr (std::is_same_v<Type, Rectangle>) return "Rectangle";
+    if constexpr (std::is_same_v<Type, MeshRenderer>) return "MeshRenderer";
+    if constexpr (std::is_same_v<Type, Levels::Primitive3D>) return "Primitive3D";
+    if constexpr (std::is_same_v<Type, Material>) return "Material";
+    const char* result = "Unregistered";
+    Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
+        if constexpr (std::is_same_v<Type, T>) result = name;
+    });
+    return result;
+}
+}
+
+void describeReferences(std::vector<ComponentSource>& types) {
+    Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
+        T defaults{};
+        ComponentSource* source{};
+        Gameplay::Layout::properties(defaults, [&]<class Value>(const char* key, Value&) {
+            if constexpr (Alpha::Engine::SceneReference<Value>) {
+                if (!source) {
+                    source = &types.emplace_back();
+                    source->value.type = name;
+                }
+                source->objectReferences.emplace_back(key);
+            }
+        });
+    });
+}
+
 void describeComponents(std::vector<ComponentSource>& types) {
     Gameplay::Layout::componentTypes([&]<class T>(const char* name) {
         auto& entry = types.emplace_back();
@@ -22,7 +55,12 @@ void describeComponents(std::vector<ComponentSource>& types) {
         T defaults{};
         Gameplay::Layout::properties(defaults, [&]<class Value>(const char* key, Value& value) {
             using Limits = std::numeric_limits<Value>;
-            if constexpr (Gameplay::Layout::textProperty<Value>) {
+            if constexpr (Alpha::Engine::SceneReference<Value>) {
+                entry.value.fields.push_back({key, double(value.id)});
+                entry.objectReferences.emplace_back(key);
+                if constexpr (Alpha::Engine::isComponentRef<Value>)
+                    entry.componentReferences.push_back({key, referenceType<typename Value::Component>()});
+            } else if constexpr (Gameplay::Layout::textProperty<Value>) {
                 entry.value.fields.push_back({key, 0, Gameplay::Layout::propertyText(value)});
             } else if constexpr (std::is_arithmetic_v<Value> || std::is_enum_v<Value>) {
                 entry.value.fields.push_back({key, double(value)});
@@ -41,6 +79,9 @@ void describeComponents(std::vector<ComponentSource>& types) {
                 }
                 if (std::is_same_v<T, Alpha::Engine::Camera3D> && std::string_view(key) == "verticalFov")
                     entry.numbers.push_back({key, 1, 179, false});
+                else if (std::is_same_v<T, Alpha::Engine::SplitScreen> &&
+                         (std::string_view(key) == "firstPlayer" || std::string_view(key) == "secondPlayer"))
+                    entry.numbers.push_back({key, 0, 7, true});
                 else if (std::is_same_v<T, Alpha::Engine::NetworkSession> && std::string_view(key) == "tickRate")
                     entry.numbers.push_back({key, 1, 120, true});
                 else if (std::is_same_v<T, Alpha::Engine::NetworkSession> && std::string_view(key) == "port")
@@ -96,7 +137,8 @@ double readProperty(Alpha::Engine::GameObject* live, const PlayApi::Component& c
                     const Alpha::Engine::Levels::Property& property) {
     auto value = property.value;
     visitProperty(live, component, property, [&]<class T>(const T& data) {
-        if constexpr (std::is_enum_v<T> || std::is_arithmetic_v<T>) value = double(data);
+        if constexpr (Alpha::Engine::SceneReference<T>) value = data.id;
+        else if constexpr (std::is_enum_v<T> || std::is_arithmetic_v<T>) value = double(data);
         return true;
     });
     return value;

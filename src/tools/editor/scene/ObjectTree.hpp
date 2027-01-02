@@ -16,6 +16,7 @@ class ObjectTree {
     std::set<int> folded_;
     int page_{-1}, selected_{-1}, drag_{-1}, scroll_{};
     int visible_{1}, scrollGrab_{-1};
+    int deferredOwner_{};
     std::uint64_t revision_{};
     float grabX_{}, grabY_{};
     bool moving_{}, refresh_{true};
@@ -94,6 +95,7 @@ class ObjectTree {
     }
     void cancel() {
         drag_ = -1;
+        deferredOwner_ = 0;
         scrollGrab_ = -1;
         moving_ = false;
     }
@@ -102,8 +104,9 @@ class ObjectTree {
         refresh_ = true;
         page_ = -1;
     }
-    void draw(Surface& ui, int width, int bottom, Document& doc, bool edit, auto&& select, auto&& context,
-              auto&& attach, int rootIndex = -1, int hiddenId = -1, bool readOnly = false) {
+    // An active drag outside the hierarchy exposes a scene ID to the inspector.
+    int draw(Surface& ui, int width, int bottom, Document& doc, bool edit, auto&& select, auto&& context,
+             auto&& attach, int rootIndex = -1, int hiddenId = -1, bool readOnly = false, bool references = false) {
         auto& scene = doc.edit.scene();
         const int count = int(scene.objects.size());
         bool changed = revision_ != doc.revision() || page_ != doc.edit.page ||
@@ -114,11 +117,12 @@ class ObjectTree {
             page_ = doc.edit.page;
         }
         bool reveal = changed || selected_ != doc.edit.index;
-        if (changed || ((!edit || readOnly) && drag_ >= 0))
+        if (changed || ((readOnly || (!edit && !deferredOwner_)) && drag_ >= 0) ||
+            (deferredOwner_ && (!doc.edit.object() || doc.edit.object()->id != deferredOwner_)))
             cancel();
         if (changed) {
             if (!links_.resolve(scene.objects))
-                return;
+                return 0;
             revision_ = doc.revision();
             refresh_ = true;
         }
@@ -159,12 +163,17 @@ class ObjectTree {
         int target = -2;
         if (moving_ && (ui.hover(root) || ui.hover({0, 96, rowWidth, bottom - 124})))
             target = -1;
-        ui.fill(root, moving_ && ui.hover(root) ? Palette::accent : Palette::surface);
-        ui.text({11, 70, width - 18, 25}, moving_ ? "Move to root" : scene.name, Palette::text);
+        const bool reparenting = moving_ && edit && drag_ != rootIndex;
+        ui.fill(root, reparenting && ui.hover(root) ? Palette::accent : Palette::surface);
+        ui.text({11, 70, width - 18, 25}, reparenting ? "Move to root" : scene.name, Palette::text);
         if (ui.click(root))
             select(-1, false, false, {});
         const auto movingSelection = doc.edit.selection();
-        const auto roots = moving_ ? links_.roots(movingSelection) : std::vector<int>{};
+        std::vector<int> roots;
+        if (reparenting) {
+            if (deferredOwner_) roots.push_back(drag_);
+            else roots = links_.roots(movingSelection);
+        }
         for (int k = scroll_; k < std::min(int(rows_.size()), scroll_ + n); ++k) {
             auto [i, depth, branch] = rows_[k];
             auto& item = scene.objects[i];
@@ -198,15 +207,20 @@ class ObjectTree {
                     for (const auto& visibleRow : rows_)
                         order.push_back(visibleRow.index);
                 }
-                select(i, ui.gestures.control, ui.gestures.shift, order);
-                if (edit && !readOnly && i != rootIndex && (rootIndex < 0 || !doc.edit.selected(rootIndex)) && doc.edit.selected(i)) {
+                // Keep the destination visible until a click or a hierarchy drop is confirmed.
+                if (references && !readOnly && mouse.down && !ui.gestures.control &&
+                    !ui.gestures.shift && !ui.gestures.twice && movingSelection.size() == 1 && doc.edit.object())
+                    deferredOwner_ = doc.edit.object()->id;
+                else select(i, ui.gestures.control, ui.gestures.shift, order);
+                if (deferredOwner_ || (edit && !readOnly && i != rootIndex &&
+                    (rootIndex < 0 || !doc.edit.selected(rootIndex)) && doc.edit.selected(i))) {
                     drag_ = i;
                     grabX_ = mouse.x;
                     grabY_ = mouse.y;
                 }
             }
             if (moving_ && hovered) {
-                bool valid = true;
+                bool valid = !roots.empty();
                 for (int rootIndex : roots)
                     valid &= links_.accepts(rootIndex, i);
                 ui.outline(row, valid ? Palette::handle : Palette::error);
@@ -219,20 +233,24 @@ class ObjectTree {
                                                   : Box{int(mouse.x), int(mouse.y), 0, 0});
             context(point.x, point.y);
         }
+        int reference{};
         if (moving_) {
+            if (deferredOwner_ && target == -2) reference = scene.objects[drag_].id;
             bool valid = target >= -1 && !roots.empty() &&
                          std::ranges::all_of(roots, [&](int rootIndex) { return links_.accepts(rootIndex, target); });
             ui.text({10, bottom - 28, width - 14, 24},
                     valid ? (target < 0 ? "Move to root" : "Parent: " + scene.objects[target].name)
-                          : "Cannot drop here",
-                    valid ? Palette::heading : Palette::error);
+                          : reference ? "Drop on object reference" : "Cannot drop here",
+                    valid || reference ? Palette::heading : Palette::error);
             if (mouse.released && target >= -1) {
+                if (deferredOwner_ && valid) select(drag_, false, false, {});
                 if (valid && target >= 0)
                     folded_.erase(scene.objects[target].id);
                 if (valid)
                     attach(roots, target);
             }
         } else {
+            if (deferredOwner_ && mouse.released) select(drag_, false, false, {});
             const bool hint = edit && width >= 195;
             ui.text({10, bottom - 25, width - (hint ? 100 : 15), 23},
                     std::to_string(count - int(hiddenId >= 0)) + " objects", Palette::muted);
@@ -240,6 +258,7 @@ class ObjectTree {
         }
         if (mouse.released || (!mouse.down && !mouse.pressed))
             cancel();
+        return reference;
     }
 };
 }

@@ -197,12 +197,15 @@ int main() {
     keys.events.push_back({.type = InputEventType::KeyDown, .key = Key::W});
     registry.service.publishWithPointer(&registry, main.id(), nullptr, 320, 180, true, 2, keys, MUST(main.pointer()), {});
     CHECK(main.isKeyDown(Key::W) && main.isKeyPressed(Key::W) && main.isFocused());
+    CHECK(!registry.inputMuted());
     registry.muteInput(true);
+    CHECK(registry.inputMuted());
     CHECK(!main.isKeyDown(Key::W) && !main.isKeyPressed(Key::W) && !main.isFocused());
     CHECK(!MUST(main.pointer()).down && MUST(main.pointer()).drawableWidth == 320);
     CHECK(MUST(main.input()).events.empty() && !MUST(main.input()).buttons);
     CHECK_ERROR(host.windows().focused());
     registry.muteInput(false);
+    CHECK(!registry.inputMuted());
     CHECK(main.isKeyDown(Key::W) && main.isFocused() && MUST(main.pointer()).down);
     CHECK(MUST(main.input()).events.size() == 1 && MUST(main.input()).buttons == 1);
     registry.connect("Main", 320, 180, PresentMode::Immediate, false);

@@ -8,7 +8,7 @@ namespace Gameplay {
 Alpha::Engine::Status Scenes::Instance::ReplicaHooks::attach(Object& object, Object* parent, bool restoring) {
     using namespace Alpha::Engine;
     const auto* metadata = object.getComponent<Net::NetworkReplica>();
-    const unsigned slot = metadata ? scene.replicas.index(metadata->sourceId) : ~0u;
+    const unsigned slot = metadata ? scene.replicas.index(level, metadata->sourceId) : ~0u;
     if (slot >= level.count || !scene.ids[slot]) return fail("Unknown local network template");
     const auto& placement = level.objects[slot];
     if ((placement.parent >= 0) != bool(parent)) return fail("Invalid replica parent");

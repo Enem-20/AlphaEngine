@@ -1,8 +1,10 @@
 #pragma once
 #include "TextDiff.hpp"
+#include "TextMergeChecks.hpp"
 
 namespace Editor::Vcs {
 inline Status checkTextDiff() {
+    if (auto s=checkTextMerge(); !s) return s;
     using diff_fields::Range;
     using diff_fields::Change;
     TextDiff t;
@@ -40,6 +42,7 @@ inline Status checkTextDiff() {
     auto runtime = Runtime::create(Config{.workers = 1, .headless = true});
     if (!runtime) return fail(runtime.error());
     Surface ui(*runtime);
+    if (auto s=checkTextMergeUi(*runtime,ui); !s) return s;
     auto draw = [&]() {
         ui.begin(nullptr);
         t.draw(ui, {0, 0, 920, 330});

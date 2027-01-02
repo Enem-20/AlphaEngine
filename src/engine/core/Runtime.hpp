@@ -4,6 +4,7 @@
 #include <Alpha/Engine/SaveExtension.hpp>
 #if !ALPHA_PS1 && !ALPHA_MEGADRIVE
 #include <Alpha/Engine/FrameProfiler.hpp>
+#include <type_traits>
 #endif
 
 namespace Alpha::Engine {
@@ -86,14 +87,17 @@ public:
     }
     // Scope input and presentation to one embedded game tick. The host keeps
     // processing window events even when the editor owns the viewport.
+    // A headless host can pass nullptr when it has no visible objects.
     [[nodiscard]] Status withGameView(bool visible, bool focused, auto&& hostObject, auto&& tick) {
         if (visible && focused) return tick();
         struct View {
             decltype((hostObject)) owns;
             decltype((tick)) frame;
         } view{hostObject, tick};
-        return services_.scene().withGameView(visible, &view,
-            [](void* p, std::uint64_t id) -> bool { return static_cast<View*>(p)->owns(id); },
+        bool (*owns)(void*, std::uint64_t) = nullptr;
+        if constexpr (!std::is_null_pointer_v<std::remove_cvref_t<decltype(hostObject)>>)
+            owns = [](void* p, std::uint64_t id) { return bool(static_cast<View*>(p)->owns(id)); };
+        return services_.scene().withGameView(visible, &view, owns,
             [](void* p) -> Status { return static_cast<View*>(p)->frame(); });
     }
     [[nodiscard]] bool gameViewVisible() const noexcept { return services_.scene().gameViewVisible(); }

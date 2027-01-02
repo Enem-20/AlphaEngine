@@ -1,6 +1,9 @@
 #pragma once
 
 #include "PropertySchema.hpp"
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+#include <Alpha/Engine/SplitScreen.hpp>
+#endif
 #if ALPHA_EDITOR || ALPHA_SCENE_NETWORK
 #include <Alpha/Engine/Levels/Geometry.hpp>
 #include <Alpha/Engine/MeshRenderer.hpp>
@@ -143,6 +146,9 @@ inline void componentTypes(auto&& visit) {
 #endif
 #if !ALPHA_PS1 || ALPHA_SCENE_VIEW_COMPONENTS
     visit.template operator()<CameraView>("CameraView");
+#if !ALPHA_PS1 && !ALPHA_MEGADRIVE && (ALPHA_EDITOR || ALPHA_SCENE_SPLIT_SCREEN)
+    visit.template operator()<Alpha::Engine::SplitScreen>("SplitScreen");
+#endif
     visit.template operator()<RenderMask>("RenderMask");
     visit.template operator()<RenderLayer>("RenderLayer");
     visit.template operator()<RenderTexture>("RenderTexture");
@@ -272,7 +278,8 @@ template <std::meta::info... Path, class T> void visitProperties(T& value, auto&
         if constexpr (has_identifier(member) && !is_bit_field(member)) {
             using Field = [:type_of(member):];
             if constexpr (!std::is_const_v<Field> && !std::is_volatile_v<Field>) {
-                if constexpr (std::is_arithmetic_v<Field> || std::is_enum_v<Field> || textProperty<Field>)
+                if constexpr (std::is_arithmetic_v<Field> || std::is_enum_v<Field> || textProperty<Field> ||
+                              Alpha::Engine::SceneReference<Field>)
                     visit(propertyName<Path..., member>(), value.[:member:]);
                 else if constexpr (std::is_class_v<Field>) {
                     if constexpr (parent_of(dealias(^^Field)) == ^^Gameplay::Components ||

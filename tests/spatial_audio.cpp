@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include <Alpha/Engine/Authoring/AudioMixerDocument.hpp>
 #include <Alpha/Engine/SpatialAudio.hpp>
+#include <Alpha/Engine/AudioTransition.hpp>
 #include <Alpha/Engine/SceneStorage.hpp>
 #include <Alpha/Engine/Runtime.hpp>
 #include <fstream>
@@ -30,6 +31,25 @@ struct Example {
 void spatialMixing() {
     AudioSource src;
     AudioMixer mixer;
+    AudioMixer current, target;
+    target.buses[1] = {.gain=.5f, .pitch=2, .pan=-1, .echo=.8f, .delay=.3f, .solo=true};
+    AudioTransition<AudioMixer> fade;
+    CHECK(fade.start(current, target, 20));
+    fade.advance(current, 10);
+    CHECK(fade.active() && current.valid());
+    CHECK(current.route(0).gain == .5f && current.route(1).gain == .75f);
+    CHECK(current.route(1).pitch == 1.5f && current.route(1).pan == -.5f);
+    CHECK(current.route(1).echo == .4f && std::abs(current.route(1).delay - .21f) < .0001f);
+    CHECK(!fade.start(current, target, 65536));
+    fade.advance(current, ~0u);
+    CHECK(!fade.active() && current.buses[1].solo && current.route(0).mute);
+    CHECK(fade.start(current, mixer, 20));
+    fade.advance(current, 10);
+    CHECK(current.route(0).gain == .5f && !current.route(0).mute);
+    CHECK(fade.start(current, target, 0));
+    CHECK(!fade.active() && current.buses[1].solo);
+    target.master.gain = -1;
+    CHECK(!fade.start(current, target, 1));
     auto dry = mixer.route(0);
     auto mix = [&](acoustics::Path path) { return path.mix(dry, 22050, 1); };
     auto closeMix = mix({{}, {1, 0, 0}, src});

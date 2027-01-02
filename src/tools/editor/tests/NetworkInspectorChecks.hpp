@@ -40,7 +40,7 @@ inline Status checkNetworkInspector(Surface& ui, const std::filesystem::path& di
         ui.begin(nullptr);
         ui.mouse = {.x = float(x), .y = float(34 + row * 30 + 12), .pressed = true, .inside = true};
         std::string focus, draft;
-        panel.draw(ui, doc, 20, 360, 0, nullptr, focus, draft, [](auto&&...) {}, [](auto&&...) {},
+        panel.draw(ui, doc, {20, 360, 0}, nullptr, focus, draft, [](auto&&...) {}, [](auto&&...) {},
                    [](Box, auto, auto) { return false; });
     };
     click(3);

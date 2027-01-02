@@ -99,6 +99,33 @@ void elevation() {
     CHECK(built.grid.position({-2, 0}, false).y == 0 && built.grid.position({2, 0}, false).y == 1);
     CHECK(built.regions.front().tile.x == -1 && built.regions.front().tile.z == -1);
 }
+void exclusions() {
+    WorldSettings config{.pitch = 1, .radius = 0, .side = 4};
+    WorldSource world{.name = "Exclusions"};
+    world.objects = {item(1, {4, -.5f, 2}, {8, 1, 4}, WalkRole::Floor),
+                     item(2, {4, 2.75f, 2}, {8, .5f, 4}, WalkRole::Floor)};
+    auto original = MUST(WorldBuilder::bake(world, config));
+    CHECK(original.walkable == 64 && original.grid.maxLayers == 2);
+    config.exclusions.push_back({3,0,4,4,3,.01f});
+    auto bridge = MUST(WorldBuilder::bake(world, config));
+    CHECK(bridge.walkable == 60 && bridge.grid.maxLayers == 2);
+    CHECK(bridge.grid.layers({3,0}) == 1 && bridge.grid.layers({4,0}) == 2);
+    CHECK(bridge.grid.position({3,0},false).y == 0);
+    CHECK_ERROR(WorldRouter::find(bridge.grid, {{{.5f,.5f,3}, {7.5f,.5f,3}}}));
+    CHECK(MUST(WorldRouter::find(bridge.grid, {{{.5f,.5f,0}, {7.5f,.5f,0}}})).size() == 8);
+    auto packed = bridge.regions.front().encode(0,config);
+    CHECK(MUST(WorldChunk::open(bytes(packed))).triangleCount() == 56);
+    config.exclusions[0] = {3,0,4,4};
+    auto both = MUST(WorldBuilder::bake(world, config));
+    CHECK(both.walkable == 56 && !both.grid.walkable({3,0}));
+    config.exclusions.push_back({0,0,8,4,3,.01f});
+    auto single = MUST(WorldBuilder::bake(world,config));
+    CHECK(single.walkable == 28 && single.grid.offsets.empty() && single.grid.maxLayers == 1);
+    config.exclusions.front().x1 = 0;
+    CHECK_ERROR(WorldBuilder::bake(world,config));
+    config.exclusions.assign(WorldExclusion::limit + 1, {1,0,2,1});
+    CHECK_ERROR(WorldBuilder::bake(world,config));
+}
 void bridge() {
     WorldSettings config{.pitch = 1, .radius = 0, .side = 4};
     WorldSource world{.name = "Bridge"};
@@ -184,6 +211,7 @@ int main() {
     packed();
     elevation();
     bridge();
+    exclusions();
     staircase();
     return 0;
 }

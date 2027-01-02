@@ -35,8 +35,12 @@ public:
     bool prototype(unsigned index) const {
         return data_ && data_->templates[index];
     }
-    unsigned index(unsigned source) const {
+    unsigned index(const Level& level, unsigned source) const {
         if (!data_) return ~0u;
+        if (level.sourceIndex) {
+            const auto slot = level.sourceSlot(source);
+            return slot < level.count && prototype(slot) ? slot : ~0u;
+        }
         const auto it = data_->sources.find(source);
         return it == data_->sources.end() ? ~0u : it->second;
     }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "SimulationInfo.hpp"
+#include "SimulationArchive.hpp"
 #include <algorithm>
 #include <chrono>
 #include <type_traits>
@@ -21,6 +21,7 @@ SimulationApi simulationBinding() {
         using Entries = std::vector<typename Replay::Entry>;
         constexpr unsigned capacity = std::min<unsigned>(60u * Replay::frequency,
                                                          (8u << 20) / sizeof(typename Replay::Entry));
+        using Archive = SimulationArchive<Replay, capacity>;
         return {
             [](void* data) {
                 const auto& tape = Adapter::debugGame(data).simulation().replay;
@@ -57,7 +58,12 @@ SimulationApi simulationBinding() {
                 }
                 return {};
             },
-            [](void* data) { Adapter::debugGame(data).simulation().reset(); }
+            [](void* data) { Adapter::debugGame(data).simulation().reset(); },
+            Archive::save, Archive::load,
+            [](void* data, unsigned seed) {
+                auto& app = Adapter::debugGame(data);
+                if constexpr (requires { app.simulationSeed(seed); }) app.simulationSeed(seed);
+            }
         };
     } else return {};
 }

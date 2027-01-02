@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include <Alpha/Engine/PanelCanvas.hpp>
 #include <Alpha/Engine/PanelLayout.hpp>
 #include <Alpha/Engine/PanelWidgets.hpp>
 
@@ -99,7 +100,65 @@ static void inactive() {
     CHECK(c["panel"].color == 0xabcdef00);
 }
 
+static void glyphs() {
+    constexpr auto font = R"(info size=10
+common lineHeight=10 scaleW=64 scaleH=32 pages=1
+page id=0 file="sheet.png"
+chars count=3
+char id=65 x=8 y=4 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 page=0
+char id=66 x=16 y=4 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 page=0
+char id=63 x=24 y=4 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 page=0
+kernings count=1
+kerning first=65 second=66 amount=-2
+)";
+    Alpha::Engine::GameFrame retained;
+    {
+        PanelCanvas panel;
+        Alpha::Engine::GameFrame frame;
+        CHECK(panel.load("ui/font.fnt", font, {}));
+        CHECK(panel.begin(frame, {0, 0, 80, 40}));
+        panel.label({0, 0, 80, 20}, "AAB?Z", 10, 0xffffff);
+        auto first = frame.frame();
+        CHECK(panel.ok() && first.count == 5 && !first.styles);
+        auto* ink = first.commands[0].surface.material;
+        CHECK(ink && ink->offsetU == .125f && ink->scaleU == .125f);
+        CHECK(first.commands[1].surface.material == ink);
+        CHECK(first.commands[2].surface.material->offsetU == .25f);
+        CHECK(first.commands[3].surface.material == first.commands[4].surface.material);
+        MUST(retained.append(first));
+
+        frame.begin();
+        CHECK(panel.begin(frame, {0, 0, 80, 40}));
+        panel.label({0, 0, 80, 40}, "A", 20, 0x123456);
+        CHECK(frame.frame().count == 1 && frame.frame().commands[0].surface.material == ink);
+        CHECK(frame.frame().commands[0].color == 0x123456);
+        panel.label({-4, 0, 80, 20}, "A", 10, 0xffffff);
+        CHECK(frame.frame().count == 2);
+        auto* crop = frame.frame().commands[1].surface.material;
+        CHECK(crop != ink && crop->offsetU == .1875f && crop->scaleU == .0625f);
+
+        frame.begin();
+        // The B wraps. Kerning from the rejected pair must not shift the
+        // right-aligned first line. Nor should an explicit newline add width.
+        panel.label({0, 0, 10, 40}, "AB", 10, 0xffffff, 4);
+        CHECK(frame.frame().count == 2 && frame.frame().commands[0].points[0].x == 2);
+        frame.begin();
+        panel.label({0, 0, 30, 40}, "AB\nA", 10, 0xffffff, 4);
+        CHECK(frame.frame().count == 3 && frame.frame().commands[0].points[0].x == 16 &&
+              frame.frame().commands[2].points[0].x == 22);
+
+        frame.begin();
+        CHECK(panel.load("other/font.fnt", font, {}));
+        CHECK(panel.begin(frame, {0, 0, 80, 40}));
+        panel.label({0, 0, 12, 12}, "AA", 10, 0xffffff);
+        CHECK(frame.frame().count == 2 && frame.frame().commands[0].surface.material->texture == "other/sheet.png");
+    }
+    auto* ink = retained.frame().commands[0].surface.material;
+    CHECK(ink->texture == "ui/sheet.png" && ink->offsetU == .125f && ink->scaleU == .125f);
+}
+
 int main() {
+    glyphs();
     refresh();
     transaction();
     inactive();

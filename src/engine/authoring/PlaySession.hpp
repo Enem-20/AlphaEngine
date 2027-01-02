@@ -27,13 +27,14 @@ class PlaySession {
     std::string empty_;
     Alpha::Engine::FrameClock clock_;
 
-    Status restart(Runtime& runtime) {
+    Status restart(Runtime& runtime, unsigned seed) {
         const auto& levels = build_.levels();
         decltype(game_) next{api_->create(levels.data(), unsigned(levels.size()), first_), api_->destroy};
         if (!next) return fail("Cannot restart game instance");
         if (auto status = runtime.jobs().waitIdle(); !status) return status;
         if (auto status = runtime.deserializeGame(empty_); !status) return status;
         game_ = std::move(next);
+        if (api_->simulation.seed) api_->simulation.seed(game_.get(), seed);
         if (auto status = api_->start(game_.get(), runtime); !status) return status;
         if (hasView_) api_->view(game_.get(), view_);
         frames = 0;
@@ -64,7 +65,15 @@ class PlaySession {
         api_->view(game_.get(), value);
     }
     SimulationInfo simulation() const { return playing() ? timeline_.info(api_->simulation, game_.get()) : SimulationInfo{}; }
-    Status recordSimulation(Runtime&) { return timeline_.record(simulation()); }
+    Status recordSimulation(Runtime&, unsigned seed = 1) { return timeline_.record(simulation(), seed); }
+    Status saveSimulation(const std::filesystem::path& file) const {
+        if (!playing()) return fail("Start Play before saving a replay");
+        return timeline_.save(api_->simulation, game_.get(), file, build_.levels()[first_].name);
+    }
+    Status loadSimulation(const std::filesystem::path& file) {
+        if (!playing()) return fail("Start Play before loading a replay");
+        return timeline_.load(api_->simulation, game_.get(), file, build_.levels()[first_].name);
+    }
     Status replaySimulation(Runtime&) { return timeline_.replay(simulation()); }
     Status seekSimulation(Runtime&, unsigned tick) { return timeline_.seek(simulation(), tick); }
     Status endSimulation() {
@@ -170,7 +179,7 @@ class PlaySession {
         const bool debugging = timeline_.active();
         if (debugging) {
             if (auto s = timeline_.prepare(api_->simulation, game_, runtime, paused, step,
-                                           [&] { return restart(runtime); }); !s) return s;
+                                           [&](unsigned seed) { return restart(runtime, seed); }); !s) return s;
             if (simulation().atEnd()) { paused = true; step = false; }
         }
         const auto elapsed = clock_.tick(!frames || paused);

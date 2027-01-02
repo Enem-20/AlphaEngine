@@ -5,6 +5,8 @@
 #include "BehaviorPause.hpp"
 #include "DialogueStudio.hpp"
 #include "EffectStudio.hpp"
+#include "InputActionsStudio.hpp"
+#include "DataStudio.hpp"
 #include "ShaderStudio.hpp"
 #include "WorldStudio.hpp"
 #include "TerrainStudio.hpp"
@@ -19,6 +21,9 @@ struct StudioType {
 };
 constexpr StudioType types[]{{".anim.json", "AnimationStudio"},
                              {".mixer.json", "AudioStudio"},
+                             {".inputs.json", "InputActionsStudio"},
+                             {".table.json", "DataStudio"},
+                             {".sequence.json", "DataStudio"},
                              {".fx.json", "EffectStudio"},
                              {".ecs.json", "BehaviorStudio"},
                              {".world.json", "WorldStudio"},
@@ -28,7 +33,7 @@ constexpr StudioType types[]{{".anim.json", "AnimationStudio"},
 
 struct StudioHost::Active {
     std::variant<AnimationStudio, EffectStudio, BehaviorStudio, ShaderStudio, WorldStudio, TerrainStudio,
-                 AudioStudio, DialogueStudio, Vcs::VersionStudio> studio;
+                 AudioStudio, InputActionsStudio, DataStudio, DialogueStudio, Vcs::VersionStudio> studio;
     bool confirmDiscard{};
 };
 StudioHost::StudioHost() = default;
@@ -66,6 +71,10 @@ Status StudioHost::open(std::string_view key, const std::filesystem::path& path,
             result = animation.open(path);
     } else if (key == "AudioStudio")
         result = next->studio.emplace<AudioStudio>().open(project.root, path, &files_);
+    else if (key == "InputActionsStudio")
+        result = next->studio.emplace<InputActionsStudio>().open(project.root, path, files_);
+    else if (key == "DataStudio")
+        result = next->studio.emplace<DataStudio>().open(project.root, path, files_);
     else if (key == "EffectStudio")
         result = next->studio.emplace<EffectStudio>().open(project.root, path, &files_);
     else if (key == "BehaviorStudio") {

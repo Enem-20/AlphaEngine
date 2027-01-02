@@ -67,10 +67,13 @@ inline Status checkSimulationDebugger(Surface& ui, Runtime& runtime) {
         Info state{};
         bool paused{}, step{};
         unsigned seeks{};
+        std::filesystem::path saved, loaded;
+        Status saveSimulation(const std::filesystem::path& path) { saved = path; return {}; }
+        Status loadSimulation(const std::filesystem::path& path) { loaded = path; return {}; }
         bool playing() const { return true; }
         Info simulation() const { return state; }
-        Status recordSimulation(Runtime&) {
-            state = {.available=true, .recording=true, .hz=60, .capacity=100};
+        Status recordSimulation(Runtime&, unsigned seed) {
+            state = {.available=true, .recording=true, .hz=60, .capacity=100, .seed=seed};
             return {};
         }
         Status seekSimulation(Runtime&, unsigned tick) {
@@ -104,7 +107,14 @@ inline Status checkSimulationDebugger(Surface& ui, Runtime& runtime) {
     click(30,35);
     if (play.state.recording) return fail("Recording available in unsupported Play");
     play.state.available = true;
+    click(450,107);
+    panel.events({{{},"4294967296"},{{Key::Enter},{}}},nullptr);
     click(30,35);
+    if (play.state.recording) return fail("Simulation accepted an overflowing seed");
+    click(450,107);
+    panel.events({{{},"0"},{{Key::Enter},{}}},nullptr);
+    click(30,35);
+    if (!play.state.recording || play.state.seed != 0) return fail("Simulation did not preserve the seed");
     click(155,35);
     if (!play.state.recording || play.state.replaying) return fail("Empty recording replayed");
     click(310,35);
@@ -136,6 +146,17 @@ inline Status checkSimulationDebugger(Surface& ui, Runtime& runtime) {
     panel.events({{{},"23"},{{Key::Enter},{}}},nullptr);
     draw();
     if (panel.typing() || play.state.tick != 23) return fail("Cannot seek to a typed tick");
+    click(30,107);
+    panel.events({{{},"../bad"},{{Key::Enter},{}}},nullptr);
+    click(339,107);
+    if (!play.loaded.empty()) return fail("Replay slot accepted a path");
+    click(30,107);
+    panel.events({{{},"test_movement-43"},{{Key::Enter},{}}},nullptr);
+    click(249,107);
+    if (play.saved.empty()) click(249,107); // an existing slot needs confirmation
+    click(339,107);
+    if (play.saved != project.root / "build/replays/test_movement-43.areplay" || play.saved != play.loaded)
+        return fail("Replay UI did not reuse the chosen project slot");
     click(15,83);
     click(105,83);
     auto* overlay = geometry.begin(runtime,{0,0,640,360},0);

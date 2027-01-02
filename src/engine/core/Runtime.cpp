@@ -272,7 +272,8 @@ Status World::runFrame(float dt, FrameUpdate update) {
         });
     };
     if (auto status = scheduler.runPhase(jobs, Phase::BeforeUpdate, dt, profile); !status) return status;
-    const auto input = (update.simulate || layers) ? desktopInput(host.windows(), 0) : GameInput{};
+    const auto input = (update.simulate || layers) && !windows.inputMuted()
+                         ? desktopInput(host.windows(), 0) : GameInput{};
     if (update.after) {
         if (update.simulate) {
             if (auto status = advanceScripts(dt, input); !status) return status;
@@ -292,7 +293,10 @@ Status World::runFrame(float dt, FrameUpdate update) {
         auto zone = FrameProfiler::zone(profile, "Runtime", "Prepare layers");
         if (auto status = prepareLayers(input); !status) return status;
     }
-    const auto& processors = scheduler.processors();
+    // A dedicated host has no editor objects. Select the nonvisual processors
+    // once so a graphics-only setup can skip the object traversal entirely.
+    const auto owns = hidden ? gameScope->owns : nullptr;
+    const auto& processors = hidden && !owns ? gameScope->background : scheduler.processors();
     const auto* interpolation = layers ? layers->frame.interpolation() : nullptr;
     const bool simulate = update.simulate && !update.after;
     if (!processors.empty() || (simulate && (costs || scene.hasScripts(modules)))) {
@@ -301,7 +305,7 @@ Status World::runFrame(float dt, FrameUpdate update) {
             auto& object = *scene.objects[i]->state_;
             auto view = object.view();
             if (simulate) simulateObject(object, view, dt, input);
-            const bool background = hidden && !gameScope->owns(gameScope->context, object.id);
+            const bool background = owns && !owns(gameScope->context, object.id);
             for (auto* p : background ? gameScope->background : processors) {
                 if (!object.active && p->api->phase != Phase::Layout) continue;
                 // Only the graphics processor sees the detached display pose.

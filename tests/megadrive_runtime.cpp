@@ -1,5 +1,7 @@
 // Freestanding 68000 integration test. No MMIO in headless mode.
 #include <Alpha/Engine/Engine.hpp>
+#include <Alpha/Engine/ComponentRef.hpp>
+#include <Alpha/Engine/TileScene2D.hpp>
 #include "ArchetypeCheck.hpp"
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::MegaDrive;
@@ -16,6 +18,23 @@ static_assert(sizeof(RomHandle) == sizeof(unsigned));
 static_assert(TileMaterial::fromIndex(42, 3).attributes() == 0x602a);
 static_assert(TileMaterial::fromIndex(0, 1).texture() == TextureHandle{1});
 static_assert(TileMaterial::textured(TextureHandle{43}, 2).attributes() == 0x402a);
+constexpr TileActor actors[]{
+    {24}, {2}, {17}, {13}, {36}, {25}, {42}, {8}, {7}, {9}, {10}, {11}, {12},
+    {14}, {15}, {16}, {18}, {19}, {20}, {21}, {22}, {23}, {26}, {27}, {28}, {29},
+    {30}, {31}, {32}, {33}, {34}, {35}, {37}, {38}, {39}, {40}, {41}
+};
+using Lookup = TileActors<actors>;
+static_assert(Lookup::find<42>() == &actors[6] && !Lookup::find<3>());
+static_assert(Lookup::index.bytes == 41);
+int actorLookup() {
+    // Keep the key dynamic on the cross-compiled 68000 probe.
+    for (unsigned i = 0; i < Lookup::count; ++i) {
+        volatile unsigned key = actors[i].id;
+        CHECK(Lookup::find(key) == actors + i);
+    }
+    for (unsigned id : {0u, 1u, 3u, 43u, ~0u}) CHECK(!Lookup::find(id));
+    return 0;
+}
 struct Words { unsigned id; Vec3 point; };
 #if ALPHA_HAS_STATIC_REFLECTION
 struct ReflectedScript {
@@ -64,6 +83,12 @@ struct Script {
     void OnDestroy() { ++destroy; }
 };
 using Host = CartridgeRuntime<3, Script, Body2D, Sprite>;
+struct ShipScene {
+    unsigned runtimeId;
+    auto* object(Host& game, ObjectRef source) const {
+        return source.id == 24 ? game.findObject(runtimeId) : nullptr;
+    }
+};
 unsigned order{};
 struct First {
     void update(Host&, float) { order = 1; }
@@ -155,6 +180,10 @@ int test() {
     auto* ship = *owner;
     CHECK(!std::memcmp(ship->name(), "ship", 5));
     unsigned id = ship->id();
+    const ShipScene scene{id};
+    constexpr ComponentRef<Transform> transform{24};
+    CHECK(transform.get(game, scene) == &ship->transform());
+    CHECK(!ComponentRef<Transform>{25}.get(game, scene));
     auto revision = *game.membershipRevision();
     CHECK(ship->addComponent<Script>() && ship->addComponent<Sprite>() && ship->addComponent<Body2D>());
     CHECK(revision != *game.membershipRevision() && game.mayHaveComponent<Script>());
@@ -212,6 +241,7 @@ int test() {
     CHECK(bytes && bytes->size() > 16 && bytes->data()[0] == 'A');
     CHECK(!game.deserializeGame({bytes->data(), bytes->size() - 1}));
     CHECK(game.destroyObject(id) && !game.findObject(id));
+    CHECK(!transform.get(game, scene));
     CHECK(game.deserializeGame(*bytes) && game.findObject(id) && Script::destroy);
     CHECK(!std::memcmp(game.findObject(id)->rawName(), "ship", 5));
     Extra extension{&game, {}, id, 42};
@@ -253,6 +283,7 @@ int test() {
     return 0;
 }
 int run() {
+    if (auto e = actorLookup()) return e;
     if (auto e = wordArchive()) return e;
     if (auto e = test()) return e;
     auto game = Runtime::create({.frameLimit = 2, .headless = true});

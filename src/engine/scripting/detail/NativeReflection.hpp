@@ -27,15 +27,13 @@ template<class T, bool script = false, class Visit = std::nullptr_t> consteval a
             if constexpr (supported<U>() && !std::is_reference_v<U>) {
                 constexpr auto name = std::define_static_string(identifier_of(member));
                 if constexpr (!std::same_as<Visit, std::nullptr_t>) visit.template operator()<member, NativeOp::Get>();
-                table.entries[table.used++] = {name, NativeOp::Get, 0,
-                    [](const NativeValue*) noexcept { return 0; },
+                table.entries[table.used++] = {name, NativeOp::Get, 0, scoreArguments<>,
                     [](void* object, const NativeValue*) noexcept {
                         if (!object) return error("Missing native object");
                         return native::value(receiver<T, script>(object)->[:member:]);
                     }};
                 if constexpr (!std::is_const_v<U> && !std::same_as<U, std::string_view>) {
-                    table.entries[table.used++] = {name, NativeOp::Set, 1,
-                        [](const NativeValue* args) noexcept { return args ? cost<U>(*args) : -1; },
+                    table.entries[table.used++] = {name, NativeOp::Set, 1, scoreArguments<U>,
                         [](void* object, const NativeValue* args) noexcept -> NativeValue {
                             if (!object || !args || cost<U>(*args) < 0) return error("Invalid field assignment");
                             receiver<T, script>(object)->[:member:] = argument<U>(*args);
@@ -57,9 +55,17 @@ template<class T, bool script = false, class Visit = std::nullptr_t> consteval a
     return table;
 }
 
+// The two slots per member are scratch space for discovery only.
+template<class T, bool script = false> inline constexpr auto functionTable = [] consteval {
+    constexpr auto found = functions<T, script>();
+    std::array<NativeFunction, found.used> entries{};
+    for (std::size_t i = 0; i < found.used; ++i) entries[i] = found.entries[i];
+    return entries;
+}();
+
 template<class T, bool script = false> constexpr NativeType describe(const char* fullName) {
-    static constexpr auto table = functions<T, script>();
-    return {fullName, table.entries.data(), table.used};
+    constexpr auto& table = functionTable<T, script>;
+    return {fullName, table.data(), table.size()};
 }
 
 template<class T> const NativeType& returnedType() noexcept {

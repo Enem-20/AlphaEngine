@@ -184,8 +184,38 @@ struct RenderFrame {
     } order{};
     const DrawCommand& command(unsigned i) const noexcept { return commands[order.index(i)]; }
 #else
+    // Optional frame metadata travels through the ordinary retained object
+    // list. Existing modules see an empty object and keep the same frame ABI.
+    struct SplitViews {
+        static constexpr auto type = "Alpha.RenderFrame.SplitViews.v1";
+        struct View {
+            int x{}, y{};
+            unsigned width{}, height{};
+            std::uint64_t camera{};
+            bool operator==(const View&) const = default;
+        } views[2];
+        unsigned canvasWidth{}, canvasHeight{};
+        RenderObject descriptor() const {
+            static constexpr Transform identity{};
+            return {0, &identity, {this, [](const void* self, const char* name) noexcept -> ComponentView {
+                return std::strcmp(name, type) == 0 ? ComponentView{self} : ComponentView{};
+            }}, {}};
+        }
+    };
     const RenderObject* objects{};
     unsigned objectCount{};
+    const SplitViews* splitScreen() const noexcept {
+        if (!objects) return nullptr;
+        for (unsigned i = 0; i < objectCount; ++i) {
+            if (objects[i].id) continue;
+            const auto& reader = objects[i].components;
+            if (!reader.find) continue;
+            const auto* p = static_cast<const SplitViews*>(reader.find(reader.context, SplitViews::type).instance);
+            if (p && p->canvasWidth && p->canvasHeight && p->views[0].width && p->views[0].height &&
+                p->views[1].width && p->views[1].height) return p;
+        }
+        return nullptr;
+    }
     std::shared_ptr<const void> styles{};
     std::span<const std::shared_ptr<const void>> retained{};
     struct MeshViewport {
