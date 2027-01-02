@@ -17,6 +17,7 @@
 #include "vcs/FileReview.hpp"
 #include "vcs/RevertBackup.hpp"
 #include "vcs/SyncReview.hpp"
+#include "vcs/SwarmReview.hpp"
 
 namespace Editor::Vcs {
 inline Status checkProjectReview() {
@@ -198,6 +199,43 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
     if (cache.matchesDelivery(sent)) return fail("Verified a different workspace");
     if (cache.delivery() != "123" || !cache.recordDelivery("") || !cache.delivery().empty())
         return fail("Missing delivery journal entry");
+    {
+        Changelist cl{.id = "250", .owner = "artist", .client = "main", .description = "New level",
+                      .paths = {path}, .server = "test"};
+        if (!SwarmReview::canRequest(cl) || !cache.recordDelivery(cl.id, &cl, Publish::Review) ||
+            cache.deliveryConfirmed(cl)) return fail("Incorrect initial Swarm request");
+        cl.description += "\n#review";
+        if (!SwarmReview::canRequest(cl)) return fail("Cannot reuse an explicit review keyword");
+        cl.shelved = true;
+        if (!SwarmReview::requested(cl.description) || !cache.matchesDelivery(cl) ||
+            !cache.deliveryConfirmed(cl) || SwarmReview::canRequest(cl) ||
+            SwarmReview::link("https://example.test/swarm/", cl) != "https://example.test/swarm/changes/250")
+            return fail("Swarm request was not distinguished from an assigned review");
+        cl.description += "-251";
+        if (SwarmReview::id(cl.description) != "251" || !cache.matchesDelivery(cl) ||
+            SwarmReview::link("https://example.test/", cl) != "https://example.test/reviews/251" ||
+            !SwarmReview::link("https://user:pass@example.test/", cl).empty() ||
+            !SwarmReview::link("file:///tmp", cl).empty() || !cache.recordDelivery(""))
+            return fail("Swarm review confirmation or link mismatch");
+        cl.shelved = false;
+        for (auto keyword : {"#review-251", "#review-3x", "#wip", "#append-3", "#replace-3", "#review #review"}) {
+            cl.description = std::string("Level ") + keyword;
+            if (SwarmReview::canRequest(cl)) return fail("Conflicting Swarm keyword allowed");
+        }
+        cl.shelved = true;
+        cl.description = "Saved level";
+        cl.shelf.push_back({"//game/level", "edit", "1", "abc"});
+        if (!cache.recordDelivery(cl.id, &cl, Publish::Review) || cache.deliveryConfirmed(cl))
+            return fail("An existing shelf was treated as evidence of a new review");
+        auto copy = cl;
+        copy.id = "252";
+        copy.description = SwarmReview::copyDescription(cl);
+        copy.paths.clear();
+        if (!cache.matchesDelivery(copy) || !cache.deliveryConfirmed(copy) || SwarmReview::canRequest(copy))
+            return fail("Review copy did not match the original depot files");
+        copy.shelf.front().digest = "different";
+        if (cache.matchesDelivery(copy) || !cache.recordDelivery("")) return fail("Accepted a different shelf");
+    }
     Snapshot data{Provider::Perforce, "demo"};
     data.changes.push_back({path, "edit", {}, false, true, "default"});
     if (auto s = cache.store(data); !s) return s;
@@ -274,6 +312,10 @@ inline Status checkVersionControl(const std::filesystem::path& root) {
         if (FileReview::check(send, root, files) || FileReview::check(undo, root, files) ||
             FileReview::check(sync, root, files))
             return fail("A draft edited after review escaped the confirmation check");
+        send.publish = Publish::Review;
+        if (FileReview::check(send, root, files)) return fail("Swarm could publish an unsaved working file");
+        send.list.shelved = true;
+        if (!FileReview::check(send, root, files)) return fail("A shelf review required unrelated local changes");
         sync.sync->files.front().matched = true;
         sync.sync->files.front().openedChange = "27";
         if (FileReview::check(sync, root, files)) return fail("A matching file bypassed the unsaved edit check");

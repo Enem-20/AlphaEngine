@@ -1,6 +1,7 @@
 #pragma once
 #include "AssetFingerprint.hpp"
 #include "Repository.hpp"
+#include "SwarmReview.hpp"
 #include "PerforceConfig.hpp"
 #include <Alpha/Contracts/IO.hpp>
 #include <Alpha/Engine/SaveFile.hpp>
@@ -128,10 +129,39 @@ class LocalArchive {
             state += "\n" + file;
         return id(state);
     }
+    static std::string reviewIdentity(const Changelist& list, bool copy) {
+        auto source = copy ? SwarmReview::source(list.description) : std::string_view{};
+        auto state = list.server + "\n" + list.owner + "\n" + list.client + "\n";
+        state += source.empty() ? std::string_view(list.id) : source;
+        state += list.restricted ? "\nrestricted" : "\npublic";
+        // Swarm rewrites the description asynchronously. A copy has the
+        // same depot entries as the original but no workspace opens.
+        if (copy) {
+            for (const auto& file : list.shelf)
+                state += "\n" + file.depot + "\t" + file.action + "\t" + file.revision + "\t" + file.digest;
+        } else {
+            auto files = list.paths;
+            std::ranges::sort(files);
+            for (const auto& file : files) state += "\n" + file;
+        }
+        return id(state);
+    }
     bool matchesDelivery(const Changelist& list) const {
         auto text = Alpha::Engine::readDocumentFile(directory_ / "delivery");
-        if (!text || !text->ends_with(identity(list))) return false;
+        if (!text) return false;
+        const bool copy = text->contains(" review-copy ");
+        if (copy || text->contains(" review "))
+            return !list.submitted && text->ends_with(reviewIdentity(list, copy));
+        if (!text->ends_with(identity(list))) return false;
         return (!list.submitted || text->contains(" submit ")) && (!list.shelved || text->contains(" shelve "));
+    }
+    bool deliveryConfirmed(const Changelist& list) const {
+        auto text = Alpha::Engine::readDocumentFile(directory_ / "delivery");
+        if (!text) return false;
+        if (text->contains(" review-copy ") || text->contains(" review "))
+            return list.shelved && (!list.reviewChange.empty() || SwarmReview::requested(list.description) ||
+                                    !SwarmReview::id(list.description).empty());
+        return list.submitted || list.shelved;
     }
     Status recordDelivery(std::string_view id, const Changelist* list = nullptr,
                           Publish action = Publish::Submit) const {
@@ -143,7 +173,9 @@ class LocalArchive {
         if (!std::filesystem::is_directory(directory_, ec) || ec) return fail("Refresh before publishing");
         if (!delivery().empty()) return fail("Verify the previous submission first");
         std::string data(id);
-        if (list) data += (action == Publish::Submit ? " submit " : " shelve ") + identity(*list);
+        if (list && action == Publish::Review)
+            data += (list->shelved ? " review-copy " : " review ") + reviewIdentity(*list, list->shelved);
+        else if (list) data += (action == Publish::Submit ? " submit " : " shelve ") + identity(*list);
         return writeDocumentFile(marker, data);
     }
     std::string delivery() const {

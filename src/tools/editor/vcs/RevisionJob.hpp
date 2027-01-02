@@ -41,6 +41,9 @@ struct Request {
     FileAction operation{};
     bool quick{};
     std::optional<SyncPlan> sync;
+    bool reviewsShelf() const {
+        return kind == Kind::Publish && provider == Provider::Perforce && publish == Publish::Review && list.shelved;
+    }
     static bool writes(Kind kind) {
         return kind == Kind::Apply || kind == Kind::Create || kind == Kind::Publish ||
                kind == Kind::Move || kind == Kind::Files || kind == Kind::Sync;

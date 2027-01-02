@@ -304,6 +304,103 @@ void checkUnrelatedOpens(const fs::path& home) {
     auto locked = std::ranges::find(after.changes, paths[2], &Change::path);
     CHECK(locked != after.changes.end() && locked->locked);
 }
+void checkReviewDescription(const Changelist& change, const std::string& original) {
+    CHECK(change.shelved && !change.submitted && change.description.contains(original));
+    auto tag = change.description.find("#review");
+    CHECK(tag != std::string::npos && tag == change.description.rfind("#review"));
+}
+void checkShelfReview(Repository& repo, const Changelist& source) {
+    CHECK(source.shelved && !source.shelf.empty() && source.reviewChange.empty());
+    const auto before = GET(repo.status()).branches.size();
+    const auto copy = GET(repo.publish(Publish::Review, source));
+    checkReviewDescription(copy, source.description);
+    CHECK(copy.id != source.id && copy.restricted == source.restricted && copy.paths.empty());
+    CHECK(copy.shelf == source.shelf && std::ranges::all_of(copy.shelf, [](const auto& file) {
+        return !file.digest.empty();
+    }));
+    const auto linked = GET(repo.inspect(source.id));
+    auto expected = source;
+    expected.reviewChange = copy.id;
+    CHECK(linked == expected);
+    const auto after = GET(repo.status()).branches;
+    CHECK(after.size() == before + 1);
+
+    // Neither a stale preview nor either side of the new link can create
+    // another request. Check the server through a fresh inspection too.
+    CHECK(!repo.publish(Publish::Review, source));
+    CHECK(!repo.publish(Publish::Review, linked));
+    CHECK(!repo.publish(Publish::Review, copy));
+    CHECK(GET(repo.status()).branches == after);
+    CHECK(GET(repo.inspect(copy.id)) == copy && GET(repo.inspect(source.id)) == linked);
+}
+void checkReviewPublication(const fs::path& home) {
+    const auto root = home / "writer";
+    Repository repo(root, Provider::Perforce);
+    cli::Commands client{root, {}};
+    GET(client.p4({"property", "-a", "-n", "P4.Swarm.URL", "-v", "https://example.test/swarm/"}));
+    const auto latest = GET(repo.previewSync()).change;
+    const std::string edit = "assets/asset 9", added = "assets/new library asset";
+    const std::string saved = "assets/asset 10", extra = "assets/extra asset";
+    GET(repo.checkout(Files{{edit}, {saved}}, Checkout::Edit));
+    Alpha::IO::OutputFile(root / edit) << "before\n";
+    Alpha::IO::OutputFile(root / saved) << "saved\n";
+    for (const auto& path : {added, extra}) {
+        Alpha::IO::OutputFile(root / path) << "add " << path << "\n";
+        GET(repo.apply(Action::Add, path));
+    }
+    const auto existing = GET(repo.create("Saved version", std::vector<std::string>{saved, extra}));
+    const auto shelf = GET(repo.publish(Publish::Shelve, existing));
+    const auto pending = GET(repo.create("Update assets\nKeep this line", std::vector<std::string>{edit, added}));
+    const auto before = GET(repo.status()).branches;
+
+    // A same-size edit with its old mtime must invalidate the preview before
+    // even the description changes or a new shelf is created.
+    const auto stamp = fs::last_write_time(root / edit);
+    Alpha::IO::OutputFile(root / edit) << "edited\n";
+    fs::last_write_time(root / edit, stamp);
+    CHECK(!repo.publish(Publish::Review, pending));
+    const auto stale = GET(repo.inspect(pending.id));
+    CHECK(!stale.shelved && !stale.submitted && stale.description == pending.description);
+    CHECK(stale.paths == pending.paths && stale.reviewChange.empty() && read(root / edit) == "edited\n");
+    CHECK(GET(repo.status()).branches == before);
+    Alpha::IO::OutputFile(root / edit) << "before\n";
+    fs::last_write_time(root / edit, stamp);
+    const auto reviewed = GET(repo.publish(Publish::Review, pending));
+    checkReviewDescription(reviewed, pending.description);
+    CHECK(reviewed.swarmUrl == "https://example.test/swarm/changes/" + pending.id);
+    CHECK(reviewed.id == pending.id && reviewed.paths == pending.paths && reviewed.actions == pending.actions);
+    CHECK(reviewed.shelf.size() == 2 && GET(repo.inspect(shelf.id)) == shelf);
+    for (std::size_t i = 0; i < pending.paths.size(); ++i)
+        CHECK(std::ranges::any_of(reviewed.shelf, [&](const auto& file) {
+            return file.depot == "//Game/_Main/" + pending.paths[i] && file.action == pending.actions[i];
+        }));
+    CHECK(!repo.publish(Publish::Review, pending) && !repo.publish(Publish::Review, reviewed));
+    CHECK(GET(repo.status()).branches.size() == before.size());
+
+    // A review of an existing shelf must use the stored revisions, even
+    // when both the edit and the add have since changed on disk.
+    Alpha::IO::OutputFile(root / saved) << "new local edit\n";
+    Alpha::IO::OutputFile(root / extra) << "new local addition\n";
+    const auto current = GET(repo.inspect(shelf.id));
+    CHECK(current.shelf == shelf.shelf && current.paths == shelf.paths);
+    checkShelfReview(repo, current);
+    CHECK(read(root / saved) == "new local edit\n" && read(root / extra) == "new local addition\n");
+    CHECK(GET(repo.inspect(reviewed.id)) == reviewed && GET(repo.previewSync()).change == latest);
+    CHECK(GET(repo.read(edit, "head")) == "9\n" && GET(repo.read(saved, "head")) == "10\n");
+
+    // Model Swarm's asynchronous rewrite on the isolated server. Refresh
+    // must resolve the review URL without replaying the publication.
+    const cli::Args options{"-d", cli::utf8(root)};
+    auto form = GET(client.run("p4", options, {"change", "-o", reviewed.id}));
+    const auto marker = form.find("\t#review");
+    CHECK(marker != form.npos);
+    form.insert(marker + 8, "-991");
+    GET(client.run("p4", options, {"change", "-i"}, false, form));
+    const auto confirmed = GET(repo.inspect(reviewed.id));
+    CHECK(confirmed.swarmUrl == "https://example.test/swarm/reviews/991");
+    CHECK(confirmed.shelf == reviewed.shelf && !repo.publish(Publish::Review, confirmed));
+    CHECK(GET(repo.previewSync()).change == latest);
+}
 bool waitFor(auto condition) {
     using namespace std::chrono_literals;
     const auto end = std::chrono::steady_clock::now() + 8s;
@@ -453,6 +550,7 @@ int main() {
     checkAddedMatches(home);
     checkUnrelatedOpens(home);
     std::cout << "Perforce stream Get Latest and conflict checks passed\n";
+    checkReviewPublication(home);
     Repository repo(root, Provider::Perforce);
     auto files = [&](std::initializer_list<std::string> paths) {
         const auto status = GET(repo.status());
@@ -469,6 +567,12 @@ int main() {
     CHECK(shelf.shelf.front().depot == "//depot/shelfOnly" && shelf.shelf.front().action == "add");
     CHECK(!repo.publish(Publish::Submit, shelf) && GET(repo.inspect("235")) == shelf);
     auto target = GET(repo.inspect("233"));
+    const bool local = fs::exists(root / "shelfOnly");
+    const auto contents = read(root / "shelfOnly");
+    checkShelfReview(repo, shelf);
+    CHECK(fs::exists(root / "shelfOnly") == local && read(root / "shelfOnly") == contents);
+    CHECK(GET(repo.inspect(target.id)) == target);
+    std::cout << "Perforce pending and shelved review checks passed\n";
     auto mixed = files({".gitignore", "default add", "new", "editMe", "deleteMe", "alternate"});
     auto stale = target;
     stale.description += " changed";

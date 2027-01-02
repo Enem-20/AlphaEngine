@@ -16,7 +16,7 @@ using Alpha::Engine::Status;
 enum class Provider { Auto, Git, Perforce };
 enum class Action { Stage, Unstage, Edit, Add, Reconcile };
 enum class Checkout { Edit, LockSubmit, UnlockSubmit, ExclusiveType };
-enum class Publish { Shelve, Submit };
+enum class Publish { Shelve, Submit, Review };
 using Editor::SaveState;
 using Editor::AccessReason;
 using Editor::SaveCheckout;
@@ -33,6 +33,8 @@ struct Changelist {
         bool operator==(const ShelvedFile&) const = default;
     };
     std::vector<ShelvedFile> shelf;
+    std::string reviewChange, swarmUrl;
+    bool restricted{};
     bool operator==(const Changelist&) const = default;
 };
 struct Change {

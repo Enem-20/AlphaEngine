@@ -2,6 +2,7 @@
 #include "OfflineEdits.hpp"
 #include "PendingFiles.hpp"
 #include "PerforceSync.hpp"
+#include "SwarmDelivery.hpp"
 #include "RepositoryCommands.hpp"
 #include "ProjectHistory.hpp"
 #include <Alpha/Contracts/IO.hpp>
@@ -680,6 +681,7 @@ struct Pending {
         cl.description = field(meta, "desc");
         strip(cl.description);
         cl.submitted = field(meta, "status") == "submitted";
+        cl.restricted = field(meta, "changeType") == "restricted";
         if (cl.owner.empty() || cl.owner != field(where, "userName") || cl.client.empty() ||
             cl.client != field(where, "clientName"))
             return fail("Changelist belongs to a different user or workspace");
@@ -707,6 +709,7 @@ struct Pending {
                 files.resize(1);
                 length = 0;
             }
+            if (auto s = perforce::SwarmDelivery(cli).inspectReview(cl); !s) return fail(s.error());
             return cl;
         }
         if (cl.id != id || field(meta, "status") != "pending") return fail("Unknown Perforce change status");
@@ -754,6 +757,7 @@ struct Pending {
             files->erase(iter);
         }
         if (!files->empty()) return fail("Changelist changed. Check again");
+        if (auto s = perforce::SwarmDelivery(cli).inspectReview(cl); !s) return fail(s.error());
         return cl;
     }
     Result<Changelist> create(const std::string& description, std::span<const std::string> paths) const {
@@ -791,11 +795,16 @@ struct Pending {
         return cl;
     }
     Result<Changelist> publish(Publish action, const Changelist& expected) const {
+        // The review workflow re-reads the snapshot immediately before
+        // each write, after preparing the form or verifying the shelf.
+        if (action == Publish::Review)
+            return perforce::SwarmDelivery(cli).request(expected, [&](const auto& id) { return inspect(id); });
         std::vector<fs::path> exclusiveFiles;
         auto current = inspect(expected.id, action == Publish::Submit ? &exclusiveFiles : nullptr);
         if (!current) return fail(current.error());
-        if (current->submitted || current->paths.empty() || *current != expected)
+        if (current->submitted || *current != expected)
             return fail("Changelist or workspace changed. Check and confirm again");
+        if (current->paths.empty()) return fail("Select a changelist with open files");
         if (current->shelved) return fail("Existing shelf preserved. Prepare a separate changelist for these files.");
         if (action != Publish::Submit && action != Publish::Shelve) return fail("Unknown change operation");
         // A successful submit closes checkouts, even if its reply never reaches

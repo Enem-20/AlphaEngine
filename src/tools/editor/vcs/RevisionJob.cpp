@@ -19,7 +19,7 @@ Status Request::checkDrafts(const std::filesystem::path& root) const {
                 return Alpha::Engine::fail("Review the local draft before syncing " + file.path);
         return {};
     }
-    if (provider != Provider::Perforce || !writes(kind) || operation == FileAction::Unlock) return {};
+    if (provider != Provider::Perforce || !writes(kind) || operation == FileAction::Unlock || reviewsShelf()) return {};
     auto check = [&](const std::string& name) -> Status {
         if (!name.empty() && OfflineEdits::drafted(root / revisionPath(name)))
             return Alpha::Engine::fail("Local draft pending. Check out and review " + name + " first.");

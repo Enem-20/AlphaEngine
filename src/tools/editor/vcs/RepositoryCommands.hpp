@@ -138,7 +138,7 @@ struct CommandTimeout {
         // Directory lookups run in the background. Allow the CLI time to
         // report network failures before the outer process deadline.
         if (op == "depots" || op == "clients" || op == "users") return {20, 15};
-        if (op == "submit" || op == "shelve") return {120, 6};
+        if (op == "submit" || op == "shelve" || op == "reshelve") return {120, 6};
         // Get Latest can transfer large binary assets. Still bound network
         // stalls separately, with no automatic replay after a partial sync.
         if (op == "sync") return batch ? CommandTimeout{1800, 30} : CommandTimeout{120, 15};

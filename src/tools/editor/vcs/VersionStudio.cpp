@@ -7,6 +7,7 @@
 #include "WorkspaceBinding.hpp"
 #include "FileReview.hpp"
 #include "SyncReview.hpp"
+#include "SwarmReview.hpp"
 #include "RevisionMenu.hpp"
 #include "DraftPanel.hpp"
 
@@ -30,7 +31,8 @@ struct VersionStudio::State {
     std::unordered_set<std::string> selected;
     PerforceSelection checked;
     std::string path, from, left, right, message, filter, description, unverified, inspecting;
-    std::string writeError, reviewError;
+    std::string writeError, reviewError, swarmStatus;
+    bool canRequestReview{}, reviewTag{};
     std::unique_ptr<DiffView> comparison;
     std::optional<Changelist> list;
     std::optional<Request> confirm;
@@ -160,6 +162,21 @@ struct VersionStudio::State {
         request.list.id = std::move(id);
         submit(std::move(request));
     }
+    // Parse the server description once per inspection, never on a timer.
+    void showChange(Changelist&& change) {
+        list = std::move(change);
+        review = 0;
+        swarmStatus.clear();
+        auto id = SwarmReview::id(list->description);
+        reviewTag = !id.empty() || SwarmReview::requested(list->description);
+        if (!list->reviewChange.empty())
+            swarmStatus = "Review copy CL " + list->reviewChange;
+        else if (!id.empty())
+            swarmStatus = "Swarm review #" + id;
+        else if (list->shelved && reviewTag)
+            swarmStatus = "Swarm review pending confirmation";
+        canRequestReview = swarmStatus.empty() && SwarmReview::canRequest(*list);
+    }
     // Keep the selected file, scroll offset and comparison when another
     // draft is applied. Indices can move as newly opened files appear.
     void updateChanges(Snapshot next) {
@@ -253,9 +270,8 @@ struct VersionStudio::State {
         if (!done->warning.empty()) message = std::move(done->warning);
         else if (checkedDrafts && done->error.empty()) message = "Checkout complete. Review applied drafts in Changes.";
         if (done->list) {
-            list = std::move(*done->list);
+            showChange(std::move(*done->list));
             if (pending == Kind::Create) description.clear();
-            review = 0;
             if (!unverified.empty() &&
                 ((pending == Kind::Inspect && inspecting == unverified) || pending == Kind::Publish)) {
                 if (!LocalArchive(root).matchesDelivery(*list)) {
@@ -263,7 +279,7 @@ struct VersionStudio::State {
                     problem("Different Perforce workspace or change. Verify the original server and CL " + unverified);
                     return;
                 }
-                if (list->submitted || list->shelved) {
+                if (LocalArchive(root).deliveryConfirmed(*list)) {
                     if (auto s = LocalArchive(root).recordDelivery(""); s)
                         unverified.clear();
                     else
@@ -336,7 +352,17 @@ struct VersionStudio::State {
             message = std::move(status);
         }
     }
+    bool deliveryReady() const {
+        return p4() && !busy() && !locked && !offline && unverified.empty();
+    }
     Status checkReview(const Request& request) const {
+        if (request.kind == Kind::Publish) {
+            if (!deliveryReady()) return fail("Verify the last delivery and refresh Perforce before publishing.");
+            if (request.publish == Publish::Review && !SwarmReview::canRequest(request.list))
+                return fail("Refresh this changelist before requesting a Swarm review.");
+            if (request.publish != Publish::Review && reviewTag)
+                return fail("Remove the Swarm review tag before using Shelve or Submit.");
+        }
         if (auto s = FileReview::check(request, root, *files); !s) return s;
         if (draftReview) {
             auto s = draftReview->check(request, OfflineEdits::draftRevision(),
@@ -423,9 +449,13 @@ struct VersionStudio::State {
         Request request{.kind = Kind::Publish, .provider = repo.provider};
         request.list = *list;
         request.publish = action;
-        for (size_t i = 0; i < list->paths.size(); ++i) {
-            auto& file = list->paths[i];
-            request.selected.push_back({file, i < list->actions.size() ? list->actions[i] : ""});
+        // A saved shelf is a server snapshot. Its depot paths must never
+        // enter the list of local files or the workspace checkout checks.
+        if (action != Publish::Review || !list->shelved) {
+            for (size_t i = 0; i < list->paths.size(); ++i) {
+                auto& file = list->paths[i];
+                request.selected.push_back({file, i < list->actions.size() ? list->actions[i] : ""});
+            }
         }
         reviewRequest(std::move(request));
     }
@@ -456,9 +486,14 @@ struct VersionStudio::State {
         auto [x, y, w, h] = box;
         ui.fill(box, Palette::panel);
         ui.outline(box, Palette::border);
+        const bool swarm = q.kind == Kind::Publish && q.publish == Publish::Review;
+        const bool savedShelf = swarm && q.list.shelved;
+        const auto count = savedShelf ? q.list.shelf.size() : q.selected.size();
         std::string title;
         if (draftReview)
             title = "Check out and apply local drafts";
+        else if (swarm)
+            title = std::string(savedShelf ? "Swarm review of shelf in CL " : "Swarm review of CL ") + q.list.id;
         else if (q.kind == Kind::Publish)
             title = std::string(q.publish == Publish::Submit ? "Submit" : "Shelve") + " CL " + q.list.id;
         else if (q.kind == Kind::Files || q.kind == Kind::Move)
@@ -471,8 +506,8 @@ struct VersionStudio::State {
             title = "Reconcile selected workspace files";
         else
             title = q.action == Action::Stage ? "Stage files" : "Unstage files";
-        ui.text({x + 14, y + 8, w - 28, 28}, title + "    /    " + std::to_string(q.selected.size()) +
-                (q.selected.size() == 1 ? " file" : " files"), Palette::heading);
+        ui.text({x + 14, y + 8, w - 28, 28}, title + "    /    " + std::to_string(count) +
+                (count == 1 ? " file" : " files"), Palette::heading);
         if (describing) {
             typeString(description, events);
             ui.fill({x + 14, y + 44, w - 28, 30}, Palette::inset);
@@ -483,9 +518,22 @@ struct VersionStudio::State {
                     draftReview ? "Checkout applies the saved drafts. Shelve and Submit are separate actions."
                     : q.kind == Kind::Publish ? std::string_view(q.list.description) : FileReview::detail(q),
                     Palette::text);
-        Box area{x + 14, y + 82, w - 28, h - 175};
-        int end = scroll(ui, area, review, int(q.selected.size()), 23);
+        if (swarm)
+            ui.text({x + 14, y + 73, w - 28, 23},
+                    savedShelf ? "Only the saved shelf will be copied. Local files are excluded."
+                               : "The listed open files will be shelved from your workspace.",
+                    Palette::heading);
+        const int extra = swarm ? 25 : 0;
+        Box area{x + 14, y + 82 + extra, w - 28, h - 175 - extra};
+        int end = scroll(ui, area, review, int(count), 23);
         for (int i = review; i < end; ++i) {
+            if (savedShelf) {
+                const auto& file = q.list.shelf[i];
+                const int line = area.y + (i - review) * 23;
+                ui.text({area.x, line, 102, 23}, file.action, statusColor(file.action));
+                ui.text({area.x + 104, line, area.w - 116, 23}, tail(file.depot, area.w - 116));
+                continue;
+            }
             const auto& c = q.selected[i];
             auto prefix = c.changelist.empty() ? "" : "CL " + c.changelist + "  ";
             ui.text({area.x, area.y + (i - review) * 23, area.w - 12, 23},
@@ -498,6 +546,8 @@ struct VersionStudio::State {
         ui.text({x + 14, y + h - 86, w - 30, 30},
                 !reviewError.empty() ? std::string_view(reviewError)
                 : draftReview ? std::string_view(draftNotice)
+                : savedShelf ? "Create a copy on the server in a new CL with #review. Nothing will be submitted."
+                : swarm ? "Create a shelf with #review on this CL. Nothing will be submitted."
                 : q.kind == Kind::Publish ? "This sends files to Perforce. Check the changelist and the file list."
                 : q.operation == FileAction::Revert ? "This replaces local work. A recovery copy is required before reverting."
                 : q.operation == FileAction::Exclusive ? "This changes the file type. Use Lock submit for a temporary lock."
@@ -512,9 +562,11 @@ struct VersionStudio::State {
         }
         if (ui.button({x + w - 158, y + h - 43, 144, 30},
                       draftReview ? "Check out"
+                      : swarm ? "Request review"
                       : q.kind == Kind::Publish ? (q.publish == Publish::Submit ? "Submit" : "Shelve")
                       : q.operation == FileAction::Revert ? "Back up + revert" : "Confirm", true,
-                      !describing || description.find_first_not_of(" \t") != std::string::npos)) {
+                      swarm ? count && deliveryReady() && canRequestReview
+                            : !describing || description.find_first_not_of(" \t") != std::string::npos)) {
             if (auto s = checkReview(q); !s) {
                 reviewError = s.error();
                 return;
@@ -701,7 +753,7 @@ struct VersionStudio::State {
             if (!branches) ui.text({x + 10, row + 23, w - 26, 22}, log[i].message, Palette::muted);
         }
     }
-    void delivery(Surface& ui, Box area) {
+    void delivery(Surface& ui, Box area, Window* window) {
         auto [x, y, w, h] = area;
         auto& cl = *list;
         ui.fill(area, Palette::inset);
@@ -717,8 +769,50 @@ struct VersionStudio::State {
             return;
         }
         ui.text({x + 14, y + 44, w - 28, 30}, cl.description);
-        Box paths{x + 12, y + 85, w - 24, h - 152};
         const int opened = int(cl.paths.size());
+        int pathsTop = y + 85;
+        if (!cl.submitted || !swarmStatus.empty()) {
+            const bool copy = !cl.reviewChange.empty();
+            const bool link = !cl.swarmUrl.empty();
+            const int line = pathsTop - 8;
+            const int room = w - 120 - 94 * (int(copy) + int(link));
+            const bool wrap = room < 242;
+            const int controls = line + (wrap ? 32 : 0);
+            const bool readable = !busy() && !offline;
+            if (ui.button({x + w - 98, controls, 86, 28}, "Refresh", false, readable)) {
+                inspect(cl.id);
+                return;
+            }
+            if (link && ui.button({x + w - 192, controls, 86, 28}, "Copy link", false, window && !busy())) {
+                if (auto s = window->setClipboardText(cl.swarmUrl); !s) problem(s.error());
+                else {
+                    message = "Swarm link copied.";
+                    failed = false;
+                }
+            }
+            if (!swarmStatus.empty()) {
+                ui.text({x + 14, line, wrap ? w - 28 : room, 28}, swarmStatus, Palette::heading);
+                if (copy && ui.button({x + w - (link ? 286 : 192), controls, 86, 28}, "View CL", false, readable)) {
+                    inspect(cl.reviewChange);
+                    return;
+                }
+            } else {
+                const bool hasFiles = cl.shelved ? !cl.shelf.empty() : !cl.paths.empty();
+                if (ui.button({x + 12, line, 150, 28}, "Swarm review...", false,
+                              deliveryReady() && hasFiles && canRequestReview))
+                    send(Publish::Review);
+                if (room >= 290)
+                    ui.text({x + 174, line, room - 160, 28},
+                            cl.shelved ? "Saved shelf only" : "Open files", Palette::muted);
+            }
+            pathsTop += wrap ? 64 : 32;
+            if (reviewTag && !cl.submitted && !cl.shelved) {
+                ui.text({x + 14, pathsTop - 5, w - 28, 23},
+                        "Remove the review tag to use Shelve or Submit.", Palette::warning);
+                pathsTop += 26;
+            }
+        }
+        Box paths{x + 12, pathsTop, w - 24, y + h - pathsTop - 67};
         const int rows = opened + (cl.shelved ? 1 + int(cl.shelf.size()) : 0);
         int end = scroll(ui, paths, review, rows, 25);
         for (int i = review; i < end; ++i) {
@@ -761,25 +855,32 @@ struct VersionStudio::State {
                                    "    /    Open in workspace    " + std::to_string(opened),
                     Palette::success);
         else {
-            bool ok = !busy() && !locked && !offline;
-            if (ui.button({x + 12, y + h - 47, 120, 30}, "Shelve...", false, ok)) send(Publish::Shelve);
-            if (ui.button({x + 140, y + h - 47, 120, 30}, "Submit...", false, ok)) send(Publish::Submit);
-            if (ui.button({x + 268, y + h - 47, 162, 30}, "Add selected...", false, ok && !selected.empty())) {
+            const bool ok = deliveryReady();
+            const int width = std::min(120, (w - 78) / 4);
+            int next = x + 12;
+            auto button = [&](int size, const char* label, bool enabled) {
+                const Box box{next, y + h - 47, size, 30};
+                next += size + 8;
+                return ui.button(box, label, false, ok && enabled);
+            };
+            if (button(width, "Shelve...", opened && !reviewTag)) send(Publish::Shelve);
+            if (button(width, "Submit...", opened && !reviewTag)) send(Publish::Submit);
+            if (button(width + 42, "Add selected...", !selected.empty())) {
                 targets = selected;
                 reviewFiles(FileAction::None, &cl);
             }
-            if (ui.button({x + 438, y + h - 47, 108, 30}, "Actions...", false, ok))
-                showMenu(x + 438, y + h - 47, {});
+            const int menuX = next;
+            if (button(width - 12, "Actions...", true)) showMenu(menuX, y + h - 47, {});
         }
     }
     std::string revisionLabel(const std::string& id) const {
         return localOriginal && id == "have" ? "Local original" : shortId(id);
     }
-    void inspector(Surface& ui, GameFrame& frame, Box area) {
+    void inspector(Surface& ui, GameFrame& frame, Box area, Window* window) {
         auto [x, y, w, h] = area;
         ui.fill({x, y, w, 103}, Palette::panel);
         if (list) {
-            delivery(ui, area);
+            delivery(ui, area, window);
             return;
         }
         ui.text({x + 10, y + 2, w - 16, 27},
@@ -913,7 +1014,7 @@ struct VersionStudio::State {
             project->draw(ui, frame, pane, view, events, busy(), [&](Request request) { submit(std::move(request)); });
         } else {
             sidebar(ui, pane, events);
-            inspector(ui, frame, view);
+            inspector(ui, frame, view, window);
         }
         int y = ui.height - 36;
         ui.fill({0, y, ui.width, 36}, Palette::panel);

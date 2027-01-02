@@ -13,6 +13,8 @@ struct FileReview {
     // A checkout itself remains available to recover a read-only draft.
     static Status check(const Request& request, const std::filesystem::path& root, const auto& files) {
         if (auto s = request.checkDrafts(root); !s) return s;
+        // A review of an existing shelf never reads from the working tree.
+        if (request.reviewsShelf()) return {};
         if (request.kind == Kind::Sync) {
             for (const auto& item : request.sync->files)
                 if (auto s = files.checkReplacement(root / revisionPath(item.path)); !s) return s;
