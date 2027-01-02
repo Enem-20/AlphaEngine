@@ -16,6 +16,45 @@ struct InspectorAxes {
     }
 };
 
+// The column headers, numbers and hit targets share the same grid.
+template<int Columns> requires (Columns == 2 || Columns == 3)
+struct TransformGrid {
+    static constexpr int pitch = 30, caption = 73, gap = 3;
+    int x, top, width;
+
+    static constexpr int height(int rows) { return 20 + rows * pitch; }
+    constexpr int y(int row) const { return top + height(row); }
+    constexpr Box cell(int row, int axis) const {
+        const int step = (width - caption + 1) / Columns;
+        return {x + caption + axis * step, y(row), step - gap, 24};
+    }
+    void axes(Surface& ui) const {
+        for (int axis = 0; axis < Columns; ++axis) {
+            const auto column = cell(0, axis);
+            InspectorAxes::label(ui, {column.x, top, column.w, 18}, axis);
+        }
+    }
+    void label(Surface& ui, int row, std::string_view title) const {
+        ui.text({x, y(row), caption - 2, 24}, title, Palette::muted);
+    }
+    Box angle(Surface& ui, int row) const requires (Columns == 2) {
+        // A planar transform rotates around Z. Span both value columns.
+        const auto left = cell(row, 0), right = cell(row, 1);
+        InspectorAxes::label(ui, {left.x - 17, left.y, 17, left.h}, 2);
+        return {left.x, left.y, right.x + right.w - left.x, left.h};
+    }
+};
+
+struct ObjectTransformLayout {
+    static constexpr int top = 400;
+    static constexpr int axes2D = top + 27;
+    static constexpr int axes3D = axes2D + TransformGrid<3>::pitch;
+    static constexpr int bottom2D(bool sized) { return axes2D + TransformGrid<2>::height(sized ? 3 : 2) + 3; }
+    static constexpr int bottom3D = axes3D + TransformGrid<3>::height(4) + 3;
+    static constexpr int selectionTop = 218;
+    static constexpr int selectionBottom2D = selectionTop + TransformGrid<2>::height(3) + 30 + 12 + 31;
+};
+
 class InspectorBody {
     int offset_{};
 

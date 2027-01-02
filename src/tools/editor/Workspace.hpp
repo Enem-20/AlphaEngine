@@ -1729,7 +1729,8 @@ class Workspace {
         }
         const bool protectedSelection = objects().edits.protectedSelection();
         if (e.selection().size() > 1) {
-            inspector_.body(x, w, o->spatial() ? 652 : 441, [&] {
+            const int bottom = o->spatial() ? 652 : ObjectTransformLayout::selectionBottom2D + (edit ? 0 : 30);
+            inspector_.body(x, w, bottom, [&] {
                 auto status = inspector_.group(doc, x, w, edit, protectedSelection, [&] { duplicate(); }, [&] { eraseObject(); });
                 if (!status) report(std::move(status), {});
             });

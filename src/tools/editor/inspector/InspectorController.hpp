@@ -153,47 +153,60 @@ public:
         numberBox(doc, box, value, std::move(field), number);
     }
 
+private:
+    void transform2D(const TransformGrid<2>& grid, const Scene& scene, const Object& data,
+                     bool sized, auto field) {
+        grid.axes(ui_);
+        grid.label(ui_, 0, "Pos px");
+        field(grid.cell(0, 0), data.x, InspectorField::positionX(), InspectorNumber::integer(0, scene.canvasWidth));
+        field(grid.cell(0, 1), data.y, InspectorField::positionY(), InspectorNumber::integer(0, scene.canvasHeight));
+        grid.label(ui_, 1, "Rotation");
+        field(grid.angle(ui_, 1), data.rz, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
+        if (!sized) return;
+        grid.label(ui_, 2, "Size px");
+        field(grid.cell(2, 0), data.width, InspectorField::width(), InspectorNumber::integer(1, scene.canvasWidth));
+        field(grid.cell(2, 1), data.height, InspectorField::height(), InspectorNumber::integer(1, scene.canvasHeight));
+    }
+
+public:
     void transform(Document& doc, int x, int w, const Object& objectData, GameObject* object, bool edit) {
-        auto& e = doc.edit;
+        auto& scene = doc.edit.scene();
         if (objectData.spatial()) {
-            auto& scene = e.scene();
             ui_.text({x, 430, 69, 24}, "1 unit =", dim);
             numberBox(doc, {x + 73, 430, w - 141, 24}, scene.unitScale, InspectorField::unitSize(), {.01, .0001, 10000});
             units_.button(ui_, {x + w - 65, 430, 65, 24}, doc, edit);
-            const int step = (w - 72) / 3;
-            for (int i = 0; i < 3; ++i)
-                InspectorAxes::label(ui_, {x + 73 + i * step, 457, step - 3, 18}, i);
-            auto row = [&](int y, const std::string& title, InspectorField kx, InspectorField ky, InspectorField kz,
+            const TransformGrid<3> grid{x, ObjectTransformLayout::axes3D, w};
+            grid.axes(ui_);
+            auto row = [&](int index, std::string_view title, InspectorField kx, InspectorField ky, InspectorField kz,
                            double vx, double vy, double vz, InspectorNumber number) {
-                ui_.text({x, y, 71, 24}, title, dim);
-                numberBox(doc, {x + 73, y, step - 3, 24}, vx, std::move(kx), number);
-                numberBox(doc, {x + 73 + step, y, step - 3, 24}, vy, std::move(ky), number);
-                numberBox(doc, {x + 73 + step * 2, y, step - 3, 24}, vz, std::move(kz), number);
+                grid.label(ui_, index, title);
+                numberBox(doc, grid.cell(index, 0), vx, std::move(kx), number);
+                numberBox(doc, grid.cell(index, 1), vy, std::move(ky), number);
+                numberBox(doc, grid.cell(index, 2), vz, std::move(kz), number);
             };
             const auto suffix = scene.unitAlias.empty() ? "" : " " + scene.unitAlias;
-            row(477, "Pos" + suffix, InspectorField::positionX(), InspectorField::positionY(), InspectorField::positionZ(),
+            row(0, "Pos" + suffix, InspectorField::positionX(), InspectorField::positionY(), InspectorField::positionZ(),
                 scene.display(objectData.x), scene.display(objectData.y), scene.display(objectData.z),
                 {scene.display(1), scene.display(-100000), scene.display(100000)});
-            row(507, "Rotation", InspectorField::rotationX(), InspectorField::rotationY(), InspectorField::rotationZ(),
+            row(1, "Rotation", InspectorField::rotationX(), InspectorField::rotationY(), InspectorField::rotationZ(),
                 objectData.rx, objectData.ry, objectData.rz, InspectorNumber::integer(-360, 360));
             if (objectData.parts.legacyCamera) {
                 auto* lens = object ? object->getComponent<Camera3D>() : nullptr;
-                numericField(doc, 537, InspectorField::fov(), lens ? lens->verticalFov : objectData.cameraFov(),
+                numericField(doc, grid.y(2), InspectorField::fov(), lens ? lens->verticalFov : objectData.cameraFov(),
                              InspectorNumber::integer(1, 179));
-                numericField(doc, 567, InspectorField::priority(), lens ? lens->priority : objectData.cameraPriority(), InspectorNumber::integer());
+                numericField(doc, grid.y(3), InspectorField::priority(), lens ? lens->priority : objectData.cameraPriority(), InspectorNumber::integer());
             } else {
-                if (objectData.renderable()) row(537, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
+                if (objectData.renderable()) row(2, "Size" + suffix, InspectorField::width(), InspectorField::height(), InspectorField::depth(),
                     scene.display(objectData.width), scene.display(objectData.height), scene.display(objectData.depth),
                     {scene.display(1), scene.display(1), scene.display(10000)});
-                row(567, "Scale", InspectorField::scaleX(), InspectorField::scaleY(), InspectorField::scaleZ(),
+                row(3, "Scale", InspectorField::scaleX(), InspectorField::scaleY(), InspectorField::scaleZ(),
                     objectData.scaleX, objectData.scaleY, objectData.scaleZ, {.01, .0001, 10000});
             }
         } else {
-            numericField(doc, 430, InspectorField::positionX(), objectData.x, InspectorNumber::integer(0, e.scene().canvasWidth));
-            numericField(doc, 460, InspectorField::positionY(), objectData.y, InspectorNumber::integer(0, e.scene().canvasHeight));
-            if (objectData.renderable()) numericField(doc, 490, InspectorField::width(), objectData.width, InspectorNumber::integer(1, e.scene().canvasWidth));
-            if (objectData.renderable()) numericField(doc, 520, InspectorField::height(), objectData.height, InspectorNumber::integer(1, e.scene().canvasHeight));
-            numericField(doc, 550, InspectorField::rotationZ(), objectData.rz, InspectorNumber::integer(-360, 360));
+            transform2D({x, ObjectTransformLayout::axes2D, w}, scene, objectData, objectData.renderable(),
+                [&](Box box, int value, InspectorField field, InspectorNumber number) {
+                    numberBox(doc, box, value, std::move(field), number);
+                });
         }
     }
 
@@ -228,8 +241,11 @@ private:
             focusField(field, text ? *text : "");
     }
     void groupNumberField(Document& doc, int y, InspectorField field, InspectorNumber number, bool sceneUnits = false) {
-        auto value = commonValue(doc, field);
         const auto input = fieldBox(y, field.label());
+        groupNumberBox(doc, input, std::move(field), number, sceneUnits);
+    }
+    void groupNumberBox(Document& doc, Box input, InspectorField field, InspectorNumber number, bool sceneUnits = false) {
+        auto value = commonValue(doc, field);
         if (value) {
             auto numeric = std::visit([](const auto& item) -> std::optional<double> {
                 using T = std::decay_t<decltype(item)>;
@@ -261,7 +277,7 @@ public:
         groupTextField(doc, 188, InspectorField::name());
         const bool allCameras = std::ranges::all_of(indices, [&](int i) { return scene.objects[i].hasCamera(); });
         const bool cameraPreset = std::ranges::any_of(indices, [&](int i) { return !scene.objects[i].renderable(); });
-        int y = 218;
+        int y = ObjectTransformLayout::selectionTop;
         const bool spatial = selection.object()->spatial();
         if (std::ranges::any_of(indices, [&](int i) { return scene.objects[i].spatial() != spatial; })) {
             ui_.text({x, y, w, 24}, "Mixed 2D and 3D selection", dim);
@@ -303,16 +319,12 @@ public:
                 y += 30;
             }
         } else {
-            groupNumberField(doc, y, InspectorField::positionX(), InspectorNumber::integer(0, scene.canvasWidth));
-            y += 30;
-            groupNumberField(doc, y, InspectorField::positionY(), InspectorNumber::integer(0, scene.canvasHeight));
-            y += 30;
-            groupNumberField(doc, y, InspectorField::width(), InspectorNumber::integer(1, scene.canvasWidth));
-            y += 30;
-            groupNumberField(doc, y, InspectorField::height(), InspectorNumber::integer(1, scene.canvasHeight));
-            y += 30;
-            groupNumberField(doc, y, InspectorField::rotationZ(), InspectorNumber::integer(-360, 360));
-            y += 30;
+            const TransformGrid<2> grid{x, y, w};
+            transform2D(grid, scene, *selection.object(), true,
+                [&](Box box, int, InspectorField field, InspectorNumber number) {
+                    groupNumberBox(doc, box, std::move(field), number);
+                });
+            y = grid.y(3);
             groupTextField(doc, y, InspectorField::color());
             y += 30;
         }

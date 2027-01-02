@@ -93,7 +93,8 @@ struct ObjectInspector {
         if (inspector.overrides.draw(ui, doc, x, w, edit && !stage)) return Action::None;
         std::optional<LiveInspector> live;
         if (runtime) object = &live.emplace(*object, *runtime).value;
-        const int top = object->spatial() ? 600 : 612;
+        const int top = object->spatial() ? ObjectTransformLayout::bottom3D :
+                                           ObjectTransformLayout::bottom2D(object->renderable());
         const int bottom = top + (!object->renderable() ? 0 : object->rendererType() == "MeshRenderer" ? 134 : 104);
         Action action{};
         inspector.body(x, w, bottom, [&] {
@@ -104,7 +105,8 @@ struct ObjectInspector {
                 action = Action::AddComponent;
                 return;
             }
-            ui.group({x - 7, 400, w + 14, top - 404}, object->spatial() ? "Transform3D" : "Transform2D");
+            constexpr int transformTop = ObjectTransformLayout::top;
+            ui.group({x - 7, transformTop, w + 14, top - transformTop - 4}, object->transformType());
             inspector.transform(doc, x, w, *object, runtime, edit);
             if (object->renderable() && !appearance(doc, *object, edit, top, bottom, palette)) return;
             if (expanded) list(bottom);

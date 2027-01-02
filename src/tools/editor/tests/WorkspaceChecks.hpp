@@ -388,7 +388,7 @@ struct WorkspaceChecks {
             w.ui_.mouse.y = y;
             w.inspector(nullptr);
         };
-        click(692);
+        click(ObjectTransformLayout::bottom2D(true) + 80);
         if (!w.components_.materials.active()) return fail("Missing Origin material picker");
         w.components_.materials.close();
         for (int step : {60, 3, 0}) {
@@ -403,7 +403,7 @@ struct WorkspaceChecks {
             w.components_.materials.close();
         }
         const auto x = edit.object()->x;
-        click(441, true);
+        click(ObjectTransformLayout::axes2D + 31, true);
         auto& drag = w.inspector_.numberDrag;
         if (!drag.active()) return fail("Origin number drag");
         w.ui_.mouse.x += 20;
@@ -627,8 +627,8 @@ struct WorkspaceChecks {
             w.ui_.begin(nullptr);
             w.ui_.mouse.inside = w.ui_.mouse.pressed = true;
             w.ui_.mouse.x = w.panels_.right + 110;
-            w.ui_.mouse.y = 650;
-            w.ui_.gestures = {.wheelX = w.ui_.mouse.x, .wheelY = 650, .rows = 3};
+            w.ui_.mouse.y = ObjectTransformLayout::bottom2D(true) + 38;
+            w.ui_.gestures = {.wheelX = w.ui_.mouse.x, .wheelY = w.ui_.mouse.y, .rows = 3};
             w.inspector(nullptr);
             if (w.inspector_.activeKey != "Color") return fail("Origin color moved or not editable");
             w.inspector_.draft = "#123456";
@@ -1382,6 +1382,48 @@ struct WorkspaceChecks {
             if (profile.history().count != 6 || profile.latest().samples().empty())
                 return fail("Play module did not contribute frame samples");
         }
+        return {};
+    }
+
+    Status checkTransformFields() {
+        Document doc({});
+        doc.edit.scene().objects = {
+            {.name="Rect", .parts="Rectangle", .x=15, .y=31, .width=64, .height=20, .color="#ffffff", .rz=-13, .id=1},
+            {.name="Other", .parts="Rectangle", .x=27, .y=31, .width=64, .height=20, .color="#ffffff", .id=2}
+        };
+        doc.edit.select({0}, 0);
+        InspectorController panel(w.ui_, w.play_, w.components_, w.panels_);
+        const auto press = [&](int x, int y) {
+            panel.cancel();
+            w.ui_.begin(nullptr);
+            w.ui_.mouse = {.x=float(x), .y=float(y), .pressed=true, .inside=true};
+        };
+        for (int width : {210, 331}) {
+            const auto check = [&](int x, int y, std::string_view key, std::string_view value) {
+                press(x, y);
+                panel.transform(doc, 20, width, *doc.edit.object(), nullptr, true);
+                return panel.activeKey == key && panel.draft == value;
+            };
+            const int x = 110, y = 20 + width - 18;
+            if (!check(x, 458, "X", "15") || !check(y, 458, "Y", "31") ||
+                !check(x, 488, "Rot Z", "-13") || !check(y, 488, "Rot Z", "-13") ||
+                !check(x, 518, "Width", "64") || !check(y, 518, "Height", "20"))
+                return fail("Transform2D axes, angle or size hit targets");
+        }
+        doc.edit.select({0, 1}, 0);
+        const auto group = [&](int x) {
+            press(x, 249);
+            return panel.group(doc, 20, 300, true, false, [] {}, [] {});
+        };
+        if (!group(110) || panel.activeKey != "X" || !panel.draft.empty() ||
+            !group(280) || panel.activeKey != "Y" || panel.draft != "31")
+            return fail("Mixed and common Transform2D coordinates");
+        doc.edit.select({0}, 0);
+        doc.edit.object()->selectRenderer("");
+        press(110, 518);
+        panel.transform(doc, 20, 300, *doc.edit.object(), nullptr, true);
+        if (!panel.activeKey.empty()) return fail("Empty 2D object has a size field");
+        w.ui_.begin(nullptr);
         return {};
     }
 
@@ -2328,6 +2370,7 @@ struct WorkspaceChecks {
             return status;
         if (auto status = checkFileGestures(file.parent_path() / "hierarchy" / "file-gestures"); !status)
             return status;
+        if (auto status = checkTransformFields(); !status) return status;
         if (auto status = checkInspectorEdits(); !status)
             return status;
         if (auto status = checkGroupSelection(); !status)
