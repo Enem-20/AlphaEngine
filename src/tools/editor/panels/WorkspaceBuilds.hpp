@@ -28,9 +28,10 @@ class WorkspaceBuilds {
     bool active() const { return platforms() || confirming(); }
     bool typing() const { return panel_ && panel_->typing(); }
 
-    Status open(const EditorProject& project, const BuildReport& report, bool releases = false) {
+    Status open(const EditorProject& project, const BuildReport& report, bool releases = false,
+                std::filesystem::path scene = {}) {
         auto panel = std::make_unique<PlatformPanel>();
-        if (auto result = panel->open(project.root, project.build, report, releases); !result) return result;
+        if (auto result = panel->open(project.root, project.build, report, releases, std::move(scene)); !result) return result;
         panel_ = std::move(panel);
         return {};
     }

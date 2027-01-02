@@ -78,6 +78,7 @@ foreach(arch IN ITEMS armv7 aarch64)
 endforeach()
 ]=])
 set(plan "${root}/game.releases.cmake")
+file(WRITE "${root}/game.megadrive.json" [[{"scene":"assets/scenes/Tiny.json"}]])
 file(WRITE "${plan}" [=[
 alpha_release_desktop(linux DIRECTORY desktop ARCH x86_64)
 if(EXISTS "${ROOT}/fail-launch")
@@ -137,6 +138,9 @@ foreach(target IN ITEMS linux windows android ps1 megadrive)
         message(FATAL_ERROR "Release listing started a build or missed ${target}")
     endif()
 endforeach()
+if(catalog MATCHES "ALPHA_RELEASE_TARGET=megadrive,TRUE")
+    message(FATAL_ERROR "An implicit package shadowed the explicit Mega Drive recipe")
+endif()
 file(WRITE "${root}/version" mobile)
 file(TOUCH "${root}/mobile-only")
 set(extra -DALPHA_RELEASE_PLATFORMS=android -DALPHA_ANDROID_LUAJIT=OFF -DALPHA_ANDROID_ARMV7=OFF
@@ -200,4 +204,68 @@ file(WRITE "${root}/version" selected)
 run(TRUE "linux,x86_64,desktop,portable;ps1,mipsel,ps1,ps1;megadrive,m68000,md,megadrive")
 list(APPEND packages TinyGame-portable-linux-x86_64-Release.tar.gz)
 verify(second TinyGame-portable-linux-x86_64-Release.tar.gz TinyGame.bin TinyGame.cue TinyGame-megadrive.bin)
+
+# A project without console setup can opt into the installed scene builder.
+# The host-only stand-in checks forwarding without requiring a cross compiler.
+set(package "${root}/sdk/lib/cmake/AlphaEngine")
+file(WRITE "${package}/Toolchain.cmake" "set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n")
+file(WRITE "${package}/AlphaEngineConfig.cmake" [=[
+function(alpha_md_project game)
+    if(NOT game STREQUAL "TinyGame" OR NOT ARGV1 STREQUAL "ROOT" OR NOT EXISTS "${ARGV2}/game.megadrive.json"
+       OR NOT CMAKE_BUILD_TYPE STREQUAL "Release" OR NOT TINY_OPTIONS)
+        message(FATAL_ERROR "Wrong shared cartridge setup")
+    endif()
+    add_custom_target(TinyGameROM
+        COMMAND "${CMAKE_COMMAND}" -E make_directory bin
+        COMMAND "${CMAKE_COMMAND}" -E copy "${ARGV2}/version" bin/TinyGame.bin VERBATIM)
+    add_test(NAME verify COMMAND "${CMAKE_COMMAND}" -E copy bin/TinyGame.bin tested)
+endfunction()
+]=])
+file(WRITE "${root}/build/ReleaseLocal.cmake" [=[
+set(MEGADRIVE_SDK "${ROOT}/sdk")
+set(MEGADRIVE_OPTIONS -DTINY_OPTIONS=ON)
+]=])
+file(WRITE "${root}/version" automatic)
+set(extra -DALPHA_RELEASE_MEGADRIVE=ON)
+file(RENAME "${root}/game.megadrive.json" "${root}/missing.json")
+run(FALSE "linux,x86_64,desktop,portable")
+file(RENAME "${root}/missing.json" "${root}/game.megadrive.json")
+run(TRUE "")
+file(READ "${dist}/TinyGame-megadrive.bin" rom)
+file(READ "${build}/megadrive-project/tested" tested)
+if(NOT rom STREQUAL "automatic" OR NOT tested STREQUAL rom)
+    message(FATAL_ERROR "Implicit Mega Drive release failed to build, test or publish")
+endif()
+file(WRITE "${plan}" "alpha_release_desktop(linux DIRECTORY desktop ARCH x86_64)\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}" -DGAME=TinyGame
+    -P "${SOURCE}/cmake/scripts/game/ReleaseCatalog.cmake"
+    OUTPUT_VARIABLE catalog COMMAND_ERROR_IS_FATAL ANY)
+if(NOT catalog MATCHES "ALPHA_RELEASE_TARGET=megadrive,TRUE")
+    message(FATAL_ERROR "Existing project omitted the optional shared cartridge")
+endif()
+set(extra -DALPHA_RELEASE_PLATFORMS=megadrive)
+run(TRUE)
+
+# A new game can also be configured from its own source directory, without
+# touching the desktop SDK or requiring a project-specific build recipe.
+file(WRITE "${package}/AlphaEngineConfig.cmake" [=[
+function(alpha_md_project game)
+    if(NOT game STREQUAL "TinyGame" OR NOT CMAKE_ASM_COMPILER_LOADED OR NOT CMAKE_CXX_COMPILER_LOADED
+       OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game.megadrive.json")
+        message(FATAL_ERROR "Invalid Mega Drive starter")
+    endif()
+    add_custom_target(TinyGameROM)
+endfunction()
+]=])
+set(GAME_NAME TinyGame)
+set(GAME_BUILD [[message(FATAL_ERROR "The console must not initialize desktop modules")]])
+foreach(template IN ITEMS "" "portable/")
+    configure_file("${SOURCE}/cmake/project/${template}CMakeLists.txt.in" "${root}/CMakeLists.txt" @ONLY)
+    set(out "${build}/direct/${template}cartridge")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${root}" -B "${out}" -G Ninja
+        "-DAlphaEngine_DIR=${package}" "-DCMAKE_TOOLCHAIN_FILE=${package}/Toolchain.cmake" -DALPHA_GAME_PROFILE=megadrive
+        COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${out}" --target TinyGameROM
+        COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+endforeach()
 file(REMOVE_RECURSE "${root}")

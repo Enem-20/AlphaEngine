@@ -2,7 +2,7 @@
 #include <Alpha/Engine/Runtime.hpp>
 #include <Alpha/Engine/GameObject.hpp>
 #include <Alpha/Engine/ScenePhysics.hpp>
-#include <Alpha/Engine/SystemOrder.hpp>
+#include <Alpha/Engine/ComponentSystems.hpp>
 
 namespace Alpha::Engine {
 using GameScriptContext = FixedScriptContext;
@@ -49,13 +49,28 @@ public:
             return {};
         }, std::index_sequence_for<Systems...>{});
     }
-    Status update(auto& runtime, float dt) {
-        return visit([&](auto& system) {
+    template<class Host, class Records>
+    Status update(Host& runtime, float dt, Records& records) {
+        return visit([&](auto& system) -> Status {
             using T = std::remove_cvref_t<decltype(system)>;
-            if constexpr (requires { system.update(runtime, dt); })
+            if constexpr (scene_detail::ComponentUpdate<T>) {
+                using Query = decltype(scene_detail::stepQuery(&T::updateEach));
+                auto step = scene_detail::bindStep(&T::updateEach, dt, [&] { return runtime.input(); });
+                records.visit([&](auto& row) { Query::visit(row, step); });
+                return {};
+            } else if constexpr (requires { system.update(runtime, dt); })
                 return detail::invokeChecked([&] { return system.update(runtime, dt); });
-            else return dispatch(&T::update, dt);
+            else if constexpr (requires { &T::update; }) return dispatch(&T::update, dt);
+            else {
+                static_assert(scene_detail::ComponentStart<T> || requires { system.start(runtime); },
+                              "Expected startEach, updateEach or a portable system update");
+                return {};
+            }
         }, std::index_sequence_for<Systems...>{});
+    }
+    Status update(auto& runtime, float dt) {
+        std::nullptr_t empty{};
+        return update(runtime, dt, empty);
     }
 };
 

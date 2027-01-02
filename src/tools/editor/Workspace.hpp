@@ -11,6 +11,7 @@
 #include "InspectorEdit.hpp"
 #include "ObjectInspector.hpp"
 #include "InspectorController.hpp"
+#include "MegaDriveInspector.hpp"
 #include "AssetPreview.hpp"
 #include "AssetOpening.hpp"
 #include "ScriptInspector.hpp"
@@ -340,6 +341,7 @@ class Workspace {
     PanelLayout panels_;
     ComponentInspector components_;
     InspectorController inspector_{ui_, play_, components_, panels_};
+    std::unique_ptr<MegaDriveInspector> megaDrive_{MegaDriveInspector::open(Editor::project)};
     static constexpr unsigned panel = Palette::panel, dim = Palette::muted;
 
     void report(Status status, std::string text) {
@@ -926,17 +928,22 @@ class Workspace {
         if (script_.modified(Editor::project.root / "game.platforms.json"))
             return report(fail("Save platform settings in the code editor first"), {});
         if (!operation && (script_.modified(Editor::project.root / "game.releases.json") ||
-                           script_.modified(Editor::project.root / "game.releases.cmake")))
+                           script_.modified(Editor::project.root / "game.releases.cmake") ||
+                           script_.modified(Editor::project.root / "game.megadrive.json")))
             return report(fail("Save release settings in the code editor first"), {});
+        auto scene = document_.sceneFile();
+        if (!scene.empty() && document_.edit.scene().spatial()) scene.clear();
         auto status = operation ? builds_.request(Editor::project, *operation)
-                                : builds_.open(Editor::project, build_.report(), releases);
+                                : builds_.open(Editor::project, build_.report(), releases, std::move(scene));
         if (!status) return report(std::move(status), {});
         objects().view.mouse.cancel();
     }
     void platformsClosed(WorkspaceBuilds::Closed result) {
+        megaDrive_ = MegaDriveInspector::open(Editor::project);
         if (result.releasesSaved)
-            if (auto status = script_.fileRemoved(Editor::project.root / "game.releases.json"); !status)
-                report(std::move(status), {});
+            for (const auto* name : {"game.releases.json", "game.megadrive.json"})
+                if (auto status = script_.fileRemoved(Editor::project.root / name); !status)
+                    report(std::move(status), {});
         if (result.saved)
             if (auto status = script_.fileRemoved(Editor::project.root / "game.platforms.json"); !status)
                 report(std::move(status), {});
@@ -1038,6 +1045,7 @@ class Workspace {
             report(SchemaCatalog::shared().exportTo(Editor::project.root / "build/schemas"),
                    "JSON schemas exported to build/schemas");
         else if (key == "Reload" && !script_.dirty()) {
+            megaDrive_ = MegaDriveInspector::open(Editor::project);
             report(document_.load(), "Reloaded assets/scenes.json");
             objects().view.reset();
             select(-1);
@@ -1354,6 +1362,8 @@ class Workspace {
             return std::ranges::find(changes, path, &ProjectChange::path) != changes.end();
         };
         if (auto status = stages_.reloadFiles(script_.document(), changed); !status) report(std::move(status), {});
+        if (changed(Editor::project.root / "game.megadrive.json"))
+            megaDrive_ = MegaDriveInspector::open(Editor::project);
         files_.refresh();
         if (replacesScenes(changes)) {
             if (auto status = document_.load(); !status) report(std::move(status), {});
@@ -1635,6 +1645,10 @@ class Workspace {
             if (!script_.active && (!writable || (!stages_.field() && !asset_.active() && !editableScene()))) {
                 bool navigation = stages_.field() ? ui_.mouse.y < 128 :
                     !asset_.active() && (ui_.mouse.y < 69 || (origin() && ui_.mouse.y < 135 && ui_.mouse.x >= x+width/2));
+                if (megaDrive_ && megaDrive_->expanded() && !stages_.active() && !asset_.active() &&
+                    !creator_.active && !play_.playing() &&
+                    !(componentView_ && previewEnabled_ && objects().preview.selected()))
+                    navigation = true;
                 if (!navigation) {
                     ui_.mouse.pressed = ui_.mouse.down = ui_.mouse.released = false;
                     ui_.gestures.pressed = ui_.gestures.held = 0;
@@ -1695,12 +1709,19 @@ class Workspace {
             return;
         }
         auto* stage = origin();
-        ui_.text({x, 40, w - 135, 26}, stage ? "Origin" : "Inspector");
+        const auto* widget = edit && componentView_ && previewEnabled_ ? objects().preview.selected() : nullptr;
+        if (megaDrive_ && edit && !stage && !widget) {
+            int selected = -1;
+            const bool dragging = inspector_.numberDrag.active() || objects().dragging();
+            if (megaDrive_->draw(ui_, doc, x, w, dragging, selected)) {
+                if (selected >= 0) select(selected);
+                return;
+            }
+        } else ui_.text({x, 40, w - 135, 26}, stage ? "Origin" : "Inspector");
         if (stage && stage->blocked()) {
             stage->resolve(ui_, document_, x, w);
             return;
         }
-        const auto* widget = edit && componentView_ && previewEnabled_ ? objects().preview.selected() : nullptr;
         if (widget) {
             const auto& source = objects().preview.source(*widget);
             ui_.text({x, 70, w, 23}, widget->components, Palette::heading);
@@ -1804,7 +1825,7 @@ class Workspace {
                          }, [&](Box box, std::string_view type, std::string_view key) {
                              return !play_.playing() && ExtensionPanel::inspect(doc, ui_, box, type, key,
                                  [&](auto& call) { applyExtension(call); });
-                         });
+                         }, !play_.playing() && !origin() ? megaDrive_.get() : nullptr);
         // Use the full panel for browsing even if Add was clicked below the transform.
         if (components_.browsing()) componentView_ = true;
         if (!components_.keepRequested.empty()) {
@@ -2264,6 +2285,7 @@ class Workspace {
             script_.refreshSymbols();
             for (const auto& path : changes) {
                 const auto key = path.lexically_relative(Editor::project.root).generic_u8string();
+                if (key == u8"game.megadrive.json") megaDrive_ = MegaDriveInspector::open(Editor::project);
                 if (key.starts_with(u8"src/") || key.starts_with(u8"include/") || key.starts_with(u8"assets/") ||
                     key.starts_with(u8"cmake/") || key.ends_with(u8".cmake") || key == u8"CMakeLists.txt")
                     moduleOutdated_ = true;
@@ -2970,6 +2992,8 @@ class Workspace {
         : runtime_(runtime), document_(std::move(path)), modules_(modules), play_(modules, Editor::project.root / "assets", Editor::project.build / "scene-code/import/spline-objects.json"), ui_(runtime) {
         script_.debugMarkers(debug_.code.session.markers);
         script_.onSaved([this](const auto& path) {
+            if (path == Editor::project.root / "game.megadrive.json")
+                megaDrive_ = MegaDriveInspector::open(Editor::project);
             if (!Editor::project.files().drafted(path)) live_.saved(Editor::project.root, path);
         });
     }

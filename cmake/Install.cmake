@@ -106,6 +106,7 @@ install(DIRECTORY cmake/platforms DESTINATION ${package_dir}
 install(DIRECTORY cmake/host-tools DESTINATION ${package_dir})
 install(DIRECTORY cmake/scripts DESTINATION ${package_dir}
         FILES_MATCHING PATTERN "*.in" PATTERN "*.cmake" PATTERN "*.slang" PATTERN "*.slangh" PATTERN "*.patch")
+install(FILES cmake/scripts/game/megadrive/CMakeLists.txt DESTINATION ${package_dir}/scripts/game/megadrive)
 
 install(FILES "${ALPHA_RENDERER_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME AlphaRenderer.txt)
 install(FILES "${ALPHA_UFBX_DIR}/LICENSE" DESTINATION licenses RENAME ufbx.txt)

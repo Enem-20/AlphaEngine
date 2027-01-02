@@ -2,6 +2,7 @@
 #include <Alpha/Engine/Engine.hpp>
 #include <Alpha/Engine/ComponentRef.hpp>
 #include <Alpha/Engine/TileScene2D.hpp>
+#include <Alpha/Engine/ProjectSession.hpp>
 #include "ArchetypeCheck.hpp"
 using namespace Alpha::Engine;
 using namespace Alpha::Engine::MegaDrive;
@@ -282,7 +283,45 @@ int test() {
     CHECK(game.shouldQuit() && game.shutdown() && game.shutdown() && !game.tick(dt));
     return 0;
 }
+struct Speed { int amount{2}; bool active{true}; };
+struct Distance { int x; };
+struct Advance {
+    static constexpr void startEach(Distance& d, const Speed& speed) { d.x += speed.amount; }
+    static void updateEach(float, GameInput pad, Distance& d, const Speed& speed) {
+        if (pad.held(GameButton::Right) && speed.active) d.x += speed.amount;
+    }
+};
+struct Scale {
+    static constexpr auto phase = Game::Phase::Input;
+    static constexpr void startEach(Speed& speed) { ++speed.amount; }
+    static void updateEach(float, Speed& speed) { speed.amount *= 2; }
+};
+int sharedScene() {
+#if ALPHA_HAS_STATIC_REFLECTION
+    constexpr auto speed = project::component<Speed>(project::Field<"active">{1}, project::Field<"amount">{3});
+    static_assert(project::component<Speed>(project::Field<"amount">{7}).active);
+#else
+    constexpr Speed speed{3};
+#endif
+    static constexpr auto initial = project::Plan<Advance, Scale>::bake(
+        project::entity<24>(Distance{10}, speed), project::entity<7>(Distance{9}));
+    static_assert(initial.matches<Distance> == 2 && initial.single<Speed>().amount == 4);
+    static_assert(initial.object<24>().get<Distance>().x == 14 && initial.object<7>().get<Distance>().x == 9);
+    project::Session<initial, project::Plan<Advance, Scale>> records;
+    static_assert(std::is_const_v<std::remove_reference_t<decltype(records.object<7>())>>);
+    static_assert(!std::is_const_v<std::remove_reference_t<decltype(records.object<24>())>>);
+    static_assert(sizeof(project::Session<initial, project::Plan<>>) == 1);
+    struct Pad {
+        unsigned reads{};
+        GameInput input() { return {static_cast<unsigned short>(++reads == 1 ? GameButton::Right : GameButton::Left)}; }
+    } pad;
+    CHECK(records.start(pad) && records.update(pad, dt) && records.update(pad, dt));
+    CHECK(pad.reads == 2 && records.object<24>().get<Speed>().amount == 16);
+    CHECK(records.object<24>().get<Distance>().x == 22 && records.object<7>().get<Distance>().x == 9);
+    return 0;
+}
 int run() {
+    if (auto e = sharedScene()) return e;
     if (auto e = actorLookup()) return e;
     if (auto e = wordArchive()) return e;
     if (auto e = test()) return e;

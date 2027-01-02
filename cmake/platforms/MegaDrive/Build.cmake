@@ -107,6 +107,9 @@ if(ALPHA_MEGADRIVE_EXAMPLE)
     add_test(NAME megadrive_scene COMMAND "${CMAKE_COMMAND}"
         "-DBUILD=${PROJECT_BINARY_DIR}" "-DGENERATOR=${CMAKE_GENERATOR}"
         "-DCOMPILER_ROOT=${prefix}" "-DPNG=${test_png}" -P "${PROJECT_SOURCE_DIR}/tests/megadrive_scene.cmake")
+    add_test(NAME megadrive_project COMMAND "${CMAKE_COMMAND}"
+        "-DBUILD=${PROJECT_BINARY_DIR}" "-DGENERATOR=${CMAKE_GENERATOR}"
+        "-DCOMPILER_ROOT=${prefix}" -P "${PROJECT_SOURCE_DIR}/tests/megadrive_project.cmake")
     set(ALPHA_BLASTEM_CORE "" CACHE FILEPATH "Optional local BlastEm libretro core for Orbit gameplay tests")
     if(ALPHA_BLASTEM_CORE)
         alpha_md_host_tool(AlphaMegaDriveEmulator "${PROJECT_SOURCE_DIR}/tests/megadrive_emulator.cpp")

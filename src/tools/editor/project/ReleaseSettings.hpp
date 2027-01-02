@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameBuildPlan.hpp"
+#include "CartridgeSources.hpp"
 #include <Alpha/Engine/System.hpp>
 
 namespace Editor {
@@ -18,8 +19,9 @@ public:
     struct Target {
         std::string id, title;
         bool enabled;
-        // A desktop profile may itself be called "android". Profile names
-        // cannot contain ':', so its saved key is distinct from the APK.
+        bool sharedCartridge{};
+        // Custom profiles may reuse a package name. A profile name cannot
+        // contain ':', so the saved keys remain distinct.
         std::string profileId() const { return id.starts_with("profile:") ? id.substr(8) : id; }
     };
     struct Android {
@@ -28,6 +30,7 @@ public:
         std::string keystore, keyAlias;
     } android;
     std::vector<Target> targets;
+    CartridgeSources sources;
     bool manifest{};
 
 private:
@@ -112,6 +115,9 @@ private:
             auto* id = item.getIf<std::string>();
             if (!id) return fail("Expected a release platform name");
             auto it = std::ranges::find(targets,*id,&Target::id);
+            // Older editors saved desktop profiles named "megadrive" as-is.
+            if (it == targets.end() && *id == "megadrive")
+                it = std::ranges::find(targets,std::string_view("profile:megadrive"),&Target::id);
             if (it == targets.end() || it->enabled) return fail("Unknown or duplicate release platform " + *id);
             it->enabled = true;
         }
@@ -125,7 +131,7 @@ public:
     std::vector<Target> packages(const PlatformProfiles& profiles) const {
         std::vector<Target> result;
         for (const auto& t : targets)
-            if (t.id == "android" || (manifest && !profiles.targets.contains(t.id)))
+            if (t.id == "android" || t.sharedCartridge || (manifest && !profiles.targets.contains(t.id)))
                 result.push_back(t);
         return result;
     }
@@ -141,13 +147,34 @@ public:
                 const auto& base = profile.base;
                 if (base == "linux" || base == "windows" || base.starts_with("linux_") ||
                     base.starts_with("windows_") || base == "ps1" || base == "megadrive")
-                    targets.push_back({id == "android" ? "profile:" + id : id,
+                    targets.push_back({id == "android" || (id == "megadrive" && id != base) ? "profile:" + id : id,
                         id == base ? profiles.target(id).port.at("name") : id, profiles.builds.contains(id)});
             }
             if (GameBuildPlan::file(root / "android/Build.cmake"))
                 targets.push_back({"android","Android",false});
+            if (!profiles.targets.contains("megadrive") && GameBuildPlan::file(root / "game.megadrive.json"))
+                addCartridge(false);
         }
         return load(project.files());
+    }
+    bool cartridgeEnabled() const {
+        return std::ranges::any_of(targets, [](const Target& t) { return t.sharedCartridge && t.enabled; });
+    }
+    bool hasCartridge() const {
+        return std::ranges::any_of(targets, [](const Target& t) { return t.sharedCartridge || t.id == "megadrive"; });
+    }
+    Status createCartridge(const Path& scene) {
+        using namespace Alpha::Engine;
+        const auto root = file_.parent_path();
+        const auto relative = scene.lexically_relative(root);
+        if (hasCartridge() || relative.empty() || *relative.begin() != "assets" ||
+            std::ranges::find(relative, Path("..")) != relative.end() || scene.extension() != ".json" ||
+            !GameBuildPlan::file(scene)) return fail("Select a saved 2D scene under assets first");
+        const auto path = relative.generic_u8string();
+        Object config{{"scene", std::string(path.begin(), path.end())}, {"components",Array{}}, {"systems",Array{}}};
+        if (auto s = sources.stage(root / "game.megadrive.json", std::move(config)); !s) return s;
+        addCartridge(true);
+        return {};
     }
     bool androidEnabled() const {
         return std::ranges::any_of(targets, [](auto& t) { return t.id=="android" && t.enabled; });
@@ -197,6 +224,8 @@ public:
             auto disk = files.read(file_);
             if (!disk || *disk != *original_) return fail("Release settings changed on disk. Reopen Platforms.");
         }
+        if (auto s = sources.save(); !s) return s;
+        if (original_ && *original_ == *json) return {};
         if (auto s = original_ ? files.write(file_, *original_, *json) : createDocumentFile(file_, *json); !s) return s;
         original_ = std::move(*json);
         return {};
@@ -209,7 +238,7 @@ public:
                 list += target.id;
             }
             args.push_back("-DALPHA_RELEASE_PLATFORMS=" + list);
-        }
+        } else if (cartridgeEnabled()) args.push_back("-DALPHA_RELEASE_MEGADRIVE=ON");
         if (!androidEnabled()) return;
         const auto& a = android;
         auto add = [&](std::string key, std::string value) {
@@ -227,6 +256,10 @@ public:
             add("KEYSTORE",a.keystore);
             add("KEY_ALIAS",a.keyAlias);
         }
+    }
+private:
+    void addCartridge(bool enabled) {
+        targets.push_back({"megadrive", "Sega Mega Drive / Genesis", enabled, !manifest});
     }
 };
 }

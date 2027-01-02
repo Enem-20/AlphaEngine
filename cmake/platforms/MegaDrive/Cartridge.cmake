@@ -46,6 +46,7 @@ function(alpha_md_host_tool target source)
 endfunction()
 
 include("${CMAKE_CURRENT_LIST_DIR}/Scene2D/Scene.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/Scene2D/Project.cmake")
 
 function(alpha_add_cartridge target)
     cmake_parse_arguments(PARSE_ARGV 1 game "SRAM" "TITLE" "SOURCES")

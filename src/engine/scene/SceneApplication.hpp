@@ -286,10 +286,15 @@ class SystemPipeline {
 #if !ALPHA_PS1
             auto zone = FrameProfiler::zone(runtime, "Startup", scene_detail::profileName<S>());
 #endif
-            using Access = decltype(scene_detail::Lifecycle<Scenes>::match(&S::start));
-            return Access::call(session_->resources, [&](auto&... data) {
-                return system.start(runtime, scenes, data...);
-            });
+            if constexpr (scene_detail::ComponentStart<S>) {
+                using Query = decltype(scene_detail::startQuery(&S::startEach));
+                return Query::visit(scenes, runtime, &S::startEach);
+            } else {
+                using Access = decltype(scene_detail::Lifecycle<Scenes>::match(&S::start));
+                return Access::call(session_->resources, [&](auto&... data) {
+                    return system.start(runtime, scenes, data...);
+                });
+            }
         });
         if (status && revision_ != scenes.revision()) status = fail("Scene changed during system startup");
         return status;
@@ -404,7 +409,11 @@ class SystemPipeline {
                 auto zone = FrameProfiler::zone(runtime, scene_detail::profilePhase<S>(), scene_detail::profileName<S>());
 #endif
                 using Update = scene_detail::Update<Scenes, scene_detail::SystemInput<S, Commands>>;
-                if constexpr (scene_detail::ResourceUpdate<S>) {
+                if constexpr (scene_detail::ComponentUpdate<S>) {
+                    using Query = decltype(scene_detail::stepQuery(&S::updateEach));
+                    auto step = scene_detail::bindStep(&S::updateEach, dt, [&] { return runtime.input(); });
+                    return Query::visit(scenes, runtime, step);
+                } else if constexpr (scene_detail::ResourceUpdate<S>) {
                     return updateResources<S>(*session_, dt);
                 } else if constexpr (Update::template accepts<Systems...>(&S::update)) {
                     using Access = decltype(Update::match(&S::update));

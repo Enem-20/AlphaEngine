@@ -88,6 +88,46 @@ inline Status checkReleasePanel(Surface& ui, const std::filesystem::path& root) 
     packages = saved.packages(profiles);
     if (packages.size() != 1 || packages.front().id != "megadrive" || packages.front().enabled)
         return fail("Configure lost an optional console release or selected it without permission");
+
+    if (!profiles.clone("linux", "megadrive")) return fail("Cannot create desktop Mega Drive test profile");
+    const auto scene = root / "assets/scenes/Tile Room.json";
+    std::filesystem::create_directories(scene.parent_path(), ec);
+    if (auto s = writeDocumentFile(scene, "{}"); !s) return s;
+    for (auto dir : {"components", "systems"}) std::filesystem::create_directories(root / "src" / dir, ec);
+    for (auto path : {"components/Motion.hpp", "systems/MoveSystem.hpp", "systems/VisitorRules.hpp", "systems/A.graph.hpp"})
+        if (auto s = writeDocumentFile(root / "src" / path, "#pragma once"); !s) return s;
+    panel = PlatformPanel{};
+    if (auto s = panel.open(root, root, {}, true, scene); !s) return s;
+    const auto cartridge = root / "game.megadrive.json";
+    if (GameBuildPlan::file(cartridge) || !click(140, 66) || !click(448, 158) || !click(448, 188) ||
+        GameBuildPlan::file(cartridge) || !apply() || !panel.releasesSaved())
+        return fail("Mega Drive setup did not wait for an explicit request or failed to save");
+    auto md = readDocumentFile(cartridge);
+    if (!md || !md->contains("assets/scenes/Tile Room.json") || !md->contains("Motion") || !md->contains("MoveSystem"))
+        return fail("The Mega Drive cartridge lost its project-relative scene");
+    if (auto s = saved.open(root, profiles); !s) return s;
+    if (!saved.androidEnabled() || !saved.cartridgeEnabled() || saved.packages(profiles).size() != 2 ||
+        std::ranges::none_of(saved.targets, [](const auto& t) { return t.id == "profile:megadrive" && !t.enabled; }) ||
+        saved.createCartridge(scene))
+        return fail("The shared scene package disrupted another release or overwrote an existing manifest");
+    args.clear();
+    saved.arguments(args);
+    if (!std::ranges::contains(args, std::string("-DALPHA_RELEASE_MEGADRIVE=ON")))
+        return fail("The release driver was not asked to build the cartridge");
+    constexpr auto custom = R"({"scene":"assets/scenes/Tile Room.json","omitted":["Motion"],"capacity":17,"extra":{"key":81}})";
+    if (auto s = writeDocumentFile(cartridge, custom); !s) return s;
+    panel = PlatformPanel{};
+    if (auto s = panel.open(root, root, {}, true, scene); !s) return s;
+    if (!click(610, 66) || !click(448, 158) || !click(448, 218) || !apply())
+        return fail("Cannot configure shared sources");
+    md = readDocumentFile(cartridge);
+    if (!md || !md->contains("VisitorRules") || !md->contains("omitted") || !md->contains("81") ||
+        !md->contains("17") || md->contains("components") || md->contains("A.graph"))
+        return fail("Source selection changed the rest of the Mega Drive configuration");
+    if (auto s = writeDocumentFile(cartridge, custom); !s) return s;
+    if (!click(448, 188) || !apply()) return fail("Cannot test stale manifest handling");
+    if (auto disk = readDocumentFile(cartridge); !disk || *disk != custom)
+        return fail("Source selection overwrote a concurrent edit");
     ui.begin(nullptr);
     return {};
 }

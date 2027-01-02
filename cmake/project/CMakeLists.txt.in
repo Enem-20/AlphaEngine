@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.28...3.30)
+if(ALPHA_GAME_PROFILE STREQUAL "megadrive")
+    project(@GAME_NAME@ LANGUAGES CXX ASM)
+    find_package(AlphaEngine CONFIG REQUIRED COMPONENTS Engine Cartridge NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    enable_testing()
+    alpha_md_project(${PROJECT_NAME})
+    return()
+endif()
+
 project(@GAME_NAME@ LANGUAGES CXX)
 
 set(preloaded "${CMAKE_CURRENT_SOURCE_DIR}/external/preloaded")

@@ -29,7 +29,8 @@ struct ReleaseBuild {
             if (!plan) {
                 profiles.builds.clear();
                 for (const auto& target : settings.targets)
-                    if (target.enabled && target.id != "android") profiles.builds.insert(target.profileId());
+                    if (target.enabled && !target.sharedCartridge && target.id != "android")
+                        profiles.builds.insert(target.profileId());
             }
         }
         if (!plan) {
@@ -56,7 +57,7 @@ struct ReleaseBuild {
                             job.directory.filename().string() + "," + job.id;
             }
             GameBuild builder(output, report);
-            if (!jobs.empty() || !settings.androidEnabled())
+            if (!jobs.empty() || !(settings.androidEnabled() || settings.cartridgeEnabled()))
                 if (auto s = builder.run(project, jobs, BuildOperation::Build, execute); !s) return s;
             args.push_back("-DSELECTED=" + selected);
         }

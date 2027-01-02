@@ -136,6 +136,38 @@ public:
     }
 };
 
+// Flatten the editor's component representation for both built-in and
+// project adapters. Keep all source components available to the importer.
+inline void readPlacement(Value& item) {
+    if (!item.find("components")) return;
+    auto& data = *item.getIf<Alpha::Json::Object>();
+    bool transform{}, renderer{};
+    const bool legacy = item.find("role");
+    for (const auto& part : list(item, "components")) {
+        const auto type = text(part, "type");
+        require(type != "Transform3D" && type != "MeshRenderer" && type != "Primitive3D",
+                "A Mega Drive scene requires a 2D transform: " + text(item, "name"));
+        if (type != "Transform2D" && type != "Rectangle") continue;
+        const bool pose = type == "Transform2D";
+        require(!legacy && !(pose ? transform : renderer), "Duplicate or mixed placement: " + type);
+        (pose ? transform : renderer) = true;
+        if (!pose) data["material"] = text(part, "material");
+        std::set<std::string> names;
+        for (const auto& field : list(part, "fields")) {
+            auto key = text(field, "name");
+            auto* value = field.find("value");
+            const bool known = pose ? key == "x" || key == "y" || key == "rz"
+                                    : key == "width" || key == "height" || key == "color";
+            require(known && value && names.insert(key).second, "Invalid " + type + " field: " + key);
+            data[key] = *value;
+        }
+    }
+    if (transform || renderer) {
+        require(transform, "Rectangle requires Transform2D");
+        data["role"] = std::string(renderer ? "Rectangle" : "Empty2D");
+    }
+}
+
 struct Scene {
     Value data;
     std::vector<Object> objects;
@@ -147,14 +179,16 @@ struct Scene {
         offsetX = (320 - width) / 2;
         offsetY = (224 - height) / 2;
         std::set<unsigned> ids;
-        const auto& placements = list(data, "objects");
+        require(data.find("objects") && data.find("objects")->getIf<Array>(), "Expected array for objects");
+        auto& placements = *data.getIf<Alpha::Json::Object>()->at("objects").getIf<Array>();
         const auto templates = Alpha::Engine::Authoring::networkTemplates(placements);
         for (std::size_t i = 0; i < placements.size(); ++i) {
-            const auto& item = placements[i];
+            auto& item = placements[i];
             auto id = get(item, "id");
             require(id >= 1 && id <= 0xffffffffu && id == std::floor(id) && ids.insert(unsigned(id)).second,
                     "Missing, invalid or duplicate scene object id");
             if (templates[i] || !get(item, "active", 1)) continue;
+            readPlacement(item);
             objects.push_back({item, unsigned(id), get(item, "x"), get(item, "y"),
                                get(item, "width", 1) * get(item, "scaleX", 1),
                                get(item, "height", 1) * get(item, "scaleY", 1)});

@@ -16,6 +16,9 @@ class ReleasePanel {
     CodeDocument keystore_, alias_;
     int pathLeft_{}, aliasLeft_{}, first_{}, offset_{};
     ScrollBar targetsBar_, optionsBar_;
+    ScrollBar sourcesBar_;
+    int sourcesOffset_{};
+    bool showingSources_{};
     std::string highlighted_;
     static constexpr int line = 30;
 
@@ -133,9 +136,38 @@ class ReleasePanel {
         } else hint(9, "The debug key is for local installs only.");
     }
 
+    void sources(Surface& ui, Box box, bool writable, auto&& changed) {
+        auto& model = settings_.sources;
+        ui.text({box.x, box.y, box.w, 26}, "Shared C++ headers", Palette::heading);
+        if (!model.error.empty()) {
+            ui.text({box.x, box.y + line, box.w, 26}, model.error, Palette::error);
+            return;
+        }
+        ui.text({box.x, box.y + line, box.w, 26}, "Not all systems run on the 68000. Check the ROM build.", Palette::secondary);
+        box.y += 2 * line;
+        box.h -= 2 * line;
+        const int count = int(model.rows.size()), visible = box.h / line;
+        if (!count) {
+            ui.text({box.x, box.y, box.w, 26}, "No headers in src/components or src/systems", Palette::muted);
+            return;
+        }
+        sourcesOffset_ += ui.scroll(box);
+        sourcesBar_.vertical(ui, box, visible, count, sourcesOffset_);
+        for (int i = sourcesOffset_; i < std::min(count, sourcesOffset_ + visible); ++i) {
+            auto& item = model.rows[i];
+            const auto label = (item.system ? "System   /   " : "Component   /   ") + item.name +
+                               (item.omitted ? "   (omitted)" : item.missing ? "   (missing)" : "");
+            Box row{box.x, box.y + (i - sourcesOffset_) * line, box.w - ScrollBar::thickness, 27};
+            if (toggle(ui, row, label, item.enabled, writable && !item.omitted && (!item.missing || item.original)))
+                changed();
+        }
+    }
+
   public:
     Status open(const std::filesystem::path& root, const PlatformProfiles& profiles, std::string_view target = {}) {
         if (auto status = settings_.open(root, profiles); !status) return status;
+        if (settings_.hasCartridge()) settings_.sources.open(root / "game.megadrive.json");
+        showingSources_ = target == "megadrive";
         highlighted_ = target;
         const auto hit = std::ranges::find(settings_.targets, target, &ReleaseSettings::Target::id);
         if (hit != settings_.targets.end()) first_ = int(hit - settings_.targets.begin());
@@ -145,6 +177,14 @@ class ReleasePanel {
     }
     Status validate() const { return settings_.validate(); }
     Status save() { return settings_.save(); }
+    bool hasCartridge() const { return settings_.hasCartridge(); }
+    Status createCartridge(const std::filesystem::path& scene) {
+        if (auto s = settings_.createCartridge(scene); !s) return s;
+        showingSources_ = true;
+        highlighted_ = settings_.targets.back().id;
+        first_ = int(settings_.targets.size()) - 1;
+        return {};
+    }
     bool typing() const { return focus_ != Field::None; }
     Status input(const auto& events, Window* window, bool writable, auto&& changed) {
         if (!writable) focus_ = Field::None;
@@ -189,7 +229,17 @@ class ReleasePanel {
         const int side = std::clamp(box.w / 3, 215, 316);
         platforms(ui, {box.x, box.y, side, box.h}, writable, changed);
         Box right{box.x + side + 20, box.y, box.w - side - 20, box.h};
-        if (std::ranges::any_of(settings_.targets, [](const auto& t) { return t.id == "android"; })) {
+        const bool apk = std::ranges::any_of(settings_.targets, [](const auto& t) { return t.id == "android"; });
+        if (settings_.sources.active()) {
+            if (apk) {
+                if (ui.button({right.x, right.y, 150, 26}, "Android", !showingSources_)) showingSources_ = false;
+                if (ui.button({right.x+158, right.y, 166, 26}, "Mega Drive", showingSources_)) showingSources_ = true;
+                right.y += 34;
+                right.h -= 34;
+            }
+            if (showingSources_ || !apk) return sources(ui, right, writable, changed);
+        }
+        if (apk) {
             android(ui, right, menu, writable, changed);
         } else {
             ui.fill({right.x, right.y, right.w, 28}, Palette::section);

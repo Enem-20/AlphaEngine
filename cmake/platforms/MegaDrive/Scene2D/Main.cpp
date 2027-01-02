@@ -1,4 +1,5 @@
 #include "Bake.hpp"
+#include "Project.hpp"
 #include <Alpha/Engine/Authoring/TileEdits.hpp>
 
 #ifdef ALPHA_SCENE_ADAPTER
@@ -8,7 +9,8 @@ namespace Scene2D {
 void prepare(const Scene& scene, Bake& out) {
     for (const auto& o : scene.objects) {
         if (o.component("Group")) continue;
-        out.layers.push_back({o, get(o.data,"z"), 0,0,0,0, o.component("Sprite") != nullptr});
+        if (text(o.data, "role") != "Empty2D")
+            out.layers.push_back({o, get(o.data,"z"), 0,0,0,0, o.component("Sprite") != nullptr});
         if (o.component("Collider2D"))
             out.obstacles.push_back({{o.x, o.y}, o.field("Collider2D","width",o.width),
                                      o.field("Collider2D","height",o.height), false});
@@ -110,8 +112,13 @@ std::string emit(const Scene& scene, const Bake& bake, std::string name, std::st
 
 int main(int argc, char** argv) try {
     using namespace Scene2D;
+    const char* project = nullptr;
+    if (argc >= 7 && std::string_view(argv[argc - 2]) == "--project") {
+        project = argv[argc - 1];
+        argc -= 2;
+    }
     require(argc >= 5 && argc <= 8,
-            "Usage: AlphaScene2D assets scene.json namespace output.hpp [output.mdvideo [source.mdtiles [patch.mdedit]]]");
+            "Usage: AlphaScene2D assets scene.json namespace output.hpp [output.mdvideo [source.mdtiles [patch.mdedit]]] [--project game.megadrive.json]");
     std::string name = argv[3];
     require(!name.empty() && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
             == std::string::npos && !(name[0] >= '0' && name[0] <= '9'), "Invalid scene namespace");
@@ -123,6 +130,7 @@ int main(int argc, char** argv) try {
     finish(scene, bake);
     std::string video, patterns;
     auto code = emit(scene, bake, name, video, patterns, argc == 8 ? argv[7] : "");
+    if (project) code += projectCode(scene, bake, name, parse(project));
     std::string deps = depPath(argv[4]) + ": " + depPath(argv[2]);
     for (const auto& path : assets.inputs) deps += " " + depPath(path);
     write(std::string(argv[4]) + ".d", deps + "\n");

@@ -45,6 +45,7 @@
 #include "NetworkInspectorChecks.hpp"
 #include "ObjectReferenceChecks.hpp"
 #include "ComponentGroupChecks.hpp"
+#include "MegaDriveChecks.hpp"
 #include "PlatformModeChecks.hpp"
 #include "ExtensionChecks.hpp"
 #include "ProfilerChecks.hpp"
@@ -2343,6 +2344,7 @@ struct WorkspaceChecks {
         if (auto status = checkNetworkInspector(w.ui_, file.parent_path() / "hierarchy/network"); !status) return status;
         if (auto status = checkObjectReferences(w.ui_, file.parent_path() / "hierarchy/objects"); !status) return status;
         if (auto status = checkComponentGroups(w.ui_, file.parent_path() / "hierarchy/groups"); !status) return status;
+        if (auto status = checkMegaDriveInspector(w.ui_, file.parent_path() / "hierarchy/megadrive"); !status) return status;
         if (auto status = checkEditorExtensions(w.ui_); !status) return status;
         if (auto status = checkWorkspaceMenu(w.ui_); !status) return status;
         if (auto status = checkDropdown(w.ui_); !status) return status;

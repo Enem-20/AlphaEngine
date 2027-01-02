@@ -25,7 +25,7 @@ class PlatformPanel {
     BuildReport results_;
     std::unique_ptr<AssetAuditPanel> audit_;
     bool showingResults_{}, build_{}, releaseBuild_{}, releasesSaved_{};
-    std::filesystem::path root_;
+    std::filesystem::path root_, cartridgeScene_;
     std::string selected_, message_;
     CodeDocument name_;
     bool saved_{}, dirty_{}, confirm_{}, error_{}, typing_{};
@@ -286,10 +286,12 @@ class PlatformPanel {
 
   public:
     Status open(const std::filesystem::path &root, const std::filesystem::path &build,
-                const BuildReport& results = {}, bool releases = false) {
+                const BuildReport& results = {}, bool releases = false, std::filesystem::path scene = {}) {
         root_ = root;
+        const bool cartridge = GameBuildPlan::file(root / "game.megadrive.json");
+        cartridgeScene_ = cartridge ? std::filesystem::path{} : std::move(scene);
         hasPackages_ = GameBuildPlan::file(root / "game.releases.cmake") ||
-                       GameBuildPlan::file(root / "android/Build.cmake");
+                       GameBuildPlan::file(root / "android/Build.cmake") || cartridge;
         showPackages_ = false;
         if (auto status = model_.open(root, build); !status)
             return status;
@@ -437,9 +439,26 @@ class PlatformPanel {
             ui.text(box, "Enlarge the editor window", Palette::muted, true);
         else if (audit_)
             audit_->draw(ui, box);
-        else if (releases_)
+        else if (releases_) {
+            if (!cartridgeScene_.empty() && !releases_->hasCartridge() && box.h >= 278) {
+                const auto name = cartridgeScene_.filename().generic_u8string();
+                ui.text({box.x+207, box.y, box.w-207, 27},
+                        "Create game.megadrive.json for " + std::string(name.begin(), name.end()), Palette::secondary);
+                if (ui.button({box.x, box.y, 196, 27}, "Add Mega Drive", false, writable)) {
+                    auto result = releases_->createCartridge(cartridgeScene_);
+                    if (result) {
+                        cartridgeScene_.clear();
+                        hasPackages_ = true;
+                        showPackages_ = false;
+                        changed();
+                    }
+                    notify(std::move(result), "Apply to create game.megadrive.json and save release selection.");
+                }
+                box.y += 36;
+                box.h -= 36;
+            }
             releases_->draw(ui, box, modeMenu_, writable, onChange);
-        else if (showingResults_)
+        } else if (showingResults_)
             BuildResults::draw(ui, box, results_, offset_);
         else if (comparison_)
             compare(ui, box);

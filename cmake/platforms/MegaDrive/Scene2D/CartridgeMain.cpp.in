@@ -1,0 +1,40 @@
+#include <Alpha/Engine/Engine.hpp>
+#include <Alpha/Engine/ProjectSession.hpp>
+#include <@md_NAME@.hpp>
+
+namespace {
+namespace Game = Alpha::Engine::Game;
+namespace MD = Alpha::Engine::MegaDrive;
+namespace Level = @md_NAME@;
+using Host = MD::CartridgeRuntime<1, Alpha::Engine::Sprite>;
+
+struct Application {
+    MD::project::Session<Level::initial, Level::Plan> state;
+
+    Alpha::Engine::Status start(Host& host) {
+        Level::scene.upload();
+        return state.start(host);
+    }
+    Alpha::Engine::Status frame(Host& host, float dt) {
+        return host.tick(dt, true, [&]() -> Alpha::Engine::Status {
+            if (auto status = state.update(host, dt); !status) return status;
+            state.visit([&](auto& row) {
+                constexpr unsigned id = std::remove_cvref_t<decltype(row)>::id;
+                if constexpr (constexpr auto* sprite = Level::actor<id>(); sprite != nullptr) {
+                    const auto& pos = row.template get<Alpha::Engine::Transform>().position;
+                    const auto& start = Level::authored.object<id>().template get<Alpha::Engine::Transform>().position;
+                    const int x = sprite->x + int(pos.x - start.x);
+                    const int y = sprite->y + int(pos.y - start.y);
+                    const int left = x - sprite->anchorX, top = y - sprite->anchorY;
+                    if (left > -16 && left < 320 && top > -32 && top < 224)
+                        sprite->draw(host.draw(), x, y, 0);
+                }
+            });
+            return {};
+        });
+    }
+};
+}
+extern "C" void alphaMain() {
+    (void)Game::launch<Application, Host>();
+}

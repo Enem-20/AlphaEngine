@@ -405,6 +405,21 @@ void componentProperties() {
     CHECK(!std::strcmp(fields.label, "Actor") && fields.mesh.path == "models/actor.obj");
 }
 
+namespace {
+struct SharedMotion {
+    inline static unsigned starts{}, steps{};
+    static void startEach(Transform&) { ++starts; }
+    static void updateEach(float dt, GameInput, const Transform&) {
+        CHECK(dt > 0);
+        ++steps;
+    }
+};
+struct InvalidMotion {
+    static void updateEach(float, Transform&, const Transform&);
+};
+static_assert(!Game::SceneSystem<InvalidMotion, Gameplay::Scenes, scene_systems::Input>);
+}
+
 void sceneOwnership(Runtime& game) {
     using Scenes = Gameplay::Scenes;
     using Id = decltype(std::declval<GameObject&>().id());
@@ -424,7 +439,8 @@ void sceneOwnership(Runtime& game) {
             return {};
         }
     };
-    Game::SceneApplication<Scenes, scene_systems::Input, scene_systems::Empty, Spawn> app;
+    SharedMotion::starts = SharedMotion::steps = 0;
+    Game::SceneApplication<Scenes, scene_systems::Input, scene_systems::Empty, Spawn, SharedMotion> app;
     auto& scenes = app.scenes;
     CHECK_ERROR(scenes.spawn(game, "No scene"));
     MUST(app.start(game));
@@ -432,6 +448,8 @@ void sceneOwnership(Runtime& game) {
     for (unsigned step = 0; step < 128; ++step) {
         MUST(app.frame(game, .01f));
         CHECK(scenes.objectCount() == initial + 1);
+        CHECK(SharedMotion::starts && SharedMotion::steps);
+        SharedMotion::starts = SharedMotion::steps = 0;
         bool found = false;
         MUST(scenes.each<Transform>(game, [&](unsigned, auto& item, Transform&) -> Status {
             found |= item.id() == transient;

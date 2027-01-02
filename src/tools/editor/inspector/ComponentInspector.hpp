@@ -4,6 +4,7 @@
 #include "ComponentAttachment.hpp"
 #include "ComponentGroups.hpp"
 #include "MaterialPicker.hpp"
+#include "MegaDriveInspector.hpp"
 #include "Dropdown.hpp"
 #include "InspectorField.hpp"
 #include "ObjectReferencePicker.hpp"
@@ -400,7 +401,8 @@ class ComponentInspector {
         }
     }
     bool draw(Surface& ui, Document& doc, ComponentSection section, GameObject* live, std::string& focus,
-              std::string& draft, auto&& input, auto&& numeric, auto&& custom) {
+              std::string& draft, auto&& input, auto&& numeric, auto&& custom,
+              const MegaDriveInspector* megaDrive = nullptr) {
         const int x = section.x, w = section.w;
         auto& object = *doc.edit.object();
         auto& entries = object.components;
@@ -477,7 +479,14 @@ class ComponentInspector {
                     label += "  (needs " + std::string(NetworkAuthoring::required(object, entry.type)) + ")";
                 if (check == Check::SessionExists) label += "  (in scene)";
                 Box item{x, itemsTop + row * 30, w, 27};
-                if (ui.button(item, label, false, edit && check == Check::Available)) {
+                const bool enabled = edit && check == Check::Available;
+                const bool marked = megaDrive && w >= 176;
+                const bool clicked = ui.button(item, marked ? std::string_view{} : std::string_view(label), false, enabled);
+                if (marked) {
+                    ui.text({x+6,item.y,w-72,item.h}, label, enabled ? Palette::text : Palette::disabled);
+                    megaDrive->badge(ui, {x+w-65,item.y,64,item.h}, entry.type);
+                }
+                if (clicked) {
                     if (auto status = ComponentAttachment::apply(doc, *doc.edit.object(), entry); !status) {
                         attachmentError = status.error();
                         return true;

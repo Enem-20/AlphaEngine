@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Alpha/Engine/Game.hpp>
-#include <Alpha/Engine/SystemOrder.hpp>
+#include <Alpha/Engine/ComponentSystems.hpp>
 
 #if ALPHA_HAS_STATIC_REFLECTION
 #include <meta>
@@ -11,17 +11,22 @@ namespace Alpha::Engine::Game::scene_detail {
 template<class System>
 struct Hooks {
     static constexpr bool prepares = requires { &System::prepare; };
-    static constexpr bool starts = requires { &System::start; };
-    static constexpr bool updates = requires { &System::update; };
+    static constexpr bool starts = ComponentStart<System> || requires { &System::start; };
+    static constexpr bool updates = ComponentUpdate<System> || requires { &System::update; };
     static constexpr bool draws = requires { &System::draw; };
     static consteval bool unambiguous() {
+        if constexpr (requires { &System::startEach; })
+            if (!ComponentStart<System> || requires { &System::start; }) return false;
+        if constexpr (requires { &System::updateEach; })
+            if (!ComponentUpdate<System> || requires { &System::update; }) return false;
 #if ALPHA_HAS_STATIC_REFLECTION
         using namespace std::meta;
         for (auto member : members_of(^^System, access_context::unprivileged())) {
             if (!has_identifier(member)) continue;
             const auto name = identifier_of(member);
             if ((!prepares && name == "prepare") || (!starts && name == "start") || (!updates && name == "update") ||
-                (!draws && name == "draw")) return false;
+                (!draws && name == "draw") || (!ComponentStart<System> && name == "startEach") ||
+                (!ComponentUpdate<System> && name == "updateEach")) return false;
         }
 #endif
         return true;
@@ -130,9 +135,9 @@ consteval bool valid() {
         else if constexpr (!std::is_convertible_v<decltype(&System::prepare),
             Status (*)(const typename Scenes::Pending&, typename Scenes::BodyBudget&)>) return false;
     }
-    if constexpr (H::starts)
+    if constexpr (H::starts && !ComponentStart<System>)
         if (!Lifecycle<Scenes>::template accepts<All...>(&System::start)) return false;
-    if constexpr (H::updates) {
+    if constexpr (H::updates && !ComponentUpdate<System>) {
         if constexpr (ResourceUpdate<System>) {
             if (!UpdateAccess<System>::template valid<All...>) return false;
         } else if (!Update<Scenes, Commands>::template accepts<All...>(&System::update) &&

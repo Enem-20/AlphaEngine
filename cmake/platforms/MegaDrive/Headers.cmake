@@ -9,7 +9,7 @@ function(alpha_md_headers root)
             core/Runtime core/Shared core/GameInput core/TextStream core/Sequence core/SimulationRandom core/AudioTransition core/Cinematic core/detail/RuntimeServices
             core/detail/RuntimeAccess core/detail/GameBuffer modules/detail/ModuleEntry
             physics/PortablePhysics physics/PortableContact physics/PhysicsScalar
-            resources/detail/GameArenas scene/FixedScene scene/SystemOrder scene/Archetype scene/SourceIndex
+            resources/detail/GameArenas scene/FixedScene scene/SystemOrder scene/ComponentSystems scene/Archetype scene/SourceIndex
             scene/ObjectRef scene/ComponentRef
             scene/detail/TypedScene scene/detail/ObjectCreations scripting/FixedScript
             scripting/detail/ScriptReflection serialization/FixedArchive serialization/FixedSceneSave

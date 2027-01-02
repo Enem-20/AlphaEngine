@@ -73,6 +73,8 @@ target_sources(AlphaEditor PRIVATE
     "${editor_sources}/panels/NetworkLaunch.cpp"
     "${editor_sources}/panels/WorldPanel.cpp"
     "${editor_sources}/project/AssetAudit.cpp"
+    "${editor_sources}/project/MegaDriveProfile.cpp"
+    "${editor_sources}/inspector/MegaDriveInspector.cpp"
     "${editor_sources}/panels/AssetAuditPanel.cpp"
     "${editor_sources}/panels/ProjectTests.cpp"
     "${editor_sources}/asset_editor/DataStudio.cpp"
